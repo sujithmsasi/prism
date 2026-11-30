@@ -217,6 +217,11 @@ class DatalakeLayer(_Model):
 
 
 class BaseLayer(_Model):
+    """Optional 1:1 base table: the datalake's current rows, MERGEd per run. Onboarding ends at the datalake and
+    drafts new objects with enabled false; base tables are normally models (D50, D71). A spec written before the
+    flag existed keeps its base table (default true)."""
+
+    enabled: bool = Field(default=True, description="Also keep a 1:1 base table of the datalake's current rows")
     history: Literal["scd1", "scd2"] = "scd1"
     dedupe: Literal["exact_duplicates", "none"] = "exact_duplicates"
     description: str | None = None

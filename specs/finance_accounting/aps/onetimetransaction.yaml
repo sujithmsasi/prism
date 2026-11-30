@@ -32,6 +32,7 @@ datalake:
   history: scd2
   effective_date: business_date
 base:
+  enabled: true
   history: scd1
   dedupe: exact_duplicates
 schema_change: stop_and_flag

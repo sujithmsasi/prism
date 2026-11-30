@@ -70,7 +70,9 @@ def test_loader_reads_both_folder_layouts_and_refuses_duplicates(settings, tmp_p
     (dup / "x" / "onetimetransaction.yaml").write_text(text)
     settings.specs = tmp_path / "specs"
     with pytest.raises(ValueError, match="defined twice"):
-        catalog.baseline_paths(settings, D)
+        catalog.baseline_paths(settings, D, strict=True)
+    # The app keeps the first copy and logs a warning, so a stray copy does not fail every page (D72)
+    assert catalog.baseline_paths(settings, D)["onetimetransaction"] == dup / "onetimetransaction.yaml"
 
 
 def test_domain_page_groups_by_source_system_without_creating_tables(settings):

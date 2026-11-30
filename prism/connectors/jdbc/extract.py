@@ -11,13 +11,14 @@ from __future__ import annotations
 import csv
 import re
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, time, timezone
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, Iterator
 
-from prism.connectors.jdbc.drivers import ColumnInfo, DbConnectionError, Driver, TableInfo, split_url
+from prism.connectors.jdbc.drivers import (ColumnInfo, DbConnectionError, Driver, TableInfo, limit_sql, split_url,
+                                          stream_cursor)
 
 FETCH_BATCH = 5000
 
@@ -37,16 +38,26 @@ class Connection:
         q = self.driver.quote
         return f"{q(schema)}.{q(table)}" if schema else q(table)
 
-    def row_count(self, schema: str, table: str) -> int:
-        cur = self.conn.cursor()
-        cur.execute(f"SELECT COUNT(*) FROM {self.qualified(schema, table)}")
-        return int(cur.fetchone()[0])
+    def row_count(self, schema: str, table: str) -> int | None:
+        """Rows in the table, or None when counting fails (a view the account may not count, a timeout)."""
+        try:
+            cur = self.conn.cursor()
+            cur.execute(f"SELECT COUNT(*) FROM {self.qualified(schema, table)}")
+            return int(cur.fetchone()[0])
+        except Exception:  # noqa: BLE001 - the count is informational; import goes on without it
+            return None
 
     def sample(self, schema: str, table: str, columns: list[str], limit: int) -> list[tuple]:
+        """The first rows only: the database limits the query, so a preview of a big table stays small (D69)."""
         cols = ", ".join(self.driver.quote(c) for c in columns)
         cur = self.conn.cursor()
-        cur.execute(f"SELECT {cols} FROM {self.qualified(schema, table)}")
-        return [tuple(r) for r in cur.fetchmany(limit)]
+        cur.execute(limit_sql(getattr(self.driver, "limit_style", None), cols, self.qualified(schema, table), limit))
+        rows = [tuple(r) for r in cur.fetchmany(limit)]
+        try:
+            cur.close()
+        except Exception:  # noqa: BLE001 - some drivers drain the result on close; the rows are read already
+            pass
+        return rows
 
 
 @contextmanager
@@ -121,16 +132,26 @@ def to_text(value: Any) -> str:
 
 @dataclass
 class Extract:
-    path: Path | None  # None when an incremental extract found no changed rows
+    path: Path | None  # first file; None when an incremental extract found no changed rows
     rows: int
     columns: list[str]
     watermark: Any = None  # highest watermark value in this extract, raw from the driver
+    paths: list[Path] = field(default_factory=list)  # every part, in order (one unless the table was chunked)
+
+
+def part_path(target: Path, n: int) -> Path:
+    return target.with_name(f"{target.stem}_part{n:04d}{target.suffix}")
 
 
 def extract_table(conn: Connection, schema: str, table: str, target: Path, *, key: list[str] | None = None,
-                  watermark_column: str | None = None, since: Any = None) -> Extract:
-    """Write SELECT * (or the rows past the watermark) to a CSV at target. Every table column is written,
-    so the pipeline can compare the header with the spec and flag a schema change."""
+                  watermark_column: str | None = None, since: Any = None, chunk_rows: int | None = None) -> Extract:
+    """Write SELECT * (or the rows past the watermark) to CSV. Every table column is written, so the pipeline can
+    compare the header with the spec and flag a schema change.
+
+    Rows stream from the server in batches (a server-side cursor where the driver has one) and go straight to
+    disk, so memory stays flat however big the table is. With chunk_rows, the extract is split into part files of
+    at most chunk_rows rows each (target_part0001.csv, ...), each with the header, which the caller loads one by
+    one (D69); a table that fits in one chunk is written to target as before."""
     columns = [c.name for c in conn.describe(schema, table)]
     if watermark_column and watermark_column not in columns:
         raise DbConnectionError(f"watermark column {watermark_column!r} is not in {schema}.{table}")
@@ -143,27 +164,63 @@ def extract_table(conn: Connection, schema: str, table: str, target: Path, *, ke
     order = [k for k in (key or []) if k in columns]
     if order:
         sql += " ORDER BY " + ", ".join(q(k) for k in order)
-    cur = conn.conn.cursor()
-    cur.execute(sql, params)
+    cur = stream_cursor(conn.driver, conn.conn)
+    cur.execute(sql, params) if params else cur.execute(sql)
     wm_index = columns.index(watermark_column) if watermark_column else None
     high = since
     rows = 0
+    limit = chunk_rows if chunk_rows and chunk_rows > 0 else None
     target.parent.mkdir(parents=True, exist_ok=True)
-    tmp = target.with_suffix(target.suffix + ".part")
-    with tmp.open("w", newline="", encoding="utf-8") as fh:
+    parts: list[Path] = []  # finished .part files, renamed at the end
+    fh = writer = None
+    in_part = 0
+
+    def open_part() -> None:
+        nonlocal fh, writer, in_part
+        tmp = part_path(target, len(parts) + 1).with_suffix(target.suffix + ".part")
+        fh = tmp.open("w", newline="", encoding="utf-8")
         writer = csv.writer(fh, lineterminator="\n")
         writer.writerow(columns)
+        parts.append(tmp)
+        in_part = 0
+
+    try:
+        open_part()
         while True:
             batch = cur.fetchmany(FETCH_BATCH)
             if not batch:
                 break
             for r in batch:
+                if limit and in_part >= limit:
+                    fh.close()
+                    open_part()
                 writer.writerow([to_text(v) for v in r])
+                in_part += 1
                 if wm_index is not None and r[wm_index] is not None and (high is None or r[wm_index] > high):
                     high = r[wm_index]
             rows += len(batch)
+    except BaseException:
+        if fh:
+            fh.close()
+        for p in parts:
+            p.unlink(missing_ok=True)
+        raise
+    finally:
+        try:
+            cur.close()
+        except Exception:  # noqa: BLE001
+            pass
+    fh.close()
     if rows == 0 and watermark_column and since is not None:
-        tmp.unlink()
+        for p in parts:
+            p.unlink(missing_ok=True)
         return Extract(path=None, rows=0, columns=columns, watermark=since)
-    tmp.replace(target)
-    return Extract(path=target, rows=rows, columns=columns, watermark=high)
+    if len(parts) == 1:
+        parts[0].replace(target)
+        return Extract(path=target, rows=rows, columns=columns, watermark=high, paths=[target])
+    final = []
+    for i, tmp in enumerate(parts, start=1):
+        dest = part_path(target, i)
+        tmp.replace(dest)
+        final.append(dest)
+    return Extract(path=final[0], rows=rows, columns=columns, watermark=high, paths=final)

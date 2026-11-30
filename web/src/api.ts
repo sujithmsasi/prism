@@ -66,6 +66,7 @@ export interface ObjectSummary {
   freshness_tier: string;
   load_mode: string;
   history: string;
+  base_enabled?: boolean; // false: the object keeps no 1:1 base table (D71)
   table_name: string;
   column_count: number;
   key: string[];
@@ -288,7 +289,8 @@ export interface ObjectSpec {
     effective_date_format?: string | null;
     description: string | null;
   };
-  base: { history: string; dedupe: string; description: string | null };
+  // enabled: also keep a 1:1 base table of the datalake's current rows; onboarding leaves it off (D71).
+  base: { enabled?: boolean; history: string; dedupe: string; description: string | null };
   schema_change: string;
   tests: { generated: string[]; business: BusinessTest[] };
 }
@@ -389,6 +391,8 @@ export interface ObjectDetail {
   open_draft: Draft | null;
   /** Whether the UI can rename this object, and why not (D45). */
   rename?: RenameCheck;
+  /** Whether the UI can delete this object, and why not (D72). */
+  delete?: RenameCheck;
 }
 
 export interface RenameCheck {
@@ -832,6 +836,10 @@ export const api = {
   runLogSaved: (domain: string, name: string, batchId: string) =>
     request<{ batch_id: string; lines: LogLine[]; saved: boolean }>(`${obj(domain, name)}/runs/${batchId}/log`),
   engines: () => request<EngineOption[]>("/api/engines"),
+  deleteObject: (domain: string, name: string) =>
+    request<{ object: string; tables_dropped: Record<string, string[]>; drafts_discarded: number }>(obj(domain, name), {
+      method: "DELETE",
+    }),
   renameObject: (domain: string, name: string, newName: string) =>
     request<RenameResult>(`${obj(domain, name)}/rename`, {
       method: "POST",
@@ -898,7 +906,7 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ spec, compare_to: compareTo ?? null }),
     }),
-  reset: () => request<{ status: string }>("/api/local/reset", { method: "POST" }),
+  reset: () => request<{ status: string; left?: string[] }>("/api/local/reset", { method: "POST" }),
   domainPage: (domain: string) => request<DomainPage>(`/api/domains/${domain}/page`),
   sidebar: (domain: string) => request<SidebarData>(`/api/domains/${domain}/sidebar`),
   sourceSystem: (domain: string, system: string) => request<SourceSystemPage>(`/api/domains/${domain}/systems/${system}`),

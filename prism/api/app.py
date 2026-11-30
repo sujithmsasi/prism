@@ -532,6 +532,10 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
     def rename_object(domain: str, name: str, req: RenameRequest) -> dict[str, Any]:
         return lifecycle_call(catalog.rename_object, domain, name, req.new_name)
 
+    @app.delete("/api/objects/{domain}/{name}")
+    def delete_object(domain: str, name: str) -> dict[str, Any]:
+        return lifecycle_call(catalog.delete_object, domain, name)
+
     @app.get("/api/objects/{domain}/{name}/run-options")
     def run_options(domain: str, name: str) -> list[dict[str, str]]:
         return catalog.run_options(settings, obj(domain, name))
@@ -663,12 +667,12 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
         return model_call(modelling.model_data, settings, domain, model, engine=engine)
 
     @app.post("/api/local/reset")
-    def reset() -> dict[str, str]:
+    def reset() -> dict[str, Any]:
         try:
-            catalog.reset_local_data(settings)
+            left = catalog.reset_local_data(settings)
         except PermissionError as exc:
             raise HTTPException(status_code=403, detail=str(exc)) from exc
-        return {"status": "reset"}
+        return {"status": "reset", "left": left}
 
     dist = web_dist or settings.root / "web" / "dist"
     if (dist / "index.html").exists():

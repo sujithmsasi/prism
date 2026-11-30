@@ -2,8 +2,8 @@ import { ArrowRight, Database, FileText, Layers, Table2 } from "lucide-react";
 import type { RunBrief } from "@/api";
 import { cn } from "@/lib/utils";
 
-// Landing file -> staging -> datalake -> base for the latest run that read a file.
-export function PipelineStrip({ run }: { run: RunBrief | null }) {
+// Landing file -> staging -> datalake (-> base, when the object keeps a 1:1 base table) for the latest run.
+export function PipelineStrip({ run, withBase = true }: { run: RunBrief | null; withBase?: boolean }) {
   const rows = run?.rows ?? {};
   const stopped = run && !["succeeded", "skipped_already_loaded"].includes(run.status);
   const steps = [
@@ -19,7 +19,7 @@ export function PipelineStrip({ run }: { run: RunBrief | null }) {
           ? `+${rows.datalake_inserted} new · ${rows.datalake_updated} changed · ${rows.datalake_skipped} unchanged${rows.datalake_deleted ? ` · ${rows.datalake_deleted} removed` : ""}`
           : undefined,
     },
-    {
+    ...(withBase ? [{
       name: "Base",
       icon: Table2,
       value: rows.base_total,
@@ -27,11 +27,11 @@ export function PipelineStrip({ run }: { run: RunBrief | null }) {
         rows.base_inserted != null
           ? `+${rows.base_inserted} new · ${rows.base_updated} updated · ${rows.base_skipped} skipped`
           : undefined,
-    },
+    }] : []),
   ];
   const reached = steps.filter((s) => s.value != null).length;
   return (
-    <ol className="grid grid-cols-2 gap-3 md:grid-cols-4" aria-label="Latest run by layer">
+    <ol className={cn("grid grid-cols-2 gap-3", withBase ? "md:grid-cols-4" : "md:grid-cols-3")} aria-label="Latest run by layer">
       {steps.map((s, i) => {
         const state = s.value != null ? "done" : stopped && i === reached ? "stopped" : "idle";
         const Icon = s.icon;

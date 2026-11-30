@@ -291,6 +291,13 @@ _INFO_PK = ("SELECT k.column_name, k.ordinal_position FROM information_schema.ta
 class PostgresDriver(_CatalogDriver):
     name, label, paramstyle = "postgresql", "PostgreSQL", "%s"
     tables_sql, columns_sql, pk_sql = _INFO_TABLES, _INFO_COLUMNS, _INFO_PK
+    limit_style = "limit"
+
+    def stream_cursor(self, conn: Any) -> Any:
+        """A server-side (named) cursor: rows arrive in batches instead of all at once on execute."""
+        cur = conn.cursor(name=f"prism_extract_{id(conn)}")
+        cur.itersize = 5000
+        return cur
 
     def open(self, d: Details) -> Any:
         psycopg = _import("psycopg", "psycopg[binary]")
@@ -308,6 +315,13 @@ class PostgresDriver(_CatalogDriver):
 class MySqlDriver(_CatalogDriver):
     name, label, paramstyle = "mysql", "MySQL", "%s"
     tables_sql, columns_sql, pk_sql = _INFO_TABLES, _INFO_COLUMNS, _INFO_PK
+    limit_style = "limit"
+
+    def stream_cursor(self, conn: Any) -> Any:
+        """An unbuffered cursor (SSCursor): the default pymysql cursor reads the whole result into memory."""
+        import pymysql.cursors  # type: ignore[import-not-found]
+
+        return conn.cursor(pymysql.cursors.SSCursor)
 
     def open(self, d: Details) -> Any:
         pymysql = _import("pymysql", "pymysql")
@@ -320,6 +334,12 @@ class MySqlDriver(_CatalogDriver):
 
 class OracleDriver(_CatalogDriver):
     name, label, paramstyle = "oracle", "Oracle", ":1"
+    limit_style = "fetch_first"
+
+    def stream_cursor(self, conn: Any) -> Any:
+        cur = conn.cursor()
+        cur.arraysize = 5000  # rows per round trip; oracledb streams the rest
+        return cur
     _system = ("SYS", "SYSTEM", "XDB", "MDSYS", "CTXSYS", "OUTLN", "DBSNMP", "APPQOSSYS", "AUDSYS", "GSMADMIN_INTERNAL",
                "LBACSYS", "OJVMSYS", "ORDSYS", "ORDDATA", "WMSYS", "DVSYS", "OLAPSYS")
     tables_sql = ("SELECT owner, table_name, 'TABLE' FROM all_tables WHERE owner NOT IN ({0}) "
@@ -355,6 +375,7 @@ class OracleDriver(_CatalogDriver):
 
 class TeradataDriver(_CatalogDriver):
     name, label, paramstyle = "teradata", "Teradata", "?"
+    limit_style = "top"
     tables_sql = ("SELECT DatabaseName, TableName, TableKind FROM DBC.TablesV WHERE TableKind IN ('T', 'O', 'V') "
                   "AND DatabaseName NOT IN ('DBC', 'SYSLIB', 'SYSUDTLIB', 'SYSSPATIAL', 'TD_SYSFNLIB', 'SystemFe', "
                   "'SYSBAR', 'SYSJDBC', 'SYSXML', 'TDStats', 'TD_SERVER_DB', 'TDQCD', 'dbcmngr', 'LockLogShredder') "
@@ -387,6 +408,7 @@ class SqlServerDriver(OdbcDriver):
 
     name = "sqlserver"
     label = "SQL Server"
+    limit_style = "top"
 
     def connection_string(self, d: Details) -> str:
         server = d.host + (f",{d.port}" if d.port else "")

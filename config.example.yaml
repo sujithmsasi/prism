@@ -26,6 +26,9 @@ spark:                                   # the Spark engine (pip install -e ".[s
   # warehouse: <paths.warehouse>/spark  # where Spark writes its Iceberg tables (a Hadoop catalog); the default shown
   catalog: {}                            # extra Iceberg catalog options, e.g. type: glue + warehouse: s3://<bucket>/<prefix>
   conf: {spark.driver.memory: 2g}        # any other Spark settings
+jdbc:                                    # database extracts (D69): large tables stream in chunks, never all in memory
+  chunk_rows: 100000                     # rows per landing file part; a bigger table loads as several parts in one run
+  profile_rows: 1000                     # rows read to profile a table at import (the database limits the query)
 llm:                                     # the Settings page saves changes to settings.local.yaml (gitignored), which wins over this file
   provider: anthropic                    # anthropic | bedrock
   model_id: claude-opus-5-5              # bedrock: anthropic.claude-opus-5-5

@@ -14,7 +14,8 @@ from prism.core.config import Settings
 from prism.core.ledger import Ledger
 from prism.core.run_log import lines_since, log, mark, save
 from prism.core.spec import ObjectSpec
-from prism.core.staging import type_rows
+from prism.core.staging import key_hash, type_rows
+from prism.engine.base import MergeResult
 
 # Run statuses
 SUCCEEDED = "succeeded"
@@ -67,9 +68,14 @@ def make_batch_id(spec: ObjectSpec, file_hash: str, now: datetime) -> str:
 
 
 def run_file(settings: Settings, spec: ObjectSpec, path: str | Path, engine, *, force: bool = False,
-             now: datetime | None = None, business_date: date | None = None) -> RunResult:
+             now: datetime | None = None, business_date: date | None = None,
+             part: tuple[int, int] | None = None, keys_seen: set[str] | None = None) -> RunResult:
     """Load one landed file. business_date is the run's etl_business_date (default: today in UTC); it is
-    written on every row and can drive record_effective_date (datalake.effective_date business_date)."""
+    written on every row and can drive record_effective_date (datalake.effective_date business_date).
+
+    part (n, total) marks one part of a chunked extract (D69): checks that read the whole base table run only on
+    the last part. keys_seen, when given, collects the key hash of every row loaded."""
+    last_part = part is None or part[0] >= part[1]
     path = Path(path)
     now = now or datetime.now(timezone.utc)
     business_date = business_date or now.date()
@@ -167,31 +173,42 @@ def run_file(settings: Settings, spec: ObjectSpec, path: str | Path, engine, *, 
             if failed:
                 return finish(FAILED, f"datalake controls failed ({', '.join(failed)}); base not loaded")
 
-        # Base: MERGE
-        log(f"Base: {spec.base.history} MERGE into base.{spec.table_name}")
-        merge = engine.merge_base(spec, typed.rows, now)
-        result.rows.update(base_inserted=merge.inserted, base_updated=merge.updated, base_skipped=merge.skipped)
-        log(f"Base: {merge.inserted} inserted, {merge.updated} updated, {merge.skipped} skipped")
-        if controls:
-            found = controls(spec, "base", batch_id)
-            result.checks += found
-            _log_checks("Base controls", found)
+        if keys_seen is not None:  # a part of a chunked full extract: the caller closes missing keys at the end
+            keys_seen.update(key_hash(spec, r) for r in typed.rows)
+
+        # Base: an optional 1:1 MERGE of the batch (D71); base and master tables are otherwise models (D50)
+        with_base = spec.base.enabled
+        if with_base:
+            log(f"Base: {spec.base.history} MERGE into base.{spec.table_name}")
+            merge = engine.merge_base(spec, typed.rows, now)
+            result.rows.update(base_inserted=merge.inserted, base_updated=merge.updated, base_skipped=merge.skipped)
+            log(f"Base: {merge.inserted} inserted, {merge.updated} updated, {merge.skipped} skipped")
+            if controls:
+                found = controls(spec, "base", batch_id)
+                result.checks += found
+                _log_checks("Base controls", found)
+        else:
+            merge = MergeResult(0, 0, 0)
+            log("Base: no 1:1 base table for this object; the load ends at the datalake")
 
         recon = Reconciliation(
             file_rows=result.rows["file"], staging_rows=result.rows["staging"],
             datalake_rows=lake.inserted + lake.updated + lake.skipped,
             base_inserted=merge.inserted, base_updated=merge.updated, base_skipped=merge.skipped,
-            datalake_split=(lake.inserted, lake.updated, lake.skipped) if scd2 else None,
+            datalake_split=(lake.inserted, lake.updated, lake.skipped) if scd2 else None, base=with_base,
         )
         result.checks += recon.checks()
         _log_checks("Reconciliation", recon.checks())
 
-        base_rows = engine.read_table(spec, "base")
-        base_rows = [r for r in base_rows if engine.is_current(r)]  # SCD2: current versions only
-        result.rows["base_total"] = len(base_rows)
-        result.checks += base_checks(spec, base_rows)
         batches = {r.get("batch_number") for r in typed.rows}
-        result.checks += business_checks(spec, [r for r in base_rows if r.get("batch_number") in batches])
+        if with_base and last_part:  # whole-table checks read base once, after the last part of a chunked load
+            base_rows = engine.read_table(spec, "base")
+            base_rows = [r for r in base_rows if engine.is_current(r)]  # SCD2: current versions only
+            result.rows["base_total"] = len(base_rows)
+            result.checks += base_checks(spec, base_rows)
+            result.checks += business_checks(spec, [r for r in base_rows if r.get("batch_number") in batches])
+        elif not with_base:
+            result.checks += business_checks(spec, typed.rows)
 
         if any(not c.passed and c.blocking for c in result.checks):
             return finish(FAILED, "loaded, but base tests or reconciliation failed")

@@ -55,6 +55,24 @@ export function toggleGenerated(spec: ObjectSpec, test: string): ObjectSpec {
   return { ...spec, tests: { ...spec.tests, generated } };
 }
 
+/** A new, empty business test with a free snake_case name (rule_1, rule_2, ...); the rule is filled in by hand. */
+export function addBusinessTest(spec: ObjectSpec): ObjectSpec {
+  const taken = new Set(spec.tests.business.map((b) => b.name));
+  let n = spec.tests.business.length + 1;
+  while (taken.has(`rule_${n}`)) n += 1;
+  const test = { name: `rule_${n}`, rule: "", description: null, status: "active" as const };
+  return { ...spec, tests: { ...spec.tests, business: [...spec.tests.business, test] } };
+}
+
+export function removeBusinessTest(spec: ObjectSpec, index: number): ObjectSpec {
+  return { ...spec, tests: { ...spec.tests, business: spec.tests.business.filter((_, i) => i !== index) } };
+}
+
+export function updateBusinessTest(spec: ObjectSpec, index: number, patch: Partial<ObjectSpec["tests"]["business"][number]>): ObjectSpec {
+  const business = spec.tests.business.map((b, i) => (i === index ? { ...b, ...patch } : b));
+  return { ...spec, tests: { ...spec.tests, business } };
+}
+
 /** Errors whose field path starts with the given path, for example ["columns", "3"]. */
 export function errorsAt(errors: FieldError[], path: (string | number)[]): FieldError[] {
   const p = path.map(String);

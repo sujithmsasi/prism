@@ -81,7 +81,7 @@ def test_rename_moves_versions_tables_and_history(settings, tmp_path):
         catalog.load_object(settings, D, "adyen_payout_summary")
     renamed = catalog.load_object(settings, D, "adyen_payouts")
     assert renamed.object == "adyen_payouts" and renamed.table_name == "fin_adyen_payouts"
-    assert catalog.preview(settings, renamed, "base")["total"] == 25
+    assert catalog.preview(settings, renamed, "datalake")["total"] == 25
     assert len(catalog.runs_for(settings, renamed)) == 1
     assert [v["version"] for v in catalog.object_versions(settings, D, "adyen_payouts")] == [1]
     # the loaded-file record moved too, so the same file is still recognised

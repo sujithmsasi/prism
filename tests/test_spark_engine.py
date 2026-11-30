@@ -228,3 +228,37 @@ def test_models_verify_and_run_on_spark_like_duckdb(spark_ok, settings, model):
     assert _model_rows(out.drop_columns(list(drop))) == _model_rows(ref.drop_columns(list(drop)))
     data = modelling.model_data(settings, D, model, engine="spark")
     assert data["total"] == out.num_rows and data["engine"] == "spark"
+
+
+def test_chunked_full_extract_on_spark_closes_missing_keys_once(spark_ok, settings, monkeypatch):
+    """A database table extracted in parts (D69) loads on Spark like one file: removed keys closed once."""
+    from data.synthetic import sample_db
+    from prism.core import jdbc_source
+
+    monkeypatch.setenv("PRISM_APS_URL", "")
+    monkeypatch.setenv("PRISM_JDBC_CHUNK_ROWS", "15")
+    jdbc_source.use_sample(settings, D, "aps")
+    spec = catalog.load_object(settings, D, "paninfo")
+    day1 = catalog.run_object(settings, spec, business_date=date(2026, 11, 29), engine="spark")
+    assert [r["status"] for r in day1] == ["succeeded"] * 3, [r["message"] for r in day1]
+    summary = sample_db.apply_changes(settings.root / jdbc_source.SAMPLE_DIR, seed=7)["aps.paninfo"]
+    day2 = catalog.run_object(settings, spec, business_date=date(2026, 11, 30), engine="spark")
+    assert all(r["status"] in ("succeeded", "skipped_already_loaded") for r in day2), [r["message"] for r in day2]
+    assert sum(r["rows"].get("datalake_deleted", 0) for r in day2) == summary["deleted"]
+    engine = catalog.make_engine(settings, "spark")
+    lake = engine.read_table(spec, "datalake")
+    assert len([r for r in lake if r["latest_row_indicator"] == "Y"]) == 40 + 2 - 1
+    assert len([r for r in lake if r["latest_row_indicator"] == "N"]) == 3
+
+
+def test_spark_runs_again_after_its_tables_were_dropped(spark_ok, settings):
+    """Spark tables removed (by hand or by Delete object) while run control still remembers a staging snapshot:
+    the next run reads the new staging table from its start instead of failing (D72)."""
+    from prism.engine.spark_iceberg import drop_spark_tables
+
+    spec = catalog.load_object(settings, D, "adyen_settlement_detail")
+    assert catalog.run_object(settings, spec, sample="clean", engine="spark")[0]["status"] == "succeeded"
+    assert set(drop_spark_tables(settings, spec.table_name)) == {"staging", "datalake", "base"}
+    again = catalog.run_object(settings, spec, sample="clean", engine="spark", force=True)[0]
+    assert again["status"] == "succeeded", again["message"]
+    assert again["rows"]["datalake_inserted"] == 40

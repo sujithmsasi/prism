@@ -176,6 +176,7 @@ class Reconciliation:
     base_skipped: int
     # SCD2 datalake: how the batch's rows split into new keys, changed rows and rows equal to the current version.
     datalake_split: tuple[int, int, int] | None = None
+    base: bool = True  # False when the object keeps no 1:1 base table (D71): no datalake-to-base check
 
     def checks(self) -> list[CheckResult]:
         base_total = self.base_inserted + self.base_updated + self.base_skipped
@@ -184,10 +185,14 @@ class Reconciliation:
             to_datalake = f"staging {self.staging_rows} = datalake new {new} + changed {changed} + unchanged {same}"
         else:
             to_datalake = f"staging {self.staging_rows} = datalake {self.datalake_rows} for this batch"
-        return [
+        out = [
             CheckResult("file_to_staging", "recon", self.file_rows == self.staging_rows,
                         f"file {self.file_rows} = staging {self.staging_rows}"),
             CheckResult("staging_to_datalake", "recon", self.staging_rows == self.datalake_rows, to_datalake),
+        ]
+        if not self.base:
+            return out
+        return out + [
             CheckResult("datalake_to_base", "recon", self.datalake_rows == base_total,
                         f"datalake {self.datalake_rows} = base inserted {self.base_inserted} + updated "
                         f"{self.base_updated} + skipped duplicates {self.base_skipped}"),

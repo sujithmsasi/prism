@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
 import uuid
 from contextlib import contextmanager, nullcontext
@@ -26,11 +27,16 @@ from pydantic import ValidationError
 from prism.core import catalog
 from prism.core.config import Settings
 from prism.core.ledger import Ledger
+from prism.core.model_spec import (
+    ModelInput,
+    ModelSpec,
+    OutputColumn,
+    format_sql,
+    model_sql,
+)
 from prism.core.run_log import log
-from prism.core.model_spec import ModelInput, ModelSpec, OutputColumn, format_sql, model_sql
 from prism.core.sample_data import sample_table
 from prism.core.spec import ObjectSpec
-from prism.core.spec_io import load_object_spec
 
 PREVIEW_ROWS = 50
 FAIL_SAMPLES = 5
@@ -110,11 +116,28 @@ def _runs(settings: Settings, domain: str, model: str) -> list[dict[str, Any]]:
     return sorted(runs, key=lambda r: r["started"], reverse=True)
 
 
+def models_using(settings: Settings, domain: str, obj: str) -> list[str]:
+    """Models (draft, published or baseline) that read this object."""
+    out = []
+    for name in model_names(settings, domain):
+        try:
+            spec, _ = load_model(settings, domain, name)
+        except Exception:  # noqa: BLE001 - an unreadable model uses nothing we can tell
+            continue
+        if any(i.kind == "object" and i.ref == obj for i in spec.inputs):
+            out.append(name)
+    return out
+
+
 def list_models(settings: Settings, domain: str) -> list[dict[str, Any]]:
     catalog.load_domain(settings, domain)
     out = []
     for name in model_names(settings, domain):
-        spec, status = load_model(settings, domain, name)
+        try:
+            spec, status = load_model(settings, domain, name)
+        except Exception as exc:  # noqa: BLE001 - one unreadable model must not fail the page (D72)
+            logging.getLogger("prism").warning("model %s.%s skipped: %s", domain, name, exc)
+            continue
         runs = _runs(settings, domain, name)
         out.append({"model": name, "layer": spec.layer, "description": spec.description, "status": status,
                     "inputs": [i.ref for i in spec.inputs], "mode": spec.build.mode, "key": spec.key,
@@ -239,8 +262,8 @@ def input_catalog(settings: Settings, domain: str) -> dict[str, Any]:
     """What the page can pick: every source object (with columns, key and whether data is loaded) and models."""
     loaded = _loaded_tables(settings)
     objects = []
-    for name, path in catalog._object_paths(settings, domain).items():
-        spec = load_object_spec(path)
+    for spec in catalog.live_specs(settings, domain):
+        name = spec.object
         objects.append({
             "ref": name, "kind": "object", "system": spec.source.system, "connector": spec.source.connector,
             "group": spec.group, "description": spec.description, "key": spec.key,

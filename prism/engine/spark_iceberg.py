@@ -581,8 +581,12 @@ class SparkIcebergEngine(TableSchemas):
         lineage = self._ancestors(ident)
         ids = [s["snapshot_id"] for s in lineage]
         if last is not None and last not in ids:
-            raise RuntimeError(f"staging snapshot {last} that the datalake read last is no longer in "
-                               f"{ident}; re-read staging in full for this business date")
+            # The staging table was dropped and made again (Spark tables deleted by hand, object deleted and
+            # onboarded again): read it from the start. Each MERGE skips rows equal to the current version, so
+            # reading a batch twice adds nothing (D72).
+            log(f"Staging: snapshot {last} that the datalake read last is no longer in {ident} (the table was made "
+                "again); reading staging from its first snapshot", "warn")
+            last = None
         after = lineage[ids.index(last) + 1:] if last is not None else lineage
         rejected = self.control.rejected_snapshots(object_id, self.name)
         return [s for s in after if s["operation"] == "append" and s["snapshot_id"] not in rejected]
@@ -813,6 +817,34 @@ class SparkIcebergEngine(TableSchemas):
             src = src.where(~F.coalesce(F.col("_dup"), F.lit(False))).drop("_dup")
         last = Window.partitionBy("key_hash").orderBy(order.desc())
         return src.withColumn("_rn", F.row_number().over(last)).where(F.col("_rn") == 1).drop("_rn"), dups
+
+    def close_missing_keys(self, spec: ObjectSpec, keys: set[str], now: datetime, business_date=None) -> int:
+        """After the last part of a chunked full snapshot (D69): close the current datalake version of every key
+        that was in none of the parts, with one MERGE. Returns the number closed."""
+        from pyspark.sql import functions as F
+        from pyspark.sql.types import StringType, StructField, StructType
+
+        ident = self.table(spec, "datalake")
+        cur_col, exp_col = self._cur, self.settings.scd2("effective_to")
+        seen = self.spark.createDataFrame([(k,) for k in keys], StructType([StructField("key_hash", StringType())]))
+        at = datetime.combine(business_date, datetime.min.time(), timezone.utc) if (
+            business_date and spec.datalake.effective_date == "business_date") else now
+        gone = (self.spark.table(ident).where(self._is_current_col()).select("key_hash")
+                .join(seen, "key_hash", "left_anti").select(F.col("key_hash").alias("_merge_key"),
+                                                            F.lit(at).cast("timestamp").alias("_close_at")).cache())
+        n = gone.count()
+        if n:
+            view = f"prism_gone_{spec.table_name}"
+            gone.createOrReplaceTempView(view)
+            self.spark.sql(f"""
+                MERGE INTO {ident} t USING {view} s
+                ON t.key_hash = s._merge_key AND (t.{_q(cur_col)} = '{self._flag['current']}' OR t.{_q(cur_col)} IS NULL)
+                WHEN MATCHED THEN UPDATE SET t.{_q(exp_col)} = s._close_at, t.{_q(cur_col)} = '{self._flag['expired']}'
+            """)
+            self.spark.catalog.dropTempView(view)
+            log(f"Datalake: closed {n} current version(s) of keys missing from the chunked full snapshot")
+        gone.unpersist()
+        return n
 
     def merge_base(self, spec: ObjectSpec, rows: list[dict[str, Any]], now: datetime) -> MergeResult:
         """SCD1 MERGE on the null-safe key: insert new keys, update changed rows, skip exact duplicates, delete a
@@ -1080,6 +1112,31 @@ class LocalFileIO(PyArrowFileIO):
 def file_io_properties() -> dict[str, str]:
     """PyIceberg properties that load LocalFileIO."""
     return {"py-io-impl": f"{LocalFileIO.__module__}.LocalFileIO"}
+
+
+def drop_spark_tables(settings: Settings, table_name: str) -> list[str]:
+    """Drop the object's Spark tables (D72). With a Spark session running in this process the catalog drops them
+    (so Spark forgets its cached metadata); otherwise the Hadoop catalog's table folders are removed, no JVM."""
+    import shutil
+
+    dropped = []
+    for layer in LAYERS:
+        folder = spark_warehouse(settings) / layer / table_name
+        if _session is not None:
+            try:
+                import hashlib
+
+                wanted = session_conf(settings)[f"spark.sql.catalog.{CATALOG}.warehouse"]
+                cat = CATALOG if _session.conf.get(f"spark.sql.catalog.{CATALOG}.warehouse", None) == wanted else \
+                    f"{CATALOG}_{hashlib.sha1(wanted.encode('utf-8')).hexdigest()[:10]}"
+                _session.sql(f"DROP TABLE IF EXISTS {cat}.{layer}.{table_name} PURGE")
+            except Exception as exc:  # noqa: BLE001 - fall back to removing the folder
+                log(f"Spark: DROP TABLE {layer}.{table_name} failed ({exc}); removing its folder", "warn")
+        if folder.exists():
+            shutil.rmtree(folder, ignore_errors=True)
+        if not folder.exists():
+            dropped.append(layer)
+    return dropped
 
 
 def read_spark_table(settings: Settings, spec: ObjectSpec, layer: str, limit: int | None = None

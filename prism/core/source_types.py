@@ -199,7 +199,7 @@ def draft_object(settings: Settings, domain: str, system: str, obj: str, source:
         "columns": cols,
         "key": key_cols,
         "key_description": "Chosen at onboarding; check it in the spec editor.",
-        "base": {"history": "scd1", "dedupe": "exact_duplicates", "description": None},
+        "base": {"enabled": False, "history": "scd1", "dedupe": "exact_duplicates", "description": None},
         "schema_change": "stop_and_flag",
         "tests": {"generated": list(GENERATED_TESTS), "business": []},
     }
