@@ -19,6 +19,16 @@ llm:                                     # the Settings page saves changes to se
   timeout_seconds: 120
   aws_profile_env: PRISM_AWS_PROFILE     # env var holding the AWS (SSO) profile name, never the profile itself
   api_key_env: ANTHROPIC_API_KEY         # anthropic only
+auth:                                    # demo sign-in only (D45); a real deployment puts the organisation's SSO in front
+  enabled: true                          # false skips the sign-in page
+  enforce_api: false                     # true makes the API refuse requests without a session
+  password_env: PRISM_DEMO_PASSWORD      # env var with the shared demo password; "prism" when unset
+  session_hours: 12
+  users:                                 # roles: admin | engineer | steward | viewer
+  - {username: admin, name: Platform admin, role: admin}
+  - {username: engineer, name: Data engineer, role: engineer}
+  - {username: steward, name: Data steward, role: steward}
+  - {username: viewer, name: Read-only viewer, role: viewer}
 settings:
   ui_editable: true                      # false makes the Settings page read-only (managed set-ups)
 github:
