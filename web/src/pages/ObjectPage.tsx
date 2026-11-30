@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   Clock,
@@ -40,6 +40,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { formatTime, humanize, runStatus } from "@/format";
 import { cn } from "@/lib/utils";
+import { pushRecent } from "@/lib/recent";
 import { useData, useObject, useReset, useRunNow, useRunOptions, useRuns, useSchemaEvents } from "@/queries";
 import { href } from "@/router";
 
@@ -62,6 +63,11 @@ export function ObjectPage({ domain, object, tab }: { domain: string; object: st
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
+  const system = detail.data?.summary.system;
+
+  useEffect(() => {
+    if (system) pushRecent({ domain, object, system });
+  }, [domain, object, system]);
 
   if (detail.error) return <ErrorState error={detail.error} />;
   if (!detail.data) return <PageSkeleton />;
@@ -122,6 +128,12 @@ export function ObjectPage({ domain, object, tab }: { domain: string; object: st
         }
         actions={
           <>
+            {summary.runnable === false ? (
+              <Badge tone="outline" className="h-9 px-3 text-sm" title="Running jdbc and cdc objects needs engine support the prototype does not have yet">
+                Run not available yet for {summary.connector}
+              </Badge>
+            ) : (
+            <>
             <Select value={sample} onValueChange={setPicked} disabled={runNow.isPending}>
               <SelectTrigger className="w-72" aria-label="Run with">
                 <SelectValue />
@@ -148,6 +160,8 @@ export function ObjectPage({ domain, object, tab }: { domain: string; object: st
             <Button variant="outline" onClick={() => fileInput.current?.click()} disabled={runNow.isPending || uploading}>
               <Upload /> {uploading ? "Uploading…" : "Upload file and run"}
             </Button>
+            </>
+            )}
             <Button variant="outline" asChild>
               <a href={href.edit(domain, object)} className="hover:no-underline">
                 <Pencil /> {openDraft ? "Continue draft" : "Edit spec"}

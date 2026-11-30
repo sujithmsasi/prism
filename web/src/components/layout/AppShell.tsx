@@ -1,18 +1,27 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import {
+  Check,
+  ChevronDown,
   ChevronRight,
+  Clock,
   Database,
   FolderTree,
   GitBranch,
   Laptop,
   Menu,
   Moon,
+  Search,
+  Settings,
+  Sparkles,
   Sun,
-  Table2,
   Upload,
   X,
 } from "lucide-react";
+import type { ConnectionStatus } from "@/api";
+import { CommandPalette } from "@/components/CommandPalette";
+import { ConnectorIcon, HealthDot } from "@/components/health";
 import { cn } from "@/lib/utils";
+import { useRecent } from "@/lib/recent";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -21,8 +30,8 @@ import {
   DropdownMenuLabel,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { useDomains, useHealth } from "@/queries";
-import { href, type Route } from "@/router";
+import { useDomains, useHealth, useLlmStatus, useSidebar } from "@/queries";
+import { href, routeDomain, type Route } from "@/router";
 import { useTheme, type Theme } from "@/theme";
 
 export type Crumb = { label: ReactNode; href?: string };
@@ -52,6 +61,7 @@ function NavItem({
   depth = 0,
   disabled,
   pill,
+  trailing,
 }: {
   href?: string;
   icon: ReactNode;
@@ -60,6 +70,7 @@ function NavItem({
   depth?: number;
   disabled?: boolean;
   pill?: string;
+  trailing?: ReactNode;
 }) {
   const cls = cn(
     "group flex items-center gap-2.5 rounded-md px-2 py-1.5 text-sm transition-colors [&_svg]:size-4 [&_svg]:shrink-0",
@@ -72,6 +83,7 @@ function NavItem({
       <span className={cn(active ? "text-primary" : "")}>{icon}</span>
       <span className="min-w-0 flex-1 truncate">{children}</span>
       {pill && <span className="rounded border px-1.5 text-[10px] uppercase tracking-wide">{pill}</span>}
+      {trailing}
     </>
   );
   if (disabled || !to) return <div className={cls} aria-disabled>{inner}</div>;
@@ -82,53 +94,142 @@ function NavItem({
   );
 }
 
-function Sidebar({ route, onNavigate }: { route: Route; onNavigate?: () => void }) {
+function SectionLabel({ children }: { children: ReactNode }) {
+  return <div className="px-2 pb-1.5 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">{children}</div>;
+}
+
+export function DomainSwitcher({ current }: { current: string | null }) {
+  const domains = useDomains();
+  const list = domains.data ?? [];
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <button
+          type="button"
+          className="flex w-full items-center gap-2.5 rounded-lg border border-sidebar-border bg-card px-2.5 py-2 text-left text-sm shadow-xs hover:bg-accent/60"
+          aria-label="Switch domain"
+        >
+          <FolderTree className="size-4 text-primary" />
+          <span className="min-w-0 flex-1">
+            <span className="block text-[10px] font-medium uppercase tracking-wider text-muted-foreground">Domain</span>
+            <span className="block truncate font-mono text-[13px] font-medium">{current ?? "Choose a domain"}</span>
+          </span>
+          <ChevronDown className="size-4 text-muted-foreground" />
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" className="min-w-56">
+        <DropdownMenuLabel>Domains</DropdownMenuLabel>
+        {list.map((d) => (
+          <DropdownMenuItem key={d.domain} onSelect={() => (window.location.hash = href.domain(d.domain))}>
+            {d.domain === current ? <Check /> : <span className="size-4" />}
+            <span className="font-mono text-[13px]">{d.domain}</span>
+            <span className="ml-auto text-xs text-muted-foreground">{d.object_count}</span>
+          </DropdownMenuItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+export function aiPill(status: ConnectionStatus | undefined): { label: string; dot: string } {
+  switch (status?.state) {
+    case "connected":
+      return { label: "AI: connected", dot: "bg-success" };
+    case "failed":
+      return { label: "AI: last test failed", dot: "bg-danger" };
+    case "sso_expired":
+      return { label: "AI: sign in to AWS", dot: "bg-warning" };
+    case "untested":
+      return { label: "AI: not tested", dot: "bg-warning" };
+    case "not_set_up":
+      return { label: "AI: not set up", dot: "bg-muted-foreground/50" };
+    default:
+      return { label: "AI: …", dot: "bg-muted-foreground/30" };
+  }
+}
+
+export function AiStatusPill({ className }: { className?: string }) {
+  const status = useLlmStatus();
+  const pill = aiPill(status.data);
+  return (
+    <a
+      href={href.settings("llm")}
+      title={status.data?.message ?? undefined}
+      className={cn(
+        "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs text-muted-foreground hover:bg-accent hover:text-foreground hover:no-underline",
+        className,
+      )}
+    >
+      <span className={cn("size-1.5 rounded-full", pill.dot)} aria-hidden />
+      <Sparkles className="size-3" />
+      {pill.label}
+    </a>
+  );
+}
+
+function Sidebar({ route, activeSystem, onNavigate }: { route: Route; activeSystem: string | null; onNavigate?: () => void }) {
   const domains = useDomains();
   const health = useHealth();
-  const activeDomain = route.page === "home" ? null : route.domain;
+  const domain = routeDomain(route) ?? domains.data?.[0]?.domain ?? null;
+  const side = useSidebar(domain);
+  const recent = useRecent(domain);
   const activeObject = route.page === "object" || route.page === "edit" ? route.object : null;
   return (
     <div className="flex h-full flex-col" onClick={(e) => (e.target as HTMLElement).closest("a") && onNavigate?.()}>
       <div className="flex h-14 items-center border-b border-sidebar-border px-3">
         <Brand />
       </div>
-      <nav className="flex-1 space-y-6 overflow-y-auto px-3 py-4">
+      <div className="border-b border-sidebar-border p-3">
+        <DomainSwitcher current={domain} />
+      </div>
+      <nav className="flex-1 space-y-6 overflow-y-auto px-3 py-4" aria-label="Catalog">
         <div>
-          <div className="px-2 pb-1.5 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">Catalog</div>
+          <SectionLabel>Source systems</SectionLabel>
           <div className="space-y-0.5">
-            {(domains.data ?? []).map((d) => (
-              <div key={d.domain} className="space-y-0.5">
-                <NavItem
-                  href={href.domain(d.domain)}
-                  icon={<FolderTree />}
-                  active={activeDomain === d.domain && !activeObject}
-                >
-                  {d.domain}
-                </NavItem>
-                {d.objects.map((o) => (
-                  <NavItem
-                    key={o}
-                    depth={1}
-                    href={href.object(d.domain, o)}
-                    icon={<Table2 />}
-                    active={activeDomain === d.domain && activeObject === o}
-                  >
-                    {o}
-                  </NavItem>
-                ))}
-              </div>
+            {domain && (
+              <NavItem href={href.domain(domain)} icon={<FolderTree />} active={route.page === "domain"}>
+                Overview
+              </NavItem>
+            )}
+            {(side.data?.systems ?? []).map((s) => (
+              <NavItem
+                key={s.name}
+                href={href.system(domain as string, s.name)}
+                icon={<ConnectorIcon connector={s.connector} />}
+                active={activeSystem === s.name && (route.page === "system" || !!activeObject)}
+                trailing={
+                  <span className="flex items-center gap-2">
+                    <span className="text-xs tabular-nums text-muted-foreground">{s.object_count}</span>
+                    <HealthDot health={s.health} />
+                  </span>
+                }
+              >
+                <span className="font-mono text-[13px]" title={s.name}>{s.name}</span>
+              </NavItem>
             ))}
           </div>
         </div>
+        {recent.length > 0 && (
+          <div>
+            <SectionLabel>Recent</SectionLabel>
+            <div className="space-y-0.5">
+              {recent.map((r) => (
+                <NavItem
+                  key={`${r.domain}/${r.object}`}
+                  href={href.object(r.domain, r.object)}
+                  icon={<Clock />}
+                  active={activeObject === r.object}
+                >
+                  <span className="font-mono text-[13px]">{r.object}</span>
+                </NavItem>
+              ))}
+            </div>
+          </div>
+        )}
         <div>
-          <div className="px-2 pb-1.5 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">Build</div>
+          <SectionLabel>Build</SectionLabel>
           <div className="space-y-0.5">
-            <NavItem
-              icon={<Upload />}
-              href={href.onboard(activeDomain ?? domains.data?.[0]?.domain ?? "")}
-              active={route.page === "onboard"}
-              disabled={!domains.data?.length}
-            >
+            <NavItem icon={<Upload />} href={domain ? href.onboard(domain) : undefined} active={route.page === "onboard"} disabled={!domain}>
               Onboard a source
             </NavItem>
             <NavItem icon={<GitBranch />} disabled pill="Soon">
@@ -137,7 +238,10 @@ function Sidebar({ route, onNavigate }: { route: Route; onNavigate?: () => void 
           </div>
         </div>
       </nav>
-      <div className="border-t border-sidebar-border p-3">
+      <div className="space-y-2 border-t border-sidebar-border p-3">
+        <NavItem href={href.settings("llm")} icon={<Settings />} active={route.page === "settings"}>
+          Settings
+        </NavItem>
         <div className="rounded-lg border border-sidebar-border bg-card p-3 text-xs">
           <div className="flex items-center gap-2 font-medium">
             <span className={cn("size-2 rounded-full", health.data ? "bg-success" : health.isError ? "bg-danger" : "bg-muted-foreground")} />
@@ -150,6 +254,22 @@ function Sidebar({ route, onNavigate }: { route: Route; onNavigate?: () => void 
         </div>
       </div>
     </div>
+  );
+}
+
+function SearchButton({ onOpen }: { onOpen: () => void }) {
+  const mac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
+  return (
+    <button
+      type="button"
+      onClick={onOpen}
+      className="hidden h-8 w-64 items-center gap-2 rounded-md border bg-card px-2.5 text-sm text-muted-foreground shadow-xs hover:bg-accent md:flex"
+      aria-label="Search (Ctrl+K)"
+    >
+      <Search className="size-4" />
+      <span className="flex-1 text-left">Search catalog…</span>
+      <kbd className="rounded border px-1.5 text-[10px]">{mac ? "⌘" : "Ctrl"} K</kbd>
+    </button>
   );
 }
 
@@ -180,12 +300,37 @@ function ThemeMenu() {
   );
 }
 
-export function AppShell({ route, crumbs, children }: { route: Route; crumbs: Crumb[]; children: ReactNode }) {
+export function AppShell({
+  route,
+  crumbs,
+  activeSystem = null,
+  children,
+}: {
+  route: Route;
+  crumbs: Crumb[];
+  activeSystem?: string | null;
+  children: ReactNode;
+}) {
   const [open, setOpen] = useState(false);
+  const [palette, setPalette] = useState(false);
+  const domains = useDomains();
+  const domain = routeDomain(route) ?? domains.data?.[0]?.domain ?? null;
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setPalette((p) => !p);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
   return (
     <div className="min-h-screen bg-background">
       <aside className="fixed inset-y-0 left-0 z-30 hidden w-64 border-r border-sidebar-border bg-sidebar lg:block">
-        <Sidebar route={route} />
+        <Sidebar route={route} activeSystem={activeSystem} />
       </aside>
       {open && (
         <div className="fixed inset-0 z-40 lg:hidden">
@@ -194,10 +339,11 @@ export function AppShell({ route, crumbs, children }: { route: Route; crumbs: Cr
             <Button variant="ghost" size="icon" className="absolute right-2 top-3" onClick={() => setOpen(false)} aria-label="Close menu">
               <X />
             </Button>
-            <Sidebar route={route} onNavigate={() => setOpen(false)} />
+            <Sidebar route={route} activeSystem={activeSystem} onNavigate={() => setOpen(false)} />
           </aside>
         </div>
       )}
+      <CommandPalette open={palette} onClose={() => setPalette(false)} domain={domain} />
       <div className="lg:pl-64">
         <header className="sticky top-0 z-20 flex h-14 items-center gap-3 border-b bg-background/85 px-4 backdrop-blur sm:px-6">
           <Button variant="ghost" size="icon" className="lg:hidden" onClick={() => setOpen(true)} aria-label="Open menu">
@@ -212,12 +358,16 @@ export function AppShell({ route, crumbs, children }: { route: Route; crumbs: Cr
                     {c.label}
                   </a>
                 ) : (
-                  <span className="truncate font-medium">{c.label}</span>
+                  <span className="truncate font-medium" aria-current="page">{c.label}</span>
                 )}
               </span>
             ))}
           </nav>
-          <span className="hidden rounded-full border px-2.5 py-0.5 text-xs text-muted-foreground sm:inline">Prototype</span>
+          <SearchButton onOpen={() => setPalette(true)} />
+          <Button variant="ghost" size="icon" className="md:hidden" onClick={() => setPalette(true)} aria-label="Search">
+            <Search />
+          </Button>
+          <AiStatusPill className="hidden sm:inline-flex" />
           <ThemeMenu />
         </header>
         <main className="mx-auto max-w-[1440px] px-4 py-6 sm:px-6 lg:px-8">{children}</main>

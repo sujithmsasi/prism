@@ -61,7 +61,8 @@ export function OnboardWizard({ domain }: { domain: string }) {
 
   if (dom.error) return <ErrorState error={dom.error} />;
   if (!dom.data) return <PageSkeleton />;
-  const systems = dom.data.source_systems;
+  // Onboarding from a sample file fits file systems; jdbc and cdc objects come from metadata (bulk onboarding, later).
+  const systems = dom.data.source_systems.filter((s) => s.connector === "file_csv");
   const sys = system ?? systems[0]?.name ?? "";
 
   const loadSample = async (get: () => Promise<{ id: string }>) => {
@@ -274,7 +275,16 @@ export function OnboardWizard({ domain }: { domain: string }) {
 export function AiDraftChoice({ status }: { status: AiStatus | undefined }) {
   if (status && !status.available) {
     return (
-      <Callout tone="warn" icon={<Sparkles />} title="AI drafting is not set up">
+      <Callout
+        tone="warn"
+        icon={<Sparkles />}
+        title="AI drafting is not set up"
+        action={
+          <a href="#/settings/llm" className="text-sm font-medium">
+            Open Settings
+          </a>
+        }
+      >
         {status.reason} Draft with AI still works: it falls back to the rule-based draft and says so in the editor.
       </Callout>
     );

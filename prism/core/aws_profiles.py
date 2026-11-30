@@ -22,7 +22,8 @@ AWS_CLI_INSTALL = "https://docs.aws.amazon.com/cli/latest/userguide/getting-star
 
 
 def _home() -> Path:
-    return Path(os.environ.get("HOME") or os.environ.get("USERPROFILE") or Path.home())
+    # The same home the AWS CLI and botocore use: HOME on macOS and Linux, USERPROFILE on Windows.
+    return Path(os.path.expanduser("~"))
 
 
 def config_path() -> Path:

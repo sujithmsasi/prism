@@ -157,7 +157,7 @@ def status(llm: LLMSettings) -> dict[str, Any]:
         out["reason"] = f'The Anthropic SDK is not installed. Run: pip install -e ".[{extra}]"'
         return out
     if llm.provider == "anthropic" and not os.environ.get(llm.api_key_env):
-        out["reason"] = f"No API key: set {llm.api_key_env} in .env and restart PRISM."
+        out["reason"] = f"No API key: add one in Settings > LLM connection (or set {llm.api_key_env} in .env)."
         return out
     if llm.provider == "bedrock":
         try:
@@ -171,7 +171,7 @@ def status(llm: LLMSettings) -> dict[str, Any]:
                              "Create it with: aws configure sso")
             return out
         if not bedrock_region(llm):
-            out["reason"] = "No AWS region: set llm.region in config.yaml or a region on the AWS profile."
+            out["reason"] = "No AWS region: pick one in Settings > LLM connection, or set a region on the AWS profile."
             return out
     out["available"] = True
     return out

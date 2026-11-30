@@ -2,27 +2,42 @@ import { useEffect } from "react";
 import { AppShell, type Crumb } from "@/components/layout/AppShell";
 import { EmptyState, ErrorState } from "@/components/page";
 import { SpecEditor } from "@/editor/SpecEditor";
+import { humanize } from "@/format";
 import { DomainHome } from "@/pages/DomainHome";
 import { ObjectPage } from "@/pages/ObjectPage";
 import { OnboardWizard } from "@/pages/OnboardWizard";
-import { useDomains } from "@/queries";
+import { SettingsPage } from "@/pages/SettingsPage";
+import { SourceSystemPage } from "@/pages/SourceSystemPage";
+import { useDomains, useObject } from "@/queries";
 import { href, useRoute, type Route } from "@/router";
 
-function crumbsFor(route: Route): Crumb[] {
-  const root: Crumb = { label: "Catalog", href: "#/" };
-  if (route.page === "home") return [root];
+/** Breadcrumbs follow the hierarchy: domain > source system > object > tab (D42). */
+export function crumbsFor(route: Route, objectSystem: string | null): Crumb[] {
+  if (route.page === "home") return [{ label: "Catalog" }];
+  if (route.page === "settings") return [{ label: "Settings", href: href.settings() }, { label: "LLM connection" }];
   const domain: Crumb = { label: route.domain, href: href.domain(route.domain) };
-  if (route.page === "domain") return [root, { label: route.domain }];
-  if (route.page === "onboard") return [root, domain, { label: "Onboard a source object" }];
-  if (route.page === "object") return [root, domain, { label: route.object }];
-  return [root, domain, { label: route.object, href: href.object(route.domain, route.object) }, { label: "Edit spec" }];
+  if (route.page === "domain") return [{ label: route.domain }];
+  if (route.page === "onboard") return [domain, { label: "Onboard a source object" }];
+  if (route.page === "system") {
+    const sys = { label: route.system, href: href.system(route.domain, route.system) };
+    return route.tab === "objects" ? [domain, { label: route.system }] : [domain, sys, { label: humanize(route.tab) }];
+  }
+  const system: Crumb[] = objectSystem ? [{ label: objectSystem, href: href.system(route.domain, objectSystem) }] : [];
+  if (route.page === "object") {
+    return [domain, ...system, { label: route.object, href: href.object(route.domain, route.object) }, { label: humanize(route.tab) }];
+  }
+  return [domain, ...system, { label: route.object, href: href.object(route.domain, route.object) }, { label: "Edit spec" }];
 }
 
 export function App() {
   const route = useRoute();
   const domains = useDomains();
+  const objectRoute = route.page === "object" || route.page === "edit" ? route : null;
+  const detail = useObject(objectRoute?.domain ?? "", objectRoute?.object ?? "");
+  const objectSystem = objectRoute ? (detail.data?.summary.system ?? null) : null;
+  const activeSystem = route.page === "system" ? route.system : objectSystem;
 
-  // The home route opens the first domain; the prototype has one.
+  // The home route opens the first domain.
   useEffect(() => {
     if (route.page === "home" && domains.data?.length) {
       window.location.replace(href.domain(domains.data[0].domain));
@@ -30,17 +45,21 @@ export function App() {
   }, [route, domains.data]);
 
   return (
-    <AppShell route={route} crumbs={crumbsFor(route)}>
+    <AppShell route={route} crumbs={crumbsFor(route, objectSystem)} activeSystem={activeSystem}>
       {domains.error ? (
         <ErrorState error={`Cannot reach the PRISM API (${(domains.error as Error).message}). Is "python -m prism serve" running?`} />
       ) : null}
       {route.page === "home" && domains.data?.length === 0 && <EmptyState title="No domains yet">Add a domain spec under specs/.</EmptyState>}
       {route.page === "domain" && <DomainHome key={route.domain} domain={route.domain} />}
+      {route.page === "system" && (
+        <SourceSystemPage key={`${route.domain}/${route.system}`} domain={route.domain} system={route.system} tab={route.tab} query={route.query} />
+      )}
       {route.page === "object" && <ObjectPage key={`${route.domain}/${route.object}`} domain={route.domain} object={route.object} tab={route.tab} />}
       {route.page === "onboard" && <OnboardWizard key={route.domain} domain={route.domain} />}
       {route.page === "edit" && (
         <SpecEditor key={`${route.domain}/${route.object}/${route.event}`} domain={route.domain} object={route.object} event={route.event} />
       )}
+      {route.page === "settings" && <SettingsPage />}
     </AppShell>
   );
 }
