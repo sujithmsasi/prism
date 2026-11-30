@@ -260,6 +260,26 @@ Why: the organisation laptop has only a system Java 11 and per-window variables 
 The two Windows Hadoop helpers (Hadoop 3.3.6, 64-bit) are committed unchanged, with their source repository, commit, SHA-256 and the Apache-2.0 licence note in `tools/hadoop/README.md`; `.gitattributes` marks `.exe` and `.dll` as binary. `setup-spark.ps1` copies them to `%USERPROFILE%\tools\hadoop\bin` and checks the SHA-256; `-DownloadHadoop` fetches them from the pinned commit instead. They are not renamed or repacked.
 Why: the organisation network may block the download; committing them openly, with their origin and checksums, keeps them auditable. They are community builds, so the organisation's policy on them still applies.
 
+## D69. Database extracts stream in parts; import reads a limited profile sample
+Import profiles a table with a sample the database limits (`LIMIT`, `TOP`, `FETCH FIRST`, per database type; `jdbc.profile_rows`, default 1,000), and a failing `COUNT(*)` no longer stops the import. A run reads the table with a streaming cursor (server-side for PostgreSQL, unbuffered for MySQL, array fetches for Oracle) and writes it to landing in parts of `jdbc.chunk_rows` rows (default 100,000; `PRISM_JDBC_CHUNK_ROWS` overrides, 0 turns it off). Parts load one after another through the normal pipeline, each as its own run; whole-table base checks run once, after the last part. A full snapshot (`load_mode: full_file`) loads its parts without closing keys and then closes, once, the current datalake versions of keys found in none of the parts (both engines); a part unchanged since the last run is skipped as already loaded and its keys still count as present. If a part stops, later parts stay in landing unloaded.
+Why: importing and running a table of millions of rows read it all into memory and broke the app. The local engine still types rows in Python, so very large tables belong on the Spark engine.
+
+## D70. Every draft opens in the spec editor
+Needs attention and the Drafts tab link every draft, a new object's too, to the spec editor. They sent drafts of new objects (imported tables among them) to the onboarding wizard, which starts a new object and cannot open the draft.
+Why: a Draft row of an imported table led to the onboarding page instead of its spec.
+
+## D71. Onboarding ends at the datalake; the 1:1 base table is optional and off for new objects
+Object specs get `base.enabled`. Drafts from the onboarding wizard, the source-type forms, table import and the AI drafter set it to false (the AI drafter cannot change it); the spec editor shows "Also keep a 1:1 base table" and the history and dedupe settings only when ticked. Without it a run ends at the datalake: no base MERGE, base controls or datalake-to-base reconciliation, and business tests run on the batch's rows. Specs written before the field keep their base table (default true), so the seeded objects and models are unchanged. The object page shows no Base stage and names the datalake table.
+Why: agreed with D50 and D62 that onboarding covers the datalake and base belongs to models, but onboarding still produced a base table.
+
+## D72. Delete object; pages survive broken local state; Reset goes past locked files
+"Delete object" (object page menu, `DELETE /api/objects/{domain}/{name}`) removes an object onboarded from the UI: published versions and drafts, its tables on both engines (Spark tables dropped through the running session, else their Hadoop-catalog folders), loaded-file records, runs and schema events, run-control load state and rejected snapshots, and the jdbc watermark. The run-control registry and run history stay (object ids are never reused). Repo objects and objects a model reads are refused with the reason. Listings (domain and system pages, sidebar, search, model inputs, models) skip a spec or model file that cannot be read and log a warning; a duplicate repo spec keeps the first copy (strict only for validation); an unreadable Spark table previews as empty. When run control remembers a staging snapshot that is no longer in the Spark staging table (the table was made again), the Spark engine reads staging from its first snapshot instead of failing; MERGE skips rows already applied. "Reset local data" stops the Spark session first and deletes everything it can, returning and logging files another process holds open instead of failing halfway.
+Why: removing a spec or local data after a Spark run left state that failed runs and pages; one bad file must not take the app down the day before a demo.
+
+## D73. The server port comes from --port or PRISM_PORT
+`python -m prism serve` takes its port from `--port`, else `PRISM_PORT` in the environment or `.env`, else 8000; the host likewise from `--host` or `PRISM_HOST`. Vite's dev proxy follows `PRISM_PORT`.
+Why: another app on the organisation laptop already uses port 8000.
+
 ## Open
 - Where Spark runs: locally in-process (D64); Glue or EMR Serverless for AWS (D47). CLAUDE.md's engine line still names SDP; D63 and D64 chose our own runner on MERGE
 - LLM provider: config chooses (D29); `anthropic` on the personal machine, `bedrock` on the organisation laptop

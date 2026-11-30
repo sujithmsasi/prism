@@ -54,6 +54,8 @@ python -m prism serve                 # then open http://127.0.0.1:8000
 
 macOS or Linux: `make setup web-setup web-build serve`.
 
+Another app already on port 8000 (D73): start on another port with `python -m prism serve --port 8010`, or set it once with `PRISM_PORT=8010` in `.env` (or `$env:PRISM_PORT = "8010"` in PowerShell) and keep running `python -m prism serve`. The flag wins over the variable; `--host` and `PRISM_HOST` work the same way. For `npm run dev`, set the same `PRISM_PORT` in that terminal so Vite proxies `/api` to it.
+
 Signing in (D47): the app opens on a sign-in page. Pick a demo user (Platform admin, Data engineer, Data steward or Read-only viewer) and use the demo password `prism`, or set your own with `$env:PRISM_DEMO_PASSWORD = "..."` before `python -m prism serve` (the hint then disappears). This is a demo sign-in, not security: the API stays open on 127.0.0.1 unless `auth.enforce_api: true`, and `auth.enabled: false` in config.yaml skips the page. The signed-in name becomes the author of spec drafts. Sign out from the avatar menu.
 
 Domains (D46, D48): the home page lists every domain with its owner, classification, systems and health. "New domain" walks through details, ownership (owner, steward, classification), source systems and a review of the generated domain spec; the domain is saved in the local store (`warehouse/_prism/domains/`), so "Reset local data" removes it, and a repo domain is made permanent with a pull request on `specs/`. From the success screen, "Onboard a source object" runs the usual wizard in the new domain. The Activity log (sidebar) shows sign-ins, new domains, spec drafts and pipeline runs.
@@ -125,9 +127,15 @@ Shorter paths for practice: the four Adyen samples (open `adyen_settlement_detai
 
 Regenerate the two payout files with `python -m data.synthetic.payouts`, the Qlik change files with `python -m data.synthetic.qlik_cdc`, and the sample database with `python -m data.synthetic.sample_db` (this also undoes "Simulate source changes", so step 8 starts from 40 rows again).
 
-"Reset local data" (the ⋯ menu on an object page) clears `landing/`, `warehouse/`, drafts, versions, domains and source systems created from the UI, so the demo starts again from version 1. It keeps `settings.local.yaml` and `.env` (including the sample database connection).
+"Reset local data" (the ⋯ menu on an object page) clears `landing/`, `warehouse/`, drafts, versions, domains and source systems created from the UI, so the demo starts again from version 1. It keeps `settings.local.yaml` and `.env` (including the sample database connection). It stops the Spark session first; a file Windows still holds open is left in place and named in the server log, and everything else is reset (D72).
 
-For UI development, run `python -m prism serve` in one terminal and `cd web; npm run dev` in another, then open http://localhost:5173 (Vite proxies `/api` to port 8000). UI tests: `cd web; npm test`.
+"Delete object…" (same menu) removes an object onboarded from the UI or imported from a database: its spec and drafts, its tables on both the local and the Spark engine, its loaded-file records, runs and run-control load state. Objects defined in `specs/` are deleted there, in a pull request. Do not delete spec files or `warehouse/` folders by hand while the app runs; if you did, the pages skip what they cannot read (a warning names it in the server window) and the next Spark run starts its staging read again (D72).
+
+Onboarding ends at the datalake (D71): a new object's spec has "Also keep a 1:1 base table" unticked in the spec editor. Tick it only when you want a base table that mirrors the datalake one to one; base and master tables are otherwise built on the Models page. Objects in `specs/` keep their base table. Business tests in the spec editor can be added, renamed and removed freely ("Add business test").
+
+Large database tables (D69): importing a table reads only a profile sample (`jdbc.profile_rows`, 1,000 rows, limited in the database query), and a run streams the table to landing in parts of `jdbc.chunk_rows` rows (100,000 by default; `PRISM_JDBC_CHUNK_ROWS` overrides it, 0 turns it off). Each part loads as its own run, one after another, so memory stays flat; a full snapshot closes keys missing from all of its parts once, at the end. For tables of millions of rows, run on the Spark engine.
+
+For UI development, run `python -m prism serve` in one terminal and `cd web; npm run dev` in another, then open http://localhost:5173 (Vite proxies `/api` to port 8000, or to `PRISM_PORT`). UI tests: `cd web; npm test`.
 
 ## Full setup (from week 2)
 ```bash
