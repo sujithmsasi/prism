@@ -211,7 +211,7 @@ def _current_state(con, spec: ObjectSpec, table: pa.Table, settings: Settings) -
     out = con.sql(f'SELECT {sel} FROM __dl QUALIFY row_number() OVER (PARTITION BY {key} ORDER BY "{loaded}" DESC) = 1'
                       ).to_arrow_table()
     con.unregister("__dl")
-    return _as_table(out)
+    return _utc(_as_table(out))
 
 
 def _as_table(result: Any) -> pa.Table:
@@ -268,9 +268,22 @@ def _clean(exc: BaseException) -> str:
 
 
 def _connect():
+    """DuckDB starts in the machine's time zone and returns timestamps in it; Iceberg stores UTC only."""
     duckdb = _duckdb()
     con = duckdb.connect(":memory:")
+    con.execute("SET TimeZone = 'UTC'")
     return con
+
+
+def _utc(table: pa.Table) -> pa.Table:
+    """Cast every timestamp-with-zone column to UTC (the same instants), whatever zone it came back in."""
+    fields = []
+    for f in table.schema:
+        if pa.types.is_timestamp(f.type) and f.type.tz and f.type.tz != "UTC":
+            f = f.with_type(pa.timestamp(f.type.unit, tz="UTC"))
+        fields.append(f)
+    schema = pa.schema(fields)
+    return table if schema == table.schema else table.cast(schema)
 
 
 def _lock(con) -> None:
@@ -303,7 +316,7 @@ def _build(settings: Settings, engine, spec: ModelSpec, depth: int = 0) -> dict[
             con.register(alias, table)
         _lock(con)
         try:
-            output = _as_table(con.sql(sql).to_arrow_table())
+            output = _utc(_as_table(con.sql(sql).to_arrow_table()))
         except duckdb.Error as exc:
             raise ModelError(f"SQL failed: {_clean(exc)}") from exc
         missing = [k for k in spec.key if k not in output.schema.names]

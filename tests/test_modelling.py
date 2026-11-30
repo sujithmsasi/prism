@@ -240,3 +240,29 @@ def test_model_api_round_trip(settings, tmp_path):
     assert client.get(f"{base}/m1/data").json()["total"] == 20
     assert client.get(f"{base}/nope").status_code == 404
     assert client.post(f"{base}/m1/publish").status_code == 409
+
+
+def test_run_writes_utc_when_duckdb_uses_a_local_time_zone(settings, monkeypatch):
+    """On a laptop DuckDB starts in the local zone and returns timestamps in it; Iceberg only takes UTC."""
+    import duckdb
+
+    real = duckdb.connect
+
+    def local_zone(*args, **kwargs):
+        con = real(*args, **kwargs)
+        con.execute("SET TimeZone = 'America/Chicago'")
+        return con
+
+    monkeypatch.setattr(duckdb, "connect", local_zone)
+    spec = {"domain": D, "model": "ts_model", "layer": "base",
+            "inputs": [{"ref": "gl_journal_line", "alias": "line"}],
+            "build": {"mode": "sql", "sql": "SELECT journal_id, line_number, updated_at, "
+                                            "updated_at + INTERVAL 1 DAY AS next_day FROM line"},
+            "key": ["journal_id", "line_number"]}
+    preview = modelling.preview(settings, D, spec)
+    types = {c["name"]: c["type"] for c in preview["columns"]}
+    assert types["updated_at"] == types["next_day"] == "timestamp[us, tz=UTC]"
+    modelling.save_model(settings, D, spec)
+    run = modelling.run_model(settings, D, "ts_model")
+    assert run["status"] == "passed", run
+    assert modelling.model_data(settings, D, "ts_model")["total"] == 20
