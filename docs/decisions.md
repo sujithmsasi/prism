@@ -256,6 +256,10 @@ Why: base and master are built as models (D50, D62), so the demo needs them on t
 `scripts/setup-spark.ps1` downloads a JDK 17 zip (Azul Zulu by default, Temurin with `-Vendor temurin`; vendor APIs and download sites only, SHA-256 checked), winutils.exe and hadoop.dll, and the Iceberg runtime jar (SHA-1 checked) into `%USERPROFILE%\tools`, installs the `spark` extra, and writes `JAVA_HOME`, `HADOOP_HOME` and `PRISM_SPARK_JARS` to `.env`. The Spark engine takes those from `.env` when the terminal has not set them, and also when the terminal's `JAVA_HOME` is older than Java 17; it puts `JAVA_HOME\bin` (and on Windows `HADOOP_HOME\bin`) first on the server's PATH. `prism engines` names the Java it found and why it is not enough ("Only Java 11 found", "JAVA_HOME points to Java 11"). It needs no admin rights, uses the Windows proxy and sign-in by default (`-Proxy` to override), skips what is in place, and takes files downloaded by hand when downloads are blocked.
 Why: the organisation laptop has only a system Java 11 and per-window variables were easy to forget; Zulu matches the vendor already approved there.
 
+## D68. winutils.exe and hadoop.dll are committed under tools/hadoop/bin
+The two Windows Hadoop helpers (Hadoop 3.3.6, 64-bit) are committed unchanged, with their source repository, commit, SHA-256 and the Apache-2.0 licence note in `tools/hadoop/README.md`; `.gitattributes` marks `.exe` and `.dll` as binary. `setup-spark.ps1` copies them to `%USERPROFILE%\tools\hadoop\bin` and checks the SHA-256; `-DownloadHadoop` fetches them from the pinned commit instead. They are not renamed or repacked.
+Why: the organisation network may block the download; committing them openly, with their origin and checksums, keeps them auditable. They are community builds, so the organisation's policy on them still applies.
+
 ## Open
 - Where Spark runs: locally in-process (D64); Glue or EMR Serverless for AWS (D47). CLAUDE.md's engine line still names SDP; D63 and D64 chose our own runner on MERGE
 - LLM provider: config chooses (D29); `anthropic` on the personal machine, `bedrock` on the organisation laptop

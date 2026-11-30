@@ -1,4 +1,4 @@
-# One-time set-up of the Spark engine on Windows, without admin rights (D64, D67).
+# One-time set-up of the Spark engine on Windows, without admin rights (D64, D67, D68).
 #
 #   cd <your prism clone>
 #   .venv\Scripts\Activate.ps1
@@ -8,7 +8,8 @@
 # It downloads into %USERPROFILE%\tools (user folders only, nothing system-wide, nothing in the registry):
 #   - a Java 17 JDK .zip from the vendor's own site, SHA-256 checked: Azul Zulu by default (api.azul.com,
 #     cdn.azul.com), or Eclipse Temurin with -Vendor temurin (api.adoptium.net, github.com/adoptium)
-#   - winutils.exe and hadoop.dll for Hadoop 3.x (what Spark needs to write files on Windows)
+#   - winutils.exe and hadoop.dll for Hadoop 3.3.6 (what Spark needs to write files on Windows), copied from the
+#     repo's tools\hadoop\bin (see tools\hadoop\README.md), SHA-256 checked; -DownloadHadoop fetches them instead
 #   - the Iceberg Spark runtime jar (from Maven Central or your mirror, SHA-1 checked)
 # then runs pip install -e ".[spark]" in the active venv and writes JAVA_HOME, HADOOP_HOME and PRISM_SPARK_JARS
 # to .env, so `python -m prism serve` finds Spark in any new window. A system Java 11 can stay installed.
@@ -16,7 +17,7 @@
 #
 # Downloads blocked? Fetch the files in a browser and point at them:
 #   .\scripts\setup-spark.ps1 -JdkZip C:\Downloads\zulu17.54.21-ca-jdk17.0.13-win_x64.zip `
-#       -JarPath C:\Downloads\iceberg-spark-runtime-4.1_2.13-1.11.0.jar -WinutilsDir C:\Downloads\hadoop-bin
+#       -JarPath C:\Downloads\iceberg-spark-runtime-4.1_2.13-1.11.0.jar
 [CmdletBinding()]
 param(
     [string]$Tools = (Join-Path $env:USERPROFILE "tools"),
@@ -26,8 +27,9 @@ param(
     [string]$Vendor = "zulu",                 # zulu (Azul Zulu, like a Zulu 11 already on the laptop) or temurin
     [string]$JdkZip = "",                     # a JDK 17 .zip (Zulu or Temurin) downloaded by hand
     [string]$JarPath = "",                    # the Iceberg runtime jar downloaded by hand
-    [string]$WinutilsDir = "",                # a folder with winutils.exe and hadoop.dll downloaded by hand
-    [string]$WinutilsUrl = "https://raw.githubusercontent.com/cdarlint/winutils/master/hadoop-3.3.6/bin",
+    [string]$WinutilsDir = "",                # a folder with your own winutils.exe and hadoop.dll
+    [switch]$DownloadHadoop,                  # download them (pinned commit) instead of copying the repo's copies
+    [string]$WinutilsUrl = "https://raw.githubusercontent.com/cdarlint/winutils/7386986d5d8a079b5cd4464f4599766dd27e7d13/hadoop-3.3.6/bin",
     [string]$MavenRepo = "https://repo1.maven.org/maven2",   # or your Artifactory / Nexus mirror of Maven Central
     [string]$IcebergVersion = "1.11.0",
     [string]$SparkScala = "4.1_2.13",
@@ -170,6 +172,12 @@ Step "Hadoop winutils"
 $HadoopHome = Join-Path $Tools "hadoop"
 $hbin = Join-Path $HadoopHome "bin"
 New-Item -ItemType Directory -Force -Path $hbin | Out-Null
+# The SHA-256 of the files in tools\hadoop\bin (tools\hadoop\README.md): checked for the repo copy and a download
+$HadoopSha256 = @{
+    "winutils.exe" = "496A591EB1E67DF2A620F710D529BA6DDFE1C19149E6647CC4E320BB0EFD8553"
+    "hadoop.dll"   = "D7AB36A68518748CEF142BE2DA5069B4C763C2CD764C1D2E6AC48C7200405BE3"
+}
+$repoBin = Join-Path $Repo "tools\hadoop\bin"
 foreach ($f in "winutils.exe", "hadoop.dll") {
     $target = Join-Path $hbin $f
     if (Test-Path $target) { Say "   already there: $target" "Green"; continue }
@@ -177,11 +185,18 @@ foreach ($f in "winutils.exe", "hadoop.dll") {
         $src = Join-Path $WinutilsDir $f
         if (-not (Test-Path $src)) { throw "$f not found in -WinutilsDir $WinutilsDir" }
         Copy-Item $src $target
-    } else {
-        Download "$WinutilsUrl/$f" $target
+        Say "   copied your $f; SHA256 $((Get-FileHash -Algorithm SHA256 $target).Hash)"
+        continue
     }
-    # The community builds publish no checksums: print it, so it can be compared or recorded
-    Say "   $f SHA256 $((Get-FileHash -Algorithm SHA256 $target).Hash)"
+    if ($DownloadHadoop) {
+        Download "$WinutilsUrl/$f" $target
+    } else {
+        $src = Join-Path $repoBin $f
+        if (-not (Test-Path $src)) { throw "$src is missing: pull the repo again, or use -DownloadHadoop or -WinutilsDir." }
+        Copy-Item $src $target
+        Say "   copied from $repoBin"
+    }
+    Assert-Hash $target $HadoopSha256[$f] "SHA256"
 }
 
 # 3. Iceberg Spark runtime jar ---------------------------------------------------------------------------

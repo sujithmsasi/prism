@@ -17,19 +17,19 @@ python -m prism serve                       # any new window works from now on
 `setup-spark.ps1` does everything in the table below, under `%USERPROFILE%\tools`, and skips what is already there:
 
 - **Java 17 JDK**: Azul Zulu 17 by default (the same vendor as a Zulu 11 already installed), or `-Vendor temurin`. It asks the vendor's own API for the latest .zip (api.azul.com or api.adoptium.net), downloads it from the vendor's site (cdn.azul.com, or Adoptium's GitHub releases) and checks its SHA-256 against the checksum the vendor publishes. Both are free, TCK-certified OpenJDK builds. Oracle's own JDK 17 is not used: its licence changed in 2024 and it has no zip API; any JDK 17 zip works with `-JdkZip`.
-- **winutils.exe and hadoop.dll** (Hadoop 3.3.6 build from the community winutils repository; change with `-WinutilsUrl`). No checksums are published, so the script prints their SHA-256 for the record. If a policy blocks these binaries, keep the local engine for the demo.
+- **winutils.exe and hadoop.dll**: copied from the repo's `tools/hadoop/bin` (Hadoop 3.3.6, committed unchanged from the community winutils repository at a pinned commit; source, licence and SHA-256 in `tools/hadoop/README.md`) and checked against those SHA-256 values. `-DownloadHadoop` downloads the same files from that commit instead; `-WinutilsDir` takes your own copies. They are community builds, not Apache releases: if a policy blocks them, keep the local engine for the demo.
 - **Iceberg Spark runtime jar** from Maven Central (or your mirror with `-MavenRepo`), checked against Maven's published SHA-1.
 - **PySpark**: `pip install -e ".[spark]"` in the active venv (`-SkipPip` to leave it out; pip uses `-Proxy` too).
 - **.env**: writes `JAVA_HOME`, `HADOOP_HOME` and `PRISM_SPARK_JARS`, which prism reads at start, so neither `spark-env.ps1` nor a system-wide variable is needed. A `JAVA_HOME` set in the terminal wins, unless it points to Java older than 17 (for example a system-wide Java 11).
 
-Proxy: the script uses the Windows proxy with your Windows sign-in by default; `-Proxy` and `-ProxyCredential (Get-Credential)` override it. When downloads are blocked, fetch the files in a browser and pass them: `-JdkZip <zip>`, `-JarPath <jar>`, `-WinutilsDir <folder with both files>`.
+Proxy: the script uses the Windows proxy with your Windows sign-in by default; `-Proxy` and `-ProxyCredential (Get-Credential)` override it. When downloads are blocked, fetch the files in a browser and pass them: `-JdkZip <zip>`, `-JarPath <jar>` (winutils comes from the repo, so it needs no download).
 
 ## What to download (by hand, if you do not use the script)
 
 | What | Where to get it | Put it in | Size |
 | --- | --- | --- | --- |
 | Java 17 JDK, **.zip** (not .msi) | Eclipse Temurin 17, Windows x64, package "JDK", file type ".zip" (adoptium.net). Java 21 works too. | `%USERPROFILE%\tools\jdk-17.0.x+y` (unzip; the folder has `bin\java.exe`) | ~190 MB |
-| `winutils.exe` and `hadoop.dll` | A community winutils repository on GitHub, the build for Hadoop 3.4 (3.3.x builds also work). Only these two files are needed. | `%USERPROFILE%\tools\hadoop\bin` | ~1 MB |
+| `winutils.exe` and `hadoop.dll` | In this repo: `tools/hadoop/bin` (Hadoop 3.3.6; see `tools/hadoop/README.md`). Only these two files are needed. | `%USERPROFILE%\tools\hadoop\bin` | ~1 MB |
 | PySpark 4.1 | `pip install -e ".[spark]"` in the prism virtual environment | the venv | ~450 MB |
 | Iceberg Spark runtime | Downloaded by Spark from Maven Central on the first run. Behind a proxy that blocks this, download `org/apache/iceberg/iceberg-spark-runtime-4.1_2.13/1.11.0/iceberg-spark-runtime-4.1_2.13-1.11.0.jar` from Maven Central by hand. | `%USERPROFILE%\tools\jars` | 48 MB |
 
