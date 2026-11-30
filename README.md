@@ -100,6 +100,12 @@ Full demo path (about five minutes):
 7. Run Sample 4 (bad data): stopped at staging; the Tests tab lists the failing rows.
 8. Onboard a new object: click "Onboard a source object", then "Use the synthetic payout sample" (or upload a synthetic CSV). Review the profile, click "Draft with AI and open the editor", Approve, Publish version 1, then "Go to the object and run" and Run now.
 
+Base and master models (about three minutes, after Sample 1 has run):
+1. Click "Models: base and master" in the sidebar. Two example models are listed: `settlement_entry` (Adyen entries joined to the currency table, built visually) and `gl_journal_entry` (three JDBC tables, built in SQL).
+2. Open `settlement_entry` and click "Preview and test": the Adyen input reads its datalake data, the currency input a synthetic sample (it has no data yet). See the join warning, the tests and the rows.
+3. Click "Run locally": the Iceberg table `base.settlement_entry` is built; the Runs card shows it.
+4. Click "New model", name it, add `gl_journal_line`, `gl_account` and `cost_center`, then either click "Suggest joins and columns" on the Visual tab, or open "Ask the agent", pick a skill, write what the table should hold and click "Generate requirements and SQL". Apply, preview, Save draft, Publish, Run locally.
+
 "Reset local data" (the ⋯ menu) clears `landing/`, `warehouse/`, drafts and versions published from the UI, so the demo starts again from version 1. It keeps `settings.local.yaml` and `.env`.
 
 For UI development, run `python -m prism serve` in one terminal and `cd web; npm run dev` in another, then open http://localhost:5173 (Vite proxies `/api` to port 8000). UI tests: `cd web; npm test`.
@@ -121,7 +127,7 @@ prism/api/              FastAPI (thin); serves the built UI too
 prism/mcp/              MCP server (thin)
 prism/agents/onboard/   onboard agent and skill loader
 web/                    React app
-specs/                  one YAML per object
+specs/                  one YAML per object; specs/<domain>/models/ holds base and master model specs
 skills/                 playbooks the agent loads by rule
 db/migrations/          Alembic
 data/synthetic/         generator and fixtures

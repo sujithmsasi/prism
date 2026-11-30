@@ -9,7 +9,9 @@ export type Route =
   | { page: "object"; domain: string; object: string; tab: string }
   | { page: "edit"; domain: string; object: string; event: string | null }
   | { page: "onboard"; domain: string }
-  | { page: "settings"; section: string };
+  | { page: "settings"; section: string }
+  | { page: "models"; domain: string }
+  | { page: "model"; domain: string; model: string };
 
 export function parseRoute(hash: string): Route {
   const [path, query = ""] = hash.replace(/^#/, "").split("?");
@@ -21,6 +23,8 @@ export function parseRoute(hash: string): Route {
   }
   if (parts[0] === "domains" && parts[1]) return { page: "domain", domain: parts[1] };
   if (parts[0] === "onboard" && parts[1]) return { page: "onboard", domain: parts[1] };
+  if (parts[0] === "models" && parts[1] && parts[2]) return { page: "model", domain: parts[1], model: parts[2] };
+  if (parts[0] === "models" && parts[1]) return { page: "models", domain: parts[1] };
   if (parts[0] === "objects" && parts[1] && parts[2]) {
     if (parts[3] === "edit") {
       return { page: "edit", domain: parts[1], object: parts[2], event: params.get("event") };
@@ -46,6 +50,8 @@ export const href = {
   edit: (d: string, o: string, event?: string) =>
     `#/objects/${d}/${o}/edit${event ? `?event=${encodeURIComponent(event)}` : ""}`,
   settings: (section = "llm") => `#/settings/${section}`,
+  models: (d: string) => `#/models/${d}`,
+  model: (d: string, m: string) => `#/models/${d}/${m}`,
 };
 
 export function useRoute(): Route {

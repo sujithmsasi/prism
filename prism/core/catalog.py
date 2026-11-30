@@ -98,8 +98,8 @@ def baseline_paths(settings: Settings, domain: str) -> dict[str, Path]:
     folder = settings.specs / domain
     paths: dict[str, Path] = {}
     for p in sorted(folder.glob("*.yaml")) + sorted(folder.glob("*/*.yaml")):
-        if p.name.startswith("_") or p.parent.name.startswith("_"):
-            continue
+        if p.name.startswith("_") or p.parent.name.startswith("_") or p.parent.name == "models":
+            continue  # models/ holds model specs (D44), not source objects
         if p.stem in paths:
             raise ValueError(f"object {domain}.{p.stem} is defined twice: {paths[p.stem]} and {p}")
         paths[p.stem] = p

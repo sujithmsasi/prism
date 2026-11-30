@@ -17,7 +17,7 @@ Goal: in four weeks, prove that one declarative spec takes an Adyen Settlement d
 | `finance_accounting` domain | Other domains (the UI can create them; only this one is tested) |
 | Adyen Settlement details report, CSV | Other Adyen reports |
 | File connector (local folder, S3 prefix later) | API, CDC and event connectors |
-| Landing, staging, datalake, base | Master and mart |
+| Landing, staging, datalake, base (base from one or more objects, D44) | Master (allowed by the model spec, D44) and mart |
 | End-of-day tier | Intraday and near real-time |
 | Generated tests, reconciliation, schema-change check | Full DQ rule library |
 | React UI, FastAPI, MCP server, one onboard agent | More agents |
@@ -206,6 +206,24 @@ Each week ends at a gate; week 2 starts only when the CLI run reconciles. The UI
 
 ### If a week runs late
 Cut in this order, and record each cut in `docs/decisions.md`: the `github_pr` store (keep `local_git`); breaking-change impact detail (keep the label and the confirmation); MCP tools the demo does not use (`search_catalog`, `get_lineage`, `preview_data`); the Playwright smoke test (keep Vitest); "Ask PRISM". The form editor, the wizard without AI and the agent draft are not cut.
+
+## Model designer: base and master from several objects (D44 to D46)
+Onboarding ends at the datalake: one delivered file or table becomes one source object. Base and master are built on a separate page, **Models** (`#/models/:domain`), from one or more catalog objects, and are defined by a model spec instead of an object spec. This builds on the layer split planned in PR 6 (D37 to D39) and is the first slice of it.
+
+**Model spec (D44).** YAML under `specs/<domain>/models/<model>.yaml` (examples in the repo) or saved from the UI to the local store `warehouse/_prism/models/` (drafts and published versions, like D27). Validated by Pydantic in `prism/core/model_spec.py`:
+- `model`, `layer` (`base` or `master`), `description`, `owner`
+- `inputs`: catalog objects (or other models) by name, each with an alias; the alias is the table name in SQL
+- `build`, either `mapping` (primary input, joins with key pairs and join type, filters, target columns as SQL expressions) or `sql` (one SELECT over the aliases). A mapping compiles to SQL; "Edit as SQL" is one-way.
+- `key`, `history` (`scd1` for now), `tests` (generated `key_unique`, `key_not_null`, `row_counts`; business rules as SQL boolean expressions over the output, which may now use any SQL expression the engine runs)
+- `agent` (optional): the skill, prompt, requirements and rationale the agent produced, kept for review
+
+**The page.** 1 Target (name, layer, description) → 2 Inputs (search the catalog by system, add objects to a tray; each shows columns, key and whether it has loaded data) → 3 Build, in one of three tabs: Visual (joins with suggested key pairs, filters, a column grid), SQL (editor with the aliases and their columns), Ask the agent (pick a skill, write a prompt, Generate: the agent returns requirements, SQL, key and rules for review, and Apply copies them into the spec) → 4 Preview and tests (row counts per input and output, first 50 rows, warnings for unmatched rows, fan-out and duplicate keys, and the test results) → Save draft, Publish, Run locally.
+
+**Local engine (D45).** DuckDB, in memory, runs the model SQL over Arrow tables. Each input is the current state of the object: its datalake rows, latest row per key. An object with no loaded data (for example the `jdbc` tables, which do not run yet) uses a seeded synthetic sample made from its spec, so joins on id columns match; the page labels which inputs are synthetic. SQL must be a single SELECT, checked by DuckDB's parser, and the connection has file and network access turned off. Preview writes nothing. Run locally rebuilds the Iceberg table `base.<model>` (or `master.<model>`) in full, keeps `created_ts` for keys it already had, and records the run. The SQL is kept engine-neutral (standard joins, CASE, COALESCE, window functions) so the Spark engine can run the same spec later; incremental MERGE comes with that engine.
+
+**Agent skills (D46).** A skill is a markdown file under `prism/core/model_skills/` with a name, a title, the layers it fits and the instructions given to the model: conform and join, latest record per key, reconcile two sources, master golden record. The agent gets the inputs' columns, types, keys, descriptions and a few synthetic sample rows, the skill and the prompt. Core runs its SQL on the inputs and sends errors back (at most three tries). Without an LLM connection the page offers the rule-based suggestion (join on matching key and id columns, all columns of the primary input), with a notice.
+
+**Not in this slice.** Master tables are allowed by the spec (`layer: master`, inputs may be models) but are a scope change in CLAUDE.md; mart; column-level lineage (needs `sqlglot`); model runs triggered by input loads; SCD2.
 
 ## Moving to another organisation's repo
 1. Run `make scrub` and fix everything it reports.

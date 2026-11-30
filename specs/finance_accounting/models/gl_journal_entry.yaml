@@ -1,0 +1,50 @@
+spec_version: 1
+domain: finance_accounting
+model: gl_journal_entry
+layer: base
+description: Posted journal lines with their header and account, one row per journal line.
+owner: domain owner
+inputs:
+- ref: gl_journal_line
+  alias: line
+  kind: object
+- ref: gl_journal_header
+  alias: hdr
+  kind: object
+- ref: gl_account
+  alias: acct
+  kind: object
+build:
+  mode: sql
+  sql: |-
+    SELECT
+      line.journal_id,
+      line.line_number,
+      hdr.legal_entity_id,
+      hdr.period_id,
+      hdr.posting_date,
+      hdr.journal_source,
+      acct.account_code,
+      acct.account_name,
+      acct.account_type,
+      line.currency_code,
+      COALESCE(line.debit_amount, 0) AS debit_amount,
+      COALESCE(line.credit_amount, 0) AS credit_amount,
+      COALESCE(line.debit_amount, 0) - COALESCE(line.credit_amount, 0) AS signed_amount
+    FROM line
+    JOIN hdr ON hdr.journal_id = line.journal_id
+    LEFT JOIN acct ON acct.account_id = line.account_id
+key:
+- journal_id
+- line_number
+history: scd1
+tests:
+  generated:
+  - key_unique
+  - key_not_null
+  - row_counts
+  business:
+  - name: account_found
+    rule: account_code IS NOT NULL
+    description: Every line points at a known account.
+    status: to_confirm

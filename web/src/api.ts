@@ -417,6 +417,153 @@ export interface SpecPreview {
   change: ChangeClass | null;
 }
 
+
+// Models: base and master built from several objects (D44 to D46) --------------------------------
+
+export interface ModelInput {
+  ref: string;
+  alias: string;
+  kind: "object" | "model";
+}
+
+export interface JoinKey {
+  left: string;
+  right: string;
+}
+
+export interface ModelJoin {
+  input: string;
+  how: "left" | "inner";
+  on: JoinKey[];
+}
+
+export interface TargetColumn {
+  name: string;
+  expr: string;
+  description?: string | null;
+}
+
+export interface ModelMapping {
+  primary: string;
+  joins: ModelJoin[];
+  filters: string[];
+  columns: TargetColumn[];
+}
+
+export interface ModelRule {
+  name: string;
+  rule: string;
+  description?: string | null;
+  status: "active" | "to_confirm";
+}
+
+export interface ModelSpec {
+  spec_version?: number;
+  domain: string;
+  model: string;
+  layer: "base" | "master";
+  description?: string | null;
+  owner: string;
+  inputs: ModelInput[];
+  build: { mode: "mapping" | "sql"; mapping?: ModelMapping | null; sql?: string | null };
+  key: string[];
+  history?: string;
+  tests: { generated: string[]; business: ModelRule[] };
+  agent?: { skill?: string | null; prompt?: string | null; requirements: string[]; rationale: string[] } | null;
+}
+
+export interface ModelRun {
+  run_id: string;
+  started: string;
+  finished: string;
+  status: "passed" | "failed";
+  message: string;
+  table: string;
+  rows_out: number;
+  spec_status: string;
+  inputs: { alias: string; ref: string; rows: number; source: string }[];
+  tests: { name: string; status: string; message: string }[];
+}
+
+export interface ModelListItem {
+  model: string;
+  layer: string;
+  description?: string | null;
+  status: "draft" | "published" | "baseline";
+  inputs: string[];
+  mode: string;
+  key: string[];
+  last_run: ModelRun | null;
+}
+
+export interface ModelDetail {
+  spec: ModelSpec;
+  status: "draft" | "published" | "baseline";
+  yaml: string;
+  sql: string;
+  runs: ModelRun[];
+  has_published: boolean;
+}
+
+export interface PickableInput {
+  ref: string;
+  kind: "object" | "model";
+  system: string;
+  connector: string;
+  group?: string | null;
+  description?: string | null;
+  key: string[];
+  columns: { name: string; type: string; description?: string | null }[];
+  data: string;
+}
+
+export interface ModelTestResult {
+  name: string;
+  kind: "generated" | "business";
+  status: "passed" | "failed" | "warned" | "error";
+  failed_rows: number;
+  message: string;
+  rule?: string;
+  samples: Record<string, unknown>[];
+}
+
+export interface ModelFieldError {
+  path: string;
+  message: string;
+}
+
+export interface ModelPreview {
+  ok: boolean;
+  errors: ModelFieldError[];
+  error: string | null;
+  sql?: string;
+  inputs?: { alias: string; ref: string; kind: string; rows: number; source: string; columns: string[] }[];
+  columns?: { name: string; type: string }[];
+  rows?: Record<string, unknown>[];
+  row_count?: number;
+  warnings?: { kind: string; input: string; message: string }[];
+  tests?: ModelTestResult[];
+  yaml?: string;
+}
+
+export interface ModelSkill {
+  name: string;
+  title: string;
+  layers: string[];
+  description: string;
+  instructions: string;
+}
+
+export interface ModelAgentResult {
+  spec: ModelSpec;
+  drafter: "ai" | "rules";
+  notice: string | null;
+  preview: ModelPreview;
+  tries: number;
+  model: string;
+  provider: string;
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, {
     ...init,
@@ -438,6 +585,32 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 const obj = (domain: string, name: string) => `/api/objects/${domain}/${name}`;
 
 export const api = {
+  models: (domain: string) => request<ModelListItem[]>(`/api/domains/${domain}/models`),
+  modelInputs: (domain: string) =>
+    request<{ objects: PickableInput[]; models: PickableInput[] }>(`/api/domains/${domain}/model-inputs`),
+  modelSkills: () => request<ModelSkill[]>("/api/model-skills"),
+  model: (domain: string, model: string) => request<ModelDetail>(`/api/domains/${domain}/models/${model}`),
+  saveModel: (domain: string, model: string, spec: ModelSpec) =>
+    request<ModelDetail>(`/api/domains/${domain}/models/${model}`, { method: "PUT", body: JSON.stringify({ spec }) }),
+  publishModel: (domain: string, model: string) =>
+    request<ModelDetail>(`/api/domains/${domain}/models/${model}/publish`, { method: "POST" }),
+  discardModelDraft: (domain: string, model: string) =>
+    request<{ detail: ModelDetail | null }>(`/api/domains/${domain}/models/${model}/draft`, { method: "DELETE" }),
+  runModel: (domain: string, model: string) =>
+    request<ModelRun>(`/api/domains/${domain}/models/${model}/run`, { method: "POST" }),
+  modelData: (domain: string, model: string) =>
+    request<Omit<DataPreview, "layer">>(`/api/domains/${domain}/models/${model}/data`),
+  previewModel: (domain: string, spec: ModelSpec) =>
+    request<ModelPreview>(`/api/domains/${domain}/models/preview`, { method: "POST", body: JSON.stringify({ spec }) }),
+  suggestModel: (domain: string, body: { model: string; layer: string; inputs: Partial<ModelInput>[] }) =>
+    request<{ spec: ModelSpec; notes: string[] }>(`/api/domains/${domain}/models/suggest`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  agentDraft: (
+    domain: string,
+    body: { model: string; layer: string; inputs: Partial<ModelInput>[]; skill: string; prompt: string },
+  ) => request<ModelAgentResult>(`/api/domains/${domain}/models/agent`, { method: "POST", body: JSON.stringify(body) }),
   domains: () => request<DomainListItem[]>("/api/domains"),
   health: () => request<{ status: string; engine: string }>("/api/health"),
   domain: (domain: string) => request<DomainOverview>(`/api/domains/${domain}`),
