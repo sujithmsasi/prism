@@ -79,7 +79,7 @@ def spec_type(db_type: str) -> str | None:
         if scale == 0 and t.startswith("number") and precision <= 18:
             return "bigint"
         return f"decimal({precision},{min(scale, precision)})"
-    if t in ("decimal", "numeric", "money", "smallmoney"):
+    if t in ("decimal", "numeric", "money", "smallmoney", "number"):
         return "decimal(18,2)" if "money" in t else "decimal(38,10)"
     if t.startswith(("bool", "bit")):
         return "boolean"

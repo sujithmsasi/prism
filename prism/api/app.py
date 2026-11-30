@@ -91,16 +91,19 @@ class DomainCreate(BaseModel):
 
 class ConnectionSave(BaseModel):
     url: str | None = None  # empty clears it; never returned
+    details: dict[str, Any] | None = None  # or form fields: db_type, host, port, database, auth, username, password, options
 
 
 class ConnectionTest(BaseModel):
     url: str | None = None  # an unsaved URL from the form; omitted tests the saved connection
+    details: dict[str, Any] | None = None
 
 
 class SystemCreate(BaseModel):
     name: str
     description: str | None = None
     url: str | None = None
+    details: dict[str, Any] | None = None
     use_sample: bool = False
 
 
@@ -320,7 +323,15 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
     @app.post("/api/domains/{domain}/systems")
     def add_system(request: Request, domain: str, req: SystemCreate) -> dict[str, Any]:
         return source_call(jdbc_source.add_system, domain, req.name, req.description, req.url, req.use_sample,
-                           request=request)
+                           details=req.details, request=request)
+
+    @app.get("/api/connectors/database-types")
+    def database_types() -> list[dict[str, Any]]:
+        return jdbc_source.database_types()
+
+    @app.post("/api/connectors/test")
+    def test_new_connection(request: Request, req: ConnectionTest) -> dict[str, Any]:
+        return source_call(jdbc_source.test_new_connection, req.url, req.details, request=request)
 
     @app.get("/api/domains/{domain}/systems/{system}/connection")
     def connection(domain: str, system: str) -> dict[str, Any]:
@@ -328,7 +339,7 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
 
     @app.put("/api/domains/{domain}/systems/{system}/connection")
     def save_connection(request: Request, domain: str, system: str, req: ConnectionSave) -> dict[str, Any]:
-        return source_call(jdbc_source.save_connection, domain, system, req.url, request=request)
+        return source_call(jdbc_source.save_connection, domain, system, req.url, req.details, request=request)
 
     @app.post("/api/domains/{domain}/systems/{system}/connection/sample")
     def use_sample_db(request: Request, domain: str, system: str) -> dict[str, Any]:
@@ -336,7 +347,7 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
 
     @app.post("/api/domains/{domain}/systems/{system}/connection/test")
     def test_connection(domain: str, system: str, req: ConnectionTest) -> dict[str, Any]:
-        return source_call(jdbc_source.test_connection, domain, system, req.url)
+        return source_call(jdbc_source.test_connection, domain, system, req.url, req.details)
 
     @app.post("/api/domains/{domain}/systems/{system}/connection/sample-changes")
     def sample_changes(request: Request, domain: str, system: str) -> dict[str, Any]:
