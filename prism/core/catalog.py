@@ -285,6 +285,10 @@ def object_versions(settings: Settings, domain: str, obj: str) -> list[dict[str,
 def start_draft(settings: Settings, domain: str, obj: str, source_event: str | None = None) -> dict[str, Any]:
     load_domain(settings, domain)
     existing = lifecycle.open_draft(settings, domain, obj) if _safe_name(obj) else None
+    if existing and source_event and _untouched(existing) and existing.get("source_event") != source_event:
+        # The editor was opened and left without edits; reviewing a schema change replaces that draft.
+        lifecycle.discard_draft(settings, existing["id"])
+        existing = None
     if existing:
         return existing
     spec = load_object(settings, domain, obj)
@@ -296,6 +300,12 @@ def start_draft(settings: Settings, domain: str, obj: str, source_event: str | N
         return lifecycle.create_draft(settings, domain, obj, data, spec, source="schema_change",
                                       source_event=source_event)
     return lifecycle.create_draft(settings, domain, obj, spec.model_dump(mode="json"), spec)
+
+
+def _untouched(draft: dict[str, Any]) -> bool:
+    """An unapproved edit draft that still equals the live spec."""
+    return (draft.get("status") == lifecycle.DRAFT and draft.get("source") == "edit"
+            and (draft.get("change") or {}).get("kind") == "none")
 
 
 def _draft_target(settings: Settings, draft_id: str) -> tuple[dict[str, Any], ObjectSpec | None]:

@@ -100,3 +100,30 @@ def test_api_lifecycle(client):
     assert "edited in the UI" in detail["yaml"]
     assert client.get("/api/drafts/000000000000").status_code == 404
     assert client.delete(f"/api/drafts/{draft['id']}").status_code == 409
+
+
+def test_schema_change_review_replaces_an_untouched_draft(settings):
+    """Opening the editor leaves an unchanged draft; "Review in spec editor" must still add the new column."""
+    spec = catalog.load_object(settings, D, O)
+    idle = catalog.start_draft(settings, D, O)  # the editor was opened and left without edits
+    assert idle["change"]["kind"] == "none"
+    catalog.run_object(settings, spec, sample="clean")
+    catalog.run_object(settings, spec, sample="extra_column")
+    event = catalog.schema_events_for(settings, spec)[0]
+
+    draft = catalog.start_draft(settings, D, O, source_event=event["batch_id"])
+    assert draft["id"] != idle["id"] and draft["source_event"] == event["batch_id"]
+    assert draft["spec"]["columns"][-1]["name"] == "acquirer_reference"
+    assert lifecycle.get_draft(settings, idle["id"])["status"] == "discarded"
+
+
+def test_schema_change_review_keeps_a_draft_with_edits(settings):
+    spec = catalog.load_object(settings, D, O)
+    edited = catalog.start_draft(settings, D, O)
+    data = dict(edited["spec"], description="edited by a person")
+    edited = catalog.save_draft(settings, edited["id"], data)
+    catalog.run_object(settings, spec, sample="clean")
+    catalog.run_object(settings, spec, sample="extra_column")
+    event = catalog.schema_events_for(settings, spec)[0]
+
+    assert catalog.start_draft(settings, D, O, source_event=event["batch_id"])["id"] == edited["id"]
