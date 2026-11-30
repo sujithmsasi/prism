@@ -151,6 +151,17 @@ Not done yet: bulk actions on the objects table, the Settings tab of a source sy
 `data/synthetic/catalog_seed.py` generates the specs of three example systems with generic names: `jdbc_extract_system` (25 tables in schemas gl, ap, ar and ref), `eft_files` (8 full-load files) and `cdc_feed` (1 change feed). They are committed under `specs/finance_accounting/<system>/`, generated, never hand-edited; a test checks they match the generator. They have no data and never run.
 Why: the grouping, filters and search only make sense with more than one system and more than a handful of objects; real system names stay out of the repo.
 
+## D44. Domain onboarding from the UI, saved in the local store
+"New domain" creates a domain spec (name, owner, description, and the new optional `steward`, `classification` (public, internal, confidential, restricted) and `tags`) with its source systems. Blank landing folders default to `landing/<domain>/<system>/` and blank JDBC connection secrets to `PRISM_<SYSTEM>_URL`. It is validated by `DomainSpec`, previewed as YAML, and written to `warehouse/_prism/domains/<domain>.yaml` (`prism/core/domain_store.py`, `prism/core/domains.py`). Repo domains (`specs/<domain>/_domain.yaml`) win on a name clash, stay read-only in the UI and change by pull request. Only a UI-created domain with no objects or open drafts can be deleted. "Reset local data" removes UI domains like every other local change. The home page (`GET /api/portfolio`) shows one card per domain instead of opening the first one.
+Why: the demo needs to show a new domain end to end without editing files, and the local store keeps the repo specs as the reviewed source of truth.
+
+## D45. Demo sign-in, not an identity provider
+A sign-in page gates the UI. Users and roles (admin, engineer, steward, viewer) come from `auth.users` in config; all share one demo password from `PRISM_DEMO_PASSWORD` ("prism" when unset, and then shown as a hint). The session is an HttpOnly cookie signed with HMAC-SHA256 (`PRISM_SESSION_SECRET`, or a random key per process). The API stays open by default so the CLI, tests and other front ends are unaffected; `auth.enforce_api: true` makes it refuse requests without a session. The signed-in name becomes the draft author (replacing `PRISM_APPROVER`, which remains the fallback). Roles are shown but not enforced yet. SSO is shown as "not configured". No new dependencies.
+Why: an enterprise-style demo needs a sign-in and named actors; a real deployment puts the organisation's SSO (OIDC) in front of the app instead.
+
+## D46. Activity log
+`GET /api/activity` (`prism/core/activity.py`) merges sign-ins, sign-outs and domain changes (appended to `warehouse/_prism/activity.jsonl`) with pipeline runs from the ledger and drafts from the draft store, newest first, filterable by kind. Runs and drafts are read in place, not copied.
+
 ## Open
 - Where Spark runs (Docker or a cloud sandbox); the Spark/SDP engine follows the local engine (D19)
 - LLM provider: config chooses (D29); `anthropic` on the personal machine, `bedrock` on the organisation laptop
@@ -158,5 +169,5 @@ Why: the grouping, filters and search only make sense with more than one system 
 - Payout-balance rule: confirm on the first realistic sample
 - Editor dependencies: approved; Tailwind, shadcn/ui, TanStack Query and TanStack Table are in (D26); React Hook Form, React Flow, Monaco and openapi-typescript come with week 3
 - Raw YAML editing in the UI: read-only preview for now
-- Approver identity with no logins: display name from an env var
+- Role-based permissions: roles are shown (D45) but not enforced
 - Sample upload size limit, and how long samples are kept

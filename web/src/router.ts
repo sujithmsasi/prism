@@ -9,12 +9,16 @@ export type Route =
   | { page: "object"; domain: string; object: string; tab: string }
   | { page: "edit"; domain: string; object: string; event: string | null }
   | { page: "onboard"; domain: string }
-  | { page: "settings"; section: string };
+  | { page: "settings"; section: string }
+  | { page: "new-domain" }
+  | { page: "activity"; kind: string | null };
 
 export function parseRoute(hash: string): Route {
   const [path, query = ""] = hash.replace(/^#/, "").split("?");
   const parts = path.split("/").filter(Boolean).map(decodeURIComponent);
   const params = new URLSearchParams(query);
+  if (parts[0] === "new-domain") return { page: "new-domain" };
+  if (parts[0] === "activity") return { page: "activity", kind: params.get("kind") };
   if (parts[0] === "settings") return { page: "settings", section: parts[1] ?? "llm" };
   if (parts[0] === "domains" && parts[1] && parts[2] === "sources" && parts[3]) {
     return { page: "system", domain: parts[1], system: parts[3], tab: parts[4] ?? "objects", query: params };
@@ -36,6 +40,9 @@ export function routeDomain(route: Route): string | null {
 }
 
 export const href = {
+  home: () => "#/",
+  newDomain: () => "#/new-domain",
+  activity: (kind?: string) => `#/activity${kind ? `?kind=${kind}` : ""}`,
   domain: (d: string) => `#/domains/${d}`,
   system: (d: string, s: string, tab = "objects", params?: Record<string, string>) => {
     const q = new URLSearchParams(Object.entries(params ?? {}).filter(([, v]) => v)).toString();
