@@ -10,7 +10,7 @@ import {
 } from "@tanstack/react-table";
 import { ArrowDown, ArrowUp, ArrowUpDown, Boxes, FolderTree, KeyRound, MapPin, Search, User, X } from "lucide-react";
 import type { Health, ObjectSummary } from "@/api";
-import { CONNECTOR_LABEL, ConnectorIcon, HEALTH, HealthDot } from "@/components/health";
+import { ConnectorIcon, HEALTH, HealthDot, RUNNABLE_CONNECTORS, connectorLabel } from "@/components/health";
 import { EmptyState, ErrorState, Meta, Mono, PageHeader, PageSkeleton } from "@/components/page";
 import { RunStatusBadge } from "@/components/status";
 import { Badge } from "@/components/ui/badge";
@@ -241,7 +241,7 @@ export function SourceSystemPage({ domain, system, tab, query }: { domain: strin
   return (
     <div className="space-y-6">
       <PageHeader
-        eyebrow={<>Source system · {CONNECTOR_LABEL[s.connector] ?? s.connector}</>}
+        eyebrow={<>Source system · {connectorLabel(s.connector, s.cdc_tool)}</>}
         title={
           <>
             <ConnectorIcon connector={s.connector} className="size-6 text-primary" />
@@ -267,9 +267,9 @@ export function SourceSystemPage({ domain, system, tab, query }: { domain: strin
         }
       />
 
-      {s.connector === "cdc" && (
+      {!RUNNABLE_CONNECTORS.includes(s.connector) && (
         <div className="rounded-lg border border-primary/25 bg-info-soft px-4 py-2.5 text-sm">
-          {CONNECTOR_LABEL[s.connector]} objects can be specified, reviewed and published here. Running them needs engine support that the
+          {connectorLabel(s.connector, s.cdc_tool)} objects can be specified, reviewed and published here. Running them needs engine support that the
           prototype does not have yet, so Run now is offered for CSV file and JDBC objects only.
         </div>
       )}

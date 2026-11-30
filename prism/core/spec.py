@@ -75,7 +75,11 @@ class Column(_Model):
         return v
 
 
-Connector = Literal["file_csv", "jdbc", "cdc"]
+Connector = Literal["file_csv", "jdbc", "cdc", "kafka", "salesforce"]
+CdcTool = Literal["qlik", "aws_dms"]
+SalesforceApi = Literal["bulk_api", "appflow", "pubsub_api"]
+LANDING_CONNECTORS = ("file_csv", "cdc")  # systems whose data arrives as files in landing
+CONNECTION_CONNECTORS = ("jdbc", "kafka", "salesforce")  # systems reached through a named connection secret
 ENV_VAR = re.compile(r"^[A-Z][A-Z0-9_]*$")
 
 
@@ -135,7 +139,45 @@ class CdcSource(_SourceBase):
     description: str | None = None
 
 
-Source = Annotated[Union[FileSource, JdbcSource, CdcSource], Field(discriminator="connector")]
+class KafkaSource(_SourceBase):
+    """Messages read from a Kafka topic, one message per row (D53). The brokers live on the system's connection_ref."""
+
+    system: str
+    connector: Literal["kafka"] = "kafka"
+    topic: str
+    value_format: Literal["json", "avro", "csv"] = "json"
+    start_from: Literal["earliest", "latest"] = "earliest"
+    description: str | None = None
+
+
+class SalesforceSource(_SourceBase):
+    """A Salesforce object read through the Bulk API, an AppFlow flow or the Pub/Sub API (D53)."""
+
+    system: str
+    connector: Literal["salesforce"] = "salesforce"
+    api: SalesforceApi = "bulk_api"
+    sobject: str = Field(description="Salesforce object API name, for example Account or Opportunity")
+    extract: Literal["full", "incremental"] = "full"
+    watermark_column: str | None = Field(default=None, description="Column that orders incremental extracts")
+    flow_name: str | None = Field(default=None, description="appflow: the AppFlow flow that writes this object")
+    channel: str | None = Field(default=None, description="pubsub_api: the event channel, e.g. /data/AccountChangeEvent")
+    description: str | None = None
+
+    @model_validator(mode="after")
+    def _by_api(self) -> "SalesforceSource":
+        if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", self.sobject):
+            raise ValueError("sobject must be a Salesforce API name such as Account or Invoice__c")
+        if self.api == "appflow" and not self.flow_name:
+            raise ValueError("an appflow source needs a flow_name")
+        if self.api == "pubsub_api" and not self.channel:
+            raise ValueError("a pubsub_api source needs a channel, for example /data/AccountChangeEvent")
+        if self.extract == "incremental" and not self.watermark_column:
+            raise ValueError("an incremental salesforce extract needs a watermark_column")
+        return self
+
+
+Source = Annotated[Union[FileSource, JdbcSource, CdcSource, KafkaSource, SalesforceSource],
+                   Field(discriminator="connector")]
 
 
 class BaseLayer(_Model):
@@ -247,8 +289,10 @@ class SourceSystem(_Model):
     connector: Connector
     landing_location: str | None = Field(default=None, description="Where files arrive (file_csv and cdc)")
     connection_ref: str | None = Field(
-        default=None, description="jdbc: name of the env var or secret holding the connection, never a URL"
+        default=None,
+        description="jdbc, kafka, salesforce: name of the env var or secret holding the connection, never a URL",
     )
+    cdc_tool: CdcTool | None = Field(default=None, description="cdc: the tool writing the change files (D53)")
     owner: str | None = None
     description: str | None = None
 
@@ -259,11 +303,13 @@ class SourceSystem(_Model):
 
     @model_validator(mode="after")
     def _by_connector(self) -> "SourceSystem":
-        if self.connector in ("file_csv", "cdc") and not self.landing_location:
+        if self.connector in LANDING_CONNECTORS and not self.landing_location:
             raise ValueError(f"source system {self.name}: a {self.connector} system needs a landing_location")
-        if self.connector == "jdbc":
+        if self.cdc_tool is not None and self.connector != "cdc":
+            raise ValueError(f"source system {self.name}: cdc_tool is only for cdc systems")
+        if self.connector in CONNECTION_CONNECTORS:
             if not self.connection_ref:
-                raise ValueError(f"source system {self.name}: a jdbc system needs a connection_ref")
+                raise ValueError(f"source system {self.name}: a {self.connector} system needs a connection_ref")
             if not ENV_VAR.match(self.connection_ref):
                 raise ValueError(f"source system {self.name}: connection_ref must be an env var or secret name "
                                  "(UPPER_SNAKE_CASE), never a connection URL")

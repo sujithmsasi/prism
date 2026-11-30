@@ -14,7 +14,7 @@ from pydantic import ValidationError
 
 from prism.core import activity, catalog, domain_store, lifecycle, navigation
 from prism.core.config import Settings
-from prism.core.spec import DomainSpec
+from prism.core.spec import CONNECTION_CONNECTORS, LANDING_CONNECTORS, DomainSpec
 
 
 class DomainError(ValueError):
@@ -33,10 +33,14 @@ def _clean(data: dict[str, Any]) -> dict[str, Any]:
     for raw in out.get("source_systems") or []:
         s = {k: (v.strip() if isinstance(v, str) else v) for k, v in raw.items() if v not in ("", None)}
         name = s.get("name", "")
-        if s.get("connector") in ("file_csv", "cdc") and not s.get("landing_location"):
+        if s.get("connector") in LANDING_CONNECTORS and not s.get("landing_location"):
             s["landing_location"] = f"landing/{out.get('domain', '')}/{name}/"
-        if s.get("connector") == "jdbc" and not s.get("connection_ref"):
+        if s.get("connector") in CONNECTION_CONNECTORS and not s.get("connection_ref"):
             s["connection_ref"] = "PRISM_" + re.sub(r"[^A-Z0-9]+", "_", name.upper()).strip("_") + "_URL"
+        if s.get("connector") == "cdc":
+            s.setdefault("cdc_tool", "qlik")
+        else:
+            s.pop("cdc_tool", None)
         systems.append(s)
     out["source_systems"] = systems
     return out
@@ -102,7 +106,7 @@ def portfolio(settings: Settings) -> list[dict[str, Any]]:
             "origin": d["origin"], "kpis": page["kpis"],
             "health": navigation.system_health([{"health": s["health"]} for s in page["systems"]
                                                 if s["object_count"]]),
-            "systems": [{"name": s["name"], "connector": s["connector"], "object_count": s["object_count"]}
+            "systems": [{"name": s["name"], "connector": s["connector"], "cdc_tool": s.get("cdc_tool"), "object_count": s["object_count"]}
                         for s in page["systems"]],
             "needs_attention": len(page["needs_attention"]),
         })

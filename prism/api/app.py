@@ -21,6 +21,7 @@ from prism.core import (
     navigation,
     onboard,
     settings_store,
+    source_types,
 )
 from prism.core import domains as domain_ops
 from prism.core.config import Settings, load_settings
@@ -100,6 +101,23 @@ class SystemCreate(BaseModel):
     description: str | None = None
     url: str | None = None
     use_sample: bool = False
+
+
+class SourceSystemCreate(BaseModel):
+    name: str
+    connector: str
+    cdc_tool: str | None = None
+    description: str | None = None
+
+
+class ConnectorOnboard(BaseModel):
+    domain: str
+    system: str
+    object: str
+    source: dict[str, Any] = Field(default_factory=dict)  # connection details for the spec's source block
+    columns: list[str] | None = None
+    key: list[str] | None = None
+    sample_id: str | None = None
 
 
 class TableRef(BaseModel):
@@ -270,6 +288,29 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
             raise _not_found(exc) from exc
         except (jdbc_source.SourceError, LifecycleError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    # Source types (D53) --------------------------------------------------------------------------
+    def source_type_call(fn, *args, **kwargs):
+        try:
+            return fn(settings, *args, **kwargs)
+        except catalog.NotFound as exc:
+            raise _not_found(exc) from exc
+        except (source_types.SourceTypeError, LifecycleError, onboard.SampleError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.get("/api/source-types")
+    def list_source_types() -> list[dict[str, Any]]:
+        return source_types.source_types()
+
+    @app.post("/api/domains/{domain}/source-systems")
+    def add_source_system(domain: str, req: SourceSystemCreate) -> dict[str, Any]:
+        return source_type_call(source_types.add_system, domain, req.name, req.connector, req.cdc_tool,
+                                req.description)
+
+    @app.post("/api/onboard/connector")
+    def onboard_connector(req: ConnectorOnboard) -> dict[str, Any]:
+        return source_type_call(source_types.draft_object, req.domain, req.system, req.object, req.source,
+                                columns=req.columns, key=req.key, sample_id=req.sample_id)
 
     @app.post("/api/domains/{domain}/systems")
     def add_system(request: Request, domain: str, req: SystemCreate) -> dict[str, Any]:

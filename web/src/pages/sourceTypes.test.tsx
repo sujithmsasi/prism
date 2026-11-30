@@ -1,0 +1,108 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import type { SourceType } from "../api";
+import { ConnectorOnboarding, SourceTypeStep } from "./OnboardWizard";
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+const TYPES: SourceType[] = [
+  { id: "file", label: "File based", connector: "file_csv", runs: true, hint: "Files" },
+  { id: "jdbc", label: "JDBC", connector: "jdbc", runs: true, hint: "Tables" },
+  { id: "cdc_qlik", label: "CDC (Qlik)", connector: "cdc", cdc_tool: "qlik", runs: false, hint: "Qlik" },
+  { id: "cdc_aws_dms", label: "CDC (AWS DMS)", connector: "cdc", cdc_tool: "aws_dms", runs: false, hint: "DMS" },
+  { id: "kafka", label: "Kafka", connector: "kafka", runs: false, hint: "Topics" },
+  {
+    id: "salesforce", label: "Salesforce", connector: "salesforce", runs: false, hint: "SF",
+    options: [
+      { id: "bulk_api", label: "Bulk API", hint: "" },
+      { id: "appflow", label: "AppFlow", hint: "" },
+      { id: "pubsub_api", label: "Pub/Sub API", hint: "" },
+    ],
+  },
+];
+
+describe("Source type step", () => {
+  it("lists every source type and opens the Salesforce APIs", () => {
+    render(<SourceTypeStep domain="fin" types={TYPES} />);
+    const links = screen.getAllByRole("link").map((a) => a.getAttribute("href"));
+    expect(links).toEqual(["#/onboard/fin?type=file", "#/onboard/fin?type=jdbc", "#/onboard/fin?type=cdc_qlik",
+      "#/onboard/fin?type=cdc_aws_dms", "#/onboard/fin?type=kafka"]);
+    expect(screen.getAllByText("Runs")).toHaveLength(2);
+    fireEvent.click(screen.getByText("Salesforce"));
+    expect(screen.getByText("Pub/Sub API").closest("a")?.getAttribute("href")).toBe(
+      `#/onboard/fin?type=${encodeURIComponent("salesforce:pubsub_api")}`,
+    );
+  });
+});
+
+describe("Connection details form", () => {
+  it("creates a kafka system and drafts the object from typed columns", async () => {
+    const calls: { url: string; body: unknown }[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      calls.push({ url, body: init?.body ? JSON.parse(String(init.body)) : null });
+      if (url.endsWith("/api/domains/fin")) {
+        return new Response(JSON.stringify({ domain: "fin", owner: "o", source_systems: [], objects: [] }));
+      }
+      return new Response(JSON.stringify({ id: "d1" }));
+    });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <ConnectorOnboarding domain="fin" type={TYPES[4]} option={null} />
+      </QueryClientProvider>,
+    );
+    await screen.findByText("Run not available yet");
+    const create = screen.getByRole("button", { name: /Create draft/ });
+    expect((create as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText("New system name"), { target: { value: "payment_events" } });
+    fireEvent.change(screen.getByLabelText("Object name"), { target: { value: "payment_event" } });
+    fireEvent.change(screen.getByLabelText("Topic"), { target: { value: "payments.v1" } });
+    fireEvent.change(screen.getByLabelText("Columns"), { target: { value: "event_id\namount" } });
+    expect((create as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(create);
+    await waitFor(() => expect(calls.some((c) => c.url.endsWith("/api/onboard/connector"))).toBe(true));
+    expect(calls.find((c) => c.url.endsWith("/source-systems"))?.body).toEqual({ name: "payment_events", connector: "kafka", cdc_tool: null });
+    expect(calls.find((c) => c.url.endsWith("/api/onboard/connector"))?.body).toEqual({
+      domain: "fin", system: "payment_events", object: "payment_event", source: { topic: "payments.v1" },
+      columns: ["event_id", "amount"], key: [], sample_id: null,
+    });
+  });
+
+  it("asks for the AppFlow flow name and sends the chosen Salesforce API", async () => {
+    const calls: { url: string; body: unknown }[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      calls.push({ url, body: init?.body ? JSON.parse(String(init.body)) : null });
+      if (url.endsWith("/api/domains/fin")) {
+        return new Response(JSON.stringify({ domain: "fin", owner: "o", objects: [],
+          source_systems: [{ name: "crm", connector: "salesforce", connection_ref: "PRISM_CRM_URL" }] }));
+      }
+      return new Response(JSON.stringify({ id: "d1" }));
+    });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <ConnectorOnboarding domain="fin" type={TYPES[5]} option="appflow" />
+      </QueryClientProvider>,
+    );
+    await screen.findByText(/PRISM_CRM_URL/);
+    fireEvent.change(screen.getByLabelText("Object name"), { target: { value: "crm_account" } });
+    fireEvent.change(screen.getByLabelText("Salesforce object"), { target: { value: "Account" } });
+    fireEvent.change(screen.getByLabelText("Columns"), { target: { value: "Id, Name" } });
+    const create = screen.getByRole("button", { name: /Create draft/ }) as HTMLButtonElement;
+    expect(create.disabled).toBe(true); // flow name still missing
+    fireEvent.change(screen.getByLabelText("AppFlow flow name"), { target: { value: "sf-account" } });
+    fireEvent.click(create);
+    await waitFor(() => expect(calls.some((c) => c.url.endsWith("/api/onboard/connector"))).toBe(true));
+    expect(calls.some((c) => c.url.endsWith("/source-systems"))).toBe(false);
+    expect((calls.find((c) => c.url.endsWith("/api/onboard/connector"))?.body as { source: unknown }).source).toEqual({
+      sobject: "Account", flow_name: "sf-account", api: "appflow",
+    });
+  });
+});

@@ -1,0 +1,211 @@
+"""Source types for onboarding: which kinds of source PRISM knows, and drafts for the ones that do not run yet (D53).
+
+The onboarding wizard starts by asking for the source type. File based and JDBC sources go to the flows that
+already run (sample upload and profiling; table import). CDC (Qlik or AWS DMS), Kafka and Salesforce (Bulk API,
+AppFlow or Pub/Sub API) get a connection-details form: the details are saved in the spec's source block under
+their own connector, the object is drafted, reviewed and published like any other, and Run says "not available
+yet" until an engine for that connector exists.
+"""
+
+from __future__ import annotations
+
+import re
+from typing import Any
+
+from prism.core import catalog, lifecycle, local_systems, onboard
+from prism.core.config import Settings
+from prism.core.onboard import GENERATED_TESTS
+from prism.core.spec import (
+    CONNECTION_CONNECTORS,
+    LANDING_CONNECTORS,
+    ObjectSpec,
+    SourceSystem,
+)
+
+SOURCE_TYPES: list[dict[str, Any]] = [
+    {"id": "file", "label": "File based", "connector": "file_csv", "runs": True,
+     "hint": "Files delivered to a landing folder. CSV today; other file formats follow."},
+    {"id": "jdbc", "label": "JDBC", "connector": "jdbc", "runs": True,
+     "hint": "Tables read from a database; import several tables at once."},
+    {"id": "cdc_qlik", "label": "CDC (Qlik)", "connector": "cdc", "cdc_tool": "qlik", "runs": False,
+     "hint": "Change files written by Qlik Replicate: one row per insert, update or delete."},
+    {"id": "cdc_aws_dms", "label": "CDC (AWS DMS)", "connector": "cdc", "cdc_tool": "aws_dms", "runs": False,
+     "hint": "Change files written by AWS Database Migration Service, with the Op column."},
+    {"id": "kafka", "label": "Kafka", "connector": "kafka", "runs": False,
+     "hint": "Messages read from a Kafka topic."},
+    {"id": "salesforce", "label": "Salesforce", "connector": "salesforce", "runs": False,
+     "hint": "A Salesforce object, read through one of three APIs.",
+     "options": [
+         {"id": "bulk_api", "label": "Bulk API", "hint": "Batch extracts of an object, full or incremental."},
+         {"id": "appflow", "label": "AppFlow", "hint": "An Amazon AppFlow flow copies the object."},
+         {"id": "pubsub_api", "label": "Pub/Sub API", "hint": "Change events streamed from an event channel."},
+     ]},
+]
+
+# Columns a change file always carries, by CDC tool: (column name, source header, description).
+CDC_COLUMNS = {
+    "qlik": (("header__change_oper", "header__change_oper", "Operation: I insert, U update, D delete"),
+             ("header__change_seq", "header__change_seq", "Orders changes to the same key")),
+    "aws_dms": (("op", "Op", "Operation: I insert, U update, D delete"),
+                ("transact_seq", "transact_seq", "Orders changes to the same key")),
+}
+SALESFORCE_WATERMARK = ("system_modstamp", "SystemModstamp")
+
+
+class SourceTypeError(ValueError):
+    pass
+
+
+def source_types() -> list[dict[str, Any]]:
+    return SOURCE_TYPES
+
+
+def _snake(value: str, what: str) -> str:
+    value = (value or "").strip()
+    if not re.fullmatch(r"[a-z][a-z0-9_]*", value):
+        raise SourceTypeError(f"{what} must be snake_case (lowercase letters, digits, underscores)")
+    return value
+
+
+def add_system(settings: Settings, domain: str, name: str, connector: str, cdc_tool: str | None = None,
+               description: str | None = None) -> dict[str, Any]:
+    """Add a file, cdc, kafka or salesforce source system from the UI (jdbc systems go through jdbc_source)."""
+    dom = catalog.load_domain(settings, domain)
+    name = _snake(name, "system name")
+    if name in {s.name for s in dom.source_systems}:
+        raise SourceTypeError(f"{domain} already has a source system named {name}")
+    if connector == "jdbc":
+        raise SourceTypeError("add jdbc systems with their connection (Add database source)")
+    data: dict[str, Any] = {"name": name, "connector": connector,
+                            "description": (description or "").strip() or f"{connector} source added from the UI."}
+    if connector in LANDING_CONNECTORS:
+        data["landing_location"] = f"landing/{domain}/{name}/"
+    if connector in CONNECTION_CONNECTORS:
+        data["connection_ref"] = "PRISM_" + name.upper() + "_URL"
+    if connector == "cdc":
+        data["cdc_tool"] = cdc_tool or "qlik"
+    try:
+        system = SourceSystem.model_validate(data)
+    except ValueError as exc:
+        raise SourceTypeError(str(exc)) from exc
+    local_systems.add(settings, domain, system)
+    return system.model_dump(mode="json", exclude_none=True)
+
+
+def _columns_from_names(names: list[str]) -> list[dict[str, Any]]:
+    out, used = [], set()
+    for header in names:
+        header = header.strip()
+        if not header:
+            continue
+        name = onboard.snake_case(header) or "column"
+        while name in used:
+            name += "_2"
+        used.add(name)
+        out.append({"name": name, "source": header, "type": "string", "required": False, "pattern": None,
+                    "time_zone_from": None, "description": None})
+    return out
+
+
+def _ensure(columns: list[dict[str, Any]], name: str, header: str, type_: str, description: str) -> None:
+    if not any(c["name"] == name or c["source"] == header for c in columns):
+        columns.append({"name": name, "source": header, "type": type_, "required": True, "pattern": None,
+                        "time_zone_from": None, "description": description})
+
+
+def draft_object(settings: Settings, domain: str, system: str, obj: str, source: dict[str, Any], *,
+                 columns: list[str] | None = None, key: list[str] | None = None,
+                 sample_id: str | None = None) -> dict[str, Any]:
+    """Draft a new object for a cdc, kafka or salesforce system from its connection details.
+
+    Columns come from a sample file (profiled like any upload) or from a list of names (typed as string, to be
+    refined in the spec editor). Columns the connector needs (CDC operation and sequence, the Salesforce
+    watermark) are added when missing.
+    """
+    dom = catalog.load_domain(settings, domain)
+    systems = {s.name: s for s in dom.source_systems}
+    if system not in systems:
+        raise SourceTypeError(f"{system!r} is not a source system of {domain}")
+    sys = systems[system]
+    if sys.connector in ("file_csv", "jdbc"):
+        raise SourceTypeError(f"{system!r} is a {sys.connector} system: onboard it from a sample file or by "
+                              "importing tables")
+    obj = _snake(obj, "object name")
+    if obj in catalog._object_paths(settings, domain):
+        raise SourceTypeError(f"{domain}.{obj} already exists; edit its spec instead")
+    existing = lifecycle.open_draft(settings, domain, obj)
+    if existing:
+        return existing
+
+    key_cols: list[str]
+    if sample_id:
+        profile = catalog.profile_sample(settings, sample_id)
+        base = onboard.draft_from_profile(profile, domain=domain, system=system, obj=obj, owner=dom.owner)
+        cols, key_cols = base["columns"], base["key"]
+        origin = f"the sample {profile['sample']['name']}"
+    else:
+        cols = _columns_from_names(columns or [])
+        if not cols:
+            raise SourceTypeError("give the object's columns, or a sample file to profile")
+        names = [c["name"] for c in cols]
+        key_cols = [onboard.snake_case(k) for k in (key or []) if k.strip()] or names[:1]
+        unknown = [k for k in key_cols if k not in names]
+        if unknown:
+            raise SourceTypeError(f"key columns not in the column list: {unknown}")
+        origin = "connection details"
+    for c in cols:
+        if c["name"] in key_cols:
+            c["required"] = True
+
+    src: dict[str, Any] = {k: (v.strip() if isinstance(v, str) else v) for k, v in source.items()
+                           if v not in (None, "")}
+    src.update(system=system, connector=sys.connector)
+    if sys.connector == "cdc":
+        tool = sys.cdc_tool or "qlik"
+        (op, op_src, op_desc), (seq, seq_src, seq_desc) = CDC_COLUMNS[tool]
+        src.setdefault("location", f"{(sys.landing_location or f'landing/{domain}/{system}/').rstrip('/')}/{obj}/")
+        src.setdefault("file_pattern", "*.csv")
+        src.setdefault("op_column", op)
+        src.setdefault("sequence_column", seq)
+        if src["op_column"] == op:
+            _ensure(cols, op, op_src, "string", op_desc)
+        if src["sequence_column"] == seq:
+            _ensure(cols, seq, seq_src, "string", seq_desc)
+    elif sys.connector == "salesforce":
+        api = src.setdefault("api", "bulk_api")
+        sobject = src.get("sobject") or ""
+        if api == "pubsub_api" and sobject:
+            src.setdefault("channel", f"/data/{sobject}ChangeEvent")
+        if src.get("extract") == "incremental" and not src.get("watermark_column"):
+            src["watermark_column"] = SALESFORCE_WATERMARK[0]
+            _ensure(cols, *SALESFORCE_WATERMARK, "timestamp", "Last modified time, orders incremental extracts")
+    load_full = sys.connector == "salesforce" and src.get("extract", "full") == "full"
+    data = {
+        "spec_version": 1,
+        "domain": domain,
+        "object": obj,
+        "description": f"Onboarded as a {sys.connector} source from {origin}.",
+        "owner": dom.owner,
+        "source": src,
+        "freshness_tier": "near_real_time" if sys.connector in ("kafka", "cdc") or
+                          src.get("api") == "pubsub_api" else "end_of_day",
+        "load_mode": "full_file" if load_full else "incremental_file",
+        "columns": cols,
+        "key": key_cols,
+        "key_description": "Chosen at onboarding; check it in the spec editor.",
+        "base": {"history": "scd1", "dedupe": "exact_duplicates", "description": None},
+        "schema_change": "stop_and_flag",
+        "tests": {"generated": list(GENERATED_TESTS), "business": []},
+    }
+    try:
+        ObjectSpec.model_validate(data)
+    except ValueError as exc:  # show what the form must fix before a draft exists
+        errors = getattr(exc, "errors", list)()
+        parts = []
+        for e in errors:
+            loc = ".".join(str(x) for x in e.get("loc", ()) if x not in ("kafka", "salesforce", "cdc"))
+            msg = e["msg"].removeprefix("Value error, ")
+            parts.append(f"{loc}: {msg}" if loc else msg)
+        raise SourceTypeError("; ".join(parts) or str(exc)) from exc
+    return lifecycle.create_draft(settings, domain, obj, data, None, source="onboard",
+                                  extra={"sample_id": sample_id, "drafter": "rules", "ai": None})

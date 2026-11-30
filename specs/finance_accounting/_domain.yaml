@@ -18,4 +18,5 @@ source_systems:
 - name: cdc_feed
   connector: cdc
   landing_location: landing/finance_accounting/cdc_feed/
+  cdc_tool: qlik
   description: "Synthetic example: change records (insert, update, delete) for ledger balances from a CDC tool."

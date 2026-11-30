@@ -1,19 +1,21 @@
 import { useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Check, FileSpreadsheet, KeyRound, Rocket, ScanSearch, ShieldCheck, Sparkles, Upload, Wand2 } from "lucide-react";
-import { api, type AiStatus, type Profile } from "@/api";
+import { ArrowLeft, Check, ExternalLink, FileSpreadsheet, KeyRound, Plug, Rocket, ScanSearch, Shapes, ShieldCheck, Sparkles, Upload, Wand2 } from "lucide-react";
+import { api, type AiStatus, type Profile, type SourceSystem, type SourceType } from "@/api";
+import { ConnectorIcon, connectorLabel } from "@/components/health";
 import { Callout, ErrorState, Mono, PageHeader, PageSkeleton, StatCard } from "@/components/page";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Input, NativeSelect } from "@/components/ui/input";
+import { Input, NativeSelect, Textarea } from "@/components/ui/input";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { cn } from "@/lib/utils";
 import { queryClient, useDomain } from "@/queries";
 import { href } from "@/router";
 
 const STEPS = [
-  { label: "Source and sample", icon: Upload },
+  { label: "Source type", icon: Shapes },
+  { label: "Source details", icon: Upload },
   { label: "Profile", icon: ScanSearch },
   { label: "Draft and review", icon: Wand2 },
   { label: "Approve and publish", icon: ShieldCheck },
@@ -47,7 +49,7 @@ export function Stepper({ at }: { at: number }) {
 
 const SNAKE = /^[a-z][a-z0-9_]*$/;
 
-export function OnboardWizard({ domain }: { domain: string }) {
+export function FileOnboarding({ domain }: { domain: string }) {
   const dom = useDomain(domain);
   const [system, setSystem] = useState<string | null>(null);
   const [profile, setProfile] = useState<Profile | null>(null);
@@ -61,7 +63,7 @@ export function OnboardWizard({ domain }: { domain: string }) {
 
   if (dom.error) return <ErrorState error={dom.error} />;
   if (!dom.data) return <PageSkeleton />;
-  // Onboarding from a sample file fits file systems; jdbc and cdc objects come from metadata (bulk onboarding, later).
+  // Onboarding from a sample file fits file systems; the other source types have their own steps (D53).
   const systems = dom.data.source_systems.filter((s) => s.connector === "file_csv");
   const sys = system ?? systems[0]?.name ?? "";
 
@@ -106,13 +108,14 @@ export function OnboardWizard({ domain }: { domain: string }) {
         title="Onboard a source object"
         description="Upload a sample file. PRISM profiles it and drafts a spec with AI (or by rules); you review it in the spec editor, approve and publish, then run it."
       />
-      <Stepper at={profile ? 1 : 0} />
+      <Stepper at={profile ? 2 : 1} />
+      <ChangeType domain={domain} label="File based" />
       <ErrorState error={error} />
 
       <Card>
         <CardHeader>
           <div>
-            <CardTitle>1. Source and sample</CardTitle>
+            <CardTitle>2. Source and sample</CardTitle>
             <CardDescription>Pick the source system and give PRISM a sample file of the new object.</CardDescription>
           </div>
         </CardHeader>
@@ -190,7 +193,7 @@ export function OnboardWizard({ domain }: { domain: string }) {
           <Card>
             <CardHeader>
               <div>
-                <CardTitle>2. Profile</CardTitle>
+                <CardTitle>3. Profile</CardTitle>
                 <CardDescription>Types are inferred with the same parser staging uses. The draft starts from these.</CardDescription>
               </div>
             </CardHeader>
@@ -236,7 +239,7 @@ export function OnboardWizard({ domain }: { domain: string }) {
           <Card>
             <CardHeader>
               <div>
-                <CardTitle>3. Draft the spec</CardTitle>
+                <CardTitle>4. Draft the spec</CardTitle>
                 <CardDescription>Name the object; PRISM writes a draft spec you review in the editor before anything is published.</CardDescription>
               </div>
             </CardHeader>
@@ -297,5 +300,389 @@ export function AiDraftChoice({ status }: { status: AiStatus | undefined }) {
       before the editor opens. If the call fails you get the rule-based draft (names from headers, types from the
       profile, key from the candidate key) with a notice.
     </Callout>
+  );
+}
+
+// Source type first (D53) ------------------------------------------------------------------------------
+
+const errText = (e: unknown) => (e instanceof Error ? e.message.replace(/^\d+: /, "") : String(e));
+
+/** The wizard asks for the source type first; file and JDBC go to the flows that run, the rest to a form. */
+export function OnboardWizard({ domain, type = null }: { domain: string; type?: string | null }) {
+  const types = useQuery({ queryKey: ["source-types"], queryFn: api.sourceTypes });
+  if (!type) return <SourceTypeStep domain={domain} types={types.data} error={types.error} />;
+  if (type === "file") return <FileOnboarding domain={domain} />;
+  if (types.error) return <ErrorState error={types.error} />;
+  if (!types.data) return <PageSkeleton />;
+  if (type === "jdbc") return <JdbcOnboarding domain={domain} />;
+  const [id, option] = type.split(":");
+  const t = types.data.find((x) => x.id === id);
+  if (!t) return <SourceTypeStep domain={domain} types={types.data} error={new Error(`unknown source type ${type}`)} />;
+  return <ConnectorOnboarding domain={domain} type={t} option={option ?? t.options?.[0]?.id ?? null} />;
+}
+
+function ChangeType({ domain, label }: { domain: string; label: string }) {
+  return (
+    <div className="flex items-center gap-2 text-sm text-muted-foreground">
+      Source type: <span className="font-medium text-foreground">{label}</span>
+      <a href={href.onboard(domain)} className="inline-flex items-center gap-1 font-medium">
+        <ArrowLeft className="size-3.5" /> Change
+      </a>
+    </div>
+  );
+}
+
+export function SourceTypeStep({ domain, types, error }: { domain: string; types: SourceType[] | undefined; error?: unknown }) {
+  const [salesforce, setSalesforce] = useState(false);
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        eyebrow={<>Onboard a source object · {domain}</>}
+        title="Onboard a source object"
+        description="Pick how the data arrives. Files and database tables run end to end today; the other types are specified, reviewed and published now, and run when their engine support lands."
+      />
+      <Stepper at={0} />
+      <ErrorState error={error ?? null} />
+      <Card>
+        <CardHeader>
+          <div>
+            <CardTitle>1. Source type</CardTitle>
+            <CardDescription>What kind of source is the new object read from?</CardDescription>
+          </div>
+        </CardHeader>
+        <CardContent>
+          {!types ? (
+            <PageSkeleton />
+          ) : (
+            <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3" role="list" aria-label="Source types">
+              {types.map((t) => {
+                const open = t.options && salesforce;
+                const body = (
+                  <>
+                    <div className="flex items-center gap-2">
+                      <ConnectorIcon connector={t.connector} className="text-primary" />
+                      <span className="font-medium">{t.label}</span>
+                      <Badge tone={t.runs ? "good" : "muted"} className="ml-auto">
+                        {t.runs ? "Runs" : "Spec only"}
+                      </Badge>
+                    </div>
+                    <p className="mt-1.5 text-left text-xs text-muted-foreground">{t.hint}</p>
+                  </>
+                );
+                return (
+                  <div key={t.id} role="listitem" className={cn("rounded-lg border p-3 transition-colors", open && "border-primary/50 bg-info-soft")}>
+                    {t.options ? (
+                      <>
+                        <button type="button" className="block w-full" onClick={() => setSalesforce((v) => !v)} aria-expanded={!!open}>
+                          {body}
+                        </button>
+                        {open && (
+                          <div className="mt-3 grid gap-2">
+                            {t.options.map((o) => (
+                              <a key={o.id} href={href.onboard(domain, `${t.id}:${o.id}`)} className="rounded-md border bg-card px-3 py-2 text-sm hover:border-primary/50">
+                                <span className="font-medium text-foreground">{o.label}</span>
+                                <span className="block text-xs text-muted-foreground">{o.hint}</span>
+                              </a>
+                            ))}
+                          </div>
+                        )}
+                      </>
+                    ) : (
+                      <a href={href.onboard(domain, t.id)} className="block text-foreground no-underline">
+                        {body}
+                      </a>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </CardContent>
+      </Card>
+    </div>
+  );
+}
+
+function JdbcOnboarding({ domain }: { domain: string }) {
+  const dom = useDomain(domain);
+  if (dom.error) return <ErrorState error={dom.error} />;
+  if (!dom.data) return <PageSkeleton />;
+  const systems = dom.data.source_systems.filter((s) => s.connector === "jdbc");
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        eyebrow={<>Onboard a source object · {domain}</>}
+        title="Onboard database tables"
+        description="Database tables are imported from the source system: connect it, list its tables, pick the ones you want, and PRISM drafts a spec for each."
+      />
+      <Stepper at={1} />
+      <ChangeType domain={domain} label="JDBC" />
+      <Card>
+        <CardHeader>
+          <div>
+            <CardTitle>2. Pick the database</CardTitle>
+            <CardDescription>Open its Connection and tables tab to connect, list tables and import them.</CardDescription>
+          </div>
+        </CardHeader>
+        <CardContent className="space-y-2">
+          {systems.map((s) => (
+            <a key={s.name} href={href.system(domain, s.name, "database")} className="flex items-center gap-3 rounded-lg border px-3 py-2.5 text-foreground hover:border-primary/50">
+              <ConnectorIcon connector="jdbc" />
+              <span className="font-mono text-sm">{s.name}</span>
+              <span className="truncate text-xs text-muted-foreground">{s.description}</span>
+              <span className="ml-auto inline-flex items-center gap-1 text-sm font-medium text-primary">
+                Connection and tables <ExternalLink className="size-3.5" />
+              </span>
+            </a>
+          ))}
+          {systems.length === 0 && (
+            <Callout tone="info" icon={<Plug />} title="This domain has no database source yet" action={<a href={href.domain(domain)}>Open the domain</a>}>
+              Add one with "Add database source" on the domain page, then import its tables.
+            </Callout>
+          )}
+        </CardContent>
+      </Card>
+    </div>
+  );
+}
+
+const CDC_HINT: Record<string, string> = {
+  qlik: "header__change_oper (I, U, D) and header__change_seq are added as columns.",
+  aws_dms: "Op (I, U, D) and transact_seq are added as columns.",
+};
+
+const splitList = (text: string) =>
+  text
+    .split(/[\n,]/)
+    .map((x) => x.trim())
+    .filter(Boolean);
+
+/** Connection details for CDC, Kafka and Salesforce objects: saved in the spec; Run is not available yet. */
+export function ConnectorOnboarding({ domain, type, option }: { domain: string; type: SourceType; option: string | null }) {
+  const dom = useDomain(domain);
+  const [system, setSystem] = useState<string | null>(null);
+  const [newSystem, setNewSystem] = useState("");
+  const [objectName, setObjectName] = useState("");
+  const [fields, setFields] = useState<Record<string, string>>({});
+  const [columns, setColumns] = useState("");
+  const [key, setKey] = useState("");
+  const [sample, setSample] = useState<{ id: string; name: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
+
+  if (dom.error) return <ErrorState error={dom.error} />;
+  if (!dom.data) return <PageSkeleton />;
+  const matches = (s: SourceSystem) =>
+    s.connector === type.connector && (type.connector !== "cdc" || (s.cdc_tool ?? "qlik") === type.cdc_tool);
+  const systems = dom.data.source_systems.filter(matches);
+  const sys = system ?? systems[0]?.name ?? "__new";
+  const chosen = systems.find((s) => s.name === sys);
+  const label = option ? `${type.label} · ${type.options?.find((o) => o.id === option)?.label ?? option}` : type.label;
+  const set = (k: string, v: string) => setFields((f) => ({ ...f, [k]: v }));
+  const f = (k: string) => fields[k] ?? "";
+  const sobject = f("sobject");
+
+  const required: Record<string, string[]> = {
+    kafka: ["topic"],
+    salesforce: option === "appflow" ? ["sobject", "flow_name"] : ["sobject"],
+    cdc: [],
+  };
+  const missing = (required[type.connector] ?? []).filter((k) => !f(k).trim());
+  const nameOk = SNAKE.test(objectName) && !dom.data.objects.some((o) => o.object === objectName);
+  const systemOk = sys !== "__new" || SNAKE.test(newSystem);
+  const columnsOk = !!sample || splitList(columns).length > 0;
+  const ready = nameOk && systemOk && columnsOk && missing.length === 0;
+
+  const submit = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      let target = sys;
+      if (sys === "__new") {
+        await api.addSourceSystem(domain, { name: newSystem, connector: type.connector, cdc_tool: type.cdc_tool ?? null });
+        target = newSystem;
+      }
+      const source: Record<string, string> = Object.fromEntries(Object.entries(fields).filter(([, v]) => v.trim()));
+      if (type.connector === "salesforce" && option) source.api = option;
+      await api.onboardConnector({
+        domain,
+        system: target,
+        object: objectName,
+        source,
+        columns: sample ? undefined : splitList(columns),
+        key: sample ? undefined : splitList(key),
+        sample_id: sample?.id ?? null,
+      });
+      await queryClient.invalidateQueries();
+      window.location.hash = href.edit(domain, objectName);
+    } catch (e) {
+      setError(errText(e));
+      setBusy(false);
+    }
+  };
+
+  const text = (k: string, title: string, hint?: string, placeholder?: string) => (
+    <label className="flex flex-col gap-1.5">
+      <span className="text-xs font-medium text-muted-foreground">{title}</span>
+      <Input className="font-mono text-xs" aria-label={title} placeholder={placeholder} value={f(k)} onChange={(e) => set(k, e.target.value)} />
+      {hint && <span className="text-xs text-muted-foreground">{hint}</span>}
+    </label>
+  );
+  const select = (k: string, title: string, options: [string, string][]) => (
+    <label className="flex flex-col gap-1.5">
+      <span className="text-xs font-medium text-muted-foreground">{title}</span>
+      <NativeSelect aria-label={title} value={f(k) || options[0][0]} onChange={(e) => set(k, e.target.value)}>
+        {options.map(([v, l]) => (
+          <option key={v} value={v}>{l}</option>
+        ))}
+      </NativeSelect>
+    </label>
+  );
+
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        eyebrow={<>Onboard a source object · {domain}</>}
+        title={`Onboard a ${label} source`}
+        description="Give the connection details and the columns. PRISM saves them in a draft spec that you review, approve and publish like any other."
+      />
+      <Stepper at={1} />
+      <ChangeType domain={domain} label={label} />
+      <ErrorState error={error} />
+      <Callout tone="info" icon={<Plug />} title="Run not available yet">
+        {connectorLabel(type.connector, type.cdc_tool)} objects can be specified, reviewed and published in the prototype. Running them needs engine
+        support that is not built yet, so the object page will not offer Run now.
+      </Callout>
+
+      <Card>
+        <CardHeader>
+          <div>
+            <CardTitle>2. Connection details</CardTitle>
+            <CardDescription>The connection itself stays on the source system as a secret name; no URLs or passwords go in the spec.</CardDescription>
+          </div>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="grid gap-4 md:grid-cols-2">
+            <label className="flex flex-col gap-1.5">
+              <span className="text-xs font-medium text-muted-foreground">Source system</span>
+              <NativeSelect aria-label="Source system" value={sys} onChange={(e) => setSystem(e.target.value)}>
+                {systems.map((s) => (
+                  <option key={s.name} value={s.name}>
+                    {s.name} · {connectorLabel(s.connector, s.cdc_tool)}
+                  </option>
+                ))}
+                <option value="__new">New source system…</option>
+              </NativeSelect>
+              <span className="text-xs text-muted-foreground">
+                {chosen?.connection_ref
+                  ? `Connection secret: ${chosen.connection_ref} (set it in .env)`
+                  : chosen?.landing_location
+                    ? `Change files land in ${chosen.landing_location}`
+                    : "Created in this domain's local store, like other UI changes."}
+              </span>
+            </label>
+            {sys === "__new" ? (
+              <label className="flex flex-col gap-1.5">
+                <span className="text-xs font-medium text-muted-foreground">New system name</span>
+                <Input className="font-mono text-xs" aria-label="New system name" placeholder="snake_case" value={newSystem} onChange={(e) => setNewSystem(e.target.value)} />
+                <span className="text-xs text-muted-foreground">
+                  {type.connector === "cdc"
+                    ? `Change files land in landing/${domain}/${newSystem || "system"}/`
+                    : `Connection secret: PRISM_${(newSystem || "system").toUpperCase()}_URL`}
+                </span>
+              </label>
+            ) : (
+              <div />
+            )}
+            <label className="flex flex-col gap-1.5">
+              <span className="text-xs font-medium text-muted-foreground">Object name</span>
+              <Input className="font-mono text-xs" aria-label="Object name" aria-invalid={!!objectName && !nameOk} value={objectName} onChange={(e) => setObjectName(e.target.value)} />
+              {objectName && !nameOk && <span className="text-xs text-danger">Use a new snake_case name.</span>}
+            </label>
+            <div />
+            {type.connector === "kafka" && (
+              <>
+                {text("topic", "Topic", "The Kafka topic this object reads", "payments.settlements.v1")}
+                {select("value_format", "Message format", [["json", "JSON"], ["avro", "Avro"], ["csv", "CSV"]])}
+                {select("start_from", "Start from", [["earliest", "Earliest offset"], ["latest", "Latest offset"]])}
+              </>
+            )}
+            {type.connector === "salesforce" && (
+              <>
+                {text("sobject", "Salesforce object", "API name, for example Account or Invoice__c", "Account")}
+                {option === "bulk_api" && select("extract", "Extract", [["full", "Full"], ["incremental", "Incremental (SystemModstamp)"]])}
+                {option === "appflow" && text("flow_name", "AppFlow flow name", "The flow that copies this object", "salesforce-account-to-landing")}
+                {option === "pubsub_api" &&
+                  text("channel", "Event channel", "Leave blank for the object's change event channel", `/data/${sobject || "Account"}ChangeEvent`)}
+              </>
+            )}
+            {type.connector === "cdc" && (
+              <>
+                {text("location", "Landing location", "Leave blank for the system folder plus the object name", "landing/…/")}
+                {text("file_pattern", "File pattern", undefined, "*.csv")}
+                <p className="text-xs text-muted-foreground md:col-span-2">{CDC_HINT[type.cdc_tool ?? "qlik"]}</p>
+              </>
+            )}
+          </div>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <div>
+            <CardTitle>3. Columns</CardTitle>
+            <CardDescription>List the columns, or profile a sample file. Types and descriptions are refined in the spec editor.</CardDescription>
+          </div>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          {sample ? (
+            <div className="flex items-center gap-3 text-sm">
+              <FileSpreadsheet className="size-4" /> <Mono>{sample.name}</Mono>
+              <Button variant="ghost" size="sm" onClick={() => setSample(null)}>
+                Type the columns instead
+              </Button>
+            </div>
+          ) : (
+            <div className="grid gap-4 md:grid-cols-2">
+              <label className="flex flex-col gap-1.5">
+                <span className="text-xs font-medium text-muted-foreground">Columns</span>
+                <Textarea aria-label="Columns" className="min-h-28 font-mono text-xs" placeholder={"Id\nName\nAmount"} value={columns} onChange={(e) => setColumns(e.target.value)} />
+                <span className="text-xs text-muted-foreground">One per line, or comma separated, as the source names them.</span>
+              </label>
+              <label className="flex flex-col gap-1.5">
+                <span className="text-xs font-medium text-muted-foreground">Key columns</span>
+                <Input aria-label="Key columns" className="font-mono text-xs" placeholder="first column" value={key} onChange={(e) => setKey(e.target.value)} />
+                <span className="text-xs text-muted-foreground">Blank uses the first column.</span>
+                <input
+                  ref={fileInput}
+                  type="file"
+                  accept=".csv,text/csv"
+                  className="hidden"
+                  onChange={async (e) => {
+                    const file = e.target.files?.[0];
+                    if (!file) return;
+                    try {
+                      const s = await api.uploadSample(file);
+                      setSample({ id: s.id, name: file.name });
+                    } catch (err) {
+                      setError(errText(err));
+                    }
+                  }}
+                />
+                <Button variant="outline" size="sm" className="mt-2 self-start" onClick={() => fileInput.current?.click()}>
+                  <Upload /> Profile a sample file instead
+                </Button>
+              </label>
+            </div>
+          )}
+          <div className="flex justify-end">
+            <Button onClick={submit} disabled={busy || !ready}>
+              <Wand2 /> {busy ? "Drafting…" : "Create draft and open the editor"}
+            </Button>
+          </div>
+        </CardContent>
+      </Card>
+    </div>
   );
 }

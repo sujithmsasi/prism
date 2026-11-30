@@ -15,7 +15,7 @@ import {
 } from "lucide-react";
 import type { AttentionItem, DomainPage } from "@/api";
 import { hitToItem } from "@/components/CommandPalette";
-import { CONNECTOR_LABEL, ConnectorIcon, HEALTH, HealthDot } from "@/components/health";
+import { ConnectorIcon, HEALTH, HealthDot, RUNNABLE_CONNECTORS, connectorLabel } from "@/components/health";
 import { ErrorState, Meta, Mono, PageHeader, PageSkeleton, StatCard } from "@/components/page";
 import { RunStatusBadge } from "@/components/status";
 import { Badge } from "@/components/ui/badge";
@@ -52,7 +52,7 @@ export function SystemsTable({ domain, systems }: { domain: string; systems: Dom
               {s.description && <div className="mt-0.5 line-clamp-1 text-xs text-muted-foreground">{s.description}</div>}
             </TableCell>
             <TableCell>
-              <Badge tone="info">{CONNECTOR_LABEL[s.connector] ?? s.connector}</Badge>
+              <Badge tone="info">{connectorLabel(s.connector, s.cdc_tool)}</Badge>
             </TableCell>
             <TableCell className="text-right tabular-nums">{s.object_count}</TableCell>
             <TableCell>
@@ -62,7 +62,7 @@ export function SystemsTable({ domain, systems }: { domain: string; systems: Dom
                   <div className="mt-1 text-xs text-muted-foreground">{formatTime(s.last_run.finished)}</div>
                 </>
               ) : (
-                <span className="whitespace-nowrap text-xs text-muted-foreground">{s.connector === "cdc" ? "Run not available yet" : "Never"}</span>
+                <span className="whitespace-nowrap text-xs text-muted-foreground">{RUNNABLE_CONNECTORS.includes(s.connector) ? "Never" : "Run not available yet"}</span>
               )}
             </TableCell>
             <TableCell>

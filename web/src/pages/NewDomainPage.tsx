@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, ArrowRight, Check, CheckCircle2, FileCode2, FolderPlus, Loader2, Plug, Plus, Trash2, Upload, Users } from "lucide-react";
 import type { SourceSystem } from "@/api";
-import { CONNECTOR_LABEL, ConnectorIcon } from "@/components/health";
+import { ConnectorIcon, connectorLabel } from "@/components/health";
 import { Callout, ErrorState, Mono, PageHeader } from "@/components/page";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -27,11 +27,18 @@ const STEPS = [
   { label: "Review and create", icon: FileCode2 },
 ];
 
-const CONNECTORS = [
-  { value: "file_csv", hint: "Files land in a folder" },
-  { value: "jdbc", hint: "Tables read from a database" },
-  { value: "cdc", hint: "Change records from a CDC tool" },
+// The same source types as onboarding (D53); CDC is one connector with the tool that writes the changes.
+const CONNECTORS: { value: string; connector: string; cdc_tool?: "qlik" | "aws_dms"; hint: string }[] = [
+  { value: "file_csv", connector: "file_csv", hint: "Files land in a folder" },
+  { value: "jdbc", connector: "jdbc", hint: "Tables read from a database" },
+  { value: "cdc_qlik", connector: "cdc", cdc_tool: "qlik", hint: "Change files from Qlik Replicate" },
+  { value: "cdc_aws_dms", connector: "cdc", cdc_tool: "aws_dms", hint: "Change files from AWS DMS" },
+  { value: "kafka", connector: "kafka", hint: "Messages from Kafka topics" },
+  { value: "salesforce", connector: "salesforce", hint: "Objects read through the Bulk API, AppFlow or the Pub/Sub API" },
 ];
+
+const kindOf = (s: SourceSystem) => (s.connector === "cdc" ? `cdc_${s.cdc_tool ?? "qlik"}` : s.connector);
+const NEEDS_CONNECTION = ["jdbc", "kafka", "salesforce"];
 
 function Steps({ at, onPick }: { at: number; onPick: (i: number) => void }) {
   return (
@@ -273,11 +280,19 @@ export function NewDomainPage() {
                       <Field label="System name" error={s.name ? errors[`system.${i}`] : undefined}>
                         <Input className="h-9 font-mono" placeholder="bank_statements" value={s.name} aria-label={`System ${i + 1} name`} onChange={(e) => setSystem(i, { name: e.target.value })} />
                       </Field>
-                      <Field label="Connector" hint={CONNECTORS.find((c) => c.value === s.connector)?.hint}>
-                        <NativeSelect className="h-9" value={s.connector} aria-label={`System ${i + 1} connector`} onChange={(e) => setSystem(i, { connector: e.target.value })}>
+                      <Field label="Source type" hint={CONNECTORS.find((c) => c.value === kindOf(s))?.hint}>
+                        <NativeSelect
+                          className="h-9"
+                          value={kindOf(s)}
+                          aria-label={`System ${i + 1} connector`}
+                          onChange={(e) => {
+                            const c = CONNECTORS.find((x) => x.value === e.target.value)!;
+                            setSystem(i, { connector: c.connector, cdc_tool: c.cdc_tool ?? null, connection_ref: null, landing_location: null });
+                          }}
+                        >
                           {CONNECTORS.map((c) => (
                             <option key={c.value} value={c.value}>
-                              {CONNECTOR_LABEL[c.value]}
+                              {connectorLabel(c.connector, c.cdc_tool)}
                             </option>
                           ))}
                         </NativeSelect>
@@ -295,8 +310,8 @@ export function NewDomainPage() {
                       </div>
                     </div>
                     <div className="mt-3 grid gap-4 md:grid-cols-2">
-                      {s.connector === "jdbc" ? (
-                        <Field label="Connection secret" hint="Name of the env var or secret that holds the JDBC URL, never the URL itself">
+                      {NEEDS_CONNECTION.includes(s.connector) ? (
+                        <Field label="Connection secret" hint="Name of the env var or secret that holds the connection, never the URL or password itself">
                           <Input
                             className="h-9 font-mono"
                             placeholder={`PRISM_${(s.name || "system").toUpperCase()}_URL`}
