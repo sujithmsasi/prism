@@ -1,0 +1,9 @@
+spec_version: 1
+domain: finance_accounting
+owner: "domain owner"
+description: "Finance and accounting data: settlements, payouts and fees."
+source_systems:
+- name: adyen
+  connector: file_csv
+  landing_location: landing/finance_accounting/adyen/
+  description: "Payment service provider reports delivered as CSV files."
