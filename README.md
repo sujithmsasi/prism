@@ -52,7 +52,16 @@ python -m prism serve                 # then open http://127.0.0.1:8000
 
 macOS or Linux: `make setup web-setup web-build serve`.
 
-Demo path (about five minutes):
+Two-file pipeline demo (about three minutes), with the committed synthetic files in `data/demo/`:
+1. Click "Onboard a source object", then "Choose file" and pick `data/demo/payouts_v1.csv`. Review the profile and click "Generate draft and open the editor".
+2. Approve, then Publish version 1. Click "Go to the object and run", then Run now: the file loads to base.
+3. Click "Upload file and run" and pick `data/demo/payouts_v2_new_column.csv`: the new column `Bank Country` is flagged and the load stops before staging.
+4. Click "Review in spec editor": the column is already added. Approve, then Publish version 2.
+5. Click "Go to the object and run", then Run now (the uploaded v2 file is selected): it loads, and Data shows `bank_country`.
+
+Regenerate the two files with `python -m data.synthetic.payouts`.
+
+Full demo path (about five minutes):
 1. Open the domain page, then the `adyen_settlement_detail` object.
 2. Run Sample 1 (clean): it loads and reconciles; see the pipeline strip, Tests and Data.
 3. Run Sample 2 (re-sent): base skips every row as a duplicate.

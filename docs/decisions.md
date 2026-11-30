@@ -113,6 +113,7 @@ Revisit: week 2 moves drafts and versions into the metadata database and adds `l
 Onboard a source object: pick the source system, upload a CSV (or use the synthetic payout sample from `data/synthetic/payouts.py`), see the profile, name the object, and generate a draft spec that opens in the spec editor; approve and publish make it version 1, and Run now lands the uploaded sample. Core profiles with the same parser staging uses (types, blanks, distinct counts, examples, a currency pattern) and picks the smallest set of filled, unique columns as the key. Uploads are CSV only, UTF-8, at most 20 MB, stored under `warehouse/_prism/samples/` and sent as the raw request body, so no multipart dependency is needed. Run now offers only the samples whose file names match the object's file pattern.
 Why: it completes the plan's demo story (onboard, review, publish, run) without the agent; the agent can later replace the rule-based drafter behind the same draft.
 Revisit: the size limit and how long samples are kept (open question); profile on more rows than the first 5,000 when files grow.
+Two-file demo: `data/demo/payouts_v1.csv` and `payouts_v2_new_column.csv` are committed synthetic files (a test checks they match `data/synthetic/payouts.py`), and the object page has "Upload file and run" so a new delivery can be uploaded and run in one step.
 
 ## Open
 - Where Spark runs (Docker or a cloud sandbox); the Spark/SDP engine follows the local engine (D19)
