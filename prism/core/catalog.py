@@ -184,6 +184,11 @@ def source_details(spec: ObjectSpec) -> dict[str, Any]:
     if src.connector == "jdbc":
         return {"source_schema": src.source_schema, "source_table": src.source_table, "extract": src.extract,
                 "watermark_column": src.watermark_column}
+    if src.connector == "kafka":
+        return {"topic": src.topic, "value_format": src.value_format, "start_from": src.start_from}
+    if src.connector == "salesforce":
+        return {"api": src.api, "sobject": src.sobject, "extract": src.extract,
+                "watermark_column": src.watermark_column, "flow_name": src.flow_name, "channel": src.channel}
     out = {"location": src.location, "file_pattern": src.file_pattern}
     if src.connector == "cdc":
         out.update(op_column=src.op_column, sequence_column=src.sequence_column)
