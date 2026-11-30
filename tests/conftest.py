@@ -18,3 +18,22 @@ def spec():
 def settings(tmp_path):
     return Settings(root=tmp_path, landing=tmp_path / "landing", warehouse=tmp_path / "warehouse",
                     specs=REPO / "specs")
+
+
+def payment_term_spec(system: str = "aps", **over):
+    """A small jdbc object for engine tests: payment terms keyed by payment_term_id (synthetic)."""
+    from prism.core.spec import ObjectSpec
+
+    data = {
+        "domain": "finance_accounting", "object": "payment_term", "owner": "domain owner",
+        "source": {"system": system, "connector": "jdbc", "source_schema": "ref", "source_table": "payment_term",
+                   "extract": "full"},
+        "load_mode": "full_file",
+        "columns": [{"name": "payment_term_id", "source": "payment_term_id", "type": "int", "required": True},
+                    {"name": "term_code", "source": "term_code", "type": "string", "required": True},
+                    {"name": "days_due", "source": "days_due", "type": "int", "required": True},
+                    {"name": "updated_at", "source": "updated_at", "type": "timestamp"}],
+        "key": ["payment_term_id"],
+    }
+    data.update(over)
+    return ObjectSpec.model_validate(data)

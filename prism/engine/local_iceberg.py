@@ -9,7 +9,8 @@ from __future__ import annotations
 import os
 import warnings
 from collections import defaultdict
-from datetime import datetime
+import re
+from datetime import date, datetime, time, timezone
 from pathlib import Path
 from typing import Any
 
@@ -33,8 +34,9 @@ TABLE_PROPERTIES = {
     "write.merge.mode": "merge-on-read",
 }
 UTC_TS = pa.timestamp("us", tz="UTC")
-SCD2_FIELDS = [pa.field("effective_from", UTC_TS), pa.field("effective_to", UTC_TS), pa.field("is_current", pa.bool_())]
 OP_DELETE = "D"
+OP_BEFORE_IMAGE = "B"
+LEGACY_SCD2 = {"effective_from": "effective_from", "effective_to": "effective_to", "is_current": "is_current"}
 
 # PyIceberg warns that it falls back to copy-on-write and when an overwrite deletes nothing; both are expected here.
 warnings.filterwarnings("ignore", message="Merge on read is not yet supported", category=UserWarning)
@@ -83,7 +85,33 @@ class LocalIcebergEngine:
             pa.field(c("op_type"), pa.string()),
             pa.field(c("schema_version"), pa.int32()),
             pa.field(c("source_file"), pa.string()),
+            pa.field(c("etl_business_date"), pa.date32()),
         ]
+
+    # SCD2 columns: names and flag values come from config (D58) ----------------------------------
+    def _scd2_fields(self) -> list[pa.Field]:
+        s = self.settings.scd2
+        return [pa.field(s("effective_from"), UTC_TS), pa.field(s("effective_to"), UTC_TS),
+                pa.field(s("is_current"), pa.string())]
+
+    @property
+    def _flag(self) -> dict[str, str]:
+        return self.settings.scd2_flags
+
+    def _current_filter(self):
+        cur = self.settings.scd2("is_current")
+        return Or(EqualTo(cur, self._flag["current"]), IsNull(cur))
+
+    def is_current(self, row: dict[str, Any]) -> bool:
+        """A current version (rows from before SCD2 have no flag and count as current)."""
+        value = row.get(self.settings.scd2("is_current"))
+        return value is None or value == self._flag["current"]
+
+    def _version(self, effective: datetime, until: datetime | None, current: bool) -> dict[str, Any]:
+        s = self.settings.scd2
+        return {s("effective_from"): effective,
+                s("effective_to"): until if until is not None else self.settings.scd2_open_end,
+                s("is_current"): self._flag["current" if current else "expired"]}
 
     def schema(self, spec: ObjectSpec, layer: str) -> pa.Schema:
         if layer == "staging":
@@ -91,7 +119,7 @@ class LocalIcebergEngine:
         if layer == "datalake":
             fields = self._business_fields(spec) + self._landing_fields() + [pa.field("load_date", pa.date32())]
             if spec.datalake.history == "scd2":
-                fields = [pa.field("key_hash", pa.string())] + fields + SCD2_FIELDS
+                fields = [pa.field("key_hash", pa.string())] + fields + self._scd2_fields()
             return pa.schema(fields)
         c = self.settings.col
         return pa.schema(
@@ -101,10 +129,11 @@ class LocalIcebergEngine:
                 pa.field(c("batch_id"), pa.string()),
                 pa.field(c("record_hash"), pa.string()),
                 pa.field(c("source_file"), pa.string()),
+                pa.field(c("etl_business_date"), pa.date32()),
                 pa.field("created_ts", UTC_TS),
                 pa.field("updated_ts", UTC_TS),
             ]
-            + (SCD2_FIELDS if spec.base.history == "scd2" else [])
+            + (self._scd2_fields() if spec.base.history == "scd2" else [])
         )
 
     def table(self, spec: ObjectSpec, layer: str):
@@ -117,19 +146,43 @@ class LocalIcebergEngine:
             # A newer spec version may add columns: evolve the table (new columns are null for old rows).
             wanted = self.schema(spec, layer)
             have = {f.name for f in tbl.schema().fields}
+            cur = self.settings.scd2("is_current")
+            scd2 = (spec.datalake.history if layer == "datalake" else spec.base.history) == "scd2"
+            if scd2 and layer != "staging" and cur not in have and LEGACY_SCD2["is_current"] in have \
+                    and cur != LEGACY_SCD2["is_current"]:
+                return self._rename_scd2_columns(spec, layer, tbl)
             if any(f.name not in have for f in wanted):
                 with tbl.update_schema() as update:
                     update.union_by_name(wanted)
                 tbl = self.catalog.load_table(ident)
-                if layer == "datalake" and spec.datalake.history == "scd2" and "is_current" not in have:
+                if layer == "datalake" and scd2 and cur not in have:
                     self._datalake_to_scd2(spec, tbl)
             return tbl
-        else:
-            tbl = self.catalog.create_table(ident, schema=self.schema(spec, layer), properties=TABLE_PROPERTIES)
-            if layer == "datalake":
-                with tbl.update_spec() as update:
-                    update.add_identity("load_date")
-            return tbl
+        return self._create(spec, layer)
+
+    def _create(self, spec: ObjectSpec, layer: str):
+        tbl = self.catalog.create_table(f"{layer}.{spec.table_name}", schema=self.schema(spec, layer),
+                                        properties=TABLE_PROPERTIES)
+        if layer == "datalake":
+            with tbl.update_spec() as update:
+                update.add_identity("load_date")
+        return tbl
+
+    def _rename_scd2_columns(self, spec: ObjectSpec, layer: str, tbl):
+        """A table written with the earlier SCD2 names (effective_from, effective_to, is_current true/false) is
+        rewritten once with the configured names and flag values (D58)."""
+        rows = tbl.scan().to_arrow().to_pylist()
+        out = []
+        for r in rows:
+            current = r.pop(LEGACY_SCD2["is_current"], None) is not False
+            start = r.pop(LEGACY_SCD2["effective_from"], None) or r.get("created_ts") or r.get(self.settings.col("load_timestamp"))
+            until = r.pop(LEGACY_SCD2["effective_to"], None)
+            out.append({**r, **self._version(start, until, current)})
+        self.catalog.drop_table(f"{layer}.{spec.table_name}")
+        new = self._create(spec, layer)
+        if out:
+            new.append(self._arrow(spec, layer, out))
+        return self.catalog.load_table(f"{layer}.{spec.table_name}")
 
     def _arrow(self, spec: ObjectSpec, layer: str, rows: list[dict[str, Any]]) -> pa.Table:
         schema = self.schema(spec, layer)
@@ -148,52 +201,131 @@ class LocalIcebergEngine:
         enriched = [{**r, "load_date": r[ts_col].date()} for r in rows]
         tbl.append(self._arrow(spec, "datalake", enriched))
 
+    def effective_time(self, spec: ObjectSpec, row: dict[str, Any], now: datetime) -> datetime:
+        """record_effective_date of a new version (D59): arrival time by default, else the run's business
+        date, a date or timestamp column, or a date in the file name."""
+        dl = spec.datalake
+        how = dl.effective_date or "arrival"
+        if how == "business_date":
+            day = row.get(self.settings.col("etl_business_date"))
+            return datetime.combine(day, time(), timezone.utc) if day else now
+        if how == "column":
+            value = row.get(dl.effective_date_column)
+            if isinstance(value, datetime):
+                return value
+            if isinstance(value, date):
+                return datetime.combine(value, time(), timezone.utc)
+            return now
+        if how == "file_name":
+            name = str(row.get(self.settings.col("source_file")) or "")
+            m = re.search(dl.effective_date_pattern or "", name)
+            if not m:
+                raise ValueError(f"file name {name!r} does not match datalake.effective_date_pattern "
+                                 f"{dl.effective_date_pattern!r}")
+            return datetime.strptime(m.group(1), dl.effective_date_format or "%Y%m%d").replace(tzinfo=timezone.utc)
+        return now
+
+    def _changes(self, spec: ObjectSpec, rows: list[dict[str, Any]]) -> tuple[dict[str, list[dict[str, Any]]], int]:
+        """Changes per null-safe key. CDC: every change in sequence order, so each becomes a version.
+        Other sources: the last row for a key, exact duplicates in the file skipped."""
+        if spec.source.connector != "cdc":
+            incoming, skipped = self._incoming(spec, rows)
+            return {k: [r] for k, r in incoming.items()}, skipped
+        seq = spec.source.sequence_column
+        out: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for r in rows:
+            k = key_hash(spec, r)
+            out[k].append({**r, "key_hash": k})
+        for items in out.values():
+            items.sort(key=lambda r: (r.get(seq) is None, r.get(seq)))
+        return dict(out), 0
+
     def merge_datalake(self, spec: ObjectSpec, rows: list[dict[str, Any]], now: datetime) -> MergeResult:
         """Write a batch to the datalake. SCD2 (the standard): new keys and changed rows become new current
-        versions and the version they replace is closed; a row equal to the current version is skipped, so
+        versions and the version they replace is closed (record_expiration_date = the new version's
+        record_effective_date, latest_row_indicator N); a row equal to the current version is skipped, so
         reprocessing adds nothing. A delete (op_type D) closes the current version and is kept as a closed
-        version itself. Append: every row is written."""
+        version itself (the tombstone). CDC changes apply in sequence order and a change at or below the current
+        version's sequence is skipped; before-images are skipped. A full-file object closes the current version
+        of every key missing from the file. Append: every row is written."""
         if spec.datalake.history == "append":
             self.append_datalake(spec, rows)
             return MergeResult(inserted=len(rows), updated=0, skipped=0)
         if spec.datalake.history != "scd2":
             raise NotImplementedError(f"datalake history {spec.datalake.history!r} is not supported by the local engine")
         rh, ts_col, op = (self.settings.col(n) for n in ("record_hash", "load_timestamp", "op_type"))
+        s = self.settings.scd2
+        seq = spec.source.sequence_column if spec.source.connector == "cdc" else None
         tbl = self.table(spec, "datalake")
-        incoming, skipped = self._incoming(spec, rows)
+        changes, skipped = self._changes(spec, rows)
+        full = spec.load_mode == "full_file"
         current: dict[str, dict[str, Any]] = {}
-        if incoming:
-            found = tbl.scan(row_filter=And(In("key_hash", list(incoming)),
-                                            Or(EqualTo("is_current", True), IsNull("is_current")))).to_arrow()
+        if full and rows:
+            found = tbl.scan(row_filter=self._current_filter()).to_arrow()
+            current = {e["key_hash"]: e for e in found.to_pylist()}
+        elif changes:
+            found = tbl.scan(row_filter=And(In("key_hash", list(changes)), self._current_filter())).to_arrow()
             current = {e["key_hash"]: e for e in found.to_pylist()}
 
-        inserted, closed, versions = 0, [], []
-        for k, r in incoming.items():
-            old = current.get(k)
-            deleted = r.get(op) == OP_DELETE
-            new = {**r, "load_date": r[ts_col].date(), "effective_from": now, "effective_to": None,
-                   "is_current": True}
-            if deleted:
-                if old is None:
+        inserted = updated = deleted = 0
+        closed: list[dict[str, Any]] = []
+        versions: list[dict[str, Any]] = []
+        replaced: set[str] = set()
+
+        def close(state: dict[str, Any], key: str, until: datetime) -> None:
+            if state is current.get(key):  # the version in the table: rewrite it closed
+                closed.append({**state, s("effective_to"): until, s("is_current"): self._flag["expired"]})
+                replaced.add(key)
+            else:  # a version made earlier in this batch
+                state.update({s("effective_to"): until, s("is_current"): self._flag["expired"]})
+
+        for k, items in changes.items():
+            state = current.get(k)
+            for r in items:
+                if r.get(op) == OP_BEFORE_IMAGE:
                     skipped += 1
                     continue
-                new.update(effective_to=now, is_current=False)
-            elif old is not None and old[rh] == r[rh]:
-                skipped += 1
-                continue
-            if old is not None:
-                closed.append({**old, "effective_to": now, "is_current": False})
-            else:
-                inserted += 1
-            versions.append(new)
+                if seq and state is not None and state.get(seq) is not None and r.get(seq) is not None \
+                        and r[seq] <= state[seq]:
+                    skipped += 1  # already applied (reprocess) or out of order
+                    continue
+                eff = self.effective_time(spec, r, now)
+                if r.get(op) == OP_DELETE:
+                    if state is None:
+                        skipped += 1
+                        continue
+                    close(state, k, eff)
+                    versions.append({**r, "load_date": r[ts_col].date(), **self._version(eff, eff, False)})
+                    updated += 1
+                    deleted += 1
+                    state = None
+                    continue
+                if state is not None and state[rh] == r[rh]:
+                    skipped += 1
+                    continue
+                new = {**r, "load_date": r[ts_col].date(), **self._version(eff, None, True)}
+                if state is not None:
+                    close(state, k, eff)
+                    updated += 1
+                else:
+                    inserted += 1
+                versions.append(new)
+                state = new
 
-        if versions:
+        if full and rows:
+            gone_at = self.effective_time(spec, rows[0], now) if spec.datalake.effective_date in (
+                "business_date", "file_name") else now
+            for k, old in current.items():
+                if k not in changes:
+                    close(old, k, gone_at)
+                    deleted += 1
+
+        if versions or closed:
             with tbl.transaction() as tx:
-                if closed:
-                    tx.delete(And(In("key_hash", [c["key_hash"] for c in closed]),
-                                  Or(EqualTo("is_current", True), IsNull("is_current"))))
+                if replaced:
+                    tx.delete(And(In("key_hash", sorted(replaced)), self._current_filter()))
                 tx.append(self._arrow(spec, "datalake", closed + versions))
-        return MergeResult(inserted=inserted, updated=len(versions) - inserted, skipped=skipped)
+        return MergeResult(inserted=inserted, updated=updated, skipped=skipped, deleted=deleted)
 
     def _datalake_to_scd2(self, spec: ObjectSpec, tbl) -> None:
         """Convert an append-only datalake table to SCD2 in place: per key, rows in load order, repeats of the
@@ -214,8 +346,7 @@ class LocalIcebergEngine:
                     kept.append(r)
             for i, r in enumerate(kept):
                 until = kept[i + 1][ts_col] if i + 1 < len(kept) else None
-                out.append({**r, "key_hash": k, "effective_from": r[ts_col], "effective_to": until,
-                            "is_current": until is None})
+                out.append({**r, "key_hash": k, **self._version(r[ts_col], until, until is None)})
         tbl.overwrite(self._arrow(spec, "datalake", out))
 
     def count_datalake_batch(self, spec: ObjectSpec, batch_id: str) -> int:
@@ -236,16 +367,30 @@ class LocalIcebergEngine:
             incoming[k] = {**r, "key_hash": k}
         return incoming, skipped
 
+    def _base_rows(self, spec: ObjectSpec, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """CDC rows in sequence order without before-images, so the last change per key wins in base."""
+        if spec.source.connector != "cdc":
+            return rows
+        seq, op = spec.source.sequence_column, self.settings.col("op_type")
+        kept = [r for r in rows if r.get(op) != OP_BEFORE_IMAGE]
+        return sorted(kept, key=lambda r: (r.get(seq) is None, r.get(seq)))
+
+    @staticmethod
+    def _superseded(spec: ObjectSpec, rows: list[dict[str, Any]], accounted: int) -> int:
+        """CDC: before-images and changes replaced by a later change to the same key in the batch count as
+        skipped in base, so datalake rows = base inserted + updated + skipped still reconciles."""
+        return max(len(rows) - accounted, 0) if spec.source.connector == "cdc" else 0
+
     def merge_base(self, spec: ObjectSpec, rows: list[dict[str, Any]], now: datetime) -> MergeResult:
-        """SCD1 MERGE on the null-safe key: insert new keys, update changed rows, skip exact duplicates.
-        SCD2 keeps history instead (merge_base_scd2)."""
+        """SCD1 MERGE on the null-safe key: insert new keys, update changed rows, skip exact duplicates, remove
+        a key whose last change is a delete. SCD2 keeps history instead (merge_base_scd2)."""
         if spec.base.history == "scd2":
             return self.merge_base_scd2(spec, rows, now)
         if spec.base.history != "scd1":
             raise NotImplementedError(f"base history {spec.base.history!r} is not supported by the local engine")
-        rh = self.settings.col("record_hash")
+        rh, op = self.settings.col("record_hash"), self.settings.col("op_type")
         tbl = self.table(spec, "base")
-        incoming, skipped = self._incoming(spec, rows)
+        incoming, skipped = self._incoming(spec, self._base_rows(spec, rows))
 
         existing: dict[str, dict[str, Any]] = {}
         if incoming:
@@ -253,60 +398,69 @@ class LocalIcebergEngine:
                              selected_fields=("key_hash", rh, "created_ts")).to_arrow().to_pylist()
             existing = {e["key_hash"]: e for e in found}
 
-        inserts, updates = [], []
+        inserts, updates, removed = [], [], []
         for k, r in incoming.items():
             old = existing.get(k)
-            if old is None:
+            if r.get(op) == OP_DELETE:
+                if old is None:
+                    skipped += 1
+                else:
+                    removed.append(k)
+            elif old is None:
                 inserts.append({**r, "created_ts": now, "updated_ts": now})
             elif old[rh] == r[rh] and spec.base.dedupe == "exact_duplicates":
                 skipped += 1
             else:
                 updates.append({**r, "created_ts": old["created_ts"], "updated_ts": now})
 
-        if updates or inserts:
+        if updates or inserts or removed:
             with tbl.transaction() as tx:
-                if updates:
-                    tx.delete(In("key_hash", [u["key_hash"] for u in updates]))
-                tx.append(self._arrow(spec, "base", inserts + updates))
-        return MergeResult(inserted=len(inserts), updated=len(updates), skipped=skipped)
+                if updates or removed:
+                    tx.delete(In("key_hash", [u["key_hash"] for u in updates] + removed))
+                if updates or inserts:
+                    tx.append(self._arrow(spec, "base", inserts + updates))
+        skipped += self._superseded(spec, rows, len(inserts) + len(updates) + len(removed) + skipped)
+        return MergeResult(inserted=len(inserts), updated=len(updates) + len(removed), skipped=skipped,
+                           deleted=len(removed))
 
     def merge_base_scd2(self, spec: ObjectSpec, rows: list[dict[str, Any]], now: datetime) -> MergeResult:
         """SCD2 MERGE: one current version per key, older versions kept with their validity window.
 
-        New key: insert a current version (effective_from = load time, effective_to null, is_current true).
-        Changed row (different record hash than the current version): close the current version
-        (effective_to = load time, is_current false) and insert the new one. Same record hash as the current
-        version: skipped, so reprocessing the same data adds nothing. Rows written before the object switched
-        to SCD2 have a null is_current and count as current.
+        New key: insert a current version (record_effective_date = load time, record_expiration_date = the open
+        end date, latest_row_indicator Y). Changed row (different record hash than the current version): close
+        the current version (record_expiration_date = load time, latest_row_indicator N) and insert the new one.
+        Same record hash as the current version: skipped, so reprocessing the same data adds nothing. Rows
+        written before the object switched to SCD2 have no indicator and count as current.
         """
         rh = self.settings.col("record_hash")
+        s = self.settings.scd2
         tbl = self.table(spec, "base")
-        incoming, skipped = self._incoming(spec, rows)
+        incoming, skipped = self._incoming(spec, self._base_rows(spec, rows))
         current: dict[str, dict[str, Any]] = {}
         if incoming:
             found = tbl.scan(row_filter=In("key_hash", list(incoming))).to_arrow().to_pylist()
-            current = {e["key_hash"]: e for e in found if e.get("is_current") is not False}
+            current = {e["key_hash"]: e for e in found if self.is_current(e)}
 
         inserts, closed, versions = [], [], []
         for k, r in incoming.items():
             old = current.get(k)
-            new = {**r, "created_ts": now, "updated_ts": now, "effective_from": now, "effective_to": None,
-                   "is_current": True}
+            new = {**r, "created_ts": now, "updated_ts": now, **self._version(now, None, True)}
             if old is None:
                 inserts.append(new)
             elif old[rh] == r[rh]:
                 skipped += 1
             else:
-                closed.append({**old, "effective_to": now, "is_current": False, "updated_ts": now,
-                               "effective_from": old.get("effective_from") or old.get("created_ts")})
+                closed.append({**old, "updated_ts": now,
+                               s("effective_from"): old.get(s("effective_from")) or old.get("created_ts"),
+                               s("effective_to"): now, s("is_current"): self._flag["expired"]})
                 versions.append(new)
 
         if inserts or versions:
             with tbl.transaction() as tx:
                 if closed:
-                    tx.delete(And(In("key_hash", [c["key_hash"] for c in closed]),
-                                  Or(EqualTo("is_current", True), IsNull("is_current"))))
+                    tx.delete(And(In("key_hash", [c["key_hash"] for c in closed]), self._current_filter()))
                 tx.append(self._arrow(spec, "base", closed + versions + inserts))
+        skipped += self._superseded(spec, rows, len(inserts) + len(versions) + skipped)
         return MergeResult(inserted=len(inserts), updated=len(versions), skipped=skipped)
 
     def rename_tables(self, old_table: str, new_table: str) -> list[str]:
