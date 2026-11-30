@@ -150,6 +150,11 @@ The bulk wizard takes a column metadata export for `jdbc` systems (the shape of 
 Why: onboarding 69 tables one wizard run at a time is not practical, and database metadata already gives types and primary keys, so rule-based drafts are close to right. One model call per table would be slow and costly for little gain.
 Revisit: connect to the database directly to read metadata, once the prototype has a JDBC driver and network access to agree on.
 
+## D36. Bedrock settings are SSO-first and lean on the AWS CLI and config file
+Where there is no Anthropic API key, Claude is reached through Bedrock with an AWS IAM Identity Center (SSO) profile and a start URL. The Settings page picks an existing profile or creates an SSO profile (session name, start URL, SSO region, account id, role name, default region), showing the exact block it will append to the AWS config file and writing it only after confirmation; it never edits existing profiles. "Sign in with SSO" runs `aws sso login --profile <name>` as a background job and shows the device code; without the AWS CLI it shows the command to run. Session status comes from the expiry time in the SSO token cache, and Test connection treats an expired session as a credentials failure with a Sign in button. API key fields appear only for the `anthropic` provider.
+Why: SSO is how the organisation laptop reaches Bedrock, sessions expire every few hours, and an expired session is the most likely cause of a failed AI draft. Using the AWS CLI and the standard AWS config layout means PRISM never handles passwords or tokens, profiles also work for the AWS CLI and other tools, and no new Python dependency is needed. Start URLs, account ids and role names are organisation details, so they live only in the AWS config file on the machine and never in PRISM's files or the repo.
+Revisit: a built-in device flow (boto3 SSO OIDC) if the AWS CLI cannot be installed on the laptop.
+
 ## Open
 - Where Spark runs (Docker or a cloud sandbox); the Spark/SDP engine follows the local engine (D19)
 - LLM provider: config chooses (D29); `anthropic` on the personal machine, `bedrock` on the organisation laptop
@@ -162,3 +167,4 @@ Revisit: connect to the database directly to read metadata, once the prototype h
 - Where UI-edited LLM settings live: `settings.local.yaml` over `config.yaml` proposed (D30)
 - Command palette dependency: `cmdk` proposed, to approve (D32)
 - Engine support for `jdbc` and `cdc` runs: outside today's scope (D33)
+- SSO sign-in through the AWS CLI, or a built-in device flow if the CLI is not allowed on the laptop (D36)

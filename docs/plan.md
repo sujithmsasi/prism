@@ -208,10 +208,10 @@ Each week ends at a gate; week 2 starts only when the CLI run reconciles. The UI
 Cut in this order, and record each cut in `docs/decisions.md`: the `github_pr` store (keep `local_git`); breaking-change impact detail (keep the label and the confirmation); MCP tools the demo does not use (`search_catalog`, `get_lineage`, `preview_data`); the Playwright smoke test (keep Vitest); "Ask PRISM". The form editor, the wizard without AI and the agent draft are not cut.
 
 ## Next: LLM settings and navigation that scales
-Two features planned after the demo. Nothing here changes the demo path. Decisions D30 to D35.
+Two features planned after the demo. Nothing here changes the demo path. Decisions D30 to D36.
 
-### Settings page for the LLM connection (D30, D31)
-A Settings page (sidebar footer, route `#/settings/llm`) sets up how PRISM reaches Claude, so the organisation laptop can use Bedrock with an AWS profile without editing files.
+### Settings page for the LLM connection (D30, D31, D36)
+A Settings page (sidebar footer, route `#/settings/llm`) sets up how PRISM reaches Claude, so the organisation laptop can use Bedrock with an AWS profile without editing files. Bedrock is the main case: some organisations have no Anthropic API key at all and reach Claude only through Bedrock, signing in with AWS IAM Identity Center (SSO) through a start URL. So the Bedrock settings are SSO-first, and the API key fields appear only when the provider is `anthropic`.
 
 | Field | Anthropic | Bedrock | Stored in |
 | --- | --- | --- | --- |
@@ -219,7 +219,8 @@ A Settings page (sidebar footer, route `#/settings/llm`) sets up how PRISM reach
 | Model id | default `claude-opus-5-5` | default `anthropic.claude-opus-5-5`; free text, because Bedrock ids differ per region and account (for example inference profile ids) | `settings.local.yaml` |
 | Effort, timeout | yes | yes | `settings.local.yaml` |
 | Region | no | required; a list of common regions plus free text; prefilled from the profile's `region` when it has one | `settings.local.yaml` |
-| AWS profile | no | picked from the profiles found in the AWS config and credentials files, or typed | `settings.local.yaml` (a profile name is not a secret, but it is local and personal, so it never goes in the repo) |
+| AWS profile | no | picked from the profiles in the AWS config and credentials files (SSO profiles marked as such), typed, or created from the SSO fields below | `settings.local.yaml`, profile name only (a profile name is not a secret, but it is local and personal, so it never goes in the repo) |
+| SSO start URL, SSO region, account id, role name | no | only when creating a new SSO profile; shown read-only for an existing SSO profile, with the account id masked | The AWS config file on this machine (`~/.aws/config`), never PRISM's files or the repo |
 | API key | write-only field; shown afterwards as "set, ends in ...a1b2" | no | `.env`, under the env var named by `api_key_env` |
 
 **Where settings persist.** Core reads, lowest to highest precedence:
@@ -231,17 +232,23 @@ A Settings page (sidebar footer, route `#/settings/llm`) sets up how PRISM reach
 
 Every field on the page shows where its current value comes from ("default", "config.yaml", "saved here", "environment variable PRISM_LLM_REGION"). A field set by an environment variable is read-only on the page, with a note saying which variable to change. "Reset to config.yaml" deletes the field from `settings.local.yaml`. The file sits outside `warehouse/`, so "Reset local data" keeps it. `make scrub` checks that it is not tracked.
 
+**Bedrock with SSO.** The Bedrock section has three parts:
+1. **Profile.** Pick an existing profile, or "Create SSO profile": a session name, SSO start URL (placeholder `https://<your-sso-portal>/start`), SSO region, account id, role name and default region. PRISM shows the exact block it will add to the AWS config file (an `[sso-session <name>]` section and a `[profile <name>]` section that uses it, the same layout `aws configure sso` writes) and adds it only after the person confirms. It never edits or removes existing profiles; a profile name that already exists is refused. People who prefer the AWS CLI can run `aws configure sso` themselves and then pick the profile.
+2. **Sign in with SSO.** The button runs `aws sso login --profile <name>` (AWS CLI v2) in the background, which opens the browser for the person to approve the device code; the page shows the code and waits for the login to finish. If the AWS CLI is not installed, the page shows the command to run and the AWS CLI install link instead. PRISM never sees the person's password or the SSO tokens.
+3. **Session status.** PRISM reads only the expiry time from the matching SSO token cache entry (by session name or start URL) and shows "Signed in, expires in 6 h 12 min", "Session expired: sign in again" or "Not signed in". The top bar pill uses the same status, so an expired session is visible before a Draft with AI fails.
+Account ids, start URLs and role names are organisation details: they stay in the AWS config file on the machine, are never written to `settings.local.yaml`, logs or the repo, and the API returns the account id masked.
+
 **Secrets.** The page never reads a secret back. The API key is sent once over the local connection, written to `.env` (created if missing, other lines kept), set in the running process, and only its last four characters and whether it is set are returned. AWS credentials are never entered in PRISM: the profile points at the AWS files or SSO cache, and the SDK resolves them. API responses, logs and error messages never include keys, tokens, account ids or role ARNs. Saving is refused unless the request comes from the same machine (`prism serve` binds 127.0.0.1), and a config switch `settings.ui_editable: false` makes the page read-only for managed set-ups where config comes from elsewhere.
 
 **Test connection.** `POST /api/settings/llm/test` takes the saved settings, or the unsaved form values so a person can test before saving, and runs these steps, stopping at the first failure:
 1. SDK installed (the right extra for the provider)
-2. Credentials found: the API key is set, or the AWS profile exists and resolves to credentials; an expired SSO session says "Run `aws sso login --profile <name>` and test again"
+2. Credentials found: for `anthropic`, the API key is set; for `bedrock`, the profile exists, its SSO session is valid (an expired or missing session offers the Sign in with SSO button) and it resolves to role credentials
 3. One small Messages call (a few tokens, "reply with OK") to the chosen model and region
 Each step reports ok or a reason a person can act on, using the messages `llm.py` already maps (rejected credentials, model not found in this region, rate limited, network error or timeout). The result (time, outcome, latency, model) is kept in `settings.local.yaml` and shown as a status pill in the top bar ("AI: connected", "AI: not set up", "AI: last test failed"), linking to the page. The wizard's Draft with AI uses the same status.
 
-**Core and API.** `prism/core/settings_store.py` reads and writes `settings.local.yaml` and the `.env` key, and returns each field with its source; `llm.load_llm_settings` layers it in. Settings are read on every call, so saving takes effect without a restart. Routes (thin): `GET /api/settings/llm`, `PUT /api/settings/llm`, `DELETE /api/settings/llm/{field}`, `POST /api/settings/llm/test`, `GET /api/settings/llm/aws-profiles` (profile names and regions only, read with the standard library's `configparser`, so no new dependency).
+**Core and API.** `prism/core/settings_store.py` reads and writes `settings.local.yaml` and the `.env` key, and returns each field with its source; `llm.load_llm_settings` layers it in. Settings are read on every call, so saving takes effect without a restart. Routes (thin): `GET /api/settings/llm`, `PUT /api/settings/llm`, `DELETE /api/settings/llm/{field}`, `POST /api/settings/llm/test`, `GET /api/settings/llm/aws-profiles` (profile names, kind (SSO or static), regions and SSO session expiry; read with the standard library's `configparser` and `json`, so no new dependency), `POST /api/settings/llm/aws-profiles` (create an SSO profile after confirmation), `POST /api/settings/llm/sso-login` and `GET /api/settings/llm/sso-login/{id}` (start the AWS CLI login as a job and report its device code and progress).
 
-**Tests.** Precedence across the five layers; env-locked fields; the key is written to `.env` without touching other lines and is never in any response; profile listing from fixture AWS files under a temp `HOME`; test-connection steps with the SDK client faked for each failure; refusal of non-local writes; Vitest for the form (provider switch shows the right fields, source labels, masked key, status pill).
+**Tests.** Precedence across the five layers; env-locked fields; the key is written to `.env` without touching other lines and is never in any response; profile listing from fixture AWS files under a temp `HOME`, including SSO profiles and `sso-session` sections; creating an SSO profile appends exactly the shown block and refuses an existing name; session status from fixture token cache files (valid, expired, missing) without returning any token; the SSO login job with the AWS CLI faked (success, cancelled, CLI missing); test-connection steps with the SDK client faked for each failure; refusal of non-local writes; Vitest for the form (provider switch shows the right fields, API key only for `anthropic`, SSO fields only when creating a profile, source labels, masked key, status pill).
 
 ### Navigation that scales (D32 to D35)
 A domain can hold several source systems of very different shapes. The example used for planning, with generic names:
@@ -291,7 +298,7 @@ Drafts from one batch share a `batch_label`, so they can be found together on th
 
 ### Order of work
 Each slice is one pull request with tests:
-1. Settings page (D30, D31). Needs nothing else.
+1. Settings page, Bedrock SSO first (D30, D31, D36). Needs nothing else.
 2. Navigation over today's data: sidebar, routes, breadcrumbs, domain page, source system page, search endpoint and palette (D32).
 3. Connector types and spec folders, with the synthetic fixtures, so the pages show realistic scale (D33, D34).
 4. Bulk onboarding (D35).
@@ -316,6 +323,7 @@ Each slice is one pull request with tests:
 | Nullable columns in the key | Treat the key as null-safe (nulls hashed as blanks) and apply `key_not_null` to the key as a whole; the editor warns when a key column has nulls in the sample |
 | Approver identity with no logins | Display name from an env var, stored on `spec_version` |
 | Where UI-edited LLM settings live | `settings.local.yaml` (gitignored) layered over `config.yaml`; the alternative is writing `config.yaml` directly (D30) |
-| Storing the API key from the UI | Write-only, into `.env`; an OS keychain later would need the `keyring` package (D31) |
+| Storing the API key from the UI | Write-only, into `.env`; an OS keychain later would need the `keyring` package (D31). Not needed where Bedrock with SSO is the only route |
+| SSO sign-in | Run the AWS CLI's `aws sso login`; a built-in device flow would need `boto3`'s SSO OIDC client and more code (D36) |
 | Command palette | `cmdk`, to approve before adding (D32) |
 | `jdbc` and `cdc` runs | Specs, navigation and onboarding only; engine support is a scope change to agree first |
