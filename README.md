@@ -52,7 +52,21 @@ python -m prism serve                 # then open http://127.0.0.1:8000
 
 macOS or Linux: `make setup web-setup web-build serve`.
 
-AI spec drafting (optional, D29): install the extra with `python -m pip install -e ".[dev,ai]"` (or `".[dev,ai-bedrock]"` for Bedrock), put `ANTHROPIC_API_KEY=<your key>` in `.env` (copy `.env.example`), and restart `python -m prism serve`. For Bedrock, set `llm.provider: bedrock`, `llm.region` and `llm.model_id: anthropic.claude-opus-5-5` in `config.yaml`, and the AWS profile name in `PRISM_AWS_PROFILE`. Without a key, "Draft with AI" falls back to the rule-based draft and the editor says why.
+AI spec drafting (optional, D29): install the extra with `python -m pip install -e ".[dev,ai]"`, put `ANTHROPIC_API_KEY=<your key>` in `.env` (copy `.env.example`), and restart `python -m prism serve`. Without a key, "Draft with AI" falls back to the rule-based draft and the editor says why.
+
+AI drafting through Amazon Bedrock with an AWS SSO profile (no Anthropic API key needed):
+```powershell
+python -m pip install -e ".[dev,ai-bedrock]"   # adds the SDK, boto3 and botocore
+aws configure sso                              # once; answer the prompts with your organisation's values:
+#   SSO session name:        <session name>
+#   SSO start URL:           <your SSO start URL>
+#   SSO region:              <sso region>
+#   then pick the account and role that may use Bedrock, and set
+#   default client region:   <bedrock region>
+#   profile name:            <profile name>
+aws sso login --profile <profile name>         # again whenever the SSO session expires
+```
+Then in `.env` set `PRISM_AWS_PROFILE=<profile name>`, and in `config.yaml` (copy `config.example.yaml`) set `llm.provider: bedrock` and `llm.model_id` to the Bedrock model id your account has access to (default `anthropic.claude-opus-5-5`). `llm.region` is optional when the profile has a region. If the model is only enabled through bedrock-runtime, set `llm.bedrock_api: invoke` (and use the inference profile id your account lists). Restart `python -m prism serve`. When the SSO session has expired, the editor's notice says to run `aws sso login --profile <profile name>`; run it and click Draft with AI again.
 
 Two-file pipeline demo (about three minutes), with the committed synthetic files in `data/demo/`:
 1. Click "Onboard a source object", then "Choose file" and pick `data/demo/payouts_v1.csv`. Review the profile and click "Draft with AI and open the editor" (or "Rule-based draft"). The editor shows the AI's rationale above the form; review the names, key and tests.

@@ -32,6 +32,11 @@ class LLMSettings:
     aws_profile_env: str = "PRISM_AWS_PROFILE"
     effort: str = "low"
     timeout_seconds: float = 120.0
+    bedrock_api: str = "mantle"  # mantle (Messages API endpoint) | invoke (bedrock-runtime InvokeModel)
+
+    @property
+    def aws_profile(self) -> str | None:
+        return os.environ.get(self.aws_profile_env) or None
 
     def public(self) -> dict[str, Any]:
         return {"provider": self.provider, "model": self.model_id}
@@ -81,23 +86,48 @@ def load_llm_settings(settings: Settings) -> LLMSettings:
         aws_profile_env=_set(raw.get("aws_profile_env")) or "PRISM_AWS_PROFILE",
         effort=_set(raw.get("effort")) or "low",
         timeout_seconds=float(raw.get("timeout_seconds") or 120),
+        bedrock_api="invoke" if (_set(raw.get("bedrock_api")) or "").lower() == "invoke" else "mantle",
     )
 
 
+def bedrock_region(llm: LLMSettings) -> str | None:
+    """llm.region, else the region of the AWS profile (an SSO profile from `aws configure sso` has one)."""
+    if llm.region:
+        return llm.region
+    try:
+        import boto3
+
+        return boto3.Session(profile_name=llm.aws_profile).region_name
+    except Exception:  # profile missing or boto3 absent: status() explains
+        return None
+
+
 def status(llm: LLMSettings) -> dict[str, Any]:
-    """Whether a call can be attempted, and if not, why (for the UI)."""
+    """Whether a call can be attempted, and if not, why (for the UI). Makes no network call."""
     out = {**llm.public(), "available": False, "reason": None}
     try:
         import anthropic  # noqa: F401
     except ImportError:
-        out["reason"] = 'The Anthropic SDK is not installed. Run: pip install -e ".[ai]"'
+        extra = "ai-bedrock" if llm.provider == "bedrock" else "ai"
+        out["reason"] = f'The Anthropic SDK is not installed. Run: pip install -e ".[{extra}]"'
         return out
     if llm.provider == "anthropic" and not os.environ.get(llm.api_key_env):
         out["reason"] = f"No API key: set {llm.api_key_env} in .env and restart PRISM."
         return out
-    if llm.provider == "bedrock" and not llm.region:
-        out["reason"] = "Bedrock needs llm.region in config.yaml (or PRISM_LLM_REGION)."
-        return out
+    if llm.provider == "bedrock":
+        try:
+            import boto3
+        except ImportError:
+            out["reason"] = 'Bedrock needs boto3. Run: pip install -e ".[ai-bedrock]"'
+            return out
+        profile = llm.aws_profile
+        if profile and profile not in boto3.Session().available_profiles:
+            out["reason"] = (f"AWS profile {profile!r} (from {llm.aws_profile_env}) is not in your AWS config. "
+                             "Create it with: aws configure sso")
+            return out
+        if not bedrock_region(llm):
+            out["reason"] = "No AWS region: set llm.region in config.yaml or a region on the AWS profile."
+            return out
     out["available"] = True
     return out
 
@@ -106,11 +136,35 @@ def _client(llm: LLMSettings):
     import anthropic
 
     if llm.provider == "bedrock":
-        profile = os.environ.get(llm.aws_profile_env) or None
-        return anthropic.AnthropicBedrockMantle(aws_region=llm.region, aws_profile=profile,
-                                                timeout=llm.timeout_seconds, max_retries=1)
+        # Credentials come from the AWS profile through boto3, so SSO profiles work after `aws sso login`.
+        cls = anthropic.AnthropicBedrock if llm.bedrock_api == "invoke" else anthropic.AnthropicBedrockMantle
+        return cls(aws_region=bedrock_region(llm), aws_profile=llm.aws_profile,
+                   timeout=llm.timeout_seconds, max_retries=1)
     return anthropic.Anthropic(api_key=os.environ.get(llm.api_key_env), timeout=llm.timeout_seconds,
                                max_retries=1)
+
+
+SSO_EXPIRED = {"TokenRetrievalError", "SSOTokenLoadError", "UnauthorizedSSOTokenError", "SSOError",
+               "PendingAuthorizationExpiredError"}
+NO_CREDENTIALS = {"NoCredentialsError", "ProfileNotFound", "PartialCredentialsError"}
+
+
+def _aws_problem(exc: BaseException, llm: LLMSettings) -> str | None:
+    """A readable message for AWS credential errors anywhere in the exception chain (no botocore import)."""
+    profile = llm.aws_profile
+    login = f"aws sso login --profile {profile}" if profile else "aws sso login"
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        name = type(current).__name__
+        if name in SSO_EXPIRED or "sso" in str(current).lower() and "token" in str(current).lower():
+            return f"Your AWS SSO session has expired or is missing. Run: {login}, then try again."
+        if name in NO_CREDENTIALS or "could not resolve aws credentials" in str(current).lower():
+            return (f"No AWS credentials found for profile {profile or '(default)'}. Set {llm.aws_profile_env} "
+                    f"in .env to your SSO profile name and run: {login}")
+        current = current.__cause__ or current.__context__
+    return None
 
 
 def complete(llm: LLMSettings, system: str, messages: list[dict[str, Any]], max_tokens: int = 16000) -> str:
@@ -128,18 +182,27 @@ def complete(llm: LLMSettings, system: str, messages: list[dict[str, Any]], max_
             messages=messages,
             output_config={"effort": llm.effort},
         )
-    except anthropic.AuthenticationError as exc:
-        raise LLMUnavailable("The provider rejected the credentials (check the API key or AWS profile).") from exc
+    except (anthropic.AuthenticationError, anthropic.PermissionDeniedError) as exc:
+        hint = ("Check that your AWS role may call Bedrock for this model, or run "
+                f"aws sso login --profile {llm.aws_profile or '<profile>'}." if llm.provider == "bedrock"
+                else "Check the API key.")
+        raise LLMUnavailable(f"The provider rejected the credentials. {hint}") from exc
     except anthropic.NotFoundError as exc:
-        raise LLMUnavailable(f"Model {llm.model_id!r} was not found for provider {llm.provider}.") from exc
+        hint = (" Check the model id for your region, or set llm.bedrock_api: invoke in config.yaml."
+                if llm.provider == "bedrock" else "")
+        raise LLMUnavailable(f"Model {llm.model_id!r} was not found for provider {llm.provider}.{hint}") from exc
     except anthropic.RateLimitError as exc:
         raise LLMUnavailable("The provider is rate limiting requests; try again in a minute.") from exc
     except anthropic.APIStatusError as exc:
         raise LLMUnavailable(f"The provider returned an error ({exc.status_code}).") from exc
     except anthropic.APIConnectionError as exc:
+        aws = _aws_problem(exc, llm) if llm.provider == "bedrock" else None
+        if aws:
+            raise LLMUnavailable(aws) from exc
         raise LLMUnavailable("Could not reach the provider (network error or timeout).") from exc
-    except Exception as exc:  # credentials lookup for Bedrock and similar setup errors
-        raise LLMUnavailable(f"The AI call failed: {type(exc).__name__}.") from exc
+    except Exception as exc:  # AWS credential lookup (SSO) and similar setup errors
+        aws = _aws_problem(exc, llm) if llm.provider == "bedrock" else None
+        raise LLMUnavailable(aws or f"The AI call failed: {type(exc).__name__}.") from exc
     if response.stop_reason == "refusal":
         raise LLMUnavailable("The model declined this request.")
     text = "".join(b.text for b in response.content if getattr(b, "type", None) == "text")

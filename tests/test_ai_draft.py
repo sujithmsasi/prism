@@ -122,7 +122,8 @@ def test_status_without_key_or_sdk(monkeypatch):
     monkeypatch.setitem(sys.modules, "anthropic", types.ModuleType("anthropic"))
     s = llm.status(llm.LLMSettings())
     assert not s["available"] and "ANTHROPIC_API_KEY" in s["reason"]
-    assert llm.status(llm.LLMSettings(provider="bedrock", model_id="x"))["reason"].startswith("Bedrock needs")
+    monkeypatch.setitem(sys.modules, "boto3", None)
+    assert llm.status(llm.LLMSettings(provider="bedrock", model_id="x"))["reason"].startswith("Bedrock needs boto3")
     monkeypatch.setitem(sys.modules, "anthropic", None)
     assert "pip install" in llm.status(llm.LLMSettings())["reason"]
     with pytest.raises(llm.LLMUnavailable, match="pip install"):
@@ -183,3 +184,48 @@ def test_ai_draft_is_checked_against_the_sample(monkeypatch, base, settings, sam
     assert result["drafter"] == "ai" and result["tries"] == 2
     assert "does not match pattern" in calls[1][-1]["content"]
     assert len(calls[0][0]["content"]) < 20000  # only a few rows are sent, not the whole file
+
+
+SSO_CONFIG = """[profile demo-sso]
+sso_session = demo
+sso_account_id = 000000000000
+sso_role_name = ExampleRole
+region = eu-west-1
+[sso-session demo]
+sso_start_url = https://example.invalid/start
+sso_region = eu-west-1
+sso_registration_scopes = sso:account:access
+"""
+
+
+@pytest.fixture
+def sso_profile(tmp_path, monkeypatch):
+    pytest.importorskip("boto3")
+    (tmp_path / "aws").mkdir()
+    (tmp_path / "aws" / "config").write_text(SSO_CONFIG, encoding="utf-8")
+    monkeypatch.setenv("AWS_CONFIG_FILE", str(tmp_path / "aws" / "config"))
+    monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", str(tmp_path / "aws" / "credentials"))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    for var in ("AWS_PROFILE", "AWS_REGION", "AWS_DEFAULT_REGION", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("PRISM_AWS_PROFILE", "demo-sso")
+    return llm.LLMSettings(provider="bedrock", model_id="anthropic.claude-opus-5-5")
+
+
+def test_bedrock_sso_profile_needs_no_api_key(sso_profile, monkeypatch):
+    pytest.importorskip("anthropic")
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    s = llm.status(sso_profile)
+    assert s["available"], s
+    assert llm.bedrock_region(sso_profile) == "eu-west-1"  # from the profile, no llm.region needed
+    monkeypatch.setenv("PRISM_AWS_PROFILE", "missing")
+    assert "aws configure sso" in llm.status(sso_profile)["reason"]
+
+
+@pytest.mark.parametrize("api", ["mantle", "invoke"])
+def test_bedrock_expired_sso_session_says_to_log_in(sso_profile, api):
+    pytest.importorskip("anthropic")
+    sso_profile.bedrock_api = api
+    with pytest.raises(llm.LLMUnavailable, match="aws sso login --profile demo-sso"):
+        llm.complete(sso_profile, "s", [{"role": "user", "content": "x"}])
