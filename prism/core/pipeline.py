@@ -38,6 +38,8 @@ class RunResult:
     spec_version: int | None = None
     reprocessed_from: str | None = None  # batch that loaded the same file before a reprocess (D44)
     etl_business_date: str | None = None  # the business date this run loaded (run control, D58)
+    engine: str = ""  # the engine that loaded it: local_iceberg or spark_iceberg (D64)
+    run_type: str = ""  # manual, reprocess or backfill (run control, D64)
 
     @property
     def ok(self) -> bool:
@@ -74,20 +76,34 @@ def run_file(settings: Settings, spec: ObjectSpec, path: str | Path, engine, *, 
     file_hash = file_sha256(path)
     batch_id = make_batch_id(spec, file_hash, now)
     result = RunResult(batch_id=batch_id, file=path.name, status=FAILED, started=now.isoformat(),
-                       spec_version=spec.spec_version, etl_business_date=business_date.isoformat())
+                       spec_version=spec.spec_version, etl_business_date=business_date.isoformat(),
+                       engine=getattr(engine, "name", ""))
+    # Each engine keeps its own tables, so it keeps its own record of loaded files too (D64).
+    ledger_table = getattr(engine, "ledger_scope", "") + spec.table_name
+    control = _run_control(settings)
 
     def finish(status: str, message: str) -> RunResult:
         result.status, result.message = status, message
         result.finished = datetime.now(timezone.utc).isoformat()
+        if control is not None:
+            try:
+                record_run_control(control, spec, result, engine)
+            except Exception as exc:  # noqa: BLE001 - the run itself stands; say the record failed
+                result.message += f" (run control not recorded: {exc})"
         ledger.record_run({"object": spec.object, "table": spec.table_name, **result.to_dict()})
         return result
 
     # Landing checks: arrived, not loaded before (unless reprocessing), not empty
-    previous = ledger.loaded_before(spec.table_name, file_hash)
+    previous = ledger.loaded_before(ledger_table, file_hash)
     if previous and not force:
         return finish(SKIPPED, skip_message(spec, previous))
     if previous:
         result.reprocessed_from = previous["batch_id"]
+    if control is not None:
+        try:
+            result.run_type, _ = control.run_type(control.object_id(spec), business_date, reprocess=bool(previous))
+        except Exception:  # noqa: BLE001 - run control is a record, never a reason to stop a load
+            result.run_type = "reprocess" if previous else "manual"
 
     read = read_file(settings, spec, path, batch_id, now, business_date)
     result.rows["file"] = len(read.rows)
@@ -114,6 +130,9 @@ def run_file(settings: Settings, spec: ObjectSpec, path: str | Path, engine, *, 
         result.checks += staging_checks(spec, typed.rows, typed.issues)
         result.checks += rule_checks(spec, typed.rows)
         if any(not c.passed and c.blocking for c in result.checks):
+            discard = getattr(engine, "discard_staging_batch", None)
+            if discard:  # an engine with persistent staging must never load this batch later (D64)
+                discard(spec, batch_id)
             return finish(TESTS_FAILED, "staging tests failed; nothing written to datalake or base")
 
         # Datalake: SCD2 by standard (new versions for new and changed rows), or append-only
@@ -126,9 +145,20 @@ def run_file(settings: Settings, spec: ObjectSpec, path: str | Path, engine, *, 
             if lake.deleted:
                 result.rows["datalake_deleted"] = lake.deleted
 
+        # Datalake controls (engines that have them, D64): a fail control stops the run before base
+        controls = getattr(engine, "layer_controls", None)
+        if controls:
+            found = controls(spec, "datalake", batch_id)
+            result.checks += found
+            failed = [c.name for c in found if not c.passed and c.blocking]
+            if failed:
+                return finish(FAILED, f"datalake controls failed ({', '.join(failed)}); base not loaded")
+
         # Base: MERGE
         merge = engine.merge_base(spec, typed.rows, now)
         result.rows.update(base_inserted=merge.inserted, base_updated=merge.updated, base_skipped=merge.skipped)
+        if controls:
+            result.checks += controls(spec, "base", batch_id)
 
         recon = Reconciliation(
             file_rows=result.rows["file"], staging_rows=result.rows["staging"],
@@ -147,7 +177,7 @@ def run_file(settings: Settings, spec: ObjectSpec, path: str | Path, engine, *, 
 
         if any(not c.passed and c.blocking for c in result.checks):
             return finish(FAILED, "loaded, but base tests or reconciliation failed")
-        ledger.mark_loaded(spec.table_name, file_hash, {"batch_id": batch_id, "file": path.name, "time": now.isoformat(),
+        ledger.mark_loaded(ledger_table, file_hash, {"batch_id": batch_id, "file": path.name, "time": now.isoformat(),
                                                         "spec_version": spec.spec_version})
         if result.reprocessed_from:
             return finish(SUCCEEDED, f"reprocessed with spec version {spec.spec_version} and reconciled "
@@ -156,3 +186,30 @@ def run_file(settings: Settings, spec: ObjectSpec, path: str | Path, engine, *, 
     except Exception as exc:  # noqa: BLE001 - recorded in the ledger and shown in the UI
         kind = "not supported yet" if isinstance(exc, NotImplementedError) else "failed"
         return finish(FAILED, f"load {kind}: {exc}")
+
+
+def _run_control(settings: Settings):
+    try:
+        from prism.core.run_control import RunControl
+
+        return RunControl(settings.warehouse)
+    except Exception:  # noqa: BLE001 - a read-only or locked folder must not stop the local demo
+        return None
+
+
+def record_run_control(control, spec: ObjectSpec, result: RunResult, engine) -> None:
+    """Write the run_control row, the table_audit counts and the control_result rows for one run (D64)."""
+    from prism.core.run_control import RUNNER_VERSION, audits_from_result, controls_from_result, object_key
+
+    object_id = control.object_id(spec)
+    _, attempt = control.run_type(object_id, date.fromisoformat(result.etl_business_date), reprocess=False)
+    audit = getattr(engine, "audit", None)
+    extras = audit(spec) if audit and result.status not in (SKIPPED, EMPTY, SCHEMA_CHANGE) else {}
+    control.record_run({
+        "run_id": result.batch_id, "object_id": object_id, "object_key": object_key(spec),
+        "etl_business_date": result.etl_business_date, "run_type": result.run_type or "manual",
+        "attempt": attempt, "status": result.status, "engine": result.engine, "spec_version": result.spec_version,
+        "runner_version": RUNNER_VERSION, "started_at": result.started, "finished_at": result.finished,
+        "batch_ids": [result.batch_id] if "staging" in result.rows else [], "source_file": result.file,
+        "message": result.message,
+    }, audits_from_result(result, object_id, extras), controls_from_result(result, object_id))

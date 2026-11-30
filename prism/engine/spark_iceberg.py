@@ -1,0 +1,837 @@
+"""Spark engine: one generic PySpark runner path writing Iceberg tables with MERGE INTO (D64).
+
+It implements the same Engine protocol as the PyIceberg engine, so core (`run_file`), the checks, the ledger and
+the spec are unchanged. What differs is how each layer is written, following docs/run-control-and-controls.md:
+
+- staging is append-only: each batch is one Iceberg `append` snapshot.
+- the datalake reads staging incrementally by snapshot id (from load_state.last_snapshot_id to the current
+  snapshot), one snapshot at a time, and applies it with a single `MERGE INTO`: SCD2 versions with
+  record_effective_date / record_expiration_date / latest_row_indicator (names from config), Qlik CDC apply
+  (before-images skipped, changes in sequence order, each change a version, deletes as tombstones, idempotent
+  by sequence), full snapshots closing missing keys. load_state advances only after the MERGE commits.
+- base reads this run's batch from staging by batch id and MERGEs it (SCD1 or SCD2).
+- controls after each layer: one latest row per key (fail), no overlapping windows (warn), datalake vs base.
+
+Locally it runs Spark in this process (`local[*]`) with an Iceberg Hadoop catalog in `warehouse/spark`. On Glue or
+EMR only the session settings change (config `spark.catalog`, e.g. the Glue catalog on S3); the code path is the same.
+The PyIceberg engine stays the default; this one is chosen per run.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import os
+import re
+import shutil
+import subprocess
+import sys
+import threading
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+import pyarrow as pa
+
+from prism.core.checks import CheckResult
+from prism.core.config import Settings
+from prism.core.run_control import HOP_STAGING_TO_DATALAKE, RunControl
+from prism.core.spec import ObjectSpec
+from prism.engine.base import MergeResult
+from prism.engine.local_iceberg import OP_BEFORE_IMAGE, OP_DELETE, TableSchemas
+
+CATALOG = "prism"
+LAYERS = ("staging", "datalake", "base")
+ROW_NUMBER = "source_row_number"  # staging only: the row's place in its file, so "last row per key wins" is exact
+DEFAULT_PACKAGES = "org.apache.iceberg:iceberg-spark-runtime-4.1_2.13:1.11.0"
+TABLE_PROPERTIES = {
+    "format-version": "2",
+    "write.delete.mode": "merge-on-read",
+    "write.update.mode": "merge-on-read",
+    "write.merge.mode": "merge-on-read",
+}
+MIN_JAVA = 17
+
+_session = None
+_session_lock = threading.Lock()
+
+
+class SparkUnavailable(RuntimeError):
+    """PySpark, Java or (on Windows) winutils is missing; the message says what to install."""
+
+
+# Availability --------------------------------------------------------------------------------------
+
+def _java_binary() -> str | None:
+    home = os.environ.get("JAVA_HOME")
+    if home:
+        for name in ("java.exe", "java"):
+            candidate = Path(home) / "bin" / name
+            if candidate.exists():
+                return str(candidate)
+    return shutil.which("java")
+
+
+def java_major(java: str) -> int | None:
+    """The Java major version from `java -version` (17, 21, ...), or None when it cannot be read."""
+    try:
+        out = subprocess.run([java, "-version"], capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return parse_java_version(out.stderr + out.stdout)
+
+
+def parse_java_version(text: str) -> int | None:
+    m = re.search(r'version "(\d+)(?:\.(\d+))?', text)
+    if not m:
+        return None
+    major = int(m.group(1))
+    return int(m.group(2) or 0) if major == 1 else major  # "1.8.0" is Java 8
+
+
+def spark_status(settings: Settings | None = None) -> dict[str, Any]:
+    """Whether the Spark engine can start here, and if not, exactly what is missing (no JVM is started)."""
+    status: dict[str, Any] = {"engine": "spark", "available": False, "reason": "", "pyspark": None, "java": None}
+    if importlib.util.find_spec("pyspark") is None:
+        status["reason"] = 'PySpark is not installed. Run: pip install -e ".[spark]"'
+        return status
+    from importlib.metadata import PackageNotFoundError, version
+
+    try:
+        status["pyspark"] = version("pyspark")
+    except PackageNotFoundError:
+        status["pyspark"] = "unknown"
+    java = _java_binary()
+    if not java:
+        status["reason"] = ("Java not found. Unzip a Java 17 JDK and set JAVA_HOME for this terminal "
+                            "(docs/spark-local-setup.md)")
+        return status
+    major = java_major(java)
+    status["java"] = major
+    if major is not None and major < MIN_JAVA:
+        status["reason"] = f"Java {major} found at {java}; Spark 4 needs Java {MIN_JAVA} or later"
+        return status
+    if os.name == "nt":
+        hadoop = os.environ.get("HADOOP_HOME")
+        if not hadoop or not (Path(hadoop) / "bin" / "winutils.exe").exists():
+            status["reason"] = ("winutils.exe not found. Put winutils.exe and hadoop.dll in %HADOOP_HOME%\\bin and "
+                                "set HADOOP_HOME for this terminal (docs/spark-local-setup.md)")
+            return status
+    status["available"] = True
+    return status
+
+
+# Session -------------------------------------------------------------------------------------------
+
+def spark_warehouse(settings: Settings) -> Path:
+    value = settings.spark.get("warehouse")
+    if value:
+        path = Path(os.path.expandvars(str(value)))
+        return path if path.is_absolute() else (settings.root / path).resolve()
+    return settings.warehouse / "spark"
+
+
+def session_conf(settings: Settings) -> dict[str, str]:
+    """Spark settings for the local run. Glue or EMR: set spark.catalog (type glue, an s3 warehouse) instead."""
+    cfg = settings.spark
+    conf = {
+        "spark.sql.extensions": "org.apache.iceberg.spark.extensions.IcebergSparkSessionExtensions",
+        "spark.sql.session.timeZone": "UTC",
+        "spark.sql.shuffle.partitions": "4",
+        "spark.ui.enabled": "false",
+        "spark.sql.sources.partitionOverwriteMode": "dynamic",
+        f"spark.sql.catalog.{CATALOG}": "org.apache.iceberg.spark.SparkCatalog",
+        f"spark.sql.catalog.{CATALOG}.type": "hadoop",
+        f"spark.sql.catalog.{CATALOG}.warehouse": spark_warehouse(settings).as_uri(),
+        # No table cache: "Reset local data" deletes the warehouse while the session lives on.
+        f"spark.sql.catalog.{CATALOG}.cache-enabled": "false",
+        "spark.driver.extraJavaOptions": "-Duser.timezone=UTC",
+    }
+    for key, value in (cfg.get("catalog") or {}).items():
+        conf[f"spark.sql.catalog.{CATALOG}.{key}"] = str(value)
+    jars = os.environ.get(cfg.get("jars_env") or "PRISM_SPARK_JARS")
+    if jars:
+        conf["spark.jars"] = jars
+    else:
+        conf["spark.jars.packages"] = str(cfg.get("packages") or DEFAULT_PACKAGES)
+    for key, value in (cfg.get("conf") or {}).items():
+        conf[str(key)] = str(value)
+    return conf
+
+
+def get_session(settings: Settings):
+    """One SparkSession per process, started on first use (10 to 30 seconds) and reused by later runs."""
+    global _session
+    with _session_lock:
+        if _session is not None:
+            return _session
+        status = spark_status(settings)
+        if not status["available"]:
+            raise SparkUnavailable(status["reason"])
+        os.environ.setdefault("PYSPARK_PYTHON", sys.executable)
+        os.environ.setdefault("PYSPARK_DRIVER_PYTHON", sys.executable)
+        from pyspark.sql import SparkSession
+
+        spark_warehouse(settings).mkdir(parents=True, exist_ok=True)
+        builder = SparkSession.builder.appName("prism-runner").master(
+            os.environ.get("PRISM_SPARK_MASTER") or str(settings.spark.get("master") or "local[*]"))
+        for key, value in session_conf(settings).items():
+            builder = builder.config(key, value)
+        _session = builder.getOrCreate()
+        _session.sparkContext.setLogLevel("ERROR")
+        return _session
+
+
+def stop_session() -> None:
+    global _session
+    with _session_lock:
+        if _session is not None:
+            _session.stop()
+            _session = None
+
+
+# Types ---------------------------------------------------------------------------------------------
+
+def spark_sql_type(t: pa.DataType) -> str:
+    if pa.types.is_string(t):
+        return "STRING"
+    if pa.types.is_int32(t):
+        return "INT"
+    if pa.types.is_int64(t):
+        return "BIGINT"
+    if pa.types.is_boolean(t):
+        return "BOOLEAN"
+    if pa.types.is_date(t):
+        return "DATE"
+    if pa.types.is_timestamp(t):
+        return "TIMESTAMP"
+    if pa.types.is_decimal(t):
+        return f"DECIMAL({t.precision},{t.scale})"
+    if pa.types.is_floating(t):
+        return "DOUBLE"
+    raise TypeError(f"no Spark type for {t}")
+
+
+def struct_type(schema: pa.Schema):
+    from pyspark.sql import types as T
+
+    def one(t: pa.DataType):
+        if pa.types.is_string(t):
+            return T.StringType()
+        if pa.types.is_int32(t):
+            return T.IntegerType()
+        if pa.types.is_int64(t):
+            return T.LongType()
+        if pa.types.is_boolean(t):
+            return T.BooleanType()
+        if pa.types.is_date(t):
+            return T.DateType()
+        if pa.types.is_timestamp(t):
+            return T.TimestampType()
+        if pa.types.is_decimal(t):
+            return T.DecimalType(t.precision, t.scale)
+        return T.DoubleType()
+
+    return T.StructType([T.StructField(f.name, one(f.type), True) for f in schema])
+
+
+def java_date_format(fmt: str) -> str:
+    """A strptime format (%Y%m%d) as a Spark datetime pattern (yyyyMMdd)."""
+    out = fmt
+    for py, java in (("%Y", "yyyy"), ("%m", "MM"), ("%d", "dd"), ("%H", "HH"), ("%M", "mm"), ("%S", "ss"),
+                     ("%y", "yy"), ("%f", "SSSSSS")):
+        out = out.replace(py, java)
+    return out
+
+
+def _q(name: str) -> str:
+    return f"`{name}`"
+
+
+def _aware(value: Any) -> Any:
+    """Timestamps aware in UTC, like the PyIceberg engine."""
+    if isinstance(value, datetime) and value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)  # Arrow without a zone: the session zone, which is UTC
+    return value
+
+
+def _local_to_utc(value: Any) -> Any:
+    """collect() on Spark 3.5 gives naive times in the driver's local zone."""
+    if isinstance(value, datetime) and value.tzinfo is None:
+        try:
+            return value.astimezone(timezone.utc)
+        except (OverflowError, ValueError):  # 9999-12-31 open end near the edge of the range
+            return value.replace(tzinfo=timezone.utc)
+    return value
+
+
+# Engine --------------------------------------------------------------------------------------------
+
+class SparkIcebergEngine(TableSchemas):
+    name = "spark_iceberg"
+    ledger_scope = "spark/"  # its own record of loaded files: a file loaded by the local engine still runs here
+
+    def __init__(self, settings: Settings, spark=None):
+        self.settings = settings
+        self.spark = spark or get_session(settings)
+        self.control = RunControl(settings.warehouse)
+        self._snapshots: dict[str, int] = {}  # layer -> snapshot id this run committed (table_audit)
+        self.cat = self._register_catalog()
+        for ns in LAYERS:
+            self.spark.sql(f"CREATE NAMESPACE IF NOT EXISTS {self.cat}.{ns}")
+
+    def _register_catalog(self) -> str:
+        """The session's catalog is `prism`. Settings with another warehouse (tests, a second workspace) get a
+        catalog of their own in the same session, registered at run time."""
+        conf = {k: v for k, v in session_conf(self.settings).items() if k.startswith(f"spark.sql.catalog.{CATALOG}")}
+        wanted = conf[f"spark.sql.catalog.{CATALOG}.warehouse"]
+        if self.spark.conf.get(f"spark.sql.catalog.{CATALOG}.warehouse", None) == wanted:
+            return CATALOG
+        import hashlib
+
+        name = f"{CATALOG}_{hashlib.sha1(wanted.encode('utf-8')).hexdigest()[:10]}"
+        for key, value in conf.items():
+            self.spark.conf.set(key.replace(f"spark.sql.catalog.{CATALOG}", f"spark.sql.catalog.{name}", 1), value)
+        return name
+
+    def close(self) -> None:
+        """The session is kept for the next run; stop_session() ends it."""
+
+    # Tables ------------------------------------------------------------------------------------
+    def ident(self, spec: ObjectSpec, layer: str) -> str:
+        return f"{self.cat}.{layer}.{spec.table_name}"
+
+    def spark_schema(self, spec: ObjectSpec, layer: str) -> pa.Schema:
+        schema = self.schema(spec, layer)
+        if layer == "staging":
+            schema = schema.append(pa.field(ROW_NUMBER, pa.int32()))
+        return schema
+
+    def _exists(self, ident: str) -> bool:
+        return self.spark.catalog.tableExists(ident)
+
+    def table(self, spec: ObjectSpec, layer: str) -> str:
+        """Create the table on first use; add columns a newer spec version brings (null for old rows)."""
+        ident = self.ident(spec, layer)
+        schema = self.spark_schema(spec, layer)
+        if not self._exists(ident):
+            cols = ", ".join(f"{_q(f.name)} {spark_sql_type(f.type)}" for f in schema)
+            part = " PARTITIONED BY (load_date)" if layer == "datalake" else ""
+            props = ", ".join(f"'{k}'='{v}'" for k, v in TABLE_PROPERTIES.items())
+            self.spark.sql(f"CREATE TABLE {ident} ({cols}) USING iceberg{part} TBLPROPERTIES ({props})")
+            return ident
+        have = set(self.spark.table(ident).columns)
+        missing = [f for f in schema if f.name not in have]
+        if missing:
+            cols = ", ".join(f"{_q(f.name)} {spark_sql_type(f.type)}" for f in missing)
+            self.spark.sql(f"ALTER TABLE {ident} ADD COLUMNS ({cols})")
+        return ident
+
+    def _current_snapshot(self, ident: str) -> int | None:
+        rows = self.spark.sql(f"SELECT snapshot_id FROM {ident}.history WHERE is_current_ancestor "
+                              "ORDER BY made_current_at DESC LIMIT 1").collect()
+        return rows[0]["snapshot_id"] if rows else None
+
+    def _frame(self, spec: ObjectSpec, layer: str, rows: list[dict[str, Any]]):
+        schema = self.spark_schema(spec, layer)
+        data = [tuple(r.get(f.name) for f in schema) for r in rows]
+        return self.spark.createDataFrame(data, struct_type(schema))
+
+    # SCD2 column helpers -----------------------------------------------------------------------
+    @property
+    def _cur(self) -> str:
+        return self.settings.scd2("is_current")
+
+    def _is_current_col(self, alias: str | None = None):
+        from pyspark.sql import functions as F
+
+        col = F.col(f"{alias}.{self._cur}" if alias else self._cur)
+        return (col == F.lit(self._flag["current"])) | col.isNull()
+
+    def _open_end(self):
+        from pyspark.sql import functions as F
+
+        end = self.settings.scd2_open_end
+        return F.lit(end).cast("timestamp") if end is not None else F.lit(None).cast("timestamp")
+
+    def _key_hash(self, spec: ObjectSpec):
+        """The null-safe key (D18) in Spark: sha256 of the trimmed key parts joined by \\x1f, blanks as ''."""
+        from pyspark.sql import functions as F
+
+        parts = [F.coalesce(F.trim(F.col(k).cast("string")), F.lit("")) for k in spec.key]
+        return F.sha2(F.concat_ws("\x1f", *parts), 256)
+
+    def _effective(self, spec: ObjectSpec, now: datetime):
+        """record_effective_date of a new version (D59) as a Spark expression."""
+        from pyspark.sql import functions as F
+
+        dl = spec.datalake
+        how = dl.effective_date or "arrival"
+        now_lit = F.lit(now).cast("timestamp")
+        if how == "business_date":
+            return F.coalesce(F.col(self.settings.col("etl_business_date")).cast("timestamp"), now_lit)
+        if how == "column":
+            return F.coalesce(F.col(dl.effective_date_column).cast("timestamp"), now_lit)
+        if how == "file_name":
+            found = F.regexp_extract(F.col(self.settings.col("source_file")), dl.effective_date_pattern, 1)
+            return F.to_timestamp(found, java_date_format(dl.effective_date_format or "%Y%m%d"))
+        return now_lit
+
+    # Staging -----------------------------------------------------------------------------------
+    def write_staging(self, spec: ObjectSpec, rows: list[dict[str, Any]]) -> int:
+        """Append the batch as one Iceberg snapshot. Staging keeps every batch; the datalake reads new snapshots."""
+        ident = self.table(spec, "staging")
+        numbered = [{**r, ROW_NUMBER: i} for i, r in enumerate(rows, start=1)]
+        self._frame(spec, "staging", numbered).writeTo(ident).append()
+        self._snapshots["staging"] = self._current_snapshot(ident)
+        return len(rows)
+
+    def _ancestors(self, ident: str) -> list[dict[str, Any]]:
+        """Snapshots of the table's current lineage, oldest first: id, parent id, operation."""
+        snaps = {r["snapshot_id"]: r.asDict() for r in self.spark.sql(
+            f"SELECT snapshot_id, parent_id, operation FROM {ident}.snapshots").collect()}
+        out, sid = [], self._current_snapshot(ident)
+        while sid is not None and sid in snaps:
+            out.append(snaps[sid])
+            sid = snaps[sid]["parent_id"]
+        return list(reversed(out))
+
+    def _pending(self, spec: ObjectSpec, object_id: str) -> list[dict[str, Any]]:
+        """Staging append snapshots after load_state.last_snapshot_id, minus batches that stopped at staging."""
+        ident = self.ident(spec, "staging")
+        state = self.control.load_state(object_id, HOP_STAGING_TO_DATALAKE, self.name) or {}
+        last = state.get("last_snapshot_id")
+        lineage = self._ancestors(ident)
+        ids = [s["snapshot_id"] for s in lineage]
+        if last is not None and last not in ids:
+            raise RuntimeError(f"staging snapshot {last} that the datalake read last is no longer in "
+                               f"{ident}; re-read staging in full for this business date")
+        after = lineage[ids.index(last) + 1:] if last is not None else lineage
+        rejected = self.control.rejected_snapshots(object_id, self.name)
+        return [s for s in after if s["operation"] == "append" and s["snapshot_id"] not in rejected]
+
+    def _read_snapshot(self, spec: ObjectSpec, snap: dict[str, Any]):
+        """Only the rows that snapshot appended (Iceberg incremental read)."""
+        ident = self.ident(spec, "staging")
+        if snap["parent_id"] is None:  # the table's first snapshot: everything in it
+            return self.spark.sql(f"SELECT * FROM {ident} VERSION AS OF {int(snap['snapshot_id'])}")
+        return (self.spark.read.format("iceberg")
+                .option("start-snapshot-id", snap["parent_id"])
+                .option("end-snapshot-id", snap["snapshot_id"])
+                .load(ident))
+
+    def discard_staging_batch(self, spec: ObjectSpec, batch_id: str) -> None:
+        """The batch stopped at staging: record its snapshot so the datalake never reads it."""
+        sid = self._snapshots.get("staging")
+        if sid is not None:
+            self.control.reject_snapshot(self.control.object_id(spec), self.name, sid, batch_id)
+
+    # Datalake ----------------------------------------------------------------------------------
+    def append_datalake(self, spec: ObjectSpec, rows: list[dict[str, Any]]) -> None:
+        self.merge_datalake(spec, rows, datetime.now(timezone.utc))
+
+    def merge_datalake(self, spec: ObjectSpec, rows: list[dict[str, Any]], now: datetime) -> MergeResult:
+        """Apply every staging snapshot not read yet, oldest first, one MERGE each; return this batch's counts.
+        Earlier snapshots are batches a failed run left behind: applying them again is safe (idempotent)."""
+        if spec.datalake.history not in ("scd2", "append"):
+            raise NotImplementedError(f"datalake history {spec.datalake.history!r} is not supported")
+        batch_id = rows[0][self.settings.col("batch_id")] if rows else None
+        object_id = self.control.object_id(spec)
+        ident = self.table(spec, "datalake")
+        result = MergeResult(0, 0, 0)
+        for snap in self._pending(spec, object_id):
+            src = self._read_snapshot(spec, snap)
+            if spec.datalake.history == "append":
+                got = self._append(spec, src)
+            else:
+                got = self._merge_scd2(spec, src, now)
+            self.control.set_load_state(object_id, HOP_STAGING_TO_DATALAKE, self.name,
+                                        last_snapshot_id=snap["snapshot_id"], run_id=batch_id,
+                                        last_business_date=str(rows[0].get(self.settings.col("etl_business_date")))
+                                        if rows else None)
+            batches = {r[0] for r in src.select(self.settings.col("batch_id")).distinct().collect()}
+            if batch_id in batches:
+                result = got
+        self._snapshots["datalake"] = self._current_snapshot(ident)
+        return result
+
+    def _append(self, spec: ObjectSpec, src) -> MergeResult:
+        from pyspark.sql import functions as F
+
+        ident = self.ident(spec, "datalake")
+        cols = [f.name for f in self.schema(spec, "datalake")]
+        out = src.withColumn("load_date", F.to_date(F.col(self.settings.col("load_timestamp"))))
+        n = out.count()
+        out.select(*cols).writeTo(ident).append()
+        return MergeResult(inserted=n, updated=0, skipped=0)
+
+    def _merge_scd2(self, spec: ObjectSpec, src, now: datetime) -> MergeResult:
+        """One snapshot into the SCD2 datalake with a single MERGE INTO.
+
+        Per key, changes are ordered (CDC: by sequence; files: by row). Before-images and CDC changes at or below
+        the current version's sequence are skipped. A change equal to the state before it (same record hash, or
+        a delete when there is nothing to delete) is skipped. Every remaining change is a version, valid until
+        the next one's effective date (lead); the last is current unless it is a delete (tombstone, effective =
+        expiration). The current version of every touched key is closed at the first change's effective date.
+        A full snapshot also closes keys it no longer has."""
+        from pyspark.sql import Window
+        from pyspark.sql import functions as F
+
+        c, s = self.settings.col, self.settings.scd2
+        rh, op, ts = c("record_hash"), c("op_type"), c("load_timestamp")
+        eff_col, exp_col, cur_col = s("effective_from"), s("effective_to"), s("is_current")
+        flag_cur, flag_exp = F.lit(self._flag["current"]), F.lit(self._flag["expired"])
+        cdc = spec.source.connector == "cdc"
+        seq = spec.source.sequence_column if cdc else None
+        order = F.col(seq) if seq else F.col(ROW_NUMBER)
+        ident = self.ident(spec, "datalake")
+        is_delete = F.coalesce(F.col(op), F.lit("")) == OP_DELETE
+
+        src = src.withColumn("key_hash", self._key_hash(spec)).cache()
+        if src.count() == 0:
+            return MergeResult(0, 0, 0)
+        skipped = 0
+        all_keys = src.select("key_hash").distinct()
+        if cdc:
+            before = F.coalesce(F.col(op), F.lit("")) == OP_BEFORE_IMAGE
+            skipped += src.where(before).count()
+            src = src.where(~before)
+        else:  # files and extracts: exact repeats of a key skipped, the last row for a key wins
+            w = Window.partitionBy("key_hash").orderBy(order)
+            if spec.base.dedupe == "exact_duplicates":
+                src = src.withColumn("_dup", F.lag(rh).over(w) == F.col(rh))
+                skipped += src.where(F.col("_dup")).count()
+                src = src.where(~F.coalesce(F.col("_dup"), F.lit(False))).drop("_dup")
+            last = Window.partitionBy("key_hash").orderBy(order.desc())
+            src = src.withColumn("_rn", F.row_number().over(last)).where(F.col("_rn") == 1).drop("_rn")
+
+        current = self.spark.table(ident).where(self._is_current_col())
+        state_cols = [F.col("key_hash"), F.col(rh).alias("_cur_hash"), F.lit(True).alias("_has_cur")]
+        if seq:
+            state_cols.append(F.col(seq).alias("_cur_seq"))
+        state = current.select(*state_cols)
+        j = src.join(state, "key_hash", "left").withColumn("_has_cur", F.coalesce(F.col("_has_cur"), F.lit(False)))
+        if seq:
+            stale = F.col("_has_cur") & F.col("_cur_seq").isNotNull() & F.col(seq).isNotNull() & \
+                (F.col(seq) <= F.col("_cur_seq"))
+            skipped += j.where(stale).count()
+            j = j.where(~F.coalesce(stale, F.lit(False)))
+
+        eff = self._effective(spec, now)
+        j = j.withColumn("_eff", eff)
+        if spec.datalake.effective_date == "file_name":
+            bad = j.where(F.col("_eff").isNull()).select(c("source_file")).limit(1).collect()
+            if bad:
+                raise ValueError(f"file name {bad[0][0]!r} does not match datalake.effective_date_pattern "
+                                 f"{spec.datalake.effective_date_pattern!r}")
+
+        # Redundant changes: equal to the state before them (the raw previous change stands in for the state).
+        w = Window.partitionBy("key_hash").orderBy(order)
+        first = F.row_number().over(w) == 1
+        prev_is_state = F.when(first, F.col("_has_cur")).otherwise(
+            F.coalesce(F.lag(op).over(w), F.lit("")) != OP_DELETE)
+        prev_hash = F.when(first, F.col("_cur_hash")).otherwise(F.lag(rh).over(w))
+        j = j.withColumn("_redundant", F.when(is_delete, ~prev_is_state)
+                         .otherwise(prev_is_state & (F.coalesce(prev_hash, F.lit("")) == F.col(rh))))
+        skipped += j.where(F.col("_redundant")).count()
+        kept = j.where(~F.col("_redundant")).drop("_redundant")
+
+        w2 = Window.partitionBy("key_hash").orderBy(order)
+        k_first = F.row_number().over(w2) == 1
+        kept = (kept
+                .withColumn("_next_eff", F.lead("_eff").over(w2))
+                .withColumn("_prev_state", F.when(k_first, F.col("_has_cur")).otherwise(
+                    F.coalesce(F.lag(op).over(w2), F.lit("")) != OP_DELETE))
+                .withColumn("_first", k_first)
+                .withColumn(eff_col, F.col("_eff"))
+                .withColumn(exp_col, F.when(is_delete, F.col("_eff"))
+                            .otherwise(F.coalesce(F.col("_next_eff"), self._open_end())))
+                .withColumn(cur_col, F.when(is_delete | F.col("_next_eff").isNotNull(), flag_exp).otherwise(flag_cur))
+                .withColumn("load_date", F.to_date(F.col(ts)))
+                .cache())
+
+        counts = kept.agg(
+            F.sum(F.when(is_delete, 1).otherwise(0)).alias("deleted"),
+            F.sum(F.when(~is_delete & F.col("_prev_state"), 1).otherwise(0)).alias("changed"),
+            F.sum(F.when(~is_delete & ~F.col("_prev_state"), 1).otherwise(0)).alias("new"),
+        ).collect()[0]
+        deleted = counts["deleted"] or 0
+        updated = (counts["changed"] or 0) + deleted
+        inserted = counts["new"] or 0
+
+        closes = kept.where(F.col("_first") & F.col("_has_cur")).select(
+            F.col("key_hash").alias("_merge_key"), F.col("_eff").alias("_close_at"))
+        if spec.load_mode == "full_file":  # keys missing from a full snapshot are closed (D60)
+            gone_at = F.lit(now).cast("timestamp")
+            if spec.datalake.effective_date in ("business_date", "file_name"):
+                gone_at = F.lit(src.select(eff.alias("e")).limit(1).collect()[0]["e"]).cast("timestamp")
+            gone = current.select("key_hash").join(all_keys, "key_hash", "left_anti").select(
+                F.col("key_hash").alias("_merge_key"), gone_at.alias("_close_at"))
+            n_gone = gone.count()
+            deleted += n_gone
+            closes = closes.unionByName(gone)
+
+        cols = [f.name for f in self.schema(spec, "datalake")]
+        inserts = kept.select(*cols, F.lit(None).cast("string").alias("_merge_key"),
+                              F.lit(None).cast("timestamp").alias("_close_at"))
+        typed = {f.name: spark_sql_type(f.type) for f in self.schema(spec, "datalake")}
+        close_rows = closes.select(*[F.lit(None).cast(typed[n]).alias(n) for n in cols], "_merge_key", "_close_at")
+        source = inserts.unionByName(close_rows)
+        if source.limit(1).count() == 0:
+            return MergeResult(inserted=inserted, updated=updated, skipped=skipped, deleted=deleted)
+        view = f"prism_src_{spec.table_name}"
+        source.createOrReplaceTempView(view)
+        col_list = ", ".join(_q(n) for n in cols)
+        self.spark.sql(f"""
+            MERGE INTO {ident} t USING {view} s
+            ON t.key_hash = s._merge_key AND (t.{_q(cur_col)} = '{self._flag['current']}' OR t.{_q(cur_col)} IS NULL)
+            WHEN MATCHED THEN UPDATE SET t.{_q(exp_col)} = s._close_at, t.{_q(cur_col)} = '{self._flag['expired']}'
+            WHEN NOT MATCHED AND s._merge_key IS NULL THEN INSERT ({col_list}) VALUES ({', '.join('s.' + _q(n) for n in cols)})
+        """)
+        self.spark.catalog.dropTempView(view)
+        kept.unpersist()
+        src.unpersist()
+        return MergeResult(inserted=inserted, updated=updated, skipped=skipped, deleted=deleted)
+
+    def count_datalake_batch(self, spec: ObjectSpec, batch_id: str) -> int:
+        from pyspark.sql import functions as F
+
+        return self.spark.table(self.table(spec, "datalake")).where(
+            F.col(self.settings.col("batch_id")) == batch_id).count()
+
+    # Base --------------------------------------------------------------------------------------
+    def _batch_from_staging(self, spec: ObjectSpec, rows: list[dict[str, Any]]):
+        """This run's batch, read back from staging by batch id (the run control's batch ids)."""
+        from pyspark.sql import functions as F
+
+        bid = self.settings.col("batch_id")
+        batch_id = rows[0][bid]
+        return self.spark.table(self.ident(spec, "staging")).where(F.col(bid) == batch_id) \
+            .withColumn("key_hash", self._key_hash(spec))
+
+    def _incoming(self, spec: ObjectSpec, src):
+        """Last change per key (CDC: by sequence, before-images out; files: by row), and the rows skipped as
+        exact repeats of a key in the batch."""
+        from pyspark.sql import Window
+        from pyspark.sql import functions as F
+
+        rh, op = self.settings.col("record_hash"), self.settings.col("op_type")
+        cdc = spec.source.connector == "cdc"
+        if cdc:
+            src = src.where(F.coalesce(F.col(op), F.lit("")) != OP_BEFORE_IMAGE)
+        order = F.col(spec.source.sequence_column) if cdc else F.col(ROW_NUMBER)
+        w = Window.partitionBy("key_hash").orderBy(order)
+        dups = 0
+        if spec.base.dedupe == "exact_duplicates":
+            src = src.withColumn("_dup", F.lag(rh).over(w) == F.col(rh))
+            dups = src.where(F.col("_dup")).count()
+            src = src.where(~F.coalesce(F.col("_dup"), F.lit(False))).drop("_dup")
+        last = Window.partitionBy("key_hash").orderBy(order.desc())
+        return src.withColumn("_rn", F.row_number().over(last)).where(F.col("_rn") == 1).drop("_rn"), dups
+
+    def merge_base(self, spec: ObjectSpec, rows: list[dict[str, Any]], now: datetime) -> MergeResult:
+        """SCD1 MERGE on the null-safe key: insert new keys, update changed rows, skip exact duplicates, delete a
+        key whose last change is a delete. SCD2 keeps history instead."""
+        from pyspark.sql import functions as F
+
+        if not rows:
+            return MergeResult(0, 0, 0)
+        if spec.base.history == "scd2":
+            return self._merge_base_scd2(spec, rows, now)
+        if spec.base.history != "scd1":
+            raise NotImplementedError(f"base history {spec.base.history!r} is not supported")
+        rh, op = self.settings.col("record_hash"), self.settings.col("op_type")
+        ident = self.table(spec, "base")
+        batch = self._batch_from_staging(spec, rows).cache()
+        rows_in = batch.count()
+        incoming, skipped = self._incoming(spec, batch)
+        existing = self.spark.table(ident).select("key_hash", F.col(rh).alias("_old_hash"),
+                                                  F.lit(True).alias("_exists"))
+        j = incoming.join(existing, "key_hash", "left").withColumn("_exists", F.coalesce(F.col("_exists"),
+                                                                                          F.lit(False)))
+        is_delete = F.coalesce(F.col(op), F.lit("")) == OP_DELETE
+        same = (F.col("_old_hash") == F.col(rh)) if spec.base.dedupe == "exact_duplicates" else F.lit(False)
+        n = j.agg(
+            F.sum(F.when(is_delete & F.col("_exists"), 1).otherwise(0)).alias("removed"),
+            F.sum(F.when(is_delete & ~F.col("_exists"), 1).otherwise(0)).alias("delete_missing"),
+            F.sum(F.when(~is_delete & ~F.col("_exists"), 1).otherwise(0)).alias("inserted"),
+            F.sum(F.when(~is_delete & F.col("_exists") & same, 1).otherwise(0)).alias("same"),
+            F.sum(F.when(~is_delete & F.col("_exists") & ~same, 1).otherwise(0)).alias("updated"),
+        ).collect()[0]
+        removed, inserted, updated = n["removed"] or 0, n["inserted"] or 0, n["updated"] or 0
+        skipped += (n["delete_missing"] or 0) + (n["same"] or 0)
+
+        cols = [f.name for f in self.schema(spec, "base")]
+        payload = [x for x in cols if x not in ("created_ts", "updated_ts")]
+        if spec.source.connector == "cdc":  # superseded changes and before-images count as skipped (recon)
+            skipped = max(rows_in - inserted - updated - removed, 0)
+        if not (inserted or updated or removed):  # nothing to change: no empty commit
+            batch.unpersist()
+            return MergeResult(inserted=0, updated=0, skipped=skipped, deleted=0)
+        source = incoming.select(*payload, F.col(op).alias("_op"))
+        view = f"prism_base_{spec.table_name}"
+        source.createOrReplaceTempView(view)
+        now_sql = f"TIMESTAMP '{now.astimezone(timezone.utc).strftime('%Y-%m-%d %H:%M:%S.%f')}'"
+        changed = f"t.{_q(rh)} <> s.{_q(rh)} OR t.{_q(rh)} IS NULL" if spec.base.dedupe == "exact_duplicates" else "true"
+        sets = ", ".join(f"t.{_q(x)} = s.{_q(x)}" for x in payload if x != "key_hash")
+        self.spark.sql(f"""
+            MERGE INTO {ident} t USING {view} s ON t.key_hash = s.key_hash
+            WHEN MATCHED AND coalesce(s._op, '') = '{OP_DELETE}' THEN DELETE
+            WHEN MATCHED AND ({changed}) THEN UPDATE SET {sets}, t.updated_ts = {now_sql}
+            WHEN NOT MATCHED AND coalesce(s._op, '') <> '{OP_DELETE}' THEN
+                INSERT ({', '.join(_q(x) for x in payload)}, created_ts, updated_ts)
+                VALUES ({', '.join('s.' + _q(x) for x in payload)}, {now_sql}, {now_sql})
+        """)
+        self.spark.catalog.dropTempView(view)
+        batch.unpersist()
+        self._snapshots["base"] = self._current_snapshot(ident)
+        return MergeResult(inserted=inserted, updated=updated + removed, skipped=skipped, deleted=removed)
+
+    def _merge_base_scd2(self, spec: ObjectSpec, rows: list[dict[str, Any]], now: datetime) -> MergeResult:
+        """SCD2 base: a changed row closes the current version at load time and adds a new current one."""
+        from pyspark.sql import functions as F
+
+        rh = self.settings.col("record_hash")
+        s = self.settings.scd2
+        eff_col, exp_col, cur_col = s("effective_from"), s("effective_to"), s("is_current")
+        ident = self.table(spec, "base")
+        batch = self._batch_from_staging(spec, rows).cache()
+        rows_in = batch.count()
+        incoming, skipped = self._incoming(spec, batch)
+        current = self.spark.table(ident).where(self._is_current_col()).select(
+            "key_hash", F.col(rh).alias("_old_hash"), F.lit(True).alias("_exists"))
+        j = incoming.join(current, "key_hash", "left").withColumn("_exists", F.coalesce(F.col("_exists"),
+                                                                                         F.lit(False)))
+        j = j.where(~(F.col("_exists") & (F.col("_old_hash") == F.col(rh)))).cache()
+        n = j.agg(F.sum(F.when(F.col("_exists"), 1).otherwise(0)).alias("changed"),
+                  F.sum(F.when(~F.col("_exists"), 1).otherwise(0)).alias("new")).collect()[0]
+        inserted, updated = n["new"] or 0, n["changed"] or 0
+        skipped += incoming.count() - inserted - updated
+
+        now_lit = F.lit(now).cast("timestamp")
+        cols = [f.name for f in self.schema(spec, "base")]
+        typed = {f.name: spark_sql_type(f.type) for f in self.schema(spec, "base")}
+        versions = (j.withColumn("created_ts", now_lit).withColumn("updated_ts", now_lit)
+                    .withColumn(eff_col, now_lit).withColumn(exp_col, self._open_end())
+                    .withColumn(cur_col, F.lit(self._flag["current"]))
+                    .select(*cols, F.lit(None).cast("string").alias("_merge_key")))
+        closes = j.where(F.col("_exists")).select(*[F.lit(None).cast(typed[x]).alias(x) for x in cols],
+                                                  F.col("key_hash").alias("_merge_key"))
+        view = f"prism_base_{spec.table_name}"
+        versions.unionByName(closes).createOrReplaceTempView(view)
+        now_sql = f"TIMESTAMP '{now.astimezone(timezone.utc).strftime('%Y-%m-%d %H:%M:%S.%f')}'"
+        if inserted or updated:
+            self.spark.sql(f"""
+                MERGE INTO {ident} t USING {view} s
+                ON t.key_hash = s._merge_key AND (t.{_q(cur_col)} = '{self._flag['current']}' OR t.{_q(cur_col)} IS NULL)
+                WHEN MATCHED THEN UPDATE SET t.{_q(exp_col)} = {now_sql}, t.{_q(cur_col)} = '{self._flag['expired']}',
+                    t.updated_ts = {now_sql}
+                WHEN NOT MATCHED AND s._merge_key IS NULL THEN INSERT ({', '.join(_q(x) for x in cols)})
+                    VALUES ({', '.join('s.' + _q(x) for x in cols)})
+            """)
+        self.spark.catalog.dropTempView(view)
+        if spec.source.connector == "cdc":
+            skipped = max(rows_in - inserted - updated, 0)
+        j.unpersist()
+        batch.unpersist()
+        self._snapshots["base"] = self._current_snapshot(ident)
+        return MergeResult(inserted=inserted, updated=updated, skipped=skipped)
+
+    # Controls (D64) ----------------------------------------------------------------------------
+    def layer_controls(self, spec: ObjectSpec, layer: str, batch_id: str) -> list[CheckResult]:
+        """Integrity controls after a layer is written. fail stops the run; warn is recorded."""
+        out: list[CheckResult] = []
+        scd2 = (spec.datalake.history if layer == "datalake" else spec.base.history) == "scd2"
+        ident = self.ident(spec, layer)
+        if not self._exists(ident):
+            return out
+        cur, eff, exp = self._cur, self.settings.scd2("effective_from"), self.settings.scd2("effective_to")
+        if scd2:
+            dup = self.spark.sql(
+                f"SELECT key_hash, COUNT(*) AS n FROM {ident} WHERE {_q(cur)} = '{self._flag['current']}' "
+                "GROUP BY key_hash HAVING COUNT(*) > 1").limit(5).collect()
+            out.append(CheckResult("one_latest_row_per_key", layer, not dup,
+                                   "every key has at most one latest row" if not dup
+                                   else f"{len(dup)}+ keys have more than one latest row",
+                                   [r["key_hash"][:12] for r in dup]))
+            overlap = self.spark.sql(f"""
+                SELECT key_hash FROM (
+                  SELECT key_hash, {_q(exp)} AS until,
+                         LEAD({_q(eff)}) OVER (PARTITION BY key_hash ORDER BY {_q(eff)}, {_q(exp)}) AS next_from
+                  FROM {ident}) WHERE next_from IS NOT NULL AND until > next_from""").limit(5).collect()
+            out.append(CheckResult("windows_do_not_overlap", layer, not overlap,
+                                   "no version's window overlaps the next one" if not overlap
+                                   else f"{len(overlap)}+ keys have overlapping versions",
+                                   [r["key_hash"][:12] for r in overlap], blocking=False))
+        if layer == "base" and spec.base.history == "scd1" and spec.datalake.history == "scd2" \
+                and spec.load_mode != "full_file":
+            dl = self.spark.sql(f"SELECT COUNT(*) AS n FROM {self.ident(spec, 'datalake')} "
+                                f"WHERE {_q(cur)} = '{self._flag['current']}'").collect()[0]["n"]
+            base = self.spark.table(ident).count()
+            out.append(CheckResult("datalake_matches_base", "base", dl == base,
+                                   f"latest datalake rows {dl} = base rows {base}", blocking=False))
+        return out
+
+    def audit(self, spec: ObjectSpec) -> dict[str, dict[str, Any]]:
+        """Totals and the snapshot id each layer committed, for table_audit."""
+        out: dict[str, dict[str, Any]] = {}
+        for layer in LAYERS:
+            ident = self.ident(spec, layer)
+            if not self._exists(ident):
+                continue
+            total = self.spark.table(ident).count()
+            scd2 = layer != "staging" and \
+                (spec.datalake.history if layer == "datalake" else spec.base.history) == "scd2"
+            current = self.spark.table(ident).where(self._is_current_col()).count() if scd2 else total
+            out[layer] = {"total_rows": total, "current_rows": current,
+                          "snapshot_id": self._snapshots.get(layer)}
+        return out
+
+    # Reading -----------------------------------------------------------------------------------
+    def read_table(self, spec: ObjectSpec, layer: str, limit: int | None = None) -> list[dict[str, Any]]:
+        df = self.spark.table(self.table(spec, layer))
+        if layer == "staging":
+            df = df.drop(ROW_NUMBER)
+        if limit is not None:
+            df = df.limit(limit)
+        if hasattr(df, "toArrow"):  # Spark 4: through Arrow, timestamps come back in the session zone (UTC)
+            return [{k: _aware(v) for k, v in r.items()} for r in df.toArrow().to_pylist()]
+        return [{k: _local_to_utc(v) for k, v in r.asDict().items()} for r in df.collect()]  # Spark 3.5 (Glue)
+
+    def count(self, spec: ObjectSpec, layer: str) -> int:
+        return self.spark.table(self.table(spec, layer)).count()
+
+    def rename_tables(self, old_table: str, new_table: str) -> list[str]:
+        """The local Hadoop catalog cannot rename tables; a catalog that can (Glue, REST) renames all three."""
+        renamed = []
+        for layer in LAYERS:
+            old, new = f"{self.cat}.{layer}.{old_table}", f"{self.cat}.{layer}.{new_table}"
+            if self._exists(old):
+                try:
+                    self.spark.sql(f"ALTER TABLE {old} RENAME TO {new}")
+                    renamed.append(layer)
+                except Exception:  # noqa: BLE001 - HadoopCatalog: rename not supported
+                    continue
+        return renamed
+
+
+# Reading Spark tables without a JVM (the UI's Data tab) -------------------------------------------
+
+def read_spark_table(settings: Settings, spec: ObjectSpec, layer: str, limit: int | None = None
+                     ) -> tuple[list[str], list[dict[str, Any]], int] | None:
+    """Columns, rows and total of a table the Spark engine wrote, read with PyIceberg from the Hadoop catalog's
+    metadata files. None when Spark has not written it yet."""
+    from pyiceberg.table import StaticTable
+
+    meta = spark_warehouse(settings) / layer / spec.table_name / "metadata"
+    hint = meta / "version-hint.text"
+    if not hint.exists():
+        return None
+    path = meta / f"v{hint.read_text(encoding='utf-8').strip()}.metadata.json"
+    tbl = StaticTable.from_metadata(str(path))
+    data = tbl.scan().to_arrow()
+    if ROW_NUMBER in data.column_names:
+        data = data.drop_columns([ROW_NUMBER])
+    total = data.num_rows
+    if limit is not None:
+        data = data.slice(0, limit)
+    return data.column_names, data.to_pylist(), total

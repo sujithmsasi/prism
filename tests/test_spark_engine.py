@@ -1,0 +1,178 @@
+"""The Spark engine against the PyIceberg engine on the same files (D64).
+
+Each scenario runs the same files, with the same load time, through both engines and compares statuses, counts and
+the full datalake and base tables. These tests need PySpark, Java 17+ and the Iceberg runtime (PRISM_SPARK_JARS or
+Maven access); they are skipped otherwise, so `make test` stays green on a laptop without Spark.
+"""
+
+from __future__ import annotations
+
+import csv
+from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
+
+import pytest
+
+from data.synthetic import qlik_cdc
+from data.synthetic.generate import write_fixtures
+from prism.connectors.file_csv import land_file
+from prism.core import catalog
+from prism.core.pipeline import run_file
+from prism.core.run_control import RunControl
+from prism.engine.local_iceberg import LocalIcebergEngine
+from prism.engine.spark_iceberg import spark_status
+from tests.conftest import payment_term_spec
+
+pytestmark = pytest.mark.spark
+D = "finance_accounting"
+T0 = datetime(2026, 11, 30, 6, 0, tzinfo=timezone.utc)
+VOLATILE = {"load_timestamp"}  # identical too, but compared through batch_id already
+
+
+@pytest.fixture(scope="module")
+def spark_ok():
+    status = spark_status()
+    if not status["available"]:
+        pytest.skip(f"Spark engine not available: {status['reason']}")
+    try:
+        from prism.engine.spark_iceberg import get_session
+        from prism.core.config import load_settings
+
+        get_session(load_settings())
+    except Exception as exc:  # noqa: BLE001 - no Iceberg runtime jar reachable, for example
+        pytest.skip(f"Spark session could not start: {exc}")
+    return True
+
+
+def _norm(v):
+    if isinstance(v, datetime):
+        return v.astimezone(timezone.utc)
+    if isinstance(v, Decimal):
+        return v.normalize()
+    return v
+
+
+def _rows(engine, spec, layer):
+    rows = [{k: _norm(v) for k, v in r.items()} for r in engine.read_table(spec, layer)]
+    return sorted(rows, key=lambda r: tuple(str(r.get(k)) for k in sorted(r)))
+
+
+def _run_both(settings, spec, files, business_dates=None):
+    """Run the files in order through both engines, each in its own warehouse; return both results lists."""
+    from pathlib import Path
+
+    out = {}
+    for name in ("local", "spark"):
+        s = settings.__class__(**{**settings.__dict__, "landing": settings.root / name / "landing",
+                                  "warehouse": settings.root / name / "warehouse"})
+        engine = catalog.make_engine(s, name)
+        results = []
+        for i, f in enumerate(files):
+            landed = land_file(s, spec, Path(f))
+            bd = business_dates[i] if business_dates else T0.date()
+            results.append(run_file(s, spec, landed, engine, now=T0 + timedelta(hours=i), business_date=bd))
+        out[name] = (engine, results)
+    return out
+
+
+def _assert_same(spec, both, layers=("datalake", "base")):
+    (le, lr), (se, sr) = both["local"], both["spark"]
+    assert [r.status for r in sr] == [r.status for r in lr], [(r.status, r.message) for r in sr]
+    for a, b in zip(lr, sr):
+        assert b.rows == a.rows, (a.file, a.rows, b.rows)
+        assert b.engine == "spark_iceberg" and a.engine == "local_iceberg"
+    for layer in layers:
+        assert _rows(se, spec, layer) == _rows(le, spec, layer), layer
+    le.close()
+
+
+def test_four_demo_fixtures_give_identical_tables(spark_ok, settings, spec, tmp_path):
+    fx = write_fixtures(tmp_path / "fx")
+    both = _run_both(settings, spec, [fx["clean"], fx["resent"], fx["extra_column"], fx["bad_data"]])
+    assert [r.status for r in both["spark"][1]] == ["succeeded", "succeeded", "stopped_schema_change",
+                                                     "stopped_tests_failed"]
+    _assert_same(spec, both)
+    spark_checks = {c.name: c for c in both["spark"][1][0].checks}
+    assert spark_checks["one_latest_row_per_key"].passed and spark_checks["windows_do_not_overlap"].passed
+
+
+def _changed_copy(src, dst, row_index, column, value):
+    with open(src, newline="", encoding="utf-8") as fh:
+        rows = list(csv.reader(fh))
+    rows[row_index + 1][rows[0].index(column)] = value
+    with open(dst, "w", newline="", encoding="utf-8") as fh:
+        csv.writer(fh).writerows(rows)
+    return dst
+
+
+def test_changed_row_becomes_a_new_scd2_version(spark_ok, settings, spec, tmp_path):
+    fx = write_fixtures(tmp_path / "fx")
+    changed = _changed_copy(fx["clean"], tmp_path / "fx" / "settlement_detail_report_batch_101_v2.csv",
+                            0, "Merchant Reference", "changed-ref")
+    both = _run_both(settings, spec, [fx["clean"], changed])
+    second = both["spark"][1][1]
+    assert second.status == "succeeded", second.message
+    assert (second.rows["datalake_inserted"], second.rows["datalake_updated"]) == (0, 1)
+    _assert_same(spec, both)
+    lake = both["spark"][0].read_table(spec, "datalake")
+    assert sum(1 for r in lake if r["latest_row_indicator"] == "N") == 1
+
+
+def test_qlik_cdc_apply_matches_the_local_engine(spark_ok, settings, tmp_path):
+    spec = catalog.load_object(settings, D, "payment_in_transit")
+    files = qlik_cdc.write_files(tmp_path / "qlik")
+    both = _run_both(settings, spec, [files["initial"], files["changes"], files["changes"]],
+                     [date(2026, 11, 29), date(2026, 11, 30), date(2026, 11, 30)])
+    day2 = both["spark"][1][1]
+    assert (day2.rows["datalake_inserted"], day2.rows["datalake_updated"], day2.rows["datalake_skipped"]) == (2, 6, 5)
+    assert day2.rows["datalake_deleted"] == 1
+    assert both["spark"][1][2].status == "skipped_already_loaded"
+    _assert_same(spec, both)
+
+
+def test_full_snapshot_closes_missing_keys(spark_ok, settings, tmp_path):
+    spec = payment_term_spec(source={"system": "aps", "connector": "file_csv", "location": "landing/aps/payment_term",
+                                     "file_pattern": "*.csv"},
+                             datalake={"history": "scd2", "effective_date": "business_date"})
+    header = "payment_term_id,term_code,days_due,updated_at\n"
+    f1 = tmp_path / "payment_term_20261129.csv"
+    f1.write_text(header + "1,NET30,30,2026-11-01 00:00:00\n2,NET60,60,2026-11-01 00:00:00\n"
+                  "3,NET90,90,2026-11-01 00:00:00\n", encoding="utf-8")
+    f2 = tmp_path / "payment_term_20261130.csv"
+    f2.write_text(header + "1,NET30,30,2026-11-01 00:00:00\n2,NET60,45,2026-11-20 00:00:00\n", encoding="utf-8")
+    both = _run_both(settings, spec, [f1, f2], [date(2026, 11, 29), date(2026, 11, 30)])
+    day2 = both["spark"][1][1]
+    assert day2.status == "succeeded", day2.message
+    assert day2.rows["datalake_deleted"] == 1 and day2.rows["datalake_updated"] == 1
+    _assert_same(spec, both)
+
+
+def test_staging_is_append_only_and_read_by_snapshot(spark_ok, settings, spec, tmp_path):
+    fx = write_fixtures(tmp_path / "fx")
+    both = _run_both(settings, spec, [fx["bad_data"], fx["clean"]])
+    engine, results = both["spark"]
+    assert [r.status for r in results] == ["stopped_tests_failed", "succeeded"]
+    assert engine.count(spec, "staging") == 80  # both batches kept in staging
+    lake_batches = {r["batch_id"] for r in engine.read_table(spec, "datalake")}
+    assert lake_batches == {results[1].batch_id}  # the rejected batch never reached the datalake
+
+    s = settings.__class__(**{**settings.__dict__, "warehouse": settings.root / "spark" / "warehouse"})
+    rc = RunControl(s.warehouse)
+    state = rc.table("load_state")
+    assert len(state) == 1 and state[0]["hop"] == "staging_to_datalake" and state[0]["last_snapshot_id"]
+    audits = {(a["run_id"], a["layer"]): a for a in rc.table("table_audit")}
+    base = audits[(results[1].batch_id, "base")]
+    assert base["inserted"] == 40 and base["total_rows"] == 40 and base["snapshot_id"]
+    controls = rc.table("control_result", results[1].batch_id)
+    assert {"one_latest_row_per_key", "staging_to_datalake"} <= {c["name"] for c in controls}
+    runs = rc.runs()
+    assert [r["engine"] for r in runs] == ["spark_iceberg", "spark_iceberg"]
+
+
+def test_preview_reads_spark_tables_without_a_jvm(spark_ok, settings, spec, tmp_path):
+    fx = write_fixtures(tmp_path / "fx")
+    engine = catalog.make_engine(settings, "spark")
+    run_file(settings, spec, land_file(settings, spec, fx["clean"]), engine, now=T0)
+    data = catalog.preview(settings, spec, "datalake", engine="spark")
+    assert data["total"] == 40 and "latest_row_indicator" in data["columns"]
+    assert "source_row_number" not in catalog.preview(settings, spec, "staging", engine="spark")["columns"]

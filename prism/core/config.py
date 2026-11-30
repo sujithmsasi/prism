@@ -42,6 +42,8 @@ class Settings:
     scd2_columns: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_SCD2_COLUMNS))
     scd2_flags: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_SCD2_FLAGS))
     scd2_open_end: datetime | None = field(default_factory=lambda: datetime.fromisoformat(DEFAULT_SCD2_OPEN_END))
+    engine: str = "local"  # default engine for runs: local (PyIceberg) or spark (D64)
+    spark: dict[str, Any] = field(default_factory=dict)  # the spark: block of config.yaml (D64)
 
     def col(self, logical: str) -> str:
         """Physical name of a landing column, for example col('batch_id')."""
@@ -87,4 +89,6 @@ def load_settings(root: str | Path | None = None, config_file: str | Path | None
         scd2_columns=scd2_cols,
         scd2_flags=flags,
         scd2_open_end=open_end,
+        engine=str(raw.get("engine") or "local"),
+        spark=dict(raw.get("spark") or {}),
     )
