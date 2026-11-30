@@ -478,8 +478,16 @@ def onboard_suggestions(settings: Settings, domain: str, sample_id: str, system:
             "file_pattern": onboard.suggest_file_pattern(sample["name"])}
 
 
-def onboard_draft(settings: Settings, domain: str, system: str, obj: str, sample_id: str) -> dict[str, Any]:
-    """Start a draft for a new object from a profiled sample (rule-based drafter)."""
+def ai_status(settings: Settings) -> dict[str, Any]:
+    """Whether AI drafting can be attempted with the configured provider (D29)."""
+    from prism.core import llm
+
+    return llm.status(llm.load_llm_settings(settings))
+
+
+def onboard_draft(settings: Settings, domain: str, system: str, obj: str, sample_id: str,
+                  use_ai: bool = False) -> dict[str, Any]:
+    """Start a draft for a new object from a profiled sample: rule-based, or AI with a rule-based fallback."""
     dom = load_domain(settings, domain)
     if system not in {s.name for s in dom.source_systems}:
         raise lifecycle.LifecycleError(f"{system!r} is not a source system of {domain}")
@@ -492,5 +500,15 @@ def onboard_draft(settings: Settings, domain: str, system: str, obj: str, sample
         return existing
     profile = profile_sample(settings, sample_id)
     data = onboard.draft_from_profile(profile, domain=domain, system=system, obj=obj, owner=dom.owner)
-    return lifecycle.create_draft(settings, domain, obj, data, None, source="onboard",
-                                  extra={"sample_id": sample_id})
+    extra: dict[str, Any] = {"sample_id": sample_id, "drafter": "rules", "ai": None}
+    if use_ai:
+        from prism.core import ai_draft, llm
+
+        sample = onboard.get_sample(settings, sample_id)
+        rows = ai_draft.read_sample_rows(sample["path"], onboard.PROFILE_ROWS)
+        result = ai_draft.draft_with_ai(llm.load_llm_settings(settings), profile,
+                                        rows[:ai_draft.SAMPLE_ROWS], data, check_rows=rows)
+        data = result.pop("spec")
+        extra["drafter"] = result["drafter"]
+        extra["ai"] = result
+    return lifecycle.create_draft(settings, domain, obj, data, None, source="onboard", extra=extra)
