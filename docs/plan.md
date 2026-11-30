@@ -207,6 +207,96 @@ Each week ends at a gate; week 2 starts only when the CLI run reconciles. The UI
 ### If a week runs late
 Cut in this order, and record each cut in `docs/decisions.md`: the `github_pr` store (keep `local_git`); breaking-change impact detail (keep the label and the confirmation); MCP tools the demo does not use (`search_catalog`, `get_lineage`, `preview_data`); the Playwright smoke test (keep Vitest); "Ask PRISM". The form editor, the wizard without AI and the agent draft are not cut.
 
+## Next: LLM settings and navigation that scales
+Two features planned after the demo. Nothing here changes the demo path. Decisions D30 to D35.
+
+### Settings page for the LLM connection (D30, D31)
+A Settings page (sidebar footer, route `#/settings/llm`) sets up how PRISM reaches Claude, so the organisation laptop can use Bedrock with an AWS profile without editing files.
+
+| Field | Anthropic | Bedrock | Stored in |
+| --- | --- | --- | --- |
+| Provider | yes | yes | `settings.local.yaml` |
+| Model id | default `claude-opus-5-5` | default `anthropic.claude-opus-5-5`; free text, because Bedrock ids differ per region and account (for example inference profile ids) | `settings.local.yaml` |
+| Effort, timeout | yes | yes | `settings.local.yaml` |
+| Region | no | required; a list of common regions plus free text; prefilled from the profile's `region` when it has one | `settings.local.yaml` |
+| AWS profile | no | picked from the profiles found in the AWS config and credentials files, or typed | `settings.local.yaml` (a profile name is not a secret, but it is local and personal, so it never goes in the repo) |
+| API key | write-only field; shown afterwards as "set, ends in ...a1b2" | no | `.env`, under the env var named by `api_key_env` |
+
+**Where settings persist.** Core reads, lowest to highest precedence:
+1. Built-in defaults (`prism/core/llm.py`)
+2. `config.example.yaml` (committed)
+3. `config.yaml` (gitignored, hand-edited; core never rewrites it, so its comments survive)
+4. `settings.local.yaml` at the repo root (gitignored; written only by the Settings page)
+5. Environment variables (`PRISM_LLM_PROVIDER`, `PRISM_LLM_MODEL`, `PRISM_LLM_REGION`, `PRISM_AWS_PROFILE`)
+
+Every field on the page shows where its current value comes from ("default", "config.yaml", "saved here", "environment variable PRISM_LLM_REGION"). A field set by an environment variable is read-only on the page, with a note saying which variable to change. "Reset to config.yaml" deletes the field from `settings.local.yaml`. The file sits outside `warehouse/`, so "Reset local data" keeps it. `make scrub` checks that it is not tracked.
+
+**Secrets.** The page never reads a secret back. The API key is sent once over the local connection, written to `.env` (created if missing, other lines kept), set in the running process, and only its last four characters and whether it is set are returned. AWS credentials are never entered in PRISM: the profile points at the AWS files or SSO cache, and the SDK resolves them. API responses, logs and error messages never include keys, tokens, account ids or role ARNs. Saving is refused unless the request comes from the same machine (`prism serve` binds 127.0.0.1), and a config switch `settings.ui_editable: false` makes the page read-only for managed set-ups where config comes from elsewhere.
+
+**Test connection.** `POST /api/settings/llm/test` takes the saved settings, or the unsaved form values so a person can test before saving, and runs these steps, stopping at the first failure:
+1. SDK installed (the right extra for the provider)
+2. Credentials found: the API key is set, or the AWS profile exists and resolves to credentials; an expired SSO session says "Run `aws sso login --profile <name>` and test again"
+3. One small Messages call (a few tokens, "reply with OK") to the chosen model and region
+Each step reports ok or a reason a person can act on, using the messages `llm.py` already maps (rejected credentials, model not found in this region, rate limited, network error or timeout). The result (time, outcome, latency, model) is kept in `settings.local.yaml` and shown as a status pill in the top bar ("AI: connected", "AI: not set up", "AI: last test failed"), linking to the page. The wizard's Draft with AI uses the same status.
+
+**Core and API.** `prism/core/settings_store.py` reads and writes `settings.local.yaml` and the `.env` key, and returns each field with its source; `llm.load_llm_settings` layers it in. Settings are read on every call, so saving takes effect without a restart. Routes (thin): `GET /api/settings/llm`, `PUT /api/settings/llm`, `DELETE /api/settings/llm/{field}`, `POST /api/settings/llm/test`, `GET /api/settings/llm/aws-profiles` (profile names and regions only, read with the standard library's `configparser`, so no new dependency).
+
+**Tests.** Precedence across the five layers; env-locked fields; the key is written to `.env` without touching other lines and is never in any response; profile listing from fixture AWS files under a temp `HOME`; test-connection steps with the SDK client faked for each failure; refusal of non-local writes; Vitest for the form (provider switch shows the right fields, source labels, masked key, status pill).
+
+### Navigation that scales (D32 to D35)
+A domain can hold several source systems of very different shapes. The example used for planning, with generic names:
+
+| Source system | Connector | Objects |
+| --- | --- | --- |
+| `adyen` | `file_csv` | 3 report files |
+| `jdbc_extract_system` | `jdbc` | about 69 tables |
+| `eft_files` | `file_csv`, full load | 16 files |
+| `cdc_feed` | `cdc` | 1 change file |
+
+A flat sidebar of about 90 objects does not work. The hierarchy is **domain, then source system, then object**, everywhere: sidebar, routes, breadcrumbs, search results and the spec folders.
+
+**Sidebar.** A domain switcher at the top (most people work in one domain). Under it, the domain's source systems, each with its connector icon, object count and a health dot (red when a run failed, amber when a schema change is waiting or a draft needs review). Then up to five recent objects, kept in the browser. Objects are never listed in full in the sidebar. Settings and the AI status sit in the footer.
+
+**Routes and breadcrumbs.**
+- `#/domains/:domain` domain page
+- `#/domains/:domain/sources/:system` source system page (tabs: Objects, Runs, Drafts, Settings)
+- `#/objects/:domain/:object/:tab` object page, unchanged so existing links keep working; its breadcrumb is Domain / Source system / Object / Tab, with the system read from the object's spec.
+Filters and search on list pages live in the query string, so a filtered view can be bookmarked or shared.
+
+**Domain page.** KPI cards for the whole domain (objects, healthy, failed, waiting schema changes, open drafts). A source systems table: name, connector, objects, last run, health, open drafts, freshness tier. A "Needs attention" list across all systems (failed runs, failed tests, waiting schema changes, drafts awaiting approval), so the domain owner can triage without opening each system.
+
+**Source system page.** A header with connector, landing location or connection reference, and owner. The Objects tab is a searchable, filterable table (TanStack Table, already in the app): object, group, load mode, status, last run, rows loaded, tests passed out of total, waiting schema changes, spec version, draft state. Filters: status (healthy, failed, schema change, never run, draft open), load mode (incremental, full), group, connector-specific fields (source schema for `jdbc`). Sorting, column visibility and client-side paging are enough for hundreds of rows. Multi-select enables bulk actions: Run selected (local/dev only, one after another as jobs) and Open drafts. Runs and Drafts tabs list those for the system. The Settings tab edits the source system through the existing draft, approve and publish path.
+
+**Search and command palette.** Ctrl+K (Cmd+K on macOS) opens a palette that finds domains, source systems, objects and columns, plus actions (Onboard a source, Bulk onboard, Settings, Run object). It calls `GET /api/search?q=` in core, the same function the MCP tool `search_catalog` will use. A search box on the domain page uses the same endpoint. The palette needs the `cmdk` package (the base of shadcn/ui's Command component); to approve before adding, otherwise a small hand-built palette on the existing Radix primitives.
+
+**Connector types in the model (D33).** `connector` becomes `file_csv | jdbc | cdc` on the source system and the object spec. The object's `source` block becomes a union chosen by `connector`, validated by Pydantic:
+- `file_csv`: `location`, `file_pattern` (today's fields)
+- `jdbc`: `source_schema`, `source_table`, `extract` (`full`, or `incremental` with a `watermark_column`); the connection lives on the source system as `connection_ref`, the name of an env var or secret, never a URL with credentials
+- `cdc`: `location`, `file_pattern`, `op_column` with the values that mean insert, update and delete, `sequence_column` for ordering; these map onto the landing column `op_type`, and base applies deletes in the MERGE
+Objects gain an optional `group` (for example the source schema, or a business area) and `tags`, which the source system page filters on. Existing specs validate unchanged.
+
+**Spec folders (D34).** Specs move to `specs/<domain>/<system>/<object>.yaml`, with `_domain.yaml` staying at the domain level. Sixty-nine files in one folder next to everything else is hard to review in Git. The loader reads both layouts during the move, and object names stay unique per domain, so routes and table names do not change.
+
+**Bulk onboarding (D35).** One wizard, one review screen, any number of objects:
+1. Pick the domain and source system.
+2. Bring the objects: for `jdbc`, upload a column metadata export (one row per table and column: schema, table, column, type, nullable, primary key position, the shape of `information_schema.columns`) and pick tables from it, with search and select-all; for files, drop several sample CSVs at once and match each to an object name.
+3. PRISM drafts every object with the rule-based drafter. Database metadata already has types and primary keys, so `jdbc` drafts need no profiling. Draft with AI stays per object, because one model call per table for 69 tables is slow and costly.
+4. A batch review grid: one row per draft with status (valid, warnings, needs a key, invalid), key, column count and change class. Open any row in the spec editor. Fix in bulk where it is safe (owner, tier, load mode, group).
+5. Approve selected (only valid drafts), then Publish selected. Each object is still its own spec, draft and version.
+Drafts from one batch share a `batch_label`, so they can be found together on the Drafts tab.
+
+**What runs in the prototype.** Navigation, connector types, spec folders and bulk onboarding all work from specs and synthetic data. Running `jdbc` and `cdc` objects end to end needs engine work (reading from a database, applying deletes), which is outside today's prototype scope; until then Run now is offered only for `file_csv`, and the other connectors show "Run not available yet". Synthetic fixtures under `data/synthetic/`: a metadata export with 69 generated tables, 16 small full-load files, and one CDC change file with inserts, updates and deletes.
+
+**Tests.** Spec model: each connector variant validates, wrong fields for a connector are rejected, old specs still load; loader reads both folder layouts; `catalog` summaries per domain and source system and the search function; bulk drafting from the metadata fixture (69 drafts, keys from primary keys, invalid rows reported); Vitest for the sidebar, breadcrumbs, the objects table filters and the batch review grid; the Playwright smoke test extended to open a source system page and filter it.
+
+### Order of work
+Each slice is one pull request with tests:
+1. Settings page (D30, D31). Needs nothing else.
+2. Navigation over today's data: sidebar, routes, breadcrumbs, domain page, source system page, search endpoint and palette (D32).
+3. Connector types and spec folders, with the synthetic fixtures, so the pages show realistic scale (D33, D34).
+4. Bulk onboarding (D35).
+5. Later, outside today's scope: engine support for `jdbc` and `cdc`.
+
 ## Moving to another organisation's repo
 1. Run `make scrub` and fix everything it reports.
 2. Copy only the final code, not the history: `git archive --format=tar HEAD | tar -x -C ../prism-import`
@@ -225,3 +315,7 @@ Cut in this order, and record each cut in `docs/decisions.md`: the `github_pr` s
 | Spec store for the demo | `local_git`; `github_pr` available behind config |
 | Nullable columns in the key | Treat the key as null-safe (nulls hashed as blanks) and apply `key_not_null` to the key as a whole; the editor warns when a key column has nulls in the sample |
 | Approver identity with no logins | Display name from an env var, stored on `spec_version` |
+| Where UI-edited LLM settings live | `settings.local.yaml` (gitignored) layered over `config.yaml`; the alternative is writing `config.yaml` directly (D30) |
+| Storing the API key from the UI | Write-only, into `.env`; an OS keychain later would need the `keyring` package (D31) |
+| Command palette | `cmdk`, to approve before adding (D32) |
+| `jdbc` and `cdc` runs | Specs, navigation and onboarding only; engine support is a scope change to agree first |

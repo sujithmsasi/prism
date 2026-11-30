@@ -123,6 +123,33 @@ Why: the demo is due within a day, so a single validated call in core is the sho
 Not done: AI naming of new columns in a schema-change draft (they still arrive as optional strings named by rule); the `agent_action` log; a job with progress instead of a synchronous request.
 Revisit: move the drafter behind the MCP server and the onboard agent in week 4, keeping this validation and fallback.
 
+## D30. UI-edited LLM settings live in a gitignored `settings.local.yaml`, layered over `config.yaml`
+The Settings page writes provider, model id, region, effort, timeout and AWS profile name to `settings.local.yaml` at the repo root (gitignored, outside `warehouse/` so a local reset keeps it). Precedence, lowest first: built-in defaults, `config.example.yaml`, `config.yaml`, `settings.local.yaml`, environment variables. The page shows each field's source, and fields set by an environment variable are read-only there. Settings are read on every call, so changes apply without a restart. `settings.ui_editable: false` in config makes the page read-only.
+Why: `config.yaml` is hand-edited and commented; rewriting it from the UI would drop comments and mix hand edits with UI edits. A separate file keeps both, and env vars still win, so a managed set-up can pin values. The AWS profile name is not a secret but is personal, so it stays out of the repo (CLAUDE.md asks for env vars or local config); `aws_profile_env` keeps working for people who prefer the env var.
+Revisit if: people find two config files confusing; then the page could write `config.yaml` with a comment-preserving YAML writer (a new dependency).
+
+## D31. Secrets are write-only in the UI; AWS credentials are never entered in PRISM
+The Anthropic API key can be entered once on the Settings page; core writes it to `.env` under the env var named by `api_key_env`, sets it in the running process, and returns only whether it is set and its last four characters. For Bedrock, PRISM stores only the profile name and region; the AWS SDK resolves credentials from the AWS files or the SSO cache. Test connection checks the SDK, the credentials and one small model call, and reports a reason a person can act on (for example "run `aws sso login --profile <name>`"). Responses, logs and errors never contain keys, tokens, account ids or role ARNs. Writes are accepted only from the local machine.
+Why: the organisation laptop reaches Claude through Bedrock with a profile, so nothing secret needs to pass through PRISM there; on a personal machine the key has to live somewhere, and `.env` is already the gitignored home for secrets.
+Revisit: an OS keychain (`keyring` package, needs approval) instead of `.env` if keys must not sit in a plain file.
+
+## D32. Navigation is domain, then source system, then object
+The sidebar shows a domain switcher, the active domain's source systems with health dots, and recent objects; it never lists every object. New pages: a domain page with a source systems table and a cross-system "Needs attention" list, and a source system page whose Objects tab is a searchable, filterable, multi-select table with bulk actions. Breadcrumbs follow the same hierarchy, object routes stay as they are, and list filters live in the query string. Ctrl+K opens a command palette backed by one core search function, shared with the MCP tool `search_catalog`. The palette uses `cmdk` if approved.
+Why: one domain can have several source systems with tens of objects each (one example has about 90 objects across four systems); a flat object list stops being usable well before that.
+
+## D33. Connector type decides the shape of an object's source block
+`connector` is `file_csv | jdbc | cdc` on source systems and object specs; the object's `source` block is a Pydantic union chosen by it (`file_csv`: location and file pattern; `jdbc`: source schema, table and extract mode with an optional watermark column, with the connection named on the source system by `connection_ref`; `cdc`: location, file pattern, the operation column and its values, and a sequence column, mapped onto the landing column `op_type`). Objects gain optional `group` and `tags` for filtering. Existing specs validate unchanged. Only `file_csv` runs in the prototype engine; the others are specs, navigation and onboarding until engine support is agreed, since CLAUDE.md scopes the prototype to the Adyen CSV.
+Why: connector-specific fields in one flat block would leave most fields meaningless for most objects and let invalid combinations validate.
+
+## D34. Specs are grouped by source system on disk
+Object specs move to `specs/<domain>/<system>/<object>.yaml`; `_domain.yaml` stays at the domain level. The loader reads the old and new layouts during the move. Object names stay unique per domain, so routes and table names do not change.
+Why: about 69 specs from one system in a shared folder are hard to review and hard to find in Git; the folder layout then matches the navigation.
+
+## D35. Bulk onboarding drafts many objects at once and reviews them in one grid
+The bulk wizard takes a column metadata export for `jdbc` systems (the shape of `information_schema.columns`), or several sample CSVs for file systems, drafts each object with the rule-based drafter, and shows a review grid with each draft's status, key and column count. Valid drafts can be approved and published in a batch; each object keeps its own spec, draft and version, and any row opens in the spec editor. Draft with AI stays per object.
+Why: onboarding 69 tables one wizard run at a time is not practical, and database metadata already gives types and primary keys, so rule-based drafts are close to right. One model call per table would be slow and costly for little gain.
+Revisit: connect to the database directly to read metadata, once the prototype has a JDBC driver and network access to agree on.
+
 ## Open
 - Where Spark runs (Docker or a cloud sandbox); the Spark/SDP engine follows the local engine (D19)
 - LLM provider: config chooses (D29); `anthropic` on the personal machine, `bedrock` on the organisation laptop
@@ -132,3 +159,6 @@ Revisit: move the drafter behind the MCP server and the onboard agent in week 4,
 - Raw YAML editing in the UI: read-only preview for now
 - Approver identity with no logins: display name from an env var
 - Sample upload size limit, and how long samples are kept
+- Where UI-edited LLM settings live: `settings.local.yaml` over `config.yaml` proposed (D30)
+- Command palette dependency: `cmdk` proposed, to approve (D32)
+- Engine support for `jdbc` and `cdc` runs: outside today's scope (D33)
