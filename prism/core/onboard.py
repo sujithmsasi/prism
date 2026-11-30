@@ -1,0 +1,242 @@
+"""Onboarding without AI: upload a sample CSV, profile it, and draft a spec by rules (D14, D28)."""
+
+from __future__ import annotations
+
+import csv
+import hashlib
+import io
+import json
+import re
+import uuid
+from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
+from itertools import combinations
+from pathlib import Path
+from typing import Any
+
+from prism.core.config import Settings
+from prism.core.types import ParseError, parse_value
+
+MAX_SAMPLE_BYTES = 20 * 1024 * 1024
+PROFILE_ROWS = 5000
+SYNTHETIC_SAMPLES = {"payout_summary": "Synthetic payout summary (25 rows), a new object to onboard"}
+GENERATED_TESTS = ["key_unique", "key_not_null", "required_not_null", "types_parse", "patterns", "row_counts"]
+CURRENCY = re.compile(r"^[A-Z]{3}$")
+
+
+class SampleError(ValueError):
+    pass
+
+
+def _samples_dir(settings: Settings) -> Path:
+    path = settings.warehouse / "_prism" / "samples"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def save_sample(settings: Settings, filename: str, content: bytes) -> dict[str, Any]:
+    name = Path(filename or "").name
+    if not name.lower().endswith(".csv"):
+        raise SampleError("only .csv files can be uploaded")
+    if not re.fullmatch(r"[A-Za-z0-9._ -]+", name):
+        raise SampleError("use a file name with letters, digits, dots, dashes, spaces or underscores")
+    if not content:
+        raise SampleError("the file is empty")
+    if len(content) > MAX_SAMPLE_BYTES:
+        raise SampleError(f"the file is larger than {MAX_SAMPLE_BYTES // (1024 * 1024)} MB")
+    try:
+        content.decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise SampleError("the file is not UTF-8 text") from exc
+    sample_id = uuid.uuid4().hex[:12]
+    folder = _samples_dir(settings) / sample_id
+    folder.mkdir()
+    path = folder / name
+    path.write_bytes(content)
+    record = {
+        "id": sample_id, "name": name, "size": len(content), "sha256": hashlib.sha256(content).hexdigest(),
+        "uploaded": datetime.now(timezone.utc).isoformat(),
+    }
+    (folder / "sample.json").write_text(json.dumps(record, indent=2), encoding="utf-8")
+    return record
+
+
+def synthetic_sample(settings: Settings, name: str) -> dict[str, Any]:
+    if name not in SYNTHETIC_SAMPLES:
+        raise LookupError(f"synthetic sample {name!r} not found")
+    from data.synthetic.payouts import write_payouts
+
+    path = write_payouts(settings.root / "data" / "synthetic" / "out")
+    return save_sample(settings, path.name, path.read_bytes())
+
+
+def get_sample(settings: Settings, sample_id: str) -> dict[str, Any]:
+    if not re.fullmatch(r"[0-9a-f]{12}", sample_id or ""):
+        raise LookupError(f"sample {sample_id!r} not found")
+    meta = _samples_dir(settings) / sample_id / "sample.json"
+    if not meta.exists():
+        raise LookupError(f"sample {sample_id!r} not found")
+    record = json.loads(meta.read_text(encoding="utf-8"))
+    record["path"] = str(meta.parent / record["name"])
+    return record
+
+
+def list_samples(settings: Settings) -> list[dict[str, Any]]:
+    out = []
+    for meta in _samples_dir(settings).glob("*/sample.json"):
+        out.append(get_sample(settings, meta.parent.name))
+    return sorted(out, key=lambda s: s["uploaded"], reverse=True)
+
+
+# Profiling ---------------------------------------------------------------------------------------
+
+def _parses(values: list[str], type_name: str) -> bool:
+    try:
+        for v in values:
+            parse_value(v, type_name)
+    except ParseError:
+        return False
+    return True
+
+
+def infer_type(values: list[str]) -> str:
+    """The narrowest spec type every non-blank value parses as, with the same parser staging uses."""
+    vals = [v.strip() for v in values if v and v.strip()]
+    if not vals:
+        return "string"
+    lows = {v.lower() for v in vals}
+    if lows <= {"true", "false", "yes", "no"}:
+        return "boolean"
+    if all(re.fullmatch(r"[+-]?\d+", v) for v in vals):
+        if any(len(v.lstrip("+-")) > 1 and v.lstrip("+-").startswith("0") for v in vals):
+            return "string"  # leading zeros: a code, not a number
+        return "int" if _parses(vals, "int") else "bigint"
+    if all(re.fullmatch(r"[+-]?\d*\.\d+|[+-]?\d+", v) for v in vals):
+        try:
+            scale = max(-Decimal(v).as_tuple().exponent for v in vals)
+        except InvalidOperation:
+            scale = 2
+        scale = max(scale, 2)
+        return f"decimal(18,{min(scale, 8)})" if scale <= 8 else "string"
+    if all(re.fullmatch(r"\d{4}-\d{2}-\d{2}", v) for v in vals) and _parses(vals, "date"):
+        return "date"
+    if _parses(vals, "timestamp"):
+        return "timestamp"
+    return "string"
+
+
+def snake_case(header: str) -> str:
+    name = re.sub(r"[^0-9a-zA-Z]+", "_", re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", header)).strip("_").lower()
+    name = re.sub(r"_+", "_", name)
+    if not name or not name[0].isalpha():
+        name = f"col_{name}" if name else "col"
+    return name
+
+
+def candidate_key(headers: list[str], rows: list[list[str]], stats: dict[str, dict[str, Any]]) -> list[str]:
+    """Smallest set of fully populated columns whose values are unique, preferring id-like names."""
+    total = len(rows)
+    full = [h for h in headers if stats[h]["nulls"] == 0]
+    idlike = re.compile(r"(id|reference|ref|number|key|code)$", re.I)
+    singles = [h for h in full if stats[h]["distinct"] == total]
+    if singles:
+        return [sorted(singles, key=lambda h: (not idlike.search(h), headers.index(h)))[0]]
+    ranked = sorted(full, key=lambda h: -stats[h]["distinct"])[:8]
+    index = {h: i for i, h in enumerate(headers)}
+    for size in (2, 3, 4):
+        for combo in combinations(ranked, size):
+            if len({tuple(r[index[h]] for h in combo) for r in rows}) == total:
+                return sorted(combo, key=headers.index)
+    return [full[0]] if full else headers[:1]
+
+
+def profile_sample(settings: Settings, sample_id: str) -> dict[str, Any]:
+    sample = get_sample(settings, sample_id)
+    text = Path(sample["path"]).read_text(encoding="utf-8-sig")
+    reader = csv.reader(io.StringIO(text))
+    try:
+        headers = [h.strip() for h in next(reader)]
+    except StopIteration as exc:
+        raise SampleError("the file has no header row") from exc
+    if len(set(headers)) != len(headers) or any(not h for h in headers):
+        raise SampleError("every header must be present and unique")
+    rows = [r + [""] * (len(headers) - len(r)) for r in reader if any(c.strip() for c in r)][:PROFILE_ROWS]
+    if not rows:
+        raise SampleError("the file has a header but no data rows")
+    stats: dict[str, dict[str, Any]] = {}
+    for i, h in enumerate(headers):
+        values = [r[i].strip() for r in rows]
+        present = [v for v in values if v]
+        stats[h] = {
+            "header": h,
+            "name": snake_case(h),
+            "type": infer_type(values),
+            "nulls": len(values) - len(present),
+            "null_rate": round((len(values) - len(present)) / len(values), 4),
+            "distinct": len(set(present)),
+            "examples": list(dict.fromkeys(present))[:3],
+            "max_length": max((len(v) for v in present), default=0),
+            "pattern": "^[A-Z]{3}$" if present and all(CURRENCY.fullmatch(v) for v in present)
+            and "curr" in h.lower() else None,
+        }
+    key = candidate_key(headers, rows, stats)
+    return {
+        "sample": {k: v for k, v in sample.items() if k != "path"},
+        "rows": len(rows),
+        "columns": [stats[h] for h in headers],
+        "candidate_key": key,
+    }
+
+
+def suggest_file_pattern(filename: str) -> str:
+    stem, dot, ext = filename.rpartition(".")
+    stem = re.sub(r"\d+$", "*", stem) if re.search(r"\d+$", stem) else stem + "*"
+    return f"{stem}{dot}{ext}"
+
+
+def suggest_object_name(system: str, filename: str) -> str:
+    stem = Path(filename).stem
+    stem = re.sub(r"(_batch)?_?\d+$", "", stem)
+    stem = re.sub(r"_?report$", "", stem)
+    name = snake_case(stem) or "new_object"
+    return name if name.startswith(system + "_") else f"{system}_{name}"
+
+
+def draft_from_profile(profile: dict[str, Any], *, domain: str, system: str, obj: str,
+                       owner: str) -> dict[str, Any]:
+    """Rule-based drafter: names from headers, types from the profile, required from nulls, key from candidates."""
+    key_headers = profile["candidate_key"]
+    columns = []
+    used: set[str] = set()
+    for c in profile["columns"]:
+        name = c["name"]
+        while name in used:
+            name += "_2"
+        used.add(name)
+        columns.append({
+            "name": name, "source": c["header"], "type": c["type"],
+            "required": c["nulls"] == 0 and c["header"] in key_headers,
+            "pattern": c["pattern"], "time_zone_from": None, "description": None,
+        })
+    by_header = {c["source"]: c["name"] for c in columns}
+    filename = profile["sample"]["name"]
+    return {
+        "spec_version": 1,
+        "domain": domain,
+        "object": obj,
+        "description": f"Onboarded from the sample {filename} ({profile['rows']} rows profiled).",
+        "owner": owner,
+        "source": {
+            "system": system, "connector": "file_csv",
+            "location": f"landing/{domain}/{system}/{obj.removeprefix(system + '_')}/",
+            "file_pattern": suggest_file_pattern(filename), "description": None,
+        },
+        "freshness_tier": "end_of_day",
+        "load_mode": "incremental_file",
+        "columns": columns,
+        "key": [by_header[h] for h in key_headers],
+        "key_description": "Suggested from the sample: the smallest set of filled columns with unique values.",
+        "base": {"history": "scd1", "dedupe": "exact_duplicates", "description": None},
+        "schema_change": "stop_and_flag",
+        "tests": {"generated": list(GENERATED_TESTS), "business": []},
+    }

@@ -3,22 +3,29 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from prism.core import catalog
+from prism.core import catalog, onboard
 from prism.core.config import Settings, load_settings
 from prism.core.lifecycle import LifecycleError
 from prism.core.spec_io import json_schema
 
 
 class RunRequest(BaseModel):
-    sample: Literal["clean", "resent", "extra_column", "bad_data"] | None = None
+    sample: str | None = None  # a synthetic sample name, or "upload:<sample id>"
     force: bool = False
+
+
+class OnboardRequest(BaseModel):
+    domain: str
+    system: str
+    object: str
+    sample_id: str
 
 
 class SpecPreviewRequest(BaseModel):
@@ -82,7 +89,12 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
     @app.post("/api/objects/{domain}/{name}/runs")
     def run_now(domain: str, name: str, req: RunRequest) -> dict[str, Any]:
         spec = obj(domain, name)
-        results = catalog.run_object(settings, spec, sample=req.sample, force=req.force)
+        try:
+            results = catalog.run_object(settings, spec, sample=req.sample, force=req.force)
+        except catalog.NotFound as exc:
+            raise _not_found(exc) from exc
+        except ValueError as exc:  # file name does not match the spec's pattern
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
         return {"results": results, "summary": catalog.object_summary(settings, spec)}
 
     @app.get("/api/objects/{domain}/{name}/schema-events")
@@ -136,6 +148,49 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
     @app.delete("/api/drafts/{draft_id}")
     def discard_draft(draft_id: str) -> dict[str, Any]:
         return lifecycle_call(catalog.discard_draft, draft_id)
+
+    @app.get("/api/objects/{domain}/{name}/run-options")
+    def run_options(domain: str, name: str) -> list[dict[str, str]]:
+        return catalog.run_options(settings, obj(domain, name))
+
+    @app.post("/api/samples/upload")
+    async def upload_sample(request: Request, filename: str) -> dict[str, Any]:
+        try:
+            return onboard.save_sample(settings, filename, await request.body())
+        except onboard.SampleError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.get("/api/samples/synthetic")
+    def synthetic_samples() -> list[dict[str, str]]:
+        return [{"name": k, "description": v} for k, v in onboard.SYNTHETIC_SAMPLES.items()]
+
+    @app.post("/api/samples/synthetic/{name}")
+    def synthetic_sample(name: str) -> dict[str, Any]:
+        try:
+            return onboard.synthetic_sample(settings, name)
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.get("/api/samples/{sample_id}/profile")
+    def profile(sample_id: str) -> dict[str, Any]:
+        try:
+            return catalog.profile_sample(settings, sample_id)
+        except catalog.NotFound as exc:
+            raise _not_found(exc) from exc
+        except onboard.SampleError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.get("/api/onboard/suggest")
+    def onboard_suggest(domain: str, system: str, sample_id: str) -> dict[str, str]:
+        return lifecycle_call(catalog.onboard_suggestions, domain, sample_id, system)
+
+    @app.post("/api/onboard")
+    def onboard_start(req: OnboardRequest) -> dict[str, Any]:
+        try:
+            draft = lifecycle_call(catalog.onboard_draft, req.domain, req.system, req.object, req.sample_id)
+        except onboard.SampleError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return lifecycle_call(catalog.get_draft, draft["id"])
 
     @app.get("/api/samples")
     def samples() -> list[dict[str, str]]:

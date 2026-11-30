@@ -28,7 +28,7 @@ def test_not_found(client):
     assert client.get("/api/domains/nope").status_code == 404
     assert client.get("/api/objects/finance_accounting/nope").status_code == 404
     assert client.get(BASE + "/data?layer=mart").status_code == 404
-    assert client.post(BASE + "/runs", json={"sample": "nope"}).status_code == 422
+    assert client.post(BASE + "/runs", json={"sample": "nope"}).status_code == 404
 
 
 def test_run_now_then_tests_alerts_and_data(client):

@@ -19,7 +19,7 @@ from typing import Any, Iterator
 
 from pydantic import ValidationError
 
-from prism.core import lifecycle
+from prism.core import lifecycle, onboard
 from prism.core.config import Settings
 from prism.core.ledger import Ledger
 from prism.core.spec import DomainSpec, ObjectSpec
@@ -210,10 +210,11 @@ def object_versions(settings: Settings, domain: str, obj: str) -> list[dict[str,
 # Drafts: thin wrappers that pass the live spec to the lifecycle -----------------------------------
 
 def start_draft(settings: Settings, domain: str, obj: str, source_event: str | None = None) -> dict[str, Any]:
-    spec = load_object(settings, domain, obj)
-    existing = lifecycle.open_draft(settings, domain, obj)
+    load_domain(settings, domain)
+    existing = lifecycle.open_draft(settings, domain, obj) if _safe_name(obj) else None
     if existing:
         return existing
+    spec = load_object(settings, domain, obj)
     if source_event:
         event = next((e for e in schema_events_for(settings, spec) if e.get("batch_id") == source_event), None)
         if event is None:
@@ -307,6 +308,34 @@ def landed_files(settings: Settings, spec: ObjectSpec) -> list[Path]:
     return sorted((settings.landing / location).rglob(spec.source.file_pattern))
 
 
+FIXTURE_FILES = {
+    "clean": "settlement_detail_report_batch_101.csv",
+    "resent": "settlement_detail_report_batch_101_resent.csv",
+    "extra_column": "settlement_detail_report_batch_102.csv",
+    "bad_data": "settlement_detail_report_batch_103.csv",
+}
+
+
+def run_options(settings: Settings, spec: ObjectSpec) -> list[dict[str, str]]:
+    """What Run now can use for this object: landed files, matching synthetic samples, matching uploads."""
+    import fnmatch
+
+    pattern = spec.source.file_pattern
+    out = [{"value": "landed", "label": "Files already in landing",
+            "hint": "Every file in landing; loaded files are skipped"}]
+    n = 0
+    for name, description in SAMPLES.items():
+        if fnmatch.fnmatch(FIXTURE_FILES[name], pattern):
+            n += 1
+            out.append({"value": name, "label": f"Sample {n}: {name.replace('_', ' ').capitalize()}",
+                        "hint": description})
+    for s in onboard.list_samples(settings):
+        if fnmatch.fnmatch(s["name"], pattern):
+            out.append({"value": f"upload:{s['id']}", "label": f"Uploaded: {s['name']}",
+                        "hint": f"Uploaded {s['uploaded'][:16].replace('T', ' ')} UTC"})
+    return out
+
+
 def run_object(settings: Settings, spec: ObjectSpec, *, sample: str | None = None,
                force: bool = False) -> list[dict[str, Any]]:
     """Run now. With a sample, land that synthetic file first and run it; otherwise run every landed file.
@@ -326,6 +355,11 @@ def run_object(settings: Settings, spec: ObjectSpec, *, sample: str | None = Non
 
 
 def sample_file(settings: Settings, name: str) -> Path:
+    if name.startswith("upload:"):
+        try:
+            return Path(onboard.get_sample(settings, name.removeprefix("upload:"))["path"])
+        except LookupError as exc:
+            raise NotFound(str(exc)) from exc
     if name not in SAMPLES:
         raise NotFound(f"sample {name!r} not found; use one of {list(SAMPLES)}")
     from data.synthetic.generate import write_fixtures
@@ -425,3 +459,38 @@ def draft_from_schema_event(settings: Settings, spec: ObjectSpec, event: dict[st
         })
     return data
 
+
+# Onboarding ---------------------------------------------------------------------------------------
+
+def profile_sample(settings: Settings, sample_id: str) -> dict[str, Any]:
+    try:
+        return onboard.profile_sample(settings, sample_id)
+    except LookupError as exc:
+        raise NotFound(str(exc)) from exc
+
+
+def onboard_suggestions(settings: Settings, domain: str, sample_id: str, system: str) -> dict[str, str]:
+    try:
+        sample = onboard.get_sample(settings, sample_id)
+    except LookupError as exc:
+        raise NotFound(str(exc)) from exc
+    return {"object": onboard.suggest_object_name(system, sample["name"]),
+            "file_pattern": onboard.suggest_file_pattern(sample["name"])}
+
+
+def onboard_draft(settings: Settings, domain: str, system: str, obj: str, sample_id: str) -> dict[str, Any]:
+    """Start a draft for a new object from a profiled sample (rule-based drafter)."""
+    dom = load_domain(settings, domain)
+    if system not in {s.name for s in dom.source_systems}:
+        raise lifecycle.LifecycleError(f"{system!r} is not a source system of {domain}")
+    if not _safe_name(obj):
+        raise lifecycle.LifecycleError("object name must be snake_case (lowercase letters, digits, underscores)")
+    if obj in _object_paths(settings, domain):
+        raise lifecycle.LifecycleError(f"{domain}.{obj} already exists; edit its spec instead")
+    existing = lifecycle.open_draft(settings, domain, obj)
+    if existing:
+        return existing
+    profile = profile_sample(settings, sample_id)
+    data = onboard.draft_from_profile(profile, domain=domain, system=system, obj=obj, owner=dom.owner)
+    return lifecycle.create_draft(settings, domain, obj, data, None, source="onboard",
+                                  extra={"sample_id": sample_id})

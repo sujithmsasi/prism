@@ -132,7 +132,7 @@ def _validate(spec_data: dict[str, Any], published: ObjectSpec | None) -> dict[s
 
 def create_draft(settings: Settings, domain: str, obj: str, spec_data: dict[str, Any],
                  published: ObjectSpec | None, *, source: str = "edit",
-                 source_event: str | None = None) -> dict[str, Any]:
+                 source_event: str | None = None, extra: dict[str, Any] | None = None) -> dict[str, Any]:
     """Start a draft, or return the object's open draft: one open draft per object (D11)."""
     with _lock:
         existing = open_draft(settings, domain, obj)
@@ -158,6 +158,7 @@ def create_draft(settings: Settings, domain: str, obj: str, spec_data: dict[str,
             "approved_at": None,
             "published_version": None,
             "published_at": None,
+            **(extra or {}),
         }
         return _write(settings, draft)
 
