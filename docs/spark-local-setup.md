@@ -4,7 +4,27 @@ The Spark engine (D64) runs the same published specs as the default local engine
 `MERGE INTO`. It is optional: the local engine (PyIceberg, no Java) stays the default, and Run now only offers
 Spark when this set-up is complete. Nothing below needs administrator rights or changes system settings.
 
-## What to download
+## Quick set-up: one script (D67)
+
+```powershell
+cd <your prism clone>
+.venv\Scripts\Activate.ps1
+Set-ExecutionPolicy -Scope Process Bypass   # only if scripts are blocked; affects this window only
+.\scripts\setup-spark.ps1                   # add -Proxy http://<proxy>:<port> if downloads time out
+python -m prism serve                       # any new window works from now on
+```
+
+`setup-spark.ps1` does everything in the table below, under `%USERPROFILE%\tools`, and skips what is already there:
+
+- **Java 17 JDK**: Azul Zulu 17 by default (the same vendor as a Zulu 11 already installed), or `-Vendor temurin`. It asks the vendor's own API for the latest .zip (api.azul.com or api.adoptium.net), downloads it from the vendor's site (cdn.azul.com, or Adoptium's GitHub releases) and checks its SHA-256 against the checksum the vendor publishes. Both are free, TCK-certified OpenJDK builds. Oracle's own JDK 17 is not used: its licence changed in 2024 and it has no zip API; any JDK 17 zip works with `-JdkZip`.
+- **winutils.exe and hadoop.dll** (Hadoop 3.3.6 build from the community winutils repository; change with `-WinutilsUrl`). No checksums are published, so the script prints their SHA-256 for the record. If a policy blocks these binaries, keep the local engine for the demo.
+- **Iceberg Spark runtime jar** from Maven Central (or your mirror with `-MavenRepo`), checked against Maven's published SHA-1.
+- **PySpark**: `pip install -e ".[spark]"` in the active venv (`-SkipPip` to leave it out; pip uses `-Proxy` too).
+- **.env**: writes `JAVA_HOME`, `HADOOP_HOME` and `PRISM_SPARK_JARS`, which prism reads at start, so neither `spark-env.ps1` nor a system-wide variable is needed. A `JAVA_HOME` set in the terminal wins, unless it points to Java older than 17 (for example a system-wide Java 11).
+
+Proxy: the script uses the Windows proxy with your Windows sign-in by default; `-Proxy` and `-ProxyCredential (Get-Credential)` override it. When downloads are blocked, fetch the files in a browser and pass them: `-JdkZip <zip>`, `-JarPath <jar>`, `-WinutilsDir <folder with both files>`.
+
+## What to download (by hand, if you do not use the script)
 
 | What | Where to get it | Put it in | Size |
 | --- | --- | --- | --- |
@@ -19,9 +39,9 @@ Notes:
 - `winutils.exe` and `hadoop.dll` are what Hadoop's local file system needs on Windows to write files; without them Spark fails with "HADOOP_HOME and hadoop.home.dir are unset" or an `UnsatisfiedLinkError`. If a security policy blocks community binaries, keep the local engine for the demo and run Spark in Glue or EMR (the production path, D47).
 - PySpark 4.1 needs Python 3.10 or later and Java 17 or later. A system Java 11 (`java -version` says 11) can stay installed: the portable JDK 17 is used through `JAVA_HOME`, put first on `PATH` for the window, and `prism engines` shows both.
 
-## Every new terminal
+## Every new terminal (only without setup-spark.ps1)
 
-The variables are set for one PowerShell window only:
+`spark-env.ps1` sets the variables for one PowerShell window only:
 
 ```powershell
 cd <your prism clone>
@@ -32,7 +52,7 @@ python -m prism engines                     # "ok  spark" when everything is fou
 python -m prism engines --start             # optional: starts Spark once and fetches the Iceberg jar
 ```
 
-`spark-env.ps1` looks in `%USERPROFILE%\tools` for `jdk-17*`, `hadoop\bin\winutils.exe` and `jars\iceberg-spark-runtime-*.jar`, and sets `JAVA_HOME`, `HADOOP_HOME`, `PATH`, `PRISM_SPARK_JARS` and `PYSPARK_PYTHON`. Pass `-Jdk`, `-Hadoop` or `-Jar` for other places. The same by hand:
+`spark-env.ps1` looks in `%USERPROFILE%\tools` for `jdk-17*` or `zulu17*`, `hadoop\bin\winutils.exe` and `jars\iceberg-spark-runtime-*.jar`, and sets `JAVA_HOME`, `HADOOP_HOME`, `PATH`, `PRISM_SPARK_JARS` and `PYSPARK_PYTHON`. Pass `-Jdk`, `-Hadoop` or `-Jar` for other places. The same by hand:
 
 ```powershell
 $env:JAVA_HOME = "$env:USERPROFILE\tools\jdk-17.0.13+11"
@@ -56,8 +76,8 @@ Then start the app from the same window (`python -m prism serve`), so the server
 | --- | --- |
 | `Java not found` in `prism engines` or on the Engine menu | `JAVA_HOME` is not set in this window: dot-source `spark-env.ps1` again |
 | `winutils.exe not found` | put `winutils.exe` and `hadoop.dll` in `%HADOOP_HOME%\bin` |
-| `Only Java 11 found ...; Spark 4.1 needs Java 17` | only a system Java 11 (for example Zulu 11) is installed: unzip the Temurin 17 JDK into `%USERPROFILE%\tools` and dot-source `spark-env.ps1`. The system Java can stay; nothing is uninstalled |
-| `JAVA_HOME points to Java 11` | `JAVA_HOME` is set (often by the Java 11 installer) to the old Java: dot-source `spark-env.ps1`, which sets it to the JDK 17 for this window |
+| `Only Java 11 found ...; Spark 4.1 needs Java 17` | only a system Java 11 (for example Zulu 11) is installed: run `setup-spark.ps1` (or unzip a JDK 17 into `%USERPROFILE%\tools` and dot-source `spark-env.ps1`). The system Java can stay; nothing is uninstalled |
+| `JAVA_HOME points to Java 11` | `JAVA_HOME` is set (often by the Java 11 installer) to the old Java: run `setup-spark.ps1` (.env's JDK 17 then wins over a Java 11 `JAVA_HOME`), or dot-source `spark-env.ps1` |
 | `Note: java on PATH is Java 11` (Spark still ok) | harmless: Spark uses `JAVA_HOME`, and `spark-env.ps1` and the server put `JAVA_HOME\bin` first on `PATH` |
 | The first run hangs, then fails on `iceberg-spark-runtime` | Maven Central is blocked: download the jar and set `PRISM_SPARK_JARS` |
 | `Failed to delete ... spark-...` warnings when the server stops | harmless on Windows (temp files still open); delete `%TEMP%\spark-*` later |

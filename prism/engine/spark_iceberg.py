@@ -80,19 +80,54 @@ def _java_binary() -> str | None:
     return _java_home_binary() or shutil.which("java")
 
 
-def use_java_home_first() -> None:
-    """Put JAVA_HOME\\bin first on this process's PATH, so nothing Spark starts picks an older system java."""
-    java = _java_home_binary()
-    if not java:
+SPARK_ENV_VARS = ("JAVA_HOME", "HADOOP_HOME", "PRISM_SPARK_JARS")
+
+
+def apply_env_file(settings: Settings | None) -> None:
+    """Take JAVA_HOME, HADOOP_HOME and PRISM_SPARK_JARS from .env when this terminal has not set them.
+
+    scripts/setup-spark.ps1 writes them there, so `python -m prism serve` finds Spark without spark-env.ps1."""
+    if settings is None:
         return
-    bin_dir = str(Path(java).parent)
-    parts = os.environ.get("PATH", "").split(os.pathsep)
-    if not parts or os.path.normcase(parts[0]) != os.path.normcase(bin_dir):
-        os.environ["PATH"] = os.pathsep.join([bin_dir, *[p for p in parts if os.path.normcase(p) != os.path.normcase(bin_dir)]])
+    from prism.core.local_systems import env_file_value
+
+    for name in SPARK_ENV_VARS:
+        value = env_file_value(settings, name)
+        if not value:
+            continue
+        value = os.path.expandvars(value)
+        if not os.environ.get(name):
+            os.environ[name] = value
+        elif name == "JAVA_HOME" and os.path.normcase(os.environ[name]) != os.path.normcase(value):
+            # A system-wide JAVA_HOME often still points to an old Java (an installed Java 11): .env's JDK 17 wins then
+            current = _java_home_binary()
+            major = java_major(current) if current else None
+            if major is None or major < MIN_JAVA:
+                os.environ[name] = value
 
 
-JDK_HINT = ("Unzip a Java 17 JDK (Temurin 17, .zip) into %USERPROFILE%\\tools and run . .\\scripts\\spark-env.ps1 "
-            "in this terminal to set JAVA_HOME; the system Java can stay as it is (docs/spark-local-setup.md)")
+def _put_first_on_path(bin_dir: str) -> None:
+    parts = [p for p in os.environ.get("PATH", "").split(os.pathsep) if p]
+    if parts and os.path.normcase(parts[0]) == os.path.normcase(bin_dir):
+        return
+    os.environ["PATH"] = os.pathsep.join([bin_dir, *[p for p in parts if os.path.normcase(p) != os.path.normcase(bin_dir)]])
+
+
+def use_java_home_first() -> None:
+    """Put JAVA_HOME\\bin first on this process's PATH, so nothing Spark starts picks an older system java.
+
+    On Windows HADOOP_HOME\\bin goes on PATH too, where Hadoop loads hadoop.dll from."""
+    hadoop = os.environ.get("HADOOP_HOME")
+    if os.name == "nt" and hadoop and (Path(hadoop) / "bin").is_dir():
+        _put_first_on_path(str(Path(hadoop) / "bin"))
+    java = _java_home_binary()
+    if java:
+        _put_first_on_path(str(Path(java).parent))
+
+
+JDK_HINT = ("Run .\\scripts\\setup-spark.ps1 once (downloads a Java 17 JDK to %USERPROFILE%\\tools and sets "
+            "JAVA_HOME in .env), or unzip a JDK 17 and set JAVA_HOME; the system Java can stay as it is "
+            "(docs/spark-local-setup.md)")
 
 
 def java_major(java: str) -> int | None:
@@ -115,6 +150,7 @@ def parse_java_version(text: str) -> int | None:
 def spark_status(settings: Settings | None = None) -> dict[str, Any]:
     """Whether the Spark engine can start here, and if not, exactly what is missing (no JVM is started)."""
     status: dict[str, Any] = {"engine": "spark", "available": False, "reason": "", "pyspark": None, "java": None}
+    apply_env_file(settings)
     if importlib.util.find_spec("pyspark") is None:
         status["reason"] = 'PySpark is not installed. Run: pip install -e ".[spark]"'
         return status
@@ -148,8 +184,8 @@ def spark_status(settings: Settings | None = None) -> dict[str, Any]:
     if os.name == "nt":
         hadoop = os.environ.get("HADOOP_HOME")
         if not hadoop or not (Path(hadoop) / "bin" / "winutils.exe").exists():
-            status["reason"] = ("winutils.exe not found. Put winutils.exe and hadoop.dll in %HADOOP_HOME%\\bin and "
-                                "set HADOOP_HOME for this terminal (docs/spark-local-setup.md)")
+            status["reason"] = ("winutils.exe not found. Run .\\scripts\\setup-spark.ps1, or put winutils.exe and "
+                                "hadoop.dll in %HADOOP_HOME%\\bin and set HADOOP_HOME (docs/spark-local-setup.md)")
             return status
     status["available"] = True
     return status
