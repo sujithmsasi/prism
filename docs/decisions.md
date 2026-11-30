@@ -193,6 +193,11 @@ Why: real SQL with no server; the same plain SQL can run on Spark later, where i
 A skill is a markdown file in `prism/core/model_skills/` (front matter: name, title, layers, description; body: instructions). Four ship: conform and join, latest record per key, reconcile two sources, master golden record. The agent gets the skill, the person's prompt, and the inputs' columns, keys, descriptions and five synthetic rows; it replies with requirements, SQL, key, description, rules and rationale. Core previews the SQL and sends errors back (at most three tries); rules arrive as `to_confirm`. Without an LLM connection the page shows the rule-based suggestion (join on matching key or id columns, then key stems such as `gross_currency` to `currency_code`) with a notice.
 Why: the person wanted a skill picker and a prompt box; files keep skills reviewable and easy to add.
 
+## D53. Onboarding starts with the source type
+The onboarding wizard's first step asks how the data arrives: File based (CSV today), JDBC, CDC (Qlik), CDC (AWS DMS), Kafka, or Salesforce with a choice of Bulk API, AppFlow or Pub/Sub API. The list comes from core (`GET /api/source-types`, `prism/core/source_types.py`) so the front ends do not hard-code it. File based goes to the sample-upload flow and JDBC to the source system's "Connection and tables" tab (D49); both run. The others open a connection-details form: pick or create a source system of that type, name the object, give the type's fields and the column names (or profile a sample file), and core drafts the spec, which is reviewed, approved and published like any other. Run says "not available yet" for them.
+Spec model: `connector` gains `kafka` (topic, message format, start offset) and `salesforce` (api `bulk_api`, `appflow` or `pubsub_api`, sobject, full or incremental with a watermark, AppFlow flow name, Pub/Sub channel). CDC stays one connector; the tool is a property of the source system (`cdc_tool: qlik | aws_dms`), since one tool writes every change file of a system. Drafting a CDC object adds the tool's operation and sequence columns (`header__change_oper` and `header__change_seq` for Qlik, `Op` and `transact_seq` for DMS); an incremental Salesforce extract adds `SystemModstamp`. Kafka and Salesforce systems, like jdbc, name a connection secret in `connection_ref`, never a URL or password. Existing specs load unchanged; the repo's `cdc_feed` system is marked `cdc_tool: qlik`. The New domain wizard offers the same six types.
+Why: the person onboards from many kinds of source (file feeds, a JDBC extract, Qlik and DMS change data, Kafka, Salesforce), and the first question should be which kind, so each gets the right form even before its engine exists.
+
 ## Open
 - Where Spark runs (Docker or a cloud sandbox); the Spark/SDP engine follows the local engine (D19)
 - LLM provider: config chooses (D29); `anthropic` on the personal machine, `bedrock` on the organisation laptop
@@ -201,4 +206,6 @@ Why: the person wanted a skill picker and a prompt box; files keep skills review
 - Editor dependencies: approved; Tailwind, shadcn/ui, TanStack Query and TanStack Table are in (D26); React Hook Form, React Flow, Monaco and openapi-typescript come with week 3
 - Raw YAML editing in the UI: read-only preview for now
 - Role-based permissions: roles are shown (D47) but not enforced
+- Engines for CDC, Kafka and Salesforce sources (D53): which runtime reads them (Spark streaming, AppFlow to landing, a Pub/Sub client)
+- Other file formats for File based sources (JSON, Parquet, fixed width)
 - Sample upload size limit, and how long samples are kept
