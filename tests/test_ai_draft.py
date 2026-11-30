@@ -229,3 +229,18 @@ def test_bedrock_expired_sso_session_says_to_log_in(sso_profile, api):
     sso_profile.bedrock_api = api
     with pytest.raises(llm.LLMUnavailable, match="aws sso login --profile demo-sso"):
         llm.complete(sso_profile, "s", [{"role": "user", "content": "x"}])
+
+
+def test_ai_business_rules_must_hold_on_the_sample(monkeypatch, base, settings, sample):
+    profile, draft = base
+    rows = ai_draft.read_sample_rows(onboard.get_sample(settings, sample["id"])["path"], onboard.PROFILE_ROWS)
+    reply = json.loads(good_reply(draft).split("```json\n")[1].split("\n```")[0])
+    reply["spec"]["tests"]["business"] = [{"name": "tiny", "rule": "gross_amount < 100", "description": "x"}]
+    prose = json.loads(json.dumps(reply))
+    prose["spec"]["tests"]["business"] = [{"name": "words", "rule": "net is gross less fees", "description": "x"}]
+    complete, calls = fake_complete([json.dumps(reply), json.dumps(prose), good_reply(draft)])
+    monkeypatch.setattr(llm, "complete", complete)
+    result = ai_draft.draft_with_ai(llm.LLMSettings(), profile, rows[:5], draft, check_rows=rows)
+    assert result["drafter"] == "ai" and result["tries"] == 3
+    assert "business test tiny fails on" in calls[1][-1]["content"]
+    assert "business test words" in calls[2][-1]["content"]

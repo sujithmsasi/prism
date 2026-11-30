@@ -20,6 +20,7 @@ from pydantic import ValidationError
 
 from prism.core import llm as llm_mod
 from prism.core.onboard import GENERATED_TESTS
+from prism.core.rules import NAMED_TESTS, compile_rule, failing_rows
 from prism.core.spec import ObjectSpec
 from prism.core.types import ParseError, parse_value
 
@@ -52,9 +53,12 @@ better business key; every key column must have no blanks and the combination mu
 - base.history: scd1 unless rows describe changing state that needs history; base.dedupe: exact_duplicates.
 - tests.generated: a subset of key_unique, key_not_null, required_not_null, types_parse, patterns, row_counts \
 (normally all of them).
-- tests.business: up to three rules as SQL boolean expressions over the column names that must hold for \
-every row, for example "net_amount = gross_amount - fees". Only propose a rule the sample rows satisfy. Each \
-has name (snake_case), rule, description and status "to_confirm".
+- tests.business: up to three rules, each a condition every row must meet, written over the spec's column \
+names (not the headers). The engine runs them on every load. Use only: column names, numbers, 'strings', NULL, \
++ - * /, = != < <= > >=, AND, OR, NOT, IS [NOT] NULL, [NOT] IN (...), BETWEEN x AND y, LIKE 'pat%', and the \
+functions ABS, ROUND, COALESCE, UPPER, LOWER, LENGTH, TRIM. Examples: "net_amount = gross_amount - fee_amount", \
+"payout_status IN ('Paid', 'Failed', 'Pending')", "gross_amount >= 0". No aggregates, subqueries or joins. \
+Only propose a rule every sample row meets. Each has name (snake_case), rule, description and status "to_confirm".
 
 Reply with one JSON object and nothing else, shaped as:
 {"spec": <the complete object spec, same keys as the starting draft>,
@@ -156,12 +160,27 @@ def check_against_sample(spec: ObjectSpec, rows: list[dict[str, str]]) -> list[s
             miss = next((v for v in present if not rx.fullmatch(v)), None)
             if miss is not None:
                 problems.append(f"{col.name}: sample value {miss!r} does not match pattern {col.pattern}")
+    if rows and spec.tests.business:
+        typed = [{c.name: _typed(r.get(c.source), c.type) for c in spec.columns} for r in rows]
+        for test in spec.tests.business:
+            if test.name in NAMED_TESTS:
+                continue
+            bad = failing_rows(compile_rule(test.rule, {c.name for c in spec.columns}), typed)
+            if bad:
+                problems.append(f"business test {test.name} fails on {len(bad)} sample rows (first: row {bad[0]})")
     if rows:
         sources = [spec.column(k).source for k in spec.key]
         keys = [tuple(r.get(s, "") for s in sources) for r in rows]
         if len(set(keys)) != len(keys):
             problems.append(f"key {spec.key} is not unique in the sample")
     return problems
+
+
+def _typed(value: str | None, type_name: str) -> Any:
+    try:
+        return parse_value(value, type_name)
+    except ParseError:
+        return None
 
 
 def _parses(value: str, type_name: str) -> bool:

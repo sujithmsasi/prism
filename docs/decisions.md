@@ -124,6 +124,11 @@ Why: the demo is due within a day, so a single validated call in core is the sho
 Not done: AI naming of new columns in a schema-change draft (they still arrive as optional strings named by rule); the `agent_action` log; a job with progress instead of a synchronous request.
 Revisit: move the drafter behind the MCP server and the onboard agent in week 4, keeping this validation and fallback.
 
+## D30. Business tests are row conditions the engine runs on every load
+A business test's `rule` is a condition every row must meet, written over the spec's column names, for example `net_amount = gross_amount - fees` or `status IN ('Paid', 'Failed')`. `prism/core/rules.py` parses a small SQL-style language (comparisons, arithmetic, AND/OR/NOT, IS NULL, IN, BETWEEN, LIKE, and ABS, ROUND, COALESCE, UPPER, LOWER, LENGTH, TRIM) and evaluates it on the typed rows in Python: nothing goes to eval or a database, and no dependency is added. The rules run in staging on the batch being loaded, and the results appear in the Tests tab with sample failing rows. An `active` rule that fails stops the load before the datalake, and a `to_confirm` rule only warns. As in a SQL CHECK constraint, a NULL result passes. Spec validation rejects a rule the engine cannot parse, so the editor flags it before approval. Business tests implemented in code (`batch_balances_to_payout`) keep their words and still run on base. The AI drafter is told the language and must propose rules that every sample row meets.
+Why: the person saw AI-generated rules reported as "not implemented yet; skipped". The demo is due within a day, and the planned DuckDB and sqlglot route needs a dependency approval. This covers single-row rules without either.
+Revisit: rules across rows or objects (aggregates, joins with other catalog objects) need a SQL engine. Use DuckDB or Spark SQL when the base and master screens arrive, and keep this language as the subset that runs anywhere.
+
 ## Open
 - Where Spark runs (Docker or a cloud sandbox); the Spark/SDP engine follows the local engine (D19)
 - LLM provider: config chooses (D29); `anthropic` on the personal machine, `bedrock` on the organisation laptop

@@ -402,7 +402,7 @@ export function SpecEditor({ domain, object, event }: Props) {
             </Section>
           </div>
 
-          <Section title="Tests" description="Generated tests come from the platform standard; business tests are rules in words for now.">
+          <Section title="Tests" description="Generated tests come from the platform standard. Business tests are conditions every row must meet (for example net_amount = gross_amount - fees); they run on every load, in staging.">
             <div className="flex flex-wrap gap-2">
               {GENERATED_TESTS.map((t) => {
                 const on = draft.tests.generated.includes(t);
