@@ -12,8 +12,10 @@ import {
   ListChecks,
   MoreHorizontal,
   Pencil,
+  PencilLine,
   Play,
   Plug,
+  RefreshCw,
   RotateCcw,
   Table2,
   Timer,
@@ -23,6 +25,7 @@ import { api, type ObjectSpec, type Run, type SchemaEvent, type SpecVersion } fr
 import { ChecksTable } from "@/components/ChecksTable";
 import { DataTable } from "@/components/DataTable";
 import { PipelineStrip } from "@/components/PipelineStrip";
+import { RenameObject } from "@/components/RenameObject";
 import { Callout, EmptyState, ErrorState, Meta, Mono, PageHeader, PageSkeleton } from "@/components/page";
 import { RunStatusBadge } from "@/components/status";
 import { Badge } from "@/components/ui/badge";
@@ -60,6 +63,8 @@ export function ObjectPage({ domain, object, tab }: { domain: string; object: st
   const [picked, setPicked] = useState<string | null>(null);
   const [selectedRun, setSelectedRun] = useState<string | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
+  const [renaming, setRenaming] = useState(false);
+  const [lastRun, setLastRun] = useState<string | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -81,13 +86,20 @@ export function ObjectPage({ domain, object, tab }: { domain: string; object: st
   const fallback = optionList.find((o) => o.value !== "landed")?.value ?? "landed";
   const sample = picked && optionList.some((o) => o.value === picked) ? picked : fallback;
 
-  const runWith = (value: string) =>
-    runNow.mutate(value === "landed" ? null : value, {
-      onSuccess: (res) => {
-        if (res.results.length) setSelectedRun(res.results[res.results.length - 1].batch_id);
+  const runWith = (value: string, force = false) => {
+    setLastRun(value);
+    runNow.mutate(
+      { sample: value === "landed" ? null : value, force },
+      {
+        onSuccess: (res) => {
+          if (res.results.length) setSelectedRun(res.results[res.results.length - 1].batch_id);
+        },
       },
-    });
+    );
+  };
   const run = () => runWith(sample);
+  // Run again even when the file is already loaded, for example after editing the spec or its tests (D44).
+  const reprocess = () => runWith(lastRun ?? sample, true);
 
   // Upload a new delivery of this object and run it straight away.
   const uploadAndRun = async (file: File | undefined) => {
@@ -174,6 +186,18 @@ export function ObjectPage({ domain, object, tab }: { domain: string; object: st
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end">
+                {summary.runnable !== false && (
+                  <>
+                    <DropdownMenuLabel>Run</DropdownMenuLabel>
+                    <DropdownMenuItem onSelect={() => runWith(sample, true)} disabled={runNow.isPending}>
+                      <RefreshCw /> Reprocess the selected file
+                    </DropdownMenuItem>
+                  </>
+                )}
+                <DropdownMenuLabel>Object</DropdownMenuLabel>
+                <DropdownMenuItem onSelect={() => setRenaming(true)}>
+                  <PencilLine /> Rename object…
+                </DropdownMenuItem>
                 <DropdownMenuLabel>Local environment</DropdownMenuLabel>
                 <DropdownMenuItem className="text-danger" onSelect={() => setConfirmReset(true)}>
                   <RotateCcw /> Reset local data…
@@ -216,8 +240,20 @@ export function ObjectPage({ domain, object, tab }: { domain: string; object: st
           Removes every landed file, Iceberg table and run record in this checkout. Specs are kept.
         </Callout>
       )}
+      {renaming && (
+        <RenameObject
+          domain={domain}
+          object={object}
+          check={detail.data.rename}
+          onCancel={() => setRenaming(false)}
+          onRenamed={(name) => {
+            setRenaming(false);
+            window.location.hash = href.object(domain, name, active);
+          }}
+        />
+      )}
       <ErrorState error={uploadError ?? runNow.error ?? reset.error} />
-      {results && <RunResults results={results} />}
+      {results && <RunResults results={results} onReprocess={reprocess} busy={runNow.isPending} />}
 
       {openDraft && (
         <Callout
@@ -319,7 +355,15 @@ function describeEvent(e: SchemaEvent): string {
   return `${e.file} has ${parts.join(" and ")}.`;
 }
 
-function RunResults({ results }: { results: Run[] }) {
+export function RunResults({
+  results,
+  onReprocess,
+  busy = false,
+}: {
+  results: Run[];
+  onReprocess?: () => void;
+  busy?: boolean;
+}) {
   if (results.length === 0) {
     return (
       <Callout tone="info" icon={<Play />} title="No files found in landing">
@@ -329,8 +373,20 @@ function RunResults({ results }: { results: Run[] }) {
   }
   const worst = results.map((r) => runStatus(r.status).tone);
   const tone = worst.includes("bad") ? "bad" : worst.includes("warn") ? "warn" : "good";
+  const skipped = results.filter((r) => r.status === "skipped_already_loaded").length;
   return (
-    <Callout tone={tone} icon={<Play />} title={`Run finished · ${results.length} file${results.length > 1 ? "s" : ""}`}>
+    <Callout
+      tone={tone}
+      icon={<Play />}
+      title={`Run finished · ${results.length} file${results.length > 1 ? "s" : ""}`}
+      action={
+        skipped > 0 && onReprocess ? (
+          <Button size="sm" variant="outline" onClick={onReprocess} disabled={busy}>
+            <RefreshCw /> {skipped > 1 ? `Reprocess ${skipped} files` : "Reprocess"}
+          </Button>
+        ) : undefined
+      }
+    >
       <div className="mt-1 space-y-1">
         {results.map((r) => (
           <div key={r.batch_id} className="flex flex-wrap items-center gap-2">

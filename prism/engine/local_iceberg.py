@@ -182,6 +182,17 @@ class LocalIcebergEngine:
                 tx.append(self._arrow(spec, "base", inserts + updates))
         return MergeResult(inserted=len(inserts), updated=len(updates), skipped=skipped)
 
+    def rename_tables(self, old_table: str, new_table: str) -> list[str]:
+        """Rename the staging, datalake and base tables of an object. Data files stay where they are."""
+        renamed = []
+        for layer in LAYERS:
+            try:
+                self.catalog.rename_table(f"{layer}.{old_table}", f"{layer}.{new_table}")
+            except NoSuchTableError:
+                continue
+            renamed.append(layer)
+        return renamed
+
     def read_table(self, spec: ObjectSpec, layer: str, limit: int | None = None) -> list[dict[str, Any]]:
         return self.table(spec, layer).scan(limit=limit).to_arrow().to_pylist()
 

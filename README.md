@@ -100,6 +100,9 @@ Full demo path (about five minutes):
 7. Run Sample 4 (bad data): stopped at staging; the Tests tab lists the failing rows.
 8. Onboard a new object: click "Onboard a source object", then "Use the synthetic payout sample" (or upload a synthetic CSV). Review the profile, click "Draft with AI and open the editor", Approve, Publish version 1, then "Go to the object and run" and Run now.
 
+9. Edit a spec and rerun the same file: edit `adyen_settlement_detail` (for example add a business test), Approve and Publish. Run Sample 1 again: it is skipped as already loaded, and the message names the spec version it was loaded with. Click "Reprocess" on the result (or "Reprocess the selected file" in the ⋯ menu): the new tests run on the same file and base does not double (D44).
+10. Rename the onboarded object: open it, ⋯ menu, "Rename object…" (or "Rename…" next to the object name in the spec editor). Versions, drafts, tables and run history move to the new name. Objects defined in the repo's `specs/` folder are renamed in a pull request instead (D45).
+
 "Reset local data" (the ⋯ menu) clears `landing/`, `warehouse/`, drafts and versions published from the UI, so the demo starts again from version 1. It keeps `settings.local.yaml` and `.env`.
 
 For UI development, run `python -m prism serve` in one terminal and `cd web; npm run dev` in another, then open http://localhost:5173 (Vite proxies `/api` to port 8000). UI tests: `cd web; npm test`.
