@@ -1,4 +1,4 @@
-"""FastAPI app. Thin: every route calls prism.core.catalog and nothing else."""
+"""FastAPI app. Thin: every route calls prism.core (catalog, modelling, ...) and nothing else."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from typing import Any
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from prism.core import (
     activity,
@@ -16,6 +16,8 @@ from prism.core import (
     aws_profiles,
     catalog,
     jdbc_source,
+    model_agent,
+    modelling,
     navigation,
     onboard,
     settings_store,
@@ -109,6 +111,21 @@ class TableImport(BaseModel):
     tables: list[TableRef]
     publish: bool = False  # approve and publish each draft
     run: bool = False      # and run it (needs publish)
+
+
+class ModelBody(BaseModel):
+    spec: dict[str, Any]
+
+
+class ModelInputs(BaseModel):
+    model: str = "new_model"
+    layer: str = "base"
+    inputs: list[dict[str, Any]]
+
+
+class ModelAgentRequest(ModelInputs):
+    skill: str
+    prompt: str = ""
 
 
 def _not_found(exc: catalog.NotFound) -> HTTPException:
@@ -484,6 +501,66 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
     @app.get("/api/spec-schema")
     def spec_schema() -> dict[str, Any]:
         return json_schema()
+
+    # Models: base and master built from several objects (D50 to D52) -----------------------------
+    def model_call(fn, *args, **kwargs) -> Any:
+        try:
+            return fn(*args, **kwargs)
+        except catalog.NotFound as exc:
+            raise _not_found(exc) from exc
+        except ValidationError as exc:
+            raise HTTPException(status_code=422, detail=modelling.validation_errors(exc)) from exc
+        except modelling.ModelError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @app.get("/api/model-skills")
+    def model_skills() -> list[dict[str, Any]]:
+        return model_agent.list_skills()
+
+    @app.get("/api/domains/{domain}/models")
+    def models(domain: str) -> list[dict[str, Any]]:
+        return model_call(modelling.list_models, settings, domain)
+
+    @app.get("/api/domains/{domain}/model-inputs")
+    def model_inputs(domain: str) -> dict[str, Any]:
+        return model_call(modelling.input_catalog, settings, domain)
+
+    @app.post("/api/domains/{domain}/models/suggest")
+    def model_suggest(domain: str, req: ModelInputs) -> dict[str, Any]:
+        return model_call(modelling.suggest, settings, domain, req.model, req.layer, req.inputs)
+
+    @app.post("/api/domains/{domain}/models/agent")
+    def model_agent_draft(domain: str, req: ModelAgentRequest) -> dict[str, Any]:
+        return model_call(model_agent.agent_draft, settings, domain, req.model, req.layer, req.inputs,
+                          req.skill, req.prompt)
+
+    @app.post("/api/domains/{domain}/models/preview")
+    def model_preview(domain: str, req: ModelBody) -> dict[str, Any]:
+        return model_call(modelling.preview, settings, domain, req.spec)
+
+    @app.get("/api/domains/{domain}/models/{model}")
+    def model_detail(domain: str, model: str) -> dict[str, Any]:
+        return model_call(modelling.model_detail, settings, domain, model)
+
+    @app.put("/api/domains/{domain}/models/{model}")
+    def model_save(domain: str, model: str, req: ModelBody) -> dict[str, Any]:
+        return model_call(modelling.save_model, settings, domain, {**req.spec, "model": model})
+
+    @app.post("/api/domains/{domain}/models/{model}/publish")
+    def model_publish(domain: str, model: str) -> dict[str, Any]:
+        return model_call(modelling.publish_model, settings, domain, model)
+
+    @app.delete("/api/domains/{domain}/models/{model}/draft")
+    def model_discard(domain: str, model: str) -> dict[str, Any]:
+        return {"detail": model_call(modelling.discard_draft, settings, domain, model)}
+
+    @app.post("/api/domains/{domain}/models/{model}/run")
+    def model_run(domain: str, model: str) -> dict[str, Any]:
+        return model_call(modelling.run_model, settings, domain, model)
+
+    @app.get("/api/domains/{domain}/models/{model}/data")
+    def model_data(domain: str, model: str) -> dict[str, Any]:
+        return model_call(modelling.model_data, settings, domain, model)
 
     @app.post("/api/local/reset")
     def reset() -> dict[str, str]:

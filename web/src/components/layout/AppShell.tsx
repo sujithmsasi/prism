@@ -10,6 +10,7 @@ import {
   History,
   LayoutGrid,
   Laptop,
+  Layers,
   Menu,
   Moon,
   Plus,
@@ -246,6 +247,14 @@ function Sidebar({ route, activeSystem, onNavigate }: { route: Route; activeSyst
             </NavItem>
             <NavItem icon={<Upload />} href={domain ? href.onboard(domain) : undefined} active={route.page === "onboard"} disabled={!domain}>
               Onboard a source
+            </NavItem>
+            <NavItem
+              icon={<Layers />}
+              href={domain ? href.models(domain) : undefined}
+              active={route.page === "models" || route.page === "model"}
+              disabled={!domain}
+            >
+              Models: base and master
             </NavItem>
             <NavItem icon={<GitBranch />} disabled pill="Soon">
               Lineage

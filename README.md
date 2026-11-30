@@ -107,6 +107,12 @@ Full demo path (about five minutes):
 9. Edit a spec and rerun the same file: edit `adyen_settlement_detail` (for example add a business test), Approve and Publish. Run Sample 1 again: it is skipped as already loaded, and the message names the spec version it was loaded with. Click "Reprocess" on the result (or "Reprocess the selected file" in the ⋯ menu): the new tests run on the same file and base does not double (D44).
 10. Rename the onboarded object: open it, ⋯ menu, "Rename object…" (or "Rename…" next to the object name in the spec editor). Versions, drafts, tables and run history move to the new name. Objects defined in the repo's `specs/` folder are renamed in a pull request instead (D45).
 
+Base and master models (about three minutes, after Sample 1 has run):
+1. Click "Models: base and master" in the sidebar. Two example models are listed: `settlement_entry` (Adyen entries joined to the currency table, built visually) and `gl_journal_entry` (three JDBC tables, built in SQL).
+2. Open `settlement_entry` and click "Preview and test": the Adyen input reads its datalake data, the currency input a synthetic sample (it has no data yet). See the join warning, the tests and the rows.
+3. Click "Run locally": the Iceberg table `base.settlement_entry` is built; the Runs card shows it.
+4. Click "New model", name it, add `gl_journal_line`, `gl_account` and `cost_center`, then either click "Suggest joins and columns" on the Visual tab, or open "Ask the agent", pick a skill, write what the table should hold and click "Generate requirements and SQL". Apply, preview, Save draft, Publish, Run locally.
+
 "Reset local data" (the ⋯ menu) clears `landing/`, `warehouse/`, drafts and versions published from the UI, so the demo starts again from version 1. It keeps `settings.local.yaml` and `.env`.
 
 For UI development, run `python -m prism serve` in one terminal and `cd web; npm run dev` in another, then open http://localhost:5173 (Vite proxies `/api` to port 8000). UI tests: `cd web; npm test`.
@@ -128,7 +134,7 @@ prism/api/              FastAPI (thin); serves the built UI too
 prism/mcp/              MCP server (thin)
 prism/agents/onboard/   onboard agent and skill loader
 web/                    React app
-specs/                  one YAML per object
+specs/                  one YAML per object; specs/<domain>/models/ holds base and master model specs
 skills/                 playbooks the agent loads by rule
 db/migrations/          Alembic
 data/synthetic/         generator and fixtures

@@ -198,3 +198,34 @@ class LocalIcebergEngine:
 
     def count(self, spec: ObjectSpec, layer: str) -> int:
         return self.table(spec, layer).scan(selected_fields=(self.settings.col("batch_id"),)).to_arrow().num_rows
+
+    # Model tables (D51) -------------------------------------------------------------------------
+    def load_arrow(self, layer: str, name: str) -> pa.Table | None:
+        """The whole table as Arrow, or None when it does not exist yet (never creates it)."""
+        try:
+            return self.catalog.load_table(f"{layer}.{name}").scan().to_arrow()
+        except NoSuchTableError:
+            return None
+
+    def replace_table(self, layer: str, name: str, data: pa.Table) -> None:
+        """Rebuild a model's output in full. A changed schema recreates the table (models are rebuilt, not merged)."""
+        try:
+            self.catalog.create_namespace(layer)
+        except NamespaceAlreadyExistsError:
+            pass
+        ident = f"{layer}.{name}"
+        try:
+            tbl = self.catalog.load_table(ident)
+            if [f.name for f in tbl.schema().fields] != data.schema.names:
+                self.catalog.drop_table(ident)
+                tbl = None
+        except NoSuchTableError:
+            tbl = None
+        if tbl is not None:
+            try:
+                tbl.overwrite(data)
+                return
+            except (ValueError, TypeError):  # a column changed type: recreate
+                self.catalog.drop_table(ident)
+        tbl = self.catalog.create_table(ident, schema=data.schema, properties=TABLE_PROPERTIES)
+        tbl.overwrite(data)

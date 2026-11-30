@@ -6,6 +6,8 @@ import { ActivityPage } from "@/pages/ActivityPage";
 import { DomainHome } from "@/pages/DomainHome";
 import { DomainsPage } from "@/pages/DomainsPage";
 import { NewDomainPage } from "@/pages/NewDomainPage";
+import { ModelDesigner } from "@/pages/ModelDesigner";
+import { ModelsPage } from "@/pages/ModelsPage";
 import { ObjectPage } from "@/pages/ObjectPage";
 import { OnboardWizard } from "@/pages/OnboardWizard";
 import { SettingsPage } from "@/pages/SettingsPage";
@@ -22,6 +24,10 @@ export function crumbsFor(route: Route, objectSystem: string | null): Crumb[] {
   const domain: Crumb = { label: route.domain, href: href.domain(route.domain) };
   if (route.page === "domain") return [{ label: route.domain }];
   if (route.page === "onboard") return [domain, { label: "Onboard a source object" }];
+  if (route.page === "models") return [domain, { label: "Models" }];
+  if (route.page === "model") {
+    return [domain, { label: "Models", href: href.models(route.domain) }, { label: route.model === "new" ? "New model" : route.model }];
+  }
   if (route.page === "system") {
     const sys = { label: route.system, href: href.system(route.domain, route.system) };
     return route.tab === "objects" ? [domain, { label: route.system }] : [domain, sys, { label: humanize(route.tab) }];
@@ -59,6 +65,8 @@ export function App() {
         <SpecEditor key={`${route.domain}/${route.object}/${route.event}`} domain={route.domain} object={route.object} event={route.event} />
       )}
       {route.page === "settings" && <SettingsPage />}
+      {route.page === "models" && <ModelsPage key={route.domain} domain={route.domain} />}
+      {route.page === "model" && <ModelDesigner key={`${route.domain}/${route.model}`} domain={route.domain} model={route.model} />}
     </AppShell>
   );
 }

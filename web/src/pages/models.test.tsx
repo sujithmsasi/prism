@@ -1,0 +1,139 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import type { ModelSpec, PickableInput } from "../api";
+import { parseRoute } from "../router";
+import { ModelDesigner } from "./ModelDesigner";
+import { ModelsPage } from "./ModelsPage";
+import { addInput, aliasFor, compileMapping, emptySpec, leftColumns, parseKey, removeInput, toSql } from "./modelEdit";
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+const pick = (ref: string, columns: string[], key: string[]): PickableInput => ({
+  ref, kind: "object", system: "jdbc_extract_system", connector: "jdbc", key, data: "synthetic",
+  columns: columns.map((name) => ({ name, type: "string" })),
+});
+
+const LINE = pick("gl_journal_line", ["journal_id", "line_number", "account_id"], ["journal_id", "line_number"]);
+const ACCT = pick("gl_account", ["account_id", "account_name"], ["account_id"]);
+
+function mapped(): ModelSpec {
+  let s = { ...emptySpec("finance_accounting"), model: "m1" };
+  s = addInput(addInput(s, LINE), ACCT);
+  s.build.mapping = {
+    primary: "gjl",
+    joins: [{ input: "ga", how: "left", on: [{ left: "gjl.account_id", right: "account_id" }] }],
+    filters: ["gjl.line_number > 0"],
+    columns: [
+      { name: "journal_id", expr: "gjl.journal_id" },
+      { name: "account_name", expr: "ga.account_name" },
+    ],
+  };
+  s.key = ["journal_id", "account_name"];
+  return s;
+}
+
+describe("model editing helpers", () => {
+  it("makes short unique aliases like core", () => {
+    expect(aliasFor("gl_journal_line", [])).toBe("gjl");
+    expect(aliasFor("gl_journal_line", ["gjl"])).toBe("gjl2");
+    expect(aliasFor("currency", [])).toBe("currency");
+    expect(aliasFor("open_role", [])).toBe("or2");
+  });
+
+  it("adds inputs once and makes the first one primary", () => {
+    const s = addInput(addInput(addInput(emptySpec("d"), LINE), ACCT), LINE);
+    expect(s.inputs.map((i) => i.alias)).toEqual(["gjl", "ga"]);
+    expect(s.build.mapping?.primary).toBe("gjl");
+  });
+
+  it("removing an input drops its joins, columns and key parts", () => {
+    const s = removeInput(mapped(), "ga");
+    expect(s.build.mapping?.joins).toEqual([]);
+    expect(s.build.mapping?.columns.map((c) => c.name)).toEqual(["journal_id"]);
+    expect(s.key).toEqual(["journal_id"]);
+  });
+
+  it("compiles a mapping to the same SQL as core", () => {
+    expect(compileMapping(mapped().build.mapping!)).toBe(
+      "SELECT\n  gjl.journal_id AS journal_id,\n  ga.account_name AS account_name\nFROM gjl\n" +
+        "LEFT JOIN ga ON gjl.account_id = ga.account_id\nWHERE (gjl.line_number > 0)",
+    );
+    const sql = toSql(mapped());
+    expect(sql.build.mode).toBe("sql");
+    expect(sql.build.sql).toContain("LEFT JOIN ga");
+  });
+
+  it("offers only columns of inputs joined earlier on the left of a join", () => {
+    const cols = (ref: string) => (ref === "gl_account" ? ["account_id", "account_name"] : ["journal_id", "account_id"]);
+    expect(leftColumns(mapped(), "ga", cols)).toEqual(["gjl.journal_id", "gjl.account_id"]);
+    expect(parseKey("a, b  c")).toEqual(["a", "b", "c"]);
+  });
+
+  it("parses model routes", () => {
+    expect(parseRoute("#/models/finance_accounting")).toEqual({ page: "models", domain: "finance_accounting" });
+    expect(parseRoute("#/models/finance_accounting/new")).toEqual({ page: "model", domain: "finance_accounting", model: "new" });
+  });
+});
+
+function mockFetch(routes: Record<string, unknown>) {
+  return vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const url = String(input);
+    const method = init?.method ?? "GET";
+    const hit = Object.entries(routes).find(([k]) => `${method} ${url}`.includes(k));
+    return new Response(JSON.stringify(hit ? hit[1] : {}), { status: hit ? 200 : 404 });
+  });
+}
+
+function wrap(ui: React.ReactNode) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return render(<QueryClientProvider client={client}>{ui}</QueryClientProvider>);
+}
+
+describe("models pages", () => {
+  it("lists models with inputs and status", async () => {
+    mockFetch({
+      "GET /api/domains/d/models": [
+        { model: "settlement_entry", layer: "base", description: "Entries", status: "baseline", inputs: ["adyen_settlement_detail", "currency"], mode: "mapping", key: ["k"], last_run: null },
+      ],
+    });
+    wrap(<ModelsPage domain="d" />);
+    expect(await screen.findByText("settlement_entry")).toBeTruthy();
+    expect(screen.getByText("currency")).toBeTruthy();
+    expect(screen.getByText("In repo")).toBeTruthy();
+  });
+
+  it("builds a new model: add inputs, suggest, preview with warnings and tests", async () => {
+    const suggested = mapped();
+    const fetchMock = mockFetch({
+      "GET /api/domains/d/model-inputs": { objects: [LINE, ACCT], models: [] },
+      "POST /api/domains/d/models/suggest": { spec: suggested, notes: ["gl_account joins on gjl.account_id = ga.account_id."] },
+      "POST /api/domains/d/models/preview": {
+        ok: true, errors: [], error: null, sql: "SELECT 1", row_count: 2,
+        inputs: [{ alias: "gjl", ref: "gl_journal_line", kind: "object", rows: 2, source: "synthetic", columns: ["journal_id"] }],
+        columns: [{ name: "journal_id", type: "int32" }], rows: [{ journal_id: 1 }, { journal_id: 2 }],
+        warnings: [{ kind: "unmatched", input: "ga", message: "1 of 2 rows find no match in ga." }],
+        tests: [{ name: "key_unique", kind: "generated", status: "passed", failed_rows: 0, message: "key is unique", samples: [] }],
+      },
+      "GET /api/model-skills": [],
+      "GET /api/settings/llm/status": { state: "not_set_up" },
+    });
+    wrap(<ModelDesigner domain="d" model="new" />);
+    fireEvent.change(screen.getByLabelText("Model name"), { target: { value: "m1" } });
+    fireEvent.click(await screen.findByLabelText("Add gl_journal_line"));
+    fireEvent.click(await screen.findByLabelText("Add gl_account"));
+    expect(screen.getAllByText("primary").length).toBe(1);
+    fireEvent.click(screen.getByText("Suggest joins and columns"));
+    expect(await screen.findByText("gl_account joins on gjl.account_id = ga.account_id.")).toBeTruthy();
+    expect(await screen.findByText("1 of 2 rows find no match in ga.")).toBeTruthy();
+    expect(screen.getByText("key is unique")).toBeTruthy();
+    expect(screen.getByText("output 2 rows")).toBeTruthy();
+    const suggestCall = fetchMock.mock.calls.find(([u]) => String(u).includes("/suggest"));
+    expect(JSON.parse(String(suggestCall?.[1]?.body)).inputs.map((i: { ref: string }) => i.ref)).toEqual(["gl_journal_line", "gl_account"]);
+    await waitFor(() => expect(screen.getByLabelText("Key columns")).toHaveProperty("value", "journal_id, account_name"));
+  });
+});
