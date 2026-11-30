@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AlertTriangle, ArrowDown, ArrowUp, Check, CheckCircle2, FileCode2, GitCompare, KeyRound, Pencil, Play, Plus, Rocket, Save, ShieldCheck, Sparkles, Trash2, XCircle } from "lucide-react";
-import { api, type AiDraftInfo, type Draft, type DraftStatus, type FieldError, type ObjectSpec, type SchemaEvent, type SpecPreview } from "@/api";
+import { api, type AiDraftInfo, type Draft, type DraftStatus, type FieldError, type ObjectSpec, type RenameCheck, type SchemaEvent, type SpecPreview } from "@/api";
 import { Callout, ErrorState, Mono, PageHeader, PageSkeleton } from "@/components/page";
+import { RenameObject } from "@/components/RenameObject";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -42,6 +43,8 @@ export function SpecEditor({ domain, object, event }: Props) {
   const [busy, setBusy] = useState<string | null>(null);
   const [confirmBreaking, setConfirmBreaking] = useState(false);
   const [side, setSide] = useState<"yaml" | "diff">("yaml");
+  const [renameCheck, setRenameCheck] = useState<RenameCheck | undefined>(undefined);
+  const [renaming, setRenaming] = useState(false);
 
   const adopt = (d: Draft) => {
     setRecord(d);
@@ -65,6 +68,8 @@ export function SpecEditor({ domain, object, event }: Props) {
         }
         if (cancelled) return;
         setPublished(detail ? { spec: detail.spec, yaml: detail.yaml } : { spec: null, yaml: "" });
+        // An object not published yet has only its draft, which can always be renamed.
+        setRenameCheck(detail ? detail.rename : { allowed: true, reason: null });
         adopt(d);
         setFromEvent(ev);
         if (ev) setSide("diff");
@@ -191,6 +196,19 @@ export function SpecEditor({ domain, object, event }: Props) {
 
       <LifecycleSteps status={record.status} dirty={dirty} record={record} />
 
+      {renaming && (
+        <RenameObject
+          domain={domain}
+          object={object}
+          check={renameCheck}
+          onCancel={() => setRenaming(false)}
+          onRenamed={(name) => {
+            setRenaming(false);
+            window.location.hash = href.edit(domain, name);
+          }}
+        />
+      )}
+
       {actionError && <ErrorState error={actionError} />}
 
       {isPublished && (
@@ -245,6 +263,21 @@ export function SpecEditor({ domain, object, event }: Props) {
         <div className="space-y-6">
           <Section title="Basics" description="What this object is and how often it lands.">
             <div className="grid gap-4 md:grid-cols-3">
+              <Field label="Object name" errors={errorsAt(errors, ["object"])} className="md:col-span-3">
+                <div className="flex items-center gap-2">
+                  <Input value={draft.object} readOnly aria-label="Object name" className="max-w-sm font-mono text-muted-foreground" />
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setRenaming(true)}
+                    disabled={dirty || busy !== null}
+                    title={dirty ? "Save the draft before renaming" : renameCheck?.reason ?? "Rename this object"}
+                  >
+                    <Pencil /> Rename…
+                  </Button>
+                  {dirty && <span className="text-xs text-muted-foreground">Save the draft first.</span>}
+                </div>
+              </Field>
               <Field label="Description" errors={errorsAt(errors, ["description"])} className="md:col-span-3">
                 <Textarea value={draft.description ?? ""} onChange={(e) => set({ ...draft, description: blankToNull(e.target.value) })} />
               </Field>

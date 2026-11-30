@@ -151,6 +151,16 @@ Not done yet: bulk actions on the objects table, the Settings tab of a source sy
 `data/synthetic/catalog_seed.py` generates the specs of three example systems with generic names: `jdbc_extract_system` (25 tables in schemas gl, ap, ar and ref), `eft_files` (8 full-load files) and `cdc_feed` (1 change feed). They are committed under `specs/finance_accounting/<system>/`, generated, never hand-edited; a test checks they match the generator. They have no data and never run.
 Why: the grouping, filters and search only make sense with more than one system and more than a handful of objects; real system names stay out of the repo.
 
+## D44. Reprocess a file that is already loaded
+A file whose content hash is in the loaded-files record is still skipped by default, so a re-sent file never loads twice. The record now keeps the spec version the file was loaded with, and the skip message says when the live spec is newer ("loaded with spec version 1; the live spec is version 2") and that Reprocess runs it again. Reprocess is the existing `force` flag, now in the UI: a Reprocess button on a run result with skipped files, and "Reprocess the selected file" in the object page's menu. The CLI keeps `run --force`. A reprocess is a new batch: staging tests and business rules run with the live spec, the datalake gets a new append-only batch, and the base MERGE updates changed rows and skips exact duplicates, so base row counts do not double. The run records `reprocessed_from` (the earlier batch) and `spec_version`.
+Not automatic: reprocessing every landed file whenever the spec version changes would also rerun older files that lack a column added later, and flag them as schema changes. A person chooses which file to reprocess.
+Why: after editing a spec or its tests, the person needs to see the new tests run on the file they already have.
+
+## D45. Rename an object
+`domain` and `object` cannot change inside a draft: saving a draft with another name is refused with "use Rename object". Renaming is a separate action (`POST /api/objects/{domain}/{object}/rename`, the editor's "Rename…" next to the object name, and the object page's menu). It is allowed for objects onboarded from the UI. It moves the published versions (rewriting `object` in each and recording the rename in the latest version's metadata), the drafts, the staging, datalake and base tables (Iceberg catalog rename; data files stay where they are), and the runs, schema events and loaded-file records. An onboarded object that was never published has only its draft, which is moved. The new name must be snake_case and unused; old links stop working. Batch ids keep the old table name, since they are historical.
+Objects defined by a file in the repo's `specs/` folder cannot be renamed from the UI: the file is the source of truth, so the rename is a pull request that renames the file and its `object` together. The page says so.
+Why: the object name is its identity: it names the spec folder, the tables and the run history. Letting it change in a draft would publish a second object and orphan the first.
+
 ## Open
 - Where Spark runs (Docker or a cloud sandbox); the Spark/SDP engine follows the local engine (D19)
 - LLM provider: config chooses (D29); `anthropic` on the personal machine, `bedrock` on the organisation laptop
