@@ -275,6 +275,9 @@ class DomainSpec(_Model):
     domain: str
     owner: str
     description: str | None = None
+    steward: str | None = Field(default=None, description="Data steward: answers questions about meaning and quality")
+    classification: Literal["public", "internal", "confidential", "restricted"] | None = None
+    tags: list[str] = Field(default_factory=list)
     source_systems: list[SourceSystem] = Field(default_factory=list)
 
     @field_validator("domain")

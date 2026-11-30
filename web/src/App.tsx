@@ -1,9 +1,11 @@
-import { useEffect } from "react";
 import { AppShell, type Crumb } from "@/components/layout/AppShell";
-import { EmptyState, ErrorState } from "@/components/page";
+import { ErrorState } from "@/components/page";
 import { SpecEditor } from "@/editor/SpecEditor";
 import { humanize } from "@/format";
+import { ActivityPage } from "@/pages/ActivityPage";
 import { DomainHome } from "@/pages/DomainHome";
+import { DomainsPage } from "@/pages/DomainsPage";
+import { NewDomainPage } from "@/pages/NewDomainPage";
 import { ObjectPage } from "@/pages/ObjectPage";
 import { OnboardWizard } from "@/pages/OnboardWizard";
 import { SettingsPage } from "@/pages/SettingsPage";
@@ -13,7 +15,9 @@ import { href, useRoute, type Route } from "@/router";
 
 /** Breadcrumbs follow the hierarchy: domain > source system > object > tab (D42). */
 export function crumbsFor(route: Route, objectSystem: string | null): Crumb[] {
-  if (route.page === "home") return [{ label: "Catalog" }];
+  if (route.page === "home") return [{ label: "All domains" }];
+  if (route.page === "new-domain") return [{ label: "All domains", href: href.home() }, { label: "New domain" }];
+  if (route.page === "activity") return [{ label: "Activity log" }];
   if (route.page === "settings") return [{ label: "Settings", href: href.settings() }, { label: "LLM connection" }];
   const domain: Crumb = { label: route.domain, href: href.domain(route.domain) };
   if (route.page === "domain") return [{ label: route.domain }];
@@ -37,19 +41,14 @@ export function App() {
   const objectSystem = objectRoute ? (detail.data?.summary.system ?? null) : null;
   const activeSystem = route.page === "system" ? route.system : objectSystem;
 
-  // The home route opens the first domain.
-  useEffect(() => {
-    if (route.page === "home" && domains.data?.length) {
-      window.location.replace(href.domain(domains.data[0].domain));
-    }
-  }, [route, domains.data]);
-
   return (
     <AppShell route={route} crumbs={crumbsFor(route, objectSystem)} activeSystem={activeSystem}>
       {domains.error ? (
         <ErrorState error={`Cannot reach the PRISM API (${(domains.error as Error).message}). Is "python -m prism serve" running?`} />
       ) : null}
-      {route.page === "home" && domains.data?.length === 0 && <EmptyState title="No domains yet">Add a domain spec under specs/.</EmptyState>}
+      {route.page === "home" && <DomainsPage />}
+      {route.page === "new-domain" && <NewDomainPage />}
+      {route.page === "activity" && <ActivityPage kind={route.kind} />}
       {route.page === "domain" && <DomainHome key={route.domain} domain={route.domain} />}
       {route.page === "system" && (
         <SourceSystemPage key={`${route.domain}/${route.system}`} domain={route.domain} system={route.system} tab={route.tab} query={route.query} />
