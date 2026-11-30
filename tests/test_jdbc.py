@@ -1,0 +1,284 @@
+"""jdbc connector, sample database, table import and runnable jdbc objects (D44)."""
+
+import sqlite3
+from datetime import datetime
+from decimal import Decimal
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from data.synthetic import sample_db
+from prism.api.app import create_app
+from prism.connectors.jdbc import DbConnectionError, connect, safe_label, spec_type, split_url, to_text
+from prism.core import catalog, jdbc_source, local_systems
+
+DOMAIN = "finance_accounting"
+SYSTEM = "jdbc_extract_system"
+REF = "PRISM_JDBC_EXTRACT_URL"
+
+
+@pytest.fixture(autouse=True)
+def clean_env(monkeypatch):
+    """The UI writes connection URLs into the process environment too; keep tests apart."""
+    for name in (REF, "PRISM_ERP_DB_URL"):
+        monkeypatch.setenv(name, "")
+
+
+@pytest.fixture
+def sample(settings):
+    jdbc_source.use_sample(settings, DOMAIN, SYSTEM)
+    return settings.root / jdbc_source.SAMPLE_DIR
+
+
+# Driver and connector -------------------------------------------------------------------------------
+
+def test_url_parsing_and_safe_label(tmp_path):
+    driver, target = split_url("jdbc:sqlite:data/x.db")
+    assert driver.name == "sqlite" and driver.path(target, tmp_path) == tmp_path / "data" / "x.db"
+    driver, target = split_url("sqlite:///data/x.db")
+    assert driver.path(target, tmp_path) == tmp_path / "data" / "x.db"
+    driver, target = split_url("sqlite:////abs/x.db")
+    assert driver.path(target, tmp_path) == Path("/abs/x.db")
+    with pytest.raises(DbConnectionError, match="no driver"):
+        split_url("oracle:thin:@host")
+    with pytest.raises(DbConnectionError, match="starts with a driver"):
+        split_url("just text")
+    assert safe_label("odbc:Driver={X};Server=db1;UID=u;PWD=secret") == "odbc: ODBC Server=db1"
+    assert "secret" not in safe_label("odbc:DSN=fin;PWD=secret")
+
+
+def test_odbc_without_pyodbc_explains_install(tmp_path, monkeypatch):
+    import builtins
+
+    real = builtins.__import__
+
+    def no_pyodbc(name, *a, **k):
+        if name == "pyodbc":
+            raise ImportError("no pyodbc")
+        return real(name, *a, **k)
+
+    monkeypatch.setattr(builtins, "__import__", no_pyodbc)
+    with pytest.raises(DbConnectionError, match="pip install pyodbc"):
+        with connect("odbc:DSN=x", tmp_path):
+            pass
+
+
+@pytest.mark.parametrize("db_type, expected", [
+    ("VARCHAR(100)", "string"), ("INT", "int"), ("INTEGER", "bigint"), ("BIGINT", "bigint"),
+    ("DECIMAL(18,2)", "decimal(18,2)"), ("NUMBER(10)", "bigint"), ("numeric(9, 4)", "decimal(9,4)"),
+    ("BOOLEAN", "boolean"), ("bit", "boolean"), ("DATE", "date"), ("TIMESTAMP", "timestamp"),
+    ("datetime2", "timestamp"), ("REAL", "decimal(38,10)"), ("", None), ("uuid", "string"),
+])
+def test_spec_type(db_type, expected):
+    assert spec_type(db_type) == expected
+
+
+def test_to_text():
+    assert to_text(None) == "" and to_text(True) == "true" and to_text(Decimal("1.50")) == "1.50"
+    assert to_text(datetime(2026, 1, 2, 3, 4, 5)) == "2026-01-02 03:04:05"
+    assert to_text(12.5) == "12.5"
+
+
+def test_sample_db_matches_the_jdbc_specs(settings, tmp_path):
+    main = sample_db.write_sample_db(tmp_path / "db")
+    with connect(f"sqlite:///{main.relative_to(tmp_path).as_posix()}", tmp_path) as conn:
+        tables = {(t.schema, t.table) for t in conn.tables()}
+        assert ("treasury", "cash_position") in tables and len(tables) == 28
+        for path in sorted((settings.specs / DOMAIN / SYSTEM).glob("*.yaml")):
+            spec = catalog.load_object(settings, DOMAIN, path.stem)
+            cols = conn.describe(spec.source.source_schema, spec.source.source_table)
+            assert [c.name for c in cols] == [c.source for c in spec.columns], spec.object
+            assert [spec_type(c.db_type) for c in cols] == [c.type for c in spec.columns], spec.object
+    # Same seed, same data
+    again = sample_db.write_sample_db(tmp_path / "db2")
+    assert _dump(main) == _dump(again)
+
+
+def _dump(main: Path) -> list:
+    conn = sqlite3.connect(main.parent / "finance.ap.db")
+    try:
+        return conn.execute("SELECT * FROM vendor_invoice ORDER BY invoice_id").fetchall()
+    finally:
+        conn.close()
+
+
+# Connections ----------------------------------------------------------------------------------------
+
+def test_connection_is_saved_to_env_file_not_the_spec(settings):
+    view = jdbc_source.connection_view(settings, DOMAIN, SYSTEM)
+    assert view["configured"] is False and view["connection_ref"] == REF
+    result = jdbc_source.test_connection(settings, DOMAIN, SYSTEM)
+    assert result["ok"] is False and "not set" in result["message"]
+
+    view = jdbc_source.use_sample(settings, DOMAIN, SYSTEM)
+    assert view["configured"] and view["is_sample"] and view["source"] == ".env"
+    assert local_systems.env_file_value(settings, REF) == sample_db.SAMPLE_URL
+    assert "url" not in view  # the URL itself is never returned
+    ok = jdbc_source.test_connection(settings, DOMAIN, SYSTEM)
+    assert ok["ok"] and ok["tables"] == 28 and "treasury" in ok["schemas"]
+
+    bad = jdbc_source.test_connection(settings, DOMAIN, SYSTEM, url="sqlite:///missing.db")
+    assert bad["ok"] is False and "not found" in bad["message"]
+    with pytest.raises(jdbc_source.SourceError):
+        jdbc_source.save_connection(settings, DOMAIN, SYSTEM, "nonsense")
+    jdbc_source.save_connection(settings, DOMAIN, SYSTEM, "")
+    assert jdbc_source.connection_view(settings, DOMAIN, SYSTEM)["configured"] is False
+
+
+def test_non_jdbc_system_is_refused(settings):
+    with pytest.raises(jdbc_source.SourceError, match="file_csv"):
+        jdbc_source.connection_view(settings, DOMAIN, "adyen")
+
+
+def test_add_system_from_the_ui(settings):
+    view = jdbc_source.add_system(settings, DOMAIN, "erp_db", "A finance database", use_sample_db=True)
+    assert view["connection_ref"] == "PRISM_ERP_DB_URL" and view["local"] and view["is_sample"]
+    names = [s.name for s in catalog.load_domain(settings, DOMAIN).source_systems]
+    assert names[-1] == "erp_db"
+    with pytest.raises(jdbc_source.SourceError, match="already has"):
+        jdbc_source.add_system(settings, DOMAIN, "erp_db")
+    with pytest.raises(jdbc_source.SourceError, match="snake_case"):
+        jdbc_source.add_system(settings, DOMAIN, "ERP DB")
+    catalog.reset_local_data(settings)  # local systems go with the rest of the local UI state
+    assert "erp_db" not in [s.name for s in catalog.load_domain(settings, DOMAIN).source_systems]
+
+
+# Listing and importing ------------------------------------------------------------------------------
+
+def test_list_tables_marks_imported_ones(settings, sample):
+    tables = {(t["schema"], t["table"]): t for t in jdbc_source.list_tables(settings, DOMAIN, SYSTEM)["tables"]}
+    assert tables[("ap", "vendor_invoice")]["object"] == "vendor_invoice"
+    new = tables[("treasury", "bank_statement_line")]
+    assert new["object"] is None and new["primary_key"] == ["statement_id", "line_number"] and new["rows"] == 40
+
+
+def test_import_drafts_specs_from_table_metadata(settings, sample):
+    out = jdbc_source.import_tables(settings, DOMAIN, SYSTEM, [
+        {"schema": "treasury", "table": "bank_statement_line"},
+        {"schema": "ap", "table": "vendor"},
+        {"schema": "treasury", "table": "nope"},
+    ])["results"]
+    assert [r["status"] for r in out] == ["drafted", "exists", "error"]
+    draft = catalog.get_draft(settings, out[0]["draft_id"])
+    assert draft["valid"], draft["errors"]
+    spec = draft["spec"]
+    assert spec["source"] == {"system": SYSTEM, "connector": "jdbc", "source_schema": "treasury",
+                              "source_table": "bank_statement_line", "extract": "incremental",
+                              "watermark_column": "updated_at", "description": None}
+    assert spec["key"] == ["statement_id", "line_number"] and spec["group"] == "treasury"
+    types = {c["name"]: (c["type"], c["required"]) for c in spec["columns"]}
+    assert types["amount"] == ("decimal(18,2)", True) and types["counterparty_name"] == ("string", False)
+    # The draft shows up as a new table being imported, and importing again returns the same draft
+    listed = {t["table"]: t for t in jdbc_source.list_tables(settings, DOMAIN, SYSTEM)["tables"]}
+    assert listed["bank_statement_line"]["draft_id"] == out[0]["draft_id"]
+    again = jdbc_source.import_tables(settings, DOMAIN, SYSTEM, [{"schema": "treasury", "table": "bank_statement_line"}])
+    assert again["results"][0]["draft_id"] == out[0]["draft_id"]
+
+
+def test_import_table_without_primary_key_suggests_a_key(settings, tmp_path):
+    db = tmp_path / "own.db"
+    conn = sqlite3.connect(db)
+    conn.execute("CREATE TABLE fx_deal (deal_ref TEXT, amount, traded_at TIMESTAMP, last_modified TIMESTAMP)")
+    conn.executemany("INSERT INTO fx_deal VALUES (?, ?, ?, ?)",
+                     [(f"D{i}", f"{i}.25", "2026-01-01 10:00:00", f"2026-01-0{i} 10:00:00") for i in range(1, 6)])
+    conn.commit()
+    conn.close()
+    jdbc_source.save_connection(settings, DOMAIN, SYSTEM, "sqlite:///own.db")
+    out = jdbc_source.import_tables(settings, DOMAIN, SYSTEM, [{"schema": "main", "table": "fx_deal"}])["results"]
+    spec = catalog.get_draft(settings, out[0]["draft_id"])["spec"]
+    assert spec["key"] == ["deal_ref"] and "no primary key" in spec["key_description"]
+    assert {c["name"]: c["type"] for c in spec["columns"]}["amount"] == "decimal(18,2)"  # untyped: profiled
+    assert spec["source"]["watermark_column"] == "last_modified"
+
+
+# Running --------------------------------------------------------------------------------------------
+
+def test_existing_jdbc_object_runs_full_then_incremental(settings, sample):
+    spec = catalog.load_object(settings, DOMAIN, "vendor_invoice")
+    assert catalog.object_summary(settings, spec)["runnable"] is True
+    options = [o["value"] for o in catalog.run_options(settings, spec)]
+    assert options == ["extract", "extract_full"]
+
+    first = catalog.run_object(settings, spec, sample="extract")[0]
+    assert first["status"] == "succeeded", first["message"]
+    assert first["rows"]["file"] == 40 and first["rows"]["base_inserted"] == 40
+    assert first["extract"]["mode"] == "full"
+    assert jdbc_source.watermark(settings, spec) is not None
+
+    nothing = catalog.run_object(settings, spec)[0]
+    assert nothing["status"] == "skipped_already_loaded" and "no rows changed" in nothing["message"]
+
+    sample_db.apply_changes(sample, seed=1)
+    changes = catalog.run_object(settings, spec)[0]
+    assert changes["status"] == "succeeded", changes["message"]
+    assert changes["extract"]["mode"] == "incremental" and changes["rows"]["file"] == 4
+    assert changes["rows"]["base_inserted"] == 2 and changes["rows"]["base_updated"] == 2
+    assert catalog.preview(settings, spec, "base")["total"] == 42
+
+
+def test_full_load_reference_table_skips_unchanged_snapshot(settings, sample):
+    spec = catalog.load_object(settings, DOMAIN, "currency")
+    assert [o["value"] for o in catalog.run_options(settings, spec)] == ["extract"]
+    assert catalog.run_object(settings, spec)[0]["status"] == "succeeded"
+    again = catalog.run_object(settings, spec)[0]
+    assert again["status"] == "skipped_already_loaded"
+    forced = catalog.run_object(settings, spec, force=True)[0]
+    assert forced["status"] == "succeeded"
+
+
+def test_new_database_column_is_flagged_like_a_file(settings, sample):
+    spec = catalog.load_object(settings, DOMAIN, "payment_term")
+    conn = sqlite3.connect(sample / "finance.ref.db")
+    conn.execute("ALTER TABLE payment_term ADD COLUMN discount_percent DECIMAL(9,4)")
+    conn.commit()
+    conn.close()
+    result = catalog.run_object(settings, spec)[0]
+    assert result["status"] == "stopped_schema_change"
+    assert catalog.schema_events_for(settings, spec)[0]["added"] == ["discount_percent"]
+
+
+def test_run_without_connection_explains_what_to_do(settings):
+    spec = catalog.load_object(settings, DOMAIN, "vendor")
+    with pytest.raises(jdbc_source.SourceError, match="Connection tab"):
+        catalog.run_object(settings, spec)
+
+
+# API ------------------------------------------------------------------------------------------------
+
+@pytest.fixture
+def client(settings, tmp_path):
+    return TestClient(create_app(settings, web_dist=tmp_path / "no-dist"))
+
+
+def test_api_connect_list_import_publish_and_run(client, settings):
+    base = f"/api/domains/{DOMAIN}/systems/{SYSTEM}"
+    assert client.get(base + "/connection").json()["configured"] is False
+    assert client.get(base + "/tables").status_code == 422
+    assert client.post(base + "/connection/sample").json()["is_sample"] is True
+    assert client.post(base + "/connection/test", json={}).json()["ok"] is True
+    tables = client.get(base + "/tables").json()["tables"]
+    assert any(t["table"] == "loan_facility" and t["object"] is None for t in tables)
+
+    out = client.post(base + "/import", json={"tables": [{"schema": "treasury", "table": "loan_facility"}],
+                                              "run": True}).json()["results"][0]
+    assert out["status"] == "published" and out["object"] == "loan_facility"
+    assert out["run"]["status"] == "succeeded", out["run"]["message"]
+    page = client.get(base).json()
+    assert any(o["object"] == "loan_facility" and o["health"] == "healthy" for o in page["objects"])
+
+    run = client.post(f"/api/objects/{DOMAIN}/loan_facility/runs", json={"sample": "extract"}).json()
+    assert run["results"][0]["status"] == "skipped_already_loaded"
+    assert client.post(f"/api/objects/{DOMAIN}/loan_facility/runs", json={"sample": "clean"}).status_code == 404
+    changed = client.post(base + "/connection/sample-changes").json()
+    assert changed["inserted"] > 0
+    assert client.post(base + "/import", json={"tables": []}).status_code == 422
+    assert client.get(f"/api/domains/{DOMAIN}/systems/adyen/connection").status_code == 422
+
+
+def test_api_add_system_and_remote_writes_refused(client, settings):
+    r = client.post(f"/api/domains/{DOMAIN}/systems", json={"name": "erp_db", "use_sample": True})
+    assert r.status_code == 200 and r.json()["is_sample"]
+    assert any(s["name"] == "erp_db" for s in client.get(f"/api/domains/{DOMAIN}/sidebar").json()["systems"])
+    remote = TestClient(create_app(settings, web_dist=settings.root / "no-dist"), client=("10.1.2.3", 5000))
+    assert remote.put(f"/api/domains/{DOMAIN}/systems/erp_db/connection", json={"url": "sqlite:///x.db"}).status_code == 403

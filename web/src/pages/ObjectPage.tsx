@@ -129,7 +129,7 @@ export function ObjectPage({ domain, object, tab }: { domain: string; object: st
         actions={
           <>
             {summary.runnable === false ? (
-              <Badge tone="outline" className="h-9 px-3 text-sm" title="Running jdbc and cdc objects needs engine support the prototype does not have yet">
+              <Badge tone="outline" className="h-9 px-3 text-sm" title="Running cdc objects needs engine support the prototype does not have yet">
                 Run not available yet for {summary.connector}
               </Badge>
             ) : (
@@ -157,9 +157,11 @@ export function ObjectPage({ domain, object, tab }: { domain: string; object: st
               aria-label="Upload a file and run"
               onChange={(e) => uploadAndRun(e.target.files?.[0])}
             />
-            <Button variant="outline" onClick={() => fileInput.current?.click()} disabled={runNow.isPending || uploading}>
-              <Upload /> {uploading ? "Uploading…" : "Upload file and run"}
-            </Button>
+            {summary.connector === "file_csv" && (
+              <Button variant="outline" onClick={() => fileInput.current?.click()} disabled={runNow.isPending || uploading}>
+                <Upload /> {uploading ? "Uploading…" : "Upload file and run"}
+              </Button>
+            )}
             </>
             )}
             <Button variant="outline" asChild>

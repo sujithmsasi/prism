@@ -8,9 +8,9 @@ from typing import Any
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
-from prism.core import aws_profiles, catalog, navigation, onboard, settings_store
+from prism.core import aws_profiles, catalog, jdbc_source, navigation, onboard, settings_store
 from prism.core.config import Settings, load_settings
 from prism.core.lifecycle import LifecycleError
 from prism.core.spec_io import json_schema
@@ -60,6 +60,32 @@ class LLMTest(BaseModel):
 
 class SsoLogin(BaseModel):
     profile: str
+
+
+class ConnectionSave(BaseModel):
+    url: str | None = None  # empty clears it; never returned
+
+
+class ConnectionTest(BaseModel):
+    url: str | None = None  # an unsaved URL from the form; omitted tests the saved connection
+
+
+class SystemCreate(BaseModel):
+    name: str
+    description: str | None = None
+    url: str | None = None
+    use_sample: bool = False
+
+
+class TableRef(BaseModel):
+    schema_: str = Field(alias="schema")
+    table: str
+
+
+class TableImport(BaseModel):
+    tables: list[TableRef]
+    publish: bool = False  # approve and publish each draft
+    run: bool = False      # and run it (needs publish)
 
 
 def _not_found(exc: catalog.NotFound) -> HTTPException:
@@ -116,6 +142,53 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
     @app.get("/api/search")
     def search(q: str = "", limit: int = navigation.SEARCH_LIMIT) -> list[dict[str, Any]]:
         return navigation.search(settings, q, max(1, min(limit, 100)))
+
+    # Database sources (D44) ------------------------------------------------------------------------
+
+    def source_call(fn, *args, request: Request | None = None, **kwargs) -> dict[str, Any]:
+        if request is not None and not settings_store.is_local_client(request.client.host if request.client else None):
+            raise HTTPException(status_code=403, detail="Connections can only be changed from this machine")
+        try:
+            return fn(settings, *args, **kwargs)
+        except catalog.NotFound as exc:
+            raise _not_found(exc) from exc
+        except (jdbc_source.SourceError, LifecycleError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.post("/api/domains/{domain}/systems")
+    def add_system(request: Request, domain: str, req: SystemCreate) -> dict[str, Any]:
+        return source_call(jdbc_source.add_system, domain, req.name, req.description, req.url, req.use_sample,
+                           request=request)
+
+    @app.get("/api/domains/{domain}/systems/{system}/connection")
+    def connection(domain: str, system: str) -> dict[str, Any]:
+        return source_call(jdbc_source.connection_view, domain, system)
+
+    @app.put("/api/domains/{domain}/systems/{system}/connection")
+    def save_connection(request: Request, domain: str, system: str, req: ConnectionSave) -> dict[str, Any]:
+        return source_call(jdbc_source.save_connection, domain, system, req.url, request=request)
+
+    @app.post("/api/domains/{domain}/systems/{system}/connection/sample")
+    def use_sample_db(request: Request, domain: str, system: str) -> dict[str, Any]:
+        return source_call(jdbc_source.use_sample, domain, system, request=request)
+
+    @app.post("/api/domains/{domain}/systems/{system}/connection/test")
+    def test_connection(domain: str, system: str, req: ConnectionTest) -> dict[str, Any]:
+        return source_call(jdbc_source.test_connection, domain, system, req.url)
+
+    @app.post("/api/domains/{domain}/systems/{system}/connection/sample-changes")
+    def sample_changes(request: Request, domain: str, system: str) -> dict[str, Any]:
+        return source_call(jdbc_source.sample_changes, domain, system, request=request)
+
+    @app.get("/api/domains/{domain}/systems/{system}/tables")
+    def list_tables(domain: str, system: str) -> dict[str, Any]:
+        return source_call(jdbc_source.list_tables, domain, system)
+
+    @app.post("/api/domains/{domain}/systems/{system}/import")
+    def import_tables(domain: str, system: str, req: TableImport) -> dict[str, Any]:
+        tables = [{"schema": t.schema_, "table": t.table} for t in req.tables]
+        return source_call(jdbc_source.import_tables, domain, system, tables, publish=req.publish or req.run,
+                           run=req.run)
 
     def settings_call(request: Request, fn, *args, write: bool = True) -> dict[str, Any]:
         if write and not settings_store.is_local_client(request.client.host if request.client else None):
@@ -189,7 +262,7 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
             results = catalog.run_object(settings, spec, sample=req.sample, force=req.force)
         except catalog.NotFound as exc:
             raise _not_found(exc) from exc
-        except ValueError as exc:  # file name does not match the spec's pattern
+        except ValueError as exc:  # file name does not match the pattern, or a jdbc connection problem
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         return {"results": results, "summary": catalog.object_summary(settings, spec)}
 

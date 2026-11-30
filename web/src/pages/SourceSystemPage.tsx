@@ -23,9 +23,10 @@ import { formatTime, humanize } from "@/format";
 import { cn } from "@/lib/utils";
 import { useSourceSystem } from "@/queries";
 import { href } from "@/router";
+import { DatabaseTab } from "./DatabaseSource";
 import { NeedsAttention } from "./DomainHome";
 
-const TABS = ["objects", "runs", "drafts"] as const;
+const TABS = ["objects", "runs", "drafts", "database"] as const;
 const PAGE_SIZE = 25;
 
 export interface ObjectFilters {
@@ -218,7 +219,8 @@ export function ObjectsGrid({ domain, connector, objects }: { domain: string; co
 export function SourceSystemPage({ domain, system, tab, query }: { domain: string; system: string; tab: string; query: URLSearchParams }) {
   const { data, error, isLoading } = useSourceSystem(domain, system);
   const [filters, setFilters] = useState<ObjectFilters>(() => filtersFrom(query));
-  const active = (TABS as readonly string[]).includes(tab) ? tab : "objects";
+  const isDb = data?.system.connector === "jdbc";
+  const active = (TABS as readonly string[]).includes(tab) && (tab !== "database" || isDb || !data) ? tab : "objects";
 
   // Keep the filters in the URL (replace, so typing does not fill the history).
   useEffect(() => {
@@ -265,10 +267,10 @@ export function SourceSystemPage({ domain, system, tab, query }: { domain: strin
         }
       />
 
-      {s.connector !== "file_csv" && (
+      {s.connector === "cdc" && (
         <div className="rounded-lg border border-primary/25 bg-info-soft px-4 py-2.5 text-sm">
           {CONNECTOR_LABEL[s.connector]} objects can be specified, reviewed and published here. Running them needs engine support that the
-          prototype does not have yet, so Run now is offered for CSV file objects only.
+          prototype does not have yet, so Run now is offered for CSV file and JDBC objects only.
         </div>
       )}
 
@@ -277,6 +279,7 @@ export function SourceSystemPage({ domain, system, tab, query }: { domain: strin
           <TabsTrigger value="objects">Objects <Badge tone="muted">{data.objects.length}</Badge></TabsTrigger>
           <TabsTrigger value="runs">Runs <Badge tone="muted">{data.runs.length}</Badge></TabsTrigger>
           <TabsTrigger value="drafts">Drafts <Badge tone={data.drafts.length ? "warn" : "muted"}>{data.drafts.length}</Badge></TabsTrigger>
+          {isDb && <TabsTrigger value="database">Connection and tables</TabsTrigger>}
         </TabsList>
 
         <TabsContent value="objects" className="pt-4">
@@ -318,7 +321,11 @@ export function SourceSystemPage({ domain, system, tab, query }: { domain: strin
             {visible.length === 0 ? (
               <div className="p-5">
                 <EmptyState title={data.objects.length ? "No objects match these filters" : "No objects yet"}>
-                  {data.objects.length ? "Clear the filters to see every object." : "Onboard a source object for this system."}
+                  {data.objects.length
+                    ? "Clear the filters to see every object."
+                    : isDb
+                      ? "Open Connection and tables to import tables from the database."
+                      : "Onboard a source object for this system."}
                 </EmptyState>
               </div>
             ) : (
@@ -365,6 +372,12 @@ export function SourceSystemPage({ domain, system, tab, query }: { domain: strin
             <NeedsAttention domain={domain} items={data.drafts} limit={100} />
           </Card>
         </TabsContent>
+
+        {isDb && (
+          <TabsContent value="database" className="pt-4">
+            <DatabaseTab domain={domain} system={system} />
+          </TabsContent>
+        )}
       </Tabs>
     </div>
   );
