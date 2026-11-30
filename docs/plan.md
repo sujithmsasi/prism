@@ -1,24 +1,28 @@
 # PRISM prototype plan
 
-Goal: in four weeks, prove that one declarative spec takes an Adyen Settlement details CSV from landing to base, tested, reconciled and visible, with an AI agent drafting the spec.
+Goal: in four weeks, prove that one declarative spec takes an Adyen Settlement details CSV from landing to base, tested, reconciled and visible, with an AI agent drafting the spec and a person reviewing, editing and publishing it from the UI without writing YAML by hand.
 
-## Demo story (about five minutes)
+## Demo story (about six minutes)
 1. Open PRISM. The `finance_accounting` domain shows its objects, health and lineage.
-2. Upload a sample Settlement details CSV. The onboard agent profiles it and drafts the spec: columns, types, key, freshness tier, DQ rules.
-3. Review the draft side by side and approve it. It becomes a pull request.
-4. Run it: staging → datalake → base. Generated tests and reconciliation pass, including "every batch balances to its payout".
-5. Re-send the file with an extra column. PRISM flags the schema change before the lake, shows what it affects, and proposes the spec update.
+2. Add the `adyen` source system to the domain from a form (connector `file_csv`, landing location).
+3. Upload a sample Settlement details CSV. PRISM profiles it, and the onboard agent drafts the spec: columns, types, key, freshness tier, DQ rules.
+4. Review the draft in the spec editor: a column grid with types, required flags and key order, plus tests. Change one thing (for example add a currency pattern), watch the YAML preview update, and see validation pass.
+5. Approve and publish. The spec is committed to Git and published to the metadata database as version 1.
+6. Run it: staging → datalake → base. Generated tests and reconciliation pass, including "every batch balances to its payout".
+7. Re-send the file with an extra column. PRISM flags the schema change before the lake, shows what it affects, and opens the spec editor with the new column already added. Approve, publish version 2, re-run.
 
 ## Scope
 | In the prototype | Out (later) |
 | --- | --- |
-| `finance_accounting` domain | Other domains |
+| `finance_accounting` domain | Other domains (the UI can create them; only this one is tested) |
 | Adyen Settlement details report, CSV | Other Adyen reports |
 | File connector (local folder, S3 prefix later) | API, CDC and event connectors |
 | Landing, staging, datalake, base | Master and mart |
 | End-of-day tier | Intraday and near real-time |
 | Generated tests, reconciliation, schema-change check | Full DQ rule library |
 | React UI, FastAPI, MCP server, one onboard agent | More agents |
+| Form-based spec editor for new and existing specs; create domain and source system | Raw YAML editing in the UI, retiring specs, backfills after breaking changes |
+| One person approves and publishes | Logins, roles, multi-person approval |
 | Synthetic data only | Real files, production access |
 
 ## Architecture
@@ -27,11 +31,13 @@ One Python core holds all logic. Three thin front ends sit on it:
 - Claude Code → MCP server → core
 - Onboard agent (Strands, Claude via Bedrock or the Anthropic API) → MCP server → core
 
-Core writes specs to Git, publishes them to the metadata database on merge, and drives the engine (Spark Declarative Pipelines) that loads the lakehouse.
+Core keeps work-in-progress spec drafts in the metadata database, writes approved specs to Git, publishes them to the metadata database, and drives the engine (Spark Declarative Pipelines) that loads the lakehouse.
+
+When the UI asks for an AI draft, FastAPI calls a drafter interface in core; the onboard agent is registered as one implementation through config, and a rule-based drafter in core is the other. FastAPI never imports the agent.
 
 | Part | Choice |
 | --- | --- |
-| UI | React, Vite, TypeScript, Tailwind + shadcn/ui, TanStack Query, React Flow, Monaco |
+| UI | React, Vite, TypeScript, Tailwind + shadcn/ui, TanStack Query, React Flow, Monaco (YAML preview and diff). Proposed for the editor, to approve before adding: React Hook Form, TanStack Table, openapi-typescript |
 | API | FastAPI |
 | Core | Python 3.11+, Pydantic, Jinja2, SQLAlchemy, Alembic |
 | Engine | PySpark 4.1, Spark Declarative Pipelines, Iceberg |
@@ -54,32 +60,84 @@ Settlement entries do not change after a batch closes, so base uses SCD1 with du
 ## The spec
 See `specs/finance_accounting/adyen_settlement_detail.yaml`. Two things to confirm on the first realistic sample: the key, and the payout-balance rule (Adyen's page implies it but does not state it).
 
+YAML stays the stored format, and core writes it. The spec editor edits a structured draft, core turns the draft into YAML with a canonical writer (fixed key order, one column per line), and loading that YAML back gives the same model. Comments do not survive the writer, so anything a comment says today moves into `description` fields on the spec, its columns and its tests.
+
+Domains and source systems are specs too: `specs/<domain>/_domain.yaml` holds the domain's name, owner, description and its source systems (name, connector, default landing location). The UI creates and edits them through the same draft, approve and publish path as object specs.
+
+### Spec lifecycle
+| State | Where it lives | Who moves it on |
+| --- | --- | --- |
+| Draft | `spec_draft` row in the metadata database; edited by the form, the rule-based drafter or the agent | Anyone editing; validation runs on every save |
+| Approved | A Git commit (local mode) or an open pull request (GitHub mode) | A person presses Approve; only a draft that validates can be approved |
+| Published | `spec_version` and the derived tables in the metadata database, read from the committed YAML | A person presses Publish (local mode), or Publish becomes available once the pull request is merged (GitHub mode) |
+
+Editing a published spec starts a new draft from the published version. One open draft per object at a time.
+
+Spec store modes, set in `config.yaml`:
+- `local_git` (default, used for the demo): Approve commits the YAML to the configured spec branch of the local checkout; Publish reads it from that commit. Nothing is pushed, so the demo needs no network.
+- `github_pr`: Approve pushes a branch and opens a pull request; the draft shows the pull request link and status. Publish reads the merged commit. Nothing is ever pushed to the default branch directly.
+
+### Changes to existing specs
+The editor compares the draft with the published version and labels the change:
+- Compatible: new optional column, new or changed test, description, owner, file pattern widening.
+- Breaking: key change, column removed or renamed, type narrowed, `history` changed, required flag added on an existing column.
+
+A breaking change shows what it affects (lineage and tests) and needs an extra confirmation before approval. The prototype does not backfill or rebuild base after a breaking change; it says so on screen.
+
 ## Metadata database
-Specs in Git are the source of truth; merging publishes them to the database, where the UI, MCP server and agent query them.
+Approved specs in Git are the source of truth; publishing loads them into the database, where the UI, MCP server and agent query them. Drafts live only in the database until they are approved.
 
 | Table | Holds | Written by |
 | --- | --- | --- |
-| `domain` | Name, owner | Seed |
-| `source_system` | System, connector type | Spec publish |
+| `domain` | Name, owner, description | Domain spec publish |
+| `source_system` | System, connector type, default landing location | Domain spec publish |
 | `object` | Name, tier, load mode, current spec version | Spec publish |
-| `column_def` | Name, source header, type, required, pattern | Spec publish |
-| `spec_version` | YAML text, Git commit, approver, time | Merge |
+| `column_def` | Name, source header, type, required, pattern, description | Spec publish |
+| `spec_version` | YAML text, Git commit, approver, time | Publish |
+| `spec_draft` | Kind (domain or object), target, base version, draft content, status (draft, approved, published, discarded), change class, validation errors, pull request link, author, times | Spec editor, drafters, approve and publish |
+| `sample_file` | Uploaded sample: name, size, hash, stored path, profile result | Upload and profile |
+| `job` | Kind (profile, ai_draft, run, publish), status, progress, result, error, times | Core job runner |
 | `rule` | Generated and business tests | Spec publish |
 | `lineage_edge` | File → staging → datalake → base, column level | Spec publish |
 | `run` | `batch_id`, file, start, end, status, rows per layer | Engine |
 | `recon_result` | Check, expected, actual, pass/fail | Engine |
 | `test_result` | Test, run, pass/fail, sample failing rows | Engine |
-| `schema_event` | Columns added, removed or retyped; decision | Connector |
+| `schema_event` | Columns added, removed or retyped; decision; draft opened from it | Connector |
 | `agent_action` | Agent, tool, input summary, result, user, time | MCP server |
 
 ## React UI
 | Screen | Shows | Actions |
 | --- | --- | --- |
-| Domain home | One card per object: tier, last run, tests passed | Open an object |
-| Object page | Tabs: Spec (YAML, versions), Lineage, Runs, Tests, Data (first 50 base rows) | Run now; compare versions; accept or reject a flagged schema change |
-| Onboard wizard | Upload CSV → profile (columns, nulls, candidate keys) → agent draft beside an editable copy | Draft with AI; Approve; Run |
+| Domain home | One card per object: tier, last run, tests passed; the domain's source systems; open drafts and their state | Open an object; New domain; Add source system; Onboard a source object; open a draft |
+| Domain and source forms | Domain name, owner, description; source system name, connector, default landing location | Save draft; Approve; Publish |
+| Onboard wizard | 1 Pick domain and source system → 2 Upload sample CSV → 3 Profile (columns, inferred types, nulls, distinct counts, candidate keys) → 4 Draft (rule-based now, Draft with AI when the agent is ready) → 5 Spec editor → 6 Approve and publish → 7 Run and watch | Next and back; Draft with AI; Approve; Publish; Run |
+| Spec editor (shared by the wizard, Edit spec and the schema-change banner) | Sections: Basics (object name, owner, description, tier, load mode); Source (connector, location, file pattern with a match check against the sample); Columns grid (name, source header, type with precision and scale for decimals, required, pattern, key, description, plus read-only profile stats); Key order; Base (history, dedupe); Schema-change policy; Tests (generated toggles, business tests with name, rule and description). Side panel: live YAML preview, diff against the published version, validation errors linked to their fields, change class | Add, remove and reorder columns; Save draft; Discard; Approve (blocked until valid; extra confirmation when breaking) |
+| Object page | Tabs: Spec (read-only YAML, versions, open draft), Lineage, Runs, Tests, Data (first 50 base rows) | Edit spec; Run now; compare versions; accept or reject a flagged schema change |
 
-A schema change shows as a banner on the object page with the new column, its impact and the proposed spec diff. "Ask PRISM" chat is a week-4 stretch goal.
+A schema change shows as a banner on the object page with the new column, its impact and the proposed spec diff. Accept opens the spec editor with the change applied as a draft. "Ask PRISM" chat is a stretch goal.
+
+Validation lives in core only: the form sends the draft to FastAPI, Pydantic validates it, and errors come back with field paths that the form shows beside the field. TypeScript types for the API come from the FastAPI OpenAPI schema, so the UI does not keep its own copy of the spec rules.
+
+Long steps (profile, AI draft, run, publish) run as jobs; the UI polls the job and shows progress.
+
+Uploads accept CSV only, up to a size limit set in config, and land in a gitignored samples folder. The upload screen says that only synthetic files may be used.
+
+## API
+Beyond the read routes (domains, objects, spec, lineage, runs, tests, data):
+
+| Route | Does |
+| --- | --- |
+| `GET /spec-schema` | JSON Schema of the spec and domain models, for form hints |
+| `POST /domains/drafts`, `POST /domains/{domain}/sources/drafts` | Start a domain or source system draft |
+| `POST /samples` | Upload a sample CSV |
+| `POST /samples/{id}/profile` | Profile it (job) |
+| `POST /drafts` | Start an object draft from a profile, rule-based or AI (job when AI) |
+| `POST /objects/{object}/drafts` | Start a draft from the published spec (Edit spec) |
+| `GET /drafts/{id}`, `PUT /drafts/{id}` | Read and save a draft; saving validates and returns errors and the change class |
+| `GET /drafts/{id}/yaml`, `GET /drafts/{id}/diff` | Generated YAML and the diff against the published version |
+| `POST /drafts/{id}/approve`, `POST /drafts/{id}/publish`, `DELETE /drafts/{id}` | Approve, publish, discard |
+| `POST /objects/{object}/runs` | Run now (job; local/dev only) |
+| `GET /jobs/{id}` | Job status |
 
 ## MCP server
 | Tool | What it does | Writes |
@@ -90,11 +148,11 @@ A schema change shows as a banner on the object page with the new column, its im
 | `get_run_status` | Latest runs, rows per layer, reconciliation, tests | No |
 | `preview_data` | Up to 50 rows from one layer | No |
 | `profile_file` | Columns, inferred types, null rates, candidate keys | No |
-| `draft_spec` | Drafts and validates a spec from a profiled file | Branch + PR only |
+| `draft_spec` | Drafts and validates a spec from a profiled file, or a change to an existing spec; saves it as a draft for a person to review in the UI | Draft only |
 | `run_pipeline` | Runs one object end to end | Local/dev only |
 | `explain_failure` | Reads a run's tests and schema events; names the likely cause | No |
 
-Guardrails: read-only DB user for reads; writes only to a Git branch; `run_pipeline` refuses anything but local/dev; every call logged to `agent_action`; no tool returns credentials.
+Guardrails: read-only DB user for reads; agent writes go only to drafts; approving and publishing always need a person in the UI or the CLI; `run_pipeline` refuses anything but local/dev; every call logged to `agent_action`; no tool returns credentials.
 
 Register for Claude Code (writes `.mcp.json`, which is committed):
 ```bash
@@ -102,44 +160,57 @@ claude mcp add --transport stdio --scope project prism -- python -m prism.mcp
 ```
 
 ## Agents, tests and test data
-- **Onboard agent:** calls `profile_file`, loads skills, calls `draft_spec`, retries until Pydantic accepts (max three tries), then shows the draft to a person.
+- **Rule-based drafter (code, not AI):** snake_case names from headers, types from the profile, required from null rate, key from candidate keys, tests from the platform standard. Lets the wizard work before the agent exists and gives the agent a starting point.
+- **Onboard agent:** calls `profile_file`, loads skills, calls `draft_spec`, retries until Pydantic accepts (max three tries), then leaves the draft for a person in the spec editor.
 - **Skills, chosen by rules:** `connector: file_csv` → `skills/file-csv-connector/`; `system: adyen` → `skills/adyen-settlement/`; `skills/platform-standards/` always.
 - **Generated tests (code, not AI):** key unique, key not null, required not null, types parse, currency pattern, row counts per layer, SCD2 rules when used. Business tests in the spec compile to SQL the same way.
 - **Synthetic data:** a seeded generator writes `settlement_detail_report_batch_<N>.csv`: mostly Settled rows, some Refunded, Chargeback and Fee rows, one balancing MerchantPayout per batch. Fixtures: a clean batch; the same batch re-sent; a batch with an extra column; a batch with a bad currency and a missing batch number.
+- **UI tests:** Vitest for components (column grid, key order, YAML preview, error mapping); one Playwright smoke test that onboards the clean fixture through the wizard against a local API.
 
 ## Four-week plan
-Each week ends at a gate; week 2 starts only when the CLI run reconciles.
+Each week ends at a gate; week 2 starts only when the CLI run reconciles. The UI work moves earlier than in the first plan: the spec editor and the wizard run without AI in week 3, and the agent plugs into them in week 4. The MCP tools are thin wrappers over core functions that already exist by then, which is what makes week 4 fit.
 
 ### Week 1: Spec and engine (gate: CLI run passes reconciliation)
 - [ ] Repo, CLAUDE.md, Docker Compose working
-- [ ] Spec models in Pydantic; the Adyen spec validates
+- [ ] Spec models in Pydantic, including `description` fields and the domain spec model; the Adyen spec validates
+- [ ] Canonical YAML writer, with a round-trip test (load, write, load gives the same model); JSON Schema export
 - [ ] Synthetic generator and the four fixture files
 - [ ] `file_csv` connector: landing columns, schema-change check
 - [ ] Staging, datalake, base on Iceberg, with the MERGE into base
 - [ ] Generated tests and row-count reconciliation
 
-### Week 2: Metadata and UI (gate: UI shows lineage and runs)
-- [ ] Postgres schema with Alembic; `prism publish`
-- [ ] FastAPI routes: domains, objects, spec, lineage, runs, tests, data
-- [ ] React domain home and object page
+### Week 2: Metadata, API and the first screens (gate: a source system created in the UI is published, and the UI shows lineage and runs)
+- [ ] Postgres schema with Alembic, including `spec_draft`, `sample_file` and `job`; `prism publish`
+- [ ] Spec lifecycle in core: draft, validate, approve, publish, discard; `local_git` store; change classification
+- [ ] Profiler and rule-based drafter in core
+- [ ] Core job runner for long steps
+- [ ] FastAPI routes: the read routes, plus domain and source drafts, approve, publish, jobs
+- [ ] React app shell; domain home; object page (read-only); domain and source system forms
 
-### Week 3: MCP and agent (gate: agent spec passes validation)
-- [ ] MCP server with the nine tools; `.mcp.json` committed
+### Week 3: Spec editor and onboarding without AI (gate: the clean fixture is onboarded, published and run from the UI with no hand-written YAML)
+- [ ] FastAPI routes: samples, profile, object drafts, YAML, diff, runs
+- [ ] Spec editor: sections, column grid, key order, tests, live YAML preview, diff, field-level errors, change class
+- [ ] Onboard wizard steps 1 to 7 with the rule-based drafter
+- [ ] Edit spec from the object page, including the breaking-change confirmation
+- [ ] Run now from the UI with job progress
+- [ ] Vitest for the editor; Playwright smoke test for the wizard
+
+### Week 4: MCP, agent and demo (gate: clean dry run from an empty database)
+- [ ] MCP server with the nine tools; `.mcp.json` committed; every call logged to `agent_action`
 - [ ] The three skills completed
-- [ ] Onboard agent drafts and validates a spec from a fixture
-- [ ] Every tool call logged to `agent_action`
-
-### Week 4: Demo ready (gate: clean dry run from an empty database)
-- [ ] Onboard wizard
-- [ ] Schema-change banner with spec diff
+- [ ] Onboard agent behind the core drafter interface; Draft with AI in the wizard
+- [ ] Schema-change banner; Accept opens the spec editor with the change applied
 - [ ] Payout-balance business test confirmed
 - [ ] Scripted demo from an empty database, rehearsed twice
+
+### If a week runs late
+Cut in this order, and record each cut in `docs/decisions.md`: the `github_pr` store (keep `local_git`); breaking-change impact detail (keep the label and the confirmation); MCP tools the demo does not use (`search_catalog`, `get_lineage`, `preview_data`); the Playwright smoke test (keep Vitest); "Ask PRISM". The form editor, the wizard without AI and the agent draft are not cut.
 
 ## Moving to another organisation's repo
 1. Run `make scrub` and fix everything it reports.
 2. Copy only the final code, not the history: `git archive --format=tar HEAD | tar -x -C ../prism-import`
 3. In the new location: `git init`, set the work identity, one commit ("Initial import: PRISM prototype"), push.
-4. Set config to the new organisation's names (landing column names, warehouse path, LLM provider) and re-run `make test`.
+4. Set config to the new organisation's names (landing column names, warehouse path, LLM provider, spec store mode) and re-run `make test`.
 
 ## Open decisions
 | Item | Default |
@@ -148,3 +219,8 @@ Each week ends at a gate; week 2 starts only when the CLI run reconciles.
 | LLM access on this machine | Anthropic API key or a personal Bedrock account, via config |
 | Upserts in SDP | SDP for staging and datalake; plain PySpark MERGE for base if needed |
 | Postgres | Docker; SQLite through the same models if Docker is unavailable |
+| Editor dependencies | React Hook Form, TanStack Table, openapi-typescript; approve before adding |
+| Raw YAML editing in the UI | Read-only YAML preview; edit YAML in Git or through the MCP server |
+| Spec store for the demo | `local_git`; `github_pr` available behind config |
+| Nullable columns in the key | Treat the key as null-safe (nulls hashed as blanks) and apply `key_not_null` to the key as a whole; the editor warns when a key column has nulls in the sample |
+| Approver identity with no logins | Display name from an env var, stored on `spec_version` |
