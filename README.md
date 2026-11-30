@@ -52,8 +52,10 @@ python -m prism serve                 # then open http://127.0.0.1:8000
 
 macOS or Linux: `make setup web-setup web-build serve`.
 
+AI spec drafting (optional, D29): install the extra with `python -m pip install -e ".[dev,ai]"` (or `".[dev,ai-bedrock]"` for Bedrock), put `ANTHROPIC_API_KEY=<your key>` in `.env` (copy `.env.example`), and restart `python -m prism serve`. For Bedrock, set `llm.provider: bedrock`, `llm.region` and `llm.model_id: anthropic.claude-opus-5-5` in `config.yaml`, and the AWS profile name in `PRISM_AWS_PROFILE`. Without a key, "Draft with AI" falls back to the rule-based draft and the editor says why.
+
 Two-file pipeline demo (about three minutes), with the committed synthetic files in `data/demo/`:
-1. Click "Onboard a source object", then "Choose file" and pick `data/demo/payouts_v1.csv`. Review the profile and click "Generate draft and open the editor".
+1. Click "Onboard a source object", then "Choose file" and pick `data/demo/payouts_v1.csv`. Review the profile and click "Draft with AI and open the editor" (or "Rule-based draft"). The editor shows the AI's rationale above the form; review the names, key and tests.
 2. Approve, then Publish version 1. Click "Go to the object and run", then Run now: the file loads to base.
 3. Click "Upload file and run" and pick `data/demo/payouts_v2_new_column.csv`: the new column `Bank Country` is flagged and the load stops before staging.
 4. Click "Review in spec editor": the column is already added. Approve, then Publish version 2.
@@ -69,7 +71,7 @@ Full demo path (about five minutes):
 5. Click "Review in spec editor": the new column is already added. Save draft, Approve, then Publish version 2.
 6. Click "Go to the object and run", run Sample 3 again: it loads, and Data shows `acquirer_reference`.
 7. Run Sample 4 (bad data): stopped at staging; the Tests tab lists the failing rows.
-8. Onboard a new object: click "Onboard a source object", then "Use the synthetic payout sample" (or upload a synthetic CSV). Review the profile, click "Generate draft and open the editor", Approve, Publish version 1, then "Go to the object and run" and Run now.
+8. Onboard a new object: click "Onboard a source object", then "Use the synthetic payout sample" (or upload a synthetic CSV). Review the profile, click "Draft with AI and open the editor", Approve, Publish version 1, then "Go to the object and run" and Run now.
 
 "Reset local data" (the ⋯ menu) clears `landing/`, `warehouse/`, drafts and versions published from the UI, so the demo starts again from version 1.
 

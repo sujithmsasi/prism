@@ -115,9 +115,17 @@ Why: it completes the plan's demo story (onboard, review, publish, run) without 
 Revisit: the size limit and how long samples are kept (open question); profile on more rows than the first 5,000 when files grow.
 Two-file demo: `data/demo/payouts_v1.csv` and `payouts_v2_new_column.csv` are committed synthetic files (a test checks they match `data/synthetic/payouts.py`), and the object page has "Upload file and run" so a new delivery can be uploaded and run in one step.
 
+## D29. AI spec drafting in the onboarding wizard, with the rule-based draft as the fallback
+"Draft with AI" in the wizard sends the column profile, the first 15 sample rows and the rule-based draft to the configured model (`prism/core/llm.py`, one Messages API call) and asks for a JSON spec plus a short rationale. `prism/core/ai_draft.py` pins what the person already chose (domain, object, owner, source system, connector, location, file pattern), checks that every file header is kept exactly once, validates with the Pydantic spec models, and checks the draft against the whole profiled sample (types parse, required columns have no blanks, patterns match, the key is unique). On a problem it asks again with the errors, at most three tries (as the plan's onboard agent does). If the SDK is missing, no key is set, the call fails or no try validates, the draft is the rule-based one and the editor shows a notice saying why; the wizard shows up front whether AI is set up. AI business tests are saved as `to_confirm`, and tests the engine does not implement yet are skipped without blocking.
+Provider and model come from `llm` in `config.yaml`: `anthropic` (key from the env var named by `api_key_env`, default `ANTHROPIC_API_KEY`) or `bedrock` (`region`, and the AWS profile from the env var named by `aws_profile_env`). Defaults: `claude-opus-5-5`, or `anthropic.claude-opus-5-5` on Bedrock, effort `low` so the wizard answers within about a minute. `PRISM_LLM_PROVIDER`, `PRISM_LLM_MODEL` and `PRISM_LLM_REGION` override config. Core reads `.env` itself (a few lines, no dependency) and never overrides a variable that is already set.
+Dependency: the official Anthropic Python SDK as optional extras, approved by the person: `pip install -e ".[ai]"` (Anthropic API) or `".[ai-bedrock]"` (Bedrock). The base install does not need it.
+Why: the demo is due within a day, so a single validated call in core is the shortest safe path; the person reviews every draft in the editor, and nothing the model returns is published without Approve and Publish. Strands, the MCP server and the agent loop are not needed for this step.
+Not done: AI naming of new columns in a schema-change draft (they still arrive as optional strings named by rule); the `agent_action` log; a job with progress instead of a synchronous request.
+Revisit: move the drafter behind the MCP server and the onboard agent in week 4, keeping this validation and fallback.
+
 ## Open
 - Where Spark runs (Docker or a cloud sandbox); the Spark/SDP engine follows the local engine (D19)
-- LLM provider on this machine (Anthropic API or Bedrock)
+- LLM provider: config chooses (D29); `anthropic` on the personal machine, `bedrock` on the organisation laptop
 - Key for base: null-safe key chosen (D18); confirm on the first realistic sample
 - Payout-balance rule: confirm on the first realistic sample
 - Editor dependencies: approved; Tailwind, shadcn/ui, TanStack Query and TanStack Table are in (D26); React Hook Form, React Flow, Monaco and openapi-typescript come with week 3
