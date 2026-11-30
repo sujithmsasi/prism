@@ -263,6 +263,7 @@ export interface ObjectSpec {
   columns: Column[];
   key: string[];
   key_description: string | null;
+  datalake?: { history: string; description: string | null };
   base: { history: string; dedupe: string; description: string | null };
   schema_change: string;
   tests: { generated: string[]; business: BusinessTest[] };

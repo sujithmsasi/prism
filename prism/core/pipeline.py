@@ -112,17 +112,23 @@ def run_file(settings: Settings, spec: ObjectSpec, path: str | Path, engine, *, 
         if any(not c.passed and c.blocking for c in result.checks):
             return finish(TESTS_FAILED, "staging tests failed; nothing written to datalake or base")
 
-        # Datalake: append-only
-        engine.append_datalake(spec, typed.rows)
-        result.rows["datalake"] = engine.count_datalake_batch(spec, batch_id)
+        # Datalake: SCD2 by standard (new versions for new and changed rows), or append-only
+        lake = engine.merge_datalake(spec, typed.rows, now)
+        scd2 = spec.datalake.history == "scd2"
+        result.rows["datalake"] = lake.inserted + lake.updated + lake.skipped  # rows of this batch the datalake took
+        if scd2:
+            result.rows.update(datalake_inserted=lake.inserted, datalake_updated=lake.updated,
+                               datalake_skipped=lake.skipped)
 
         # Base: MERGE
         merge = engine.merge_base(spec, typed.rows, now)
         result.rows.update(base_inserted=merge.inserted, base_updated=merge.updated, base_skipped=merge.skipped)
 
         recon = Reconciliation(
-            file_rows=result.rows["file"], staging_rows=result.rows["staging"], datalake_rows=result.rows["datalake"],
+            file_rows=result.rows["file"], staging_rows=result.rows["staging"],
+            datalake_rows=lake.inserted + lake.updated + lake.skipped,
             base_inserted=merge.inserted, base_updated=merge.updated, base_skipped=merge.skipped,
+            datalake_split=(lake.inserted, lake.updated, lake.skipped) if scd2 else None,
         )
         result.checks += recon.checks()
 

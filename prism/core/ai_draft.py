@@ -50,6 +50,7 @@ not parse as; identifiers with leading zeros stay string. Prefer the profiled ty
 - key: the column names that identify a row. Use the profile's candidate key unless the sample rows show a \
 better business key; every key column must have no blanks and the combination must be unique in the sample.
 - key_description, description: one or two sentences each.
+- datalake.history: always scd2 (the platform standard).
 - base.history: scd1 unless rows describe changing state that needs history; base.dedupe: exact_duplicates.
 - tests.generated: a subset of key_unique, key_not_null, required_not_null, types_parse, patterns, row_counts \
 (normally all of them).

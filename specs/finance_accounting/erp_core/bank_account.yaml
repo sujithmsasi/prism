@@ -1,0 +1,33 @@
+spec_version: 1
+domain: finance_accounting
+object: bank_account
+description: "Company bank accounts (synthetic metadata)."
+owner: "domain owner"
+source:
+  system: erp_core
+  connector: jdbc
+  source_schema: ref
+  source_table: bank_account
+  extract: full
+group: ref
+tags:
+- reference
+freshness_tier: end_of_day
+load_mode: full_file
+columns:
+- {name: bank_account_id, source: bank_account_id, type: int, required: true}
+- {name: legal_entity_id, source: legal_entity_id, type: int, required: true}
+- {name: currency_code, source: currency_code, type: string, required: true}
+- {name: account_label, source: account_label, type: string, required: true}
+- {name: is_active, source: is_active, type: boolean, required: true}
+- {name: created_at, source: created_at, type: timestamp, description: "Row creation time in the source system"}
+- {name: updated_at, source: updated_at, type: timestamp, required: true, description: "Last change time in the source system; incremental watermark"}
+key: [bank_account_id]
+datalake:
+  history: scd2
+base:
+  history: scd1
+  dedupe: exact_duplicates
+schema_change: stop_and_flag
+tests:
+  generated: [key_unique, key_not_null, required_not_null, types_parse, row_counts]

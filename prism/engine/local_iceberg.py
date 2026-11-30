@@ -1,12 +1,14 @@
 """Local Iceberg engine: PyIceberg with a SQLite catalog and a local warehouse folder. No Java needed.
 
-Tables: staging.<table>, datalake.<table> (append-only, partitioned by load date), base.<table> (SCD1 or SCD2 MERGE).
+Tables: staging.<table> (current batch), datalake.<table> (SCD2 by standard: every version of every row, partitioned
+by load date; or append-only), base.<table> (SCD1 or SCD2 MERGE).
 """
 
 from __future__ import annotations
 
 import os
 import warnings
+from collections import defaultdict
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -31,6 +33,8 @@ TABLE_PROPERTIES = {
     "write.merge.mode": "merge-on-read",
 }
 UTC_TS = pa.timestamp("us", tz="UTC")
+SCD2_FIELDS = [pa.field("effective_from", UTC_TS), pa.field("effective_to", UTC_TS), pa.field("is_current", pa.bool_())]
+OP_DELETE = "D"
 
 # PyIceberg warns that it falls back to copy-on-write and when an overwrite deletes nothing; both are expected here.
 warnings.filterwarnings("ignore", message="Merge on read is not yet supported", category=UserWarning)
@@ -85,7 +89,10 @@ class LocalIcebergEngine:
         if layer == "staging":
             return pa.schema(self._business_fields(spec) + self._landing_fields())
         if layer == "datalake":
-            return pa.schema(self._business_fields(spec) + self._landing_fields() + [pa.field("load_date", pa.date32())])
+            fields = self._business_fields(spec) + self._landing_fields() + [pa.field("load_date", pa.date32())]
+            if spec.datalake.history == "scd2":
+                fields = [pa.field("key_hash", pa.string())] + fields + SCD2_FIELDS
+            return pa.schema(fields)
         c = self.settings.col
         return pa.schema(
             [pa.field("key_hash", pa.string())]
@@ -97,8 +104,7 @@ class LocalIcebergEngine:
                 pa.field("created_ts", UTC_TS),
                 pa.field("updated_ts", UTC_TS),
             ]
-            + ([pa.field("effective_from", UTC_TS), pa.field("effective_to", UTC_TS), pa.field("is_current", pa.bool_())]
-               if spec.base.history == "scd2" else [])
+            + (SCD2_FIELDS if spec.base.history == "scd2" else [])
         )
 
     def table(self, spec: ObjectSpec, layer: str):
@@ -115,6 +121,8 @@ class LocalIcebergEngine:
                 with tbl.update_schema() as update:
                     update.union_by_name(wanted)
                 tbl = self.catalog.load_table(ident)
+                if layer == "datalake" and spec.datalake.history == "scd2" and "is_current" not in have:
+                    self._datalake_to_scd2(spec, tbl)
             return tbl
         else:
             tbl = self.catalog.create_table(ident, schema=self.schema(spec, layer), properties=TABLE_PROPERTIES)
@@ -139,6 +147,76 @@ class LocalIcebergEngine:
         ts_col = self.settings.col("load_timestamp")
         enriched = [{**r, "load_date": r[ts_col].date()} for r in rows]
         tbl.append(self._arrow(spec, "datalake", enriched))
+
+    def merge_datalake(self, spec: ObjectSpec, rows: list[dict[str, Any]], now: datetime) -> MergeResult:
+        """Write a batch to the datalake. SCD2 (the standard): new keys and changed rows become new current
+        versions and the version they replace is closed; a row equal to the current version is skipped, so
+        reprocessing adds nothing. A delete (op_type D) closes the current version and is kept as a closed
+        version itself. Append: every row is written."""
+        if spec.datalake.history == "append":
+            self.append_datalake(spec, rows)
+            return MergeResult(inserted=len(rows), updated=0, skipped=0)
+        if spec.datalake.history != "scd2":
+            raise NotImplementedError(f"datalake history {spec.datalake.history!r} is not supported by the local engine")
+        rh, ts_col, op = (self.settings.col(n) for n in ("record_hash", "load_timestamp", "op_type"))
+        tbl = self.table(spec, "datalake")
+        incoming, skipped = self._incoming(spec, rows)
+        current: dict[str, dict[str, Any]] = {}
+        if incoming:
+            found = tbl.scan(row_filter=And(In("key_hash", list(incoming)),
+                                            Or(EqualTo("is_current", True), IsNull("is_current")))).to_arrow()
+            current = {e["key_hash"]: e for e in found.to_pylist()}
+
+        inserted, closed, versions = 0, [], []
+        for k, r in incoming.items():
+            old = current.get(k)
+            deleted = r.get(op) == OP_DELETE
+            new = {**r, "load_date": r[ts_col].date(), "effective_from": now, "effective_to": None,
+                   "is_current": True}
+            if deleted:
+                if old is None:
+                    skipped += 1
+                    continue
+                new.update(effective_to=now, is_current=False)
+            elif old is not None and old[rh] == r[rh]:
+                skipped += 1
+                continue
+            if old is not None:
+                closed.append({**old, "effective_to": now, "is_current": False})
+            else:
+                inserted += 1
+            versions.append(new)
+
+        if versions:
+            with tbl.transaction() as tx:
+                if closed:
+                    tx.delete(And(In("key_hash", [c["key_hash"] for c in closed]),
+                                  Or(EqualTo("is_current", True), IsNull("is_current"))))
+                tx.append(self._arrow(spec, "datalake", closed + versions))
+        return MergeResult(inserted=inserted, updated=len(versions) - inserted, skipped=skipped)
+
+    def _datalake_to_scd2(self, spec: ObjectSpec, tbl) -> None:
+        """Convert an append-only datalake table to SCD2 in place: per key, rows in load order, repeats of the
+        same record hash dropped, each version valid until the next one loaded."""
+        rows = tbl.scan().to_arrow().to_pylist()
+        if not rows:
+            return
+        rh, ts_col = self.settings.col("record_hash"), self.settings.col("load_timestamp")
+        by_key: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for r in rows:
+            by_key[key_hash(spec, r)].append(r)
+        out = []
+        for k, found in by_key.items():
+            found.sort(key=lambda r: r[ts_col])
+            kept: list[dict[str, Any]] = []
+            for r in found:
+                if not kept or kept[-1][rh] != r[rh]:
+                    kept.append(r)
+            for i, r in enumerate(kept):
+                until = kept[i + 1][ts_col] if i + 1 < len(kept) else None
+                out.append({**r, "key_hash": k, "effective_from": r[ts_col], "effective_to": until,
+                            "is_current": until is None})
+        tbl.overwrite(self._arrow(spec, "datalake", out))
 
     def count_datalake_batch(self, spec: ObjectSpec, batch_id: str) -> int:
         tbl = self.table(spec, "datalake")
@@ -167,15 +245,7 @@ class LocalIcebergEngine:
             raise NotImplementedError(f"base history {spec.base.history!r} is not supported by the local engine")
         rh = self.settings.col("record_hash")
         tbl = self.table(spec, "base")
-
-        incoming: dict[str, dict[str, Any]] = {}
-        skipped = 0
-        for r in rows:
-            k = key_hash(spec, r)
-            if k in incoming and incoming[k][rh] == r[rh] and spec.base.dedupe == "exact_duplicates":
-                skipped += 1  # exact duplicate inside the same file
-                continue
-            incoming[k] = {**r, "key_hash": k}
+        incoming, skipped = self._incoming(spec, rows)
 
         existing: dict[str, dict[str, Any]] = {}
         if incoming:

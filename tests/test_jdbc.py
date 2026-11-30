@@ -14,8 +14,8 @@ from prism.connectors.jdbc import DbConnectionError, connect, safe_label, spec_t
 from prism.core import catalog, jdbc_source, local_systems
 
 DOMAIN = "finance_accounting"
-SYSTEM = "jdbc_extract_system"
-REF = "PRISM_JDBC_EXTRACT_URL"
+SYSTEM = "erp_core"
+REF = "PRISM_ERP_CORE_URL"
 
 
 @pytest.fixture(autouse=True)

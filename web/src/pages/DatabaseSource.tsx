@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CheckCircle2, Database, DatabaseZap, Download, KeyRound, Play, Plug, Plus, RefreshCw, Search, Shuffle, XCircle } from "lucide-react";
 import { api, type ConnectionPayload, type DbTable, type TableImportResult } from "@/api";
+import { METHOD_NAME_HINT, methodOnlyName } from "@/workspace";
 import { ConnectionFields, emptyForm, missing, toPayload, TypeBadge, useDatabaseTypes, type ConnForm } from "./ConnectionForm";
 import { Callout, EmptyState, ErrorState, Mono } from "@/components/page";
 import { RunStatusBadge } from "@/components/status";
@@ -380,8 +381,9 @@ export function AddDatabaseSource({ domain, onClose }: { domain: string; onClose
       window.location.hash = href.system(domain, c.system, "database");
     },
   });
-  const validName = /^[a-z][a-z0-9_]*$/.test(name.trim());
-  const todo = [...(validName ? [] : ["system name"]), ...missing(form, types.data ?? [])];
+  const methodName = methodOnlyName(name.trim());
+  const validName = /^[a-z][a-z0-9_]*$/.test(name.trim()) && !methodName;
+  const todo = [...(validName ? [] : ["source system name"]), ...missing(form, types.data ?? [])];
   return (
     <Card className="border-primary/30">
       <CardHeader>
@@ -395,9 +397,15 @@ export function AddDatabaseSource({ domain, onClose }: { domain: string; onClose
       <div className="space-y-4 px-5 pb-5">
         <div className="grid gap-3 md:grid-cols-2">
           <div className="space-y-1">
-            <Label htmlFor="sys-name">System name</Label>
-            <Input id="sys-name" className="font-mono" value={name} onChange={(e) => setName(e.target.value)} placeholder="erp_finance_db" aria-invalid={!!name && !validName} />
-            <p className="text-xs text-muted-foreground">snake_case. The connection is kept in .env as PRISM_{(name.trim() || "name").toUpperCase()}_URL.</p>
+            <Label htmlFor="sys-name">Source system name</Label>
+            <Input id="sys-name" className="font-mono" value={name} onChange={(e) => setName(e.target.value)} placeholder="erp_core" aria-invalid={!!name && !validName} />
+            {methodName ? (
+              <p className="text-xs text-danger">{METHOD_NAME_HINT}.</p>
+            ) : (
+              <p className="text-xs text-muted-foreground">
+                The business system this database belongs to, in snake_case. The method is a database extract (JDBC); the connection is kept in .env as PRISM_{(name.trim() || "name").toUpperCase()}_URL.
+              </p>
+            )}
           </div>
           <div className="space-y-1">
             <Label htmlFor="sys-desc">Description</Label>

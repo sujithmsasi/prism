@@ -1,0 +1,33 @@
+spec_version: 1
+domain: finance_accounting
+object: intercompany_txn
+description: "Intercompany transactions between legal entities (synthetic metadata)."
+owner: "domain owner"
+source:
+  system: erp_core
+  connector: jdbc
+  source_schema: gl
+  source_table: intercompany_txn
+  extract: incremental
+  watermark_column: updated_at
+group: gl
+freshness_tier: end_of_day
+load_mode: incremental_file
+columns:
+- {name: txn_id, source: txn_id, type: bigint, required: true}
+- {name: from_entity_id, source: from_entity_id, type: int, required: true}
+- {name: to_entity_id, source: to_entity_id, type: int, required: true}
+- {name: currency_code, source: currency_code, type: string, required: true}
+- {name: amount, source: amount, type: "decimal(18,2)", required: true}
+- {name: txn_date, source: txn_date, type: date, required: true}
+- {name: created_at, source: created_at, type: timestamp, description: "Row creation time in the source system"}
+- {name: updated_at, source: updated_at, type: timestamp, required: true, description: "Last change time in the source system; incremental watermark"}
+key: [txn_id]
+datalake:
+  history: scd2
+base:
+  history: scd1
+  dedupe: exact_duplicates
+schema_change: stop_and_flag
+tests:
+  generated: [key_unique, key_not_null, required_not_null, types_parse, row_counts]

@@ -1,7 +1,8 @@
 """Synthetic source systems for the navigation demo (D43): generic names, generated metadata, no real systems.
 
 Writes object specs under specs/finance_accounting/<system>/ so the domain shows several source systems of
-different shapes: a database extract read over JDBC, a set of full-load files, and a CDC change feed.
+different shapes, each named for the business system and ingested by its own method: erp_core (database
+extract over JDBC), bank_gateway (full-load files) and finance_ledger (CDC change feed).
 The specs are generated: change this file and re-run it, never edit the YAML by hand.
 
     python -m data.synthetic.catalog_seed            # rewrite the specs
@@ -160,7 +161,7 @@ def _jdbc_spec(schema: str, table: str, description: str, key: list[str],
     reference = schema == "ref"
     return {
         "domain": DOMAIN, "object": table, "description": f"{description} (synthetic metadata).", "owner": OWNER,
-        "source": {"system": "jdbc_extract_system", "connector": "jdbc", "source_schema": schema,
+        "source": {"system": "erp_core", "connector": "jdbc", "source_schema": schema,
                    "source_table": table, "extract": "full" if reference else "incremental",
                    "watermark_column": None if reference else "updated_at"},
         "group": schema, "tags": ["reference"] if reference else [],
@@ -174,8 +175,8 @@ def _eft_spec(name: str, description: str, key: list[str], columns: list[tuple[s
     short = name.removeprefix("eft_")
     return {
         "domain": DOMAIN, "object": name, "description": f"{description} (synthetic metadata).", "owner": OWNER,
-        "source": {"system": "eft_files", "connector": "file_csv",
-                   "location": f"landing/{DOMAIN}/eft_files/{short}/", "file_pattern": f"{short}_*.csv",
+        "source": {"system": "bank_gateway", "connector": "file_csv",
+                   "location": f"landing/{DOMAIN}/bank_gateway/{short}/", "file_pattern": f"{short}_*.csv",
                    "description": "Each file is a full snapshot (load_mode full_file)."},
         "group": "inbound" if short in {"payment_status", "return", "bank_ack", "rejection"} else "outbound",
         "tags": ["full_load"],
@@ -198,7 +199,7 @@ def _cdc_spec() -> dict[str, Any]:
         "description": "Change records for ledger balances from a CDC tool: inserts, updates and deletes "
                        "(synthetic metadata).",
         "owner": OWNER,
-        "source": {"system": "cdc_feed", "connector": "cdc", "location": f"landing/{DOMAIN}/cdc_feed/ledger_balance/",
+        "source": {"system": "finance_ledger", "connector": "cdc", "location": f"landing/{DOMAIN}/finance_ledger/ledger_balance/",
                    "file_pattern": "ledger_balance_*.csv", "op_column": "op",
                    "op_values": {"insert": "I", "update": "U", "delete": "D"}, "sequence_column": "change_seq"},
         "group": "ledger", "tags": ["cdc"],
@@ -218,10 +219,10 @@ def build() -> dict[Path, str]:
 
     for schema, tables in JDBC_TABLES.items():
         for table, (description, key, columns) in tables.items():
-            add("jdbc_extract_system", _jdbc_spec(schema, table, description, key, columns))
+            add("erp_core", _jdbc_spec(schema, table, description, key, columns))
     for name, (description, key, columns) in EFT_FILES.items():
-        add("eft_files", _eft_spec(name, description, key, columns))
-    add("cdc_feed", _cdc_spec())
+        add("bank_gateway", _eft_spec(name, description, key, columns))
+    add("finance_ledger", _cdc_spec())
     return out
 
 

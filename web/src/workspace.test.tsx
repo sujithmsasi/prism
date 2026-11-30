@@ -9,7 +9,7 @@ import { matchesDomain } from "./pages/DomainsPage";
 import { NewDomainPage } from "./pages/NewDomainPage";
 import { activityIcon } from "./pages/ActivityPage";
 import { href, parseRoute } from "./router";
-import { domainFormErrors, initials, toSnake, type DomainCard, type NewDomain } from "./workspace";
+import { domainFormErrors, initials, methodOnlyName, toSnake, type DomainCard, type NewDomain } from "./workspace";
 
 afterEach(() => {
   cleanup();
@@ -53,6 +53,15 @@ describe("helpers", () => {
       source_systems: [{ name: "bank", connector: "file_csv" }, { name: "bank", connector: "jdbc" }, { name: "Bad Name", connector: "cdc" }],
     });
     expect(Object.keys(bad).sort()).toEqual(["domain", "owner", "system.1", "system.2"]);
+  });
+
+  it("asks for the business system's name, not the ingestion method", () => {
+    expect(methodOnlyName("jdbc_extract_system")).toBe(true);
+    expect(methodOnlyName("cdc_feed")).toBe(true);
+    expect(methodOnlyName("erp_core")).toBe(false);
+    expect(methodOnlyName("bank_gateway")).toBe(false);
+    const errs = domainFormErrors({ domain: "ops", owner: "o", tags: [], source_systems: [{ name: "csv_files", connector: "file_csv" }] });
+    expect(errs["system.0"]).toMatch(/business system/);
   });
 
   it("parses the new routes", () => {

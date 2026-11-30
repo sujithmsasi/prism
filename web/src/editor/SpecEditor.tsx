@@ -528,6 +528,21 @@ export function SpecEditor({ domain, object, event }: Props) {
               )}
             </Section>
 
+            <Section title="Datalake" description="How rows are kept in the datalake. The platform standard is SCD2: every version of every row, with effective_from, effective_to and is_current.">
+              <div className="grid gap-4 sm:grid-cols-2">
+                <Field label="History" errors={errorsAt(errors, ["datalake", "history"])}>
+                  <NativeSelect
+                    aria-label="Datalake history"
+                    value={draft.datalake?.history ?? "scd2"}
+                    onChange={(e) => set({ ...draft, datalake: { description: null, ...draft.datalake, history: e.target.value } })}
+                  >
+                    <option value="scd2">SCD2 (standard: keep every version)</option>
+                    <option value="append">Append only (every landed row)</option>
+                  </NativeSelect>
+                </Field>
+              </div>
+            </Section>
+
             <Section title="Base" description="How rows are kept in the base table.">
               <div className="grid gap-4 sm:grid-cols-2">
                 <Field label="History" errors={errorsAt(errors, ["base", "history"])}>

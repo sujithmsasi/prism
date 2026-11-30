@@ -14,7 +14,7 @@ afterEach(() => {
 });
 
 const pick = (ref: string, columns: string[], key: string[]): PickableInput => ({
-  ref, kind: "object", system: "jdbc_extract_system", connector: "jdbc", key, data: "synthetic",
+  ref, kind: "object", system: "erp_core", connector: "jdbc", key, data: "synthetic",
   columns: columns.map((name) => ({ name, type: "string" })),
 });
 

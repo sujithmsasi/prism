@@ -33,7 +33,7 @@ def test_end_to_end_reconciles(settings, spec, tmp_path):
     assert bad.status == TESTS_FAILED
 
     assert engine.count(spec, "base") == 40
-    assert engine.count(spec, "datalake") == 80
+    assert engine.count(spec, "datalake") == 40  # SCD2 datalake: the resent file adds no versions
     base = engine.read_table(spec, "base")
     assert {"created_ts", "updated_ts", "key_hash"} <= set(base[0])
     events = (settings.warehouse / "_prism" / "schema_events.jsonl").read_text()
@@ -73,3 +73,8 @@ def test_changed_row_updates_base_and_keeps_created_ts(settings, spec, tmp_path)
     assert row["payment_method_variant"] == "changed"
     assert row["created_ts"] == before[target["Merchant Reference"]]["created_ts"]
     assert len(engine.read_table(spec, "base")) == 40
+    assert (result.rows["datalake"], result.rows["datalake_updated"], result.rows["datalake_skipped"]) == (40, 1, 39)
+    lake = engine.read_table(spec, "datalake")
+    versions = [r for r in lake if r["merchant_reference"] == target["Merchant Reference"]
+                and r["psp_reference"] == target["Psp Reference"]]
+    assert len(lake) == 41 and sorted(r["is_current"] for r in versions) == [False, True]

@@ -9,7 +9,16 @@ export function PipelineStrip({ run }: { run: RunBrief | null }) {
   const steps = [
     { name: "Landing file", icon: FileText, value: rows.file },
     { name: "Staging", icon: Layers, value: rows.staging },
-    { name: "Datalake", icon: Database, value: rows.datalake },
+    {
+      name: "Datalake",
+      icon: Database,
+      value: rows.datalake,
+      // SCD2 datalake (the standard): versions written for this batch, and rows equal to the current version
+      detail:
+        rows.datalake_inserted != null
+          ? `+${rows.datalake_inserted} new · ${rows.datalake_updated} changed · ${rows.datalake_skipped} unchanged`
+          : undefined,
+    },
     {
       name: "Base",
       icon: Table2,

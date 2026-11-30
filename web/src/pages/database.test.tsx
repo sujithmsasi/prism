@@ -23,7 +23,7 @@ const TABLES = [
 ];
 
 const conn = (configured: boolean): DbConnection => ({
-  system: "jdbc_extract_system", connection_ref: "PRISM_JDBC_EXTRACT_URL", configured, source: configured ? ".env" : null,
+  system: "erp_core", connection_ref: "PRISM_ERP_CORE_URL", configured, source: configured ? ".env" : null,
   label: configured ? "sqlite: file finance.db" : null, is_sample: configured, sample_url: "sqlite:///x.db", details: null,
   drivers: [{ name: "odbc", label: "ODBC (pyodbc)" }, { name: "sqlite", label: "SQLite (built in)" }], local: false,
 });
@@ -94,7 +94,7 @@ function renderTab() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={client}>
-      <DatabaseTab domain="finance_accounting" system="jdbc_extract_system" />
+      <DatabaseTab domain="finance_accounting" system="erp_core" />
     </QueryClientProvider>,
   );
 }
@@ -146,7 +146,9 @@ describe("AddDatabaseSource", () => {
     );
     fireEvent.click(await screen.findByRole("button", { name: /Microsoft SQL Server/ }));
     expect(screen.getByText("python -m pip install pyodbc")).toBeTruthy();
-    fireEvent.change(screen.getByLabelText("System name"), { target: { value: "erp_db" } });
+    fireEvent.change(screen.getByLabelText("Source system name"), { target: { value: "jdbc_extract" } });
+    expect(screen.getByText(/Name the business system/)).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Source system name"), { target: { value: "erp_db" } });
     fireEvent.change(screen.getByLabelText("Host"), { target: { value: "db01" } });
     expect(screen.getByText(/Still needed: user name, password/)).toBeTruthy();
     fireEvent.change(screen.getByLabelText("Sign-in"), { target: { value: "windows" } });

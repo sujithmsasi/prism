@@ -1,0 +1,30 @@
+spec_version: 1
+domain: finance_accounting
+object: dunning_level
+description: "Dunning stage per open invoice (synthetic metadata)."
+owner: "domain owner"
+source:
+  system: erp_core
+  connector: jdbc
+  source_schema: ar
+  source_table: dunning_level
+  extract: incremental
+  watermark_column: updated_at
+group: ar
+freshness_tier: end_of_day
+load_mode: incremental_file
+columns:
+- {name: invoice_id, source: invoice_id, type: bigint, required: true}
+- {name: level, source: level, type: int, required: true}
+- {name: last_notice_date, source: last_notice_date, type: date}
+- {name: created_at, source: created_at, type: timestamp, description: "Row creation time in the source system"}
+- {name: updated_at, source: updated_at, type: timestamp, required: true, description: "Last change time in the source system; incremental watermark"}
+key: [invoice_id]
+datalake:
+  history: scd2
+base:
+  history: scd1
+  dedupe: exact_duplicates
+schema_change: stop_and_flag
+tests:
+  generated: [key_unique, key_not_null, required_not_null, types_parse, row_counts]

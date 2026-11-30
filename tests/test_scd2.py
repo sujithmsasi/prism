@@ -16,7 +16,7 @@ T0 = datetime(2026, 11, 1, tzinfo=timezone.utc)
 
 @pytest.fixture(autouse=True)
 def clean_env(monkeypatch):
-    monkeypatch.setenv("PRISM_JDBC_EXTRACT_URL", "")
+    monkeypatch.setenv("PRISM_ERP_CORE_URL", "")
 
 
 def scd2(spec):
@@ -76,7 +76,7 @@ def test_switching_an_scd1_object_to_scd2_keeps_its_rows(settings):
 
 
 def test_jdbc_scd2_run_then_changes_then_reprocess(settings):
-    jdbc_source.use_sample(settings, DOMAIN, "jdbc_extract_system")
+    jdbc_source.use_sample(settings, DOMAIN, "erp_core")
     spec = scd2(catalog.load_object(settings, DOMAIN, "vendor_invoice"))
     first = catalog.run_object(settings, spec, sample="extract")[0]
     assert first["status"] == "succeeded", first["message"]

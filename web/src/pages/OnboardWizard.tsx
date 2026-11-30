@@ -2,6 +2,7 @@ import { useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowLeft, Check, ExternalLink, FileSpreadsheet, KeyRound, Plug, Rocket, ScanSearch, Shapes, ShieldCheck, Sparkles, Upload, Wand2 } from "lucide-react";
 import { api, type AiStatus, type Profile, type SourceSystem, type SourceType } from "@/api";
+import { METHOD_NAME_HINT, methodOnlyName } from "@/workspace";
 import { ConnectorIcon, connectorLabel } from "@/components/health";
 import { AddDatabaseSource } from "./DatabaseSource";
 import { Callout, ErrorState, Mono, PageHeader, PageSkeleton, StatCard } from "@/components/page";
@@ -496,7 +497,7 @@ export function ConnectorOnboarding({ domain, type, option }: { domain: string; 
   };
   const missing = (required[type.connector] ?? []).filter((k) => !f(k).trim());
   const nameOk = SNAKE.test(objectName) && !dom.data.objects.some((o) => o.object === objectName);
-  const systemOk = sys !== "__new" || SNAKE.test(newSystem);
+  const systemOk = sys !== "__new" || (SNAKE.test(newSystem) && !methodOnlyName(newSystem));
   const columnsOk = !!sample || splitList(columns).length > 0;
   const ready = nameOk && systemOk && columnsOk && missing.length === 0;
 
@@ -590,10 +591,12 @@ export function ConnectorOnboarding({ domain, type, option }: { domain: string; 
             </label>
             {sys === "__new" ? (
               <label className="flex flex-col gap-1.5">
-                <span className="text-xs font-medium text-muted-foreground">New system name</span>
-                <Input className="font-mono text-xs" aria-label="New system name" placeholder="snake_case" value={newSystem} onChange={(e) => setNewSystem(e.target.value)} />
-                <span className="text-xs text-muted-foreground">
-                  {type.connector === "cdc"
+                <span className="text-xs font-medium text-muted-foreground">New source system name</span>
+                <Input className="font-mono text-xs" aria-label="New system name" placeholder="erp_core" value={newSystem} onChange={(e) => setNewSystem(e.target.value)} />
+                <span className={methodOnlyName(newSystem) ? "text-xs text-danger" : "text-xs text-muted-foreground"}>
+                  {methodOnlyName(newSystem)
+                    ? METHOD_NAME_HINT
+                    : type.connector === "cdc"
                     ? `Change files land in landing/${domain}/${newSystem || "system"}/`
                     : `Connection secret: PRISM_${(newSystem || "system").toUpperCase()}_URL`}
                 </span>
