@@ -217,6 +217,7 @@ Cut in this order, and record each cut in `docs/decisions.md`: the `github_pr` s
 | Item | Default |
 | --- | --- |
 | Where Spark runs | Docker locally; a cloud sandbox if Docker is unavailable |
+| Path to production | One generic runner reads released specs; see `docs/production-path.md` and D47 |
 | LLM access on this machine | Anthropic API key or a personal Bedrock account, via config |
 | Upserts in SDP | SDP for staging and datalake; plain PySpark MERGE for base if needed |
 | Postgres | Docker; SQLite through the same models if Docker is unavailable |
