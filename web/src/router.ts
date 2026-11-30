@@ -8,7 +8,7 @@ export type Route =
   | { page: "system"; domain: string; system: string; tab: string; query: URLSearchParams }
   | { page: "object"; domain: string; object: string; tab: string }
   | { page: "edit"; domain: string; object: string; event: string | null }
-  | { page: "onboard"; domain: string }
+  | { page: "onboard"; domain: string; type: string | null }
   | { page: "settings"; section: string }
   | { page: "new-domain" }
   | { page: "activity"; kind: string | null }
@@ -26,7 +26,7 @@ export function parseRoute(hash: string): Route {
     return { page: "system", domain: parts[1], system: parts[3], tab: parts[4] ?? "objects", query: params };
   }
   if (parts[0] === "domains" && parts[1]) return { page: "domain", domain: parts[1] };
-  if (parts[0] === "onboard" && parts[1]) return { page: "onboard", domain: parts[1] };
+  if (parts[0] === "onboard" && parts[1]) return { page: "onboard", domain: parts[1], type: params.get("type") };
   if (parts[0] === "models" && parts[1] && parts[2]) return { page: "model", domain: parts[1], model: parts[2] };
   if (parts[0] === "models" && parts[1]) return { page: "models", domain: parts[1] };
   if (parts[0] === "objects" && parts[1] && parts[2]) {
@@ -52,7 +52,7 @@ export const href = {
     const q = new URLSearchParams(Object.entries(params ?? {}).filter(([, v]) => v)).toString();
     return `#/domains/${d}/sources/${s}${tab !== "objects" ? `/${tab}` : ""}${q ? `?${q}` : ""}`;
   },
-  onboard: (d: string) => `#/onboard/${d}`,
+  onboard: (d: string, type?: string) => `#/onboard/${d}${type ? `?type=${encodeURIComponent(type)}` : ""}`,
   object: (d: string, o: string, tab = "spec") => `#/objects/${d}/${o}/${tab}`,
   edit: (d: string, o: string, event?: string) =>
     `#/objects/${d}/${o}/edit${event ? `?event=${encodeURIComponent(event)}` : ""}`,

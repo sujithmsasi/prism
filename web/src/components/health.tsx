@@ -1,4 +1,4 @@
-import { Database, FileSpreadsheet, GitCommitHorizontal, Layers } from "lucide-react";
+import { Cloud, Database, FileSpreadsheet, GitCommitHorizontal, Layers, RadioTower } from "lucide-react";
 import type { Health } from "@/api";
 import { cn } from "@/lib/utils";
 
@@ -23,9 +23,34 @@ export function HealthDot({ health, className }: { health: Health | undefined; c
   );
 }
 
-export const CONNECTOR_LABEL: Record<string, string> = { file_csv: "CSV files", jdbc: "JDBC", cdc: "CDC" };
+export const CONNECTOR_LABEL: Record<string, string> = {
+  file_csv: "CSV files",
+  jdbc: "JDBC",
+  cdc: "CDC",
+  kafka: "Kafka",
+  salesforce: "Salesforce",
+};
+
+/** Connectors that Run now supports in the prototype; the others are specs only (D53). */
+export const RUNNABLE_CONNECTORS: string[] = ["file_csv", "jdbc"];
+
+export const CDC_TOOL_LABEL: Record<string, string> = { qlik: "Qlik", aws_dms: "AWS DMS" };
+
+/** "CDC (Qlik)" for a cdc system with its tool, otherwise the connector's label (D53). */
+export function connectorLabel(connector: string, cdcTool?: string | null): string {
+  if (connector === "cdc" && cdcTool) return `CDC (${CDC_TOOL_LABEL[cdcTool] ?? cdcTool})`;
+  return CONNECTOR_LABEL[connector] ?? connector;
+}
+
+const CONNECTOR_ICON: Record<string, typeof Database> = {
+  jdbc: Database,
+  cdc: GitCommitHorizontal,
+  kafka: RadioTower,
+  salesforce: Cloud,
+  model: Layers,
+};
 
 export function ConnectorIcon({ connector, className }: { connector: string; className?: string }) {
-  const Icon = connector === "jdbc" ? Database : connector === "cdc" ? GitCommitHorizontal : connector === "model" ? Layers : FileSpreadsheet;
+  const Icon = CONNECTOR_ICON[connector] ?? FileSpreadsheet;
   return <Icon className={cn("size-4 shrink-0", className)} aria-label={CONNECTOR_LABEL[connector] ?? connector} />;
 }

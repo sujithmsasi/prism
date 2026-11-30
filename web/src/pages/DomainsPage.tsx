@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { AlertTriangle, Boxes, FolderTree, Lock, Plug, Plus, Search, User, UserCheck } from "lucide-react";
 import { useCurrentUser } from "@/components/AuthGate";
-import { CONNECTOR_LABEL, ConnectorIcon, HEALTH, HealthDot } from "@/components/health";
+import { ConnectorIcon, HEALTH, HealthDot, connectorLabel } from "@/components/health";
 import { EmptyState, ErrorState, Mono, PageHeader, PageSkeleton, StatCard } from "@/components/page";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -73,7 +73,7 @@ function DomainTile({ card }: { card: DomainCard }) {
         <div className="mt-4 flex flex-wrap items-center gap-1.5">
           {card.systems.length === 0 && <span className="text-xs text-muted-foreground">No source systems yet</span>}
           {card.systems.map((s) => (
-            <span key={s.name} className="inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[11px] text-muted-foreground" title={CONNECTOR_LABEL[s.connector]}>
+            <span key={s.name} className="inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[11px] text-muted-foreground" title={connectorLabel(s.connector, s.cdc_tool)}>
               <ConnectorIcon connector={s.connector} className="size-3" />
               <span className="font-mono">{s.name}</span>
               <span className="tabular-nums">{s.object_count}</span>

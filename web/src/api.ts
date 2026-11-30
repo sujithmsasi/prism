@@ -5,6 +5,7 @@ export interface SourceSystem {
   connector: string;
   landing_location?: string | null;
   connection_ref?: string | null;
+  cdc_tool?: "qlik" | "aws_dms" | null;
   owner?: string | null;
   description?: string | null;
 }
@@ -267,7 +268,18 @@ export interface ObjectSpec {
   tests: { generated: string[]; business: BusinessTest[] };
 }
 
-export type Connector = "file_csv" | "jdbc" | "cdc";
+export type Connector = "file_csv" | "jdbc" | "cdc" | "kafka" | "salesforce";
+
+/** A choice on the onboarding wizard's first step (D53). Only file and jdbc run in the prototype. */
+export interface SourceType {
+  id: string;
+  label: string;
+  connector: Connector;
+  cdc_tool?: "qlik" | "aws_dms";
+  runs: boolean;
+  hint: string;
+  options?: { id: string; label: string; hint: string }[];
+}
 
 /** The source block: which fields apply depends on the connector (D41). */
 export interface SpecSource {
@@ -283,6 +295,13 @@ export interface SpecSource {
   op_column?: string;
   op_values?: { insert: string; update: string; delete: string };
   sequence_column?: string;
+  topic?: string;
+  value_format?: string;
+  start_from?: string;
+  api?: string;
+  sobject?: string;
+  flow_name?: string | null;
+  channel?: string | null;
 }
 
 export interface SpecVersion {
@@ -719,6 +738,18 @@ export const api = {
       `/api/onboard/suggest?domain=${domain}&system=${system}&sample_id=${sampleId}`,
     ),
   aiStatus: () => request<AiStatus>("/api/ai/status"),
+  sourceTypes: () => request<SourceType[]>("/api/source-types"),
+  addSourceSystem: (d: string, body: { name: string; connector: string; cdc_tool?: string | null; description?: string }) =>
+    request<SourceSystem>(`/api/domains/${encodeURIComponent(d)}/source-systems`, { method: "POST", body: JSON.stringify(body) }),
+  onboardConnector: (body: {
+    domain: string;
+    system: string;
+    object: string;
+    source: Record<string, string>;
+    columns?: string[];
+    key?: string[];
+    sample_id?: string | null;
+  }) => request<Draft>("/api/onboard/connector", { method: "POST", body: JSON.stringify(body) }),
   onboard: (body: { domain: string; system: string; object: string; sample_id: string; use_ai?: boolean }) =>
     request<Draft>("/api/onboard", { method: "POST", body: JSON.stringify(body) }),
   getDraft: (id: string) => request<Draft>(`/api/drafts/${id}`),

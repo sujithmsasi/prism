@@ -307,7 +307,11 @@ export function SpecEditor({ domain, object, event }: Props) {
                 ? "The database table this object reads; the connection is set on the source system."
                 : draft.source.connector === "cdc"
                   ? "Where change files land, and which columns carry the operation and the order."
-                  : "Where files land and which ones belong to this object."
+                  : draft.source.connector === "kafka"
+                    ? "The topic this object reads; the brokers are set on the source system. Run is not available yet."
+                    : draft.source.connector === "salesforce"
+                      ? "The Salesforce object and the API that reads it; the connection is set on the source system. Run is not available yet."
+                      : "Where files land and which ones belong to this object."
             }
           >
             <div className="grid gap-4 md:grid-cols-3">
@@ -333,6 +337,62 @@ export function SpecEditor({ domain, object, event }: Props) {
                       ))}
                     </NativeSelect>
                   </Field>
+                </>
+              ) : draft.source.connector === "kafka" ? (
+                <>
+                  <Field label="Topic" errors={errorsAt(errors, ["source", "kafka", "topic"])}>
+                    <Input className="font-mono text-xs" value={draft.source.topic ?? ""} onChange={(e) => setSource({ topic: e.target.value })} />
+                  </Field>
+                  <Field label="Message format" errors={errorsAt(errors, ["source", "kafka", "value_format"])}>
+                    <NativeSelect value={draft.source.value_format ?? "json"} onChange={(e) => setSource({ value_format: e.target.value })}>
+                      <option value="json">JSON</option>
+                      <option value="avro">Avro</option>
+                      <option value="csv">CSV</option>
+                    </NativeSelect>
+                  </Field>
+                  <Field label="Start from" errors={errorsAt(errors, ["source", "kafka", "start_from"])}>
+                    <NativeSelect value={draft.source.start_from ?? "earliest"} onChange={(e) => setSource({ start_from: e.target.value })}>
+                      <option value="earliest">Earliest offset</option>
+                      <option value="latest">Latest offset</option>
+                    </NativeSelect>
+                  </Field>
+                </>
+              ) : draft.source.connector === "salesforce" ? (
+                <>
+                  <Field label="API" errors={errorsAt(errors, ["source", "salesforce", "api"])}>
+                    <NativeSelect value={draft.source.api ?? "bulk_api"} onChange={(e) => setSource({ api: e.target.value })}>
+                      <option value="bulk_api">Bulk API</option>
+                      <option value="appflow">AppFlow</option>
+                      <option value="pubsub_api">Pub/Sub API</option>
+                    </NativeSelect>
+                  </Field>
+                  <Field label="Salesforce object" errors={errorsAt(errors, ["source", "salesforce", "sobject"])}>
+                    <Input className="font-mono text-xs" value={draft.source.sobject ?? ""} onChange={(e) => setSource({ sobject: e.target.value })} />
+                  </Field>
+                  <Field label="Extract" errors={errorsAt(errors, ["source", "salesforce", "extract"])}>
+                    <NativeSelect value={draft.source.extract ?? "full"} onChange={(e) => setSource({ extract: e.target.value })}>
+                      <option value="full">Full</option>
+                      <option value="incremental">Incremental</option>
+                    </NativeSelect>
+                  </Field>
+                  <Field label="Watermark column" errors={errorsAt(errors, ["source", "salesforce", "watermark_column"])}>
+                    <NativeSelect value={draft.source.watermark_column ?? ""} onChange={(e) => setSource({ watermark_column: e.target.value || null })}>
+                      <option value="">None</option>
+                      {draft.columns.map((c) => (
+                        <option key={c.name} value={c.name}>{c.name}</option>
+                      ))}
+                    </NativeSelect>
+                  </Field>
+                  {draft.source.api === "appflow" && (
+                    <Field label="AppFlow flow name" errors={errorsAt(errors, ["source", "salesforce", "flow_name"])}>
+                      <Input className="font-mono text-xs" value={draft.source.flow_name ?? ""} onChange={(e) => setSource({ flow_name: e.target.value || null })} />
+                    </Field>
+                  )}
+                  {draft.source.api === "pubsub_api" && (
+                    <Field label="Event channel" errors={errorsAt(errors, ["source", "salesforce", "channel"])}>
+                      <Input className="font-mono text-xs" value={draft.source.channel ?? ""} onChange={(e) => setSource({ channel: e.target.value || null })} />
+                    </Field>
+                  )}
                 </>
               ) : (
                 <>
