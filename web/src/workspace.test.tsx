@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
+import { BRAND } from "./brand";
 import { AuthGate } from "./components/AuthGate";
 import { matchesDomain } from "./pages/DomainsPage";
 import { NewDomainPage } from "./pages/NewDomainPage";
@@ -97,6 +98,7 @@ describe("sign-in gate", () => {
       </AuthGate>,
     );
     expect(await screen.findByRole("heading", { name: "Sign in" })).toBeTruthy();
+    expect(screen.getAllByText(BRAND.expansion).length).toBeGreaterThan(0);
     expect(await screen.findByText("Demo password:")).toBeTruthy();
     expect((screen.getByRole("button", { name: /Single sign-on/ }) as HTMLButtonElement).disabled).toBe(true);
 

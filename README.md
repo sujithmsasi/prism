@@ -1,5 +1,7 @@
 # PRISM
 
+_Platform for Reliable Ingestion, Specs and Models._
+
 A declarative, config-driven data platform prototype. One YAML spec per source object drives ingestion, tests and loading from landing to base; an AI agent drafts specs for a person to approve.
 
 The prototype covers one object end to end: the Adyen Settlement details report (synthetic data) in the `finance_accounting` domain, from landing through staging and datalake to base.

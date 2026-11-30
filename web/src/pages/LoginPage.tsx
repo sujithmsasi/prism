@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { ArrowRight, Boxes, KeyRound, Loader2, ShieldCheck, Sparkles, Workflow } from "lucide-react";
+import { BRAND } from "@/brand";
 import { Button } from "@/components/ui/button";
 import { Input, Label } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
@@ -75,13 +76,13 @@ export function LoginPage() {
         <div className="relative flex items-center gap-3">
           <BrandMark className="size-10" />
           <div>
-            <div className="text-lg font-semibold tracking-wide">PRISM</div>
-            <div className="text-xs text-white/70">Declarative data platform</div>
+            <div className="text-lg font-semibold tracking-wide">{BRAND.name}</div>
+            <div className="text-xs text-white/70">{BRAND.expansion}</div>
           </div>
         </div>
         <div className="relative mt-auto max-w-lg space-y-8">
           <h2 className="text-3xl font-semibold leading-tight tracking-tight">
-            From source file to trusted base table, <span className="text-violet-200">declared once.</span>
+            {BRAND.tagline.lead} <span className="text-violet-200">{BRAND.tagline.highlight}</span>
           </h2>
           <ul className="space-y-5">
             {FEATURES.map((f) => (
@@ -106,7 +107,10 @@ export function LoginPage() {
         <div className="w-full max-w-md space-y-7">
           <div className="flex items-center gap-3 lg:hidden">
             <BrandMark className="size-9" />
-            <span className="text-lg font-semibold">PRISM</span>
+            <span className="leading-tight">
+              <span className="block text-lg font-semibold">{BRAND.name}</span>
+              <span className="block text-xs text-muted-foreground">{BRAND.expansion}</span>
+            </span>
           </div>
           <div className="space-y-1.5">
             <h1 className="text-2xl font-semibold tracking-tight">Sign in</h1>
