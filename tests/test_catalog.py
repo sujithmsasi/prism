@@ -11,7 +11,7 @@ DOMAIN, OBJ = "finance_accounting", "adyen_settlement_detail"
 def test_lists_domain_and_objects(settings):
     domains = catalog.list_domains(settings)
     assert [d["domain"] for d in domains] == [DOMAIN]
-    assert domains[0]["object_count"] == 1
+    assert domains[0]["object_count"] == 1 and domains[0]["objects"] == [OBJ]
     overview = catalog.domain_overview(settings, DOMAIN)
     card = overview["objects"][0]
     assert card["object"] == OBJ and card["last_run"] is None and card["base_rows"] == 0
@@ -101,3 +101,14 @@ def test_classify_change(spec):
     assert change["kind"] == "breaking"
     assert {"key changed", "column markup removed or renamed", "column merchant_account type string -> int"} \
         <= set(change["breaking"])
+
+
+def test_parallel_requests_on_a_fresh_warehouse(settings):
+    from concurrent.futures import ThreadPoolExecutor
+
+    spec = catalog.load_object(settings, DOMAIN, OBJ)
+    jobs = [lambda: catalog.domain_overview(settings, DOMAIN), lambda: catalog.object_summary(settings, spec),
+            lambda: catalog.preview(settings, spec, "base")] * 3
+    with ThreadPoolExecutor(max_workers=9) as pool:
+        for f in [pool.submit(j) for j in jobs]:
+            f.result()

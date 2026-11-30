@@ -36,7 +36,9 @@ SAMPLES = {
     "bad_data": "Bad currency and a missing batch number: stopped at staging",
 }
 
-_run_lock = threading.Lock()
+# The local engine is single-user: SQLite catalog setup and table creation race under parallel requests,
+# so engine sessions, runs and resets take turns.
+_run_lock = threading.RLock()
 
 
 class NotFound(LookupError):
@@ -51,13 +53,14 @@ def make_engine(settings: Settings):
 
 @contextmanager
 def engine_session(settings: Settings) -> Iterator[Any]:
-    engine = make_engine(settings)
-    try:
-        yield engine
-    finally:
-        close = getattr(engine, "close", None)
-        if close:
-            close()
+    with _run_lock:
+        engine = make_engine(settings)
+        try:
+            yield engine
+        finally:
+            close = getattr(engine, "close", None)
+            if close:
+                close()
 
 
 # Specs on disk -----------------------------------------------------------------------------------
@@ -68,7 +71,8 @@ def list_domains(settings: Settings) -> list[dict[str, Any]]:
         return out
     for path in sorted(settings.specs.glob(f"*/{DOMAIN_FILE}")):
         spec = load_domain_spec(path)
-        out.append({**spec.model_dump(mode="json"), "object_count": len(_object_paths(settings, spec.domain))})
+        objects = list(_object_paths(settings, spec.domain))
+        out.append({**spec.model_dump(mode="json"), "object_count": len(objects), "objects": objects})
     return out
 
 
