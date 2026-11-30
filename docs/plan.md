@@ -172,12 +172,12 @@ Each week ends at a gate; week 2 starts only when the CLI run reconciles. The UI
 
 ### Week 1: Spec and engine (gate: CLI run passes reconciliation)
 - [ ] Repo, CLAUDE.md, Docker Compose working
-- [ ] Spec models in Pydantic, including `description` fields and the domain spec model; the Adyen spec validates
-- [ ] Canonical YAML writer, with a round-trip test (load, write, load gives the same model); JSON Schema export
-- [ ] Synthetic generator and the four fixture files
-- [ ] `file_csv` connector: landing columns, schema-change check
-- [ ] Staging, datalake, base on Iceberg, with the MERGE into base
-- [ ] Generated tests and row-count reconciliation
+- [x] Spec models in Pydantic, including `description` fields and the domain spec model; the Adyen spec validates
+- [x] Canonical YAML writer, with a round-trip test (load, write, load gives the same model); JSON Schema export
+- [x] Synthetic generator and the four fixture files
+- [x] `file_csv` connector: landing columns, schema-change check
+- [x] Staging, datalake, base on Iceberg, with the MERGE into base (local PyIceberg engine, D19; Spark/SDP engine next)
+- [x] Generated tests and row-count reconciliation
 
 ### Week 2: Metadata, API and the first screens (gate: a source system created in the UI is published, and the UI shows lineage and runs)
 - [ ] Postgres schema with Alembic, including `spec_draft`, `sample_file` and `job`; `prism publish`

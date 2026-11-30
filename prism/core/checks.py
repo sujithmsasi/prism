@@ -1,0 +1,158 @@
+"""Generated tests, business tests and row-count reconciliation."""
+
+from __future__ import annotations
+
+import re
+from collections import Counter, defaultdict
+from dataclasses import dataclass, field
+from decimal import Decimal
+from typing import Any, Callable
+
+from prism.core.spec import ObjectSpec
+from prism.core.staging import ParseIssue, key_hash
+
+SAMPLE = 5
+
+
+@dataclass
+class CheckResult:
+    name: str
+    layer: str
+    passed: bool
+    detail: str = ""
+    samples: list[str] = field(default_factory=list)
+    blocking: bool = True
+
+    @property
+    def status(self) -> str:
+        if self.passed:
+            return "pass"
+        return "FAIL" if self.blocking else "warn"
+
+
+def staging_checks(spec: ObjectSpec, rows: list[dict[str, Any]], issues: list[ParseIssue]) -> list[CheckResult]:
+    wanted = set(spec.tests.generated)
+    results: list[CheckResult] = []
+    if "types_parse" in wanted:
+        results.append(CheckResult(
+            "types_parse", "staging", not issues,
+            f"{len(issues)} values failed to parse",
+            [f"row {p.row} {p.column}={p.value!r}: {p.message}" for p in issues[:SAMPLE]],
+        ))
+    if "required_not_null" in wanted:
+        required = [c.name for c in spec.columns if c.required]
+        bad = [(i, c) for i, r in enumerate(rows, 1) for c in required if r.get(c) is None]
+        results.append(CheckResult(
+            "required_not_null", "staging", not bad, f"{len(bad)} required values missing",
+            [f"row {i} {c} is blank" for i, c in bad[:SAMPLE]],
+        ))
+    if "patterns" in wanted:
+        bad = []
+        for col in (c for c in spec.columns if c.pattern):
+            rx = re.compile(col.pattern)
+            bad += [(i, col.name, r[col.name]) for i, r in enumerate(rows, 1)
+                    if r.get(col.name) is not None and not rx.fullmatch(str(r[col.name]))]
+        results.append(CheckResult(
+            "patterns", "staging", not bad, f"{len(bad)} values do not match their pattern",
+            [f"row {i} {c}={v!r}" for i, c, v in bad[:SAMPLE]],
+        ))
+    if "key_not_null" in wanted:
+        results.append(_key_not_null(spec, rows, "staging"))
+    if "key_unique" in wanted:
+        results.append(_key_unique(spec, rows, "staging", ignore_exact_duplicates=True))
+    return results
+
+
+def _key_not_null(spec: ObjectSpec, rows: list[dict[str, Any]], layer: str) -> CheckResult:
+    # The key is null-safe as a whole (D18): required key parts must be present; optional parts may be blank.
+    required_key = [k for k in spec.key if spec.column(k).required]
+    bad = [(i, k) for i, r in enumerate(rows, 1) for k in required_key if r.get(k) is None]
+    return CheckResult(
+        "key_not_null", layer, not bad,
+        f"{len(bad)} required key values missing (checked: {', '.join(required_key)})",
+        [f"row {i} {k} is blank" for i, k in bad[:SAMPLE]],
+    )
+
+
+def _key_unique(spec: ObjectSpec, rows: list[dict[str, Any]], layer: str,
+                ignore_exact_duplicates: bool, record_hash_col: str = "record_hash") -> CheckResult:
+    seen: dict[str, set] = defaultdict(set)
+    for r in rows:
+        seen[r.get("key_hash") or key_hash(spec, r)].add(r.get(record_hash_col) if ignore_exact_duplicates else id(r))
+    dupes = [k for k, v in seen.items() if len(v) > 1]
+    return CheckResult("key_unique", layer, not dupes, f"{len(dupes)} keys with more than one distinct row",
+                       [k[:12] for k in dupes[:SAMPLE]])
+
+
+def base_checks(spec: ObjectSpec, base_rows: list[dict[str, Any]]) -> list[CheckResult]:
+    wanted = set(spec.tests.generated)
+    results = []
+    if "key_unique" in wanted:
+        counts = Counter(r["key_hash"] for r in base_rows)
+        dupes = [k for k, n in counts.items() if n > 1]
+        results.append(CheckResult("key_unique", "base", not dupes,
+                                   f"{len(dupes)} duplicate keys in {len(base_rows)} rows",
+                                   [k[:12] for k in dupes[:SAMPLE]]))
+    if "key_not_null" in wanted:
+        results.append(_key_not_null(spec, base_rows, "base"))
+    return results
+
+
+# Business tests -------------------------------------------------------------------------------
+
+def _batch_balances_to_payout(spec: ObjectSpec, rows: list[dict[str, Any]]) -> tuple[bool, str, list[str]]:
+    zero = Decimal("0")
+    totals: dict[tuple, Decimal] = defaultdict(lambda: zero)
+    payouts: dict[tuple, Decimal] = defaultdict(lambda: zero)
+    for r in rows:
+        batch = (r.get("merchant_account"), r.get("batch_number"))
+        net = (r.get("net_credit") or zero) - (r.get("net_debit") or zero)
+        if r.get("journal_type") == "MerchantPayout":
+            payouts[batch] += -net  # payout net debit
+        else:
+            totals[batch] += net
+    batches = set(totals) | set(payouts)
+    bad = [b for b in batches if totals[b] != payouts[b]]
+    detail = f"{len(batches) - len(bad)} of {len(batches)} batches balance to their payout"
+    return not bad, detail, [f"batch {b[1]} ({b[0]}): entries {totals[b]} vs payout {payouts[b]}" for b in bad[:SAMPLE]]
+
+
+BUSINESS_TESTS: dict[str, Callable[[ObjectSpec, list[dict[str, Any]]], tuple[bool, str, list[str]]]] = {
+    "batch_balances_to_payout": _batch_balances_to_payout,
+}
+
+
+def business_checks(spec: ObjectSpec, rows: list[dict[str, Any]]) -> list[CheckResult]:
+    results = []
+    for test in spec.tests.business:
+        fn = BUSINESS_TESTS.get(test.name)
+        if fn is None:
+            results.append(CheckResult(test.name, "base", True, "not implemented yet; skipped", blocking=False))
+            continue
+        passed, detail, samples = fn(spec, rows)
+        results.append(CheckResult(test.name, "base", passed, detail, samples, blocking=test.status == "active"))
+    return results
+
+
+# Reconciliation -------------------------------------------------------------------------------
+
+@dataclass
+class Reconciliation:
+    file_rows: int
+    staging_rows: int
+    datalake_rows: int
+    base_inserted: int
+    base_updated: int
+    base_skipped: int
+
+    def checks(self) -> list[CheckResult]:
+        base_total = self.base_inserted + self.base_updated + self.base_skipped
+        return [
+            CheckResult("file_to_staging", "recon", self.file_rows == self.staging_rows,
+                        f"file {self.file_rows} = staging {self.staging_rows}"),
+            CheckResult("staging_to_datalake", "recon", self.staging_rows == self.datalake_rows,
+                        f"staging {self.staging_rows} = datalake {self.datalake_rows} for this batch"),
+            CheckResult("datalake_to_base", "recon", self.datalake_rows == base_total,
+                        f"datalake {self.datalake_rows} = base inserted {self.base_inserted} + updated "
+                        f"{self.base_updated} + skipped duplicates {self.base_skipped}"),
+        ]

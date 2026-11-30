@@ -63,13 +63,30 @@ Revisit if: breaking changes become common enough to need automatic rebuilds.
 Why: onboarding sources and managing specs from the UI is the main ask. The editor and wizard move to week 3 and the agent to week 4, where it plugs into screens that already work. MCP tools are thin wrappers over core functions that exist by then. A cut order for late weeks is in docs/plan.md.
 Revisit if: week 3 ends without the gate passing; then apply the cut order before moving on.
 
+## D18. Null-safe business key for settlement entries
+Key: `merchant_account, batch_number, journal_type, psp_reference, modification_reference`. Fee and MerchantPayout rows have no PSP reference, so blank key parts hash as empty strings (`key_hash` in base), and base MERGEs on that hash. `key_not_null` checks the key columns marked `required` (merchant account, batch number, journal type); optional key parts may be blank. A spec must mark at least one key column `required`. Fee rows carry their own modification reference, which keeps them unique.
+Why: a key that drops the PSP reference cannot tell settled payments apart, and a plain not-null test on every key column would fail every Fee and payout row.
+Revisit if: a realistic sample shows two entries with the same key, or fee rows without a modification reference.
+
+## D19. Week 1 runs on a local Iceberg engine (PyIceberg) behind an engine interface
+The first engine is `prism/engine/local_iceberg.py`: PyIceberg with a SQLite catalog and a local warehouse folder. Staging is overwritten per batch, datalake is append-only and partitioned by `load_date`, base gets an SCD1 MERGE (insert new keys, update changed rows, skip exact duplicates, keep `created_ts`). Tables carry the merge-on-read properties; PyIceberg itself writes copy-on-write, Spark honours the properties.
+Why: the demo has to run on a Windows laptop quickly. PySpark on Windows needs Java plus Hadoop's winutils for local writes, and Iceberg needs its runtime jar; PyIceberg needs none of these and writes real Iceberg tables. Core talks to an `Engine` interface, so the Spark Declarative Pipelines engine plugs in next without changing the spec, the tests or the CLI.
+Revisit: add the Spark/SDP engine (Docker or a cloud sandbox) before relying on volume or merge-on-read behaviour; this departs from the CLAUDE.md engine rule until then.
+
+## D20. Week 1 run records live in a local ledger
+Loaded file hashes, runs (rows per layer, test and reconciliation results) and schema events are written as JSON under `warehouse/_prism/`. A file whose content was already loaded is skipped unless `--force` is given.
+Why: the metadata database arrives in week 2; the ledger records keep the same fields as the planned `run`, `recon_result`, `test_result` and `schema_event` tables so they move over directly.
+
+## D21. Staging failures stop the load; to-confirm business tests only warn
+A schema change stops the load before staging (`stop_and_flag`). Failed generated tests at staging stop the load before datalake. Business tests with `status: to_confirm` (the payout-balance rule) report `warn` instead of failing the run. Timestamps convert to UTC using the column named in `time_zone_from`.
+Why: bad rows should never reach the lake, and a rule nobody has confirmed should not block loads.
+
 ## Open
-- Where Spark runs (Docker or a cloud sandbox)
+- Where Spark runs (Docker or a cloud sandbox); the Spark/SDP engine follows the local engine (D19)
 - LLM provider on this machine (Anthropic API or Bedrock)
-- Key for base: confirm on the first realistic sample
+- Key for base: null-safe key chosen (D18); confirm on the first realistic sample
 - Payout-balance rule: confirm on the first realistic sample
 - Editor dependencies: React Hook Form, TanStack Table, openapi-typescript (approve before adding)
 - Raw YAML editing in the UI: read-only preview for now
-- Nullable columns in the key versus the `key_not_null` test: default is a null-safe key tested as a whole
 - Approver identity with no logins: display name from an env var
 - Sample upload size limit, and how long samples are kept

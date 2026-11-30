@@ -1,0 +1,119 @@
+"""Run one landed file through staging, datalake and base, with tests and reconciliation."""
+
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from prism.connectors.file_csv import file_sha256, read_file
+from prism.core.checks import CheckResult, Reconciliation, base_checks, business_checks, staging_checks
+from prism.core.config import Settings
+from prism.core.ledger import Ledger
+from prism.core.spec import ObjectSpec
+from prism.core.staging import type_rows
+
+# Run statuses
+SUCCEEDED = "succeeded"
+SKIPPED = "skipped_already_loaded"
+SCHEMA_CHANGE = "stopped_schema_change"
+TESTS_FAILED = "stopped_tests_failed"
+EMPTY = "stopped_empty_file"
+FAILED = "failed"
+
+
+@dataclass
+class RunResult:
+    batch_id: str
+    file: str
+    status: str
+    message: str = ""
+    rows: dict[str, int] = field(default_factory=dict)
+    checks: list[CheckResult] = field(default_factory=list)
+    schema_change: dict[str, Any] | None = None
+    started: str = ""
+    finished: str = ""
+
+    @property
+    def ok(self) -> bool:
+        return self.status in (SUCCEEDED, SKIPPED)
+
+    def to_dict(self) -> dict[str, Any]:
+        d = asdict(self)
+        d["checks"] = [{**asdict(c), "status": c.status} for c in self.checks]
+        return d
+
+
+def make_batch_id(spec: ObjectSpec, file_hash: str, now: datetime) -> str:
+    return f"{spec.table_name}_{now.strftime('%Y%m%dT%H%M%S%fZ')}_{file_hash[:8]}"
+
+
+def run_file(settings: Settings, spec: ObjectSpec, path: str | Path, engine, *, force: bool = False,
+             now: datetime | None = None) -> RunResult:
+    path = Path(path)
+    now = now or datetime.now(timezone.utc)
+    ledger = Ledger(settings.warehouse)
+    file_hash = file_sha256(path)
+    batch_id = make_batch_id(spec, file_hash, now)
+    result = RunResult(batch_id=batch_id, file=path.name, status=FAILED, started=now.isoformat())
+
+    def finish(status: str, message: str) -> RunResult:
+        result.status, result.message = status, message
+        result.finished = datetime.now(timezone.utc).isoformat()
+        ledger.record_run({"object": spec.object, "table": spec.table_name, **result.to_dict()})
+        return result
+
+    # Landing checks: arrived, not loaded before, not empty
+    previous = ledger.loaded_before(spec.table_name, file_hash)
+    if previous and not force:
+        return finish(SKIPPED, f"same file content already loaded in batch {previous['batch_id']}")
+
+    read = read_file(settings, spec, path, batch_id, now)
+    result.rows["file"] = len(read.rows)
+    if not read.header or not read.rows:
+        return finish(EMPTY, "file has no header or no data rows")
+
+    # Schema-change check, before anything reaches the lake
+    change = read.schema_change
+    if change.breaking:
+        result.schema_change = asdict(change)
+        ledger.record_schema_event({
+            "object": spec.object, "file": path.name, "batch_id": batch_id, "time": now.isoformat(),
+            "added": change.added, "missing": change.missing, "decision": "pending",
+            "policy": spec.schema_change,
+        })
+        if spec.schema_change == "stop_and_flag" or change.missing:
+            return finish(SCHEMA_CHANGE, f"schema change: {change.summary()}; load stopped before staging")
+
+    # Staging: type with the spec, run generated tests
+    typed = type_rows(spec, read.rows)
+    result.rows["staging"] = engine.write_staging(spec, typed.rows)
+    result.checks += staging_checks(spec, typed.rows, typed.issues)
+    if any(not c.passed and c.blocking for c in result.checks):
+        return finish(TESTS_FAILED, "staging tests failed; nothing written to datalake or base")
+
+    # Datalake: append-only
+    engine.append_datalake(spec, typed.rows)
+    result.rows["datalake"] = engine.count_datalake_batch(spec, batch_id)
+
+    # Base: MERGE
+    merge = engine.merge_base(spec, typed.rows, now)
+    result.rows.update(base_inserted=merge.inserted, base_updated=merge.updated, base_skipped=merge.skipped)
+
+    recon = Reconciliation(
+        file_rows=result.rows["file"], staging_rows=result.rows["staging"], datalake_rows=result.rows["datalake"],
+        base_inserted=merge.inserted, base_updated=merge.updated, base_skipped=merge.skipped,
+    )
+    result.checks += recon.checks()
+
+    base_rows = engine.read_table(spec, "base")
+    result.rows["base_total"] = len(base_rows)
+    result.checks += base_checks(spec, base_rows)
+    batches = {r.get("batch_number") for r in typed.rows}
+    result.checks += business_checks(spec, [r for r in base_rows if r.get("batch_number") in batches])
+
+    if any(not c.passed and c.blocking for c in result.checks):
+        return finish(FAILED, "loaded, but base tests or reconciliation failed")
+    ledger.mark_loaded(spec.table_name, file_hash, {"batch_id": batch_id, "file": path.name, "time": now.isoformat()})
+    return finish(SUCCEEDED, "loaded and reconciled")

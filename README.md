@@ -10,7 +10,37 @@ The prototype covers one object end to end: the Adyen Settlement details report 
 - `docs/kickoff-prompts.md`: the prompt for each week
 - `docs/decisions.md`: decisions and open questions
 
-## Setup
+## Quick start: the Week 1 demo
+Needs Python 3.11 or newer. No Java, Docker or database needed for the demo.
+
+macOS or Linux:
+```bash
+python3 -m venv .venv && . .venv/bin/activate
+make setup
+make test
+make demo
+```
+
+Windows (PowerShell, from the repo folder):
+```powershell
+py -3 -m venv .venv
+.\.venv\Scripts\Activate.ps1          # if blocked: Set-ExecutionPolicy -Scope Process Bypass
+python -m pip install -e ".[dev]"
+python -m pytest -q
+python -m prism demo
+```
+
+`python -m prism demo` resets `landing/` and `warehouse/`, writes four synthetic files, and runs each from landing to base:
+1. a clean batch loads and reconciles (file = staging = datalake = base inserted);
+2. the same batch re-sent with rows shuffled loads, and base skips every row as a duplicate;
+3. a batch with an extra column stops before staging and records a schema event;
+4. a batch with a bad currency and a missing batch number stops at staging with the failing rows listed.
+
+Other commands: `python -m prism validate`, `fmt [--check]`, `schema`, `generate`, `land <file>`, `run [files] [--force]`, `show --layer base --limit 10`.
+
+Settings come from `config.yaml` if present, otherwise `config.example.yaml`. Landing column names are set there under `landing_columns`.
+
+## Full setup (from week 2)
 ```bash
 cp .env.example .env
 cp config.example.yaml config.yaml   # fill in locally; both files are gitignored
@@ -22,7 +52,7 @@ make test
 ```text
 prism/core/             spec models, compiler, metadata repo, test generator
 prism/connectors/       file_csv
-prism/engine/           Spark Declarative Pipelines templates, base MERGE
+prism/engine/           engines: local Iceberg (PyIceberg) now, Spark Declarative Pipelines next
 prism/api/              FastAPI (thin)
 prism/mcp/              MCP server (thin)
 prism/agents/onboard/   onboard agent and skill loader

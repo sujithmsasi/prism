@@ -1,0 +1,25 @@
+"""Engine interface. Core calls an engine; the spec does not change between engines."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any, Protocol
+
+from prism.core.spec import ObjectSpec
+
+
+@dataclass
+class MergeResult:
+    inserted: int
+    updated: int
+    skipped: int
+
+
+class Engine(Protocol):
+    name: str
+
+    def write_staging(self, spec: ObjectSpec, rows: list[dict[str, Any]]) -> int: ...
+    def append_datalake(self, spec: ObjectSpec, rows: list[dict[str, Any]]) -> None: ...
+    def count_datalake_batch(self, spec: ObjectSpec, batch_id: str) -> int: ...
+    def merge_base(self, spec: ObjectSpec, rows: list[dict[str, Any]], now) -> MergeResult: ...
+    def read_table(self, spec: ObjectSpec, layer: str, limit: int | None = None) -> list[dict[str, Any]]: ...
