@@ -26,6 +26,7 @@ class OnboardRequest(BaseModel):
     system: str
     object: str
     sample_id: str
+    use_ai: bool = False
 
 
 class SpecPreviewRequest(BaseModel):
@@ -187,10 +188,15 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
     @app.post("/api/onboard")
     def onboard_start(req: OnboardRequest) -> dict[str, Any]:
         try:
-            draft = lifecycle_call(catalog.onboard_draft, req.domain, req.system, req.object, req.sample_id)
+            draft = lifecycle_call(catalog.onboard_draft, req.domain, req.system, req.object, req.sample_id,
+                                   use_ai=req.use_ai)
         except onboard.SampleError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         return lifecycle_call(catalog.get_draft, draft["id"])
+
+    @app.get("/api/ai/status")
+    def ai_status() -> dict[str, Any]:
+        return catalog.ai_status(settings)
 
     @app.get("/api/samples")
     def samples() -> list[dict[str, str]]:

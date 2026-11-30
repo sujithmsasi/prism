@@ -12,8 +12,10 @@ landing_columns:                         # rename here to match another organisa
   source_file: source_file
 llm:
   provider: anthropic                    # anthropic | bedrock
-  model_id: "<model id>"
+  model_id: claude-opus-5-5              # bedrock: anthropic.claude-opus-5-5
   region: "<aws region, bedrock only>"
+  effort: low                            # low | medium | high; low keeps the wizard's AI draft quick
+  timeout_seconds: 120
   aws_profile_env: PRISM_AWS_PROFILE     # name of the env var that holds the profile, never the profile itself
   api_key_env: ANTHROPIC_API_KEY         # anthropic only
 github:
