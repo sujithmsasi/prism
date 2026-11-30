@@ -259,6 +259,7 @@ def object_detail(settings: Settings, domain: str, obj: str) -> dict[str, Any]:
     spec = load_object(settings, domain, obj)
     return {
         "summary": object_summary(settings, spec),
+        "rename": rename_check(settings, domain, obj),
         "spec": spec.model_dump(mode="json"),
         "yaml": object_yaml(settings, domain, obj),
         "versions": object_versions(settings, domain, obj),
@@ -319,7 +320,11 @@ def get_draft(settings: Settings, draft_id: str) -> dict[str, Any]:
 
 
 def save_draft(settings: Settings, draft_id: str, spec_data: dict[str, Any]) -> dict[str, Any]:
-    _, live = _draft_target(settings, draft_id)
+    draft, live = _draft_target(settings, draft_id)
+    for field in ("domain", "object"):
+        if field in spec_data and spec_data[field] != draft[field]:
+            raise lifecycle.LifecycleError(
+                f"the {field} name cannot change in a draft; use Rename object instead (D45)")
     lifecycle.save_draft(settings, draft_id, spec_data, live)
     return get_draft(settings, draft_id)
 
@@ -398,7 +403,7 @@ def run_options(settings: Settings, spec: ObjectSpec) -> list[dict[str, str]]:
         return []
     pattern = spec.source.file_pattern
     out = [{"value": "landed", "label": "Files already in landing",
-            "hint": "Every file in landing; loaded files are skipped"}]
+            "hint": "Every file in landing; loaded files are skipped unless you reprocess"}]
     n = 0
     for name, description in SAMPLES.items():
         if fnmatch.fnmatch(FIXTURE_FILES[name], pattern):
@@ -537,6 +542,50 @@ def draft_from_schema_event(settings: Settings, spec: ObjectSpec, event: dict[st
             "description": f"Added from the schema change in {event.get('file')}",
         })
     return data
+
+
+# Rename (D45) -------------------------------------------------------------------------------------
+
+def rename_check(settings: Settings, domain: str, obj: str) -> dict[str, Any]:
+    """Whether the UI can rename this object, and why not when it cannot."""
+    if obj in baseline_paths(settings, domain):
+        return {"allowed": False,
+                "reason": "This object is defined by a spec file in the repo (specs/). Rename it there in a "
+                          "pull request, so the file name, the spec and its history stay together."}
+    return {"allowed": True, "reason": None}
+
+
+def rename_object(settings: Settings, domain: str, old: str, new: str) -> dict[str, Any]:
+    """Rename an object onboarded from the UI: its published versions, drafts, tables and run history.
+
+    An object onboarded but not yet published has only a draft, so only the draft moves.
+    """
+    load_domain(settings, domain)
+    new = (new or "").strip()
+    if not _safe_name(new):
+        raise lifecycle.LifecycleError("object name must be snake_case (lowercase letters, digits, underscores)")
+    if new == old:
+        raise lifecycle.LifecycleError("the new name is the same as the current one")
+    paths = _object_paths(settings, domain)
+    if new in paths or lifecycle.open_draft(settings, domain, new):
+        raise lifecycle.LifecycleError(f"{domain}.{new} already exists; pick another name")
+    exists = old in paths if _safe_name(old) else False
+    if not exists and not (_safe_name(old) and lifecycle.open_draft(settings, domain, old)):
+        raise NotFound(f"object {domain}.{old} not found")
+    check = rename_check(settings, domain, old)
+    if not check["allowed"]:
+        raise lifecycle.LifecycleError(check["reason"])
+    with _run_lock:
+        tables: list[str] = []
+        if exists:
+            spec = load_object(settings, domain, old)
+            renamed = spec.model_copy(update={"object": new})
+            if renamed.table_name != spec.table_name:
+                with engine_session(settings) as engine:
+                    tables = engine.rename_tables(spec.table_name, renamed.table_name)
+            Ledger(settings.warehouse).rename_object(old, new, spec.table_name, renamed.table_name)
+        lifecycle.rename_store(settings, domain, old, new)
+    return {"domain": domain, "old": old, "object": new, "tables_renamed": tables}
 
 
 # Onboarding ---------------------------------------------------------------------------------------

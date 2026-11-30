@@ -35,6 +35,8 @@ class RunResult:
     schema_change: dict[str, Any] | None = None
     started: str = ""
     finished: str = ""
+    spec_version: int | None = None
+    reprocessed_from: str | None = None  # batch that loaded the same file before a reprocess (D44)
 
     @property
     def ok(self) -> bool:
@@ -44,6 +46,16 @@ class RunResult:
         d = asdict(self)
         d["checks"] = [{**asdict(c), "status": c.status} for c in self.checks]
         return d
+
+
+def skip_message(spec: ObjectSpec, previous: dict[str, Any]) -> str:
+    """Say why the file was skipped, and whether the spec changed since it was loaded (D44)."""
+    msg = f"same file content already loaded in batch {previous['batch_id']}"
+    loaded_v = previous.get("spec_version")
+    if loaded_v is not None and loaded_v != spec.spec_version:
+        return (f"{msg} with spec version {loaded_v}; the live spec is version {spec.spec_version}. "
+                "Reprocess to run it again with the new spec")
+    return f"{msg}. Reprocess to run it again"
 
 
 def make_batch_id(spec: ObjectSpec, file_hash: str, now: datetime) -> str:
@@ -57,7 +69,8 @@ def run_file(settings: Settings, spec: ObjectSpec, path: str | Path, engine, *, 
     ledger = Ledger(settings.warehouse)
     file_hash = file_sha256(path)
     batch_id = make_batch_id(spec, file_hash, now)
-    result = RunResult(batch_id=batch_id, file=path.name, status=FAILED, started=now.isoformat())
+    result = RunResult(batch_id=batch_id, file=path.name, status=FAILED, started=now.isoformat(),
+                       spec_version=spec.spec_version)
 
     def finish(status: str, message: str) -> RunResult:
         result.status, result.message = status, message
@@ -65,10 +78,12 @@ def run_file(settings: Settings, spec: ObjectSpec, path: str | Path, engine, *, 
         ledger.record_run({"object": spec.object, "table": spec.table_name, **result.to_dict()})
         return result
 
-    # Landing checks: arrived, not loaded before, not empty
+    # Landing checks: arrived, not loaded before (unless reprocessing), not empty
     previous = ledger.loaded_before(spec.table_name, file_hash)
     if previous and not force:
-        return finish(SKIPPED, f"same file content already loaded in batch {previous['batch_id']}")
+        return finish(SKIPPED, skip_message(spec, previous))
+    if previous:
+        result.reprocessed_from = previous["batch_id"]
 
     read = read_file(settings, spec, path, batch_id, now)
     result.rows["file"] = len(read.rows)
@@ -117,5 +132,9 @@ def run_file(settings: Settings, spec: ObjectSpec, path: str | Path, engine, *, 
 
     if any(not c.passed and c.blocking for c in result.checks):
         return finish(FAILED, "loaded, but base tests or reconciliation failed")
-    ledger.mark_loaded(spec.table_name, file_hash, {"batch_id": batch_id, "file": path.name, "time": now.isoformat()})
+    ledger.mark_loaded(spec.table_name, file_hash, {"batch_id": batch_id, "file": path.name, "time": now.isoformat(),
+                                                    "spec_version": spec.spec_version})
+    if result.reprocessed_from:
+        return finish(SUCCEEDED, f"reprocessed with spec version {spec.spec_version} and reconciled "
+                                 f"(first loaded in batch {result.reprocessed_from})")
     return finish(SUCCEEDED, "loaded and reconciled")

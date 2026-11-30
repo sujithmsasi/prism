@@ -29,6 +29,21 @@ class Ledger:
         data[f"{table}:{file_hash}"] = info
         self.loaded_path.write_text(json.dumps(data, indent=2, default=str), encoding="utf-8")
 
+    def rename_object(self, old_object: str, new_object: str, old_table: str, new_table: str) -> None:
+        """Move an object's loaded files, runs and schema events to its new name (D45)."""
+        loaded = {(f"{new_table}:{k.split(':', 1)[1]}" if k.split(":", 1)[0] == old_table else k): v
+                  for k, v in self._loaded().items()}
+        self.loaded_path.write_text(json.dumps(loaded, indent=2, default=str), encoding="utf-8")
+        for name in ("runs.jsonl", "schema_events.jsonl"):
+            records = self._read(name)
+            for r in records:
+                if r.get("object") == old_object:
+                    r["object"] = new_object
+                    if r.get("table") == old_table:
+                        r["table"] = new_table
+            (self.dir / name).write_text("".join(json.dumps(r, default=str) + "\n" for r in records),
+                                         encoding="utf-8")
+
     def _append(self, name: str, record: dict[str, Any]) -> None:
         with (self.dir / name).open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(record, default=str) + "\n")
