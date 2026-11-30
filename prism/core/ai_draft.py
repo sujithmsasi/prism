@@ -1,0 +1,240 @@
+"""AI spec drafter: the model improves the rule-based draft from the profile and a few sample rows (D29).
+
+The model only proposes. Core pins what the person already chose (domain, object, source system, owner,
+connector, location, file pattern), checks that every source header is kept exactly once, validates the
+result with the Pydantic spec models, and retries with the errors (at most three tries). When no key is
+set or every try fails, the caller gets the rule-based draft back with a notice saying why.
+"""
+
+from __future__ import annotations
+
+import copy
+import csv
+import io
+import json
+import re
+from pathlib import Path
+from typing import Any
+
+from pydantic import ValidationError
+
+from prism.core import llm as llm_mod
+from prism.core.onboard import GENERATED_TESTS
+from prism.core.rules import NAMED_TESTS, compile_rule, failing_rows
+from prism.core.spec import ObjectSpec
+from prism.core.types import ParseError, parse_value
+
+MAX_TRIES = 3
+SAMPLE_ROWS = 15
+PINNED_TOP = ("spec_version", "domain", "object", "owner", "freshness_tier", "load_mode", "schema_change")
+PINNED_SOURCE = ("system", "connector", "location", "file_pattern")
+
+SYSTEM_PROMPT = """You are the onboarding assistant of PRISM, a declarative data platform. A data engineer has \
+uploaded a synthetic sample CSV of a new source object. You draft its PRISM object spec; the engineer reviews \
+and approves it in a form editor, so be accurate rather than creative.
+
+You receive the column profile, a few sample rows, and a rule-based starting draft. Improve the draft:
+- columns[].name: a clear business-friendly snake_case name (lowercase letters, digits, underscores; starts \
+with a letter). Keep names short and standard for finance data (for example payout_reference, gross_amount, \
+currency_code). Names must be unique.
+- columns[].source: copy the header text exactly. Keep every column, once each, in the file's order.
+- columns[].type: one of string, int, bigint, boolean, date, timestamp, or decimal(p,s). Money amounts are \
+decimal (use decimal(18,2) unless the data needs more scale). Never pick a type the profile's examples would \
+not parse as; identifiers with leading zeros stay string. Prefer the profiled type when unsure.
+- columns[].required: true only when the column has no blanks in the profile and the business needs it \
+(keys, amounts, currency, dates). Key columns must be required.
+- columns[].pattern: a regular expression only where the format is a clear standard, for example \
+^[A-Z]{3}$ for ISO currency codes. Otherwise null. Patterns must match every example value.
+- columns[].description: one short plain-English sentence on what the column holds.
+- columns[].time_zone_from: always null.
+- key: the column names that identify a row. Use the profile's candidate key unless the sample rows show a \
+better business key; every key column must have no blanks and the combination must be unique in the sample.
+- key_description, description: one or two sentences each.
+- base.history: scd1 unless rows describe changing state that needs history; base.dedupe: exact_duplicates.
+- tests.generated: a subset of key_unique, key_not_null, required_not_null, types_parse, patterns, row_counts \
+(normally all of them).
+- tests.business: up to three rules, each a condition every row must meet, written over the spec's column \
+names (not the headers). The engine runs them on every load. Use only: column names, numbers, 'strings', NULL, \
++ - * /, = != < <= > >=, AND, OR, NOT, IS [NOT] NULL, [NOT] IN (...), BETWEEN x AND y, LIKE 'pat%', and the \
+functions ABS, ROUND, COALESCE, UPPER, LOWER, LENGTH, TRIM. Examples: "net_amount = gross_amount - fee_amount", \
+"payout_status IN ('Paid', 'Failed', 'Pending')", "gross_amount >= 0". No aggregates, subqueries or joins. \
+Only propose a rule every sample row meets. Each has name (snake_case), rule, description and status "to_confirm".
+
+Reply with one JSON object and nothing else, shaped as:
+{"spec": <the complete object spec, same keys as the starting draft>,
+ "rationale": [<3 to 6 short sentences a reviewer reads: why this key, notable types, patterns and tests>]}"""
+
+
+def read_sample_rows(path: str | Path, limit: int = SAMPLE_ROWS) -> list[dict[str, str]]:
+    text = Path(path).read_text(encoding="utf-8-sig")
+    rows = []
+    for row in csv.DictReader(io.StringIO(text)):
+        if any((v or "").strip() for v in row.values()):
+            rows.append({k: (v or "") for k, v in row.items() if k is not None})
+        if len(rows) >= limit:
+            break
+    return rows
+
+
+def _profile_for_prompt(profile: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "rows_profiled": profile["rows"],
+        "candidate_key_headers": profile["candidate_key"],
+        "columns": [
+            {k: c[k] for k in ("header", "type", "nulls", "distinct", "examples", "max_length", "pattern")}
+            for c in profile["columns"]
+        ],
+    }
+
+
+def build_user_message(profile: dict[str, Any], rows: list[dict[str, str]], base_draft: dict[str, Any]) -> str:
+    return (
+        "Column profile:\n" + json.dumps(_profile_for_prompt(profile), indent=1)
+        + f"\n\nFirst {len(rows)} sample rows:\n" + json.dumps(rows, indent=1)
+        + "\n\nRule-based starting draft:\n" + json.dumps(base_draft, indent=1)
+    )
+
+
+def extract_json(text: str) -> dict[str, Any]:
+    """The reply's JSON object, tolerating a code fence or a sentence around it."""
+    fenced = re.search(r"```(?:json)?\s*(\{.*\})\s*```", text, re.S)
+    candidate = fenced.group(1) if fenced else text[text.find("{"): text.rfind("}") + 1]
+    if not candidate:
+        raise ValueError("the reply has no JSON object")
+    data = json.loads(candidate)
+    if not isinstance(data, dict):
+        raise ValueError("the reply is not a JSON object")
+    return data
+
+
+def merge_proposal(proposal: dict[str, Any], base_draft: dict[str, Any], headers: list[str]) -> dict[str, Any]:
+    """Pin what the person chose, keep only known keys, and check the headers; raises ValueError."""
+    spec = proposal.get("spec", proposal)
+    if not isinstance(spec, dict):
+        raise ValueError("spec must be a JSON object")
+    out = copy.deepcopy(base_draft)
+    for key in ("description", "key", "key_description", "base", "tests", "columns"):
+        if key in spec:
+            out[key] = spec[key]
+    for key in PINNED_TOP:
+        out[key] = base_draft[key]
+    source = dict(base_draft["source"])
+    if isinstance(spec.get("source"), dict) and spec["source"].get("description"):
+        source["description"] = spec["source"]["description"]
+    out["source"] = source
+    columns = out.get("columns")
+    if not isinstance(columns, list) or not all(isinstance(c, dict) for c in columns):
+        raise ValueError("columns must be a list of objects")
+    got = [c.get("source") for c in columns]
+    if sorted(map(str, got)) != sorted(headers):
+        missing = sorted(set(headers) - set(map(str, got)))
+        extra = sorted(set(map(str, got)) - set(headers))
+        raise ValueError(f"columns must keep every file header exactly once; missing {missing}, unknown {extra}")
+    order = {h: i for i, h in enumerate(headers)}
+    out["columns"] = sorted(
+        ({**c, "time_zone_from": None} for c in columns), key=lambda c: order[c["source"]]
+    )
+    if isinstance(out.get("tests"), dict):
+        gen = out["tests"].get("generated")
+        if isinstance(gen, list):
+            out["tests"]["generated"] = [t for t in gen if t in GENERATED_TESTS]
+        for test in out["tests"].get("business") or []:
+            if isinstance(test, dict):
+                test.setdefault("status", "to_confirm")
+    return out
+
+
+def check_against_sample(spec: ObjectSpec, rows: list[dict[str, str]]) -> list[str]:
+    """Problems the generated tests would hit on the sample itself: types, required blanks, patterns, key."""
+    problems: list[str] = []
+    for col in spec.columns:
+        values = [(r.get(col.source) or "").strip() for r in rows]
+        present = [v for v in values if v]
+        if col.required and len(present) < len(values):
+            problems.append(f"{col.name} is required but the sample has blanks")
+        bad = next((v for v in present if not _parses(v, col.type)), None)
+        if bad is not None:
+            problems.append(f"{col.name}: sample value {bad!r} does not parse as {col.type}")
+        if col.pattern:
+            rx = re.compile(col.pattern)
+            miss = next((v for v in present if not rx.fullmatch(v)), None)
+            if miss is not None:
+                problems.append(f"{col.name}: sample value {miss!r} does not match pattern {col.pattern}")
+    if rows and spec.tests.business:
+        typed = [{c.name: _typed(r.get(c.source), c.type) for c in spec.columns} for r in rows]
+        for test in spec.tests.business:
+            if test.name in NAMED_TESTS:
+                continue
+            bad = failing_rows(compile_rule(test.rule, {c.name for c in spec.columns}), typed)
+            if bad:
+                problems.append(f"business test {test.name} fails on {len(bad)} sample rows (first: row {bad[0]})")
+    if rows:
+        sources = [spec.column(k).source for k in spec.key]
+        keys = [tuple(r.get(s, "") for s in sources) for r in rows]
+        if len(set(keys)) != len(keys):
+            problems.append(f"key {spec.key} is not unique in the sample")
+    return problems
+
+
+def _typed(value: str | None, type_name: str) -> Any:
+    try:
+        return parse_value(value, type_name)
+    except ParseError:
+        return None
+
+
+def _parses(value: str, type_name: str) -> bool:
+    try:
+        parse_value(value, type_name)
+    except ParseError:
+        return False
+    return True
+
+
+def _errors(exc: ValidationError) -> list[str]:
+    return [f"{'.'.join(str(p) for p in e['loc']) or 'spec'}: {e['msg']}" for e in exc.errors()]
+
+
+def draft_with_ai(llm: llm_mod.LLMSettings, profile: dict[str, Any], rows: list[dict[str, str]],
+                  base_draft: dict[str, Any], check_rows: list[dict[str, str]] | None = None) -> dict[str, Any]:
+    """Return {"spec", "drafter", "rationale", "notice", "model", "tries"}; never raises for model problems.
+
+    `rows` (a few) go to the model; `check_rows` (the profiled rows, default `rows`) are used to check the
+    draft locally and never leave the machine.
+    """
+    check_rows = rows if check_rows is None else check_rows
+    info: dict[str, Any] = {"model": llm.model_id, "provider": llm.provider, "rationale": [], "tries": 0}
+    headers = [c["header"] for c in profile["columns"]]
+    messages: list[dict[str, Any]] = [{"role": "user", "content": build_user_message(profile, rows, base_draft)}]
+    problem = ""
+    for attempt in range(1, MAX_TRIES + 1):
+        info["tries"] = attempt
+        try:
+            reply = llm_mod.complete(llm, SYSTEM_PROMPT, messages)
+        except llm_mod.LLMUnavailable as exc:
+            return {**info, "spec": base_draft, "drafter": "rules",
+                    "notice": f"AI draft unavailable: {exc} Showing the rule-based draft instead."}
+        try:
+            proposal = extract_json(reply)
+            spec = merge_proposal(proposal, base_draft, headers)
+            sample_problems = check_against_sample(ObjectSpec.model_validate(spec), check_rows)
+            if sample_problems:
+                raise ValueError("; ".join(sample_problems))
+        except ValidationError as exc:
+            problem = "; ".join(_errors(exc))
+        except (ValueError, KeyError, TypeError) as exc:
+            problem = str(exc)
+        else:
+            rationale = proposal.get("rationale") or []
+            if isinstance(rationale, str):
+                rationale = [rationale]
+            info["rationale"] = [str(r) for r in rationale if str(r).strip()][:8]
+            return {**info, "spec": spec, "drafter": "ai", "notice": None}
+        messages += [
+            {"role": "assistant", "content": reply},
+            {"role": "user", "content": f"That draft does not validate: {problem}. Reply with the corrected "
+                                        "JSON object only."},
+        ]
+    return {**info, "spec": base_draft, "drafter": "rules",
+            "notice": f"The AI draft did not validate after {MAX_TRIES} tries ({problem}). "
+                      "Showing the rule-based draft instead."}

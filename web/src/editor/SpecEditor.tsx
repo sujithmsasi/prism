@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { AlertTriangle, ArrowDown, ArrowUp, Check, CheckCircle2, FileCode2, GitCompare, KeyRound, Pencil, Play, Plus, Rocket, Save, ShieldCheck, Trash2, XCircle } from "lucide-react";
-import { api, type Draft, type DraftStatus, type FieldError, type ObjectSpec, type SchemaEvent, type SpecPreview } from "@/api";
+import { AlertTriangle, ArrowDown, ArrowUp, Check, CheckCircle2, FileCode2, GitCompare, KeyRound, Pencil, Play, Plus, Rocket, Save, ShieldCheck, Sparkles, Trash2, XCircle } from "lucide-react";
+import { api, type AiDraftInfo, type Draft, type DraftStatus, type FieldError, type ObjectSpec, type SchemaEvent, type SpecPreview } from "@/api";
 import { Callout, ErrorState, Mono, PageHeader, PageSkeleton } from "@/components/page";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -228,6 +228,8 @@ export function SpecEditor({ domain, object, event }: Props) {
         </Callout>
       )}
 
+      {record.ai && !isPublished && record.status !== "discarded" && <AiDraftPanel info={record.ai} />}
+
       {record.status === "draft" && !dirty && changeKind === "breaking" && (
         <Callout tone="bad" icon={<AlertTriangle />} title="Breaking change">
           <label className="mt-1 inline-flex cursor-pointer items-center gap-2">
@@ -400,7 +402,7 @@ export function SpecEditor({ domain, object, event }: Props) {
             </Section>
           </div>
 
-          <Section title="Tests" description="Generated tests come from the platform standard; business tests are rules in words for now.">
+          <Section title="Tests" description="Generated tests come from the platform standard. Business tests are conditions every row must meet (for example net_amount = gross_amount - fees); they run on every load, in staging.">
             <div className="flex flex-wrap gap-2">
               {GENERATED_TESTS.map((t) => {
                 const on = draft.tests.generated.includes(t);
@@ -528,6 +530,41 @@ export function SpecEditor({ domain, object, event }: Props) {
         </aside>
       </div>
     </div>
+  );
+}
+
+/** Shows why the AI drafted what it did, or why it fell back to the rule-based draft. */
+export function AiDraftPanel({ info }: { info: AiDraftInfo }) {
+  if (info.drafter !== "ai") {
+    return (
+      <Callout tone="warn" icon={<AlertTriangle />} title="AI draft not used: this is the rule-based draft">
+        {info.notice ?? "The AI drafter did not return a usable draft."}
+      </Callout>
+    );
+  }
+  return (
+    <Callout
+      tone="info"
+      icon={<Sparkles />}
+      title={
+        <span className="flex flex-wrap items-center gap-2">
+          Drafted with AI · review before approving
+          <Badge tone="outline" className="font-mono">{info.provider} · {info.model}</Badge>
+        </span>
+      }
+    >
+      <p>
+        The draft below validates against the spec model and was checked against the sample. Names, descriptions,
+        the key, patterns and tests are proposals: change anything, then save and approve.
+      </p>
+      {info.rationale.length > 0 && (
+        <ul className="mt-2 list-disc space-y-0.5 pl-5" aria-label="AI rationale">
+          {info.rationale.map((r, i) => (
+            <li key={i}>{r}</li>
+          ))}
+        </ul>
+      )}
+    </Callout>
   );
 }
 

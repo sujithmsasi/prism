@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any, Callable
 
+from prism.core.rules import NAMED_TESTS, RuleError, compile_rule, failing_rows
 from prism.core.spec import ObjectSpec
 from prism.core.staging import ParseIssue, key_hash
 
@@ -120,15 +121,44 @@ def _batch_balances_to_payout(spec: ObjectSpec, rows: list[dict[str, Any]]) -> t
 BUSINESS_TESTS: dict[str, Callable[[ObjectSpec, list[dict[str, Any]]], tuple[bool, str, list[str]]]] = {
     "batch_balances_to_payout": _batch_balances_to_payout,
 }
+assert set(BUSINESS_TESTS) == NAMED_TESTS
+
+
+def rule_checks(spec: ObjectSpec, rows: list[dict[str, Any]], layer: str = "staging") -> list[CheckResult]:
+    """Business tests written as row conditions (D30), run on this batch's typed rows.
+
+    An active rule blocks the load when a row breaks it; a rule marked to_confirm only warns.
+    A rule the engine cannot parse is reported as a warning instead of being skipped silently.
+    """
+    columns = {c.name for c in spec.columns}
+    results = []
+    for test in spec.tests.business:
+        if test.name in BUSINESS_TESTS:
+            continue  # named tests with their own code run on base
+        blocking = test.status == "active"
+        try:
+            rule = compile_rule(test.rule, columns)
+        except RuleError as exc:
+            results.append(CheckResult(test.name, layer, False,
+                                       f"rule is not a condition the engine can run ({exc}); fix it in the spec",
+                                       blocking=False))
+            continue
+        bad = failing_rows(rule, rows)
+        samples = [f"row {i}: " + ", ".join(f"{c}={rows[i - 1].get(c)!r}" for c in sorted(rule.columns))
+                   for i in bad[:SAMPLE]]
+        results.append(CheckResult(test.name, layer, not bad,
+                                   f"{len(rows) - len(bad)} of {len(rows)} rows meet: {test.rule}", samples,
+                                   blocking=blocking))
+    return results
 
 
 def business_checks(spec: ObjectSpec, rows: list[dict[str, Any]]) -> list[CheckResult]:
+    """Named business tests implemented in code (for example batch_balances_to_payout), run on base."""
     results = []
     for test in spec.tests.business:
         fn = BUSINESS_TESTS.get(test.name)
         if fn is None:
-            results.append(CheckResult(test.name, "base", True, "not implemented yet; skipped", blocking=False))
-            continue
+            continue  # row conditions run in staging (rule_checks)
         passed, detail, samples = fn(spec, rows)
         results.append(CheckResult(test.name, "base", passed, detail, samples, blocking=test.status == "active"))
     return results

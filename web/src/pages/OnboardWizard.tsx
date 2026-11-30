@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { Check, FileSpreadsheet, KeyRound, Rocket, ScanSearch, ShieldCheck, Sparkles, Upload, Wand2 } from "lucide-react";
-import { api, type Profile } from "@/api";
+import { api, type AiStatus, type Profile } from "@/api";
 import { Callout, ErrorState, Mono, PageHeader, PageSkeleton, StatCard } from "@/components/page";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -56,6 +57,7 @@ export function OnboardWizard({ domain }: { domain: string }) {
   const [error, setError] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
+  const ai = useQuery({ queryKey: ["ai-status"], queryFn: api.aiStatus });
 
   if (dom.error) return <ErrorState error={dom.error} />;
   if (!dom.data) return <PageSkeleton />;
@@ -79,12 +81,12 @@ export function OnboardWizard({ domain }: { domain: string }) {
   };
   const onFile = (file: File | undefined) => file && loadSample(() => api.uploadSample(file));
 
-  const createDraft = async () => {
+  const createDraft = async (useAi: boolean) => {
     if (!profile) return;
-    setBusy("draft");
+    setBusy(useAi ? "ai" : "draft");
     setError(null);
     try {
-      await api.onboard({ domain, system: sys, object: objectName, sample_id: profile.sample.id });
+      await api.onboard({ domain, system: sys, object: objectName, sample_id: profile.sample.id, use_ai: useAi });
       await queryClient.invalidateQueries();
       window.location.hash = href.edit(domain, objectName);
     } catch (e) {
@@ -101,7 +103,7 @@ export function OnboardWizard({ domain }: { domain: string }) {
       <PageHeader
         eyebrow={<>Onboard a source object · {domain}</>}
         title="Onboard a source object"
-        description="Upload a sample file. PRISM profiles it and drafts a spec by rules; you review it in the spec editor, approve and publish, then run it."
+        description="Upload a sample file. PRISM profiles it and drafts a spec with AI (or by rules); you review it in the spec editor, approve and publish, then run it."
       />
       <Stepper at={profile ? 1 : 0} />
       <ErrorState error={error} />
@@ -251,13 +253,13 @@ export function OnboardWizard({ domain }: { domain: string }) {
                   <span className="text-xs text-muted-foreground">You can change it in the editor.</span>
                 </div>
               </div>
-              <Callout tone="info" icon={<Wand2 />} title="Rule-based draft">
-                Names come from the headers, types from the profile, the key from the candidate key (marked required), and
-                the platform's generated tests are switched on. AI drafting plugs in here later.
-              </Callout>
-              <div className="flex justify-end">
-                <Button onClick={createDraft} disabled={busy !== null || !nameOk || taken}>
-                  <Wand2 /> {busy === "draft" ? "Drafting…" : "Generate draft and open the editor"}
+              <AiDraftChoice status={ai.data} />
+              <div className="flex flex-wrap justify-end gap-2">
+                <Button variant="outline" onClick={() => createDraft(false)} disabled={busy !== null || !nameOk || taken}>
+                  <Wand2 /> {busy === "draft" ? "Drafting…" : "Rule-based draft"}
+                </Button>
+                <Button onClick={() => createDraft(true)} disabled={busy !== null || !nameOk || taken}>
+                  <Sparkles /> {busy === "ai" ? "Drafting with AI… (up to a minute)" : "Draft with AI and open the editor"}
                 </Button>
               </div>
             </CardContent>
@@ -265,5 +267,25 @@ export function OnboardWizard({ domain }: { domain: string }) {
         </>
       )}
     </div>
+  );
+}
+
+/** Explains what Draft with AI sends and what happens when the AI cannot be reached. */
+export function AiDraftChoice({ status }: { status: AiStatus | undefined }) {
+  if (status && !status.available) {
+    return (
+      <Callout tone="warn" icon={<Sparkles />} title="AI drafting is not set up">
+        {status.reason} Draft with AI still works: it falls back to the rule-based draft and says so in the editor.
+      </Callout>
+    );
+  }
+  return (
+    <Callout tone="info" icon={<Sparkles />} title="Draft with AI">
+      {status ? <Mono>{status.model}</Mono> : "The configured model"} reads the profile and the first 15 sample rows
+      (nothing else leaves this machine) and proposes business names, descriptions, types, the key, required columns,
+      patterns and tests, with a short rationale. PRISM validates the draft and checks it against the whole sample
+      before the editor opens. If the call fails you get the rule-based draft (names from headers, types from the
+      profile, key from the candidate key) with a notice.
+    </Callout>
   );
 }
