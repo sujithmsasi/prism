@@ -21,6 +21,10 @@ class RunRequest(BaseModel):
     force: bool = False
 
 
+class RenameRequest(BaseModel):
+    new_name: str
+
+
 class OnboardRequest(BaseModel):
     domain: str
     system: str
@@ -244,6 +248,10 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
     @app.delete("/api/drafts/{draft_id}")
     def discard_draft(draft_id: str) -> dict[str, Any]:
         return lifecycle_call(catalog.discard_draft, draft_id)
+
+    @app.post("/api/objects/{domain}/{name}/rename")
+    def rename_object(domain: str, name: str, req: RenameRequest) -> dict[str, Any]:
+        return lifecycle_call(catalog.rename_object, domain, name, req.new_name)
 
     @app.get("/api/objects/{domain}/{name}/run-options")
     def run_options(domain: str, name: str) -> list[dict[str, str]]:

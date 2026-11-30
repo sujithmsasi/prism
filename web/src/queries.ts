@@ -52,8 +52,20 @@ function useInvalidateAll() {
 export function useRunNow(d: string, o: string) {
   const invalidate = useInvalidateAll();
   return useMutation({
-    mutationFn: (sample: string | null) => api.runNow(d, o, sample),
+    mutationFn: ({ sample, force = false }: { sample: string | null; force?: boolean }) =>
+      api.runNow(d, o, sample, force),
     onSettled: invalidate,
+  });
+}
+
+export function useRenameObject(d: string, o: string) {
+  const invalidate = useInvalidateAll();
+  return useMutation({
+    mutationFn: (newName: string) => api.renameObject(d, o, newName),
+    // Not awaited: the old name's page 404s on refetch and would unmount the caller before it navigates.
+    onSettled: () => {
+      void invalidate();
+    },
   });
 }
 

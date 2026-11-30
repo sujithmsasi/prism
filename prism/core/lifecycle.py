@@ -232,5 +232,34 @@ def discard_draft(settings: Settings, draft_id: str) -> dict[str, Any]:
         return _write(settings, draft)
 
 
+# Rename (D45) ------------------------------------------------------------------------------------
+
+def rename_store(settings: Settings, domain: str, old: str, new: str) -> None:
+    """Move an object's published versions and drafts to a new name, rewriting `object` in each."""
+    with _lock:
+        src, dst = _published_dir(settings, domain, old), _published_dir(settings, domain, new)
+        if dst.exists():
+            raise LifecycleError(f"{domain}.{new} already has published versions")
+        versions = published_versions(settings, domain, old)
+        if versions:
+            dst.mkdir(parents=True)
+            for v in versions:
+                spec = load_object_spec(v["path"]).model_copy(update={"object": new})
+                (dst / v["path"].name).write_text(dump_object_spec(spec), encoding="utf-8", newline="\n")
+                meta_path = v["path"].with_suffix(".json")
+                meta = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.exists() else {}
+                if v is versions[-1]:
+                    meta.setdefault("renamed", []).append({"from": old, "to": new, "by": approver_name(),
+                                                           "at": _now()})
+                (dst / meta_path.name).write_text(json.dumps(meta, indent=2), encoding="utf-8")
+            for path in src.iterdir():
+                path.unlink()
+            src.rmdir()
+        for draft in list_drafts(settings, domain, old):
+            draft["object"] = new
+            draft["spec"] = {**draft["spec"], "object": new}
+            _write(settings, draft)
+
+
 def load_published(path: Path) -> ObjectSpec:
     return load_object_spec(path)

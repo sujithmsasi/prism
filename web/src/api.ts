@@ -225,6 +225,9 @@ export interface Check {
 
 export interface Run extends RunBrief {
   checks: Check[];
+  spec_version?: number | null;
+  /** Set when the file was loaded before and this run reprocessed it (D44). */
+  reprocessed_from?: string | null;
   schema_change: { added: string[]; missing: string[]; reordered: boolean } | null;
 }
 
@@ -340,6 +343,20 @@ export interface ObjectDetail {
   yaml: string;
   versions: SpecVersion[];
   open_draft: Draft | null;
+  /** Whether the UI can rename this object, and why not (D45). */
+  rename?: RenameCheck;
+}
+
+export interface RenameCheck {
+  allowed: boolean;
+  reason: string | null;
+}
+
+export interface RenameResult {
+  domain: string;
+  old: string;
+  object: string;
+  tables_renamed: string[];
 }
 
 export interface SchemaEvent {
@@ -447,6 +464,11 @@ export const api = {
     request<{ results: Run[]; summary: ObjectSummary }>(`${obj(domain, name)}/runs`, {
       method: "POST",
       body: JSON.stringify({ sample, force }),
+    }),
+  renameObject: (domain: string, name: string, newName: string) =>
+    request<RenameResult>(`${obj(domain, name)}/rename`, {
+      method: "POST",
+      body: JSON.stringify({ new_name: newName }),
     }),
   schemaEvents: (domain: string, name: string) => request<SchemaEvent[]>(`${obj(domain, name)}/schema-events`),
   schemaEventDraft: (domain: string, name: string, batchId: string) =>
