@@ -155,6 +155,16 @@ class ObjectSpec(_Model):
             raise ValueError("key lists a column more than once")
         if not any(self.column(k).required for k in self.key):
             raise ValueError("at least one key column must be required")
+        from prism.core.rules import NAMED_TESTS, RuleError, compile_rule
+
+        for i, test in enumerate(self.tests.business):
+            if test.name in NAMED_TESTS:
+                continue
+            try:
+                compile_rule(test.rule, set(names))
+            except RuleError as exc:
+                raise ValueError(f"business test {test.name} (tests.business.{i}.rule): {exc}. Write it as a "
+                                 "condition every row must meet, for example net_amount = gross_amount - fees") from exc
         return self
 
     def column(self, name: str) -> Column:

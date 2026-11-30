@@ -8,7 +8,8 @@ from pathlib import Path
 from typing import Any
 
 from prism.connectors.file_csv import file_sha256, read_file
-from prism.core.checks import CheckResult, Reconciliation, base_checks, business_checks, staging_checks
+from prism.core.checks import (CheckResult, Reconciliation, base_checks, business_checks, rule_checks,
+                               staging_checks)
 from prism.core.config import Settings
 from prism.core.ledger import Ledger
 from prism.core.spec import ObjectSpec
@@ -90,6 +91,7 @@ def run_file(settings: Settings, spec: ObjectSpec, path: str | Path, engine, *, 
     typed = type_rows(spec, read.rows)
     result.rows["staging"] = engine.write_staging(spec, typed.rows)
     result.checks += staging_checks(spec, typed.rows, typed.issues)
+    result.checks += rule_checks(spec, typed.rows)
     if any(not c.passed and c.blocking for c in result.checks):
         return finish(TESTS_FAILED, "staging tests failed; nothing written to datalake or base")
 
