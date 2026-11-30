@@ -109,6 +109,11 @@ Save, approve, publish and discard work from the spec editor. Drafts are JSON fi
 Why: the person needs an end-to-end demo within a day on a Windows laptop. Writing into `specs/` or committing to the person's working branch (`local_git`, D12) would change their checkout during rehearsals; the local store needs no Git or database, and "Reset local data" returns to the committed baseline.
 Revisit: week 2 moves drafts and versions into the metadata database and adds `local_git` and `github_pr` approval as the plan describes.
 
+## D28. Onboarding wizard without AI
+Onboard a source object: pick the source system, upload a CSV (or use the synthetic payout sample from `data/synthetic/payouts.py`), see the profile, name the object, and generate a draft spec that opens in the spec editor; approve and publish make it version 1, and Run now lands the uploaded sample. Core profiles with the same parser staging uses (types, blanks, distinct counts, examples, a currency pattern) and picks the smallest set of filled, unique columns as the key. Uploads are CSV only, UTF-8, at most 20 MB, stored under `warehouse/_prism/samples/` and sent as the raw request body, so no multipart dependency is needed. Run now offers only the samples whose file names match the object's file pattern.
+Why: it completes the plan's demo story (onboard, review, publish, run) without the agent; the agent can later replace the rule-based drafter behind the same draft.
+Revisit: the size limit and how long samples are kept (open question); profile on more rows than the first 5,000 when files grow.
+
 ## Open
 - Where Spark runs (Docker or a cloud sandbox); the Spark/SDP engine follows the local engine (D19)
 - LLM provider on this machine (Anthropic API or Bedrock)

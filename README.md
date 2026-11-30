@@ -60,6 +60,7 @@ Demo path (about five minutes):
 5. Click "Review in spec editor": the new column is already added. Save draft, Approve, then Publish version 2.
 6. Click "Go to the object and run", run Sample 3 again: it loads, and Data shows `acquirer_reference`.
 7. Run Sample 4 (bad data): stopped at staging; the Tests tab lists the failing rows.
+8. Onboard a new object: click "Onboard a source object", then "Use the synthetic payout sample" (or upload a synthetic CSV). Review the profile, click "Generate draft and open the editor", Approve, Publish version 1, then "Go to the object and run" and Run now.
 
 "Reset local data" (the ⋯ menu) clears `landing/`, `warehouse/`, drafts and versions published from the UI, so the demo starts again from version 1.
 
