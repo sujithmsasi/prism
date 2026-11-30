@@ -7,9 +7,12 @@ import {
   Database,
   FolderTree,
   GitBranch,
+  History,
+  LayoutGrid,
   Laptop,
   Menu,
   Moon,
+  Plus,
   Search,
   Settings,
   Sparkles,
@@ -19,6 +22,7 @@ import {
 } from "lucide-react";
 import type { ConnectionStatus } from "@/api";
 import { CommandPalette } from "@/components/CommandPalette";
+import { UserMenu } from "@/components/UserMenu";
 import { ConnectorIcon, HealthDot } from "@/components/health";
 import { cn } from "@/lib/utils";
 import { useRecent } from "@/lib/recent";
@@ -183,6 +187,14 @@ function Sidebar({ route, activeSystem, onNavigate }: { route: Route; activeSyst
         <DomainSwitcher current={domain} />
       </div>
       <nav className="flex-1 space-y-6 overflow-y-auto px-3 py-4" aria-label="Catalog">
+        <div className="space-y-0.5">
+          <NavItem href={href.home()} icon={<LayoutGrid />} active={route.page === "home" || route.page === "new-domain"}>
+            All domains
+          </NavItem>
+          <NavItem href={href.activity()} icon={<History />} active={route.page === "activity"}>
+            Activity log
+          </NavItem>
+        </div>
         <div>
           <SectionLabel>Source systems</SectionLabel>
           <div className="space-y-0.5">
@@ -229,6 +241,9 @@ function Sidebar({ route, activeSystem, onNavigate }: { route: Route; activeSyst
         <div>
           <SectionLabel>Build</SectionLabel>
           <div className="space-y-0.5">
+            <NavItem icon={<Plus />} href={href.newDomain()} active={route.page === "new-domain"}>
+              New domain
+            </NavItem>
             <NavItem icon={<Upload />} href={domain ? href.onboard(domain) : undefined} active={route.page === "onboard"} disabled={!domain}>
               Onboard a source
             </NavItem>
@@ -369,6 +384,7 @@ export function AppShell({
           </Button>
           <AiStatusPill className="hidden sm:inline-flex" />
           <ThemeMenu />
+          <UserMenu />
         </header>
         <main className="mx-auto max-w-[1440px] px-4 py-6 sm:px-6 lg:px-8">{children}</main>
       </div>

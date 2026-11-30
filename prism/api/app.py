@@ -5,12 +5,21 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse
+from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from prism.core import aws_profiles, catalog, navigation, onboard, settings_store
+from prism.core import (
+    activity,
+    auth,
+    aws_profiles,
+    catalog,
+    navigation,
+    onboard,
+    settings_store,
+)
+from prism.core import domains as domain_ops
 from prism.core.config import Settings, load_settings
 from prism.core.lifecycle import LifecycleError
 from prism.core.spec_io import json_schema
@@ -66,6 +75,15 @@ class SsoLogin(BaseModel):
     profile: str
 
 
+class SignIn(BaseModel):
+    username: str
+    password: str
+
+
+class DomainCreate(BaseModel):
+    spec: dict[str, Any]
+
+
 def _not_found(exc: catalog.NotFound) -> HTTPException:
     return HTTPException(status_code=404, detail=str(exc))
 
@@ -79,6 +97,82 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
             return catalog.load_object(settings, domain, name)
         except catalog.NotFound as exc:
             raise _not_found(exc) from exc
+
+    # Demo sign-in (D47): every request carries the signed-in user, if any, so drafts name their author.
+    # Only with auth.enforce_api does the API refuse requests without a session.
+    @app.middleware("http")
+    async def session_user(request: Request, call_next):
+        user = auth.user_from_token(settings, request.cookies.get(auth.COOKIE))
+        path = request.url.path
+        if (user is None and path.startswith("/api/") and not path.startswith("/api/auth/")
+                and path != "/api/health"):
+            cfg = auth.load_config(settings)
+            if cfg.enabled and cfg.enforce_api:
+                return JSONResponse({"detail": "Sign in first"}, status_code=401)
+        token = auth.current_user.set(user)
+        try:
+            return await call_next(request)
+        finally:
+            auth.current_user.reset(token)
+
+    @app.get("/api/auth/config")
+    def auth_config() -> dict[str, Any]:
+        return auth.public_config(settings)
+
+    @app.post("/api/auth/login")
+    def sign_in(req: SignIn, response: Response) -> dict[str, Any]:
+        try:
+            user, token = auth.sign_in(settings, req.username, req.password)
+        except auth.AuthError as exc:
+            raise HTTPException(status_code=401, detail=str(exc)) from exc
+        hours = auth.load_config(settings).session_hours
+        response.set_cookie(auth.COOKIE, token, max_age=int(hours * 3600), httponly=True, samesite="lax", path="/")
+        activity.record(settings, "sign_in", user["name"], f"{user['name']} signed in", role=user["role"])
+        return {"user": user}
+
+    @app.get("/api/auth/me")
+    def me(request: Request) -> dict[str, Any]:
+        cfg = auth.load_config(settings)
+        user = auth.user_from_token(settings, request.cookies.get(auth.COOKIE))
+        if cfg.enabled and user is None:
+            raise HTTPException(status_code=401, detail="Not signed in")
+        return {"enabled": cfg.enabled, "user": user}
+
+    @app.post("/api/auth/logout")
+    def sign_out(request: Request, response: Response) -> dict[str, str]:
+        user = auth.user_from_token(settings, request.cookies.get(auth.COOKIE))
+        response.delete_cookie(auth.COOKIE, path="/")
+        if user:
+            activity.record(settings, "sign_out", user["name"], f"{user['name']} signed out")
+        return {"status": "signed_out"}
+
+    @app.get("/api/portfolio")
+    def portfolio() -> list[dict[str, Any]]:
+        return domain_ops.portfolio(settings)
+
+    @app.post("/api/domains/preview")
+    def domain_preview(req: DomainCreate) -> dict[str, Any]:
+        return domain_ops.preview(settings, req.spec)
+
+    @app.post("/api/domains")
+    def create_domain(req: DomainCreate) -> dict[str, Any]:
+        try:
+            return domain_ops.create(settings, req.spec, auth.actor_name())
+        except domain_ops.DomainError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.delete("/api/domains/{domain}")
+    def delete_domain(domain: str) -> dict[str, Any]:
+        try:
+            return domain_ops.delete(settings, domain, auth.actor_name())
+        except catalog.NotFound as exc:
+            raise _not_found(exc) from exc
+        except domain_ops.DomainError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @app.get("/api/activity")
+    def activity_feed(limit: int = 100, kind: str | None = None) -> list[dict[str, Any]]:
+        return activity.feed(settings, max(1, min(limit, 500)), kind)
 
     @app.get("/api/health")
     def health() -> dict[str, str]:

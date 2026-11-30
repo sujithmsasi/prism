@@ -46,8 +46,10 @@ def _now() -> str:
 
 
 def approver_name() -> str:
-    """No logins in the prototype: the display name comes from an env var (plan, open decisions)."""
-    return os.environ.get("PRISM_APPROVER", "").strip() or "local user"
+    """The signed-in user's display name (D47), else an env var, else "local user"."""
+    from prism.core.auth import actor_name
+
+    return actor_name() or os.environ.get("PRISM_APPROVER", "").strip() or "local user"
 
 
 # Published store ---------------------------------------------------------------------------------

@@ -19,7 +19,7 @@ from typing import Any, Iterator
 
 from pydantic import ValidationError
 
-from prism.core import lifecycle, onboard
+from prism.core import domain_store, lifecycle, onboard
 from prism.core.config import Settings
 from prism.core.ledger import Ledger
 from prism.core.spec import DomainSpec, ObjectSpec
@@ -71,19 +71,19 @@ def engine_session(settings: Settings) -> Iterator[Any]:
 # Specs on disk -----------------------------------------------------------------------------------
 
 def list_domains(settings: Settings) -> list[dict[str, Any]]:
+    """Repo domains and domains created from the UI (D46)."""
     out = []
-    if not settings.specs.exists():
-        return out
-    for path in sorted(settings.specs.glob(f"*/{DOMAIN_FILE}")):
+    for name, path in domain_store.domain_files(settings).items():
         spec = load_domain_spec(path)
         objects = list(_object_paths(settings, spec.domain))
-        out.append({**spec.model_dump(mode="json"), "object_count": len(objects), "objects": objects})
+        out.append({**spec.model_dump(mode="json"), "object_count": len(objects), "objects": objects,
+                    "origin": domain_store.origin(settings, name)})
     return out
 
 
 def load_domain(settings: Settings, domain: str) -> DomainSpec:
-    path = settings.specs / domain / DOMAIN_FILE
-    if not _safe_name(domain) or not path.exists():
+    path = domain_store.domain_files(settings).get(domain) if _safe_name(domain) else None
+    if path is None:
         raise NotFound(f"domain {domain!r} not found")
     return load_domain_spec(path)
 
