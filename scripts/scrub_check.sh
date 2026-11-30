@@ -6,7 +6,7 @@ set -uo pipefail
 
 fail=0
 self="scrub_check.sh"
-skip_dirs=(--exclude-dir=.git --exclude-dir=node_modules --exclude-dir=.venv --exclude-dir=warehouse --exclude-dir=landing --exclude-dir=out)
+skip_dirs=(--exclude-dir=.git --exclude-dir=node_modules --exclude-dir=.venv --exclude-dir=warehouse --exclude-dir=landing --exclude-dir=out --exclude-dir=dist)
 
 echo "== Secrets"
 if command -v gitleaks >/dev/null 2>&1; then

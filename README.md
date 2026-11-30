@@ -36,9 +36,25 @@ python -m prism demo
 3. a batch with an extra column stops before staging and records a schema event;
 4. a batch with a bad currency and a missing batch number stops at staging with the failing rows listed.
 
-Other commands: `python -m prism validate`, `fmt [--check]`, `schema`, `generate`, `land <file>`, `run [files] [--force]`, `show --layer base --limit 10`.
+Other commands: `python -m prism validate`, `fmt [--check]`, `schema`, `generate`, `land <file>`, `run [files] [--force]`, `show --layer base --limit 10`, `serve`.
 
 Settings come from `config.yaml` if present, otherwise `config.example.yaml`. Landing column names are set there under `landing_columns`.
+
+## The UI demo
+Needs Node.js 20 or newer as well (for building the React app once). From the repo folder, with the virtual environment active:
+
+Windows (PowerShell):
+```powershell
+python -m pip install -e ".[dev]"     # adds fastapi and uvicorn
+cd web; npm ci; npm run build; cd ..
+python -m prism serve                 # then open http://127.0.0.1:8000
+```
+
+macOS or Linux: `make setup web-setup web-build serve`.
+
+On the object page, pick a sample file and press Run now; try them in order (clean, re-sent, extra column, bad data) to see a load, duplicate skipping, a flagged schema change and failing tests. "Review the change in the spec editor" opens the form editor with the new column added and a live YAML diff. Reset local data clears `landing/` and `warehouse/`.
+
+For UI development, run `python -m prism serve` in one terminal and `cd web; npm run dev` in another, then open http://localhost:5173 (Vite proxies `/api` to port 8000). UI tests: `cd web; npm test`.
 
 ## Full setup (from week 2)
 ```bash
@@ -53,7 +69,7 @@ make test
 prism/core/             spec models, compiler, metadata repo, test generator
 prism/connectors/       file_csv
 prism/engine/           engines: local Iceberg (PyIceberg) now, Spark Declarative Pipelines next
-prism/api/              FastAPI (thin)
+prism/api/              FastAPI (thin); serves the built UI too
 prism/mcp/              MCP server (thin)
 prism/agents/onboard/   onboard agent and skill loader
 web/                    React app
