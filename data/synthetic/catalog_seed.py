@@ -164,6 +164,7 @@ def build() -> dict[Path, str]:
     out: dict[Path, str] = {}
 
     def add(system: str, data: dict[str, Any]) -> None:
+        data.setdefault("base", {"enabled": True})  # seeded objects keep their 1:1 base table (D71, D74)
         out[SPECS / system / f"{data['object']}.yaml"] = dump_object_spec(ObjectSpec.model_validate(data))
 
     for schema, tables in JDBC_TABLES.items():

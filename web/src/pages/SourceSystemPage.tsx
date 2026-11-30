@@ -8,10 +8,11 @@ import {
   type ColumnDef,
   type SortingState,
 } from "@tanstack/react-table";
-import { ArrowDown, ArrowUp, ArrowUpDown, Boxes, FolderTree, KeyRound, MapPin, Search, User, X } from "lucide-react";
+import { ArrowDown, ArrowUp, ArrowUpDown, Boxes, FolderTree, KeyRound, MapPin, PencilLine, Search, User, X } from "lucide-react";
 import type { Health, ObjectSummary } from "@/api";
 import { ConnectorIcon, HEALTH, HealthDot, RUNNABLE_CONNECTORS, connectorLabel } from "@/components/health";
 import { EmptyState, ErrorState, Meta, Mono, PageHeader, PageSkeleton } from "@/components/page";
+import { RenameSystem } from "@/components/RenameSystem";
 import { RunStatusBadge } from "@/components/status";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -219,6 +220,7 @@ export function ObjectsGrid({ domain, connector, objects }: { domain: string; co
 export function SourceSystemPage({ domain, system, tab, query }: { domain: string; system: string; tab: string; query: URLSearchParams }) {
   const { data, error, isLoading } = useSourceSystem(domain, system);
   const [filters, setFilters] = useState<ObjectFilters>(() => filtersFrom(query));
+  const [renaming, setRenaming] = useState(false);
   const isDb = data?.system.connector === "jdbc";
   const active = (TABS as readonly string[]).includes(tab) && (tab !== "database" || isDb || !data) ? tab : "objects";
 
@@ -265,7 +267,24 @@ export function SourceSystemPage({ domain, system, tab, query }: { domain: strin
             {groups.length > 0 && <Meta icon={<FolderTree />} label="Groups">{groups.length}</Meta>}
           </>
         }
+        actions={
+          <Button variant="outline" onClick={() => setRenaming(true)}>
+            <PencilLine /> Rename system
+          </Button>
+        }
       />
+      {renaming && (
+        <RenameSystem
+          domain={domain}
+          system={s.name}
+          check={data.rename}
+          onCancel={() => setRenaming(false)}
+          onRenamed={(name) => {
+            setRenaming(false);
+            window.location.hash = href.system(domain, name);
+          }}
+        />
+      )}
 
       {!RUNNABLE_CONNECTORS.includes(s.connector) && (
         <div className="rounded-lg border border-primary/25 bg-info-soft px-4 py-2.5 text-sm">

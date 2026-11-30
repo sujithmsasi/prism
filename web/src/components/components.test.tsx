@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ChecksTable } from "./ChecksTable";
 import { PipelineStrip } from "./PipelineStrip";
+import { RenameSystem } from "./RenameSystem";
 import { DomainHome } from "../pages/DomainHome";
 import type { Check, DomainPage } from "../api";
 
@@ -131,5 +132,23 @@ describe("Onboarding stepper", () => {
     expect(container.querySelectorAll("li")).toHaveLength(6);
     expect(container.querySelector(".text-success")?.textContent).toContain("Source type");
     expect(container.querySelector(".text-primary")?.textContent).toContain("Source details");
+  });
+});
+
+
+describe("RenameSystem", () => {
+  it("explains why a repo system cannot be renamed here", () => {
+    render(<RenameSystem domain="fin" system="adyen" check={{ allowed: false, reason: "Rename it there in a pull request." }} onCancel={() => {}} onRenamed={() => {}} />);
+    expect(screen.getByText("This source system cannot be renamed here")).toBeTruthy();
+    expect(screen.getByText(/pull request/)).toBeTruthy();
+  });
+  it("asks for a snake_case name and enables Rename only for a new valid one", () => {
+    render(<RenameSystem domain="fin" system="payments_db" check={{ allowed: true, reason: null }} onCancel={() => {}} onRenamed={() => {}} />);
+    const button = screen.getByRole("button", { name: "Rename" }) as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText("New source system name"), { target: { value: "card_payments" } });
+    expect(button.disabled).toBe(false);
+    fireEvent.change(screen.getByLabelText("New source system name"), { target: { value: "Card Payments" } });
+    expect(button.disabled).toBe(true);
   });
 });

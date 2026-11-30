@@ -142,3 +142,96 @@ def _tables(settings: Settings, domain: str, names: dict[str, str]) -> list[str]
     if state:
         state_path.write_text(json.dumps(state, indent=2), encoding="utf-8")
     return done
+
+
+# Renaming a source system from the UI (D75) ------------------------------------------------------------
+
+def rename_check(settings: Settings, domain: str, system: str) -> dict[str, Any]:
+    """Whether the UI can rename this source system, and why not when it cannot."""
+    from prism.core import catalog, domain_store, local_systems
+
+    dom = catalog.load_domain(settings, domain)
+    if system not in {s.name for s in dom.source_systems}:
+        raise catalog.NotFound(f"source system {domain}.{system} not found")
+    in_local = system in {s.name for s in local_systems.load(settings, domain)}
+    repo = domain_store.origin(settings, domain) == "repo"
+    if repo and not in_local:
+        return {"allowed": False,
+                "reason": "This source system is defined in the repo (specs/<domain>/_domain.yaml), with its objects' "
+                          "spec files. Rename it there in a pull request, so the specs and their history move together."}
+    repo_objects = [o for o in _objects_of(settings, domain, system) if o in catalog.baseline_paths(settings, domain)]
+    if repo_objects:
+        return {"allowed": False, "reason": f"Objects in specs/ use this system: {', '.join(repo_objects)}. "
+                                            "Rename it there in a pull request."}
+    return {"allowed": True, "reason": None}
+
+
+def _objects_of(settings: Settings, domain: str, system: str) -> list[str]:
+    from prism.core import catalog
+
+    return [s.object for s in catalog.live_specs(settings, domain) if s.source.system == system]
+
+
+def rename_system(settings: Settings, domain: str, old: str, new: str) -> dict[str, Any]:
+    """Rename a source system added from the UI, and move what carries its name: the system entry, its objects'
+    published specs and drafts (source.system, landing locations), landing folders, local tables (the table name
+    holds the system), loaded-file records, runs, run-control keys and jdbc watermarks. The connection setting
+    in .env keeps its name. Spark tables cannot be renamed in the local Hadoop catalog: they are dropped and the
+    next Spark run rebuilds them (Reprocess); their load state is cleared."""
+    from prism.core import catalog, domain_store, jdbc_source, lifecycle, local_systems
+    from prism.core.ledger import Ledger
+    from prism.core.run_control import RunControl, object_key
+    from prism.core.spec import method_only_name
+    from prism.engine.spark_iceberg import drop_spark_tables
+
+    new = (new or "").strip()
+    if not re.fullmatch(r"[a-z][a-z0-9_]*", new):
+        raise lifecycle.LifecycleError("system name must be snake_case (lowercase letters, digits, underscores)")
+    if new == old:
+        raise lifecycle.LifecycleError("the new name is the same as the current one")
+    dom = catalog.load_domain(settings, domain)
+    if new in {s.name for s in dom.source_systems}:
+        raise lifecycle.LifecycleError(f"{domain} already has a source system named {new}")
+    if method_only_name(new):
+        raise lifecycle.LifecycleError(method_only_name(new))
+    check = rename_check(settings, domain, old)
+    if not check["allowed"]:
+        raise lifecycle.LifecycleError(check["reason"])
+
+    names = {old: new}
+    before = [s for s in catalog.live_specs(settings, domain) if s.source.system == old]
+    with catalog._run_lock:
+        # The system entry: in the UI-added systems file, or in a domain created from the UI
+        if old in {s.name for s in local_systems.load(settings, domain)}:
+            systems = local_systems.load(settings, domain)
+            path = local_systems._path(settings, domain)
+            data = [_swap((s.model_copy(update={"name": new}) if s.name == old else s).model_dump(
+                mode="json", exclude_none=True), domain, names) for s in systems]
+            import yaml
+
+            path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8", newline="\n")
+        else:
+            path = domain_store.local_domain_files(settings)[domain]
+            text = path.read_text(encoding="utf-8").replace(f"landing/{domain}/{old}/", f"landing/{domain}/{new}/")
+            path.write_text(re.sub(rf"(^\s*-?\s*name:\s*){re.escape(old)}\s*$", rf"\g<1>{new}", text, flags=re.M),
+                            encoding="utf-8", newline="\n")
+        moved = _stored_specs(settings, domain, names) + _landing(settings, domain, names)
+        ledger, rc = Ledger(settings.warehouse), RunControl(settings.warehouse)
+        state_path = jdbc_source._state_path(settings)
+        state = json.loads(state_path.read_text(encoding="utf-8")) if state_path.exists() else {}
+        tables: dict[str, list[str]] = {}
+        with catalog.engine_session(settings, "local") as engine:
+            for spec in before:
+                after = spec.model_copy(update={"source": spec.source.model_copy(update={"system": new})})
+                old_t, new_t = spec.table_name, after.table_name
+                tables[spec.object] = engine.rename_tables(old_t, new_t) if old_t != new_t else []
+                drop_spark_tables(settings, old_t)
+                ledger.rename_object(spec.object, spec.object, old_t, new_t)
+                ledger.forget_spark_files(old_t)
+                rc.rename_key(object_key(spec), object_key(after))
+                if old_t in state:
+                    state[new_t] = state.pop(old_t)
+        if state_path.exists():
+            state_path.write_text(json.dumps(state, indent=2, default=str), encoding="utf-8")
+    return {"domain": domain, "old": old, "system": new, "objects": [s.object for s in before],
+            "tables_renamed": tables, "moved": moved}

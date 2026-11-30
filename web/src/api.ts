@@ -134,6 +134,8 @@ export interface SourceSystemPage {
   objects: ObjectSummary[];
   drafts: AttentionItem[];
   runs: (RunBrief & { object: string })[];
+  /** Whether the UI can rename this system, and why not (D75). */
+  rename?: RenameCheck;
 }
 
 export interface SearchHit {
@@ -836,6 +838,11 @@ export const api = {
   runLogSaved: (domain: string, name: string, batchId: string) =>
     request<{ batch_id: string; lines: LogLine[]; saved: boolean }>(`${obj(domain, name)}/runs/${batchId}/log`),
   engines: () => request<EngineOption[]>("/api/engines"),
+  renameSystem: (domain: string, system: string, newName: string) =>
+    request<{ system: string; objects: string[] }>(`/api/domains/${domain}/systems/${system}/rename`, {
+      method: "POST",
+      body: JSON.stringify({ new_name: newName }),
+    }),
   deleteObject: (domain: string, name: string) =>
     request<{ object: string; tables_dropped: Record<string, string[]>; drafts_discarded: number }>(obj(domain, name), {
       method: "DELETE",
