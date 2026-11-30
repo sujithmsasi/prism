@@ -12,6 +12,7 @@ dependencies = [
   "fastapi>=0.115,<1",
   "uvicorn>=0.30,<1",
   "duckdb>=1.1",                         # local engine for model SQL (D51)
+  "sqlglot>=25",                         # formats model SQL so people can read it (D54)
 ]
 
 [project.optional-dependencies]

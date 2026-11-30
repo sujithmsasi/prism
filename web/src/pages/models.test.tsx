@@ -107,15 +107,16 @@ describe("models pages", () => {
     expect(screen.getByText("In repo")).toBeTruthy();
   });
 
-  it("builds a new model: add inputs, suggest, preview with warnings and tests", async () => {
+  it("walks the wizard: target, inputs, suggest, verify with tests and a data popup, review columns", async () => {
     const suggested = mapped();
     const fetchMock = mockFetch({
       "GET /api/domains/d/model-inputs": { objects: [LINE, ACCT], models: [] },
       "POST /api/domains/d/models/suggest": { spec: suggested, notes: ["gl_account joins on gjl.account_id = ga.account_id."] },
       "POST /api/domains/d/models/preview": {
-        ok: true, errors: [], error: null, sql: "SELECT 1", row_count: 2,
+        ok: true, errors: [], error: null, sql: "SELECT\n  gjl.journal_id\nFROM gjl", row_count: 2,
         inputs: [{ alias: "gjl", ref: "gl_journal_line", kind: "object", rows: 2, source: "synthetic", columns: ["journal_id"] }],
         columns: [{ name: "journal_id", type: "int32" }], rows: [{ journal_id: 1 }, { journal_id: 2 }],
+        target_columns: [{ name: "journal_id", type: "int", description: "Journal entry id" }],
         warnings: [{ kind: "unmatched", input: "ga", message: "1 of 2 rows find no match in ga." }],
         tests: [{ name: "key_unique", kind: "generated", status: "passed", failed_rows: 0, message: "key is unique", samples: [] }],
       },
@@ -123,17 +124,33 @@ describe("models pages", () => {
       "GET /api/settings/llm/status": { state: "not_set_up" },
     });
     wrap(<ModelDesigner domain="d" model="new" />);
+    const next = () => screen.getByRole("button", { name: /^Next/ }) as HTMLButtonElement;
+    expect(next().disabled).toBe(true);
     fireEvent.change(screen.getByLabelText("Model name"), { target: { value: "m1" } });
+    fireEvent.click(next());
+    expect(next().disabled).toBe(true); // no inputs yet
     fireEvent.click(await screen.findByLabelText("Add gl_journal_line"));
     fireEvent.click(await screen.findByLabelText("Add gl_account"));
     expect(screen.getAllByText("primary").length).toBe(1);
+    fireEvent.click(next());
     fireEvent.click(screen.getByText("Suggest joins and columns"));
     expect(await screen.findByText("gl_account joins on gjl.account_id = ga.account_id.")).toBeTruthy();
-    expect(await screen.findByText("1 of 2 rows find no match in ga.")).toBeTruthy();
-    expect(screen.getByText("key is unique")).toBeTruthy();
-    expect(screen.getByText("output 2 rows")).toBeTruthy();
     const suggestCall = fetchMock.mock.calls.find(([u]) => String(u).includes("/suggest"));
     expect(JSON.parse(String(suggestCall?.[1]?.body)).inputs.map((i: { ref: string }) => i.ref)).toEqual(["gl_journal_line", "gl_account"]);
+    fireEvent.click(next()); // Verify runs the preview by itself
+    expect(await screen.findByText("1 of 2 rows find no match in ga.")).toBeTruthy();
+    expect(screen.getByText("key is unique")).toBeTruthy();
+    expect(screen.getByText("1 of 1")).toBeTruthy();
     await waitFor(() => expect(screen.getByLabelText("Key columns")).toHaveProperty("value", "journal_id, account_name"));
+    fireEvent.click(screen.getByText("View output data"));
+    const dialog = screen.getByRole("dialog");
+    expect(dialog.textContent).toContain("first 2 of 2 rows");
+    fireEvent.click(screen.getByLabelText("Close"));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    fireEvent.click(next());
+    expect(await screen.findByText("Target columns (1)")).toBeTruthy();
+    expect(screen.getByText("Journal entry id")).toBeTruthy();
+    fireEvent.click(screen.getAllByText("View SQL")[0]);
+    expect(screen.getByRole("dialog").textContent).toContain("FROM gjl");
   });
 });

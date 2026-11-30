@@ -19,7 +19,7 @@ from pydantic import ValidationError
 from prism.core import catalog, llm as llm_mod, modelling
 from prism.core.ai_draft import extract_json
 from prism.core.config import Settings
-from prism.core.model_spec import ModelInput
+from prism.core.model_spec import ModelInput, format_sql
 
 SKILLS_DIR = Path(__file__).with_name("model_skills")
 MAX_TRIES = 3
@@ -95,7 +95,7 @@ def _inputs_for_prompt(settings: Settings, domain: str, inputs: list[ModelInput]
 
 
 def _spec_from(proposal: dict[str, Any], base: dict[str, Any], skill: dict[str, Any], prompt: str) -> dict[str, Any]:
-    sql = str(proposal.get("sql") or "").strip()
+    sql = format_sql(str(proposal.get("sql") or "").strip().rstrip(";"))
     key = proposal.get("key") or []
     if not sql:
         raise ValueError("the reply has no sql")

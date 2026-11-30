@@ -26,6 +26,7 @@ from prism.core import (
 from prism.core import domains as domain_ops
 from prism.core.config import Settings, load_settings
 from prism.core.lifecycle import LifecycleError
+from prism.core.model_spec import format_sql
 from prism.core.spec_io import json_schema
 
 
@@ -133,6 +134,10 @@ class TableImport(BaseModel):
 
 class ModelBody(BaseModel):
     spec: dict[str, Any]
+
+
+class SqlText(BaseModel):
+    sql: str
 
 
 class ModelInputs(BaseModel):
@@ -553,6 +558,10 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
             raise HTTPException(status_code=422, detail=modelling.validation_errors(exc)) from exc
         except modelling.ModelError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @app.post("/api/models/format-sql")
+    def model_format_sql(req: SqlText) -> dict[str, str]:
+        return {"sql": format_sql(req.sql)}
 
     @app.get("/api/model-skills")
     def model_skills() -> list[dict[str, Any]]:
