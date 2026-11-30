@@ -60,7 +60,7 @@ def test_spec_preview(client):
 
 def test_reset(client, settings):
     client.post(BASE + "/runs", json={"sample": "clean"})
-    assert client.post("/api/local/reset").json() == {"status": "reset"}
+    assert client.post("/api/local/reset").json() == {"status": "reset", "left": []}
     assert not settings.warehouse.exists()
 
 

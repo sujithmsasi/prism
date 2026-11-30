@@ -28,6 +28,16 @@ describe("ChecksTable", () => {
 });
 
 describe("PipelineStrip", () => {
+  it("ends at the datalake for an object without a 1:1 base table", () => {
+    render(
+      <PipelineStrip
+        withBase={false}
+        run={{ batch_id: "b", file: "f.csv", status: "succeeded", message: "", started: "", finished: "", rows: { file: 4, staging: 4, datalake: 4 } }}
+      />,
+    );
+    expect(screen.queryByText("Base")).toBeNull();
+    expect(screen.getByText("Datalake")).toBeTruthy();
+  });
   it("marks the layer where a run stopped", () => {
     const { container } = render(
       <PipelineStrip

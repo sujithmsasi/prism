@@ -169,6 +169,15 @@ class RunControl:
             db.execute("INSERT OR IGNORE INTO staging_rejected VALUES (?, ?, ?, ?)",
                        (object_id, engine, snapshot_id, batch_id))
 
+    def forget_object(self, key: str) -> None:
+        """An object was deleted (D72): drop its load state and rejected snapshots, so an object onboarded again
+        under the same name starts clean. The registry row and run history stay (object ids are never reused)."""
+        with self._db() as db:
+            row = db.execute("SELECT object_id FROM object_registry WHERE object_key = ?", (key,)).fetchone()
+            if row:
+                db.execute("DELETE FROM load_state WHERE object_id = ?", (row["object_id"],))
+                db.execute("DELETE FROM staging_rejected WHERE object_id = ?", (row["object_id"],))
+
     def rejected_snapshots(self, object_id: str, engine: str) -> set[int]:
         with self._db() as db:
             rows = db.execute("SELECT snapshot_id FROM staging_rejected WHERE object_id = ? AND engine = ?",

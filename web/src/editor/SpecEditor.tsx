@@ -14,14 +14,17 @@ import { href } from "@/router";
 import {
   GENERATED_TESTS,
   TYPES,
+  addBusinessTest,
   addColumn,
   blankToNull,
   describeLoc,
   errorsAt,
   moveKey,
+  removeBusinessTest,
   removeColumn,
   toggleGenerated,
   toggleKey,
+  updateBusinessTest,
   updateColumn,
 } from "./model";
 
@@ -593,21 +596,34 @@ export function SpecEditor({ domain, object, event }: Props) {
               </div>
             </Section>
 
-            <Section title="Base" description="How rows are kept in the base table.">
-              <div className="grid gap-4 sm:grid-cols-2">
-                <Field label="History" errors={errorsAt(errors, ["base", "history"])}>
-                  <NativeSelect value={draft.base.history} onChange={(e) => set({ ...draft, base: { ...draft.base, history: e.target.value } })}>
-                    <option value="scd1">SCD1 (keep latest)</option>
-                    <option value="scd2">SCD2 (keep history)</option>
-                  </NativeSelect>
-                </Field>
-                <Field label="Dedupe" errors={errorsAt(errors, ["base", "dedupe"])}>
-                  <NativeSelect value={draft.base.dedupe} onChange={(e) => set({ ...draft, base: { ...draft.base, dedupe: e.target.value } })}>
-                    <option value="exact_duplicates">Skip exact duplicates</option>
-                    <option value="none">None</option>
-                  </NativeSelect>
-                </Field>
-              </div>
+            <Section
+              title="1:1 base table"
+              description="Onboarding ends at the datalake. Base tables are normally built on the Models page; tick this only to also keep a base table that mirrors the datalake one to one."
+            >
+              <label className="inline-flex cursor-pointer items-center gap-2 text-sm">
+                <Checkbox
+                  aria-label="Also keep a 1:1 base table"
+                  checked={draft.base.enabled !== false}
+                  onChange={(e) => set({ ...draft, base: { ...draft.base, enabled: e.target.checked } })}
+                />
+                Also keep a 1:1 base table
+              </label>
+              {draft.base.enabled !== false && (
+                <div className="mt-3 grid gap-4 sm:grid-cols-2">
+                  <Field label="History" errors={errorsAt(errors, ["base", "history"])}>
+                    <NativeSelect value={draft.base.history} onChange={(e) => set({ ...draft, base: { ...draft.base, history: e.target.value } })}>
+                      <option value="scd1">SCD1 (keep latest)</option>
+                      <option value="scd2">SCD2 (keep history)</option>
+                    </NativeSelect>
+                  </Field>
+                  <Field label="Dedupe" errors={errorsAt(errors, ["base", "dedupe"])}>
+                    <NativeSelect value={draft.base.dedupe} onChange={(e) => set({ ...draft, base: { ...draft.base, dedupe: e.target.value } })}>
+                      <option value="exact_duplicates">Skip exact duplicates</option>
+                      <option value="none">None</option>
+                    </NativeSelect>
+                  </Field>
+                </div>
+              )}
             </Section>
           </div>
 
@@ -631,30 +647,42 @@ export function SpecEditor({ domain, object, event }: Props) {
             </div>
             {draft.tests.business.map((b, i) => (
               <div key={i} className="mt-4 space-y-2 rounded-lg border bg-muted/30 p-3">
-                <div className="flex items-center justify-between">
-                  <Mono>{b.name}</Mono>
-                  <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-muted-foreground">
-                    <Checkbox
-                      checked={b.status === "to_confirm"}
-                      onChange={(e) => {
-                        const status: "active" | "to_confirm" = e.target.checked ? "to_confirm" : "active";
-                        const business = draft.tests.business.map((x, j) => (j === i ? { ...x, status } : x));
-                        set({ ...draft, tests: { ...draft.tests, business } });
-                      }}
-                    />
-                    To confirm (warns instead of failing)
-                  </label>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <Input
+                    aria-label={`Business test ${i + 1} name`}
+                    className="h-8 max-w-xs font-mono text-xs"
+                    value={b.name}
+                    onChange={(e) => set(updateBusinessTest(draft, i, { name: e.target.value }))}
+                  />
+                  <div className="flex items-center gap-3">
+                    <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-muted-foreground">
+                      <Checkbox
+                        checked={b.status === "to_confirm"}
+                        onChange={(e) => set(updateBusinessTest(draft, i, { status: e.target.checked ? "to_confirm" : "active" }))}
+                      />
+                      To confirm (warns instead of failing)
+                    </label>
+                    <Button variant="ghost" size="sm" aria-label={`Remove business test ${b.name}`} onClick={() => set(removeBusinessTest(draft, i))}>
+                      <Trash2 />
+                    </Button>
+                  </div>
                 </div>
                 <Textarea
                   aria-label={`Business test ${b.name} rule`}
+                  placeholder="for example: net_amount = gross_amount - fees"
                   value={b.rule}
-                  onChange={(e) => {
-                    const business = draft.tests.business.map((x, j) => (j === i ? { ...x, rule: e.target.value } : x));
-                    set({ ...draft, tests: { ...draft.tests, business } });
-                  }}
+                  onChange={(e) => set(updateBusinessTest(draft, i, { rule: e.target.value }))}
                 />
+                {errorsAt(errors, ["tests", "business", i]).map((e, j) => (
+                  <p key={j} className="text-xs text-danger">{e.msg}</p>
+                ))}
               </div>
             ))}
+            <div className="mt-3">
+              <Button variant="outline" size="sm" onClick={() => set(addBusinessTest(draft))}>
+                <Plus /> Add business test
+              </Button>
+            </div>
           </Section>
         </div>
 

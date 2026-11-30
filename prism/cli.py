@@ -239,11 +239,35 @@ def cmd_runs(args, settings: Settings) -> int:
     return 0
 
 
+def serve_address(args, settings: Settings) -> tuple[str, int]:
+    """Host and port for serve: the flag, else PRISM_HOST / PRISM_PORT from the environment or .env, else
+    127.0.0.1:8000. Another app on port 8000 is common, so the port is easy to change (D73)."""
+    import os
+
+    from prism.core.local_systems import env_file_value
+
+    def pick(flag, name: str, default: str) -> str:
+        if flag not in (None, ""):
+            return str(flag)
+        return os.environ.get(name) or env_file_value(settings, name) or default
+
+    host = pick(args.host, "PRISM_HOST", "127.0.0.1")
+    raw = pick(args.port, "PRISM_PORT", "8000").split("#")[0].strip()
+    try:
+        port = int(raw)
+    except ValueError:
+        raise SystemExit(f"PRISM_PORT must be a number, got {raw!r}") from None
+    if not 0 < port < 65536:
+        raise SystemExit(f"port must be between 1 and 65535, got {port}")
+    return host, port
+
+
 def cmd_serve(args, settings: Settings) -> int:
     import uvicorn
 
     from prism.api.app import create_app
 
+    args.host, args.port = serve_address(args, settings)
     dist = settings.root / "web" / "dist" / "index.html"
     print(f"PRISM UI and API on http://{args.host}:{args.port}")
     if not dist.exists():
@@ -316,8 +340,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.set_defaults(func=cmd_runs)
 
     s = sub.add_parser("serve", help="start the API and the built UI (local only)")
-    s.add_argument("--host", default="127.0.0.1")
-    s.add_argument("--port", type=int, default=8000)
+    s.add_argument("--host", default=None, help="default: PRISM_HOST, else 127.0.0.1")
+    s.add_argument("--port", type=int, default=None, help="default: PRISM_PORT, else 8000")
     s.set_defaults(func=cmd_serve)
     return p
 

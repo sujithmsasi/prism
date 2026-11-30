@@ -1,14 +1,17 @@
 import { describe, expect, it } from "vitest";
 import type { ObjectSpec } from "../api";
 import {
+  addBusinessTest,
   addColumn,
   blankToNull,
   describeLoc,
   errorsAt,
   moveKey,
+  removeBusinessTest,
   removeColumn,
   toggleGenerated,
   toggleKey,
+  updateBusinessTest,
   updateColumn,
 } from "./model";
 
@@ -77,5 +80,21 @@ describe("spec editor model", () => {
     expect(describeLoc(["columns", "1", "name"])).toBe("columns › #2 › name");
     expect(describeLoc([])).toBe("Spec");
     expect(blankToNull("  ")).toBeNull();
+  });
+});
+
+
+describe("business tests", () => {
+  it("adds as many tests as needed, with free names, and removes any of them", () => {
+    let s = spec;
+    for (let i = 0; i < 5; i++) s = addBusinessTest(s);
+    expect(s.tests.business.map((b) => b.name)).toEqual(["rule_1", "rule_2", "rule_3", "rule_4", "rule_5"]);
+    s = removeBusinessTest(s, 1);
+    expect(s.tests.business.map((b) => b.name)).toEqual(["rule_1", "rule_3", "rule_4", "rule_5"]);
+    s = addBusinessTest(s);
+    expect(new Set(s.tests.business.map((b) => b.name)).size).toBe(5);
+    s = updateBusinessTest(s, 0, { name: "net_is_gross_minus_fees", rule: "net = gross - fees" });
+    expect(s.tests.business[0]).toMatchObject({ name: "net_is_gross_minus_fees", rule: "net = gross - fees", status: "active" });
+    expect(spec.tests.business).toHaveLength(0);
   });
 });

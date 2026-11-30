@@ -7,11 +7,11 @@ schema events from the ledger (D20), and table previews from the engine.
 from __future__ import annotations
 
 import gc
+import logging
 import re
 import shutil
 import threading
 from contextlib import contextmanager, nullcontext
-from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -24,6 +24,8 @@ from prism.core.config import Settings
 from prism.core.ledger import Ledger
 from prism.core.spec import DomainSpec, ObjectSpec
 from prism.core.spec_io import dump_object_spec, load_domain_spec, load_object_spec
+
+_log = logging.getLogger("prism")
 
 LAYERS = ("staging", "datalake", "base")
 DOMAIN_FILE = "_domain.yaml"
@@ -134,7 +136,7 @@ def _safe_name(value: str) -> bool:
     return bool(re.fullmatch(r"[a-z][a-z0-9_]*", value))
 
 
-def baseline_paths(settings: Settings, domain: str) -> dict[str, Path]:
+def baseline_paths(settings: Settings, domain: str, strict: bool = False) -> dict[str, Path]:
     """Repo spec file per object, in either layout: specs/<domain>/<object>.yaml or
     specs/<domain>/<system>/<object>.yaml (D42). Object names are unique per domain."""
     folder = settings.specs / domain
@@ -142,8 +144,11 @@ def baseline_paths(settings: Settings, domain: str) -> dict[str, Path]:
     for p in sorted(folder.glob("*.yaml")) + sorted(folder.glob("*/*.yaml")):
         if p.name.startswith("_") or p.parent.name.startswith("_") or p.parent.name == "models":
             continue  # models/ holds model specs (D50), not source objects
-        if p.stem in paths:
-            raise ValueError(f"object {domain}.{p.stem} is defined twice: {paths[p.stem]} and {p}")
+        if p.stem in paths:  # one bad copy must not take every page down (D72): keep the first, say so
+            if strict:
+                raise ValueError(f"object {domain}.{p.stem} is defined twice: {paths[p.stem]} and {p}")
+            _log.warning("object %s.%s is defined twice: %s and %s; using the first", domain, p.stem, paths[p.stem], p)
+            continue
         paths[p.stem] = p
     return paths
 
@@ -158,6 +163,18 @@ def _object_paths(settings: Settings, domain: str) -> dict[str, Path]:
     for name, path in lifecycle.published_objects(settings, domain).items():
         paths.setdefault(name, path)
     return dict(sorted(paths.items()))
+
+
+def live_specs(settings: Settings, domain: str) -> list[ObjectSpec]:
+    """Every live object spec of a domain that can be read. A spec file that no longer parses (edited or half
+    deleted by hand) is left out with a warning in the server log instead of failing every page (D72)."""
+    out = []
+    for name, path in _object_paths(settings, domain).items():
+        try:
+            out.append(load_object_spec(path))
+        except Exception as exc:  # noqa: BLE001 - YAML or validation error, or the file went away meanwhile
+            _log.warning("object %s.%s skipped: %s cannot be read: %s", domain, name, path, exc)
+    return out
 
 
 def load_object(settings: Settings, domain: str, obj: str) -> ObjectSpec:
@@ -267,6 +284,7 @@ def object_summary(settings: Settings, spec: ObjectSpec, engine=None, *, all_run
         "freshness_tier": spec.freshness_tier,
         "load_mode": spec.load_mode,
         "history": spec.base.history,
+        "base_enabled": spec.base.enabled,
         "table_name": spec.table_name,
         "column_count": len(spec.columns),
         "key": spec.key,
@@ -291,10 +309,25 @@ def object_summaries(settings: Settings, domain: str) -> list[dict[str, Any]]:
     ledger = Ledger(settings.warehouse)
     all_runs, all_events = ledger.runs(), ledger.schema_events()
     drafts = {d["object"] for d in lifecycle.list_drafts(settings, domain, open_only=True)}
-    specs = [load_object_spec(p) for p in _object_paths(settings, domain).values()]
+    specs = live_specs(settings, domain)
+    out = []
     with engine_session(settings) as engine:
-        return [object_summary(settings, s, engine, all_runs=all_runs, all_events=all_events, drafts=drafts)
-                for s in specs]
+        for s in specs:
+            try:
+                out.append(object_summary(settings, s, engine, all_runs=all_runs, all_events=all_events,
+                                          drafts=drafts))
+            except Exception as exc:  # noqa: BLE001 - a broken table of one object must not fail the page (D72)
+                _log.warning("object %s.%s: summary without table counts: %s", s.domain, s.object, exc)
+                out.append(object_summary(settings, s, _NoTables(), all_runs=all_runs, all_events=all_events,
+                                          drafts=drafts))
+    return out
+
+
+class _NoTables:
+    """Stands in for an engine whose tables of one object cannot be read: counts are 0."""
+
+    def count(self, spec: ObjectSpec, layer: str) -> int:
+        return 0
 
 
 def domain_overview(settings: Settings, domain: str) -> dict[str, Any]:
@@ -307,6 +340,7 @@ def object_detail(settings: Settings, domain: str, obj: str) -> dict[str, Any]:
     return {
         "summary": object_summary(settings, spec),
         "rename": rename_check(settings, domain, obj),
+        "delete": delete_check(settings, domain, obj),
         "spec": spec.model_dump(mode="json"),
         "yaml": object_yaml(settings, domain, obj),
         "versions": object_versions(settings, domain, obj),
@@ -424,7 +458,11 @@ def preview(settings: Settings, spec: ObjectSpec, layer: str, limit: int = PREVI
     if resolve_engine(settings, engine) == "spark":  # tables the Spark engine wrote, read without a JVM (D64)
         from prism.engine.spark_iceberg import read_spark_table
 
-        found = read_spark_table(settings, spec, layer, limit)
+        try:
+            found = read_spark_table(settings, spec, layer, limit)
+        except Exception as exc:  # noqa: BLE001 - files of the table deleted by hand: show it empty (D72)
+            _log.warning("Spark table %s.%s cannot be read: %s", layer, spec.table_name, exc)
+            found = None
         columns, rows, total = found if found else ([], [], 0)
         return {"layer": layer, "table": f"{layer}.{spec.table_name}", "engine": "spark", "columns": columns,
                 "rows": [{k: _json_value(v) for k, v in r.items()} for r in rows], "total": total}
@@ -547,8 +585,8 @@ def _run_with(settings: Settings, spec: ObjectSpec, eng, *, sample: str | None, 
     if spec.source.connector == "jdbc":
         from prism.core import jdbc_source
 
-        return [jdbc_source.run_extract(settings, spec, eng, full=sample == "extract_full", force=force,
-                                        business_date=business_date)]
+        return jdbc_source.run_extract(settings, spec, eng, full=sample == "extract_full", force=force,
+                                       business_date=business_date)
     if sample is not None:
         files = [land_file(settings, spec, sample_file(settings, sample))]
     else:
@@ -583,17 +621,45 @@ def sample_file(settings: Settings, name: str) -> Path:
     return write_fixtures(settings.root / "data" / "synthetic" / "out")[name]
 
 
-def reset_local_data(settings: Settings) -> None:
-    """Delete landing and warehouse, only when both are inside the repo folder."""
+def reset_local_data(settings: Settings) -> list[str]:
+    """Delete landing and warehouse, only when both are inside the repo folder. Returns files that could not be
+    deleted (on Windows a file another process holds open, such as the Spark log while the JVM runs); everything
+    else is gone, and the app starts clean from what is left (D72)."""
     for path in (settings.landing, settings.warehouse):
         resolved = path.resolve()
         if settings.root.resolve() not in resolved.parents:
             raise PermissionError(f"refusing to delete {resolved}: it is outside the repo; reset it by hand")
+    left: list[str] = []
+
+    def keep_going(func, name, exc) -> None:  # one locked file must not stop the reset halfway
+        import os
+        import stat
+
+        try:
+            os.chmod(name, stat.S_IWRITE)
+            func(name)
+        except Exception:  # noqa: BLE001
+            left.append(str(name))
+
     with _run_lock:
+        try:  # Spark holds its tables' files and its log open: stop it first
+            import sys
+
+            spark_mod = sys.modules.get("prism.engine.spark_iceberg")
+            if spark_mod is not None:
+                spark_mod.stop_session()
+        except Exception:  # noqa: BLE001 - the reset goes on; locked files are reported
+            pass
         gc.collect()  # drop any catalog connections still open, so Windows can delete catalog.db
+        import sys as _sys
+
+        on_error = {"onexc": keep_going} if _sys.version_info >= (3, 12) else {"onerror": keep_going}
         for path in (settings.landing, settings.warehouse):
             if path.exists():
-                shutil.rmtree(path.resolve())
+                shutil.rmtree(path.resolve(), **on_error)
+    if left:
+        _log.warning("reset left %d file(s) another process holds open: %s", len(left), left[:5])
+    return left
 
 
 # Spec editor preview -----------------------------------------------------------------------------
@@ -642,8 +708,10 @@ def classify_change(old: ObjectSpec, new: ObjectSpec) -> dict[str, Any]:
         breaking.append("key changed")
     if old.datalake.history != new.datalake.history:
         breaking.append(f"datalake history {old.datalake.history} -> {new.datalake.history}")
-    if old.base.history != new.base.history:
+    if old.base.history != new.base.history and new.base.enabled:
         breaking.append(f"history {old.base.history} -> {new.base.history}")
+    if old.base.enabled != new.base.enabled:
+        compatible.append("1:1 base table turned " + ("on" if new.base.enabled else "off"))
     if old.tests != new.tests:
         compatible.append("tests changed")
     rest = {"columns", "key", "datalake", "base", "tests"}
@@ -720,6 +788,58 @@ def rename_object(settings: Settings, domain: str, old: str, new: str) -> dict[s
             Ledger(settings.warehouse).rename_object(old, new, spec.table_name, renamed.table_name)
         lifecycle.rename_store(settings, domain, old, new)
     return {"domain": domain, "old": old, "object": new, "tables_renamed": tables}
+
+
+def delete_check(settings: Settings, domain: str, obj: str) -> dict[str, Any]:
+    """Whether the UI can delete this object, and why not when it cannot (D72)."""
+    if obj in baseline_paths(settings, domain):
+        return {"allowed": False,
+                "reason": "This object is defined by a spec file in the repo (specs/). Delete it there in a pull "
+                          "request; its tables and run state are then ignored."}
+    from prism.core import modelling
+
+    users = modelling.models_using(settings, domain, obj)
+    if users:
+        return {"allowed": False, "reason": f"Models use this object: {', '.join(users)}. Remove it from them first."}
+    return {"allowed": True, "reason": None}
+
+
+def delete_object(settings: Settings, domain: str, obj: str) -> dict[str, Any]:
+    """Delete an object onboarded from the UI and everything it left behind (D72): published versions and drafts,
+    its tables on both engines (local and Spark), loaded-file records, runs, run control load state and the jdbc
+    watermark. Landing files stay. Run history in the run control stays, under the never-reused object id."""
+    load_domain(settings, domain)
+    exists = _safe_name(obj) and obj in _object_paths(settings, domain)
+    if not exists and not (_safe_name(obj) and lifecycle.open_draft(settings, domain, obj)):
+        raise NotFound(f"object {domain}.{obj} not found")
+    check = delete_check(settings, domain, obj)
+    if not check["allowed"]:
+        raise lifecycle.LifecycleError(check["reason"])
+    from prism.core import jdbc_source
+    from prism.core.run_control import RunControl, object_key
+
+    dropped: dict[str, list[str]] = {"local": [], "spark": []}
+    with _run_lock:
+        if exists:
+            spec = load_object(settings, domain, obj)
+            with engine_session(settings, "local") as engine:
+                for layer in LAYERS:
+                    try:
+                        engine.catalog.drop_table(f"{layer}.{spec.table_name}")
+                        dropped["local"].append(layer)
+                    except Exception:  # noqa: BLE001 - never created on this engine
+                        pass
+            try:
+                from prism.engine.spark_iceberg import drop_spark_tables
+
+                dropped["spark"] = drop_spark_tables(settings, spec.table_name)
+            except ImportError:
+                pass
+            Ledger(settings.warehouse).forget_object(obj, spec.table_name)
+            RunControl(settings.warehouse).forget_object(object_key(spec))
+            jdbc_source.forget_watermark(settings, spec.table_name)
+        drafts = lifecycle.delete_store(settings, domain, obj)
+    return {"domain": domain, "object": obj, "tables_dropped": dropped, "drafts_discarded": drafts}
 
 
 # Onboarding ---------------------------------------------------------------------------------------

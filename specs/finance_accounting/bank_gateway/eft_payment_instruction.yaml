@@ -26,6 +26,7 @@ key: [instruction_id]
 datalake:
   history: scd2
 base:
+  enabled: true
   history: scd1
   dedupe: exact_duplicates
 schema_change: stop_and_flag

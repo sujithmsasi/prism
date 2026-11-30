@@ -46,9 +46,10 @@ def test_two_file_flow_on_a_new_object(settings):
     spec2 = catalog.load_object(settings, D, "adyen_payouts")
     rerun = catalog.run_object(settings, spec2, sample=f"upload:{v2['id']}")[0]
     assert rerun["status"] == "succeeded", rerun["message"]
-    base = catalog.preview(settings, spec2, "base")
-    assert base["total"] == 40 and "bank_country" in base["columns"]
-    assert sum(1 for r in base["rows"] if r["bank_country"]) == 20
+    lake = catalog.preview(settings, spec2, "datalake")  # onboarding ends at the datalake (D71)
+    current = [r for r in lake["rows"] if r["latest_row_indicator"] == "Y"]
+    assert len(current) == 40 and "bank_country" in lake["columns"]
+    assert sum(1 for r in current if r["bank_country"]) == 20
     assert [v["version"] for v in catalog.object_versions(settings, D, "adyen_payouts")] == [2, 1]
 
 

@@ -123,6 +123,8 @@ def merge_proposal(proposal: dict[str, Any], base_draft: dict[str, Any], headers
     if isinstance(spec.get("source"), dict) and spec["source"].get("description"):
         source["description"] = spec["source"]["description"]
     out["source"] = source
+    if isinstance(out.get("base"), dict):  # the 1:1 base table is the person's choice, never the model's (D71)
+        out["base"] = {**out["base"], "enabled": bool((base_draft.get("base") or {}).get("enabled", False))}
     columns = out.get("columns")
     if not isinstance(columns, list) or not all(isinstance(c, dict) for c in columns):
         raise ValueError("columns must be a list of objects")

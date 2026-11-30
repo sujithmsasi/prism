@@ -40,6 +40,7 @@ key_description: "Fee and MerchantPayout rows have no PSP reference, so the key 
 datalake:
   history: scd2
 base:
+  enabled: true
   history: scd1
   dedupe: exact_duplicates
   description: "Settlement entries do not change after a batch closes: SCD1 with exact-duplicate skipping."

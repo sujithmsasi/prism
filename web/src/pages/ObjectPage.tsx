@@ -20,6 +20,7 @@ import {
   RotateCcw,
   Table2,
   Timer,
+  Trash2,
   Upload,
 } from "lucide-react";
 import { api, type ObjectSpec, type Run, type SchemaEvent, type SpecVersion } from "@/api";
@@ -47,7 +48,7 @@ import { formatTime, humanize, runStatus } from "@/format";
 import { cn } from "@/lib/utils";
 import { pushRecent } from "@/lib/recent";
 import { Input } from "@/components/ui/input";
-import { useData, useEngines, useObject, useReset, useRunNow, useRunOptions, useRuns, useSchemaEvents } from "@/queries";
+import { queryClient, useData, useEngines, useObject, useReset, useRunNow, useRunOptions, useRuns, useSchemaEvents } from "@/queries";
 import { href } from "@/router";
 
 const TABS = ["spec", "runs", "tests", "alerts", "data"] as const;
@@ -68,6 +69,9 @@ export function ObjectPage({ domain, object, tab }: { domain: string; object: st
   const [selectedRun, setSelectedRun] = useState<string | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
   const [renaming, setRenaming] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const [lastRun, setLastRun] = useState<string | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
@@ -148,8 +152,10 @@ export function ObjectPage({ domain, object, tab }: { domain: string; object: st
             <Meta icon={<Plug />} label="Source">{summary.system} · {summary.connector}</Meta>
             <Meta icon={<Timer />} label="Tier">{humanize(summary.freshness_tier)}</Meta>
             <Meta icon={<Layers />} label="Load">{humanize(summary.load_mode)}</Meta>
-            <Meta icon={<History />} label="Base history">{summary.history.toUpperCase()}</Meta>
-            <Meta icon={<Table2 />} label="Table"><Mono className="text-xs">base.{summary.table_name}</Mono></Meta>
+            {summary.base_enabled !== false && <Meta icon={<History />} label="Base history">{summary.history.toUpperCase()}</Meta>}
+            <Meta icon={<Table2 />} label="Table">
+              <Mono className="text-xs">{summary.base_enabled !== false ? "base" : "datalake"}.{summary.table_name}</Mono>
+            </Meta>
           </>
         }
         actions={
@@ -242,6 +248,9 @@ export function ObjectPage({ domain, object, tab }: { domain: string; object: st
                 <DropdownMenuItem onSelect={() => setRenaming(true)}>
                   <PencilLine /> Rename object…
                 </DropdownMenuItem>
+                <DropdownMenuItem className="text-danger" onSelect={() => setConfirmDelete(true)}>
+                  <Trash2 /> Delete object…
+                </DropdownMenuItem>
                 <DropdownMenuLabel>Local environment</DropdownMenuLabel>
                 <DropdownMenuItem className="text-danger" onSelect={() => setConfirmReset(true)}>
                   <RotateCcw /> Reset local data…
@@ -282,6 +291,47 @@ export function ObjectPage({ domain, object, tab }: { domain: string; object: st
           }
         >
           Removes every landed file, Iceberg table and run record in this checkout. Specs are kept.
+        </Callout>
+      )}
+      {confirmDelete && (
+        <Callout
+          tone="bad"
+          icon={<Trash2 />}
+          title={detail.data.delete?.allowed === false ? "This object cannot be deleted here" : `Delete ${object}?`}
+          action={
+            <div className="flex gap-2">
+              <Button variant="outline" size="sm" onClick={() => { setConfirmDelete(false); setDeleteError(null); }}>
+                Cancel
+              </Button>
+              {detail.data.delete?.allowed !== false && (
+                <Button
+                  variant="destructive"
+                  size="sm"
+                  disabled={deleting}
+                  onClick={async () => {
+                    setDeleting(true);
+                    setDeleteError(null);
+                    try {
+                      await api.deleteObject(domain, object);
+                      await queryClient.invalidateQueries();
+                      window.location.hash = href.system(domain, summary.system);
+                    } catch (e) {
+                      setDeleteError(e instanceof Error ? e.message.replace(/^\d+: /, "") : String(e));
+                    } finally {
+                      setDeleting(false);
+                    }
+                  }}
+                >
+                  {deleting ? "Deleting…" : "Delete object"}
+                </Button>
+              )}
+            </div>
+          }
+        >
+          {detail.data.delete?.allowed === false
+            ? detail.data.delete.reason
+            : "Removes the spec and its drafts, its tables on the local and Spark engines, its run records and load state. Landed files are kept."}
+          {deleteError && <div className="mt-1 text-danger">{deleteError}</div>}
         </Callout>
       )}
       {renaming && (
@@ -346,7 +396,7 @@ export function ObjectPage({ domain, object, tab }: { domain: string; object: st
         </Callout>
       )}
 
-      <PipelineStrip run={stripRun} />
+      <PipelineStrip run={stripRun} withBase={summary.base_enabled !== false} />
 
       <Tabs value={active} onValueChange={(t) => (window.location.hash = href.object(domain, object, t))}>
         <TabsList>
@@ -518,8 +568,14 @@ function SpecTab({ spec, yaml, versions }: { spec: ObjectSpec; yaml: string; ver
               {spec.key_description && <p className="text-xs text-muted-foreground">{spec.key_description}</p>}
               <div className="flex gap-2">
                 <Badge tone="outline">Datalake {(spec.datalake?.history ?? "scd2") === "scd2" ? "SCD2" : "append only"}</Badge>
-                <Badge tone="outline">Base {spec.base.history.toUpperCase()}</Badge>
-                <Badge tone="outline">Dedupe {humanize(spec.base.dedupe)}</Badge>
+                {spec.base.enabled !== false ? (
+                  <>
+                    <Badge tone="outline">Base {spec.base.history.toUpperCase()}</Badge>
+                    <Badge tone="outline">Dedupe {humanize(spec.base.dedupe)}</Badge>
+                  </>
+                ) : (
+                  <Badge tone="outline">No 1:1 base table</Badge>
+                )}
                 <Badge tone="outline">Schema change {humanize(spec.schema_change)}</Badge>
               </div>
             </CardContent>

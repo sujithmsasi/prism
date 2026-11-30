@@ -77,7 +77,10 @@ def test_onboard_new_object_end_to_end(settings, tmp_path):
     assert options == ["landed", f"upload:{sample['id']}"]  # settlement samples do not match this pattern
     result = catalog.run_object(settings, spec, sample=f"upload:{sample['id']}")[0]
     assert result["status"] == "succeeded", result
-    assert catalog.preview(settings, spec, "base")["total"] == 25
+    assert spec.base.enabled is False  # onboarding ends at the datalake (D71)
+    assert catalog.preview(settings, spec, "datalake")["total"] == 25
+    assert catalog.preview(settings, spec, "base")["total"] == 0
+    assert "datalake_to_base" not in {c["name"] for c in result["checks"]}
     settlement = catalog.load_object(settings, D, "adyen_settlement_detail")
     assert [o["value"] for o in catalog.run_options(settings, settlement)][:2] == ["landed", "clean"]
 

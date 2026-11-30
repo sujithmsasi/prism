@@ -14,6 +14,7 @@ succeeds, so a failed or stopped load is read again next time.
 from __future__ import annotations
 
 import json
+import os
 import re
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -24,10 +25,12 @@ from prism.connectors.jdbc import DRIVERS, DbConnectionError, Details, build_url
 from prism.core import catalog, lifecycle, local_systems, onboard
 from prism.core.config import Settings
 from prism.core.ledger import Ledger
+from prism.core.run_log import log
 from prism.core.spec import ENV_VAR, ObjectSpec, SourceSystem, method_only_name
 
 SAMPLE_DIR = Path("data") / "synthetic" / "out" / "sample_db"
 PROFILE_ROWS = 1000
+DEFAULT_CHUNK_ROWS = 100_000
 WATERMARK_NAMES = re.compile(r"(updated|modified|changed|last_update|last_modified)", re.I)
 GENERATED_TESTS = ["key_unique", "key_not_null", "required_not_null", "types_parse", "row_counts"]
 
@@ -283,7 +286,7 @@ def _object_name(table: str, schema: str, system: str, taken: set[str]) -> str:
 
 
 def draft_from_table(conn, *, domain: str, system: str, schema: str, table: str, obj: str,
-                     owner: str) -> dict[str, Any]:
+                     owner: str, sample_rows: int = PROFILE_ROWS) -> dict[str, Any]:
     """Rule-based spec from the table's metadata: names, types, nullability and primary key.
 
     Types come from the declared column types; columns declared without a type (possible in SQLite) are
@@ -292,7 +295,7 @@ def draft_from_table(conn, *, domain: str, system: str, schema: str, table: str,
     """
     cols = conn.describe(schema, table)
     names = [c.name for c in cols]
-    rows = [[to_text(v) for v in r] for r in conn.sample(schema, table, names, PROFILE_ROWS)]
+    rows = [[to_text(v) for v in r] for r in conn.sample(schema, table, names, sample_rows)]
     total = conn.row_count(schema, table)
     used: set[str] = set()
     columns = []
@@ -324,7 +327,8 @@ def draft_from_table(conn, *, domain: str, system: str, schema: str, table: str,
         "spec_version": 1,
         "domain": domain,
         "object": obj,
-        "description": f"Imported from {system}: table {schema}.{table} ({total} rows at import).",
+        "description": f"Imported from {system}: table {schema}.{table}"
+                       + (f" ({total:,} rows at import)." if total is not None else "."),
         "owner": owner,
         "source": {"system": system, "connector": "jdbc", "source_schema": schema, "source_table": table,
                    "extract": "incremental" if watermark else "full", "watermark_column": watermark,
@@ -336,7 +340,7 @@ def draft_from_table(conn, *, domain: str, system: str, schema: str, table: str,
         "columns": columns,
         "key": [by_source[k]["name"] for k in pk],
         "key_description": key_note,
-        "base": {"history": "scd1", "dedupe": "exact_duplicates", "description": None},
+        "base": {"enabled": False, "history": "scd1", "dedupe": "exact_duplicates", "description": None},
         "schema_change": "stop_and_flag",
         "tests": {"generated": list(GENERATED_TESTS), "business": []},
     }
@@ -379,7 +383,7 @@ def import_tables(settings: Settings, domain: str, system: str, tables: list[dic
                 obj = _object_name(t.table, t.schema, system, taken)
                 taken.add(obj)
                 data = draft_from_table(conn, domain=domain, system=system, schema=t.schema, table=t.table,
-                                        obj=obj, owner=dom.owner)
+                                        obj=obj, owner=dom.owner, sample_rows=profile_rows(settings))
                 draft = lifecycle.create_draft(settings, domain, obj, data, None, source="jdbc_import",
                                                extra={"drafter": "rules", "ai": None})
                 entry.update(status="drafted", object=obj, draft_id=draft["id"],
@@ -449,6 +453,12 @@ def _save_watermark(settings: Settings, spec: ObjectSpec, value: Any, batch_id: 
     path.write_text(json.dumps(state, indent=2, default=str), encoding="utf-8")
 
 
+def forget_watermark(settings: Settings, table_name: str) -> None:
+    state = _read_state(settings)
+    if state.pop(table_name, None) is not None:
+        _state_path(settings).write_text(json.dumps(state, indent=2, default=str), encoding="utf-8")
+
+
 def run_options(settings: Settings, spec: ObjectSpec) -> list[dict[str, str]]:
     src = spec.source
     if src.extract == "incremental":
@@ -460,9 +470,32 @@ def run_options(settings: Settings, spec: ObjectSpec) -> list[dict[str, str]]:
              "hint": f"Full snapshot of {src.source_schema}.{src.source_table}"}]
 
 
+def chunk_rows(settings: Settings) -> int:
+    """Rows per landing file part of a database extract (D69): PRISM_JDBC_CHUNK_ROWS, else jdbc.chunk_rows in
+    config, else 100,000. 0 turns chunking off."""
+    raw = os.environ.get("PRISM_JDBC_CHUNK_ROWS") or settings.jdbc.get("chunk_rows")
+    try:
+        return max(0, int(raw)) if raw not in (None, "") else DEFAULT_CHUNK_ROWS
+    except (TypeError, ValueError):
+        return DEFAULT_CHUNK_ROWS
+
+
+def profile_rows(settings: Settings) -> int:
+    raw = settings.jdbc.get("profile_rows")
+    try:
+        return max(1, int(raw)) if raw not in (None, "") else PROFILE_ROWS
+    except (TypeError, ValueError):
+        return PROFILE_ROWS
+
+
 def run_extract(settings: Settings, spec: ObjectSpec, engine, *, full: bool = False,
-                force: bool = False, business_date: date | None = None) -> dict[str, Any]:
-    """Extract the table to landing and run it through the pipeline. Returns the run result as a dict."""
+                force: bool = False, business_date: date | None = None) -> list[dict[str, Any]]:
+    """Extract the table to landing and run it through the pipeline. Returns one run result per landing file.
+
+    The extract streams to disk in parts of chunk_rows rows (D69), and the parts load one after another, so a
+    table of millions of rows never sits in memory at once. A full snapshot (load_mode full_file) split into parts
+    loads each part without closing keys, then closes, once, the current datalake versions of keys that were in
+    none of the parts, exactly as one big file would."""
     from prism.core.pipeline import SKIPPED, SUCCEEDED, RunResult, run_file
 
     src = spec.source
@@ -476,10 +509,15 @@ def run_extract(settings: Settings, spec: ObjectSpec, engine, *, full: bool = Fa
     target = (settings.landing / spec.domain / src.system / (src.source_schema or "default") / src.source_table
               / f"load_date={now.date().isoformat()}" / f"{src.source_table}_{now.strftime('%Y%m%dT%H%M%S%fZ')}.csv")
     key_sources = [spec.column(k).source for k in spec.key]
+    size = chunk_rows(settings)
+    log(f"Extract: {src.source_schema}.{src.source_table} from {src.system}"
+        + (f", rows after {src.watermark_column} {since}" if since is not None else ", whole table")
+        + (f", in parts of {size:,} rows" if size else ""))
     try:
         with connect(url, settings.root) as conn:
             ex = extract_table(conn, src.source_schema, src.source_table, target, key=key_sources,
-                               watermark_column=wm_source if incremental else None, since=since)
+                               watermark_column=wm_source if incremental else None, since=since,
+                               chunk_rows=size or None)
     except DbConnectionError as exc:
         raise SourceError(str(exc)) from exc
     if ex.path is None:
@@ -489,16 +527,62 @@ def run_extract(settings: Settings, spec: ObjectSpec, engine, *, full: bool = Fa
                            rows={"file": 0}, started=now.isoformat(), finished=datetime.now(timezone.utc).isoformat(),
                            etl_business_date=(business_date or now.date()).isoformat())
         Ledger(settings.warehouse).record_run({"object": spec.object, "table": spec.table_name, **result.to_dict()})
-        return result.to_dict()
-    result = run_file(settings, spec, ex.path, engine, force=force, now=now, business_date=business_date)
-    if result.status == SKIPPED:
-        ex.path.unlink(missing_ok=True)  # same content as an earlier extract: keep landing tidy
-    if result.status == SUCCEEDED and incremental and ex.watermark is not None:
-        _save_watermark(settings, spec, ex.watermark, result.batch_id)
-    out = result.to_dict()
-    out["extract"] = {"mode": "incremental" if since is not None else "full", "since": str(since) if since else None,
-                      "rows": ex.rows}
+        return [result.to_dict()]
+
+    total = len(ex.paths)
+    log(f"Extract: {ex.rows:,} rows written to landing in {total} file{'s' if total > 1 else ''}")
+    snapshot_parts = total > 1 and spec.load_mode == "full_file"
+    part_spec = spec.model_copy(update={"load_mode": "incremental_file"}) if snapshot_parts else spec
+    keys: set[str] | None = set() if snapshot_parts else None
+    info = {"mode": "incremental" if since is not None else "full", "since": str(since) if since else None,
+            "rows": ex.rows, "parts": total}
+    out: list[dict[str, Any]] = []
+    ok = True
+    loaded_any = False
+    for i, path in enumerate(ex.paths, start=1):
+        if total > 1:
+            log(f"Extract: loading part {i} of {total} ({path.name})")
+        result = run_file(settings, part_spec, path, engine, force=force, now=now, business_date=business_date,
+                          part=(i, total), keys_seen=keys)
+        if result.status == SKIPPED:
+            if keys is not None:  # unchanged part: its keys are still in the snapshot, never closed
+                keys.update(part_keys(settings, part_spec, path, now, business_date))
+            path.unlink(missing_ok=True)  # same content as an earlier extract: keep landing tidy
+        else:
+            loaded_any = True
+        d = result.to_dict()
+        d["extract"] = {**info, "part": i}
+        out.append(d)
+        if result.status not in (SUCCEEDED, SKIPPED):
+            ok = False
+            if i < total:
+                log(f"Extract: part {i} stopped ({result.status}); parts {i + 1} to {total} are left in landing "
+                    "and not loaded", "warn")
+            break
+    if ok and snapshot_parts and keys is not None and loaded_any:  # every part unchanged: nothing to close
+        closed = close_missing_keys(engine, spec, keys, now, business_date)
+        out[-1]["rows"]["datalake_deleted"] = out[-1]["rows"].get("datalake_deleted", 0) + closed
+        log(f"Datalake: {closed} current version(s) closed for keys missing from the full snapshot")
+    if ok and incremental and ex.watermark is not None and out and out[-1]["status"] == SUCCEEDED:
+        _save_watermark(settings, spec, ex.watermark, out[-1]["batch_id"])
     return out
+
+
+def part_keys(settings: Settings, spec: ObjectSpec, path: Path, now: datetime, business_date: date | None) -> set[str]:
+    """Key hashes of one landing file part, read and typed like a load (one part fits in memory)."""
+    from prism.connectors.file_csv import read_file
+    from prism.core.staging import key_hash, type_rows
+
+    read = read_file(settings, spec, path, "keys", now, business_date or now.date())
+    return {key_hash(spec, r) for r in type_rows(spec, read.rows).rows}
+
+
+def close_missing_keys(engine, spec: ObjectSpec, keys: set[str], now: datetime, business_date: date | None) -> int:
+    """Close the current datalake version of every key not in keys (the whole snapshot of a chunked full load)."""
+    close = getattr(engine, "close_missing_keys", None)
+    if close is None or spec.datalake.history != "scd2":
+        return 0
+    return close(spec, keys, now, business_date)
 
 
 def sample_changes(settings: Settings, domain: str, system: str) -> dict[str, Any]:

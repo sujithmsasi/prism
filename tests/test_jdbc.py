@@ -323,3 +323,101 @@ def test_api_add_system_and_remote_writes_refused(client, settings):
     assert any(s["name"] == "erp_db" for s in client.get(f"/api/domains/{DOMAIN}/sidebar").json()["systems"])
     remote = TestClient(create_app(settings, web_dist=settings.root / "no-dist"), client=("10.1.2.3", 5000))
     assert remote.put(f"/api/domains/{DOMAIN}/systems/erp_db/connection", json={"url": "sqlite:///x.db"}).status_code == 403
+
+
+# Large tables (D69) ---------------------------------------------------------------------------------
+
+def test_limit_sql_per_database_style():
+    from prism.connectors.jdbc.drivers import limit_sql
+
+    assert limit_sql("limit", "a", "t", 5) == "SELECT a FROM t LIMIT 5"
+    assert limit_sql("top", "a", "t", 5) == "SELECT TOP 5 a FROM t"
+    assert limit_sql("fetch_first", "a", "t", 5) == "SELECT a FROM t FETCH FIRST 5 ROWS ONLY"
+    assert limit_sql(None, "a", "t", 5) == "SELECT a FROM t"
+    from prism.connectors.jdbc.vendors import DRIVERS
+
+    assert {n: getattr(DRIVERS[n], "limit_style", None) for n in ("sqlserver", "oracle", "postgresql", "mysql",
+                                                                   "teradata", "sqlite")} == {
+        "sqlserver": "top", "oracle": "fetch_first", "postgresql": "limit", "mysql": "limit", "teradata": "top",
+        "sqlite": "limit"}
+
+
+def test_profile_sample_is_limited_by_the_database(settings, sample):
+    """Import reads a profile sample with LIMIT, never SELECT * of the whole table."""
+    seen = []
+    with connect(jdbc_source.sample_url(), settings.root) as conn:
+        conn.conn.set_trace_callback(seen.append)
+        rows = conn.sample("aps", "paninfo", [c.name for c in conn.describe("aps", "paninfo")], 7)
+    assert len(rows) == 7
+    selects = [s for s in seen if s.upper().startswith("SELECT") and "paninfo" in s.lower()]
+    assert selects and all("LIMIT 7" in s for s in selects)
+
+
+def test_extract_streams_into_parts_of_chunk_rows(settings, sample, tmp_path):
+    from prism.connectors.jdbc.extract import extract_table
+
+    with connect(jdbc_source.sample_url(), settings.root) as conn:
+        ex = extract_table(conn, "aps", "paninfo", tmp_path / "out" / "paninfo.csv", chunk_rows=15)
+        exact = extract_table(conn, "aps", "paninfo", tmp_path / "exact" / "paninfo.csv", chunk_rows=20)
+        one = extract_table(conn, "aps", "paninfo", tmp_path / "one" / "paninfo.csv", chunk_rows=100)
+    assert ex.rows == 40 and [p.name for p in ex.paths] == [f"paninfo_part000{i}.csv" for i in (1, 2, 3)]
+    lines = [p.read_text(encoding="utf-8").splitlines() for p in ex.paths]
+    assert [len(x) - 1 for x in lines] == [15, 15, 10] and all(x[0] == lines[0][0] for x in lines)
+    assert len(exact.paths) == 2  # no empty third part when the rows divide exactly
+    assert one.paths == [tmp_path / "one" / "paninfo.csv"]
+    assert not list(tmp_path.rglob("*.part"))
+
+
+def test_chunked_full_extract_loads_parts_and_closes_missing_keys_once(settings, sample, monkeypatch):
+    """A full snapshot in parts gives the same datalake as one file: no key closed by a later part, removed keys
+    closed once at the end."""
+    monkeypatch.setenv("PRISM_JDBC_CHUNK_ROWS", "15")
+    spec = catalog.load_object(settings, DOMAIN, "paninfo")
+    day1 = catalog.run_object(settings, spec, business_date=date(2026, 11, 29))
+    assert [r["status"] for r in day1] == ["succeeded"] * 3
+    assert [r["extract"]["part"] for r in day1] == [1, 2, 3] and day1[0]["extract"]["parts"] == 3
+    assert sum(r["rows"]["datalake_inserted"] for r in day1) == 40
+    assert sum(r["rows"].get("datalake_deleted", 0) for r in day1) == 0
+    assert catalog.preview(settings, spec, "base")["total"] == 40
+
+    summary = sample_db.apply_changes(sample, seed=7)["aps.paninfo"]
+    day2 = catalog.run_object(settings, spec, business_date=date(2026, 11, 30))
+    # A part whose rows did not change is skipped as already loaded; its keys still count as present.
+    assert all(r["status"] in ("succeeded", "skipped_already_loaded") for r in day2), [r["message"] for r in day2]
+    assert sum(r["rows"].get("datalake_inserted", 0) for r in day2) == 2
+    assert sum(r["rows"].get("datalake_updated", 0) for r in day2) == 2
+    assert sum(r["rows"].get("datalake_deleted", 0) for r in day2) == summary["deleted"]
+    with catalog.engine_session(settings) as engine:
+        data = engine.read_table(spec, "datalake")
+    assert len([r for r in data if r["latest_row_indicator"] == "Y"]) == 40 + 2 - 1
+    closed = [r for r in data if r["latest_row_indicator"] == "N"]
+    assert len(closed) == 3 and {r["record_expiration_date"].date() for r in closed} == {date(2026, 11, 30)}
+
+
+def test_chunk_rows_setting(settings, monkeypatch):
+    monkeypatch.delenv("PRISM_JDBC_CHUNK_ROWS", raising=False)
+    assert jdbc_source.chunk_rows(settings) == 100_000
+    settings.jdbc["chunk_rows"] = 5000
+    assert jdbc_source.chunk_rows(settings) == 5000
+    monkeypatch.setenv("PRISM_JDBC_CHUNK_ROWS", "0")
+    assert jdbc_source.chunk_rows(settings) == 0
+
+
+def test_unchanged_parts_keep_their_keys_when_another_part_changes(settings, sample, monkeypatch):
+    """Day 2 removes one row from the last part only: the first two parts are skipped as already loaded, and their
+    keys must not be closed; exactly the removed key is."""
+    monkeypatch.setenv("PRISM_JDBC_CHUNK_ROWS", "15")
+    spec = catalog.load_object(settings, DOMAIN, "paninfo")
+    assert [r["status"] for r in catalog.run_object(settings, spec, business_date=date(2026, 11, 29))] == \
+        ["succeeded"] * 3
+    db = sqlite3.connect(sample / "finance.aps.db")
+    last = db.execute("SELECT pan_id FROM paninfo ORDER BY pan_id DESC LIMIT 1").fetchone()[0]
+    db.execute("DELETE FROM paninfo WHERE pan_id = ?", (last,))
+    db.commit()
+    db.close()
+    day2 = catalog.run_object(settings, spec, business_date=date(2026, 11, 30))
+    assert [r["status"] for r in day2] == ["skipped_already_loaded", "skipped_already_loaded", "succeeded"]
+    assert day2[-1]["rows"]["datalake_deleted"] == 1
+    with catalog.engine_session(settings) as engine:
+        data = engine.read_table(spec, "datalake")
+    assert len([r for r in data if r["latest_row_indicator"] == "Y"]) == 39

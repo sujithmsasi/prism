@@ -333,6 +333,23 @@ class LocalIcebergEngine(TableSchemas):
                 tx.append(self._arrow(spec, "datalake", closed + versions))
         return MergeResult(inserted=inserted, updated=updated, skipped=skipped, deleted=deleted)
 
+    def close_missing_keys(self, spec: ObjectSpec, keys: set[str], now: datetime, business_date=None) -> int:
+        """After the last part of a chunked full snapshot (D69): close the current datalake version of every key
+        that was in none of the parts, like merge_datalake does for one full file. Returns the number closed."""
+        s = self.settings.scd2
+        tbl = self.table(spec, "datalake")
+        current = tbl.scan(row_filter=self._current_filter()).to_arrow().to_pylist()
+        gone = [r for r in current if r["key_hash"] not in keys]
+        if not gone:
+            return 0
+        at = datetime.combine(business_date, time(), timezone.utc) if (
+            business_date and spec.datalake.effective_date == "business_date") else now
+        closed = [{**r, s("effective_to"): at, s("is_current"): self._flag["expired"]} for r in gone]
+        with tbl.transaction() as tx:
+            tx.delete(And(In("key_hash", sorted({r["key_hash"] for r in gone})), self._current_filter()))
+            tx.append(self._arrow(spec, "datalake", closed))
+        return len(gone)
+
     def _datalake_to_scd2(self, spec: ObjectSpec, tbl) -> None:
         """Convert an append-only datalake table to SCD2 in place: per key, rows in load order, repeats of the
         same record hash dropped, each version valid until the next one loaded."""

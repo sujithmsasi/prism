@@ -57,12 +57,34 @@ def _ansi_quote(name: str) -> str:
     return '"' + name.replace('"', '""') + '"'
 
 
+def limit_sql(style: str | None, columns: str, source: str, n: int) -> str:
+    """SELECT the first n rows in the database's own syntax, so a preview never makes the server send the whole
+    table (D69). style: limit (SQLite, PostgreSQL, MySQL), top (SQL Server, Teradata), fetch_first (Oracle 12c+);
+    None for an unknown ODBC database, where the caller stops fetching after n rows instead."""
+    n = max(1, int(n))
+    if style == "limit":
+        return f"SELECT {columns} FROM {source} LIMIT {n}"
+    if style == "top":
+        return f"SELECT TOP {n} {columns} FROM {source}"
+    if style == "fetch_first":
+        return f"SELECT {columns} FROM {source} FETCH FIRST {n} ROWS ONLY"
+    return f"SELECT {columns} FROM {source}"
+
+
+def stream_cursor(driver: Any, conn: Any) -> Any:
+    """A cursor that streams rows from the server in batches, when the driver has one (D69). Default DB-API
+    cursors of some drivers (psycopg, pymysql) buffer the whole result in memory on execute."""
+    make = getattr(driver, "stream_cursor", None)
+    return make(conn) if make else conn.cursor()
+
+
 class SqliteDriver:
     """SQLite from the standard library. SQLite has no schemas, so sibling files named <stem>.<schema>.db
     are attached as schemas: finance.db + finance.gl.db reads like a server with a gl schema."""
 
     name = "sqlite"
     label = "SQLite (built in)"
+    limit_style = "limit"
 
     def path(self, target: str, root: Path) -> Path:
         rest = target
@@ -125,6 +147,7 @@ class OdbcDriver:
 
     name = "odbc"
     label = "ODBC (pyodbc)"
+    limit_style: str | None = None  # unknown database behind the DSN: fetch n rows and stop
 
     def _module(self):
         try:

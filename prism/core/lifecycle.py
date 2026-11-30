@@ -234,6 +234,22 @@ def discard_draft(settings: Settings, draft_id: str) -> dict[str, Any]:
         return _write(settings, draft)
 
 
+def delete_store(settings: Settings, domain: str, obj: str) -> int:
+    """Remove an object's published versions and discard its open drafts (D72). Returns the drafts discarded."""
+    import shutil
+
+    with _lock:
+        folder = _published_dir(settings, domain, obj)
+        if folder.exists():
+            shutil.rmtree(folder)
+        n = 0
+        for draft in list_drafts(settings, domain, obj, open_only=True):
+            draft["status"] = DISCARDED
+            _write(settings, draft)
+            n += 1
+        return n
+
+
 # Rename (D45) ------------------------------------------------------------------------------------
 
 def rename_store(settings: Settings, domain: str, old: str, new: str) -> None:

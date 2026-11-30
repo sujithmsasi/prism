@@ -11,7 +11,6 @@ from typing import Any
 from prism.core import catalog, lifecycle
 from prism.core.config import Settings
 from prism.core.ledger import Ledger
-from prism.core.spec_io import load_object_spec
 
 HEALTH_ORDER = ("failed", "schema_change", "draft", "healthy", "never_run")
 SEARCH_LIMIT = 25
@@ -174,8 +173,8 @@ def search(settings: Settings, q: str, limit: int = SEARCH_LIMIT) -> list[dict[s
             if s is not None:
                 hits.append((s, kind_rank["system"], {"kind": "system", "domain": domain, "system": sys["name"],
                                                        "label": sys["name"], "detail": sys["connector"]}))
-        for name, path in catalog._object_paths(settings, domain).items():
-            spec = load_object_spec(path)
+        for spec in catalog.live_specs(settings, domain):
+            name = spec.object
             s = score(name, spec.description)
             if s is not None:
                 hits.append((s, kind_rank["object"], {"kind": "object", "domain": domain, "system": spec.source.system,

@@ -44,6 +44,15 @@ class Ledger:
             (self.dir / name).write_text("".join(json.dumps(r, default=str) + "\n" for r in records),
                                          encoding="utf-8")
 
+    def forget_object(self, obj: str, table: str) -> None:
+        """An object was deleted (D72): forget its loaded files (every engine's scope), runs and schema events."""
+        loaded = {k: v for k, v in self._loaded().items() if k.split(":", 1)[0].rsplit("/", 1)[-1] != table}
+        self.loaded_path.write_text(json.dumps(loaded, indent=2, default=str), encoding="utf-8")
+        for name in ("runs.jsonl", "schema_events.jsonl"):
+            records = [r for r in self._read(name) if r.get("object") != obj]
+            (self.dir / name).write_text("".join(json.dumps(r, default=str) + "\n" for r in records),
+                                         encoding="utf-8")
+
     def _append(self, name: str, record: dict[str, Any]) -> None:
         with (self.dir / name).open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(record, default=str) + "\n")
