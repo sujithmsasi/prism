@@ -99,12 +99,17 @@ Why: it shows the form-to-YAML flow and core-only validation (D10) now, without 
 `web/src/api.ts` declares the response types by hand. D10 says they come from the OpenAPI schema through `openapi-typescript`, which still needs approval as a dependency.
 Revisit: generate them once `openapi-typescript` is approved.
 
+## D26. Enterprise look: Tailwind, shadcn/ui, TanStack Query and Table
+The person approved the plan's UI libraries and asked for an enterprise look. Added: `tailwindcss` with `@tailwindcss/vite` (v4), shadcn/ui components copied into `web/src/components/ui` (with `class-variance-authority`, `clsx`, `tailwind-merge` and the Radix primitives `react-slot`, `react-tabs`, `react-select`, `react-dropdown-menu`), `lucide-react` icons, `@tanstack/react-query` for server state, `@tanstack/react-table` for the data preview, and `@types/node` for the Vite config. The app has a sidebar shell, breadcrumbs, light, dark and system themes, KPI cards and status badges. React Hook Form, React Flow, Monaco and openapi-typescript come with the week 3 editor and lineage work.
+Why: a consistent design system makes the demo read as a product, and these are the libraries the plan already chose. The Tailwind and Rollup native binaries for Windows are in `package-lock.json`, so `npm ci` works there.
+Also: engine sessions, runs and resets now take turns behind one lock, because parallel UI requests on a fresh warehouse raced to create the SQLite catalog.
+
 ## Open
 - Where Spark runs (Docker or a cloud sandbox); the Spark/SDP engine follows the local engine (D19)
 - LLM provider on this machine (Anthropic API or Bedrock)
 - Key for base: null-safe key chosen (D18); confirm on the first realistic sample
 - Payout-balance rule: confirm on the first realistic sample
-- Editor dependencies: React Hook Form, TanStack Table, openapi-typescript (approve before adding); also Tailwind, shadcn/ui, TanStack Query, React Flow and Monaco, left out of the first slice (D22)
+- Editor dependencies: approved; Tailwind, shadcn/ui, TanStack Query and TanStack Table are in (D26); React Hook Form, React Flow, Monaco and openapi-typescript come with week 3
 - Raw YAML editing in the UI: read-only preview for now
 - Approver identity with no logins: display name from an env var
 - Sample upload size limit, and how long samples are kept
