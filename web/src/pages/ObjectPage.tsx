@@ -13,6 +13,7 @@ import {
   MoreHorizontal,
   Pencil,
   PencilLine,
+  ScrollText,
   Play,
   Plug,
   RefreshCw,
@@ -26,6 +27,7 @@ import { ChecksTable } from "@/components/ChecksTable";
 import { DataTable } from "@/components/DataTable";
 import { PipelineStrip } from "@/components/PipelineStrip";
 import { RenameObject } from "@/components/RenameObject";
+import { LiveRunLog, SavedRunLog } from "@/components/RunLog";
 import { Callout, EmptyState, ErrorState, Meta, Mono, PageHeader, PageSkeleton } from "@/components/page";
 import { RunStatusBadge } from "@/components/status";
 import { Badge } from "@/components/ui/badge";
@@ -72,6 +74,9 @@ export function ObjectPage({ domain, object, tab }: { domain: string; object: st
   const [businessDate, setBusinessDate] = useState("");
   const engines = useEngines();
   const [engine, setEngine] = useState<string | null>(null);
+  // Live log of the run in progress (D65): opens by itself for Spark runs, on demand for local ones.
+  const [liveLog, setLiveLog] = useState<{ id: string; engine: string; open: boolean } | null>(null);
+  const [savedLog, setSavedLog] = useState<string | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const system = detail.data?.summary.system;
 
@@ -95,8 +100,10 @@ export function ObjectPage({ domain, object, tab }: { domain: string; object: st
 
   const runWith = (value: string, force = false) => {
     setLastRun(value);
+    const logId = `run-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    setLiveLog({ id: logId, engine: chosenEngine, open: chosenEngine === "spark" });
     runNow.mutate(
-      { sample: value === "landed" ? null : value, force, businessDate: businessDate || null, engine: chosenEngine },
+      { sample: value === "landed" ? null : value, force, businessDate: businessDate || null, engine: chosenEngine, logId },
       {
         onSuccess: (res) => {
           if (res.results.length) setSelectedRun(res.results[res.results.length - 1].batch_id);
@@ -290,6 +297,17 @@ export function ObjectPage({ domain, object, tab }: { domain: string; object: st
         />
       )}
       <ErrorState error={uploadError ?? runNow.error ?? reset.error} />
+      {liveLog && !liveLog.open && (runNow.isPending || results || runNow.error) && (
+        <div className="flex justify-end">
+          <Button variant="outline" size="sm" onClick={() => setLiveLog({ ...liveLog, open: true })}>
+            <ScrollText /> {runNow.isPending ? "Show live log" : "Show run log"}
+          </Button>
+        </div>
+      )}
+      {liveLog?.open && (
+        <LiveRunLog logId={liveLog.id} engine={liveLog.engine} onClose={() => setLiveLog({ ...liveLog, open: false })} />
+      )}
+      {savedLog && <SavedRunLog domain={domain} object={object} batchId={savedLog} onClose={() => setSavedLog(null)} />}
       {results && <RunResults results={results} onReprocess={reprocess} busy={runNow.isPending} />}
 
       {openDraft && (
@@ -359,6 +377,7 @@ export function ObjectPage({ domain, object, tab }: { domain: string; object: st
         <TabsContent value="runs">
           <RunsTab
             runs={runList}
+            onLog={setSavedLog}
             onPick={(id) => {
               setSelectedRun(id);
               window.location.hash = href.object(domain, object, "tests");
@@ -570,7 +589,7 @@ function SpecTab({ spec, yaml, versions }: { spec: ObjectSpec; yaml: string; ver
   );
 }
 
-function RunsTab({ runs, onPick }: { runs: Run[]; onPick: (id: string) => void }) {
+function RunsTab({ runs, onPick, onLog }: { runs: Run[]; onPick: (id: string) => void; onLog?: (id: string) => void }) {
   if (runs.length === 0) {
     return <EmptyState title="No runs yet" icon={<Clock />}>Pick a sample file and press Run now.</EmptyState>;
   }
@@ -589,6 +608,7 @@ function RunsTab({ runs, onPick }: { runs: Run[]; onPick: (id: string) => void }
             <TableHead className="text-right">Datalake</TableHead>
             <TableHead className="text-right">Base new / upd / skip</TableHead>
             <TableHead>Tests</TableHead>
+            <TableHead className="w-0" />
           </TableRow>
         </TableHeader>
         <TableBody>
@@ -617,6 +637,21 @@ function RunsTab({ runs, onPick }: { runs: Run[]; onPick: (id: string) => void }
                     <Badge tone="bad">{failed} failed</Badge>
                   ) : (
                     <Badge tone="good">{r.checks.length} passed</Badge>
+                  )}
+                </TableCell>
+                <TableCell>
+                  {onLog && (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onLog(r.batch_id);
+                      }}
+                      title="View this run's log"
+                    >
+                      <ScrollText /> Log
+                    </Button>
                   )}
                 </TableCell>
               </TableRow>

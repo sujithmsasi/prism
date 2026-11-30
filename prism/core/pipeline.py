@@ -12,6 +12,7 @@ from prism.core.checks import (CheckResult, Reconciliation, base_checks, busines
                                staging_checks)
 from prism.core.config import Settings
 from prism.core.ledger import Ledger
+from prism.core.run_log import lines_since, log, mark, save
 from prism.core.spec import ObjectSpec
 from prism.core.staging import type_rows
 
@@ -81,10 +82,16 @@ def run_file(settings: Settings, spec: ObjectSpec, path: str | Path, engine, *, 
     # Each engine keeps its own tables, so it keeps its own record of loaded files too (D64).
     ledger_table = getattr(engine, "ledger_scope", "") + spec.table_name
     control = _run_control(settings)
+    log_start = mark()
+    log(f"{path.name}: run on the {result.engine or 'local'} engine, business date {business_date}, "
+        f"batch {batch_id}")
 
     def finish(status: str, message: str) -> RunResult:
         result.status, result.message = status, message
         result.finished = datetime.now(timezone.utc).isoformat()
+        level = "info" if status in (SUCCEEDED, SKIPPED) else "error" if status == FAILED else "warn"
+        log(f"{path.name}: {status.replace('_', ' ')}: {message}", level)
+        save(settings.warehouse, batch_id, lines_since(log_start))
         if control is not None:
             try:
                 record_run_control(control, spec, result, engine)
@@ -107,6 +114,7 @@ def run_file(settings: Settings, spec: ObjectSpec, path: str | Path, engine, *, 
 
     read = read_file(settings, spec, path, batch_id, now, business_date)
     result.rows["file"] = len(read.rows)
+    log(f"Landing: read {len(read.rows)} rows from {path.name}")
     if not read.header or not read.rows:
         return finish(EMPTY, "file has no header or no data rows")
 
@@ -126,9 +134,11 @@ def run_file(settings: Settings, spec: ObjectSpec, path: str | Path, engine, *, 
     try:
         # Staging: type with the spec, run generated tests
         typed = type_rows(spec, read.rows)
+        log(f"Staging: typed {len(typed.rows)} rows with spec version {spec.spec_version}; writing staging.{spec.table_name}")
         result.rows["staging"] = engine.write_staging(spec, typed.rows)
         result.checks += staging_checks(spec, typed.rows, typed.issues)
         result.checks += rule_checks(spec, typed.rows)
+        _log_checks("Staging tests", result.checks)
         if any(not c.passed and c.blocking for c in result.checks):
             discard = getattr(engine, "discard_staging_batch", None)
             if discard:  # an engine with persistent staging must never load this batch later (D64)
@@ -136,7 +146,9 @@ def run_file(settings: Settings, spec: ObjectSpec, path: str | Path, engine, *, 
             return finish(TESTS_FAILED, "staging tests failed; nothing written to datalake or base")
 
         # Datalake: SCD2 by standard (new versions for new and changed rows), or append-only
+        log(f"Datalake: {spec.datalake.history} into datalake.{spec.table_name}")
         lake = engine.merge_datalake(spec, typed.rows, now)
+        log(f"Datalake: {lake.inserted} new, {lake.updated} changed, {lake.skipped} unchanged, {lake.deleted} closed")
         scd2 = spec.datalake.history == "scd2"
         result.rows["datalake"] = lake.inserted + lake.updated + lake.skipped  # rows of this batch the datalake took
         if scd2:
@@ -150,15 +162,20 @@ def run_file(settings: Settings, spec: ObjectSpec, path: str | Path, engine, *, 
         if controls:
             found = controls(spec, "datalake", batch_id)
             result.checks += found
+            _log_checks("Datalake controls", found)
             failed = [c.name for c in found if not c.passed and c.blocking]
             if failed:
                 return finish(FAILED, f"datalake controls failed ({', '.join(failed)}); base not loaded")
 
         # Base: MERGE
+        log(f"Base: {spec.base.history} MERGE into base.{spec.table_name}")
         merge = engine.merge_base(spec, typed.rows, now)
         result.rows.update(base_inserted=merge.inserted, base_updated=merge.updated, base_skipped=merge.skipped)
+        log(f"Base: {merge.inserted} inserted, {merge.updated} updated, {merge.skipped} skipped")
         if controls:
-            result.checks += controls(spec, "base", batch_id)
+            found = controls(spec, "base", batch_id)
+            result.checks += found
+            _log_checks("Base controls", found)
 
         recon = Reconciliation(
             file_rows=result.rows["file"], staging_rows=result.rows["staging"],
@@ -167,6 +184,7 @@ def run_file(settings: Settings, spec: ObjectSpec, path: str | Path, engine, *, 
             datalake_split=(lake.inserted, lake.updated, lake.skipped) if scd2 else None,
         )
         result.checks += recon.checks()
+        _log_checks("Reconciliation", recon.checks())
 
         base_rows = engine.read_table(spec, "base")
         base_rows = [r for r in base_rows if engine.is_current(r)]  # SCD2: current versions only
@@ -185,7 +203,18 @@ def run_file(settings: Settings, spec: ObjectSpec, path: str | Path, engine, *, 
         return finish(SUCCEEDED, "loaded and reconciled")
     except Exception as exc:  # noqa: BLE001 - recorded in the ledger and shown in the UI
         kind = "not supported yet" if isinstance(exc, NotImplementedError) else "failed"
+        log(f"{type(exc).__name__}: {exc}", "error")
         return finish(FAILED, f"load {kind}: {exc}")
+
+
+def _log_checks(title: str, checks: list[CheckResult]) -> None:
+    if not checks:
+        return
+    failed = [c for c in checks if not c.passed]
+    log(f"{title}: {len(checks) - len(failed)} of {len(checks)} passed",
+        "error" if any(c.blocking for c in failed) else "warn" if failed else "info")
+    for c in failed:
+        log(f"  {c.status} {c.layer}.{c.name}: {c.detail}", "error" if c.blocking else "warn")
 
 
 def _run_control(settings: Settings):

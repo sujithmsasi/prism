@@ -10,7 +10,7 @@ import gc
 import re
 import shutil
 import threading
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
@@ -514,35 +514,55 @@ def run_options(settings: Settings, spec: ObjectSpec) -> list[dict[str, str]]:
 
 def run_object(settings: Settings, spec: ObjectSpec, *, sample: str | None = None,
                force: bool = False, business_date: date | None = None,
-               engine: str | None = None) -> list[dict[str, Any]]:
+               engine: str | None = None, log_id: str | None = None) -> list[dict[str, Any]]:
     """Run now. With a sample, land that synthetic file first and run it; otherwise run every landed file.
 
     Files already loaded are skipped by the pipeline unless force is set. A jdbc object extracts its table
     to landing first (sample "extract_full" ignores the incremental watermark). business_date is the run's
     etl_business_date (default today, UTC); an earlier date is a backfill. engine picks local (default) or
-    spark (D64); Spark that cannot start raises EngineUnavailable before anything is landed.
+    spark (D64); Spark that cannot start raises EngineUnavailable before anything is landed. log_id collects
+    the run's progress lines for the live log (D65).
     """
-    from prism.connectors.file_csv import land_file
-    from prism.core.pipeline import run_file
+    from prism.core import run_log
 
     if spec.source.connector not in RUNNABLE_CONNECTORS:
         raise NotRunnable(f"Run is not available yet for {spec.source.connector} objects; "
                           "file_csv, jdbc and cdc objects run in the prototype")
+    if spec.source.connector == "jdbc" and sample not in (None, "extract", "extract_full"):
+        raise NotFound(f"run option {sample!r} not found; use extract or extract_full")
+    with run_log.capture(log_id), _run_lock:
+        run_log.log(f"Run now: {spec.domain}.{spec.object} on the {resolve_engine(settings, engine)} engine")
+        with engine_session(settings, engine) as eng:
+            monitor = getattr(eng, "monitor", None)
+            with (monitor() if monitor else nullcontext()):
+                return _run_with(settings, spec, eng, sample=sample, force=force, business_date=business_date)
+
+
+def _run_with(settings: Settings, spec: ObjectSpec, eng, *, sample: str | None, force: bool,
+              business_date: date | None) -> list[dict[str, Any]]:
+    from prism.connectors.file_csv import land_file
+    from prism.core.pipeline import run_file
+
     if spec.source.connector == "jdbc":
         from prism.core import jdbc_source
 
-        if sample not in (None, "extract", "extract_full"):
-            raise NotFound(f"run option {sample!r} not found; use extract or extract_full")
-        with _run_lock, engine_session(settings, engine) as eng:
-            return [jdbc_source.run_extract(settings, spec, eng, full=sample == "extract_full", force=force,
-                                            business_date=business_date)]
-    with _run_lock, engine_session(settings, engine) as eng:
-        if sample is not None:
-            files = [land_file(settings, spec, sample_file(settings, sample))]
-        else:
-            files = landed_files(settings, spec)
-        return [run_file(settings, spec, f, eng, force=force, business_date=business_date).to_dict()
-                for f in files]
+        return [jdbc_source.run_extract(settings, spec, eng, full=sample == "extract_full", force=force,
+                                        business_date=business_date)]
+    if sample is not None:
+        files = [land_file(settings, spec, sample_file(settings, sample))]
+    else:
+        files = landed_files(settings, spec)
+    return [run_file(settings, spec, f, eng, force=force, business_date=business_date).to_dict() for f in files]
+
+
+def run_log_for(settings: Settings, spec: ObjectSpec, batch_id: str) -> dict[str, Any]:
+    """The saved progress log of one run (D65)."""
+    from prism.core import run_log
+
+    if not any(r.get("batch_id") == batch_id for r in runs_for(settings, spec)):
+        raise NotFound(f"run {batch_id!r} not found")
+    lines = run_log.saved(settings.warehouse, batch_id)
+    return {"batch_id": batch_id, "lines": lines or [], "saved": lines is not None}
 
 
 def sample_file(settings: Settings, name: str) -> Path:

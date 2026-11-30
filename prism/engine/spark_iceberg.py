@@ -26,15 +26,18 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 import pyarrow as pa
+from pyiceberg.io.pyarrow import PyArrowFileIO
 
 from prism.core.checks import CheckResult
 from prism.core.config import Settings
 from prism.core.run_control import HOP_STAGING_TO_DATALAKE, RunControl
+from prism.core.run_log import log
 from prism.core.spec import ObjectSpec
 from prism.engine.base import MergeResult
 from prism.engine.local_iceberg import OP_BEFORE_IMAGE, OP_DELETE, TableSchemas
@@ -52,6 +55,7 @@ TABLE_PROPERTIES = {
 MIN_JAVA = 17
 
 _session = None
+_spark_log: Path | None = None  # the Spark log file of the running session
 _session_lock = threading.Lock()
 
 
@@ -144,7 +148,8 @@ def session_conf(settings: Settings) -> dict[str, str]:
         f"spark.sql.catalog.{CATALOG}.warehouse": spark_warehouse(settings).as_uri(),
         # No table cache: "Reset local data" deletes the warehouse while the session lives on.
         f"spark.sql.catalog.{CATALOG}.cache-enabled": "false",
-        "spark.driver.extraJavaOptions": "-Duser.timezone=UTC",
+        "spark.driver.extraJavaOptions": "-Duser.timezone=UTC "
+                                         f"-Dlog4j2.configurationFile={log4j_config(settings).as_uri()}",
     }
     for key, value in (cfg.get("catalog") or {}).items():
         conf[f"spark.sql.catalog.{CATALOG}.{key}"] = str(value)
@@ -158,9 +163,45 @@ def session_conf(settings: Settings) -> dict[str, str]:
     return conf
 
 
+LOG4J = """# Written by PRISM (D65): warnings to the console, warnings and Iceberg commits to {file_name}
+rootLogger.level = warn
+rootLogger.appenderRef.console.ref = console
+rootLogger.appenderRef.file.ref = file
+appender.console.type = Console
+appender.console.name = console
+appender.console.target = SYSTEM_ERR
+appender.console.layout.type = PatternLayout
+appender.console.layout.pattern = %d{{yy/MM/dd HH:mm:ss}} %p %c{{1}}: %m%n
+appender.console.filter.threshold.type = ThresholdFilter
+appender.console.filter.threshold.level = warn
+appender.file.type = File
+appender.file.name = file
+appender.file.fileName = {file_name}
+appender.file.layout.type = PatternLayout
+appender.file.layout.pattern = %d{{HH:mm:ss}} %p %c{{1}}: %m%n
+logger.commit.name = org.apache.iceberg.SnapshotProducer
+logger.commit.level = info
+logger.write.name = org.apache.iceberg.spark.source.SparkWrite
+logger.write.level = info
+"""
+
+
+def spark_log_file(settings: Settings) -> Path:
+    return settings.warehouse / "_prism" / "logs" / "spark.log"
+
+
+def log4j_config(settings: Settings) -> Path:
+    """A log4j2 file that copies Spark's warnings and Iceberg's commit lines to spark_log_file, so a run's live log
+    can show them (the JVM's own output never reaches Python)."""
+    path = settings.warehouse / "_prism" / "logs" / "spark-log4j2.properties"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(LOG4J.format(file_name=spark_log_file(settings).as_posix()), encoding="utf-8")
+    return path
+
+
 def get_session(settings: Settings):
     """One SparkSession per process, started on first use (10 to 30 seconds) and reused by later runs."""
-    global _session
+    global _session, _spark_log
     with _session_lock:
         if _session is not None:
             return _session
@@ -172,13 +213,74 @@ def get_session(settings: Settings):
         from pyspark.sql import SparkSession
 
         spark_warehouse(settings).mkdir(parents=True, exist_ok=True)
+        conf = session_conf(settings)
+        _spark_log = spark_log_file(settings)
+        source = conf.get("spark.jars") or conf.get("spark.jars.packages")
+        log(f"Starting Spark ({os.environ.get('PRISM_SPARK_MASTER') or settings.spark.get('master') or 'local[*]'}, "
+            f"PySpark {status['pyspark']}, Java {status['java']}); Iceberg runtime: {source}")
+        log("The first start takes 10 to 30 seconds, longer while the Iceberg jar downloads")
+        started = time.time()
         builder = SparkSession.builder.appName("prism-runner").master(
             os.environ.get("PRISM_SPARK_MASTER") or str(settings.spark.get("master") or "local[*]"))
-        for key, value in session_conf(settings).items():
+        for key, value in conf.items():
             builder = builder.config(key, value)
         _session = builder.getOrCreate()
-        _session.sparkContext.setLogLevel("ERROR")
+        log(f"Spark {_session.version} ready in {time.time() - started:.0f}s; Iceberg catalog on "
+            f"{spark_warehouse(settings)}")
         return _session
+
+
+class SparkMonitor:
+    """While a run is going: log each Spark stage as it starts and finishes, and the new lines of the Spark log
+    file (warnings, Iceberg commits), into the run's live log."""
+
+    def __init__(self, spark, log_file: Path, interval: float = 0.5):
+        self.spark, self.log_file, self.interval = spark, log_file, interval
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._loop, name="prism-spark-monitor", daemon=True)
+        self._offset = log_file.stat().st_size if log_file.exists() else 0
+        self._seen: dict[int, str] = {}
+
+    def __enter__(self):
+        self._thread.start()
+        return self
+
+    def __exit__(self, *exc):
+        self._stop.set()
+        self._thread.join(timeout=5)
+        self._poll()  # the last lines
+
+    def _loop(self) -> None:
+        while not self._stop.wait(self.interval):
+            try:
+                self._poll()
+            except Exception:  # noqa: BLE001 - the monitor must never break a run
+                pass
+
+    def _poll(self) -> None:
+        tracker = self.spark.sparkContext.statusTracker()
+        active = set(tracker.getActiveStageIds())
+        for sid in sorted(active):
+            info = tracker.getStageInfo(sid)
+            if info and sid not in self._seen:
+                self._seen[sid] = info.name
+                what = info.name.split(" at ")[0]
+                what = "query" if what.startswith("$") else what
+                log(f"Spark stage {sid} started: {what} ({info.numTasks} tasks)", "spark")
+        for sid in [s for s in list(self._seen) if s not in active and self._seen[s] != "done"]:
+            info = tracker.getStageInfo(sid)
+            done = f"{info.numCompletedTasks}/{info.numTasks} tasks" if info else "finished"
+            log(f"Spark stage {sid} finished ({done})", "spark")
+            self._seen[sid] = "done"
+        if self.log_file.exists():
+            with self.log_file.open("r", encoding="utf-8", errors="replace") as fh:
+                fh.seek(self._offset)
+                chunk = fh.read()
+                self._offset = fh.tell()
+            for line in chunk.splitlines():
+                if line.strip():
+                    level = "error" if " ERROR " in line else "warn" if " WARN " in line else "spark"
+                    log(re.sub(r"^\d\d:\d\d:\d\d ", "", line.strip()), level)  # the log line keeps its own time
 
 
 def stop_session() -> None:
@@ -296,6 +398,10 @@ class SparkIcebergEngine(TableSchemas):
     def close(self) -> None:
         """The session is kept for the next run; stop_session() ends it."""
 
+    def monitor(self) -> SparkMonitor:
+        """Stream Spark stages and the Spark log into the run's live log while the run goes (D65)."""
+        return SparkMonitor(self.spark, _spark_log or spark_log_file(self.settings))
+
     # Tables ------------------------------------------------------------------------------------
     def ident(self, spec: ObjectSpec, layer: str) -> str:
         return f"{self.cat}.{layer}.{spec.table_name}"
@@ -383,6 +489,7 @@ class SparkIcebergEngine(TableSchemas):
         numbered = [{**r, ROW_NUMBER: i} for i, r in enumerate(rows, start=1)]
         self._frame(spec, "staging", numbered).writeTo(ident).append()
         self._snapshots["staging"] = self._current_snapshot(ident)
+        log(f"Staging: appended {len(rows)} rows to {ident} as snapshot {self._snapshots['staging']}")
         return len(rows)
 
     def _ancestors(self, ident: str) -> list[dict[str, Any]]:
@@ -423,6 +530,7 @@ class SparkIcebergEngine(TableSchemas):
         """The batch stopped at staging: record its snapshot so the datalake never reads it."""
         sid = self._snapshots.get("staging")
         if sid is not None:
+            log(f"Staging: snapshot {sid} rejected; the datalake will never read it", "warn")
             self.control.reject_snapshot(self.control.object_id(spec), self.name, sid, batch_id)
 
     # Datalake ----------------------------------------------------------------------------------
@@ -438,12 +546,19 @@ class SparkIcebergEngine(TableSchemas):
         object_id = self.control.object_id(spec)
         ident = self.table(spec, "datalake")
         result = MergeResult(0, 0, 0)
-        for snap in self._pending(spec, object_id):
+        pending = self._pending(spec, object_id)
+        log(f"Datalake: {len(pending)} new staging snapshot(s) after snapshot "
+            f"{(self.control.load_state(object_id, HOP_STAGING_TO_DATALAKE, self.name) or {}).get('last_snapshot_id')}")
+        for snap in pending:
+            log(f"Datalake: incremental read of staging snapshot {snap['snapshot_id']} "
+                f"(parent {snap['parent_id']}) and MERGE INTO {ident}")
             src = self._read_snapshot(spec, snap)
             if spec.datalake.history == "append":
                 got = self._append(spec, src)
             else:
                 got = self._merge_scd2(spec, src, now)
+            log(f"Datalake: snapshot {snap['snapshot_id']} applied: {got.inserted} new, {got.updated} changed, "
+                f"{got.skipped} unchanged, {got.deleted} closed; load_state advanced")
             self.control.set_load_state(object_id, HOP_STAGING_TO_DATALAKE, self.name,
                                         last_snapshot_id=snap["snapshot_id"], run_id=batch_id,
                                         last_business_date=str(rows[0].get(self.settings.col("etl_business_date")))
@@ -816,6 +931,31 @@ class SparkIcebergEngine(TableSchemas):
 
 # Reading Spark tables without a JVM (the UI's Data tab) -------------------------------------------
 
+_DRIVE_URI_PATH = re.compile(r"^/+([A-Za-z]:[/\\])")
+
+
+def local_file_path(path: str) -> str:
+    """Spark on Windows writes Iceberg locations as file:/C:/...; the path part is then /C:/..., which Windows
+    cannot open (WinError 123). Drop the slashes before a drive letter; other paths are unchanged."""
+    return _DRIVE_URI_PATH.sub(r"\1", path)
+
+
+class LocalFileIO(PyArrowFileIO):
+    """PyArrow file IO that also opens Spark's Windows file URIs (file:/C:/... and file:///C:/...)."""
+
+    @staticmethod
+    def parse_location(location: str, properties=None) -> tuple[str, str, str]:
+        scheme, netloc, path = PyArrowFileIO.parse_location(location, properties or {})
+        if scheme == "file":
+            path = local_file_path(path)
+        return scheme, netloc, path
+
+
+def file_io_properties() -> dict[str, str]:
+    """PyIceberg properties that load LocalFileIO."""
+    return {"py-io-impl": f"{LocalFileIO.__module__}.LocalFileIO"}
+
+
 def read_spark_table(settings: Settings, spec: ObjectSpec, layer: str, limit: int | None = None
                      ) -> tuple[list[str], list[dict[str, Any]], int] | None:
     """Columns, rows and total of a table the Spark engine wrote, read with PyIceberg from the Hadoop catalog's
@@ -827,7 +967,7 @@ def read_spark_table(settings: Settings, spec: ObjectSpec, layer: str, limit: in
     if not hint.exists():
         return None
     path = meta / f"v{hint.read_text(encoding='utf-8').strip()}.metadata.json"
-    tbl = StaticTable.from_metadata(str(path))
+    tbl = StaticTable.from_metadata(str(path), properties=file_io_properties())
     data = tbl.scan().to_arrow()
     if ROW_NUMBER in data.column_names:
         data = data.drop_columns([ROW_NUMBER])

@@ -34,6 +34,12 @@ export interface RunBrief {
   engine?: string;
 }
 
+export interface LogLine {
+  time: string;
+  level: "info" | "warn" | "error" | "spark";
+  text: string;
+}
+
 export interface EngineOption {
   value: "local" | "spark";
   label: string;
@@ -785,6 +791,7 @@ export const api = {
     force = false,
     businessDate: string | null = null,
     engine: string | null = null,
+    logId: string | null = null,
   ) =>
     request<{ results: Run[]; summary: ObjectSummary }>(`${obj(domain, name)}/runs`, {
       method: "POST",
@@ -795,8 +802,15 @@ export const api = {
         force,
         ...(businessDate ? { business_date: businessDate } : {}),
         ...(engine ? { engine } : {}),
+        ...(logId ? { log_id: logId } : {}),
       }),
     }),
+  runLogLive: (logId: string, after: number) =>
+    request<{ lines: LogLine[]; next: number; done: boolean; failed?: boolean; known: boolean }>(
+      `/api/run-logs/${logId}?after=${after}`,
+    ),
+  runLogSaved: (domain: string, name: string, batchId: string) =>
+    request<{ batch_id: string; lines: LogLine[]; saved: boolean }>(`${obj(domain, name)}/runs/${batchId}/log`),
   engines: () => request<EngineOption[]>("/api/engines"),
   renameObject: (domain: string, name: string, newName: string) =>
     request<RenameResult>(`${obj(domain, name)}/rename`, {

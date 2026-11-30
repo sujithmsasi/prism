@@ -176,3 +176,17 @@ def test_preview_reads_spark_tables_without_a_jvm(spark_ok, settings, spec, tmp_
     data = catalog.preview(settings, spec, "datalake", engine="spark")
     assert data["total"] == 40 and "latest_row_indicator" in data["columns"]
     assert "source_row_number" not in catalog.preview(settings, spec, "staging", engine="spark")["columns"]
+
+
+def test_spark_run_streams_stages_snapshots_and_commits_to_the_live_log(spark_ok, settings):
+    from prism.core import run_log
+
+    spec = catalog.load_object(settings, D, "adyen_settlement_detail")
+    result = catalog.run_object(settings, spec, sample="clean", engine="spark", log_id="spark-live")[0]
+    assert result["status"] == "succeeded", result["message"]
+    texts = [line["text"] for line in run_log.live("spark-live")["lines"]]
+    assert any(t.startswith("Staging: appended 40 rows") for t in texts)
+    assert any(t.startswith("Datalake: incremental read of staging snapshot") for t in texts)
+    assert any(t.startswith("Spark stage") for t in texts)
+    saved = run_log.saved(settings.warehouse, result["batch_id"])
+    assert saved and any("MERGE" in line["text"] for line in saved)

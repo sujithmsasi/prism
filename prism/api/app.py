@@ -37,6 +37,7 @@ class RunRequest(BaseModel):
     force: bool = False
     business_date: date | None = None  # etl_business_date of the run; default today (UTC), earlier = backfill
     engine: str | None = None  # local (default) or spark (D64)
+    log_id: str | None = None  # the client's id for this run's live log, polled at /api/run-logs/{log_id} (D65)
 
 
 class RenameRequest(BaseModel):
@@ -442,7 +443,7 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
         spec = obj(domain, name)
         try:
             results = catalog.run_object(settings, spec, sample=req.sample, force=req.force,
-                                         business_date=req.business_date, engine=req.engine)
+                                         business_date=req.business_date, engine=req.engine, log_id=req.log_id)
         except catalog.NotFound as exc:
             raise _not_found(exc) from exc
         except catalog.EngineUnavailable as exc:  # Spark without Java, for example: nothing was landed or run
@@ -474,6 +475,19 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
             raise _not_found(exc) from exc
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.get("/api/objects/{domain}/{name}/runs/{batch_id}/log")
+    def run_log_saved(domain: str, name: str, batch_id: str) -> dict[str, Any]:
+        try:
+            return catalog.run_log_for(settings, obj(domain, name), batch_id)
+        except catalog.NotFound as exc:
+            raise _not_found(exc) from exc
+
+    @app.get("/api/run-logs/{log_id}")
+    def run_log_live(log_id: str, after: int = 0) -> dict[str, Any]:
+        from prism.core import run_log
+
+        return run_log.live(log_id, max(0, after))
 
     @app.get("/api/objects/{domain}/{name}/run-control")
     def run_control(domain: str, name: str) -> list[dict[str, Any]]:

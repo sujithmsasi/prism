@@ -166,3 +166,50 @@ def test_cli_engines_and_runs(settings, monkeypatch, capsys, tmp_path, no_java):
     assert "no runs recorded" in capsys.readouterr().out
     with pytest.raises(SystemExit, match="Java"):
         main(["run", "--engine", "spark"])
+
+
+def test_spark_windows_file_uris_open_as_drive_paths():
+    """Spark on Windows writes file:/C:/...; PyIceberg must open C:/... (WinError 123 otherwise)."""
+    from prism.engine.spark_iceberg import LocalFileIO, file_io_properties, local_file_path
+
+    assert local_file_path("/C:/work/prism/warehouse/spark/x.parquet") == "C:/work/prism/warehouse/spark/x.parquet"
+    assert local_file_path("///D:/w/a.avro") == "D:/w/a.avro"
+    assert local_file_path("/srv/w/a.avro") == "/srv/w/a.avro"
+    assert LocalFileIO.parse_location("file:/C:/work/w/m.json") == ("file", "", "C:/work/w/m.json")
+    assert LocalFileIO.parse_location("file:///C:/work/w/m.json") == ("file", "", "C:/work/w/m.json")
+    assert LocalFileIO.parse_location("file:/tmp/w/m.json") == ("file", "", "/tmp/w/m.json")
+    from pyiceberg.io import load_file_io
+
+    assert isinstance(load_file_io(file_io_properties()), LocalFileIO)
+
+
+def test_run_log_is_live_while_running_and_saved_per_run(settings, tmp_path):
+    from prism.core import run_log
+
+    client = TestClient(create_app(settings, web_dist=tmp_path / "no-dist"))
+    res = client.post(BASE + "/runs", json={"sample": "clean", "log_id": "abc-123"})
+    assert res.status_code == 200
+    batch = res.json()["results"][0]["batch_id"]
+    live = client.get("/api/run-logs/abc-123").json()
+    assert live["done"] and not live["failed"]
+    texts = [line["text"] for line in live["lines"]]
+    assert texts[0].startswith("Run now: finance_accounting.adyen_settlement_detail on the local engine")
+    assert any(t.startswith("Datalake: 40 new") for t in texts)
+    assert any("Base: 40 inserted" in t for t in texts) and "succeeded" in texts[-1]
+    assert client.get("/api/run-logs/abc-123", params={"after": len(texts)}).json()["lines"] == []
+    saved = client.get(f"{BASE}/runs/{batch}/log").json()
+    assert saved["saved"] and saved["lines"][0]["text"].startswith("settlement_detail_report_batch_101.csv: run on")
+    assert client.get(f"{BASE}/runs/nope/log").status_code == 404
+    assert client.get("/api/run-logs/unknown").json()["known"] is False
+    # Outside a run, logging is a no-op; bad ids are not captured
+    run_log.log("nobody listens")
+    with run_log.capture("../bad"):
+        run_log.log("ignored")
+    assert run_log.live("../bad")["known"] is False
+
+
+def test_run_log_marks_a_refused_spark_run_failed(settings, tmp_path, no_java):
+    client = TestClient(create_app(settings, web_dist=tmp_path / "no-dist"))
+    assert client.post(BASE + "/runs", json={"sample": "clean", "engine": "spark", "log_id": "s1"}).status_code == 409
+    live = client.get("/api/run-logs/s1").json()
+    assert live["done"] and live["failed"] and "Java" in live["lines"][-1]["text"]

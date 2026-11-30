@@ -67,12 +67,14 @@ export function useRunNow(d: string, o: string) {
       force = false,
       businessDate = null,
       engine = null,
+      logId = null,
     }: {
       sample: string | null;
       force?: boolean;
       businessDate?: string | null;
       engine?: string | null;
-    }) => api.runNow(d, o, sample, force, businessDate, engine),
+      logId?: string | null;
+    }) => api.runNow(d, o, sample, force, businessDate, engine, logId),
     onSettled: invalidate,
   });
 }

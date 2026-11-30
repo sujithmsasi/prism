@@ -45,7 +45,7 @@ Then start the app from the same window (`python -m prism serve`), so the server
 
 ## Using it
 
-- **UI**: on an object page, pick "Engine: Spark" next to Run now. The first Spark run starts the session (10 to 30 seconds, longer while the jar downloads); later runs reuse it. The Runs tab shows which engine loaded each run, and the Data tab has "Local tables" and "Spark tables".
+- **UI**: on an object page, pick "Engine: Spark" next to Run now. The first Spark run starts the session (10 to 30 seconds, longer while the jar downloads); later runs reuse it. A run log opens while Spark runs: pipeline steps, Spark stages, snapshot ids, MERGE counts, controls, and Spark's warnings and Iceberg commits (also in `warehouse/_prism/logs/spark.log`). Each run's log stays available from the Log button on the Runs tab. The Runs tab shows which engine loaded each run, and the Data tab has "Local tables" and "Spark tables".
 - **CLI**: `python -m prism demo --engine spark` (the four Adyen samples), `python -m prism run --spec <spec> --engine spark [--business-date 2026-11-30]`, `python -m prism show --engine spark --layer datalake`, and `python -m prism runs` for the run control (runs, layer counts, failed controls).
 - Each engine keeps its own tables (`warehouse/` for local, `warehouse/spark/` for Spark) and its own record of loaded files, so a file loaded by one engine still runs on the other. Run every file of an object on the same engine (for example both Qlik files on Spark). "Reset local data" clears both.
 
