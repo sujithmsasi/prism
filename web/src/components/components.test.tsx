@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ChecksTable } from "./ChecksTable";
 import { PipelineStrip } from "./PipelineStrip";
 import { DomainHome } from "../pages/DomainHome";
@@ -19,9 +20,9 @@ describe("ChecksTable", () => {
       { name: "batch_balances_to_payout", layer: "base", passed: false, detail: "to confirm", samples: [], blocking: false, status: "warn" },
     ];
     render(<ChecksTable checks={checks} />);
-    expect(screen.getByText("pass")).toBeTruthy();
+    expect(screen.getByText("Pass")).toBeTruthy();
     expect(screen.getByText("FAIL")).toBeTruthy();
-    expect(screen.getByText("warn")).toBeTruthy();
+    expect(screen.getByText("Warn")).toBeTruthy();
     expect(screen.getByText("row 2 gross_currency='EURO'")).toBeTruthy();
   });
 });
@@ -68,11 +69,17 @@ describe("DomainHome", () => {
       ],
     };
     vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify(overview), { status: 200 }));
-    render(<DomainHome domain="finance_accounting" />);
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <DomainHome domain="finance_accounting" />
+      </QueryClientProvider>,
+    );
     expect(await screen.findByText("adyen_settlement_detail")).toBeTruthy();
     expect(screen.getByText("Loaded")).toBeTruthy();
-    expect(screen.getByText("12/12 passed")).toBeTruthy();
-    expect(screen.getByText("1 schema change")).toBeTruthy();
+    expect(screen.getByText("12/12")).toBeTruthy();
+    expect(screen.getByText("100%")).toBeTruthy();
+    expect(screen.getByText(/1 schema change$/)).toBeTruthy();
     expect(globalThis.fetch).toHaveBeenCalledWith("/api/domains/finance_accounting", expect.anything());
   });
 });

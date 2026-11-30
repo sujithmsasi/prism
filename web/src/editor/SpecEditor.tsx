@@ -1,8 +1,13 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { api, type FieldError, type ObjectSpec, type SchemaEvent, type SpecPreview } from "../api";
-import { Badge, Empty, ErrorBox } from "../components/common";
-import { diffLines } from "../format";
-import { href } from "../router";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { AlertTriangle, CheckCircle2, FileCode2, GitCompare, KeyRound, Plus, RotateCcw, Save, Trash2, ArrowDown, ArrowUp, XCircle } from "lucide-react";
+import { api, type FieldError, type ObjectSpec, type SchemaEvent, type SpecPreview } from "@/api";
+import { Callout, ErrorState, Mono, PageHeader, PageSkeleton } from "@/components/page";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Checkbox, Input, NativeSelect, Textarea } from "@/components/ui/input";
+import { diffLines } from "@/format";
+import { cn } from "@/lib/utils";
 import {
   GENERATED_TESTS,
   TYPES,
@@ -74,185 +79,155 @@ export function SpecEditor({ domain, object, event }: Props) {
     [published, preview],
   );
 
-  if (error) return <ErrorBox error={error} />;
-  if (!draft || !published) return <Empty>Loading…</Empty>;
+  // Bring the first changed line into view inside the diff panel.
+  const diffRef = useRef<HTMLPreElement>(null);
+  useEffect(() => {
+    const pre = diffRef.current;
+    const first = pre?.querySelector<HTMLElement>("[data-changed]");
+    if (pre && first) pre.scrollTop = Math.max(0, first.offsetTop - pre.clientHeight / 3);
+  }, [diff, side]);
+
+  if (error) return <ErrorState error={error} />;
+  if (!draft || !published) return <PageSkeleton />;
 
   const errors = preview?.errors ?? [];
   const set = (next: ObjectSpec) => setDraft(next);
   const colNames = draft.columns.map((c) => c.name);
+  const added = diff.filter((d) => d.kind === "add").length;
+  const removed = diff.filter((d) => d.kind === "del").length;
 
   return (
-    <div className="page">
-      <nav className="crumbs">
-        <a href={href.domain(domain)}>{domain}</a> <span>/</span>{" "}
-        <a className="mono" href={href.object(domain, object)}>
-          {object}
-        </a>{" "}
-        <span>/</span> <span>Edit spec</span>
-      </nav>
-      <header className="page-head">
-        <div>
-          <div className="eyebrow">Spec editor · draft from version {published.spec.spec_version}</div>
-          <h1 className="mono">{object}</h1>
-          {fromEvent && (
-            <p className="notice notice-warn">
-              Started from the schema change in <span className="mono">{fromEvent.file}</span>: the new column
-              {fromEvent.added.length > 1 ? "s were" : " was"} added below as optional text. Adjust the name, type and
-              description, then check the diff.
-            </p>
-          )}
-        </div>
-        <div className="run-box">
-          <StatusLine preview={preview} />
-          <button className="btn" disabled title="Save, approve and publish arrive with the metadata database">
-            Save draft
-          </button>
-          <span className="muted small">Saving, approval and publishing come with the metadata database (week 2).</span>
-          <button className="link-btn small" onClick={() => set(published.spec)}>
-            Discard changes
-          </button>
-        </div>
-      </header>
+    <div className="space-y-6">
+      <PageHeader
+        eyebrow={<>Spec editor · draft from version {published.spec.spec_version}</>}
+        title={
+          <>
+            <Mono className="text-2xl">{object}</Mono>
+            <StatusLine preview={preview} />
+          </>
+        }
+        description="Edit the form; core validates every change and writes the YAML. Nothing is saved until the draft lifecycle arrives."
+        actions={
+          <>
+            <Button variant="outline" onClick={() => set(published.spec)}>
+              <RotateCcw /> Discard changes
+            </Button>
+            <Button disabled title="Save, approve and publish arrive with the metadata database">
+              <Save /> Save draft
+            </Button>
+          </>
+        }
+      />
 
-      <div className="editor">
-        <div className="editor-form">
-          <Section title="Basics">
-            <div className="form-grid">
-              <Field label="Description" errors={errorsAt(errors, ["description"])} wide>
-                <textarea
-                  value={draft.description ?? ""}
-                  onChange={(e) => set({ ...draft, description: blankToNull(e.target.value) })}
-                />
+      {fromEvent && (
+        <Callout tone="warn" icon={<AlertTriangle />} title={`Draft started from the schema change in ${fromEvent.file}`}>
+          The new column{fromEvent.added.length > 1 ? "s were" : " was"} added as optional text (highlighted below). Adjust the
+          name, type and description, then check the diff.
+        </Callout>
+      )}
+
+      <div className="grid items-start gap-6 xl:grid-cols-[minmax(0,1fr)_420px]">
+        <div className="space-y-6">
+          <Section title="Basics" description="What this object is and how often it lands.">
+            <div className="grid gap-4 md:grid-cols-3">
+              <Field label="Description" errors={errorsAt(errors, ["description"])} className="md:col-span-3">
+                <Textarea value={draft.description ?? ""} onChange={(e) => set({ ...draft, description: blankToNull(e.target.value) })} />
               </Field>
               <Field label="Owner" errors={errorsAt(errors, ["owner"])}>
-                <input value={draft.owner} onChange={(e) => set({ ...draft, owner: e.target.value })} />
+                <Input value={draft.owner} onChange={(e) => set({ ...draft, owner: e.target.value })} />
               </Field>
               <Field label="Freshness tier" errors={errorsAt(errors, ["freshness_tier"])}>
-                <select value={draft.freshness_tier} onChange={(e) => set({ ...draft, freshness_tier: e.target.value })}>
+                <NativeSelect value={draft.freshness_tier} onChange={(e) => set({ ...draft, freshness_tier: e.target.value })}>
                   <option value="end_of_day">End of day</option>
                   <option value="intraday">Intraday</option>
                   <option value="near_real_time">Near real time</option>
-                </select>
+                </NativeSelect>
               </Field>
               <Field label="Load mode" errors={errorsAt(errors, ["load_mode"])}>
-                <select value={draft.load_mode} onChange={(e) => set({ ...draft, load_mode: e.target.value })}>
+                <NativeSelect value={draft.load_mode} onChange={(e) => set({ ...draft, load_mode: e.target.value })}>
                   <option value="incremental_file">Incremental file</option>
                   <option value="full_file">Full file</option>
-                </select>
+                </NativeSelect>
               </Field>
             </div>
           </Section>
 
-          <Section title="Source">
-            <div className="form-grid">
-              <Field label="Landing location" errors={errorsAt(errors, ["source", "location"])} wide>
-                <input
-                  value={draft.source.location}
-                  onChange={(e) => set({ ...draft, source: { ...draft.source, location: e.target.value } })}
-                />
+          <Section title="Source" description="Where files land and which ones belong to this object.">
+            <div className="grid gap-4 md:grid-cols-3">
+              <Field label="Landing location" errors={errorsAt(errors, ["source", "location"])} className="md:col-span-3">
+                <Input className="font-mono text-xs" value={draft.source.location} onChange={(e) => set({ ...draft, source: { ...draft.source, location: e.target.value } })} />
               </Field>
-              <Field label="File pattern" errors={errorsAt(errors, ["source", "file_pattern"])}>
-                <input
-                  value={draft.source.file_pattern}
-                  onChange={(e) => set({ ...draft, source: { ...draft.source, file_pattern: e.target.value } })}
-                />
+              <Field label="File pattern" errors={errorsAt(errors, ["source", "file_pattern"])} className="md:col-span-2">
+                <Input className="font-mono text-xs" value={draft.source.file_pattern} onChange={(e) => set({ ...draft, source: { ...draft.source, file_pattern: e.target.value } })} />
               </Field>
               <Field label="Schema change policy" errors={errorsAt(errors, ["schema_change"])}>
-                <select value={draft.schema_change} onChange={(e) => set({ ...draft, schema_change: e.target.value })}>
+                <NativeSelect value={draft.schema_change} onChange={(e) => set({ ...draft, schema_change: e.target.value })}>
                   <option value="stop_and_flag">Stop and flag</option>
                   <option value="allow_new_columns">Allow new columns</option>
-                </select>
+                </NativeSelect>
               </Field>
             </div>
           </Section>
 
-          <Section title={`Columns (${draft.columns.length})`}>
-            <div className="table-scroll">
-              <table className="grid grid-form">
-                <thead>
-                  <tr>
-                    <th>Name</th>
-                    <th>Source header</th>
-                    <th>Type</th>
-                    <th title="Required: blank values fail required_not_null">Req.</th>
-                    <th>Key</th>
-                    <th>Pattern</th>
-                    <th>Description</th>
-                    <th></th>
+          <Card>
+            <CardHeader className="items-center">
+              <div>
+                <CardTitle>Columns</CardTitle>
+                <CardDescription>{draft.columns.length} columns · tick Key to add a column to the business key</CardDescription>
+              </div>
+              <Button variant="outline" size="sm" onClick={() => set(addColumn(draft))}>
+                <Plus /> Add column
+              </Button>
+            </CardHeader>
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead className="bg-muted/60">
+                  <tr className="border-b text-left text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                    <th className="px-3 py-2">Name</th>
+                    <th className="px-3 py-2">Source header</th>
+                    <th className="px-3 py-2">Type</th>
+                    <th className="px-2 py-2 text-center" title="Required: blank values fail required_not_null">Req.</th>
+                    <th className="px-2 py-2 text-center">Key</th>
+                    <th className="px-3 py-2">Pattern</th>
+                    <th className="px-3 py-2">Description</th>
+                    <th className="px-2 py-2" />
                   </tr>
                 </thead>
                 <tbody>
                   {draft.columns.map((c, i) => {
                     const errs = errorsAt(errors, ["columns", i]);
-                    const fieldErr = (f: string) => errorsAt(errors, ["columns", i, f]).length > 0;
+                    const bad = (f: string) => errorsAt(errors, ["columns", i, f]).length > 0;
                     const isNew = !published.spec.columns.some((p) => p.source === c.source);
                     return (
-                      <tr key={i} className={isNew ? "row-new" : ""}>
-                        <td>
-                          <input
-                            aria-label={`Column ${i + 1} name`}
-                            className={`mono wide ${fieldErr("name") ? "input-bad" : ""}`}
-                            value={c.name}
-                            onChange={(e) => set(updateColumn(draft, i, { name: e.target.value }))}
-                          />
+                      <tr key={i} className={cn("border-b last:border-0", isNew && "bg-success-soft/60", errs.length > 0 && "bg-danger-soft/40")}>
+                        <td className="px-3 py-1.5 align-top">
+                          <Input aria-label={`Column ${i + 1} name`} aria-invalid={bad("name")} className="min-w-44 font-mono text-xs" value={c.name} onChange={(e) => set(updateColumn(draft, i, { name: e.target.value }))} />
                           {errs.map((er) => (
-                            <div key={er.msg} className="field-error">
-                              {er.msg}
-                            </div>
+                            <div key={er.msg} className="mt-1 max-w-56 text-xs text-danger">{er.msg}</div>
                           ))}
                         </td>
-                        <td>
-                          <input
-                            aria-label={`Column ${i + 1} source header`}
-                            className="wide"
-                            value={c.source}
-                            onChange={(e) => set(updateColumn(draft, i, { source: e.target.value }))}
-                          />
+                        <td className="px-3 py-1.5 align-top">
+                          <Input aria-label={`Column ${i + 1} source header`} className="min-w-44" value={c.source} onChange={(e) => set(updateColumn(draft, i, { source: e.target.value }))} />
                         </td>
-                        <td>
-                          <input
-                            aria-label={`Column ${i + 1} type`}
-                            className={`mono narrow ${fieldErr("type") ? "input-bad" : ""}`}
-                            list="types"
-                            value={c.type}
-                            onChange={(e) => set(updateColumn(draft, i, { type: e.target.value }))}
-                          />
+                        <td className="px-3 py-1.5 align-top">
+                          <Input aria-label={`Column ${i + 1} type`} aria-invalid={bad("type")} className="min-w-32 font-mono text-xs" list="types" value={c.type} onChange={(e) => set(updateColumn(draft, i, { type: e.target.value }))} />
                         </td>
-                        <td className="center">
-                          <input
-                            type="checkbox"
-                            aria-label={`Column ${i + 1} required`}
-                            checked={c.required}
-                            onChange={(e) => set(updateColumn(draft, i, { required: e.target.checked }))}
-                          />
+                        <td className="px-2 py-1.5 text-center align-middle">
+                          <Checkbox aria-label={`Column ${i + 1} required`} checked={c.required} onChange={(e) => set(updateColumn(draft, i, { required: e.target.checked }))} />
                         </td>
-                        <td className="center">
-                          <input
-                            type="checkbox"
-                            aria-label={`Column ${i + 1} in key`}
-                            checked={draft.key.includes(c.name)}
-                            onChange={() => set(toggleKey(draft, c.name))}
-                          />
+                        <td className="px-2 py-1.5 text-center align-middle">
+                          <Checkbox aria-label={`Column ${i + 1} in key`} checked={draft.key.includes(c.name)} onChange={() => set(toggleKey(draft, c.name))} />
                         </td>
-                        <td>
-                          <input
-                            aria-label={`Column ${i + 1} pattern`}
-                            className={`mono narrow ${fieldErr("pattern") ? "input-bad" : ""}`}
-                            value={c.pattern ?? ""}
-                            onChange={(e) => set(updateColumn(draft, i, { pattern: blankToNull(e.target.value) }))}
-                          />
+                        <td className="px-3 py-1.5 align-top">
+                          <Input aria-label={`Column ${i + 1} pattern`} aria-invalid={bad("pattern")} className="min-w-28 font-mono text-xs" value={c.pattern ?? ""} onChange={(e) => set(updateColumn(draft, i, { pattern: blankToNull(e.target.value) }))} />
                         </td>
-                        <td>
-                          <input
-                            aria-label={`Column ${i + 1} description`}
-                            value={c.description ?? ""}
-                            onChange={(e) => set(updateColumn(draft, i, { description: blankToNull(e.target.value) }))}
-                          />
+                        <td className="px-3 py-1.5 align-top">
+                          <Input aria-label={`Column ${i + 1} description`} className="min-w-44" value={c.description ?? ""} onChange={(e) => set(updateColumn(draft, i, { description: blankToNull(e.target.value) }))} />
                         </td>
-                        <td>
-                          <button className="icon-btn" title="Remove column" onClick={() => set(removeColumn(draft, i))}>
-                            ×
-                          </button>
+                        <td className="px-2 py-1.5 align-top">
+                          <Button variant="ghost" size="icon" title="Remove column" aria-label={`Remove column ${i + 1}`} onClick={() => set(removeColumn(draft, i))}>
+                            <Trash2 className="text-muted-foreground" />
+                          </Button>
                         </td>
                       </tr>
                     );
@@ -265,70 +240,90 @@ export function SpecEditor({ domain, object, event }: Props) {
                 ))}
               </datalist>
             </div>
-            <button className="btn" onClick={() => set(addColumn(draft))}>
-              Add column
-            </button>
-          </Section>
+          </Card>
 
-          <Section title="Key order">
-            <FieldErrors errors={errorsAt(errors, ["key"])} />
-            {errors.filter((e) => e.loc.length === 0).map((e) => (
-              <div key={e.msg} className="field-error">
-                {e.msg}
+          <div className="grid gap-6 lg:grid-cols-2">
+            <Section title="Key order" description="Base MERGEs on these columns, in this order.">
+              {[...errorsAt(errors, ["key"]), ...errors.filter((e) => e.loc.length === 0)].map((e) => (
+                <div key={e.msg} className="mb-2 text-xs text-danger">{e.msg}</div>
+              ))}
+              {draft.key.length === 0 ? (
+                <p className="text-sm text-muted-foreground">Tick Key on at least one column.</p>
+              ) : (
+                <ol className="divide-y rounded-lg border">
+                  {draft.key.map((k, i) => (
+                    <li key={k} className="flex items-center gap-3 px-3 py-1.5">
+                      <span className="grid size-5 place-items-center rounded bg-muted text-[11px] font-semibold">{i + 1}</span>
+                      <KeyRound className="size-3.5 text-muted-foreground" />
+                      <Mono className={cn("flex-1 text-xs", !colNames.includes(k) && "text-danger")}>{k}</Mono>
+                      <span className="text-xs text-muted-foreground">
+                        {draft.columns.find((c) => c.name === k)?.required ? "required" : "may be blank"}
+                      </span>
+                      <Button variant="ghost" size="icon" className="size-7" disabled={i === 0} onClick={() => set(moveKey(draft, i, -1))} aria-label="Move up">
+                        <ArrowUp />
+                      </Button>
+                      <Button variant="ghost" size="icon" className="size-7" disabled={i === draft.key.length - 1} onClick={() => set(moveKey(draft, i, 1))} aria-label="Move down">
+                        <ArrowDown />
+                      </Button>
+                    </li>
+                  ))}
+                </ol>
+              )}
+            </Section>
+
+            <Section title="Base" description="How rows are kept in the base table.">
+              <div className="grid gap-4 sm:grid-cols-2">
+                <Field label="History" errors={errorsAt(errors, ["base", "history"])}>
+                  <NativeSelect value={draft.base.history} onChange={(e) => set({ ...draft, base: { ...draft.base, history: e.target.value } })}>
+                    <option value="scd1">SCD1 (keep latest)</option>
+                    <option value="scd2">SCD2 (keep history)</option>
+                  </NativeSelect>
+                </Field>
+                <Field label="Dedupe" errors={errorsAt(errors, ["base", "dedupe"])}>
+                  <NativeSelect value={draft.base.dedupe} onChange={(e) => set({ ...draft, base: { ...draft.base, dedupe: e.target.value } })}>
+                    <option value="exact_duplicates">Skip exact duplicates</option>
+                    <option value="none">None</option>
+                  </NativeSelect>
+                </Field>
               </div>
-            ))}
-            <ol className="key-list">
-              {draft.key.map((k, i) => (
-                <li key={k}>
-                  <span className={`mono ${colNames.includes(k) ? "" : "text-bad"}`}>{k}</span>
-                  <span className="muted small">{draft.columns.find((c) => c.name === k)?.required ? "required" : "may be blank"}</span>
-                  <button className="icon-btn" disabled={i === 0} onClick={() => set(moveKey(draft, i, -1))} title="Move up">
-                    ↑
-                  </button>
-                  <button
-                    className="icon-btn"
-                    disabled={i === draft.key.length - 1}
-                    onClick={() => set(moveKey(draft, i, 1))}
-                    title="Move down"
+            </Section>
+          </div>
+
+          <Section title="Tests" description="Generated tests come from the platform standard; business tests are rules in words for now.">
+            <div className="flex flex-wrap gap-2">
+              {GENERATED_TESTS.map((t) => {
+                const on = draft.tests.generated.includes(t);
+                return (
+                  <label
+                    key={t}
+                    className={cn(
+                      "inline-flex cursor-pointer items-center gap-2 rounded-md border px-2.5 py-1.5 font-mono text-xs transition-colors",
+                      on ? "border-primary/40 bg-info-soft" : "text-muted-foreground",
+                    )}
                   >
-                    ↓
-                  </button>
-                </li>
-              ))}
-            </ol>
-            {draft.key.length === 0 && <p className="muted">Tick Key on at least one column.</p>}
-          </Section>
-
-          <Section title="Base">
-            <div className="form-grid">
-              <Field label="History" errors={errorsAt(errors, ["base", "history"])}>
-                <select value={draft.base.history} onChange={(e) => set({ ...draft, base: { ...draft.base, history: e.target.value } })}>
-                  <option value="scd1">SCD1 (keep latest)</option>
-                  <option value="scd2">SCD2 (keep history)</option>
-                </select>
-              </Field>
-              <Field label="Dedupe" errors={errorsAt(errors, ["base", "dedupe"])}>
-                <select value={draft.base.dedupe} onChange={(e) => set({ ...draft, base: { ...draft.base, dedupe: e.target.value } })}>
-                  <option value="exact_duplicates">Skip exact duplicates</option>
-                  <option value="none">None</option>
-                </select>
-              </Field>
-            </div>
-          </Section>
-
-          <Section title="Tests">
-            <div className="toggles">
-              {GENERATED_TESTS.map((t) => (
-                <label key={t} className="toggle">
-                  <input type="checkbox" checked={draft.tests.generated.includes(t)} onChange={() => set(toggleGenerated(draft, t))} />
-                  <span className="mono">{t}</span>
-                </label>
-              ))}
+                    <Checkbox checked={on} onChange={() => set(toggleGenerated(draft, t))} />
+                    {t}
+                  </label>
+                );
+              })}
             </div>
             {draft.tests.business.map((b, i) => (
-              <div key={i} className="biz-test">
-                <div className="mono">{b.name}</div>
-                <textarea
+              <div key={i} className="mt-4 space-y-2 rounded-lg border bg-muted/30 p-3">
+                <div className="flex items-center justify-between">
+                  <Mono>{b.name}</Mono>
+                  <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-muted-foreground">
+                    <Checkbox
+                      checked={b.status === "to_confirm"}
+                      onChange={(e) => {
+                        const status: "active" | "to_confirm" = e.target.checked ? "to_confirm" : "active";
+                        const business = draft.tests.business.map((x, j) => (j === i ? { ...x, status } : x));
+                        set({ ...draft, tests: { ...draft.tests, business } });
+                      }}
+                    />
+                    To confirm (warns instead of failing)
+                  </label>
+                </div>
+                <Textarea
                   aria-label={`Business test ${b.name} rule`}
                   value={b.rule}
                   onChange={(e) => {
@@ -336,71 +331,89 @@ export function SpecEditor({ domain, object, event }: Props) {
                     set({ ...draft, tests: { ...draft.tests, business } });
                   }}
                 />
-                <label className="toggle">
-                  <input
-                    type="checkbox"
-                    checked={b.status === "to_confirm"}
-                    onChange={(e) => {
-                      const status: "active" | "to_confirm" = e.target.checked ? "to_confirm" : "active";
-                      const business = draft.tests.business.map((x, j) => (j === i ? { ...x, status } : x));
-                      set({ ...draft, tests: { ...draft.tests, business } });
-                    }}
-                  />
-                  To confirm (warns instead of failing)
-                </label>
               </div>
             ))}
           </Section>
         </div>
 
-        <aside className="editor-side">
-          <div className="segmented">
-            <button className={side === "yaml" ? "seg seg-active" : "seg"} onClick={() => setSide("yaml")}>
-              YAML preview
-            </button>
-            <button className={side === "diff" ? "seg seg-active" : "seg"} onClick={() => setSide("diff")}>
-              Diff vs published
-            </button>
-          </div>
+        <aside className="space-y-4 xl:sticky xl:top-20">
           {errors.length > 0 && (
-            <div className="notice notice-bad">
-              <strong>{errors.length} problem{errors.length > 1 ? "s" : ""}</strong>
-              <ul>
+            <Callout tone="bad" icon={<XCircle />} title={`${errors.length} problem${errors.length > 1 ? "s" : ""} to fix`}>
+              <ul className="mt-1 space-y-1">
                 {errors.map((e, i) => (
                   <li key={i}>
-                    <span className="mono">{describeLoc(e.loc)}</span>: {e.msg}
+                    <Mono className="text-xs">{describeLoc(e.loc)}</Mono>: {e.msg}
                   </li>
                 ))}
               </ul>
-            </div>
+            </Callout>
           )}
           {preview?.change && preview.change.kind !== "none" && (
-            <div className={`notice ${preview.change.kind === "breaking" ? "notice-bad" : ""}`}>
-              <strong>{preview.change.kind === "breaking" ? "Breaking change" : "Compatible change"}</strong>
-              <ul>
+            <Callout
+              tone={preview.change.kind === "breaking" ? "bad" : "info"}
+              icon={<GitCompare />}
+              title={preview.change.kind === "breaking" ? "Breaking change" : "Compatible change"}
+            >
+              <ul className="mt-1 list-disc space-y-0.5 pl-4">
                 {[...preview.change.breaking, ...preview.change.compatible].map((c) => (
                   <li key={c}>{c}</li>
                 ))}
               </ul>
               {preview.change.kind === "breaking" && (
-                <div className="small">Base is not rebuilt after a breaking change in the prototype.</div>
+                <div className="mt-1 text-xs">The prototype does not rebuild base after a breaking change.</div>
+              )}
+            </Callout>
+          )}
+          <Card className="overflow-hidden">
+            <div className="flex items-center justify-between border-b px-3 py-2">
+              <div className="inline-flex rounded-lg border bg-muted/40 p-0.5">
+                {(["yaml", "diff"] as const).map((s) => (
+                  <button
+                    key={s}
+                    onClick={() => setSide(s)}
+                    className={cn(
+                      "inline-flex cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium [&_svg]:size-3.5",
+                      side === s ? "bg-card text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground",
+                    )}
+                  >
+                    {s === "yaml" ? <FileCode2 /> : <GitCompare />}
+                    {s === "yaml" ? "YAML preview" : "Diff vs published"}
+                  </button>
+                ))}
+              </div>
+              {side === "diff" && diff.length > 0 && (
+                <span className="font-mono text-xs">
+                  <span className="text-success">+{added}</span> <span className="text-danger">−{removed}</span>
+                </span>
               )}
             </div>
-          )}
-          {side === "yaml" ? (
-            <pre className="code">{preview?.yaml ?? (preview ? "Fix the problems to see the YAML." : "…")}</pre>
-          ) : (
-            <pre className="code diff">
-              {diff.length === 0
-                ? "Fix the problems to see the diff."
-                : diff.map((d, i) => (
-                    <div key={i} className={`diff-${d.kind}`}>
-                      {d.kind === "add" ? "+ " : d.kind === "del" ? "- " : "  "}
+            {side === "yaml" ? (
+              <pre className="max-h-[70vh] overflow-auto bg-muted/30 p-4 font-mono text-xs leading-relaxed">
+                {preview?.yaml ?? (preview ? "Fix the problems to see the YAML." : "…")}
+              </pre>
+            ) : (
+              <pre ref={diffRef} className="relative max-h-[70vh] overflow-auto bg-muted/30 py-3 font-mono text-xs leading-relaxed">
+                {diff.length === 0 ? (
+                  <div className="px-4">Fix the problems to see the diff.</div>
+                ) : (
+                  diff.map((d, i) => (
+                    <div
+                      key={i}
+                      data-changed={d.kind !== "same" || undefined}
+                      className={cn(
+                        "px-4",
+                        d.kind === "add" && "bg-success-soft text-success",
+                        d.kind === "del" && "bg-danger-soft text-danger",
+                      )}
+                    >
+                      {d.kind === "add" ? "+ " : d.kind === "del" ? "− " : "  "}
                       {d.text}
                     </div>
-                  ))}
-            </pre>
-          )}
+                  ))
+                )}
+              </pre>
+            )}
+          </Card>
         </aside>
       </div>
     </div>
@@ -409,43 +422,49 @@ export function SpecEditor({ domain, object, event }: Props) {
 
 function StatusLine({ preview }: { preview: SpecPreview | null }) {
   if (!preview) return <Badge tone="muted">Checking…</Badge>;
-  if (!preview.valid) return <Badge tone="bad">Not valid</Badge>;
+  if (!preview.valid)
+    return (
+      <Badge tone="bad">
+        <XCircle /> Not valid
+      </Badge>
+    );
   const kind = preview.change?.kind ?? "none";
   return (
-    <span className="row">
-      <Badge tone="good">Valid</Badge>
-      {kind === "none" ? <Badge tone="muted">No changes</Badge> : <Badge tone={kind === "breaking" ? "bad" : "warn"}>{kind}</Badge>}
+    <span className="flex gap-2">
+      <Badge tone="good">
+        <CheckCircle2 /> Valid
+      </Badge>
+      {kind === "none" ? (
+        <Badge tone="muted">No changes</Badge>
+      ) : (
+        <Badge tone={kind === "breaking" ? "bad" : "warn"}>{kind === "breaking" ? "Breaking" : "Compatible"}</Badge>
+      )}
     </span>
   );
 }
 
-function Section({ title, children }: { title: string; children: ReactNode }) {
+function Section({ title, description, children }: { title: string; description?: string; children: ReactNode }) {
   return (
-    <section className="form-section">
-      <h3>{title}</h3>
-      {children}
-    </section>
-  );
-}
-
-function FieldErrors({ errors }: { errors: FieldError[] }) {
-  return (
-    <>
-      {errors.map((e) => (
-        <div key={e.msg} className="field-error">
-          {e.msg}
+    <Card>
+      <CardHeader>
+        <div>
+          <CardTitle>{title}</CardTitle>
+          {description && <CardDescription>{description}</CardDescription>}
         </div>
-      ))}
-    </>
+      </CardHeader>
+      <CardContent>{children}</CardContent>
+    </Card>
   );
 }
 
-function Field({ label, errors, wide, children }: { label: string; errors: FieldError[]; wide?: boolean; children: ReactNode }) {
+function Field({ label, errors, className, children }: { label: string; errors: FieldError[]; className?: string; children: ReactNode }) {
   return (
-    <label className={`field ${wide ? "field-wide" : ""} ${errors.length ? "field-bad" : ""}`}>
-      <span className="field-label">{label}</span>
+    <label className={cn("flex flex-col gap-1.5", className)}>
+      <span className="text-xs font-medium text-muted-foreground">{label}</span>
       {children}
-      <FieldErrors errors={errors} />
+      {errors.map((e) => (
+        <span key={e.msg} className="text-xs text-danger">{e.msg}</span>
+      ))}
     </label>
   );
 }

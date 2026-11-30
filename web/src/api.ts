@@ -14,6 +14,11 @@ export interface DomainSpec {
   source_systems: SourceSystem[];
 }
 
+export interface DomainListItem extends DomainSpec {
+  object_count: number;
+  objects: string[];
+}
+
 export interface RunBrief {
   batch_id: string;
   file: string;
@@ -173,7 +178,8 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 const obj = (domain: string, name: string) => `/api/objects/${domain}/${name}`;
 
 export const api = {
-  domains: () => request<DomainSpec[]>("/api/domains"),
+  domains: () => request<DomainListItem[]>("/api/domains"),
+  health: () => request<{ status: string; engine: string }>("/api/health"),
   domain: (domain: string) => request<DomainOverview>(`/api/domains/${domain}`),
   object: (domain: string, name: string) => request<ObjectDetail>(obj(domain, name)),
   runs: (domain: string, name: string) => request<Run[]>(`${obj(domain, name)}/runs`),

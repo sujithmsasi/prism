@@ -1,15 +1,24 @@
 import { useEffect } from "react";
-import { api } from "./api";
-import { Empty, ErrorBox } from "./components/common";
-import { SpecEditor } from "./editor/SpecEditor";
-import { DomainHome } from "./pages/DomainHome";
-import { ObjectPage } from "./pages/ObjectPage";
-import { href, useRoute } from "./router";
-import { useLoad } from "./useLoad";
+import { AppShell, type Crumb } from "@/components/layout/AppShell";
+import { EmptyState, ErrorState } from "@/components/page";
+import { SpecEditor } from "@/editor/SpecEditor";
+import { DomainHome } from "@/pages/DomainHome";
+import { ObjectPage } from "@/pages/ObjectPage";
+import { useDomains } from "@/queries";
+import { href, useRoute, type Route } from "@/router";
+
+function crumbsFor(route: Route): Crumb[] {
+  const root: Crumb = { label: "Catalog", href: "#/" };
+  if (route.page === "home") return [root];
+  const domain: Crumb = { label: route.domain, href: href.domain(route.domain) };
+  if (route.page === "domain") return [root, { label: route.domain }];
+  if (route.page === "object") return [root, domain, { label: route.object }];
+  return [root, domain, { label: route.object, href: href.object(route.domain, route.object) }, { label: "Edit spec" }];
+}
 
 export function App() {
   const route = useRoute();
-  const domains = useLoad(() => api.domains(), []);
+  const domains = useDomains();
 
   // The home route opens the first domain; the prototype has one.
   useEffect(() => {
@@ -18,30 +27,17 @@ export function App() {
     }
   }, [route, domains.data]);
 
-  const current = route.page === "home" ? null : route.domain;
-
   return (
-    <div className="app">
-      <header className="topbar">
-        <a className="brand" href="#/">
-          PRISM
-        </a>
-        <nav className="topnav">
-          {(domains.data ?? []).map((d) => (
-            <a key={d.domain} href={href.domain(d.domain)} className={current === d.domain ? "active" : ""}>
-              {d.domain}
-            </a>
-          ))}
-        </nav>
-        <span className="topbar-note">Local prototype · synthetic data only</span>
-      </header>
-      <main>
-        <ErrorBox error={domains.error && `Cannot reach the PRISM API (${domains.error}). Is "python -m prism serve" running?`} />
-        {route.page === "home" && !domains.error && (domains.data?.length === 0 ? <Empty>No domains in specs/.</Empty> : <Empty>Loading…</Empty>)}
-        {route.page === "domain" && <DomainHome key={route.domain} domain={route.domain} />}
-        {route.page === "object" && <ObjectPage key={`${route.domain}/${route.object}`} {...route} />}
-        {route.page === "edit" && <SpecEditor key={`${route.domain}/${route.object}/${route.event}`} {...route} />}
-      </main>
-    </div>
+    <AppShell route={route} crumbs={crumbsFor(route)}>
+      {domains.error ? (
+        <ErrorState error={`Cannot reach the PRISM API (${(domains.error as Error).message}). Is "python -m prism serve" running?`} />
+      ) : null}
+      {route.page === "home" && domains.data?.length === 0 && <EmptyState title="No domains yet">Add a domain spec under specs/.</EmptyState>}
+      {route.page === "domain" && <DomainHome key={route.domain} domain={route.domain} />}
+      {route.page === "object" && <ObjectPage key={`${route.domain}/${route.object}`} domain={route.domain} object={route.object} tab={route.tab} />}
+      {route.page === "edit" && (
+        <SpecEditor key={`${route.domain}/${route.object}/${route.event}`} domain={route.domain} object={route.object} event={route.event} />
+      )}
+    </AppShell>
   );
 }
