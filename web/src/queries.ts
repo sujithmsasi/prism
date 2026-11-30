@@ -25,6 +25,8 @@ export const useRuns = (d: string, o: string) => useQuery({ queryKey: k.runs(d, 
 export const useSchemaEvents = (d: string, o: string) =>
   useQuery({ queryKey: k.events(d, o), queryFn: () => api.schemaEvents(d, o) });
 export const useSamples = () => useQuery({ queryKey: k.samples, queryFn: api.samples, staleTime: Infinity });
+export const useRunOptions = (d: string, o: string) =>
+  useQuery({ queryKey: ["object", d, o, "run-options"], queryFn: () => api.runOptions(d, o) });
 export const useData = (d: string, o: string, layer: string) =>
   useQuery({ queryKey: k.data(d, o, layer), queryFn: () => api.data(d, o, layer) });
 

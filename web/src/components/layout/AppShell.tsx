@@ -123,7 +123,12 @@ function Sidebar({ route, onNavigate }: { route: Route; onNavigate?: () => void 
         <div>
           <div className="px-2 pb-1.5 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">Build</div>
           <div className="space-y-0.5">
-            <NavItem icon={<Upload />} disabled pill="Soon">
+            <NavItem
+              icon={<Upload />}
+              href={href.onboard(activeDomain ?? domains.data?.[0]?.domain ?? "")}
+              active={route.page === "onboard"}
+              disabled={!domains.data?.length}
+            >
               Onboard a source
             </NavItem>
             <NavItem icon={<GitBranch />} disabled pill="Soon">

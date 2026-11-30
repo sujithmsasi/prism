@@ -108,8 +108,10 @@ export function DomainHome({ domain }: { domain: string }) {
           </>
         }
         actions={
-          <Button disabled title="Arrives with the onboarding wizard">
-            <Upload /> Onboard a source object
+          <Button asChild>
+            <a href={href.onboard(data.domain)} className="hover:no-underline">
+              <Upload /> Onboard a source object
+            </a>
           </Button>
         }
       />

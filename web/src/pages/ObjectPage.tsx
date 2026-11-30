@@ -39,7 +39,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { formatTime, humanize, runStatus } from "@/format";
 import { cn } from "@/lib/utils";
-import { useData, useObject, useReset, useRunNow, useRuns, useSamples, useSchemaEvents } from "@/queries";
+import { useData, useObject, useReset, useRunNow, useRunOptions, useRuns, useSchemaEvents } from "@/queries";
 import { href } from "@/router";
 
 const TABS = ["spec", "runs", "tests", "alerts", "data"] as const;
@@ -52,10 +52,10 @@ export function ObjectPage({ domain, object, tab }: { domain: string; object: st
   const detail = useObject(domain, object);
   const runs = useRuns(domain, object);
   const events = useSchemaEvents(domain, object);
-  const samples = useSamples();
+  const options = useRunOptions(domain, object);
   const runNow = useRunNow(domain, object);
   const reset = useReset();
-  const [sample, setSample] = useState("clean");
+  const [picked, setPicked] = useState<string | null>(null);
   const [selectedRun, setSelectedRun] = useState<string | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
 
@@ -67,6 +67,9 @@ export function ObjectPage({ domain, object, tab }: { domain: string; object: st
   const stripRun = runList.find((r) => r.rows && r.rows.file != null) ?? null;
   const active = (TABS as readonly string[]).includes(tab) ? tab : "spec";
   const results = runNow.data?.results;
+  const optionList = options.data ?? [];
+  const fallback = optionList.find((o) => o.value !== "landed")?.value ?? "landed";
+  const sample = picked && optionList.some((o) => o.value === picked) ? picked : fallback;
 
   const run = () =>
     runNow.mutate(sample === "landed" ? null : sample, {
@@ -97,17 +100,14 @@ export function ObjectPage({ domain, object, tab }: { domain: string; object: st
         }
         actions={
           <>
-            <Select value={sample} onValueChange={setSample} disabled={runNow.isPending}>
-              <SelectTrigger className="w-64" aria-label="Run with">
+            <Select value={sample} onValueChange={setPicked} disabled={runNow.isPending}>
+              <SelectTrigger className="w-72" aria-label="Run with">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="landed" hint="Every file in landing; loaded files are skipped">
-                  Files already in landing
-                </SelectItem>
-                {(samples.data ?? []).map((s, i) => (
-                  <SelectItem key={s.name} value={s.name} hint={s.description}>
-                    {`Sample ${i + 1}: ${humanize(s.name)}`}
+                {optionList.map((o) => (
+                  <SelectItem key={o.value} value={o.value} hint={o.hint}>
+                    {o.label}
                   </SelectItem>
                 ))}
               </SelectContent>

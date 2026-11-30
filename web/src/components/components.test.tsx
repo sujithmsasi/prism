@@ -97,3 +97,13 @@ describe("LifecycleSteps", () => {
     expect(screen.getByText("Becomes the live spec")).toBeTruthy();
   });
 });
+
+describe("Onboarding stepper", () => {
+  it("marks finished steps and the current one", async () => {
+    const { Stepper } = await import("../pages/OnboardWizard");
+    const { container } = render(<Stepper at={1} />);
+    expect(container.querySelectorAll("li")).toHaveLength(5);
+    expect(container.querySelector(".text-success")?.textContent).toContain("Source and sample");
+    expect(container.querySelector(".text-primary")?.textContent).toContain("Profile");
+  });
+});

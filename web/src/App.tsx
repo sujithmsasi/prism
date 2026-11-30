@@ -4,6 +4,7 @@ import { EmptyState, ErrorState } from "@/components/page";
 import { SpecEditor } from "@/editor/SpecEditor";
 import { DomainHome } from "@/pages/DomainHome";
 import { ObjectPage } from "@/pages/ObjectPage";
+import { OnboardWizard } from "@/pages/OnboardWizard";
 import { useDomains } from "@/queries";
 import { href, useRoute, type Route } from "@/router";
 
@@ -12,6 +13,7 @@ function crumbsFor(route: Route): Crumb[] {
   if (route.page === "home") return [root];
   const domain: Crumb = { label: route.domain, href: href.domain(route.domain) };
   if (route.page === "domain") return [root, { label: route.domain }];
+  if (route.page === "onboard") return [root, domain, { label: "Onboard a source object" }];
   if (route.page === "object") return [root, domain, { label: route.object }];
   return [root, domain, { label: route.object, href: href.object(route.domain, route.object) }, { label: "Edit spec" }];
 }
@@ -35,6 +37,7 @@ export function App() {
       {route.page === "home" && domains.data?.length === 0 && <EmptyState title="No domains yet">Add a domain spec under specs/.</EmptyState>}
       {route.page === "domain" && <DomainHome key={route.domain} domain={route.domain} />}
       {route.page === "object" && <ObjectPage key={`${route.domain}/${route.object}`} domain={route.domain} object={route.object} tab={route.tab} />}
+      {route.page === "onboard" && <OnboardWizard key={route.domain} domain={route.domain} />}
       {route.page === "edit" && (
         <SpecEditor key={`${route.domain}/${route.object}/${route.event}`} domain={route.domain} object={route.object} event={route.event} />
       )}

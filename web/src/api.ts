@@ -174,6 +174,39 @@ export interface Sample {
   description: string;
 }
 
+export interface RunOption {
+  value: string;
+  label: string;
+  hint: string;
+}
+
+export interface SampleFile {
+  id: string;
+  name: string;
+  size: number;
+  sha256: string;
+  uploaded: string;
+}
+
+export interface ColumnProfile {
+  header: string;
+  name: string;
+  type: string;
+  nulls: number;
+  null_rate: number;
+  distinct: number;
+  examples: string[];
+  max_length: number;
+  pattern: string | null;
+}
+
+export interface Profile {
+  sample: SampleFile;
+  rows: number;
+  columns: ColumnProfile[];
+  candidate_key: string[];
+}
+
 export interface FieldError {
   loc: string[];
   msg: string;
@@ -234,6 +267,28 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ source_event: sourceEvent ?? null }),
     }),
+  runOptions: (domain: string, name: string) => request<RunOption[]>(`${obj(domain, name)}/run-options`),
+  uploadSample: async (file: File) => {
+    const res = await fetch(`/api/samples/upload?filename=${encodeURIComponent(file.name)}`, {
+      method: "POST",
+      headers: { "Content-Type": "text/csv" },
+      body: file,
+    });
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({ detail: res.statusText }));
+      throw new Error(`${res.status}: ${body.detail}`);
+    }
+    return (await res.json()) as SampleFile;
+  },
+  syntheticSamples: () => request<Sample[]>("/api/samples/synthetic"),
+  createSynthetic: (name: string) => request<SampleFile>(`/api/samples/synthetic/${name}`, { method: "POST" }),
+  profile: (sampleId: string) => request<Profile>(`/api/samples/${sampleId}/profile`),
+  suggest: (domain: string, system: string, sampleId: string) =>
+    request<{ object: string; file_pattern: string }>(
+      `/api/onboard/suggest?domain=${domain}&system=${system}&sample_id=${sampleId}`,
+    ),
+  onboard: (body: { domain: string; system: string; object: string; sample_id: string }) =>
+    request<Draft>("/api/onboard", { method: "POST", body: JSON.stringify(body) }),
   getDraft: (id: string) => request<Draft>(`/api/drafts/${id}`),
   saveDraft: (id: string, spec: ObjectSpec) =>
     request<Draft>(`/api/drafts/${id}`, { method: "PUT", body: JSON.stringify({ spec }) }),

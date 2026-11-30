@@ -31,7 +31,7 @@ interface Props {
 }
 
 export function SpecEditor({ domain, object, event }: Props) {
-  const [published, setPublished] = useState<{ spec: ObjectSpec; yaml: string } | null>(null);
+  const [published, setPublished] = useState<{ spec: ObjectSpec | null; yaml: string } | null>(null);
   const [record, setRecord] = useState<Draft | null>(null);
   const [draft, setDraft] = useState<ObjectSpec | null>(null);
   const [savedJson, setSavedJson] = useState("");
@@ -53,14 +53,18 @@ export function SpecEditor({ domain, object, event }: Props) {
     let cancelled = false;
     (async () => {
       try {
-        const detail = await api.object(domain, object);
+        // A new object (onboarded from a sample) has no live spec until its first publish.
+        const detail = await api.object(domain, object).catch((e: Error) => {
+          if (e.message.startsWith("404")) return null;
+          throw e;
+        });
         const d = await api.startDraft(domain, object, event);
         let ev: SchemaEvent | null = null;
         if (d.source_event) {
           ev = (await api.schemaEvents(domain, object)).find((e) => e.batch_id === d.source_event) ?? null;
         }
         if (cancelled) return;
-        setPublished({ spec: detail.spec, yaml: detail.yaml });
+        setPublished(detail ? { spec: detail.spec, yaml: detail.yaml } : { spec: null, yaml: "" });
         adopt(d);
         setFromEvent(ev);
         if (ev) setSide("diff");
@@ -76,15 +80,15 @@ export function SpecEditor({ domain, object, event }: Props) {
 
   // Validate in core on every change (debounced); the form never keeps its own copy of the rules.
   useEffect(() => {
-    if (!draft) return;
+    if (!draft || !published) return;
     const t = setTimeout(() => {
       api
-        .previewSpec(draft, `${domain}/${object}`)
+        .previewSpec(draft, published?.spec ? `${domain}/${object}` : undefined)
         .then(setPreview)
         .catch((e) => setError(e instanceof Error ? e.message : String(e)));
     }, 250);
     return () => clearTimeout(t);
-  }, [draft, domain, object]);
+  }, [draft, domain, object, published]);
 
   const diff = useMemo(
     () => (published && preview?.yaml ? diffLines(published.yaml, preview.yaml) : []),
@@ -108,9 +112,10 @@ export function SpecEditor({ domain, object, event }: Props) {
   const added = diff.filter((d) => d.kind === "add").length;
   const removed = diff.filter((d) => d.kind === "del").length;
   const dirty = JSON.stringify(draft) !== savedJson;
-  const changeKind = preview?.change?.kind ?? "none";
+  const isNewObject = published.spec === null;
+  const changeKind: string = preview?.change?.kind ?? (isNewObject ? "new" : "none");
   const isPublished = record.status === "published";
-  const nextVersion = published.spec.spec_version + 1;
+  const nextVersion = published.spec ? published.spec.spec_version + 1 : 1;
 
   const act = async (name: string, fn: () => Promise<Draft>) => {
     setBusy(name);
@@ -162,11 +167,11 @@ export function SpecEditor({ domain, object, event }: Props) {
   return (
     <div className="space-y-6">
       <PageHeader
-        eyebrow={<>Spec editor · draft from version {record.base_version ?? published.spec.spec_version}</>}
+        eyebrow={isNewObject ? <>Spec editor · new object</> : <>Spec editor · draft from version {record.base_version}</>}
         title={
           <>
             <Mono className="text-2xl">{object}</Mono>
-            <StatusLine preview={preview} />
+            <StatusLine preview={preview} isNew={isNewObject} />
           </>
         }
         description="Edit the form, save the draft, approve it, then publish it as the live spec. Core validates every change and writes the YAML."
@@ -201,7 +206,9 @@ export function SpecEditor({ domain, object, event }: Props) {
         >
           {fromEvent
             ? `The schema change is accepted. Run ${fromEvent.file} again (Sample 3) and it loads with the new column.`
-            : "The next run uses this version."}
+            : isNewObject
+              ? "The object is in the catalog. Run the uploaded sample to load it from landing to base."
+              : "The next run uses this version."}
         </Callout>
       )}
       {record.status === "discarded" && (
@@ -301,7 +308,7 @@ export function SpecEditor({ domain, object, event }: Props) {
                   {draft.columns.map((c, i) => {
                     const errs = errorsAt(errors, ["columns", i]);
                     const bad = (f: string) => errorsAt(errors, ["columns", i, f]).length > 0;
-                    const isNew = !published.spec.columns.some((p) => p.source === c.source);
+                    const isNew = published.spec !== null && !published.spec.columns.some((p) => p.source === c.source);
                     return (
                       <tr key={i} className={cn("border-b last:border-0", isNew && "bg-success-soft/60", errs.length > 0 && "bg-danger-soft/40")}>
                         <td className="px-3 py-1.5 align-top">
@@ -566,7 +573,7 @@ export function LifecycleSteps({ status, dirty, record }: { status: DraftStatus;
   );
 }
 
-function StatusLine({ preview }: { preview: SpecPreview | null }) {
+function StatusLine({ preview, isNew }: { preview: SpecPreview | null; isNew: boolean }) {
   if (!preview) return <Badge tone="muted">Checking…</Badge>;
   if (!preview.valid)
     return (
@@ -580,7 +587,9 @@ function StatusLine({ preview }: { preview: SpecPreview | null }) {
       <Badge tone="good">
         <CheckCircle2 /> Valid
       </Badge>
-      {kind === "none" ? (
+      {isNew ? (
+        <Badge tone="info">New object</Badge>
+      ) : kind === "none" ? (
         <Badge tone="muted">No changes</Badge>
       ) : (
         <Badge tone={kind === "breaking" ? "bad" : "warn"}>{kind === "breaking" ? "Breaking" : "Compatible"}</Badge>
