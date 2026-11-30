@@ -140,6 +140,25 @@ export interface Draft {
   published_at: string | null;
   yaml: string | null;
   live_yaml: string;
+  drafter?: "rules" | "ai";
+  ai?: AiDraftInfo | null;
+}
+
+/** What the AI drafter did for a draft; notice is set when it fell back to the rule-based draft. */
+export interface AiDraftInfo {
+  drafter: "rules" | "ai";
+  provider: string;
+  model: string;
+  rationale: string[];
+  notice: string | null;
+  tries: number;
+}
+
+export interface AiStatus {
+  provider: string;
+  model: string;
+  available: boolean;
+  reason: string | null;
 }
 
 export interface ObjectDetail {
@@ -287,7 +306,8 @@ export const api = {
     request<{ object: string; file_pattern: string }>(
       `/api/onboard/suggest?domain=${domain}&system=${system}&sample_id=${sampleId}`,
     ),
-  onboard: (body: { domain: string; system: string; object: string; sample_id: string }) =>
+  aiStatus: () => request<AiStatus>("/api/ai/status"),
+  onboard: (body: { domain: string; system: string; object: string; sample_id: string; use_ai?: boolean }) =>
     request<Draft>("/api/onboard", { method: "POST", body: JSON.stringify(body) }),
   getDraft: (id: string) => request<Draft>(`/api/drafts/${id}`),
   saveDraft: (id: string, spec: ObjectSpec) =>
