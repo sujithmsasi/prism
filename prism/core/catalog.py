@@ -10,7 +10,7 @@ import gc
 import re
 import shutil
 import threading
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
@@ -50,16 +50,58 @@ class NotRunnable(ValueError):
     """The object's connector cannot run in the prototype yet (kafka, salesforce)."""
 
 
-def make_engine(settings: Settings):
+ENGINES = ("local", "spark")
+
+
+class EngineUnavailable(RuntimeError):
+    """The chosen engine cannot start here (Spark without Java, for example); the message says what to install."""
+
+
+def resolve_engine(settings: Settings, engine: str | None = None) -> str:
+    name = (engine or settings.engine or "local").lower()
+    if name in ("local_iceberg", "pyiceberg"):
+        name = "local"
+    if name in ("spark_iceberg", "pyspark"):
+        name = "spark"
+    if name not in ENGINES:
+        raise ValueError(f"unknown engine {engine!r}; use one of {list(ENGINES)}")
+    return name
+
+
+def make_engine(settings: Settings, engine: str | None = None):
+    """The local PyIceberg engine (default, no Java) or the Spark engine (D64)."""
+    if resolve_engine(settings, engine) == "spark":
+        from prism.engine.spark_iceberg import SparkIcebergEngine, SparkUnavailable
+
+        try:
+            return SparkIcebergEngine(settings)
+        except SparkUnavailable as exc:
+            raise EngineUnavailable(f"Spark engine not available: {exc}") from exc
     from prism.engine.local_iceberg import LocalIcebergEngine
 
     return LocalIcebergEngine(settings)
 
 
+def engine_options(settings: Settings) -> list[dict[str, Any]]:
+    """The engines Run now can offer, with whether each can start here and why not (no JVM is started)."""
+    from prism.engine.spark_iceberg import spark_status
+
+    spark = spark_status(settings)
+    default = resolve_engine(settings)
+    return [
+        {"value": "local", "label": "Local (PyIceberg)", "available": True, "reason": "",
+         "default": default == "local"},
+        {"value": "spark", "label": "Spark (PySpark + Iceberg MERGE)", "available": spark["available"],
+         "reason": spark["reason"], "default": default == "spark",
+         "detail": (f"PySpark {spark['pyspark']}, Java {spark['java']}"
+                    + (f". Note: {spark['note']}" if spark.get("note") else "")) if spark["available"] else ""},
+    ]
+
+
 @contextmanager
-def engine_session(settings: Settings) -> Iterator[Any]:
+def engine_session(settings: Settings, engine: str | None = None) -> Iterator[Any]:
     with _run_lock:
-        engine = make_engine(settings)
+        engine = make_engine(settings, engine)
         try:
             yield engine
         finally:
@@ -374,10 +416,18 @@ def _json_value(value: Any) -> Any:
     return value
 
 
-def preview(settings: Settings, spec: ObjectSpec, layer: str, limit: int = PREVIEW_LIMIT) -> dict[str, Any]:
+def preview(settings: Settings, spec: ObjectSpec, layer: str, limit: int = PREVIEW_LIMIT,
+            engine: str | None = None) -> dict[str, Any]:
     if layer not in LAYERS:
         raise NotFound(f"layer {layer!r} not found; use one of {list(LAYERS)}")
     limit = max(1, min(limit, PREVIEW_LIMIT))
+    if resolve_engine(settings, engine) == "spark":  # tables the Spark engine wrote, read without a JVM (D64)
+        from prism.engine.spark_iceberg import read_spark_table
+
+        found = read_spark_table(settings, spec, layer, limit)
+        columns, rows, total = found if found else ([], [], 0)
+        return {"layer": layer, "table": f"{layer}.{spec.table_name}", "engine": "spark", "columns": columns,
+                "rows": [{k: _json_value(v) for k, v in r.items()} for r in rows], "total": total}
     with engine_session(settings) as engine:
         columns = [f.name for f in engine.table(spec, layer).schema().fields]
         rows = engine.read_table(spec, layer, limit=limit)
@@ -389,6 +439,21 @@ def preview(settings: Settings, spec: ObjectSpec, layer: str, limit: int = PREVI
         "rows": [{k: _json_value(v) for k, v in r.items()} for r in rows],
         "total": total,
     }
+
+
+def run_control_for(settings: Settings, spec: ObjectSpec) -> list[dict[str, Any]]:
+    """The object's runs from the run control, newest first, each with its layer counts and controls (D64)."""
+    from prism.core.run_control import RunControl, object_key
+
+    rc = RunControl(settings.warehouse)
+    key = object_key(spec)
+    runs = [r for r in rc.runs() if r["object_key"] == key]
+    audits = [a for a in rc.table("table_audit") if a["object_id"] in {r["object_id"] for r in runs}]
+    controls = [c for c in rc.table("control_result") if c["object_id"] in {r["object_id"] for r in runs}]
+    for r in runs:
+        r["audit"] = [a for a in audits if a["run_id"] == r["run_id"]]
+        r["controls"] = [c for c in controls if c["run_id"] == r["run_id"]]
+    return list(reversed(runs))
 
 
 # Running -----------------------------------------------------------------------------------------
@@ -449,35 +514,56 @@ def run_options(settings: Settings, spec: ObjectSpec) -> list[dict[str, str]]:
 
 
 def run_object(settings: Settings, spec: ObjectSpec, *, sample: str | None = None,
-               force: bool = False, business_date: date | None = None) -> list[dict[str, Any]]:
+               force: bool = False, business_date: date | None = None,
+               engine: str | None = None, log_id: str | None = None) -> list[dict[str, Any]]:
     """Run now. With a sample, land that synthetic file first and run it; otherwise run every landed file.
 
     Files already loaded are skipped by the pipeline unless force is set. A jdbc object extracts its table
     to landing first (sample "extract_full" ignores the incremental watermark). business_date is the run's
-    etl_business_date (default today, UTC); an earlier date is a backfill.
+    etl_business_date (default today, UTC); an earlier date is a backfill. engine picks local (default) or
+    spark (D64); Spark that cannot start raises EngineUnavailable before anything is landed. log_id collects
+    the run's progress lines for the live log (D65).
     """
-    from prism.connectors.file_csv import land_file
-    from prism.core.pipeline import run_file
+    from prism.core import run_log
 
     if spec.source.connector not in RUNNABLE_CONNECTORS:
         raise NotRunnable(f"Run is not available yet for {spec.source.connector} objects; "
                           "file_csv, jdbc and cdc objects run in the prototype")
+    if spec.source.connector == "jdbc" and sample not in (None, "extract", "extract_full"):
+        raise NotFound(f"run option {sample!r} not found; use extract or extract_full")
+    with run_log.capture(log_id), _run_lock:
+        run_log.log(f"Run now: {spec.domain}.{spec.object} on the {resolve_engine(settings, engine)} engine")
+        with engine_session(settings, engine) as eng:
+            monitor = getattr(eng, "monitor", None)
+            with (monitor() if monitor else nullcontext()):
+                return _run_with(settings, spec, eng, sample=sample, force=force, business_date=business_date)
+
+
+def _run_with(settings: Settings, spec: ObjectSpec, eng, *, sample: str | None, force: bool,
+              business_date: date | None) -> list[dict[str, Any]]:
+    from prism.connectors.file_csv import land_file
+    from prism.core.pipeline import run_file
+
     if spec.source.connector == "jdbc":
         from prism.core import jdbc_source
 
-        if sample not in (None, "extract", "extract_full"):
-            raise NotFound(f"run option {sample!r} not found; use extract or extract_full")
-        with _run_lock, engine_session(settings) as engine:
-            return [jdbc_source.run_extract(settings, spec, engine, full=sample == "extract_full", force=force,
-                                            business_date=business_date)]
-    with _run_lock:
-        if sample is not None:
-            files = [land_file(settings, spec, sample_file(settings, sample))]
-        else:
-            files = landed_files(settings, spec)
-        with engine_session(settings) as engine:
-            return [run_file(settings, spec, f, engine, force=force, business_date=business_date).to_dict()
-                    for f in files]
+        return [jdbc_source.run_extract(settings, spec, eng, full=sample == "extract_full", force=force,
+                                        business_date=business_date)]
+    if sample is not None:
+        files = [land_file(settings, spec, sample_file(settings, sample))]
+    else:
+        files = landed_files(settings, spec)
+    return [run_file(settings, spec, f, eng, force=force, business_date=business_date).to_dict() for f in files]
+
+
+def run_log_for(settings: Settings, spec: ObjectSpec, batch_id: str) -> dict[str, Any]:
+    """The saved progress log of one run (D65)."""
+    from prism.core import run_log
+
+    if not any(r.get("batch_id") == batch_id for r in runs_for(settings, spec)):
+        raise NotFound(f"run {batch_id!r} not found")
+    lines = run_log.saved(settings.warehouse, batch_id)
+    return {"batch_id": batch_id, "lines": lines or [], "saved": lines is not None}
 
 
 def sample_file(settings: Settings, name: str) -> Path:

@@ -30,6 +30,23 @@ export interface RunBrief {
   started: string;
   finished: string;
   rows: Record<string, number>;
+  /** The engine that loaded it: local_iceberg or spark_iceberg (D64). */
+  engine?: string;
+}
+
+export interface LogLine {
+  time: string;
+  level: "info" | "warn" | "error" | "spark";
+  text: string;
+}
+
+export interface EngineOption {
+  value: "local" | "spark";
+  label: string;
+  available: boolean;
+  reason: string;
+  default: boolean;
+  detail?: string;
 }
 
 export interface TestSummary {
@@ -628,6 +645,8 @@ export interface ModelRun {
   spec_status: string;
   inputs: { alias: string; ref: string; rows: number; source: string }[];
   tests: { name: string; status: string; message: string }[];
+  engine?: string;
+  log?: LogLine[];
 }
 
 export interface ModelListItem {
@@ -692,6 +711,8 @@ export interface ModelPreview {
   warnings?: { kind: string; input: string; message: string }[];
   tests?: ModelTestResult[];
   yaml?: string;
+  engine?: string;
+  engine_sql?: string | null;
 }
 
 export interface ModelSkill {
@@ -710,6 +731,14 @@ export interface ModelAgentResult {
   tries: number;
   model: string;
   provider: string;
+}
+
+/** "?a=1&b=2" from the values that are set, or "" when none is. */
+export function query(params: Record<string, string | null | undefined>): string {
+  const q = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) if (v) q.set(k, v);
+  const s = q.toString();
+  return s ? `?${s}` : "";
 }
 
 export async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -745,14 +774,22 @@ export const api = {
     request<ModelDetail>(`/api/domains/${domain}/models/${model}/publish`, { method: "POST" }),
   discardModelDraft: (domain: string, model: string) =>
     request<{ detail: ModelDetail | null }>(`/api/domains/${domain}/models/${model}/draft`, { method: "DELETE" }),
-  runModel: (domain: string, model: string) =>
-    request<ModelRun>(`/api/domains/${domain}/models/${model}/run`, { method: "POST" }),
-  modelData: (domain: string, model: string) =>
-    request<Omit<DataPreview, "layer">>(`/api/domains/${domain}/models/${model}/data`),
+  runModel: (domain: string, model: string, engine?: string, logId?: string) =>
+    request<ModelRun>(
+      `/api/domains/${domain}/models/${model}/run${query({ engine, log_id: logId })}`,
+      { method: "POST" },
+    ),
+  modelData: (domain: string, model: string, engine?: string) =>
+    request<Omit<DataPreview, "layer"> & { engine?: string }>(
+      `/api/domains/${domain}/models/${model}/data${query({ engine })}`,
+    ),
   formatSql: (sql: string) =>
     request<{ sql: string }>("/api/models/format-sql", { method: "POST", body: JSON.stringify({ sql }) }),
-  previewModel: (domain: string, spec: ModelSpec) =>
-    request<ModelPreview>(`/api/domains/${domain}/models/preview`, { method: "POST", body: JSON.stringify({ spec }) }),
+  previewModel: (domain: string, spec: ModelSpec, engine?: string, logId?: string) =>
+    request<ModelPreview>(`/api/domains/${domain}/models/preview`, {
+      method: "POST",
+      body: JSON.stringify({ spec, engine: engine ?? null, log_id: logId ?? null }),
+    }),
   suggestModel: (domain: string, body: { model: string; layer: string; inputs: Partial<ModelInput>[] }) =>
     request<{ spec: ModelSpec; notes: string[] }>(`/api/domains/${domain}/models/suggest`, {
       method: "POST",
@@ -767,12 +804,34 @@ export const api = {
   domain: (domain: string) => request<DomainOverview>(`/api/domains/${domain}`),
   object: (domain: string, name: string) => request<ObjectDetail>(obj(domain, name)),
   runs: (domain: string, name: string) => request<Run[]>(`${obj(domain, name)}/runs`),
-  runNow: (domain: string, name: string, sample: string | null, force = false, businessDate: string | null = null) =>
+  runNow: (
+    domain: string,
+    name: string,
+    sample: string | null,
+    force = false,
+    businessDate: string | null = null,
+    engine: string | null = null,
+    logId: string | null = null,
+  ) =>
     request<{ results: Run[]; summary: ObjectSummary }>(`${obj(domain, name)}/runs`, {
       method: "POST",
-      // business_date: the run's etl_business_date; left out, the server uses today (UTC)
-      body: JSON.stringify(businessDate ? { sample, force, business_date: businessDate } : { sample, force }),
+      // business_date: the run's etl_business_date; left out, the server uses today (UTC).
+      // engine: local or spark (D64); left out, the server's default (local).
+      body: JSON.stringify({
+        sample,
+        force,
+        ...(businessDate ? { business_date: businessDate } : {}),
+        ...(engine ? { engine } : {}),
+        ...(logId ? { log_id: logId } : {}),
+      }),
     }),
+  runLogLive: (logId: string, after: number) =>
+    request<{ lines: LogLine[]; next: number; done: boolean; failed?: boolean; known: boolean }>(
+      `/api/run-logs/${logId}?after=${after}`,
+    ),
+  runLogSaved: (domain: string, name: string, batchId: string) =>
+    request<{ batch_id: string; lines: LogLine[]; saved: boolean }>(`${obj(domain, name)}/runs/${batchId}/log`),
+  engines: () => request<EngineOption[]>("/api/engines"),
   renameObject: (domain: string, name: string, newName: string) =>
     request<RenameResult>(`${obj(domain, name)}/rename`, {
       method: "POST",
@@ -781,8 +840,8 @@ export const api = {
   schemaEvents: (domain: string, name: string) => request<SchemaEvent[]>(`${obj(domain, name)}/schema-events`),
   schemaEventDraft: (domain: string, name: string, batchId: string) =>
     request<{ spec: ObjectSpec; event: SchemaEvent }>(`${obj(domain, name)}/schema-events/${batchId}/draft`),
-  data: (domain: string, name: string, layer: string) =>
-    request<DataPreview>(`${obj(domain, name)}/data?layer=${layer}`),
+  data: (domain: string, name: string, layer: string, engine = "local") =>
+    request<DataPreview>(`${obj(domain, name)}/data?layer=${layer}&engine=${engine}`),
   samples: () => request<Sample[]>("/api/samples"),
   startDraft: (domain: string, name: string, sourceEvent?: string | null) =>
     request<Draft>(`${obj(domain, name)}/drafts`, {

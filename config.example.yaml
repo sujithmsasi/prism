@@ -18,6 +18,14 @@ scd2:                                    # SCD2 columns in the datalake (standar
     is_current: latest_row_indicator
   flags: {current: "Y", expired: "N"}    # values of latest_row_indicator
   open_end: "9999-12-31T00:00:00+00:00"  # record_expiration_date of a current version; null leaves it empty
+engine: local                            # default engine for runs: local (PyIceberg, no Java) | spark (D64)
+spark:                                   # the Spark engine (pip install -e ".[spark]", Java 17; docs/spark-local-setup.md)
+  master: "local[*]"                     # local Spark in this process; Glue or EMR set their own
+  packages: org.apache.iceberg:iceberg-spark-runtime-4.1_2.13:1.11.0   # fetched from Maven on first use
+  jars_env: PRISM_SPARK_JARS             # env var with a downloaded runtime jar path; wins over packages (offline)
+  # warehouse: <paths.warehouse>/spark  # where Spark writes its Iceberg tables (a Hadoop catalog); the default shown
+  catalog: {}                            # extra Iceberg catalog options, e.g. type: glue + warehouse: s3://<bucket>/<prefix>
+  conf: {spark.driver.memory: 2g}        # any other Spark settings
 llm:                                     # the Settings page saves changes to settings.local.yaml (gitignored), which wins over this file
   provider: anthropic                    # anthropic | bedrock
   model_id: claude-opus-5-5              # bedrock: anthropic.claude-opus-5-5

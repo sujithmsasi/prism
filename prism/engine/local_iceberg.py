@@ -50,27 +50,10 @@ def warehouse_location(path: Path) -> str:
     return path.resolve().as_uri()
 
 
-class LocalIcebergEngine:
-    name = "local_iceberg"
+class TableSchemas:
+    """Table layouts shared by every engine: business, landing and SCD2 columns, names from config (D58)."""
 
-    def __init__(self, settings: Settings):
-        self.settings = settings
-        settings.warehouse.mkdir(parents=True, exist_ok=True)
-        db = (settings.warehouse / "catalog.db").as_posix()
-        self.catalog = SqlCatalog(
-            "prism",
-            uri=f"sqlite:///{db}",
-            warehouse=warehouse_location(settings.warehouse),
-        )
-        for ns in LAYERS:
-            try:
-                self.catalog.create_namespace(ns)
-            except NamespaceAlreadyExistsError:
-                pass
-
-    def close(self) -> None:
-        """Release the catalog's database connections (Windows keeps open files locked)."""
-        self.catalog.engine.dispose()
+    settings: Settings
 
     # Schemas ---------------------------------------------------------------------------------
     def _business_fields(self, spec: ObjectSpec) -> list[pa.Field]:
@@ -97,10 +80,6 @@ class LocalIcebergEngine:
     @property
     def _flag(self) -> dict[str, str]:
         return self.settings.scd2_flags
-
-    def _current_filter(self):
-        cur = self.settings.scd2("is_current")
-        return Or(EqualTo(cur, self._flag["current"]), IsNull(cur))
 
     def is_current(self, row: dict[str, Any]) -> bool:
         """A current version (rows from before SCD2 have no flag and count as current)."""
@@ -135,6 +114,33 @@ class LocalIcebergEngine:
             ]
             + (self._scd2_fields() if spec.base.history == "scd2" else [])
         )
+
+
+class LocalIcebergEngine(TableSchemas):
+    name = "local_iceberg"
+
+    def __init__(self, settings: Settings):
+        self.settings = settings
+        settings.warehouse.mkdir(parents=True, exist_ok=True)
+        db = (settings.warehouse / "catalog.db").as_posix()
+        self.catalog = SqlCatalog(
+            "prism",
+            uri=f"sqlite:///{db}",
+            warehouse=warehouse_location(settings.warehouse),
+        )
+        for ns in LAYERS:
+            try:
+                self.catalog.create_namespace(ns)
+            except NamespaceAlreadyExistsError:
+                pass
+
+    def close(self) -> None:
+        """Release the catalog's database connections (Windows keeps open files locked)."""
+        self.catalog.engine.dispose()
+
+    def _current_filter(self):
+        cur = self.settings.scd2("is_current")
+        return Or(EqualTo(cur, self._flag["current"]), IsNull(cur))
 
     def table(self, spec: ObjectSpec, layer: str):
         ident = f"{layer}.{spec.table_name}"

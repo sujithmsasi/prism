@@ -343,7 +343,9 @@ Step Functions (one execution per object and business date)
 - Seed: APS (JDBC, full extract daily: `onetimetransaction`, `paninfo`) and FIN (Qlik CDC: `payment_in_transit`) replace the generic JDBC and CDC examples (D60, D61).
 - The object page Data tab shows staging and datalake only (D62).
 
-Not built: the run control, load state, audit and control result tables (the local ledger in `warehouse/_prism/` stands in), `controls` and `notifications` in the spec, incremental snapshot reads (the local engine has no persistent staging), backfill replay.
+Built with the Spark engine (D64): the run control, load state, audit and control result tables (SQLite in `warehouse/_prism/run_control.db`, written by both engines), append-only staging with incremental snapshot reads, the datalake and base MERGEs, and built-in controls after each layer (one latest row per key stops the run). See `docs/spark-local-setup.md`.
+
+Not built: `controls` and `notifications` in the spec (the controls are built in for now), backfill replay, late-arriving versions.
 
 ## Other ideas for an enterprise product
 

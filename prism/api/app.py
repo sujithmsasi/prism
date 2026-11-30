@@ -36,6 +36,8 @@ class RunRequest(BaseModel):
     sample: str | None = None  # a synthetic sample name, or "upload:<sample id>"
     force: bool = False
     business_date: date | None = None  # etl_business_date of the run; default today (UTC), earlier = backfill
+    engine: str | None = None  # local (default) or spark (D64)
+    log_id: str | None = None  # the client's id for this run's live log, polled at /api/run-logs/{log_id} (D65)
 
 
 class RenameRequest(BaseModel):
@@ -140,6 +142,8 @@ class TableImport(BaseModel):
 
 class ModelBody(BaseModel):
     spec: dict[str, Any]
+    engine: str | None = None  # Verify on local (DuckDB, default) or spark (D66)
+    log_id: str | None = None  # live log id, polled at /api/run-logs/{log_id}
 
 
 class SqlText(BaseModel):
@@ -247,6 +251,10 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
     @app.get("/api/activity")
     def activity_feed(limit: int = 100, kind: str | None = None) -> list[dict[str, Any]]:
         return activity.feed(settings, max(1, min(limit, 500)), kind)
+
+    @app.get("/api/engines")
+    def engines() -> list[dict[str, Any]]:
+        return catalog.engine_options(settings)
 
     @app.get("/api/health")
     def health() -> dict[str, str]:
@@ -437,9 +445,11 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
         spec = obj(domain, name)
         try:
             results = catalog.run_object(settings, spec, sample=req.sample, force=req.force,
-                                         business_date=req.business_date)
+                                         business_date=req.business_date, engine=req.engine, log_id=req.log_id)
         except catalog.NotFound as exc:
             raise _not_found(exc) from exc
+        except catalog.EngineUnavailable as exc:  # Spark without Java, for example: nothing was landed or run
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         except (ValueError, NotImplementedError) as exc:  # bad file name, connection problem, unsupported pattern
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         except Exception as exc:  # noqa: BLE001 - show the reason in the UI instead of a bare 500
@@ -459,11 +469,31 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
         return {"spec": catalog.draft_from_schema_event(settings, spec, event), "event": event}
 
     @app.get("/api/objects/{domain}/{name}/data")
-    def data(domain: str, name: str, layer: str = "base", limit: int = catalog.PREVIEW_LIMIT) -> dict[str, Any]:
+    def data(domain: str, name: str, layer: str = "base", limit: int = catalog.PREVIEW_LIMIT,
+             engine: str | None = None) -> dict[str, Any]:
         try:
-            return catalog.preview(settings, obj(domain, name), layer, limit)
+            return catalog.preview(settings, obj(domain, name), layer, limit, engine=engine)
         except catalog.NotFound as exc:
             raise _not_found(exc) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.get("/api/objects/{domain}/{name}/runs/{batch_id}/log")
+    def run_log_saved(domain: str, name: str, batch_id: str) -> dict[str, Any]:
+        try:
+            return catalog.run_log_for(settings, obj(domain, name), batch_id)
+        except catalog.NotFound as exc:
+            raise _not_found(exc) from exc
+
+    @app.get("/api/run-logs/{log_id}")
+    def run_log_live(log_id: str, after: int = 0) -> dict[str, Any]:
+        from prism.core import run_log
+
+        return run_log.live(log_id, max(0, after))
+
+    @app.get("/api/objects/{domain}/{name}/run-control")
+    def run_control(domain: str, name: str) -> list[dict[str, Any]]:
+        return catalog.run_control_for(settings, obj(domain, name))
 
     def lifecycle_call(fn, *args, **kwargs) -> dict[str, Any]:
         try:
@@ -576,6 +606,8 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
             raise HTTPException(status_code=422, detail=modelling.validation_errors(exc)) from exc
         except modelling.ModelError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except ValueError as exc:  # an unknown engine name
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     @app.post("/api/models/format-sql")
     def model_format_sql(req: SqlText) -> dict[str, str]:
@@ -604,7 +636,7 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
 
     @app.post("/api/domains/{domain}/models/preview")
     def model_preview(domain: str, req: ModelBody) -> dict[str, Any]:
-        return model_call(modelling.preview, settings, domain, req.spec)
+        return model_call(modelling.preview, settings, domain, req.spec, engine=req.engine, log_id=req.log_id)
 
     @app.get("/api/domains/{domain}/models/{model}")
     def model_detail(domain: str, model: str) -> dict[str, Any]:
@@ -623,12 +655,12 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
         return {"detail": model_call(modelling.discard_draft, settings, domain, model)}
 
     @app.post("/api/domains/{domain}/models/{model}/run")
-    def model_run(domain: str, model: str) -> dict[str, Any]:
-        return model_call(modelling.run_model, settings, domain, model)
+    def model_run(domain: str, model: str, engine: str | None = None, log_id: str | None = None) -> dict[str, Any]:
+        return model_call(modelling.run_model, settings, domain, model, engine=engine, log_id=log_id)
 
     @app.get("/api/domains/{domain}/models/{model}/data")
-    def model_data(domain: str, model: str) -> dict[str, Any]:
-        return model_call(modelling.model_data, settings, domain, model)
+    def model_data(domain: str, model: str, engine: str | None = None) -> dict[str, Any]:
+        return model_call(modelling.model_data, settings, domain, model, engine=engine)
 
     @app.post("/api/local/reset")
     def reset() -> dict[str, str]:

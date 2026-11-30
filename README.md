@@ -117,7 +117,9 @@ Everything below runs on one machine with synthetic data. Start the app as in "T
    - Open `card_transaction` (APS transactions with their card details, built in SQL). Verify, then Run locally (one row per transaction: 20 from the synthetic sample, or the loaded rows if `onetimetransaction` has run).
    - Click "New model", name it `card_by_scheme`, Next, search and add `onetimetransaction` and `paninfo`, Next, click "Suggest joins and columns" (it joins on `pan_id`), Next to Verify, Next to "Review and publish". Save draft, Publish, then Run locally. With an LLM connection, "Ask the agent" on the Build step lets you pick a skill and describe the table instead.
 
-12. **Activity log.** Click "Activity log" in the sidebar: sign-ins, the new domain, spec drafts and pipeline runs, newest first.
+12. **Run it on Spark (D64, optional).** With the Spark set-up done (`docs/spark-local-setup.md`: a Java 17 zip, winutils, `pip install -e ".[spark]"`, then `. .\scripts\spark-env.ps1` before `python -m prism serve`), open `payment_in_transit`, pick "Engine: Spark" next to Run now, and run Qlik file 1 and then Qlik file 2: the counts match step 9 ("+2 new · 6 changed · 5 unchanged · 1 removed"), loaded with PySpark and Iceberg `MERGE INTO`. The Runs tab shows "Spark" in the Engine column, and the Data tab > "Spark tables" shows the datalake Spark wrote. In a terminal, `python -m prism runs` prints the run control: business date, run type, attempt, engine, per-layer counts and snapshot ids. Without Java the Engine menu shows Spark greyed out with what is missing, and Local keeps working.
+
+13. **Activity log.** Click "Activity log" in the sidebar: sign-ins, the new domain, spec drafts and pipeline runs, newest first.
 
 Shorter paths for practice: the four Adyen samples (open `adyen_settlement_detail`: Sample 1 loads and reconciles, Sample 2 is skipped as duplicates, Sample 3 stops on a new column that you accept in the spec editor and rerun, Sample 4 stops at staging with failing rows on the Tests tab), and `python -m prism demo` from the command line.
 
