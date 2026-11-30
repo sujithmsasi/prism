@@ -102,39 +102,45 @@ def run_file(settings: Settings, spec: ObjectSpec, path: str | Path, engine, *, 
         if spec.schema_change == "stop_and_flag" or change.missing:
             return finish(SCHEMA_CHANGE, f"schema change: {change.summary()}; load stopped before staging")
 
-    # Staging: type with the spec, run generated tests
-    typed = type_rows(spec, read.rows)
-    result.rows["staging"] = engine.write_staging(spec, typed.rows)
-    result.checks += staging_checks(spec, typed.rows, typed.issues)
-    result.checks += rule_checks(spec, typed.rows)
-    if any(not c.passed and c.blocking for c in result.checks):
-        return finish(TESTS_FAILED, "staging tests failed; nothing written to datalake or base")
+    # An engine error becomes a failed run with its message, not a crash of the caller.
+    try:
+        # Staging: type with the spec, run generated tests
+        typed = type_rows(spec, read.rows)
+        result.rows["staging"] = engine.write_staging(spec, typed.rows)
+        result.checks += staging_checks(spec, typed.rows, typed.issues)
+        result.checks += rule_checks(spec, typed.rows)
+        if any(not c.passed and c.blocking for c in result.checks):
+            return finish(TESTS_FAILED, "staging tests failed; nothing written to datalake or base")
 
-    # Datalake: append-only
-    engine.append_datalake(spec, typed.rows)
-    result.rows["datalake"] = engine.count_datalake_batch(spec, batch_id)
+        # Datalake: append-only
+        engine.append_datalake(spec, typed.rows)
+        result.rows["datalake"] = engine.count_datalake_batch(spec, batch_id)
 
-    # Base: MERGE
-    merge = engine.merge_base(spec, typed.rows, now)
-    result.rows.update(base_inserted=merge.inserted, base_updated=merge.updated, base_skipped=merge.skipped)
+        # Base: MERGE
+        merge = engine.merge_base(spec, typed.rows, now)
+        result.rows.update(base_inserted=merge.inserted, base_updated=merge.updated, base_skipped=merge.skipped)
 
-    recon = Reconciliation(
-        file_rows=result.rows["file"], staging_rows=result.rows["staging"], datalake_rows=result.rows["datalake"],
-        base_inserted=merge.inserted, base_updated=merge.updated, base_skipped=merge.skipped,
-    )
-    result.checks += recon.checks()
+        recon = Reconciliation(
+            file_rows=result.rows["file"], staging_rows=result.rows["staging"], datalake_rows=result.rows["datalake"],
+            base_inserted=merge.inserted, base_updated=merge.updated, base_skipped=merge.skipped,
+        )
+        result.checks += recon.checks()
 
-    base_rows = engine.read_table(spec, "base")
-    result.rows["base_total"] = len(base_rows)
-    result.checks += base_checks(spec, base_rows)
-    batches = {r.get("batch_number") for r in typed.rows}
-    result.checks += business_checks(spec, [r for r in base_rows if r.get("batch_number") in batches])
+        base_rows = engine.read_table(spec, "base")
+        base_rows = [r for r in base_rows if r.get("is_current") is not False]  # SCD2: current versions only
+        result.rows["base_total"] = len(base_rows)
+        result.checks += base_checks(spec, base_rows)
+        batches = {r.get("batch_number") for r in typed.rows}
+        result.checks += business_checks(spec, [r for r in base_rows if r.get("batch_number") in batches])
 
-    if any(not c.passed and c.blocking for c in result.checks):
-        return finish(FAILED, "loaded, but base tests or reconciliation failed")
-    ledger.mark_loaded(spec.table_name, file_hash, {"batch_id": batch_id, "file": path.name, "time": now.isoformat(),
-                                                    "spec_version": spec.spec_version})
-    if result.reprocessed_from:
-        return finish(SUCCEEDED, f"reprocessed with spec version {spec.spec_version} and reconciled "
-                                 f"(first loaded in batch {result.reprocessed_from})")
-    return finish(SUCCEEDED, "loaded and reconciled")
+        if any(not c.passed and c.blocking for c in result.checks):
+            return finish(FAILED, "loaded, but base tests or reconciliation failed")
+        ledger.mark_loaded(spec.table_name, file_hash, {"batch_id": batch_id, "file": path.name, "time": now.isoformat(),
+                                                        "spec_version": spec.spec_version})
+        if result.reprocessed_from:
+            return finish(SUCCEEDED, f"reprocessed with spec version {spec.spec_version} and reconciled "
+                                     f"(first loaded in batch {result.reprocessed_from})")
+        return finish(SUCCEEDED, "loaded and reconciled")
+    except Exception as exc:  # noqa: BLE001 - recorded in the ledger and shown in the UI
+        kind = "not supported yet" if isinstance(exc, NotImplementedError) else "failed"
+        return finish(FAILED, f"load {kind}: {exc}")

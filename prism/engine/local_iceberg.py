@@ -1,6 +1,6 @@
 """Local Iceberg engine: PyIceberg with a SQLite catalog and a local warehouse folder. No Java needed.
 
-Tables: staging.<table>, datalake.<table> (append-only, partitioned by load date), base.<table> (SCD1 MERGE).
+Tables: staging.<table>, datalake.<table> (append-only, partitioned by load date), base.<table> (SCD1 or SCD2 MERGE).
 """
 
 from __future__ import annotations
@@ -14,7 +14,7 @@ from typing import Any
 import pyarrow as pa
 from pyiceberg.catalog.sql import SqlCatalog
 from pyiceberg.exceptions import NamespaceAlreadyExistsError, NoSuchTableError
-from pyiceberg.expressions import EqualTo, In
+from pyiceberg.expressions import And, EqualTo, In, IsNull, Or
 
 from prism.core.config import Settings
 from prism.core.spec import ObjectSpec
@@ -97,6 +97,8 @@ class LocalIcebergEngine:
                 pa.field("created_ts", UTC_TS),
                 pa.field("updated_ts", UTC_TS),
             ]
+            + ([pa.field("effective_from", UTC_TS), pa.field("effective_to", UTC_TS), pa.field("is_current", pa.bool_())]
+               if spec.base.history == "scd2" else [])
         )
 
     def table(self, spec: ObjectSpec, layer: str):
@@ -143,10 +145,26 @@ class LocalIcebergEngine:
         return tbl.scan(row_filter=EqualTo(self.settings.col("batch_id"), batch_id),
                         selected_fields=(self.settings.col("batch_id"),)).to_arrow().num_rows
 
+    def _incoming(self, spec: ObjectSpec, rows: list[dict[str, Any]]) -> tuple[dict[str, dict[str, Any]], int]:
+        """Rows by null-safe key; the last row for a key wins, exact duplicates in the file are skipped."""
+        rh = self.settings.col("record_hash")
+        incoming: dict[str, dict[str, Any]] = {}
+        skipped = 0
+        for r in rows:
+            k = key_hash(spec, r)
+            if k in incoming and incoming[k][rh] == r[rh] and spec.base.dedupe == "exact_duplicates":
+                skipped += 1
+                continue
+            incoming[k] = {**r, "key_hash": k}
+        return incoming, skipped
+
     def merge_base(self, spec: ObjectSpec, rows: list[dict[str, Any]], now: datetime) -> MergeResult:
-        """SCD1 MERGE on the null-safe key: insert new keys, update changed rows, skip exact duplicates."""
+        """SCD1 MERGE on the null-safe key: insert new keys, update changed rows, skip exact duplicates.
+        SCD2 keeps history instead (merge_base_scd2)."""
+        if spec.base.history == "scd2":
+            return self.merge_base_scd2(spec, rows, now)
         if spec.base.history != "scd1":
-            raise NotImplementedError("scd2 is not implemented in the local engine yet")
+            raise NotImplementedError(f"base history {spec.base.history!r} is not supported by the local engine")
         rh = self.settings.col("record_hash")
         tbl = self.table(spec, "base")
 
@@ -181,6 +199,45 @@ class LocalIcebergEngine:
                     tx.delete(In("key_hash", [u["key_hash"] for u in updates]))
                 tx.append(self._arrow(spec, "base", inserts + updates))
         return MergeResult(inserted=len(inserts), updated=len(updates), skipped=skipped)
+
+    def merge_base_scd2(self, spec: ObjectSpec, rows: list[dict[str, Any]], now: datetime) -> MergeResult:
+        """SCD2 MERGE: one current version per key, older versions kept with their validity window.
+
+        New key: insert a current version (effective_from = load time, effective_to null, is_current true).
+        Changed row (different record hash than the current version): close the current version
+        (effective_to = load time, is_current false) and insert the new one. Same record hash as the current
+        version: skipped, so reprocessing the same data adds nothing. Rows written before the object switched
+        to SCD2 have a null is_current and count as current.
+        """
+        rh = self.settings.col("record_hash")
+        tbl = self.table(spec, "base")
+        incoming, skipped = self._incoming(spec, rows)
+        current: dict[str, dict[str, Any]] = {}
+        if incoming:
+            found = tbl.scan(row_filter=In("key_hash", list(incoming))).to_arrow().to_pylist()
+            current = {e["key_hash"]: e for e in found if e.get("is_current") is not False}
+
+        inserts, closed, versions = [], [], []
+        for k, r in incoming.items():
+            old = current.get(k)
+            new = {**r, "created_ts": now, "updated_ts": now, "effective_from": now, "effective_to": None,
+                   "is_current": True}
+            if old is None:
+                inserts.append(new)
+            elif old[rh] == r[rh]:
+                skipped += 1
+            else:
+                closed.append({**old, "effective_to": now, "is_current": False, "updated_ts": now,
+                               "effective_from": old.get("effective_from") or old.get("created_ts")})
+                versions.append(new)
+
+        if inserts or versions:
+            with tbl.transaction() as tx:
+                if closed:
+                    tx.delete(And(In("key_hash", [c["key_hash"] for c in closed]),
+                                  Or(EqualTo("is_current", True), IsNull("is_current"))))
+                tx.append(self._arrow(spec, "base", closed + versions + inserts))
+        return MergeResult(inserted=len(inserts), updated=len(versions), skipped=skipped)
 
     def rename_tables(self, old_table: str, new_table: str) -> list[str]:
         """Rename the staging, datalake and base tables of an object. Data files stay where they are."""

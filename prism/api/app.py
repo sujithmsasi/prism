@@ -435,8 +435,10 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
             results = catalog.run_object(settings, spec, sample=req.sample, force=req.force)
         except catalog.NotFound as exc:
             raise _not_found(exc) from exc
-        except ValueError as exc:  # file name does not match the pattern, or a jdbc connection problem
+        except (ValueError, NotImplementedError) as exc:  # bad file name, connection problem, unsupported pattern
             raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except Exception as exc:  # noqa: BLE001 - show the reason in the UI instead of a bare 500
+            raise HTTPException(status_code=500, detail=f"Run failed: {type(exc).__name__}: {exc}") from exc
         return {"results": results, "summary": catalog.object_summary(settings, spec)}
 
     @app.get("/api/objects/{domain}/{name}/schema-events")
