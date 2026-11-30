@@ -129,7 +129,13 @@ def load_domain(settings: Settings, domain: str) -> DomainSpec:
     path = domain_store.domain_files(settings).get(domain) if _safe_name(domain) else None
     if path is None:
         raise NotFound(f"domain {domain!r} not found")
-    return local_systems.merge(settings, load_domain_spec(path))  # plus systems added from the UI (D49)
+    from prism.core import local_overrides
+
+    spec = load_domain_spec(path)
+    if domain_store.origin(settings, domain) == "repo":  # seeded systems deleted or renamed in this workspace (D76)
+        spec = spec.model_copy(update={"source_systems": local_overrides.apply_to_systems(
+            settings, domain, spec.source_systems)})
+    return local_systems.merge(settings, spec)  # plus systems added from the UI (D49)
 
 
 def _safe_name(value: str) -> bool:
@@ -150,6 +156,11 @@ def baseline_paths(settings: Settings, domain: str, strict: bool = False) -> dic
             _log.warning("object %s.%s is defined twice: %s and %s; using the first", domain, p.stem, paths[p.stem], p)
             continue
         paths[p.stem] = p
+    if not strict:  # seeded objects deleted in this workspace (D76)
+        from prism.core import local_overrides
+
+        for name in local_overrides.load(settings, domain)["hidden_objects"]:
+            paths.pop(name, None)
     return paths
 
 
@@ -791,21 +802,18 @@ def rename_object(settings: Settings, domain: str, old: str, new: str) -> dict[s
 
 
 def delete_check(settings: Settings, domain: str, obj: str) -> dict[str, Any]:
-    """Whether the UI can delete this object, and why not when it cannot (D72)."""
-    if obj in baseline_paths(settings, domain):
-        return {"allowed": False,
-                "reason": "This object is defined by a spec file in the repo (specs/). Delete it there in a pull "
-                          "request; its tables and run state are then ignored."}
+    """Whether the UI can delete this object, and why not when it cannot (D72). A seeded object from specs/ is
+    removed from this workspace only; Reset local data brings it back (D76)."""
     from prism.core import modelling
 
     users = modelling.models_using(settings, domain, obj)
     if users:
         return {"allowed": False, "reason": f"Models use this object: {', '.join(users)}. Remove it from them first."}
-    return {"allowed": True, "reason": None}
+    return {"allowed": True, "reason": None, "seeded": obj in baseline_paths(settings, domain)}
 
 
 def delete_object(settings: Settings, domain: str, obj: str) -> dict[str, Any]:
-    """Delete an object onboarded from the UI and everything it left behind (D72): published versions and drafts,
+    """Delete an object and everything it left behind (D72): published versions and drafts,
     its tables on both engines (local and Spark), loaded-file records, runs, run control load state and the jdbc
     watermark. Landing files stay. Run history in the run control stays, under the never-reused object id."""
     load_domain(settings, domain)
@@ -839,7 +847,13 @@ def delete_object(settings: Settings, domain: str, obj: str) -> dict[str, Any]:
             RunControl(settings.warehouse).forget_object(object_key(spec))
             jdbc_source.forget_watermark(settings, spec.table_name)
         drafts = lifecycle.delete_store(settings, domain, obj)
-    return {"domain": domain, "object": obj, "tables_dropped": dropped, "drafts_discarded": drafts}
+        seeded = obj in baseline_paths(settings, domain)
+        if seeded:  # the repo file stays; this workspace stops loading it (D76)
+            from prism.core import local_overrides
+
+            local_overrides.hide_object(settings, domain, obj)
+    return {"domain": domain, "object": obj, "tables_dropped": dropped, "drafts_discarded": drafts,
+            "seeded": seeded}
 
 
 # Onboarding ---------------------------------------------------------------------------------------

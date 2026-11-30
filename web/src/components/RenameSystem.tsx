@@ -76,6 +76,12 @@ export function RenameSystem({
           Moves the system's objects, their specs, local tables, landing folders and run history to the new name. The
           connection setting keeps its name. Spark tables are rebuilt on the next Spark run.
         </p>
+        {check?.seeded && (
+          <p>
+            This system comes from the repo (specs/). The new name applies to this workspace only: the repo files are
+            not changed, and Reset local data brings the repo name back.
+          </p>
+        )}
         <Input
           aria-label="New source system name"
           value={name}

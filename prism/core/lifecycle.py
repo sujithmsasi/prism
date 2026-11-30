@@ -127,7 +127,9 @@ def open_draft(settings: Settings, domain: str, obj: str) -> dict[str, Any] | No
 
 
 def _validate(spec_data: dict[str, Any], published: ObjectSpec | None) -> dict[str, Any]:
-    from prism.core.catalog import preview_spec  # catalog imports this module; avoid a cycle at load time
+    from prism.core.catalog import (
+        preview_spec,  # catalog imports this module; avoid a cycle at load time
+    )
 
     return preview_spec(spec_data, published)
 
@@ -248,6 +250,20 @@ def delete_store(settings: Settings, domain: str, obj: str) -> int:
             _write(settings, draft)
             n += 1
         return n
+
+
+def publish_local(settings: Settings, spec_data: dict[str, Any], current: ObjectSpec, note: dict[str, Any]) -> int:
+    """Write spec_data as the next published version of an object without a draft: a change the workspace makes
+    itself, such as renaming a seeded source system (D76). Returns the version written."""
+    with _lock:
+        version = current.spec_version + 1
+        spec = ObjectSpec.model_validate({**spec_data, "spec_version": version})
+        folder = _published_dir(settings, spec.domain, spec.object)
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / f"v{version}.yaml").write_text(dump_object_spec(spec), encoding="utf-8", newline="\n")
+        meta = {"approved_by": approver_name(), "published_at": _now(), "draft_id": None, **note}
+        (folder / f"v{version}.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
+        return version
 
 
 # Rename (D45) ------------------------------------------------------------------------------------

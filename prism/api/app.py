@@ -23,9 +23,9 @@ from prism.core import (
     onboard,
     settings_store,
     source_types,
+    system_renames,
 )
 from prism.core import domains as domain_ops
-from prism.core import system_renames
 from prism.core.config import Settings, load_settings
 from prism.core.lifecycle import LifecycleError
 from prism.core.model_spec import format_sql
@@ -296,6 +296,10 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
     @app.post("/api/domains/{domain}/systems/{system}/rename")
     def rename_system(domain: str, system: str, req: RenameRequest) -> dict[str, Any]:
         return lifecycle_call(system_renames.rename_system, domain, system, req.new_name)
+
+    @app.delete("/api/domains/{domain}/systems/{system}")
+    def delete_system(domain: str, system: str) -> dict[str, Any]:
+        return lifecycle_call(system_renames.delete_system, domain, system)
 
     @app.get("/api/search")
     def search(q: str = "", limit: int = navigation.SEARCH_LIMIT) -> list[dict[str, Any]]:

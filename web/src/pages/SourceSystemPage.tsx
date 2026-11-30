@@ -8,10 +8,11 @@ import {
   type ColumnDef,
   type SortingState,
 } from "@tanstack/react-table";
-import { ArrowDown, ArrowUp, ArrowUpDown, Boxes, FolderTree, KeyRound, MapPin, PencilLine, Search, User, X } from "lucide-react";
+import { ArrowDown, ArrowUp, ArrowUpDown, Boxes, FolderTree, KeyRound, MapPin, PencilLine, Search, Trash2, User, X } from "lucide-react";
 import type { Health, ObjectSummary } from "@/api";
 import { ConnectorIcon, HEALTH, HealthDot, RUNNABLE_CONNECTORS, connectorLabel } from "@/components/health";
 import { EmptyState, ErrorState, Meta, Mono, PageHeader, PageSkeleton } from "@/components/page";
+import { DeleteSystem } from "@/components/DeleteSystem";
 import { RenameSystem } from "@/components/RenameSystem";
 import { RunStatusBadge } from "@/components/status";
 import { Badge } from "@/components/ui/badge";
@@ -221,6 +222,7 @@ export function SourceSystemPage({ domain, system, tab, query }: { domain: strin
   const { data, error, isLoading } = useSourceSystem(domain, system);
   const [filters, setFilters] = useState<ObjectFilters>(() => filtersFrom(query));
   const [renaming, setRenaming] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const isDb = data?.system.connector === "jdbc";
   const active = (TABS as readonly string[]).includes(tab) && (tab !== "database" || isDb || !data) ? tab : "objects";
 
@@ -268,9 +270,14 @@ export function SourceSystemPage({ domain, system, tab, query }: { domain: strin
           </>
         }
         actions={
-          <Button variant="outline" onClick={() => setRenaming(true)}>
-            <PencilLine /> Rename system
-          </Button>
+          <div className="flex gap-2">
+            <Button variant="outline" onClick={() => { setDeleting(false); setRenaming(true); }}>
+              <PencilLine /> Rename system
+            </Button>
+            <Button variant="outline" onClick={() => { setRenaming(false); setDeleting(true); }}>
+              <Trash2 /> Delete system
+            </Button>
+          </div>
         }
       />
       {renaming && (
@@ -282,6 +289,19 @@ export function SourceSystemPage({ domain, system, tab, query }: { domain: strin
           onRenamed={(name) => {
             setRenaming(false);
             window.location.hash = href.system(domain, name);
+          }}
+        />
+      )}
+
+      {deleting && (
+        <DeleteSystem
+          domain={domain}
+          system={s.name}
+          check={data.delete}
+          onCancel={() => setDeleting(false)}
+          onDeleted={() => {
+            setDeleting(false);
+            window.location.hash = href.domain(domain);
           }}
         />
       )}

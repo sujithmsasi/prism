@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ChecksTable } from "./ChecksTable";
 import { PipelineStrip } from "./PipelineStrip";
+import { DeleteSystem } from "./DeleteSystem";
 import { RenameSystem } from "./RenameSystem";
 import { DomainHome } from "../pages/DomainHome";
 import type { Check, DomainPage } from "../api";
@@ -150,5 +151,27 @@ describe("RenameSystem", () => {
     expect(button.disabled).toBe(false);
     fireEvent.change(screen.getByLabelText("New source system name"), { target: { value: "Card Payments" } });
     expect(button.disabled).toBe(true);
+  });
+});
+
+describe("RenameSystem for a seeded system", () => {
+  it("says the new name applies to this workspace only", () => {
+    render(<RenameSystem domain="fin" system="bank_gateway" check={{ allowed: true, reason: null, seeded: true }} onCancel={() => {}} onRenamed={() => {}} />);
+    expect(screen.getByText(/applies to this workspace only/)).toBeTruthy();
+  });
+});
+
+describe("DeleteSystem", () => {
+  it("lists the objects deleted with the system and notes a seeded one comes back on reset", () => {
+    render(<DeleteSystem domain="fin" system="bank_gateway" check={{ allowed: true, reason: null, seeded: true, objects: ["eft_return", "eft_rejection"] }} onCancel={() => {}} onDeleted={() => {}} />);
+    expect(screen.getByText("Delete bank_gateway?")).toBeTruthy();
+    expect(screen.getByText(/2 objects \(eft_return, eft_rejection\)/)).toBeTruthy();
+    expect(screen.getByText(/Reset local data brings it back/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Delete system" })).toBeTruthy();
+  });
+  it("shows why a system cannot be deleted and offers no delete button", () => {
+    render(<DeleteSystem domain="fin" system="adyen" check={{ allowed: false, reason: "Models read objects of this system." }} onCancel={() => {}} onDeleted={() => {}} />);
+    expect(screen.getByText("This source system cannot be deleted yet")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Delete system" })).toBeNull();
   });
 });
