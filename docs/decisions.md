@@ -155,6 +155,19 @@ Where there is no Anthropic API key, Claude is reached through Bedrock with an A
 Why: SSO is how the organisation laptop reaches Bedrock, sessions expire every few hours, and an expired session is the most likely cause of a failed AI draft. Using the AWS CLI and the standard AWS config layout means PRISM never handles passwords or tokens, profiles also work for the AWS CLI and other tools, and no new Python dependency is needed. Start URLs, account ids and role names are organisation details, so they live only in the AWS config file on the machine and never in PRISM's files or the repo.
 Revisit: a built-in device flow (boto3 SSO OIDC) if the AWS CLI cannot be installed on the laptop.
 
+## D37. Onboarding ends at the datalake; base and master are derived models
+A source object spec covers landing, staging and datalake: one delivered file or table, loaded as it is, with its checks. Base and master tables are model specs built from one or more catalog objects, possibly from several source systems or domains. Onboarding can still create a 1:1 base model so a single file can reach base in one step, and existing specs with a `base` block load as a source spec plus a generated 1:1 model.
+Why: in practice files load to the datalake directly, and base often joins several files from one source, or objects from other catalogs. One spec per file cannot express that. Separating the two keeps source onboarding simple and gives base its own design step.
+Scope: master is out of scope in CLAUDE.md; the model spec names it, but building master tables waits for the person's go-ahead.
+
+## D38. Models are designed in their own screen, by mapping rules or SQL
+A model spec lists its inputs by catalog reference and builds either by `mapping` (joins, filters, column expressions, edited in a form) or by `sql` (one SELECT naming inputs by alias). The model designer is a separate screen: pick the target, select inputs from the catalog into a selection tray (checkout style), build by mapping or SQL (with optional AI suggestions), preview with join warnings (fan-out, unmatched rows, duplicate keys), set key, history and tests, then approve and publish through the same lifecycle as source specs. A mapping can be converted to SQL, not back. Lineage comes from the mapping or the parsed SQL.
+Why: rule-based mappings cover most base tables and keep lineage exact; SQL covers the rest without inventing a rule language. A separate screen matches how the work is split: onboarding a source and designing a model are different jobs, often by different people.
+
+## D39. Every business rule is a SQL boolean expression the engine evaluates
+Business rules no longer need a hand-written check in the engine's registry. Each rule is a SQL boolean expression evaluated per row on its layer (datalake for source objects, output for models); false rows fail the rule, with sample rows. Rules that do not parse or name unknown columns fail validation, so they cannot be published. `to_confirm` rules warn (D21). The named check `batch_balances_to_payout` keeps working until it is rewritten as SQL. Proposed dependencies: DuckDB to run SQL over the local Iceberg tables, and `sqlglot` to parse rules and SQL models; both to approve.
+Why: rules drafted by AI (D29) were shown on the Tests tab but reported as "not implemented yet; skipped", so they never affected a run. Making SQL the one rule format closes that gap for AI and hand-written rules alike, and the same evaluation serves model tests.
+
 ## Open
 - Where Spark runs (Docker or a cloud sandbox); the Spark/SDP engine follows the local engine (D19)
 - LLM provider: config chooses (D29); `anthropic` on the personal machine, `bedrock` on the organisation laptop
@@ -168,3 +181,6 @@ Revisit: a built-in device flow (boto3 SSO OIDC) if the AWS CLI cannot be instal
 - Command palette dependency: `cmdk` proposed, to approve (D32)
 - Engine support for `jdbc` and `cdc` runs: outside today's scope (D33)
 - SSO sign-in through the AWS CLI, or a built-in device flow if the CLI is not allowed on the laptop (D36)
+- Master models: in the model spec, but a scope change to build (D37)
+- DuckDB and `sqlglot` for SQL rules and SQL models (D39)
+- Whether the AWS CLI is allowed on the organisation laptop (D36)

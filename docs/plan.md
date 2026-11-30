@@ -207,8 +207,8 @@ Each week ends at a gate; week 2 starts only when the CLI run reconciles. The UI
 ### If a week runs late
 Cut in this order, and record each cut in `docs/decisions.md`: the `github_pr` store (keep `local_git`); breaking-change impact detail (keep the label and the confirmation); MCP tools the demo does not use (`search_catalog`, `get_lineage`, `preview_data`); the Playwright smoke test (keep Vitest); "Ask PRISM". The form editor, the wizard without AI and the agent draft are not cut.
 
-## Next: LLM settings and navigation that scales
-Two features planned after the demo. Nothing here changes the demo path. Decisions D30 to D36.
+## Next: LLM settings, navigation that scales, and designed base models
+Planned after the demo. Nothing here changes the demo path. Decisions D30 to D39.
 
 ### Settings page for the LLM connection (D30, D31, D36)
 A Settings page (sidebar footer, route `#/settings/llm`) sets up how PRISM reaches Claude, so the organisation laptop can use Bedrock with an AWS profile without editing files. Bedrock is the main case: some organisations have no Anthropic API key at all and reach Claude only through Bedrock, signing in with AWS IAM Identity Center (SSO) through a start URL. So the Bedrock settings are SSO-first, and the API key fields appear only when the provider is `anthropic`.
@@ -296,13 +296,56 @@ Drafts from one batch share a `batch_label`, so they can be found together on th
 
 **Tests.** Spec model: each connector variant validates, wrong fields for a connector are rejected, old specs still load; loader reads both folder layouts; `catalog` summaries per domain and source system and the search function; bulk drafting from the metadata fixture (69 drafts, keys from primary keys, invalid rows reported); Vitest for the sidebar, breadcrumbs, the objects table filters and the batch review grid; the Playwright smoke test extended to open a source system page and filter it.
 
+### Onboarding ends at the datalake; base and master are designed (D37 to D39)
+In practice a delivered file is loaded as it is into the datalake, and base is built separately: one base table may join several files from the same source system (for example two or three Adyen reports), or objects from other source systems and other domains, using mapping rules or SQL. Master is built the same way on top of base. Today one spec carries a file all the way to base, which only fits the one-file, one-table case.
+
+**Layer model (D37).**
+| Layer | Built from | Defined by | Built by |
+| --- | --- | --- | --- |
+| Landing, staging, datalake | One delivered file or table | The source object spec (today's spec without the `base` part) | The onboarding wizard or bulk onboarding |
+| Base | One or more datalake objects, from any source system or domain | A model spec | The model designer |
+| Master | Base models | A model spec | The model designer |
+
+The object spec keeps everything up to the datalake: columns, types, key (used for datalake checks and de-duplication), tests and schema-change policy. Its `base` block moves to model specs. For the simple case, onboarding can still offer "Also create a 1:1 base model", which writes a model spec with one input and a straight column mapping, so today's demo path (file to base in one run) keeps working. Existing specs with a `base` block load as a source spec plus a generated 1:1 model.
+
+Master is out of scope in CLAUDE.md today; the model spec covers it with one word (`layer: master`), and building master tables needs the person's go-ahead as a scope change.
+
+**Model spec (D38).** YAML under `specs/<domain>/models/<model>.yaml`, validated by Pydantic like every spec:
+- `model`, `layer` (`base` or `master`), owner, description
+- `inputs`: catalog objects by reference (`<domain>.<object>`, with the layer), each with an alias; inputs from other domains are allowed and show as cross-domain lineage
+- `build`, one of:
+  - `mapping` (rule-based): a primary input; joins (input, join type, key pairs); filters; target columns, each from a source column or a simple expression (cast, trim, coalesce, case, concatenation), with type and description
+  - `sql`: one SELECT statement that names the inputs by alias; no DDL or DML, checked by parsing
+- `key`, `history` (`scd1` or `scd2`), dedupe, and the base audit columns from CLAUDE.md
+- `tests`: generated (key unique and not null, required not null, row counts against the primary input) and business rules
+- `trigger`: run after any input loads (default), or on demand
+
+A mapping can be turned into SQL ("Edit as SQL"), but not back, so people can start with the form and drop to SQL when a rule gets complicated. Column-level lineage comes from the mapping directly, and from the parsed SQL for `sql` models.
+
+**Model designer (UI).** Its own entry ("Design a model") beside "Onboard a source", with its own route `#/models/:domain/:model/:tab`:
+1. **Target:** layer (base or master), name, owner, description.
+2. **Select inputs (catalog checkout).** Browse or search the catalog by domain, source system and layer, and add objects to a selection tray, the way items go into a cart. The tray shows each picked object's columns, key, row count and last load, and allows removing items. "Continue with N objects" moves on.
+3. **Build.** Mapping mode: join builder (pick two inputs, PRISM suggests key pairs from matching column names and types, pick the join type), filters, and a target column grid. SQL mode: an editor (Monaco, already planned) with the input aliases and their columns for autocomplete. "Draft with AI" suggests joins, mappings or SQL from the inputs' specs and a sentence of intent, as a draft to review.
+4. **Preview:** first 50 rows, row counts per input and output, and join warnings: rows multiplied by a join (fan-out), input rows with no match, key duplicates in the output.
+5. **Key, history and tests:** the key must be unique on the preview; generated tests are on by default; business rules as SQL boolean expressions.
+6. **Approve and publish**, through the same draft lifecycle as source specs (D27), then Run.
+
+**Navigation impact.** The domain page and sidebar get two groups: Sources (source systems, then objects, which end at the datalake) and Models (base, then master). A source object's page loses its Base tab and gains "Used by", listing the models that read it. A model's page has Spec, Inputs, Lineage, Runs, Tests and Data tabs; its breadcrumb is Domain / Models / Model. When an input loads new data, its models show "Inputs changed since the last run".
+
+**Business rules run (D39).** Today a business test runs only when its name is in the engine's registry of hand-written checks (`batch_balances_to_payout`); any other rule, including every rule the AI drafts, is reported as "not implemented yet; skipped". That is why the AI's rules show on the Tests tab but do not affect a run. The fix: every business rule is a SQL boolean expression, evaluated row by row over the layer it belongs to (datalake for source objects, the model's output for models); rows where it is false are failures, with up to five sample rows. A rule that does not parse or names an unknown column fails validation in the editor, so it cannot be published. `to_confirm` rules still warn instead of blocking (D21). Running SQL over the local Iceberg tables needs a SQL engine: DuckDB (reads the PyIceberg tables through Arrow) is proposed for the local engine, with Spark SQL in the Spark engine later; `sqlglot` is proposed for parsing SQL rules and `sql` models for validation and column lineage. Both are new dependencies to approve. This fix is small and can come first, ahead of the model designer.
+
+**Tests.** Model spec validation (mapping and SQL variants, unknown inputs and columns, SQL that is not a single SELECT); 1:1 model generated from an existing spec gives the same base table as today; mapping to SQL conversion; join warnings on fixture data that fans out and has orphans; business rules evaluated on the datalake and on model output, with failing samples; Vitest for the selection tray, join builder and preview warnings; a second synthetic Adyen report so a two-input base model can be demoed.
+
 ### Order of work
 Each slice is one pull request with tests:
-1. Settings page, Bedrock SSO first (D30, D31, D36). Needs nothing else.
-2. Navigation over today's data: sidebar, routes, breadcrumbs, domain page, source system page, search endpoint and palette (D32).
-3. Connector types and spec folders, with the synthetic fixtures, so the pages show realistic scale (D33, D34).
-4. Bulk onboarding (D35).
-5. Later, outside today's scope: engine support for `jdbc` and `cdc`.
+1. Business rules run as SQL, so AI-drafted rules count in test runs (D39). Small, and fixes what people see today.
+2. Settings page, Bedrock SSO first (D30, D31, D36).
+3. Navigation over today's data: sidebar, routes, breadcrumbs, domain page, source system page, search endpoint and palette (D32).
+4. Layer split: source specs end at the datalake; 1:1 base models generated for existing specs (D37).
+5. Model designer for base: catalog checkout, mapping and SQL modes, preview, tests, publish (D38).
+6. Connector types and spec folders, with the synthetic fixtures (D33, D34).
+7. Bulk onboarding (D35).
+8. Later, needing a scope decision: master models; engine support for `jdbc` and `cdc`.
 
 ## Moving to another organisation's repo
 1. Run `make scrub` and fix everything it reports.
@@ -324,6 +367,9 @@ Each slice is one pull request with tests:
 | Approver identity with no logins | Display name from an env var, stored on `spec_version` |
 | Where UI-edited LLM settings live | `settings.local.yaml` (gitignored) layered over `config.yaml`; the alternative is writing `config.yaml` directly (D30) |
 | Storing the API key from the UI | Write-only, into `.env`; an OS keychain later would need the `keyring` package (D31). Not needed where Bedrock with SSO is the only route |
-| SSO sign-in | Run the AWS CLI's `aws sso login`; a built-in device flow would need `boto3`'s SSO OIDC client and more code (D36) |
+| Base built from several objects | Model specs with mapping or SQL; onboarding ends at the datalake (D37, D38) |
+| Master | Covered by the model spec; building it is a scope change to agree first |
+| Running SQL rules and `sql` models locally | DuckDB and `sqlglot`, to approve before adding (D39) |
+| SSO sign-in | Unsure whether the AWS CLI is allowed on the organisation laptop. Run the AWS CLI's `aws sso login`; a built-in device flow would need `boto3`'s SSO OIDC client and more code (D36) |
 | Command palette | `cmdk`, to approve before adding (D32) |
 | `jdbc` and `cdc` runs | Specs, navigation and onboarding only; engine support is a scope change to agree first |
