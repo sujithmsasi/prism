@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import {
   AlertTriangle,
   Clock,
@@ -17,8 +17,9 @@ import {
   RotateCcw,
   Table2,
   Timer,
+  Upload,
 } from "lucide-react";
-import type { ObjectSpec, Run, SchemaEvent, SpecVersion } from "@/api";
+import { api, type ObjectSpec, type Run, type SchemaEvent, type SpecVersion } from "@/api";
 import { ChecksTable } from "@/components/ChecksTable";
 import { DataTable } from "@/components/DataTable";
 import { PipelineStrip } from "@/components/PipelineStrip";
@@ -58,6 +59,9 @@ export function ObjectPage({ domain, object, tab }: { domain: string; object: st
   const [picked, setPicked] = useState<string | null>(null);
   const [selectedRun, setSelectedRun] = useState<string | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [uploading, setUploading] = useState(false);
+  const fileInput = useRef<HTMLInputElement>(null);
 
   if (detail.error) return <ErrorState error={detail.error} />;
   if (!detail.data) return <PageSkeleton />;
@@ -71,12 +75,30 @@ export function ObjectPage({ domain, object, tab }: { domain: string; object: st
   const fallback = optionList.find((o) => o.value !== "landed")?.value ?? "landed";
   const sample = picked && optionList.some((o) => o.value === picked) ? picked : fallback;
 
-  const run = () =>
-    runNow.mutate(sample === "landed" ? null : sample, {
+  const runWith = (value: string) =>
+    runNow.mutate(value === "landed" ? null : value, {
       onSuccess: (res) => {
         if (res.results.length) setSelectedRun(res.results[res.results.length - 1].batch_id);
       },
     });
+  const run = () => runWith(sample);
+
+  // Upload a new delivery of this object and run it straight away.
+  const uploadAndRun = async (file: File | undefined) => {
+    if (!file) return;
+    setUploading(true);
+    setUploadError(null);
+    try {
+      const uploaded = await api.uploadSample(file);
+      setPicked(`upload:${uploaded.id}`);
+      runWith(`upload:${uploaded.id}`);
+    } catch (e) {
+      setUploadError(e instanceof Error ? e.message.replace(/^\d+: /, "") : String(e));
+    } finally {
+      setUploading(false);
+      if (fileInput.current) fileInput.current.value = "";
+    }
+  };
 
   return (
     <div className="space-y-6">
@@ -114,6 +136,17 @@ export function ObjectPage({ domain, object, tab }: { domain: string; object: st
             </Select>
             <Button onClick={run} disabled={runNow.isPending}>
               <Play className={runNow.isPending ? "animate-pulse" : ""} /> {runNow.isPending ? "Running…" : "Run now"}
+            </Button>
+            <input
+              ref={fileInput}
+              type="file"
+              accept=".csv,text/csv"
+              className="hidden"
+              aria-label="Upload a file and run"
+              onChange={(e) => uploadAndRun(e.target.files?.[0])}
+            />
+            <Button variant="outline" onClick={() => fileInput.current?.click()} disabled={runNow.isPending || uploading}>
+              <Upload /> {uploading ? "Uploading…" : "Upload file and run"}
             </Button>
             <Button variant="outline" asChild>
               <a href={href.edit(domain, object)} className="hover:no-underline">
@@ -169,7 +202,7 @@ export function ObjectPage({ domain, object, tab }: { domain: string; object: st
           Removes every landed file, Iceberg table and run record in this checkout. Specs are kept.
         </Callout>
       )}
-      <ErrorState error={runNow.error ?? reset.error} />
+      <ErrorState error={uploadError ?? runNow.error ?? reset.error} />
       {results && <RunResults results={results} />}
 
       {openDraft && (
