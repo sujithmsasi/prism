@@ -45,7 +45,7 @@ import { formatTime, humanize, runStatus } from "@/format";
 import { cn } from "@/lib/utils";
 import { pushRecent } from "@/lib/recent";
 import { Input } from "@/components/ui/input";
-import { useData, useObject, useReset, useRunNow, useRunOptions, useRuns, useSchemaEvents } from "@/queries";
+import { useData, useEngines, useObject, useReset, useRunNow, useRunOptions, useRuns, useSchemaEvents } from "@/queries";
 import { href } from "@/router";
 
 const TABS = ["spec", "runs", "tests", "alerts", "data"] as const;
@@ -70,6 +70,8 @@ export function ObjectPage({ domain, object, tab }: { domain: string; object: st
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
   const [businessDate, setBusinessDate] = useState("");
+  const engines = useEngines();
+  const [engine, setEngine] = useState<string | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const system = detail.data?.summary.system;
 
@@ -88,11 +90,13 @@ export function ObjectPage({ domain, object, tab }: { domain: string; object: st
   const optionList = options.data ?? [];
   const fallback = optionList.find((o) => o.value !== "landed")?.value ?? "landed";
   const sample = picked && optionList.some((o) => o.value === picked) ? picked : fallback;
+  const engineList = engines.data ?? [];
+  const chosenEngine = engine ?? engineList.find((e) => e.default)?.value ?? "local";
 
   const runWith = (value: string, force = false) => {
     setLastRun(value);
     runNow.mutate(
-      { sample: value === "landed" ? null : value, force, businessDate: businessDate || null },
+      { sample: value === "landed" ? null : value, force, businessDate: businessDate || null, engine: chosenEngine },
       {
         onSuccess: (res) => {
           if (res.results.length) setSelectedRun(res.results[res.results.length - 1].batch_id);
@@ -170,8 +174,27 @@ export function ObjectPage({ domain, object, tab }: { domain: string; object: st
               onChange={(e) => setBusinessDate(e.target.value)}
               disabled={runNow.isPending}
             />
+            {engineList.length > 1 && (
+              <Select value={chosenEngine} onValueChange={setEngine} disabled={runNow.isPending}>
+                <SelectTrigger className="w-36" aria-label="Engine" title="Engine for this run (D64)">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {engineList.map((e) => (
+                    <SelectItem
+                      key={e.value}
+                      value={e.value}
+                      disabled={!e.available}
+                      hint={e.available ? e.detail || e.label : e.reason}
+                    >
+                      Engine: {e.value === "local" ? "Local" : "Spark"}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            )}
             <Button onClick={run} disabled={runNow.isPending}>
-              <Play className={runNow.isPending ? "animate-pulse" : ""} /> {runNow.isPending ? "Running…" : "Run now"}
+              <Play className={runNow.isPending ? "animate-pulse" : ""} /> {runNow.isPending ? (chosenEngine === "spark" ? "Running on Spark…" : "Running…") : "Run now"}
             </Button>
             <input
               ref={fileInput}
@@ -560,6 +583,7 @@ function RunsTab({ runs, onPick }: { runs: Run[]; onPick: (id: string) => void }
             <TableHead>Started</TableHead>
             <TableHead>File</TableHead>
             <TableHead>Status</TableHead>
+            <TableHead>Engine</TableHead>
             <TableHead className="text-right">File rows</TableHead>
             <TableHead className="text-right">Staging</TableHead>
             <TableHead className="text-right">Datalake</TableHead>
@@ -576,6 +600,9 @@ function RunsTab({ runs, onPick }: { runs: Run[]; onPick: (id: string) => void }
                 <TableCell className="font-mono text-xs">{r.file}</TableCell>
                 <TableCell>
                   <RunStatusBadge status={r.status} />
+                </TableCell>
+                <TableCell>
+                  <EngineBadge engine={r.engine} />
                 </TableCell>
                 <TableCell className="text-right tabular-nums">{n(r.rows.file)}</TableCell>
                 <TableCell className="text-right tabular-nums">{n(r.rows.staging)}</TableCell>
@@ -688,10 +715,20 @@ function AlertsTab({ events, domain, object }: { events: SchemaEvent[]; domain: 
   );
 }
 
+export function EngineBadge({ engine }: { engine?: string }) {
+  if (!engine) return <span className="text-muted-foreground">—</span>;
+  const spark = engine.startsWith("spark");
+  return <Badge tone={spark ? "info" : "muted"}>{spark ? "Spark" : "Local"}</Badge>;
+}
+
 export function DataTab({ domain, object }: { domain: string; object: string }) {
   // Objects show staging and the datalake; base and master are built as models (D50, D62).
+  // Each engine writes its own tables (D64): show the ones the chosen engine wrote.
   const [layer, setLayer] = useState("datalake");
-  const data = useData(domain, object, layer);
+  const [engine, setEngine] = useState("local");
+  const engines = useEngines();
+  const showEngines = (engines.data ?? []).some((e) => e.value === "spark" && e.available);
+  const data = useData(domain, object, layer, engine);
   return (
     <Card>
       <CardHeader className="items-center">
@@ -709,6 +746,22 @@ export function DataTab({ domain, object }: { domain: string; object: string }) 
             </button>
           ))}
         </div>
+        {showEngines && (
+          <div className="inline-flex rounded-lg border bg-muted/40 p-0.5" role="group" aria-label="Engine tables">
+            {["local", "spark"].map((e) => (
+              <button
+                key={e}
+                onClick={() => setEngine(e)}
+                className={cn(
+                  "cursor-pointer rounded-md px-3 py-1 text-sm font-medium transition-colors",
+                  engine === e ? "bg-card text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                {e === "local" ? "Local tables" : "Spark tables"}
+              </button>
+            ))}
+          </div>
+        )}
         {data.data && (
           <span className="text-xs text-muted-foreground">
             <Mono className="text-xs text-foreground">{data.data.table}</Mono> · showing {data.data.rows.length} of{" "}

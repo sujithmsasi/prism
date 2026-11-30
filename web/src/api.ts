@@ -30,6 +30,17 @@ export interface RunBrief {
   started: string;
   finished: string;
   rows: Record<string, number>;
+  /** The engine that loaded it: local_iceberg or spark_iceberg (D64). */
+  engine?: string;
+}
+
+export interface EngineOption {
+  value: "local" | "spark";
+  label: string;
+  available: boolean;
+  reason: string;
+  default: boolean;
+  detail?: string;
 }
 
 export interface TestSummary {
@@ -767,12 +778,26 @@ export const api = {
   domain: (domain: string) => request<DomainOverview>(`/api/domains/${domain}`),
   object: (domain: string, name: string) => request<ObjectDetail>(obj(domain, name)),
   runs: (domain: string, name: string) => request<Run[]>(`${obj(domain, name)}/runs`),
-  runNow: (domain: string, name: string, sample: string | null, force = false, businessDate: string | null = null) =>
+  runNow: (
+    domain: string,
+    name: string,
+    sample: string | null,
+    force = false,
+    businessDate: string | null = null,
+    engine: string | null = null,
+  ) =>
     request<{ results: Run[]; summary: ObjectSummary }>(`${obj(domain, name)}/runs`, {
       method: "POST",
-      // business_date: the run's etl_business_date; left out, the server uses today (UTC)
-      body: JSON.stringify(businessDate ? { sample, force, business_date: businessDate } : { sample, force }),
+      // business_date: the run's etl_business_date; left out, the server uses today (UTC).
+      // engine: local or spark (D64); left out, the server's default (local).
+      body: JSON.stringify({
+        sample,
+        force,
+        ...(businessDate ? { business_date: businessDate } : {}),
+        ...(engine ? { engine } : {}),
+      }),
     }),
+  engines: () => request<EngineOption[]>("/api/engines"),
   renameObject: (domain: string, name: string, newName: string) =>
     request<RenameResult>(`${obj(domain, name)}/rename`, {
       method: "POST",
@@ -781,8 +806,8 @@ export const api = {
   schemaEvents: (domain: string, name: string) => request<SchemaEvent[]>(`${obj(domain, name)}/schema-events`),
   schemaEventDraft: (domain: string, name: string, batchId: string) =>
     request<{ spec: ObjectSpec; event: SchemaEvent }>(`${obj(domain, name)}/schema-events/${batchId}/draft`),
-  data: (domain: string, name: string, layer: string) =>
-    request<DataPreview>(`${obj(domain, name)}/data?layer=${layer}`),
+  data: (domain: string, name: string, layer: string, engine = "local") =>
+    request<DataPreview>(`${obj(domain, name)}/data?layer=${layer}&engine=${engine}`),
   samples: () => request<Sample[]>("/api/samples"),
   startDraft: (domain: string, name: string, sourceEvent?: string | null) =>
     request<Draft>(`${obj(domain, name)}/drafts`, {

@@ -71,7 +71,31 @@ describe("DataTab", () => {
     expect(screen.getByRole("button", { name: "Datalake" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Base" })).toBeNull();
     await waitFor(() => expect(screen.getByText("datalake.fin_fin_payment_in_transit")).toBeTruthy());
-    expect(data).toHaveBeenCalledWith("d", "o", "datalake");
+    expect(data).toHaveBeenCalledWith("d", "o", "datalake", "local");
+  });
+
+  it("switches to the tables the Spark engine wrote when Spark can run (D64)", async () => {
+    vi.spyOn(api, "engines").mockResolvedValue([
+      { value: "local", label: "Local", available: true, reason: "", default: true },
+      { value: "spark", label: "Spark", available: true, reason: "", default: false },
+    ]);
+    const data = vi.spyOn(api, "data").mockResolvedValue({
+      layer: "datalake", table: "datalake.t", total: 0, columns: [], rows: [],
+    } as never);
+    wrap(<DataTab domain="d" object="o" />);
+    fireEvent.click(await screen.findByRole("button", { name: "Spark tables" }));
+    await waitFor(() => expect(data).toHaveBeenCalledWith("d", "o", "datalake", "spark"));
+  });
+
+  it("hides the engine switch when Spark cannot run", async () => {
+    const engines = vi.spyOn(api, "engines").mockResolvedValue([
+      { value: "local", label: "Local", available: true, reason: "", default: true },
+      { value: "spark", label: "Spark", available: false, reason: "Java not found", default: false },
+    ]);
+    vi.spyOn(api, "data").mockResolvedValue({ layer: "datalake", table: "datalake.t", total: 0, columns: [], rows: [] } as never);
+    wrap(<DataTab domain="d" object="o" />);
+    await waitFor(() => expect(engines).toHaveBeenCalled());
+    expect(screen.queryByRole("button", { name: "Spark tables" })).toBeNull();
   });
 });
 
@@ -86,6 +110,10 @@ describe("api.runNow", () => {
     const bodies = fetchMock.mock.calls.map((c) => JSON.parse((c[1] as RequestInit).body as string));
     expect(bodies[0]).toEqual({ sample: "qlik_initial", force: false, business_date: "2026-11-29" });
     expect(bodies[1]).toEqual({ sample: null, force: false });
+    await api.runNow("d", "o", null, false, null, "spark");
+    expect(JSON.parse((fetchMock.mock.calls[2][1] as RequestInit).body as string)).toEqual({
+      sample: null, force: false, engine: "spark",
+    });
     vi.unstubAllGlobals();
   });
 });

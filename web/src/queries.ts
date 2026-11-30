@@ -13,7 +13,7 @@ const k = {
   object: (d: string, o: string) => ["object", d, o] as const,
   runs: (d: string, o: string) => ["object", d, o, "runs"] as const,
   events: (d: string, o: string) => ["object", d, o, "events"] as const,
-  data: (d: string, o: string, layer: string) => ["object", d, o, "data", layer] as const,
+  data: (d: string, o: string, layer: string, engine = "local") => ["object", d, o, "data", layer, engine] as const,
   samples: ["samples"] as const,
 };
 
@@ -28,8 +28,9 @@ export const useSchemaEvents = (d: string, o: string) =>
 export const useSamples = () => useQuery({ queryKey: k.samples, queryFn: api.samples, staleTime: Infinity });
 export const useRunOptions = (d: string, o: string) =>
   useQuery({ queryKey: ["object", d, o, "run-options"], queryFn: () => api.runOptions(d, o) });
-export const useData = (d: string, o: string, layer: string) =>
-  useQuery({ queryKey: k.data(d, o, layer), queryFn: () => api.data(d, o, layer) });
+export const useData = (d: string, o: string, layer: string, engine = "local") =>
+  useQuery({ queryKey: k.data(d, o, layer, engine), queryFn: () => api.data(d, o, layer, engine) });
+export const useEngines = () => useQuery({ queryKey: ["engines"], queryFn: api.engines, staleTime: 60_000 });
 
 export const useDomainPage = (d: string) => useQuery({ queryKey: ["domain", d, "page"], queryFn: () => api.domainPage(d) });
 export const useSidebar = (d: string | null) =>
@@ -61,8 +62,17 @@ function useInvalidateAll() {
 export function useRunNow(d: string, o: string) {
   const invalidate = useInvalidateAll();
   return useMutation({
-    mutationFn: ({ sample, force = false, businessDate = null }: { sample: string | null; force?: boolean; businessDate?: string | null }) =>
-      api.runNow(d, o, sample, force, businessDate),
+    mutationFn: ({
+      sample,
+      force = false,
+      businessDate = null,
+      engine = null,
+    }: {
+      sample: string | null;
+      force?: boolean;
+      businessDate?: string | null;
+      engine?: string | null;
+    }) => api.runNow(d, o, sample, force, businessDate, engine),
     onSettled: invalidate,
   });
 }

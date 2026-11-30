@@ -36,6 +36,7 @@ class RunRequest(BaseModel):
     sample: str | None = None  # a synthetic sample name, or "upload:<sample id>"
     force: bool = False
     business_date: date | None = None  # etl_business_date of the run; default today (UTC), earlier = backfill
+    engine: str | None = None  # local (default) or spark (D64)
 
 
 class RenameRequest(BaseModel):
@@ -248,6 +249,10 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
     def activity_feed(limit: int = 100, kind: str | None = None) -> list[dict[str, Any]]:
         return activity.feed(settings, max(1, min(limit, 500)), kind)
 
+    @app.get("/api/engines")
+    def engines() -> list[dict[str, Any]]:
+        return catalog.engine_options(settings)
+
     @app.get("/api/health")
     def health() -> dict[str, str]:
         with catalog.engine_session(settings) as engine:
@@ -437,9 +442,11 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
         spec = obj(domain, name)
         try:
             results = catalog.run_object(settings, spec, sample=req.sample, force=req.force,
-                                         business_date=req.business_date)
+                                         business_date=req.business_date, engine=req.engine)
         except catalog.NotFound as exc:
             raise _not_found(exc) from exc
+        except catalog.EngineUnavailable as exc:  # Spark without Java, for example: nothing was landed or run
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         except (ValueError, NotImplementedError) as exc:  # bad file name, connection problem, unsupported pattern
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         except Exception as exc:  # noqa: BLE001 - show the reason in the UI instead of a bare 500
@@ -459,11 +466,18 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
         return {"spec": catalog.draft_from_schema_event(settings, spec, event), "event": event}
 
     @app.get("/api/objects/{domain}/{name}/data")
-    def data(domain: str, name: str, layer: str = "base", limit: int = catalog.PREVIEW_LIMIT) -> dict[str, Any]:
+    def data(domain: str, name: str, layer: str = "base", limit: int = catalog.PREVIEW_LIMIT,
+             engine: str | None = None) -> dict[str, Any]:
         try:
-            return catalog.preview(settings, obj(domain, name), layer, limit)
+            return catalog.preview(settings, obj(domain, name), layer, limit, engine=engine)
         except catalog.NotFound as exc:
             raise _not_found(exc) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.get("/api/objects/{domain}/{name}/run-control")
+    def run_control(domain: str, name: str) -> list[dict[str, Any]]:
+        return catalog.run_control_for(settings, obj(domain, name))
 
     def lifecycle_call(fn, *args, **kwargs) -> dict[str, Any]:
         try:

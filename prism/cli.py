@@ -17,8 +17,13 @@ from prism.core.spec_io import dump_object_spec, json_schema_text, load_object_s
 DEFAULT_SPEC = "specs/finance_accounting/adyen_settlement_detail.yaml"
 
 
-def _engine(settings: Settings):
-    return make_engine(settings)
+def _engine(settings: Settings, name: str | None = None):
+    from prism.core.catalog import EngineUnavailable
+
+    try:
+        return make_engine(settings, name)
+    except EngineUnavailable as exc:
+        raise SystemExit(f"{exc}\nRun `python -m prism engines` to check the set-up, or use --engine local.") from exc
 
 
 def _spec_path(settings: Settings, value: str) -> Path:
@@ -95,17 +100,21 @@ def cmd_run(args, settings: Settings) -> int:
         try:
             spec = catalog.load_object(settings, spec.domain, spec.object)
             results = catalog.run_object(settings, spec, sample="extract_full" if args.full else "extract",
-                                         force=args.force)
+                                         force=args.force, engine=args.engine)
+        except catalog.EngineUnavailable as exc:
+            print(exc)
+            return 1
         except SourceError as exc:
             print(exc)
             return 1
         for r in results:
             print(f"{r['status']:24} {r['file']}  {r['message']}")
         return 0 if all(r["status"] in ("succeeded", "skipped_already_loaded") for r in results) else 2
-    if spec.source.connector != "file_csv":
+    if spec.source.connector not in ("file_csv", "cdc"):
         print(f"run is not available yet for {spec.source.connector} objects")
         return 1
-    engine = _engine(settings)
+    engine = _engine(settings, args.engine)
+    print(f"engine: {engine.name}")
     files = [Path(f) for f in args.files]
     if not files:
         location = Path(spec.source.location)
@@ -115,7 +124,8 @@ def cmd_run(args, settings: Settings) -> int:
     if not files:
         print("no landed files found")
         return 1
-    results = [run_file(settings, spec, f, engine, force=args.force) for f in files]
+    business_date = date.fromisoformat(args.business_date) if args.business_date else None
+    results = [run_file(settings, spec, f, engine, force=args.force, business_date=business_date) for f in files]
     for r in results:
         print_result(r)
     return 0 if all(r.ok for r in results) else 2
@@ -123,7 +133,7 @@ def cmd_run(args, settings: Settings) -> int:
 
 def cmd_show(args, settings: Settings) -> int:
     spec = load_object_spec(_spec_path(settings, args.spec))
-    rows = _engine(settings).read_table(spec, args.layer, limit=args.limit)
+    rows = _engine(settings, args.engine).read_table(spec, args.layer, limit=args.limit)
     if not rows:
         print("(no rows)")
         return 0
@@ -156,7 +166,7 @@ def cmd_demo(args, settings: Settings) -> int:
         _safe_reset(settings)
     spec = load_object_spec(_spec_path(settings, args.spec))
     fixtures = write_fixtures(settings.root / "data" / "synthetic" / "out", seed=args.seed, rows=args.rows)
-    engine = _engine(settings)
+    engine = _engine(settings, args.engine)
     print(f"PRISM demo: {spec.domain}.{spec.object} on the {engine.name} engine")
     print(f"warehouse: {settings.warehouse}")
     ok = True
@@ -174,6 +184,56 @@ def cmd_demo(args, settings: Settings) -> int:
     print(f"\nTables: datalake.{spec.table_name} = {datalake} rows, base.{spec.table_name} = {base} rows")
     print("DEMO PASSED: landing to base reconciles" if ok else "DEMO FAILED: see the steps above")
     return 0 if ok else 1
+
+
+def cmd_engines(args, settings: Settings) -> int:
+    """Which engines can run here, and what is missing for Spark (no JVM is started)."""
+    import os
+
+    from prism.core.catalog import engine_options
+
+    for e in engine_options(settings):
+        mark = "ok " if e["available"] else "-- "
+        extra = e.get("detail") or e["reason"]
+        print(f"{mark} {e['value']:6} {e['label']}{'  (default)' if e['default'] else ''}")
+        if extra:
+            print(f"       {extra}")
+    for var in ("JAVA_HOME", "HADOOP_HOME", "PRISM_SPARK_JARS"):
+        print(f"   {var} = {os.environ.get(var) or '(not set)'}")
+    if args.start:
+        from prism.engine.spark_iceberg import get_session
+
+        spark = get_session(settings)
+        print(f"Spark {spark.version} started; Iceberg catalog ready")
+    return 0
+
+
+def cmd_runs(args, settings: Settings) -> int:
+    """The run control: runs with their business date, type, engine and status, and each layer's counts."""
+    from prism.core.run_control import RunControl
+
+    rc = RunControl(settings.warehouse)
+    audits: dict[str, list[dict]] = {}
+    for a in rc.table("table_audit"):
+        audits.setdefault(a["run_id"], []).append(a)
+    controls: dict[str, list[dict]] = {}
+    for c in rc.table("control_result"):
+        controls.setdefault(c["run_id"], []).append(c)
+    runs = [r for r in rc.runs() if not args.object or args.object in r["object_key"]][-args.limit:]
+    if not runs:
+        print("(no runs recorded yet)")
+        return 0
+    for r in runs:
+        print(f"{r['started_at'][:19]}  {r['object_key']:45} {r['etl_business_date']}  {r['run_type']:9} "
+              f"#{r['attempt']}  {r['engine']:14} {r['status']}")
+        for a in audits.get(r["run_id"], []):
+            print(f"      {a['layer']:8} in={a['rows_in']} inserted={a['inserted']} updated={a['updated'] or 0} "
+                  f"deleted={a['deleted'] or 0} unchanged={a['unchanged'] or 0} total={a['total_rows']} "
+                  f"current={a['current_rows']} snapshot={a['snapshot_id']}")
+        bad = [c for c in controls.get(r["run_id"], []) if c["status"] != "pass"]
+        for c in bad:
+            print(f"      {c['severity']:4} {c['layer']:8} {c['name']}: {c['detail']}")
+    return 0
 
 
 def cmd_serve(args, settings: Settings) -> int:
@@ -225,19 +285,32 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("files", nargs="*")
     s.add_argument("--force", action="store_true", help="reload files already loaded")
     s.add_argument("--full", action="store_true", help="jdbc: re-extract the whole table, ignoring the watermark")
+    s.add_argument("--engine", choices=["local", "spark"], help="default: engine in config.yaml (local)")
+    s.add_argument("--business-date", help="etl_business_date of the run, YYYY-MM-DD (default today, UTC)")
     s.set_defaults(func=cmd_run)
 
     s = with_spec(sub.add_parser("show", help="print rows from a layer"))
     s.add_argument("--layer", choices=["staging", "datalake", "base"], default="base")
     s.add_argument("--limit", type=int, default=10)
     s.add_argument("--columns")
+    s.add_argument("--engine", choices=["local", "spark"], help="whose tables to read (default: local)")
     s.set_defaults(func=cmd_show)
 
     s = with_spec(sub.add_parser("demo", help="reset, generate fixtures and run all four end to end"))
     s.add_argument("--keep", action="store_true", help="do not reset landing and warehouse first")
     s.add_argument("--seed", type=int, default=7)
     s.add_argument("--rows", type=int, default=40)
+    s.add_argument("--engine", choices=["local", "spark"], help="default: engine in config.yaml (local)")
     s.set_defaults(func=cmd_demo)
+
+    s = sub.add_parser("engines", help="check which engines can run here (Spark: PySpark, Java, winutils)")
+    s.add_argument("--start", action="store_true", help="also start Spark once (downloads the Iceberg jar)")
+    s.set_defaults(func=cmd_engines)
+
+    s = sub.add_parser("runs", help="print the run control: runs, layer counts and failed controls")
+    s.add_argument("--object", help="part of domain.system.object to filter on")
+    s.add_argument("--limit", type=int, default=20)
+    s.set_defaults(func=cmd_runs)
 
     s = sub.add_parser("serve", help="start the API and the built UI (local only)")
     s.add_argument("--host", default="127.0.0.1")
