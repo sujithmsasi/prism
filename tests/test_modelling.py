@@ -266,3 +266,50 @@ def test_run_writes_utc_when_duckdb_uses_a_local_time_zone(settings, monkeypatch
     run = modelling.run_model(settings, D, "ts_model")
     assert run["status"] == "passed", run
     assert modelling.model_data(settings, D, "ts_model")["total"] == 20
+
+
+# Target columns and readable SQL (D53) -----------------------------------------------------------
+
+def test_saved_and_published_models_carry_target_columns(settings):
+    spec = {"domain": D, "model": "sql_model", "layer": "base",
+            "inputs": [{"ref": "gl_journal_line", "alias": "line"}, {"ref": "gl_account", "alias": "acct"}],
+            "build": {"mode": "sql", "sql": "select line.journal_id, line.line_number, acct.account_name, "
+                                            "line.debit_amount from line left join acct on acct.account_id = line.account_id"},
+            "key": ["journal_id", "line_number"]}
+    draft = modelling.save_model(settings, D, spec)
+    cols = {c["name"]: c for c in draft["spec"]["columns"]}
+    assert list(cols) == ["journal_id", "line_number", "account_name", "debit_amount"]
+    assert cols["debit_amount"]["type"] == "decimal(18,2)" and cols["journal_id"]["type"] == "bigint"
+    assert cols["account_name"]["description"] is None or isinstance(cols["account_name"]["description"], str)
+    published = modelling.publish_model(settings, D, "sql_model")
+    assert [c["name"] for c in published["spec"]["columns"]] == list(cols)
+    assert published["target_columns"] == published["spec"]["columns"]
+    picks = modelling.input_catalog(settings, D)["models"]
+    assert [c["name"] for c in next(m for m in picks if m["ref"] == "sql_model")["columns"]] == list(cols)
+
+
+def test_publish_refuses_a_model_that_does_not_build(settings):
+    spec = mapping_spec(build={"mode": "sql", "sql": "SELECT nope AS journal_id, 1 AS line_number FROM line"})
+    detail = modelling.save_model(settings, D, spec)
+    assert detail["spec"]["columns"] == [] and detail["build_error"]
+    with pytest.raises(modelling.ModelError, match="does not build"):
+        modelling.publish_model(settings, D, "m1")
+
+
+def test_repo_examples_show_target_columns_without_storing_them(settings):
+    detail = modelling.model_detail(settings, D, "settlement_entry")
+    names = [c["name"] for c in detail["target_columns"]]
+    assert "gross_amount" in names and detail["build_error"] is None
+    gross = next(c for c in detail["target_columns"] if c["name"] == "gross_amount")
+    assert gross["description"].startswith("Gross credit minus gross debit")
+
+
+def test_sql_is_formatted_for_reading(settings):
+    from prism.core.model_spec import format_sql
+
+    pretty = format_sql("select a.x, coalesce(a.y,0) as y from a left join b on b.id=a.id where a.x>1")
+    assert pretty.splitlines() == ["SELECT", "  a.x,", "  COALESCE(a.y, 0) AS y", "FROM a", "LEFT JOIN b",
+                                   "  ON b.id = a.id", "WHERE", "  a.x > 1"]
+    assert format_sql("not sql at all (") == "not sql at all ("
+    spec = mapping_spec(build={"mode": "sql", "sql": "select line.journal_id, line.line_number from line"})
+    assert modelling.preview(settings, D, spec)["sql"].startswith("SELECT\n  line.journal_id,")

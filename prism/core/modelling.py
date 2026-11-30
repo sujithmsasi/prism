@@ -25,7 +25,7 @@ from pydantic import ValidationError
 from prism.core import catalog
 from prism.core.config import Settings
 from prism.core.ledger import Ledger
-from prism.core.model_spec import ModelInput, ModelSpec, model_sql
+from prism.core.model_spec import ModelInput, ModelSpec, OutputColumn, format_sql, model_sql
 from prism.core.sample_data import sample_table
 from prism.core.spec import ObjectSpec
 from prism.core.spec_io import load_object_spec
@@ -122,10 +122,55 @@ def list_models(settings: Settings, domain: str) -> list[dict[str, Any]]:
 
 def model_detail(settings: Settings, domain: str, model: str) -> dict[str, Any]:
     spec, status = load_model(settings, domain, model)
+    columns, build_error = [c.model_dump() for c in spec.columns], None
+    if not columns:  # older specs and repo examples: work the target columns out from the build
+        try:
+            columns = [c.model_dump() for c in target_columns(settings, spec)]
+        except (ModelError, catalog.NotFound) as exc:
+            build_error = str(exc)
+    p = _paths(settings, domain, model)
     return {"spec": spec.model_dump(mode="json"), "status": status, "yaml": dump_model(spec),
-            "sql": model_sql(spec), "runs": _runs(settings, domain, model),
-            "has_published": status != "draft" or _paths(settings, domain, model)["published"].exists()
-            or _paths(settings, domain, model)["baseline"].exists()}
+            "sql": format_sql(model_sql(spec)), "runs": _runs(settings, domain, model),
+            "target_columns": columns, "build_error": build_error,
+            "has_published": p["published"].exists() or p["baseline"].exists()}
+
+
+SPEC_TYPES = {"string": "string", "large_string": "string", "int32": "int", "int16": "int", "int8": "int",
+              "int64": "bigint", "bool": "boolean", "date32[day]": "date", "double": "double", "float": "double"}
+
+
+def spec_type(t: pa.DataType) -> str:
+    """The spec type name for an output column (decimal(p,s), timestamp, ...)."""
+    if pa.types.is_decimal(t):
+        return f"decimal({t.precision},{t.scale})"
+    if pa.types.is_timestamp(t):
+        return "timestamp"
+    return SPEC_TYPES.get(str(t), str(t))
+
+
+def _describe(settings: Settings, spec: ModelSpec, names: list[str]) -> dict[str, str | None]:
+    """Descriptions for output columns: the mapping's own, else the input column of the same name."""
+    out: dict[str, str | None] = {}
+    if spec.build.mode == "mapping" and spec.build.mapping:
+        out.update({c.name: c.description for c in spec.build.mapping.columns if c.description})
+    for inp in spec.inputs:
+        try:
+            cols, _ = _columns_of(settings, spec.domain, inp)
+        except (ModelError, catalog.NotFound):
+            continue
+        for c in cols:
+            if c["name"] in names and c.get("description") and not out.get(c["name"]):
+                out[c["name"]] = c["description"]
+    return out
+
+
+def target_columns(settings: Settings, spec: ModelSpec, output: pa.Table | None = None) -> list[OutputColumn]:
+    """Build the model (unless the output is given) and describe its columns."""
+    if output is None:
+        with catalog.engine_session(settings) as engine:
+            output = _build(settings, engine, spec)["output"]
+    desc = _describe(settings, spec, output.schema.names)
+    return [OutputColumn(name=f.name, type=spec_type(f.type), description=desc.get(f.name)) for f in output.schema]
 
 
 def validation_errors(exc: ValidationError) -> list[dict[str, str]]:
@@ -134,7 +179,11 @@ def validation_errors(exc: ValidationError) -> list[dict[str, str]]:
 
 
 def save_model(settings: Settings, domain: str, data: dict[str, Any]) -> dict[str, Any]:
-    """Validate and save as the draft. Returns the detail, or raises ValidationError."""
+    """Validate and save as the draft, with its target columns worked out from the build.
+
+    A draft that does not build yet is still saved (without target columns); the detail says why.
+    Returns the detail, or raises ValidationError or ModelError.
+    """
     catalog.load_domain(settings, domain)
     spec = ModelSpec.model_validate({**data, "domain": domain})
     known = {o for o in catalog._object_paths(settings, domain)}
@@ -143,6 +192,10 @@ def save_model(settings: Settings, domain: str, data: dict[str, Any]) -> dict[st
             raise ModelError(f"input {inp.ref!r} is not an object in {domain}")
         if inp.kind == "model" and inp.ref not in model_names(settings, domain):
             raise ModelError(f"input {inp.ref!r} is not a model in {domain}")
+    try:
+        spec = spec.model_copy(update={"columns": target_columns(settings, spec)})
+    except (ModelError, catalog.NotFound):
+        spec = spec.model_copy(update={"columns": []})
     path = _paths(settings, domain, spec.model)["draft"]
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(dump_model(spec), encoding="utf-8")
@@ -150,11 +203,17 @@ def save_model(settings: Settings, domain: str, data: dict[str, Any]) -> dict[st
 
 
 def publish_model(settings: Settings, domain: str, model: str) -> dict[str, Any]:
+    """Publish the draft. It must build: the published spec always carries its target columns."""
     p = _paths(settings, domain, model)
     if not p["draft"].exists():
         raise ModelError(f"model {domain}.{model} has no draft to publish")
-    _read(p["draft"])
-    p["draft"].replace(p["published"])
+    spec = _read(p["draft"])
+    try:
+        columns = target_columns(settings, spec)
+    except (ModelError, catalog.NotFound) as exc:
+        raise ModelError(f"cannot publish {model}: it does not build ({exc})") from exc
+    p["published"].write_text(dump_model(spec.model_copy(update={"columns": columns})), encoding="utf-8")
+    p["draft"].unlink()
     return model_detail(settings, domain, model)
 
 
@@ -189,8 +248,9 @@ def input_catalog(settings: Settings, domain: str) -> dict[str, Any]:
     models = []
     for m in list_models(settings, domain):
         spec, _ = load_model(settings, domain, m["model"])
-        cols = [{"name": c.name, "type": "", "description": c.description}
-                for c in (spec.build.mapping.columns if spec.build.mapping and spec.build.mode == "mapping" else [])]
+        cols = [c.model_dump() for c in spec.columns] or [
+            {"name": c.name, "type": "", "description": c.description}
+            for c in (spec.build.mapping.columns if spec.build.mapping and spec.build.mode == "mapping" else [])]
         models.append({"ref": m["model"], "kind": "model", "system": f"{spec.layer} model", "connector": "model",
                        "group": spec.layer, "description": spec.description, "key": spec.key, "columns": cols,
                        "data": "base" if m["last_run"] and m["last_run"]["status"] == "passed" else "preview"})
@@ -411,10 +471,11 @@ def preview(settings: Settings, domain: str, data: dict[str, Any], limit: int = 
         with catalog.engine_session(settings) as engine:
             built = _build(settings, engine, spec)
     except (ModelError, catalog.NotFound) as exc:
-        return {"ok": False, "errors": [], "error": str(exc), "sql": sql}
+        return {"ok": False, "errors": [], "error": str(exc), "sql": format_sql(sql)}
     out = built["output"]
-    return {"ok": True, "errors": [], "error": None, "sql": built["sql"], "inputs": built["inputs"],
-            "columns": [{"name": f.name, "type": str(f.type)} for f in out.schema],
+    targets = [c.model_dump() for c in target_columns(settings, spec, out)]
+    return {"ok": True, "errors": [], "error": None, "sql": format_sql(built["sql"]), "inputs": built["inputs"],
+            "columns": [{"name": f.name, "type": str(f.type)} for f in out.schema], "target_columns": targets,
             "rows": _rows(out.slice(0, limit)), "row_count": out.num_rows,
             "warnings": built["warnings"], "tests": built["tests"], "yaml": dump_model(spec)}
 
@@ -502,6 +563,8 @@ def _columns_of(settings: Settings, domain: str, inp: ModelInput) -> tuple[list[
         spec = catalog.load_object(settings, domain, inp.ref)
         return [{"name": c.name, "type": c.type, "description": c.description} for c in spec.columns], list(spec.key)
     mspec, _ = load_model(settings, domain, inp.ref)
+    if mspec.columns:
+        return [c.model_dump() for c in mspec.columns], list(mspec.key)
     if mspec.build.mode == "mapping" and mspec.build.mapping:
         return [{"name": c.name, "type": "", "description": c.description} for c in mspec.build.mapping.columns], \
             list(mspec.key)

@@ -110,6 +110,14 @@ class AgentNote(_Model):
     rationale: list[str] = Field(default_factory=list)
 
 
+class OutputColumn(_Model):
+    """A column of the model's output table. PRISM fills these from the build when the model is saved."""
+
+    name: str
+    type: str
+    description: str | None = None
+
+
 class ModelSpec(_Model):
     spec_version: int = 1
     domain: str
@@ -122,6 +130,7 @@ class ModelSpec(_Model):
     key: list[str] = Field(min_length=1)
     history: Literal["scd1"] = "scd1"
     tests: ModelTests = Field(default_factory=ModelTests)
+    columns: list[OutputColumn] = Field(default_factory=list, description="Target columns, filled from the build")
     agent: AgentNote | None = None
 
     @field_validator("domain", "model")
@@ -186,6 +195,17 @@ def compile_mapping(m: Mapping) -> str:
     if m.filters:
         sql += "\nWHERE " + "\n  AND ".join(f"({f})" for f in m.filters)
     return sql
+
+
+def format_sql(sql: str) -> str:
+    """Readable SQL: one clause per line, one column per line. Unparseable SQL comes back unchanged."""
+    try:
+        import sqlglot
+
+        pretty = sqlglot.transpile(sql, read="duckdb", write="duckdb", pretty=True)
+    except Exception:  # noqa: BLE001 - formatting is cosmetic; the engine reports real errors
+        return sql
+    return pretty[0] if len(pretty) == 1 else sql
 
 
 def model_sql(spec: ModelSpec) -> str:
