@@ -151,6 +151,11 @@ Not done yet: bulk actions on the objects table, the Settings tab of a source sy
 `data/synthetic/catalog_seed.py` generates the specs of three example systems with generic names: `jdbc_extract_system` (25 tables in schemas gl, ap, ar and ref), `eft_files` (8 full-load files) and `cdc_feed` (1 change feed). They are committed under `specs/finance_accounting/<system>/`, generated, never hand-edited; a test checks they match the generator. They have no data and never run.
 Why: the grouping, filters and search only make sense with more than one system and more than a handful of objects; real system names stay out of the repo.
 
+## D47. Production path: one generic runner reads released specs
+Proposal, see `docs/production-path.md`. Production does not generate a Glue job per object. One PySpark runner, deployed once per environment with CDK (CloudFormation) through CodePipeline, reads the active spec version of each object from a versioned S3 spec registry and loads it through the `Engine` protocol, orchestrated by Step Functions, writing Iceberg tables in the Glue Data Catalog. Code is deployed; specs are released. Approve in the UI opens a pull request, a `CODEOWNERS` review is the approval, merging makes the spec live in dev, and promotion to test and prod is an approval-gated step that flips an `active.json` pointer, which is also the rollback. CI renders a plan (DDL, MERGE SQL, tests, dry-run result) on the pull request so reviewers still see generated code, but production runs only the tested runner. Secrets stay in Secrets Manager behind `connection_ref`; AWS access is through OIDC and SSO roles, never long-lived keys.
+Why: per-object generated jobs multiply artifacts, slow onboarding to an infrastructure deployment per object, drift from the spec, and pay a Spark start-up per object. A runner that reads the spec keeps the spec the single source of truth, which is PRISM's purpose.
+Revisit: Glue or EMR Serverless and the Spark version (SDP needs Spark 4.1); Step Functions or an existing Airflow; ledger in Postgres or DynamoDB; account layout.
+
 ## Open
 - Where Spark runs (Docker or a cloud sandbox); the Spark/SDP engine follows the local engine (D19)
 - LLM provider: config chooses (D29); `anthropic` on the personal machine, `bedrock` on the organisation laptop
