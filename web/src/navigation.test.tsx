@@ -9,6 +9,7 @@ import { CommandPalette, hitToItem } from "./components/CommandPalette";
 import { aiPill } from "./components/layout/AppShell";
 import { pushRecent, readRecent } from "./lib/recent";
 import { filterObjects, filtersFrom } from "./pages/SourceSystemPage";
+import { attentionLink } from "./pages/DomainHome";
 import { href, parseRoute } from "./router";
 
 afterEach(() => {
@@ -21,6 +22,15 @@ function wrap(node: ReactNode) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(<QueryClientProvider client={client}>{node}</QueryClientProvider>);
 }
+
+describe("attention links", () => {
+  it("opens a draft of a new object (an imported table) in the spec editor, not onboarding", () => {
+    const item = { object: "aps_chargeback", system: "aps", kind: "draft", severity: "warn", message: "New object waiting for review",
+      time: null, draft_id: "d1", new_object: true } as const;
+    expect(attentionLink("fin", item as never)).toBe("#/objects/fin/aps_chargeback/edit");
+    expect(attentionLink("fin", { ...item, new_object: false } as never)).toBe("#/objects/fin/aps_chargeback/edit");
+  });
+});
 
 describe("routes", () => {
   it("parses source system routes with filters in the query string", () => {

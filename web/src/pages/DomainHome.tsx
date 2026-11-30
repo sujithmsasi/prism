@@ -86,7 +86,8 @@ export function attentionLink(domain: string, item: AttentionItem): string {
   if (item.kind === "schema_change") return href.object(domain, item.object, "alerts");
   if (item.kind === "tests_failed") return href.object(domain, item.object, "tests");
   if (item.kind === "run_failed") return href.object(domain, item.object, "runs");
-  if (item.new_object) return href.onboard(domain);
+  // Every draft opens in the spec editor, a new object too (imported tables, onboarded files): the onboarding
+  // wizard starts a new object and would lose the draft (D70).
   return href.edit(domain, item.object);
 }
 
