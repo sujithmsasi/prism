@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { AlertTriangle, CheckCircle2, FileCode2, GitCompare, KeyRound, Plus, RotateCcw, Save, Trash2, ArrowDown, ArrowUp, XCircle } from "lucide-react";
-import { api, type FieldError, type ObjectSpec, type SchemaEvent, type SpecPreview } from "@/api";
+import { AlertTriangle, ArrowDown, ArrowUp, Check, CheckCircle2, FileCode2, GitCompare, KeyRound, Pencil, Play, Plus, Rocket, Save, ShieldCheck, Trash2, XCircle } from "lucide-react";
+import { api, type Draft, type DraftStatus, type FieldError, type ObjectSpec, type SchemaEvent, type SpecPreview } from "@/api";
 import { Callout, ErrorState, Mono, PageHeader, PageSkeleton } from "@/components/page";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -8,6 +8,8 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Checkbox, Input, NativeSelect, Textarea } from "@/components/ui/input";
 import { diffLines } from "@/format";
 import { cn } from "@/lib/utils";
+import { queryClient } from "@/queries";
+import { href } from "@/router";
 import {
   GENERATED_TESTS,
   TYPES,
@@ -30,29 +32,39 @@ interface Props {
 
 export function SpecEditor({ domain, object, event }: Props) {
   const [published, setPublished] = useState<{ spec: ObjectSpec; yaml: string } | null>(null);
+  const [record, setRecord] = useState<Draft | null>(null);
   const [draft, setDraft] = useState<ObjectSpec | null>(null);
+  const [savedJson, setSavedJson] = useState("");
   const [fromEvent, setFromEvent] = useState<SchemaEvent | null>(null);
   const [preview, setPreview] = useState<SpecPreview | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [confirmBreaking, setConfirmBreaking] = useState(false);
   const [side, setSide] = useState<"yaml" | "diff">("yaml");
+
+  const adopt = (d: Draft) => {
+    setRecord(d);
+    setDraft(d.spec);
+    setSavedJson(JSON.stringify(d.spec));
+  };
 
   useEffect(() => {
     let cancelled = false;
     (async () => {
       try {
         const detail = await api.object(domain, object);
-        let start = detail.spec;
+        const d = await api.startDraft(domain, object, event);
         let ev: SchemaEvent | null = null;
-        if (event) {
-          const res = await api.schemaEventDraft(domain, object, event);
-          start = res.spec;
-          ev = res.event;
+        if (d.source_event) {
+          ev = (await api.schemaEvents(domain, object)).find((e) => e.batch_id === d.source_event) ?? null;
         }
         if (cancelled) return;
         setPublished({ spec: detail.spec, yaml: detail.yaml });
-        setDraft(start);
+        adopt(d);
         setFromEvent(ev);
         if (ev) setSide("diff");
+        void queryClient.invalidateQueries({ queryKey: ["object", domain, object] });
       } catch (e) {
         if (!cancelled) setError(e instanceof Error ? e.message : String(e));
       }
@@ -88,41 +100,133 @@ export function SpecEditor({ domain, object, event }: Props) {
   }, [diff, side]);
 
   if (error) return <ErrorState error={error} />;
-  if (!draft || !published) return <PageSkeleton />;
+  if (!draft || !published || !record) return <PageSkeleton />;
 
   const errors = preview?.errors ?? [];
   const set = (next: ObjectSpec) => setDraft(next);
   const colNames = draft.columns.map((c) => c.name);
   const added = diff.filter((d) => d.kind === "add").length;
   const removed = diff.filter((d) => d.kind === "del").length;
+  const dirty = JSON.stringify(draft) !== savedJson;
+  const changeKind = preview?.change?.kind ?? "none";
+  const isPublished = record.status === "published";
+  const nextVersion = published.spec.spec_version + 1;
+
+  const act = async (name: string, fn: () => Promise<Draft>) => {
+    setBusy(name);
+    setActionError(null);
+    try {
+      const d = await fn();
+      adopt(d);
+      if (name === "publish" || name === "discard") {
+        await queryClient.invalidateQueries();
+      }
+    } catch (e) {
+      setActionError(e instanceof Error ? e.message.replace(/^\d+: /, "") : String(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+  const save = () => act("save", () => api.saveDraft(record.id, draft));
+  const approve = () => act("approve", () => api.approveDraft(record.id, confirmBreaking));
+  const publish = () => act("publish", () => api.publishDraft(record.id));
+  const discard = () => act("discard", () => api.discardDraft(record.id));
+
+  let primary: ReactNode = null;
+  if (isPublished || record.status === "discarded") {
+    primary = null;
+  } else if (dirty || record.status === "draft" && !record.valid) {
+    primary = (
+      <Button onClick={save} disabled={busy !== null || !dirty}>
+        <Save /> {busy === "save" ? "Saving…" : dirty ? "Save draft" : "Saved"}
+      </Button>
+    );
+  } else if (record.status === "draft") {
+    primary = (
+      <Button
+        onClick={approve}
+        disabled={busy !== null || !preview?.valid || changeKind === "none" || (changeKind === "breaking" && !confirmBreaking)}
+        title={changeKind === "none" ? "Nothing changed compared with the published spec" : undefined}
+      >
+        <ShieldCheck /> {busy === "approve" ? "Approving…" : "Approve"}
+      </Button>
+    );
+  } else if (record.status === "approved") {
+    primary = (
+      <Button onClick={publish} disabled={busy !== null}>
+        <Rocket /> {busy === "publish" ? "Publishing…" : `Publish version ${nextVersion}`}
+      </Button>
+    );
+  }
 
   return (
     <div className="space-y-6">
       <PageHeader
-        eyebrow={<>Spec editor · draft from version {published.spec.spec_version}</>}
+        eyebrow={<>Spec editor · draft from version {record.base_version ?? published.spec.spec_version}</>}
         title={
           <>
             <Mono className="text-2xl">{object}</Mono>
             <StatusLine preview={preview} />
           </>
         }
-        description="Edit the form; core validates every change and writes the YAML. Nothing is saved until the draft lifecycle arrives."
+        description="Edit the form, save the draft, approve it, then publish it as the live spec. Core validates every change and writes the YAML."
         actions={
           <>
-            <Button variant="outline" onClick={() => set(published.spec)}>
-              <RotateCcw /> Discard changes
-            </Button>
-            <Button disabled title="Save, approve and publish arrive with the metadata database">
-              <Save /> Save draft
-            </Button>
+            {!isPublished && record.status !== "discarded" && (
+              <Button variant="outline" onClick={discard} disabled={busy !== null}>
+                <Trash2 /> Discard draft
+              </Button>
+            )}
+            {primary}
           </>
         }
       />
 
-      {fromEvent && (
+      <LifecycleSteps status={record.status} dirty={dirty} record={record} />
+
+      {actionError && <ErrorState error={actionError} />}
+
+      {isPublished && (
+        <Callout
+          tone="good"
+          icon={<Rocket />}
+          title={`Version ${record.published_version} is live`}
+          action={
+            <Button asChild>
+              <a href={href.object(domain, object, "runs")} className="hover:no-underline">
+                <Play /> Go to the object and run
+              </a>
+            </Button>
+          }
+        >
+          {fromEvent
+            ? `The schema change is accepted. Run ${fromEvent.file} again (Sample 3) and it loads with the new column.`
+            : "The next run uses this version."}
+        </Callout>
+      )}
+      {record.status === "discarded" && (
+        <Callout tone="info" icon={<Trash2 />} title="Draft discarded" action={
+          <Button variant="outline" asChild>
+            <a href={href.object(domain, object)} className="hover:no-underline">Back to the object</a>
+          </Button>
+        }>
+          The live spec did not change.
+        </Callout>
+      )}
+
+      {fromEvent && !isPublished && (
         <Callout tone="warn" icon={<AlertTriangle />} title={`Draft started from the schema change in ${fromEvent.file}`}>
           The new column{fromEvent.added.length > 1 ? "s were" : " was"} added as optional text (highlighted below). Adjust the
-          name, type and description, then check the diff.
+          name, type and description, then save, approve and publish.
+        </Callout>
+      )}
+
+      {record.status === "draft" && !dirty && changeKind === "breaking" && (
+        <Callout tone="bad" icon={<AlertTriangle />} title="Breaking change">
+          <label className="mt-1 inline-flex cursor-pointer items-center gap-2">
+            <Checkbox checked={confirmBreaking} onChange={(e) => setConfirmBreaking(e.target.checked)} />
+            I understand this changes data already in base, and the prototype does not rebuild it.
+          </label>
         </Callout>
       )}
 
@@ -417,6 +521,48 @@ export function SpecEditor({ domain, object, event }: Props) {
         </aside>
       </div>
     </div>
+  );
+}
+
+export function LifecycleSteps({ status, dirty, record }: { status: DraftStatus; dirty: boolean; record: Draft }) {
+  const order = ["draft", "approved", "published"];
+  const at = status === "discarded" ? -1 : order.indexOf(status);
+  const steps = [
+    { key: "draft", label: dirty ? "Draft · unsaved changes" : "Draft saved", hint: `by ${record.author}`, icon: Pencil },
+    { key: "approved", label: "Approved", hint: record.approved_by ? `by ${record.approved_by}` : "Needs a valid, saved draft", icon: ShieldCheck },
+    { key: "published", label: "Published", hint: record.published_version ? `version ${record.published_version} is live` : "Becomes the live spec", icon: Rocket },
+  ];
+  return (
+    <ol className="grid gap-3 sm:grid-cols-3" aria-label="Spec lifecycle">
+      {steps.map((s, i) => {
+        const done = i < at || (i === at && !(i === 0 && dirty));
+        const current = i === at + 1 || (i === 0 && dirty);
+        const Icon = done ? Check : s.icon;
+        return (
+          <li
+            key={s.key}
+            className={cn(
+              "flex items-center gap-3 rounded-xl border bg-card px-4 py-3",
+              current && "border-primary/50 ring-2 ring-primary/15",
+              status === "discarded" && "opacity-50",
+            )}
+          >
+            <span
+              className={cn(
+                "grid size-8 shrink-0 place-items-center rounded-full [&_svg]:size-4",
+                done ? "bg-success text-white" : current ? "bg-primary text-primary-foreground" : "bg-muted text-muted-foreground",
+              )}
+            >
+              <Icon />
+            </span>
+            <div className="min-w-0">
+              <div className="text-sm font-medium">{s.label}</div>
+              <div className="truncate text-xs text-muted-foreground">{s.hint}</div>
+            </div>
+          </li>
+        );
+      })}
+    </ol>
   );
 }
 

@@ -109,10 +109,45 @@ export interface ObjectSpec {
   tests: { generated: string[]; business: BusinessTest[] };
 }
 
+export interface SpecVersion {
+  version: number;
+  source: "repo" | "ui";
+  published_at: string | null;
+  approved_by: string | null;
+  change: ChangeClass | null;
+}
+
+export type DraftStatus = "draft" | "approved" | "published" | "discarded";
+
+export interface Draft {
+  id: string;
+  domain: string;
+  object: string;
+  base_version: number | null;
+  spec: ObjectSpec;
+  status: DraftStatus;
+  source: string;
+  source_event: string | null;
+  valid: boolean;
+  errors: FieldError[];
+  change: ChangeClass | null;
+  author: string;
+  created: string;
+  updated: string;
+  approved_by: string | null;
+  approved_at: string | null;
+  published_version: number | null;
+  published_at: string | null;
+  yaml: string | null;
+  live_yaml: string;
+}
+
 export interface ObjectDetail {
   summary: ObjectSummary;
   spec: ObjectSpec;
   yaml: string;
+  versions: SpecVersion[];
+  open_draft: Draft | null;
 }
 
 export interface SchemaEvent {
@@ -194,6 +229,21 @@ export const api = {
   data: (domain: string, name: string, layer: string) =>
     request<DataPreview>(`${obj(domain, name)}/data?layer=${layer}`),
   samples: () => request<Sample[]>("/api/samples"),
+  startDraft: (domain: string, name: string, sourceEvent?: string | null) =>
+    request<Draft>(`${obj(domain, name)}/drafts`, {
+      method: "POST",
+      body: JSON.stringify({ source_event: sourceEvent ?? null }),
+    }),
+  getDraft: (id: string) => request<Draft>(`/api/drafts/${id}`),
+  saveDraft: (id: string, spec: ObjectSpec) =>
+    request<Draft>(`/api/drafts/${id}`, { method: "PUT", body: JSON.stringify({ spec }) }),
+  approveDraft: (id: string, confirmBreaking: boolean) =>
+    request<Draft>(`/api/drafts/${id}/approve`, {
+      method: "POST",
+      body: JSON.stringify({ confirm_breaking: confirmBreaking }),
+    }),
+  publishDraft: (id: string) => request<Draft>(`/api/drafts/${id}/publish`, { method: "POST" }),
+  discardDraft: (id: string) => request<Draft>(`/api/drafts/${id}`, { method: "DELETE" }),
   previewSpec: (spec: ObjectSpec, compareTo?: string) =>
     request<SpecPreview>("/api/spec/preview", {
       method: "POST",

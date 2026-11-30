@@ -83,3 +83,17 @@ describe("DomainHome", () => {
     expect(globalThis.fetch).toHaveBeenCalledWith("/api/domains/finance_accounting", expect.anything());
   });
 });
+
+describe("LifecycleSteps", () => {
+  it("marks saved and approved steps done and publish as next", async () => {
+    const { LifecycleSteps } = await import("../editor/SpecEditor");
+    const record = {
+      id: "abc", domain: "d", object: "o", base_version: 1, status: "approved", source: "edit", source_event: null,
+      valid: true, errors: [], change: null, author: "local user", created: "", updated: "", approved_by: "local user",
+      approved_at: "", published_version: null, published_at: null, yaml: null, live_yaml: "",
+    } as unknown as import("../api").Draft;
+    const { container } = render(<LifecycleSteps status="approved" dirty={false} record={record} />);
+    expect(container.querySelectorAll(".bg-success")).toHaveLength(2);
+    expect(screen.getByText("Becomes the live spec")).toBeTruthy();
+  });
+});
