@@ -3,7 +3,31 @@ name = "prism"
 version = "0.1.0"
 description = "Declarative, config-driven data platform prototype"
 requires-python = ">=3.11"
-dependencies = []
+dependencies = [
+  "pydantic>=2.7,<3",
+  "pyyaml>=6,<7",
+  "pyarrow>=17",
+  "pyiceberg[sql-sqlite]>=0.12,<0.13",
+  "tzdata; sys_platform == 'win32'",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[project.scripts]
+prism = "prism.cli:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["prism*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]
+filterwarnings = [
+  "ignore:Merge on read is not yet supported:UserWarning",
+  "ignore:Delete operation did not match any records:UserWarning",
+]

@@ -1,7 +1,13 @@
-.PHONY: test scrub db-up db-down
+.PHONY: setup test demo scrub db-up db-down
+
+setup:
+	python -m pip install -e ".[dev]"
 
 test:
 	python -m pytest -q
+
+demo:
+	python -m prism demo
 
 scrub:
 	bash scripts/scrub_check.sh
