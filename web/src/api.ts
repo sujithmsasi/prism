@@ -14,7 +14,18 @@ export interface DomainSpec {
   domain: string;
   owner: string;
   description?: string | null;
+  steward?: string | null;
+  classification?: "public" | "internal" | "confidential" | "restricted" | null;
+  tags?: string[];
   source_systems: SourceSystem[];
+}
+
+export interface DomainDetails {
+  owner: string;
+  description?: string | null;
+  steward?: string | null;
+  classification?: string | null;
+  tags?: string[];
 }
 
 export interface DomainListItem extends DomainSpec {
@@ -81,6 +92,7 @@ export interface ObjectSummary {
   tags?: string[];
   runnable?: boolean;
   base_rows: number;
+  datalake_rows?: number;
 }
 
 /** Worst first; drives the health dots (D42). */
@@ -117,6 +129,7 @@ export interface DomainPage extends DomainSpec {
     schema_changes: number;
     open_drafts: number;
     base_rows: number;
+    datalake_rows?: number;
   };
   systems: SystemCard[];
   needs_attention: AttentionItem[];
@@ -893,6 +906,8 @@ export const api = {
       `/api/onboard/suggest?domain=${domain}&system=${system}&sample_id=${sampleId}`,
     ),
   aiStatus: () => request<AiStatus>("/api/ai/status"),
+  updateDomain: (d: string, body: DomainDetails) =>
+    request<DomainSpec & { origin: string }>(`/api/domains/${encodeURIComponent(d)}`, { method: "PUT", body: JSON.stringify(body) }),
   sourceTypes: () => request<SourceType[]>("/api/source-types"),
   addSourceSystem: (d: string, body: { name: string; connector: string; cdc_tool?: string | null; description?: string }) =>
     request<SourceSystem>(`/api/domains/${encodeURIComponent(d)}/source-systems`, { method: "POST", body: JSON.stringify(body) }),

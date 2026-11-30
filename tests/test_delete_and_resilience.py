@@ -36,7 +36,7 @@ def test_delete_removes_spec_tables_records_and_state_so_it_can_be_onboarded_aga
     r = client.delete(f"/api/objects/{D}/{NEW}")
     assert r.status_code == 200, r.text
     out = r.json()
-    assert set(out["tables_dropped"]["local"]) == {"staging", "datalake", "base"}
+    assert set(out["tables_dropped"]["local"]) == {"staging", "datalake"}  # no base table without base.enabled
     assert "datalake" in out["tables_dropped"]["spark"] and not spark_dir.exists()
     with pytest.raises(catalog.NotFound):
         catalog.load_object(settings, D, NEW)

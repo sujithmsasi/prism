@@ -3,7 +3,8 @@
 Objects and source systems defined in specs/ can be deleted and source systems renamed from the UI. The repo files
 are never touched: the change is recorded beside the other local UI state,
 
-    _prism/overrides/<domain>.json   {"hidden_objects": [...], "hidden_systems": [...], "system_names": {old: new}}
+    _prism/overrides/<domain>.json   {"hidden_objects": [...], "hidden_systems": [...], "system_names": {old: new},
+                                      "details": {owner, description, steward, classification, tags}}
 
 and applied when the domain and its specs are loaded. "Reset local data" removes it, which brings the seeded
 content back; making a change permanent is a pull request on specs/.
@@ -27,7 +28,8 @@ def load(settings: Settings, domain: str) -> dict[str, Any]:
     data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
     return {"hidden_objects": list(data.get("hidden_objects") or []),
             "hidden_systems": list(data.get("hidden_systems") or []),
-            "system_names": dict(data.get("system_names") or {})}
+            "system_names": dict(data.get("system_names") or {}),
+            "details": dict(data.get("details") or {})}
 
 
 def save(settings: Settings, domain: str, data: dict[str, Any]) -> None:
@@ -55,6 +57,13 @@ def rename_system(settings: Settings, domain: str, old: str, new: str) -> None:
     data = load(settings, domain)
     original = next((k for k, v in data["system_names"].items() if v == old), old)
     data["system_names"][original] = new
+    save(settings, domain, data)
+
+
+def set_details(settings: Settings, domain: str, details: dict[str, Any]) -> None:
+    """Record edited domain details (owner, description, steward, classification, tags) of a repo domain (D77)."""
+    data = load(settings, domain)
+    data["details"] = details
     save(settings, domain, data)
 
 

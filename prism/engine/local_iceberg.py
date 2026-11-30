@@ -7,9 +7,9 @@ by load date; or append-only), base.<table> (SCD1 or SCD2 MERGE).
 from __future__ import annotations
 
 import os
+import re
 import warnings
 from collections import defaultdict
-import re
 from datetime import date, datetime, time, timezone
 from pathlib import Path
 from typing import Any
@@ -502,6 +502,15 @@ class LocalIcebergEngine(TableSchemas):
 
     def count(self, spec: ObjectSpec, layer: str) -> int:
         return self.table(spec, layer).scan(selected_fields=(self.settings.col("batch_id"),)).to_arrow().num_rows
+
+    def count_current(self, spec: ObjectSpec, layer: str = "datalake") -> int:
+        """Current versions only (SCD2 latest rows); a table without the flag counts every row."""
+        tbl = self.table(spec, layer)
+        cur = self.settings.scd2("is_current")
+        if cur not in {f.name for f in tbl.schema().fields}:
+            return self.count(spec, layer)
+        values = tbl.scan(selected_fields=(cur,)).to_arrow().column(cur).to_pylist()
+        return sum(1 for v in values if v is None or v == self._flag["current"])
 
     # Model tables (D51) -------------------------------------------------------------------------
     def load_arrow(self, layer: str, name: str) -> pa.Table | None:

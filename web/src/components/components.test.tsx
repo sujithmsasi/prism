@@ -78,7 +78,7 @@ describe("DomainHome", () => {
       owner: "domain owner",
       description: "Finance",
       source_systems: [],
-      kpis: { objects: 35, healthy: 1, failed: 0, never_run: 34, schema_changes: 1, open_drafts: 0, base_rows: 40 },
+      kpis: { objects: 35, healthy: 1, failed: 0, never_run: 34, schema_changes: 1, open_drafts: 0, base_rows: 40, datalake_rows: 1234 },
       systems: [
         {
           name: "adyen", connector: "file_csv", landing_location: "landing/x/", description: "PSP reports", object_count: 1,
@@ -108,6 +108,11 @@ describe("DomainHome", () => {
     expect(screen.getByText(/waiting for a spec decision/)).toBeTruthy();
     expect(screen.getByRole("img", { name: "Schema change" })).toBeTruthy();
     expect(screen.queryByText("adyen_settlement_detail_never_listed")).toBeNull();
+    expect(screen.getByText("Rows in datalake")).toBeTruthy();
+    expect(screen.getByText("1,234")).toBeTruthy();
+    expect(screen.queryByText("Rows in base")).toBeNull();
+    expect(screen.getByRole("button", { name: /Edit domain/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Add source system/ })).toBeTruthy();
     expect(globalThis.fetch).toHaveBeenCalledWith("/api/domains/finance_accounting/page", expect.anything());
   });
 });
@@ -173,5 +178,67 @@ describe("DeleteSystem", () => {
     render(<DeleteSystem domain="fin" system="adyen" check={{ allowed: false, reason: "Models read objects of this system." }} onCancel={() => {}} onDeleted={() => {}} />);
     expect(screen.getByText("This source system cannot be deleted yet")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Delete system" })).toBeNull();
+  });
+});
+
+const SOURCE_TYPES = [
+  { id: "file", label: "File based", connector: "file_csv", runs: true, hint: "Files" },
+  { id: "jdbc", label: "JDBC", connector: "jdbc", runs: true, hint: "Tables" },
+  { id: "cdc_aws_dms", label: "CDC (AWS DMS)", connector: "cdc", cdc_tool: "aws_dms", runs: true, hint: "Changes" },
+];
+
+function withClient(node: React.ReactNode) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return <QueryClientProvider client={client}>{node}</QueryClientProvider>;
+}
+
+describe("AddSourceSystem", () => {
+  it("adds a file or CDC system with its type and calls back with the name", async () => {
+    const { AddSourceSystem } = await import("./AddSourceSystem");
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+      if (String(url) === "/api/source-types") return new Response(JSON.stringify(SOURCE_TYPES), { status: 200 });
+      const body = JSON.parse(String(init?.body));
+      return new Response(JSON.stringify({ name: body.name, connector: body.connector }), { status: 200 });
+    });
+    const added = vi.fn();
+    render(withClient(<AddSourceSystem domain="fin" onClose={() => {}} onAdded={added} />));
+    await screen.findByRole("option", { name: "CDC (AWS DMS)" });
+    fireEvent.change(screen.getByLabelText("Source type"), { target: { value: "cdc_aws_dms" } });
+    fireEvent.change(screen.getByLabelText("Source system name"), { target: { value: "bank_feed" } });
+    expect(screen.getByText("Files land in landing/fin/bank_feed/")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Add source system" }));
+    await vi.waitFor(() => expect(added).toHaveBeenCalledWith("bank_feed"));
+    const call = fetchMock.mock.calls.find(([u]) => String(u) === "/api/domains/fin/source-systems");
+    expect(JSON.parse(String(call?.[1]?.body))).toMatchObject({ name: "bank_feed", connector: "cdc", cdc_tool: "aws_dms" });
+  });
+  it("refuses a method-only name", async () => {
+    const { AddSourceSystem } = await import("./AddSourceSystem");
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify(SOURCE_TYPES), { status: 200 }));
+    render(withClient(<AddSourceSystem domain="fin" onClose={() => {}} />));
+    await screen.findByRole("option", { name: "JDBC" });
+    fireEvent.change(screen.getByLabelText("Source system name"), { target: { value: "jdbc" } });
+    expect((screen.getByRole("button", { name: "Add source system" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+});
+
+describe("EditDomain", () => {
+  it("saves the edited details", async () => {
+    const { EditDomain } = await import("./EditDomain");
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify({ domain: "fin" }), { status: 200 }));
+    render(withClient(<EditDomain domain={{ domain: "fin", owner: "domain owner", source_systems: [], tags: ["a"] }} onClose={() => {}} />));
+    fireEvent.change(screen.getByLabelText("Owner"), { target: { value: "Finance owner" } });
+    fireEvent.change(screen.getByLabelText("Tags"), { target: { value: "ledger, payments" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save details" }));
+    expect(await screen.findByText("Saved.")).toBeTruthy();
+    const call = fetchMock.mock.calls.find(([u, i]) => String(u) === "/api/domains/fin" && i?.method === "PUT");
+    expect(JSON.parse(String(call?.[1]?.body))).toMatchObject({ owner: "Finance owner", tags: ["ledger", "payments"] });
+  });
+});
+
+describe("PrismLogo", () => {
+  it("renders the mark with an accessible name when titled", async () => {
+    const { PrismLogo } = await import("./Logo");
+    render(<PrismLogo title="PRISM" />);
+    expect(screen.getByRole("img", { name: "PRISM" })).toBeTruthy();
   });
 });

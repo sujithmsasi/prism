@@ -75,7 +75,7 @@ def test_rename_moves_versions_tables_and_history(settings, tmp_path):
     assert catalog.object_detail(settings, D, "adyen_payout_summary")["rename"]["allowed"] is True
 
     out = catalog.rename_object(settings, D, "adyen_payout_summary", "adyen_payouts")
-    assert out["object"] == "adyen_payouts" and set(out["tables_renamed"]) == {"staging", "datalake", "base"}
+    assert out["object"] == "adyen_payouts" and set(out["tables_renamed"]) == {"staging", "datalake"}
 
     with pytest.raises(catalog.NotFound):
         catalog.load_object(settings, D, "adyen_payout_summary")
