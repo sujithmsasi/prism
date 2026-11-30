@@ -1,0 +1,642 @@
+import { useRef, useState } from "react";
+import {
+  AlertTriangle,
+  Clock,
+  Database,
+  FileCode2,
+  FlaskConical,
+  GitCompare,
+  History,
+  KeyRound,
+  Layers,
+  ListChecks,
+  MoreHorizontal,
+  Pencil,
+  Play,
+  Plug,
+  RotateCcw,
+  Table2,
+  Timer,
+  Upload,
+} from "lucide-react";
+import { api, type ObjectSpec, type Run, type SchemaEvent, type SpecVersion } from "@/api";
+import { ChecksTable } from "@/components/ChecksTable";
+import { DataTable } from "@/components/DataTable";
+import { PipelineStrip } from "@/components/PipelineStrip";
+import { Callout, EmptyState, ErrorState, Meta, Mono, PageHeader, PageSkeleton } from "@/components/page";
+import { RunStatusBadge } from "@/components/status";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { formatTime, humanize, runStatus } from "@/format";
+import { cn } from "@/lib/utils";
+import { useData, useObject, useReset, useRunNow, useRunOptions, useRuns, useSchemaEvents } from "@/queries";
+import { href } from "@/router";
+
+const TABS = ["spec", "runs", "tests", "alerts", "data"] as const;
+const SYSTEM_COLUMNS = [
+  "batch_id", "load_timestamp", "record_hash", "op_type", "schema_version", "source_file",
+  "load_date", "key_hash", "created_ts", "updated_ts",
+];
+
+export function ObjectPage({ domain, object, tab }: { domain: string; object: string; tab: string }) {
+  const detail = useObject(domain, object);
+  const runs = useRuns(domain, object);
+  const events = useSchemaEvents(domain, object);
+  const options = useRunOptions(domain, object);
+  const runNow = useRunNow(domain, object);
+  const reset = useReset();
+  const [picked, setPicked] = useState<string | null>(null);
+  const [selectedRun, setSelectedRun] = useState<string | null>(null);
+  const [confirmReset, setConfirmReset] = useState(false);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [uploading, setUploading] = useState(false);
+  const fileInput = useRef<HTMLInputElement>(null);
+
+  if (detail.error) return <ErrorState error={detail.error} />;
+  if (!detail.data) return <PageSkeleton />;
+  const { summary, spec, yaml, versions, open_draft: openDraft } = detail.data;
+  const runList = runs.data ?? [];
+  const pending = (events.data ?? []).filter((e) => e.decision === "pending");
+  const stripRun = runList.find((r) => r.rows && r.rows.file != null) ?? null;
+  const active = (TABS as readonly string[]).includes(tab) ? tab : "spec";
+  const results = runNow.data?.results;
+  const optionList = options.data ?? [];
+  const fallback = optionList.find((o) => o.value !== "landed")?.value ?? "landed";
+  const sample = picked && optionList.some((o) => o.value === picked) ? picked : fallback;
+
+  const runWith = (value: string) =>
+    runNow.mutate(value === "landed" ? null : value, {
+      onSuccess: (res) => {
+        if (res.results.length) setSelectedRun(res.results[res.results.length - 1].batch_id);
+      },
+    });
+  const run = () => runWith(sample);
+
+  // Upload a new delivery of this object and run it straight away.
+  const uploadAndRun = async (file: File | undefined) => {
+    if (!file) return;
+    setUploading(true);
+    setUploadError(null);
+    try {
+      const uploaded = await api.uploadSample(file);
+      setPicked(`upload:${uploaded.id}`);
+      runWith(`upload:${uploaded.id}`);
+    } catch (e) {
+      setUploadError(e instanceof Error ? e.message.replace(/^\d+: /, "") : String(e));
+    } finally {
+      setUploading(false);
+      if (fileInput.current) fileInput.current.value = "";
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        eyebrow={<>Object · spec version {summary.spec_version}</>}
+        title={
+          <>
+            <Mono className="text-2xl">{object}</Mono>
+            <RunStatusBadge status={summary.last_run?.status} />
+          </>
+        }
+        description={summary.description}
+        meta={
+          <>
+            <Meta icon={<Plug />} label="Source">{summary.system} · {summary.connector}</Meta>
+            <Meta icon={<Timer />} label="Tier">{humanize(summary.freshness_tier)}</Meta>
+            <Meta icon={<Layers />} label="Load">{humanize(summary.load_mode)}</Meta>
+            <Meta icon={<History />} label="History">{summary.history.toUpperCase()}</Meta>
+            <Meta icon={<Table2 />} label="Table"><Mono className="text-xs">base.{summary.table_name}</Mono></Meta>
+          </>
+        }
+        actions={
+          <>
+            <Select value={sample} onValueChange={setPicked} disabled={runNow.isPending}>
+              <SelectTrigger className="w-72" aria-label="Run with">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {optionList.map((o) => (
+                  <SelectItem key={o.value} value={o.value} hint={o.hint}>
+                    {o.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <Button onClick={run} disabled={runNow.isPending}>
+              <Play className={runNow.isPending ? "animate-pulse" : ""} /> {runNow.isPending ? "Running…" : "Run now"}
+            </Button>
+            <input
+              ref={fileInput}
+              type="file"
+              accept=".csv,text/csv"
+              className="hidden"
+              aria-label="Upload a file and run"
+              onChange={(e) => uploadAndRun(e.target.files?.[0])}
+            />
+            <Button variant="outline" onClick={() => fileInput.current?.click()} disabled={runNow.isPending || uploading}>
+              <Upload /> {uploading ? "Uploading…" : "Upload file and run"}
+            </Button>
+            <Button variant="outline" asChild>
+              <a href={href.edit(domain, object)} className="hover:no-underline">
+                <Pencil /> {openDraft ? "Continue draft" : "Edit spec"}
+              </a>
+            </Button>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button variant="outline" size="icon" aria-label="More actions" className="h-9 w-9">
+                  <MoreHorizontal />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuLabel>Local environment</DropdownMenuLabel>
+                <DropdownMenuItem className="text-danger" onSelect={() => setConfirmReset(true)}>
+                  <RotateCcw /> Reset local data…
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </>
+        }
+      />
+
+      {confirmReset && (
+        <Callout
+          tone="bad"
+          icon={<RotateCcw />}
+          title="Delete local landing and warehouse data?"
+          action={
+            <div className="flex gap-2">
+              <Button variant="outline" size="sm" onClick={() => setConfirmReset(false)}>
+                Cancel
+              </Button>
+              <Button
+                variant="destructive"
+                size="sm"
+                disabled={reset.isPending}
+                onClick={() =>
+                  reset.mutate(undefined, {
+                    onSuccess: () => {
+                      setConfirmReset(false);
+                      setSelectedRun(null);
+                      runNow.reset();
+                    },
+                  })
+                }
+              >
+                Delete and reset
+              </Button>
+            </div>
+          }
+        >
+          Removes every landed file, Iceberg table and run record in this checkout. Specs are kept.
+        </Callout>
+      )}
+      <ErrorState error={uploadError ?? runNow.error ?? reset.error} />
+      {results && <RunResults results={results} />}
+
+      {openDraft && (
+        <Callout
+          tone="info"
+          icon={<Pencil />}
+          title={openDraft.status === "approved" ? "An approved draft is waiting to be published" : "A draft is in progress"}
+          action={
+            <Button size="sm" variant="outline" asChild>
+              <a href={href.edit(domain, object)} className="hover:no-underline">
+                <Pencil /> Open draft
+              </a>
+            </Button>
+          }
+        >
+          Started {formatTime(openDraft.created)} by {openDraft.author}
+          {openDraft.change ? ` · ${openDraft.change.kind} change` : ""}. The live spec stays at version {summary.spec_version} until it is published.
+        </Callout>
+      )}
+
+      {pending.length > 0 && (
+        <Callout
+          tone="warn"
+          icon={<AlertTriangle />}
+          title="Schema change flagged"
+          action={
+            <Button size="sm" variant="outline" asChild>
+              <a href={href.edit(domain, object, pending[0].batch_id)} className="hover:no-underline">
+                <GitCompare /> Review in spec editor
+              </a>
+            </Button>
+          }
+        >
+          {describeEvent(pending[0])} The load stopped before staging.
+          {pending.length > 1 && <span className="text-muted-foreground"> {pending.length} files flagged in total.</span>}
+        </Callout>
+      )}
+
+      <PipelineStrip run={stripRun} />
+
+      <Tabs value={active} onValueChange={(t) => (window.location.hash = href.object(domain, object, t))}>
+        <TabsList>
+          <TabsTrigger value="spec">
+            <FileCode2 /> Spec
+          </TabsTrigger>
+          <TabsTrigger value="runs">
+            <Clock /> Runs <Count>{runList.length || null}</Count>
+          </TabsTrigger>
+          <TabsTrigger value="tests">
+            <FlaskConical /> Tests
+            {summary.tests.total > 0 && (
+              <Count tone={summary.tests.failed ? "bad" : "good"}>
+                {summary.tests.passed}/{summary.tests.total}
+              </Count>
+            )}
+          </TabsTrigger>
+          <TabsTrigger value="alerts">
+            <AlertTriangle /> Schema changes <Count tone="warn">{pending.length || null}</Count>
+          </TabsTrigger>
+          <TabsTrigger value="data">
+            <Database /> Data
+          </TabsTrigger>
+        </TabsList>
+        <TabsContent value="spec">
+          <SpecTab spec={spec} yaml={yaml} versions={versions} />
+        </TabsContent>
+        <TabsContent value="runs">
+          <RunsTab
+            runs={runList}
+            onPick={(id) => {
+              setSelectedRun(id);
+              window.location.hash = href.object(domain, object, "tests");
+            }}
+          />
+        </TabsContent>
+        <TabsContent value="tests">
+          <TestsTab runs={runList} selected={selectedRun} onSelect={setSelectedRun} />
+        </TabsContent>
+        <TabsContent value="alerts">
+          <AlertsTab events={events.data ?? []} domain={domain} object={object} />
+        </TabsContent>
+        <TabsContent value="data">
+          <DataTab domain={domain} object={object} />
+        </TabsContent>
+      </Tabs>
+    </div>
+  );
+}
+
+function Count({ children, tone }: { children: React.ReactNode; tone?: "good" | "bad" | "warn" }) {
+  if (children === null || children === undefined) return null;
+  const cls = tone === "good" ? "bg-success-soft text-success" : tone === "bad" ? "bg-danger-soft text-danger" : tone === "warn" ? "bg-warning-soft text-warning" : "bg-muted text-muted-foreground";
+  return <span className={cn("rounded-full px-1.5 py-px text-[11px] font-semibold tabular-nums", cls)}>{children}</span>;
+}
+
+function describeEvent(e: SchemaEvent): string {
+  const parts = [];
+  if (e.added.length) parts.push(`new column${e.added.length > 1 ? "s" : ""} ${e.added.map((a) => `"${a}"`).join(", ")}`);
+  if (e.missing.length) parts.push(`missing ${e.missing.map((a) => `"${a}"`).join(", ")}`);
+  return `${e.file} has ${parts.join(" and ")}.`;
+}
+
+function RunResults({ results }: { results: Run[] }) {
+  if (results.length === 0) {
+    return (
+      <Callout tone="info" icon={<Play />} title="No files found in landing">
+        Pick a sample file to land and run one.
+      </Callout>
+    );
+  }
+  const worst = results.map((r) => runStatus(r.status).tone);
+  const tone = worst.includes("bad") ? "bad" : worst.includes("warn") ? "warn" : "good";
+  return (
+    <Callout tone={tone} icon={<Play />} title={`Run finished · ${results.length} file${results.length > 1 ? "s" : ""}`}>
+      <div className="mt-1 space-y-1">
+        {results.map((r) => (
+          <div key={r.batch_id} className="flex flex-wrap items-center gap-2">
+            <RunStatusBadge status={r.status} /> <Mono className="text-xs">{r.file}</Mono>
+            <span className="text-muted-foreground">{r.message}</span>
+          </div>
+        ))}
+      </div>
+    </Callout>
+  );
+}
+
+function SpecTab({ spec, yaml, versions }: { spec: ObjectSpec; yaml: string; versions: SpecVersion[] }) {
+  return (
+    <div className="grid gap-6 2xl:grid-cols-5">
+      <div className="space-y-6 2xl:col-span-3">
+        <Card>
+          <CardHeader>
+            <div>
+              <CardTitle>Columns</CardTitle>
+              <CardDescription>{spec.columns.length} columns · key of {spec.key.length}</CardDescription>
+            </div>
+          </CardHeader>
+          <Table>
+            <TableHeader>
+              <TableRow className="hover:bg-transparent">
+                <TableHead>Name</TableHead>
+                <TableHead>Source header</TableHead>
+                <TableHead>Type</TableHead>
+                <TableHead>Required</TableHead>
+                <TableHead>Key</TableHead>
+                <TableHead>Pattern</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {spec.columns.map((c) => {
+                const k = spec.key.indexOf(c.name);
+                return (
+                  <TableRow key={c.name}>
+                    <TableCell className="py-2 font-mono text-[13px]">{c.name}</TableCell>
+                    <TableCell className="py-2 text-muted-foreground">{c.source}</TableCell>
+                    <TableCell className="py-2">
+                      <Badge tone="outline" className="font-mono">{c.type}</Badge>
+                    </TableCell>
+                    <TableCell className="py-2">{c.required ? <Badge tone="info">Required</Badge> : null}</TableCell>
+                    <TableCell className="py-2">
+                      {k >= 0 ? (
+                        <Badge tone="muted">
+                          <KeyRound /> {k + 1}
+                        </Badge>
+                      ) : null}
+                    </TableCell>
+                    <TableCell className="py-2 font-mono text-xs text-muted-foreground">{c.pattern}</TableCell>
+                  </TableRow>
+                );
+              })}
+            </TableBody>
+          </Table>
+        </Card>
+        <div className="grid gap-6 md:grid-cols-2">
+          <Card>
+            <CardHeader>
+              <CardTitle>Key and base</CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-3 text-sm">
+              <div className="flex flex-wrap gap-1.5">
+                {spec.key.map((k, i) => (
+                  <Badge key={k} tone="muted" className="font-mono">
+                    {i + 1}. {k}
+                  </Badge>
+                ))}
+              </div>
+              {spec.key_description && <p className="text-xs text-muted-foreground">{spec.key_description}</p>}
+              <div className="flex gap-2">
+                <Badge tone="outline">History {spec.base.history.toUpperCase()}</Badge>
+                <Badge tone="outline">Dedupe {humanize(spec.base.dedupe)}</Badge>
+                <Badge tone="outline">Schema change {humanize(spec.schema_change)}</Badge>
+              </div>
+            </CardContent>
+          </Card>
+          <Card>
+            <CardHeader>
+              <CardTitle>Tests</CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-3">
+              <div className="flex flex-wrap gap-1.5">
+                {spec.tests.generated.map((t) => (
+                  <Badge key={t} tone="good" className="font-mono">
+                    <ListChecks /> {t}
+                  </Badge>
+                ))}
+              </div>
+              {spec.tests.business.map((b) => (
+                <div key={b.name} className="rounded-lg border bg-muted/30 p-3 text-sm">
+                  <div className="flex items-center gap-2">
+                    <Mono>{b.name}</Mono>
+                    {b.status === "to_confirm" && <Badge tone="warn">To confirm</Badge>}
+                  </div>
+                  <div className="mt-1">{b.rule}</div>
+                  {b.description && <div className="mt-1 text-xs text-muted-foreground">{b.description}</div>}
+                </div>
+              ))}
+            </CardContent>
+          </Card>
+        </div>
+      </div>
+      <div className="space-y-6 self-start 2xl:col-span-2">
+        <Card>
+          <CardHeader>
+            <div>
+              <CardTitle>Versions</CardTitle>
+              <CardDescription>Version {spec.spec_version} is live</CardDescription>
+            </div>
+          </CardHeader>
+          <ol className="divide-y">
+            {versions.map((v) => (
+              <li key={v.version} className="flex items-center gap-3 px-5 py-2.5 text-sm">
+                <Badge tone={v.version === spec.spec_version ? "good" : "muted"}>v{v.version}</Badge>
+                <span className="flex-1">
+                  {v.source === "repo" ? "Committed in the repo" : `Published from the UI by ${v.approved_by ?? "unknown"}`}
+                  {v.change && v.change.kind !== "none" && (
+                    <span className="block text-xs text-muted-foreground">
+                      {[...v.change.breaking, ...v.change.compatible].join("; ")}
+                    </span>
+                  )}
+                </span>
+                <span className="text-xs text-muted-foreground">{v.published_at ? formatTime(v.published_at) : ""}</span>
+              </li>
+            ))}
+          </ol>
+        </Card>
+        <Card>
+          <CardHeader>
+            <div>
+              <CardTitle>YAML</CardTitle>
+              <CardDescription>Generated by core · read-only</CardDescription>
+            </div>
+          </CardHeader>
+          <pre className="max-h-[70vh] overflow-auto bg-muted/30 p-4 font-mono text-xs leading-relaxed">{yaml}</pre>
+        </Card>
+      </div>
+    </div>
+  );
+}
+
+function RunsTab({ runs, onPick }: { runs: Run[]; onPick: (id: string) => void }) {
+  if (runs.length === 0) {
+    return <EmptyState title="No runs yet" icon={<Clock />}>Pick a sample file and press Run now.</EmptyState>;
+  }
+  const n = (v: number | undefined) => (v == null ? "—" : v.toLocaleString());
+  return (
+    <Card>
+      <Table>
+        <TableHeader>
+          <TableRow className="hover:bg-transparent">
+            <TableHead>Started</TableHead>
+            <TableHead>File</TableHead>
+            <TableHead>Status</TableHead>
+            <TableHead className="text-right">File rows</TableHead>
+            <TableHead className="text-right">Staging</TableHead>
+            <TableHead className="text-right">Datalake</TableHead>
+            <TableHead className="text-right">Base new / upd / skip</TableHead>
+            <TableHead>Tests</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {runs.map((r) => {
+            const failed = r.checks.filter((c) => c.status === "FAIL").length;
+            return (
+              <TableRow key={r.batch_id} className="cursor-pointer" onClick={() => onPick(r.batch_id)} title="Show this run's tests">
+                <TableCell className="whitespace-nowrap text-muted-foreground">{formatTime(r.started)}</TableCell>
+                <TableCell className="font-mono text-xs">{r.file}</TableCell>
+                <TableCell>
+                  <RunStatusBadge status={r.status} />
+                </TableCell>
+                <TableCell className="text-right tabular-nums">{n(r.rows.file)}</TableCell>
+                <TableCell className="text-right tabular-nums">{n(r.rows.staging)}</TableCell>
+                <TableCell className="text-right tabular-nums">{n(r.rows.datalake)}</TableCell>
+                <TableCell className="text-right tabular-nums">
+                  {r.rows.base_inserted == null ? "—" : `${r.rows.base_inserted} / ${r.rows.base_updated} / ${r.rows.base_skipped}`}
+                </TableCell>
+                <TableCell>
+                  {r.checks.length === 0 ? (
+                    <span className="text-muted-foreground">—</span>
+                  ) : failed ? (
+                    <Badge tone="bad">{failed} failed</Badge>
+                  ) : (
+                    <Badge tone="good">{r.checks.length} passed</Badge>
+                  )}
+                </TableCell>
+              </TableRow>
+            );
+          })}
+        </TableBody>
+      </Table>
+    </Card>
+  );
+}
+
+function TestsTab({ runs, selected, onSelect }: { runs: Run[]; selected: string | null; onSelect: (id: string) => void }) {
+  const tested = runs.filter((r) => r.checks.length > 0);
+  if (tested.length === 0) {
+    return <EmptyState title="No test results yet" icon={<FlaskConical />}>Tests run once a file reaches staging.</EmptyState>;
+  }
+  const run = tested.find((r) => r.batch_id === selected) ?? tested[0];
+  const counts = { pass: 0, FAIL: 0, warn: 0 };
+  run.checks.forEach((c) => (counts[c.status] += 1));
+  return (
+    <Card>
+      <CardHeader className="flex-wrap items-center">
+        <div className="flex flex-wrap items-center gap-3">
+          <Select value={run.batch_id} onValueChange={onSelect}>
+            <SelectTrigger className="w-[28rem] max-w-full" aria-label="Run">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {tested.map((r) => (
+                <SelectItem key={r.batch_id} value={r.batch_id} hint={`${runStatus(r.status).label} · ${formatTime(r.started)}`}>
+                  {r.file}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <span className="text-xs text-muted-foreground">{run.message}</span>
+        </div>
+        <div className="flex gap-2">
+          <Badge tone="good">{counts.pass} passed</Badge>
+          {counts.FAIL > 0 && <Badge tone="bad">{counts.FAIL} failed</Badge>}
+          {counts.warn > 0 && <Badge tone="warn">{counts.warn} warning</Badge>}
+        </div>
+      </CardHeader>
+      <ChecksTable checks={run.checks} />
+    </Card>
+  );
+}
+
+function AlertsTab({ events, domain, object }: { events: SchemaEvent[]; domain: string; object: string }) {
+  if (events.length === 0) {
+    return <EmptyState title="No schema changes" icon={<AlertTriangle />}>Every file matched the spec's columns.</EmptyState>;
+  }
+  return (
+    <Card>
+      <Table>
+        <TableHeader>
+          <TableRow className="hover:bg-transparent">
+            <TableHead>Flagged</TableHead>
+            <TableHead>File</TableHead>
+            <TableHead>New columns</TableHead>
+            <TableHead>Missing columns</TableHead>
+            <TableHead>Policy</TableHead>
+            <TableHead>Decision</TableHead>
+            <TableHead />
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {events.map((e) => (
+            <TableRow key={e.batch_id}>
+              <TableCell className="whitespace-nowrap text-muted-foreground">{formatTime(e.time)}</TableCell>
+              <TableCell className="font-mono text-xs">{e.file}</TableCell>
+              <TableCell>
+                {e.added.length ? e.added.map((a) => <Badge key={a} tone="good" className="mr-1">+ {a}</Badge>) : "—"}
+              </TableCell>
+              <TableCell>
+                {e.missing.length ? e.missing.map((a) => <Badge key={a} tone="bad" className="mr-1">− {a}</Badge>) : "—"}
+              </TableCell>
+              <TableCell className="font-mono text-xs">{e.policy}</TableCell>
+              <TableCell>
+                <Badge tone={e.decision === "pending" ? "warn" : "muted"} dot>
+                  {humanize(e.decision)}
+                </Badge>
+              </TableCell>
+              <TableCell className="text-right">
+                <Button size="sm" variant="outline" asChild>
+                  <a href={href.edit(domain, object, e.batch_id)} className="hover:no-underline">
+                    <GitCompare /> Review
+                  </a>
+                </Button>
+              </TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+    </Card>
+  );
+}
+
+function DataTab({ domain, object }: { domain: string; object: string }) {
+  const [layer, setLayer] = useState("base");
+  const data = useData(domain, object, layer);
+  return (
+    <Card>
+      <CardHeader className="items-center">
+        <div className="inline-flex rounded-lg border bg-muted/40 p-0.5" role="group" aria-label="Layer">
+          {["staging", "datalake", "base"].map((l) => (
+            <button
+              key={l}
+              onClick={() => setLayer(l)}
+              className={cn(
+                "cursor-pointer rounded-md px-3 py-1 text-sm font-medium transition-colors",
+                layer === l ? "bg-card text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground",
+              )}
+            >
+              {humanize(l)}
+            </button>
+          ))}
+        </div>
+        {data.data && (
+          <span className="text-xs text-muted-foreground">
+            <Mono className="text-xs text-foreground">{data.data.table}</Mono> · showing {data.data.rows.length} of{" "}
+            {data.data.total.toLocaleString()} rows
+          </span>
+        )}
+      </CardHeader>
+      <CardContent>
+        <ErrorState error={data.error} />
+        {data.data && data.data.rows.length === 0 && <EmptyState title="This table is empty" icon={<Database />} />}
+        {data.data && data.data.rows.length > 0 && (
+          <DataTable columns={data.data.columns} rows={data.data.rows} systemColumns={SYSTEM_COLUMNS} />
+        )}
+      </CardContent>
+    </Card>
+  );
+}

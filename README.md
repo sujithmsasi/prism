@@ -36,9 +36,44 @@ python -m prism demo
 3. a batch with an extra column stops before staging and records a schema event;
 4. a batch with a bad currency and a missing batch number stops at staging with the failing rows listed.
 
-Other commands: `python -m prism validate`, `fmt [--check]`, `schema`, `generate`, `land <file>`, `run [files] [--force]`, `show --layer base --limit 10`.
+Other commands: `python -m prism validate`, `fmt [--check]`, `schema`, `generate`, `land <file>`, `run [files] [--force]`, `show --layer base --limit 10`, `serve`.
 
 Settings come from `config.yaml` if present, otherwise `config.example.yaml`. Landing column names are set there under `landing_columns`.
+
+## The UI demo
+Needs Node.js 20 or newer as well (for building the React app once). From the repo folder, with the virtual environment active:
+
+Windows (PowerShell):
+```powershell
+python -m pip install -e ".[dev]"     # adds fastapi and uvicorn
+cd web; npm ci; npm run build; cd ..
+python -m prism serve                 # then open http://127.0.0.1:8000
+```
+
+macOS or Linux: `make setup web-setup web-build serve`.
+
+Two-file pipeline demo (about three minutes), with the committed synthetic files in `data/demo/`:
+1. Click "Onboard a source object", then "Choose file" and pick `data/demo/payouts_v1.csv`. Review the profile and click "Generate draft and open the editor".
+2. Approve, then Publish version 1. Click "Go to the object and run", then Run now: the file loads to base.
+3. Click "Upload file and run" and pick `data/demo/payouts_v2_new_column.csv`: the new column `Bank Country` is flagged and the load stops before staging.
+4. Click "Review in spec editor": the column is already added. Approve, then Publish version 2.
+5. Click "Go to the object and run", then Run now (the uploaded v2 file is selected): it loads, and Data shows `bank_country`.
+
+Regenerate the two files with `python -m data.synthetic.payouts`.
+
+Full demo path (about five minutes):
+1. Open the domain page, then the `adyen_settlement_detail` object.
+2. Run Sample 1 (clean): it loads and reconciles; see the pipeline strip, Tests and Data.
+3. Run Sample 2 (re-sent): base skips every row as a duplicate.
+4. Run Sample 3 (extra column): stopped before staging; a schema change is flagged.
+5. Click "Review in spec editor": the new column is already added. Save draft, Approve, then Publish version 2.
+6. Click "Go to the object and run", run Sample 3 again: it loads, and Data shows `acquirer_reference`.
+7. Run Sample 4 (bad data): stopped at staging; the Tests tab lists the failing rows.
+8. Onboard a new object: click "Onboard a source object", then "Use the synthetic payout sample" (or upload a synthetic CSV). Review the profile, click "Generate draft and open the editor", Approve, Publish version 1, then "Go to the object and run" and Run now.
+
+"Reset local data" (the ⋯ menu) clears `landing/`, `warehouse/`, drafts and versions published from the UI, so the demo starts again from version 1.
+
+For UI development, run `python -m prism serve` in one terminal and `cd web; npm run dev` in another, then open http://localhost:5173 (Vite proxies `/api` to port 8000). UI tests: `cd web; npm test`.
 
 ## Full setup (from week 2)
 ```bash
@@ -53,7 +88,7 @@ make test
 prism/core/             spec models, compiler, metadata repo, test generator
 prism/connectors/       file_csv
 prism/engine/           engines: local Iceberg (PyIceberg) now, Spark Declarative Pipelines next
-prism/api/              FastAPI (thin)
+prism/api/              FastAPI (thin); serves the built UI too
 prism/mcp/              MCP server (thin)
 prism/agents/onboard/   onboard agent and skill loader
 web/                    React app

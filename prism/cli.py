@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import argparse
-import shutil
 import sys
 from datetime import date, datetime, timezone
 from pathlib import Path
 
 from prism.connectors.file_csv import land_file
+from prism.core.catalog import make_engine, reset_local_data
 from prism.core.config import Settings, load_settings
 from prism.core.pipeline import RunResult, run_file
 from prism.core.spec_io import dump_object_spec, json_schema_text, load_object_spec
@@ -17,9 +17,7 @@ DEFAULT_SPEC = "specs/finance_accounting/adyen_settlement_detail.yaml"
 
 
 def _engine(settings: Settings):
-    from prism.engine.local_iceberg import LocalIcebergEngine
-
-    return LocalIcebergEngine(settings)
+    return make_engine(settings)
 
 
 def _spec_path(settings: Settings, value: str) -> Path:
@@ -119,11 +117,10 @@ def cmd_show(args, settings: Settings) -> int:
 
 
 def _safe_reset(settings: Settings) -> None:
-    for path in (settings.landing, settings.warehouse):
-        resolved = path.resolve()
-        if settings.root not in resolved.parents:
-            raise SystemExit(f"refusing to delete {resolved}: it is outside the repo; reset it by hand")
-        shutil.rmtree(resolved, ignore_errors=True)
+    try:
+        reset_local_data(settings)
+    except PermissionError as exc:
+        raise SystemExit(str(exc)) from exc
 
 
 DEMO_STEPS = [
@@ -159,6 +156,19 @@ def cmd_demo(args, settings: Settings) -> int:
     print(f"\nTables: datalake.{spec.table_name} = {datalake} rows, base.{spec.table_name} = {base} rows")
     print("DEMO PASSED: landing to base reconciles" if ok else "DEMO FAILED: see the steps above")
     return 0 if ok else 1
+
+
+def cmd_serve(args, settings: Settings) -> int:
+    import uvicorn
+
+    from prism.api.app import create_app
+
+    dist = settings.root / "web" / "dist" / "index.html"
+    print(f"PRISM UI and API on http://{args.host}:{args.port}")
+    if not dist.exists():
+        print("web/dist not built: the API runs, the UI does not. Build it with: cd web; npm install; npm run build")
+    uvicorn.run(create_app(settings), host=args.host, port=args.port, log_level="warning")
+    return 0
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -209,6 +219,11 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--seed", type=int, default=7)
     s.add_argument("--rows", type=int, default=40)
     s.set_defaults(func=cmd_demo)
+
+    s = sub.add_parser("serve", help="start the API and the built UI (local only)")
+    s.add_argument("--host", default="127.0.0.1")
+    s.add_argument("--port", type=int, default=8000)
+    s.set_defaults(func=cmd_serve)
     return p
 
 

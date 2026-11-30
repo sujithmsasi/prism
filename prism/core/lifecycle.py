@@ -1,0 +1,236 @@
+"""Spec lifecycle: draft, approve, publish, discard (D11), with a local store (D27).
+
+Drafts and published spec versions are files under the warehouse's `_prism/` folder:
+
+    _prism/drafts/<draft_id>.json
+    _prism/published/<domain>/<object>/v<N>.yaml
+
+The repo's `specs/` folder is the baseline (version 1 as committed). A version published from the UI
+takes precedence over it. Resetting local data removes UI drafts and published versions, which brings
+the demo back to the committed baseline.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import threading
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from pydantic import ValidationError
+
+from prism.core.config import Settings
+from prism.core.ledger import Ledger
+from prism.core.spec import ObjectSpec
+from prism.core.spec_io import dump_object_spec, load_object_spec
+
+DRAFT = "draft"
+APPROVED = "approved"
+PUBLISHED = "published"
+DISCARDED = "discarded"
+OPEN_STATES = (DRAFT, APPROVED)
+
+_lock = threading.RLock()
+
+
+class LifecycleError(ValueError):
+    """A lifecycle step that is not allowed in the draft's current state."""
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def approver_name() -> str:
+    """No logins in the prototype: the display name comes from an env var (plan, open decisions)."""
+    return os.environ.get("PRISM_APPROVER", "").strip() or "local user"
+
+
+# Published store ---------------------------------------------------------------------------------
+
+def _published_dir(settings: Settings, domain: str, obj: str) -> Path:
+    return settings.warehouse / "_prism" / "published" / domain / obj
+
+
+def published_versions(settings: Settings, domain: str, obj: str) -> list[dict[str, Any]]:
+    """Versions published from the UI, oldest first."""
+    folder = _published_dir(settings, domain, obj)
+    out = []
+    for path in folder.glob("v*.yaml"):
+        m = re.fullmatch(r"v(\d+)\.yaml", path.name)
+        if m:
+            meta_path = path.with_suffix(".json")
+            meta = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.exists() else {}
+            out.append({"version": int(m.group(1)), "path": path, **meta})
+    return sorted(out, key=lambda v: v["version"])
+
+
+def latest_published_path(settings: Settings, domain: str, obj: str) -> Path | None:
+    versions = published_versions(settings, domain, obj)
+    return versions[-1]["path"] if versions else None
+
+
+def published_objects(settings: Settings, domain: str) -> dict[str, Path]:
+    """Objects that exist only in the published store (onboarded from the UI), by name."""
+    root = settings.warehouse / "_prism" / "published" / domain
+    out = {}
+    if root.exists():
+        for folder in sorted(p for p in root.iterdir() if p.is_dir()):
+            path = latest_published_path(settings, domain, folder.name)
+            if path:
+                out[folder.name] = path
+    return out
+
+
+# Drafts ------------------------------------------------------------------------------------------
+
+def _drafts_dir(settings: Settings) -> Path:
+    path = settings.warehouse / "_prism" / "drafts"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def _write(settings: Settings, draft: dict[str, Any]) -> dict[str, Any]:
+    draft["updated"] = _now()
+    path = _drafts_dir(settings) / f"{draft['id']}.json"
+    path.write_text(json.dumps(draft, indent=2, default=str), encoding="utf-8")
+    return draft
+
+
+def get_draft(settings: Settings, draft_id: str) -> dict[str, Any]:
+    if not re.fullmatch(r"[0-9a-f]{12}", draft_id or ""):
+        raise LookupError(f"draft {draft_id!r} not found")
+    path = _drafts_dir(settings) / f"{draft_id}.json"
+    if not path.exists():
+        raise LookupError(f"draft {draft_id!r} not found")
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def list_drafts(settings: Settings, domain: str | None = None, obj: str | None = None,
+                open_only: bool = False) -> list[dict[str, Any]]:
+    drafts = [json.loads(p.read_text(encoding="utf-8")) for p in _drafts_dir(settings).glob("*.json")]
+    drafts = [d for d in drafts if (domain is None or d["domain"] == domain) and (obj is None or d["object"] == obj)]
+    if open_only:
+        drafts = [d for d in drafts if d["status"] in OPEN_STATES]
+    return sorted(drafts, key=lambda d: d["created"], reverse=True)
+
+
+def open_draft(settings: Settings, domain: str, obj: str) -> dict[str, Any] | None:
+    drafts = list_drafts(settings, domain, obj, open_only=True)
+    return drafts[0] if drafts else None
+
+
+def _validate(spec_data: dict[str, Any], published: ObjectSpec | None) -> dict[str, Any]:
+    from prism.core.catalog import preview_spec  # catalog imports this module; avoid a cycle at load time
+
+    return preview_spec(spec_data, published)
+
+
+def create_draft(settings: Settings, domain: str, obj: str, spec_data: dict[str, Any],
+                 published: ObjectSpec | None, *, source: str = "edit",
+                 source_event: str | None = None, extra: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Start a draft, or return the object's open draft: one open draft per object (D11)."""
+    with _lock:
+        existing = open_draft(settings, domain, obj)
+        if existing:
+            return existing
+        check = _validate(spec_data, published)
+        draft = {
+            "id": uuid.uuid4().hex[:12],
+            "kind": "object",
+            "domain": domain,
+            "object": obj,
+            "base_version": published.spec_version if published else None,
+            "spec": spec_data,
+            "status": DRAFT,
+            "source": source,
+            "source_event": source_event,
+            "valid": check["valid"],
+            "errors": check["errors"],
+            "change": check["change"],
+            "author": approver_name(),
+            "created": _now(),
+            "approved_by": None,
+            "approved_at": None,
+            "published_version": None,
+            "published_at": None,
+            **(extra or {}),
+        }
+        return _write(settings, draft)
+
+
+def save_draft(settings: Settings, draft_id: str, spec_data: dict[str, Any],
+               published: ObjectSpec | None) -> dict[str, Any]:
+    """Save edits. Saving an approved draft sends it back to draft: approval covers what was approved."""
+    with _lock:
+        draft = get_draft(settings, draft_id)
+        if draft["status"] not in OPEN_STATES:
+            raise LifecycleError(f"draft is {draft['status']}; start a new draft to edit again")
+        check = _validate(spec_data, published)
+        draft.update(spec=spec_data, valid=check["valid"], errors=check["errors"], change=check["change"],
+                     status=DRAFT, approved_by=None, approved_at=None)
+        return _write(settings, draft)
+
+
+def approve_draft(settings: Settings, draft_id: str, published: ObjectSpec | None, *,
+                  confirm_breaking: bool = False) -> dict[str, Any]:
+    with _lock:
+        draft = get_draft(settings, draft_id)
+        if draft["status"] != DRAFT:
+            raise LifecycleError(f"only a draft can be approved; this one is {draft['status']}")
+        check = _validate(draft["spec"], published)
+        if not check["valid"]:
+            raise LifecycleError("fix the validation errors before approving")
+        change = check["change"] or {"kind": "new"}
+        if change["kind"] == "none":
+            raise LifecycleError("nothing changed compared with the published spec")
+        if change["kind"] == "breaking" and not confirm_breaking:
+            raise LifecycleError("this is a breaking change: confirm it to approve")
+        draft.update(status=APPROVED, approved_by=approver_name(), approved_at=_now(), change=check["change"])
+        return _write(settings, draft)
+
+
+def publish_draft(settings: Settings, draft_id: str, published: ObjectSpec | None) -> dict[str, Any]:
+    """Write the approved spec as the next version and make it the live spec."""
+    with _lock:
+        draft = get_draft(settings, draft_id)
+        if draft["status"] != APPROVED:
+            raise LifecycleError("approve the draft before publishing")
+        if published is not None and draft["base_version"] != published.spec_version:
+            raise LifecycleError(
+                f"version {published.spec_version} was published after this draft started; start a new draft"
+            )
+        version = (published.spec_version + 1) if published else 1
+        try:
+            spec = ObjectSpec.model_validate({**draft["spec"], "spec_version": version})
+        except ValidationError as exc:  # validated at approval; guard anyway
+            raise LifecycleError(str(exc)) from exc
+        folder = _published_dir(settings, spec.domain, spec.object)
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / f"v{version}.yaml").write_text(dump_object_spec(spec), encoding="utf-8", newline="\n")
+        meta = {"approved_by": draft["approved_by"], "published_at": _now(), "draft_id": draft["id"],
+                "change": draft["change"]}
+        (folder / f"v{version}.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
+        if draft.get("source_event"):
+            Ledger(settings.warehouse).update_schema_event(
+                draft["source_event"], decision="accepted", resolved_in_version=version)
+        draft.update(status=PUBLISHED, published_version=version, published_at=meta["published_at"],
+                     spec=spec.model_dump(mode="json"))
+        return _write(settings, draft)
+
+
+def discard_draft(settings: Settings, draft_id: str) -> dict[str, Any]:
+    with _lock:
+        draft = get_draft(settings, draft_id)
+        if draft["status"] not in OPEN_STATES:
+            raise LifecycleError(f"draft is already {draft['status']}")
+        draft["status"] = DISCARDED
+        return _write(settings, draft)
+
+
+def load_published(path: Path) -> ObjectSpec:
+    return load_object_spec(path)

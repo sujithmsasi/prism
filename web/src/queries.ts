@@ -1,0 +1,49 @@
+// Server state through TanStack Query: one key per API resource, invalidated after runs and resets.
+import { QueryClient, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { api } from "./api";
+
+export const queryClient = new QueryClient({
+  defaultOptions: { queries: { staleTime: 5_000, retry: 1, refetchOnWindowFocus: false } },
+});
+
+const k = {
+  domains: ["domains"] as const,
+  health: ["health"] as const,
+  domain: (d: string) => ["domain", d] as const,
+  object: (d: string, o: string) => ["object", d, o] as const,
+  runs: (d: string, o: string) => ["object", d, o, "runs"] as const,
+  events: (d: string, o: string) => ["object", d, o, "events"] as const,
+  data: (d: string, o: string, layer: string) => ["object", d, o, "data", layer] as const,
+  samples: ["samples"] as const,
+};
+
+export const useDomains = () => useQuery({ queryKey: k.domains, queryFn: api.domains });
+export const useHealth = () => useQuery({ queryKey: k.health, queryFn: api.health });
+export const useDomain = (d: string) => useQuery({ queryKey: k.domain(d), queryFn: () => api.domain(d) });
+export const useObject = (d: string, o: string) => useQuery({ queryKey: k.object(d, o), queryFn: () => api.object(d, o) });
+export const useRuns = (d: string, o: string) => useQuery({ queryKey: k.runs(d, o), queryFn: () => api.runs(d, o) });
+export const useSchemaEvents = (d: string, o: string) =>
+  useQuery({ queryKey: k.events(d, o), queryFn: () => api.schemaEvents(d, o) });
+export const useSamples = () => useQuery({ queryKey: k.samples, queryFn: api.samples, staleTime: Infinity });
+export const useRunOptions = (d: string, o: string) =>
+  useQuery({ queryKey: ["object", d, o, "run-options"], queryFn: () => api.runOptions(d, o) });
+export const useData = (d: string, o: string, layer: string) =>
+  useQuery({ queryKey: k.data(d, o, layer), queryFn: () => api.data(d, o, layer) });
+
+function useInvalidateAll() {
+  const qc = useQueryClient();
+  return () => qc.invalidateQueries({ predicate: (q) => q.queryKey[0] !== "samples" });
+}
+
+export function useRunNow(d: string, o: string) {
+  const invalidate = useInvalidateAll();
+  return useMutation({
+    mutationFn: (sample: string | null) => api.runNow(d, o, sample),
+    onSettled: invalidate,
+  });
+}
+
+export function useReset() {
+  const invalidate = useInvalidateAll();
+  return useMutation({ mutationFn: api.reset, onSettled: invalidate });
+}

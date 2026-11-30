@@ -1,0 +1,229 @@
+"""FastAPI app. Thin: every route calls prism.core.catalog and nothing else."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from prism.core import catalog, onboard
+from prism.core.config import Settings, load_settings
+from prism.core.lifecycle import LifecycleError
+from prism.core.spec_io import json_schema
+
+
+class RunRequest(BaseModel):
+    sample: str | None = None  # a synthetic sample name, or "upload:<sample id>"
+    force: bool = False
+
+
+class OnboardRequest(BaseModel):
+    domain: str
+    system: str
+    object: str
+    sample_id: str
+
+
+class SpecPreviewRequest(BaseModel):
+    spec: dict[str, Any]
+    compare_to: str | None = None  # "<domain>/<object>" of the published spec to label the change against
+
+
+class DraftStart(BaseModel):
+    source_event: str | None = None
+
+
+class DraftSave(BaseModel):
+    spec: dict[str, Any]
+
+
+class DraftApprove(BaseModel):
+    confirm_breaking: bool = False
+
+
+def _not_found(exc: catalog.NotFound) -> HTTPException:
+    return HTTPException(status_code=404, detail=str(exc))
+
+
+def create_app(settings: Settings | None = None, web_dist: Path | None = None) -> FastAPI:
+    settings = settings or load_settings()
+    app = FastAPI(title="PRISM", version="0.1.0")
+
+    def obj(domain: str, name: str):
+        try:
+            return catalog.load_object(settings, domain, name)
+        except catalog.NotFound as exc:
+            raise _not_found(exc) from exc
+
+    @app.get("/api/health")
+    def health() -> dict[str, str]:
+        with catalog.engine_session(settings) as engine:
+            return {"status": "ok", "engine": engine.name}
+
+    @app.get("/api/domains")
+    def domains() -> list[dict[str, Any]]:
+        return catalog.list_domains(settings)
+
+    @app.get("/api/domains/{domain}")
+    def domain(domain: str) -> dict[str, Any]:
+        try:
+            return catalog.domain_overview(settings, domain)
+        except catalog.NotFound as exc:
+            raise _not_found(exc) from exc
+
+    @app.get("/api/objects/{domain}/{name}")
+    def object_detail(domain: str, name: str) -> dict[str, Any]:
+        try:
+            return catalog.object_detail(settings, domain, name)
+        except catalog.NotFound as exc:
+            raise _not_found(exc) from exc
+
+    @app.get("/api/objects/{domain}/{name}/runs")
+    def runs(domain: str, name: str) -> list[dict[str, Any]]:
+        return catalog.runs_for(settings, obj(domain, name))
+
+    @app.post("/api/objects/{domain}/{name}/runs")
+    def run_now(domain: str, name: str, req: RunRequest) -> dict[str, Any]:
+        spec = obj(domain, name)
+        try:
+            results = catalog.run_object(settings, spec, sample=req.sample, force=req.force)
+        except catalog.NotFound as exc:
+            raise _not_found(exc) from exc
+        except ValueError as exc:  # file name does not match the spec's pattern
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return {"results": results, "summary": catalog.object_summary(settings, spec)}
+
+    @app.get("/api/objects/{domain}/{name}/schema-events")
+    def schema_events(domain: str, name: str) -> list[dict[str, Any]]:
+        return catalog.schema_events_for(settings, obj(domain, name))
+
+    @app.get("/api/objects/{domain}/{name}/schema-events/{batch_id}/draft")
+    def schema_event_draft(domain: str, name: str, batch_id: str) -> dict[str, Any]:
+        spec = obj(domain, name)
+        event = next((e for e in catalog.schema_events_for(settings, spec) if e.get("batch_id") == batch_id), None)
+        if event is None:
+            raise HTTPException(status_code=404, detail=f"schema event {batch_id!r} not found")
+        return {"spec": catalog.draft_from_schema_event(settings, spec, event), "event": event}
+
+    @app.get("/api/objects/{domain}/{name}/data")
+    def data(domain: str, name: str, layer: str = "base", limit: int = catalog.PREVIEW_LIMIT) -> dict[str, Any]:
+        try:
+            return catalog.preview(settings, obj(domain, name), layer, limit)
+        except catalog.NotFound as exc:
+            raise _not_found(exc) from exc
+
+    def lifecycle_call(fn, *args, **kwargs) -> dict[str, Any]:
+        try:
+            return fn(settings, *args, **kwargs)
+        except catalog.NotFound as exc:
+            raise _not_found(exc) from exc
+        except LifecycleError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @app.post("/api/objects/{domain}/{name}/drafts")
+    def start_draft(domain: str, name: str, req: DraftStart) -> dict[str, Any]:
+        draft = lifecycle_call(catalog.start_draft, domain, name, req.source_event)
+        return lifecycle_call(catalog.get_draft, draft["id"])
+
+    @app.get("/api/drafts/{draft_id}")
+    def get_draft(draft_id: str) -> dict[str, Any]:
+        return lifecycle_call(catalog.get_draft, draft_id)
+
+    @app.put("/api/drafts/{draft_id}")
+    def save_draft(draft_id: str, req: DraftSave) -> dict[str, Any]:
+        return lifecycle_call(catalog.save_draft, draft_id, req.spec)
+
+    @app.post("/api/drafts/{draft_id}/approve")
+    def approve_draft(draft_id: str, req: DraftApprove) -> dict[str, Any]:
+        return lifecycle_call(catalog.approve_draft, draft_id, req.confirm_breaking)
+
+    @app.post("/api/drafts/{draft_id}/publish")
+    def publish_draft(draft_id: str) -> dict[str, Any]:
+        return lifecycle_call(catalog.publish_draft, draft_id)
+
+    @app.delete("/api/drafts/{draft_id}")
+    def discard_draft(draft_id: str) -> dict[str, Any]:
+        return lifecycle_call(catalog.discard_draft, draft_id)
+
+    @app.get("/api/objects/{domain}/{name}/run-options")
+    def run_options(domain: str, name: str) -> list[dict[str, str]]:
+        return catalog.run_options(settings, obj(domain, name))
+
+    @app.post("/api/samples/upload")
+    async def upload_sample(request: Request, filename: str) -> dict[str, Any]:
+        try:
+            return onboard.save_sample(settings, filename, await request.body())
+        except onboard.SampleError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.get("/api/samples/synthetic")
+    def synthetic_samples() -> list[dict[str, str]]:
+        return [{"name": k, "description": v} for k, v in onboard.SYNTHETIC_SAMPLES.items()]
+
+    @app.post("/api/samples/synthetic/{name}")
+    def synthetic_sample(name: str) -> dict[str, Any]:
+        try:
+            return onboard.synthetic_sample(settings, name)
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.get("/api/samples/{sample_id}/profile")
+    def profile(sample_id: str) -> dict[str, Any]:
+        try:
+            return catalog.profile_sample(settings, sample_id)
+        except catalog.NotFound as exc:
+            raise _not_found(exc) from exc
+        except onboard.SampleError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.get("/api/onboard/suggest")
+    def onboard_suggest(domain: str, system: str, sample_id: str) -> dict[str, str]:
+        return lifecycle_call(catalog.onboard_suggestions, domain, sample_id, system)
+
+    @app.post("/api/onboard")
+    def onboard_start(req: OnboardRequest) -> dict[str, Any]:
+        try:
+            draft = lifecycle_call(catalog.onboard_draft, req.domain, req.system, req.object, req.sample_id)
+        except onboard.SampleError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return lifecycle_call(catalog.get_draft, draft["id"])
+
+    @app.get("/api/samples")
+    def samples() -> list[dict[str, str]]:
+        return [{"name": k, "description": v} for k, v in catalog.SAMPLES.items()]
+
+    @app.post("/api/spec/preview")
+    def spec_preview(req: SpecPreviewRequest) -> dict[str, Any]:
+        published = None
+        if req.compare_to:
+            domain, _, name = req.compare_to.partition("/")
+            published = obj(domain, name)
+        return catalog.preview_spec(req.spec, published)
+
+    @app.get("/api/spec-schema")
+    def spec_schema() -> dict[str, Any]:
+        return json_schema()
+
+    @app.post("/api/local/reset")
+    def reset() -> dict[str, str]:
+        try:
+            catalog.reset_local_data(settings)
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        return {"status": "reset"}
+
+    dist = web_dist or settings.root / "web" / "dist"
+    if (dist / "index.html").exists():
+        app.mount("/assets", StaticFiles(directory=dist / "assets"), name="assets")
+
+        @app.get("/{path:path}", include_in_schema=False)
+        def spa(path: str) -> FileResponse:
+            if path.startswith("api/"):
+                raise HTTPException(status_code=404, detail="not found")
+            return FileResponse(dist / "index.html")
+
+    return app

@@ -1,0 +1,62 @@
+import { ArrowRight, Database, FileText, Layers, Table2 } from "lucide-react";
+import type { RunBrief } from "@/api";
+import { cn } from "@/lib/utils";
+
+// Landing file -> staging -> datalake -> base for the latest run that read a file.
+export function PipelineStrip({ run }: { run: RunBrief | null }) {
+  const rows = run?.rows ?? {};
+  const stopped = run && !["succeeded", "skipped_already_loaded"].includes(run.status);
+  const steps = [
+    { name: "Landing file", icon: FileText, value: rows.file },
+    { name: "Staging", icon: Layers, value: rows.staging },
+    { name: "Datalake", icon: Database, value: rows.datalake },
+    {
+      name: "Base",
+      icon: Table2,
+      value: rows.base_total,
+      detail:
+        rows.base_inserted != null
+          ? `+${rows.base_inserted} new · ${rows.base_updated} updated · ${rows.base_skipped} skipped`
+          : undefined,
+    },
+  ];
+  const reached = steps.filter((s) => s.value != null).length;
+  return (
+    <ol className="grid grid-cols-2 gap-3 md:grid-cols-4" aria-label="Latest run by layer">
+      {steps.map((s, i) => {
+        const state = s.value != null ? "done" : stopped && i === reached ? "stopped" : "idle";
+        const Icon = s.icon;
+        return (
+          <li
+            key={s.name}
+            className={cn(
+              "stage relative rounded-xl border bg-card p-4 shadow-xs",
+              state === "done" && "stage-done",
+              state === "stopped" && "stage-stopped border-danger/40",
+              state === "idle" && "stage-idle opacity-60",
+            )}
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-medium text-muted-foreground">{s.name}</span>
+              <span
+                className={cn(
+                  "grid size-7 place-items-center rounded-md [&_svg]:size-3.5",
+                  state === "done" ? "bg-success-soft text-success" : state === "stopped" ? "bg-danger-soft text-danger" : "bg-muted text-muted-foreground",
+                )}
+              >
+                <Icon />
+              </span>
+            </div>
+            <div className={cn("mt-1 text-xl font-semibold tabular-nums", state === "stopped" && "text-base text-danger")}>
+              {s.value != null ? `${s.value.toLocaleString()} rows` : state === "stopped" ? "Stopped before" : "—"}
+            </div>
+            <div className="mt-0.5 h-4 text-xs text-muted-foreground">{s.detail}</div>
+            {i < steps.length - 1 && (
+              <ArrowRight className="absolute -right-3 top-1/2 z-10 hidden size-4 -translate-y-1/2 rounded-full bg-background text-muted-foreground md:block" />
+            )}
+          </li>
+        );
+      })}
+    </ol>
+  );
+}

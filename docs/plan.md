@@ -186,6 +186,7 @@ Each week ends at a gate; week 2 starts only when the CLI run reconciles. The UI
 - [ ] Core job runner for long steps
 - [ ] FastAPI routes: the read routes, plus domain and source drafts, approve, publish, jobs
 - [ ] React app shell; domain home; object page (read-only); domain and source system forms
+- [x] Demo slice ahead of the metadata database: app shell, domain home, object page (spec, runs, tests, schema changes, data), Run now with synthetic samples, spec editor preview with live YAML, field errors and change label (D22 to D25)
 
 ### Week 3: Spec editor and onboarding without AI (gate: the clean fixture is onboarded, published and run from the UI with no hand-written YAML)
 - [ ] FastAPI routes: samples, profile, object drafts, YAML, diff, runs

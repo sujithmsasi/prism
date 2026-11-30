@@ -81,12 +81,46 @@ Why: the metadata database arrives in week 2; the ledger records keep the same f
 A schema change stops the load before staging (`stop_and_flag`). Failed generated tests at staging stop the load before datalake. Business tests with `status: to_confirm` (the payout-balance rule) report `warn` instead of failing the run. Timestamps convert to UTC using the column named in `time_zone_from`.
 Why: bad rows should never reach the lake, and a rule nobody has confirmed should not block loads.
 
+## D22. First UI slice: one local server, few web dependencies
+`python -m prism serve` starts FastAPI on 127.0.0.1:8000 and serves the built React app from `web/dist` on the same port, so the demo is one command after a build. The UI uses hash routes so FastAPI needs no routing rules. Dependencies added: Python `fastapi`, `uvicorn` (and `httpx` for tests); web `react`, `react-dom`, `vite`, `@vitejs/plugin-react`, `typescript`, and for tests `vitest`, `jsdom`, `@testing-library/react`, `@testing-library/dom`. Tailwind, shadcn/ui, TanStack Query, React Flow and Monaco are not added yet: plain CSS, a small fetch hook and a `<pre>` YAML view cover the slice.
+Why: the person needed a visual demo quickly on a Windows laptop with no Docker; every library left out is one less thing to install and approve.
+Revisit when: the form editor grows (week 3); add the planned libraries then, with approval.
+
+## D23. Until the metadata database exists, the UI reads files and the ledger through core
+`prism/core/catalog.py` lists domains and objects from `specs/`, runs, test results and schema events from the ledger (D20), and table previews from the engine. FastAPI only calls it. Run now runs synchronously behind a lock (no job runner yet); it can land one of the four synthetic samples first, so the demo can be clicked through. `POST /api/local/reset` deletes `landing/` and `warehouse/` only when both sit inside the repo folder.
+Why: the UI should not wait for week 2; the catalog functions keep the same shape when they move onto the database.
+Revisit: week 2 swaps the ledger for the database tables and Run now for a job.
+
+## D24. Spec editor preview before the spec lifecycle
+Edit spec opens a form (basics, source, column grid, key order, base, tests). Every change is sent to `POST /api/spec/preview`; core validates it with the Pydantic models and returns the canonical YAML, errors with field paths, and a change label against the published spec (`classify_change`, a first cut of D16). Nothing is saved: Save draft, Approve and Publish stay disabled until the draft, approve and publish lifecycle exists. A flagged schema change opens the editor with the new columns added as optional strings, named by a rule (snake_case of the header).
+Why: it shows the form-to-YAML flow and core-only validation (D10) now, without inventing storage that week 2 replaces.
+
+## D25. API types are hand-written for now
+`web/src/api.ts` declares the response types by hand. D10 says they come from the OpenAPI schema through `openapi-typescript`, which still needs approval as a dependency.
+Revisit: generate them once `openapi-typescript` is approved.
+
+## D26. Enterprise look: Tailwind, shadcn/ui, TanStack Query and Table
+The person approved the plan's UI libraries and asked for an enterprise look. Added: `tailwindcss` with `@tailwindcss/vite` (v4), shadcn/ui components copied into `web/src/components/ui` (with `class-variance-authority`, `clsx`, `tailwind-merge` and the Radix primitives `react-slot`, `react-tabs`, `react-select`, `react-dropdown-menu`), `lucide-react` icons, `@tanstack/react-query` for server state, `@tanstack/react-table` for the data preview, and `@types/node` for the Vite config. The app has a sidebar shell, breadcrumbs, light, dark and system themes, KPI cards and status badges. React Hook Form, React Flow, Monaco and openapi-typescript come with the week 3 editor and lineage work.
+Why: a consistent design system makes the demo read as a product, and these are the libraries the plan already chose. The Tailwind and Rollup native binaries for Windows are in `package-lock.json`, so `npm ci` works there.
+Also: engine sessions, runs and resets now take turns behind one lock, because parallel UI requests on a fresh warehouse raced to create the SQLite catalog.
+
+## D27. Spec lifecycle with a local store for the demo
+Save, approve, publish and discard work from the spec editor. Drafts are JSON files under `warehouse/_prism/drafts/`; a published version is written to `warehouse/_prism/published/<domain>/<object>/v<N>.yaml` (plus who approved it and the change label) and becomes the live spec. The repo's `specs/` file stays the baseline (version 1). One open draft per object; editing an approved draft sends it back to draft; an unchanged draft cannot be approved; a breaking change needs a confirmation tick; publishing a draft started from a schema change marks that event accepted. The approver name comes from `PRISM_APPROVER` (default "local user"). Iceberg tables gain new spec columns by schema evolution (`union_by_name`), so a re-run after publishing loads the file that was flagged.
+Why: the person needs an end-to-end demo within a day on a Windows laptop. Writing into `specs/` or committing to the person's working branch (`local_git`, D12) would change their checkout during rehearsals; the local store needs no Git or database, and "Reset local data" returns to the committed baseline.
+Revisit: week 2 moves drafts and versions into the metadata database and adds `local_git` and `github_pr` approval as the plan describes.
+
+## D28. Onboarding wizard without AI
+Onboard a source object: pick the source system, upload a CSV (or use the synthetic payout sample from `data/synthetic/payouts.py`), see the profile, name the object, and generate a draft spec that opens in the spec editor; approve and publish make it version 1, and Run now lands the uploaded sample. Core profiles with the same parser staging uses (types, blanks, distinct counts, examples, a currency pattern) and picks the smallest set of filled, unique columns as the key. Uploads are CSV only, UTF-8, at most 20 MB, stored under `warehouse/_prism/samples/` and sent as the raw request body, so no multipart dependency is needed. Run now offers only the samples whose file names match the object's file pattern.
+Why: it completes the plan's demo story (onboard, review, publish, run) without the agent; the agent can later replace the rule-based drafter behind the same draft.
+Revisit: the size limit and how long samples are kept (open question); profile on more rows than the first 5,000 when files grow.
+Two-file demo: `data/demo/payouts_v1.csv` and `payouts_v2_new_column.csv` are committed synthetic files (a test checks they match `data/synthetic/payouts.py`), and the object page has "Upload file and run" so a new delivery can be uploaded and run in one step.
+
 ## Open
 - Where Spark runs (Docker or a cloud sandbox); the Spark/SDP engine follows the local engine (D19)
 - LLM provider on this machine (Anthropic API or Bedrock)
 - Key for base: null-safe key chosen (D18); confirm on the first realistic sample
 - Payout-balance rule: confirm on the first realistic sample
-- Editor dependencies: React Hook Form, TanStack Table, openapi-typescript (approve before adding)
+- Editor dependencies: approved; Tailwind, shadcn/ui, TanStack Query and TanStack Table are in (D26); React Hook Form, React Flow, Monaco and openapi-typescript come with week 3
 - Raw YAML editing in the UI: read-only preview for now
 - Approver identity with no logins: display name from an env var
 - Sample upload size limit, and how long samples are kept
