@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { ArrowLeft, Check, ExternalLink, FileSpreadsheet, KeyRound, Plug, Rocket, ScanSearch, Shapes, ShieldCheck, Sparkles, Upload, Wand2 } from "lucide-react";
 import { api, type AiStatus, type Profile, type SourceSystem, type SourceType } from "@/api";
 import { ConnectorIcon, connectorLabel } from "@/components/health";
+import { AddDatabaseSource } from "./DatabaseSource";
 import { Callout, ErrorState, Mono, PageHeader, PageSkeleton, StatCard } from "@/components/page";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -403,17 +404,19 @@ export function SourceTypeStep({ domain, types, error }: { domain: string; types
   );
 }
 
-function JdbcOnboarding({ domain }: { domain: string }) {
+export function JdbcOnboarding({ domain }: { domain: string }) {
   const dom = useDomain(domain);
+  const [adding, setAdding] = useState<boolean | null>(null);
   if (dom.error) return <ErrorState error={dom.error} />;
   if (!dom.data) return <PageSkeleton />;
   const systems = dom.data.source_systems.filter((s) => s.connector === "jdbc");
+  const showForm = adding ?? systems.length === 0;
   return (
     <div className="space-y-6">
       <PageHeader
         eyebrow={<>Onboard a source object · {domain}</>}
         title="Onboard database tables"
-        description="Database tables are imported from the source system: connect it, list its tables, pick the ones you want, and PRISM drafts a spec for each."
+        description="Database tables are imported from their source system: connect it (database type, server and sign-in), list its tables, pick the ones you want, and PRISM drafts a spec for each."
       />
       <Stepper at={1} />
       <ChangeType domain={domain} label="JDBC" />
@@ -421,7 +424,7 @@ function JdbcOnboarding({ domain }: { domain: string }) {
         <CardHeader>
           <div>
             <CardTitle>2. Pick the database</CardTitle>
-            <CardDescription>Open its Connection and tables tab to connect, list tables and import them.</CardDescription>
+            <CardDescription>Open an existing database source to import its tables, or add a new one below.</CardDescription>
           </div>
         </CardHeader>
         <CardContent className="space-y-2">
@@ -431,17 +434,20 @@ function JdbcOnboarding({ domain }: { domain: string }) {
               <span className="font-mono text-sm">{s.name}</span>
               <span className="truncate text-xs text-muted-foreground">{s.description}</span>
               <span className="ml-auto inline-flex items-center gap-1 text-sm font-medium text-primary">
-                Connection and tables <ExternalLink className="size-3.5" />
+                Import tables <ExternalLink className="size-3.5" />
               </span>
             </a>
           ))}
-          {systems.length === 0 && (
-            <Callout tone="info" icon={<Plug />} title="This domain has no database source yet" action={<a href={href.domain(domain)}>Open the domain</a>}>
-              Add one with "Add database source" on the domain page, then import its tables.
-            </Callout>
+          {systems.length === 0 && <p className="text-sm text-muted-foreground">This domain has no database source yet.</p>}
+          {!showForm && (
+            <Button variant="outline" size="sm" onClick={() => setAdding(true)}>
+              <Plug /> Add a new database source
+            </Button>
           )}
         </CardContent>
       </Card>
+      {/* The same form as "Add database source" on the domain page: type, server, sign-in, test (D55). */}
+      {showForm && <AddDatabaseSource domain={domain} onClose={() => setAdding(false)} />}
     </div>
   );
 }

@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { SourceType } from "../api";
-import { ConnectorOnboarding, SourceTypeStep } from "./OnboardWizard";
+import { ConnectorOnboarding, JdbcOnboarding, SourceTypeStep } from "./OnboardWizard";
 
 afterEach(() => {
   cleanup();
@@ -104,5 +104,38 @@ describe("Connection details form", () => {
     expect((calls.find((c) => c.url.endsWith("/api/onboard/connector"))?.body as { source: unknown }).source).toEqual({
       sobject: "Account", flow_name: "sf-account", api: "appflow",
     });
+  });
+});
+
+describe("JDBC on the source type step", () => {
+  const mount = (systems: unknown[]) => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/api/domains/fin")) {
+        return new Response(JSON.stringify({ domain: "fin", owner: "o", objects: [], source_systems: systems }));
+      }
+      return new Response(JSON.stringify([]));
+    });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <JdbcOnboarding domain="fin" />
+      </QueryClientProvider>,
+    );
+  };
+
+  it("opens the Add database source form when the domain has no database", async () => {
+    mount([]);
+    expect(await screen.findByText("Add a database source")).toBeTruthy();
+    expect(screen.getByLabelText("System name")).toBeTruthy();
+  });
+
+  it("links existing databases to their tables and offers the form on request", async () => {
+    mount([{ name: "erp_db", connector: "jdbc", connection_ref: "PRISM_ERP_DB_URL" }]);
+    const link = (await screen.findByText("erp_db")).closest("a");
+    expect(link?.getAttribute("href")).toBe("#/domains/fin/sources/erp_db/database");
+    expect(screen.queryByText("Add a database source")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /Add a new database source/ }));
+    expect(screen.getByText("Add a database source")).toBeTruthy();
   });
 });
