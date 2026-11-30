@@ -29,13 +29,44 @@ if (-not $Jar) {
     if ($j) { $Jar = $j.FullName }
 }
 
+function Get-JavaMajor([string]$JavaExe) {
+    # "java -version" writes to stderr: openjdk version "17.0.13" / java version "1.8.0_402"
+    $text = (& $JavaExe -version 2>&1 | Out-String)
+    if ($text -match 'version "(\d+)(?:\.(\d+))?') {
+        if ([int]$Matches[1] -eq 1) { return [int]$Matches[2] }
+        return [int]$Matches[1]
+    }
+    return $null
+}
+
+# A JAVA_HOME already set to Java 17+ also works when nothing is under $Tools
+if (-not $Jdk -and $env:JAVA_HOME -and (Test-Path (Join-Path $env:JAVA_HOME "bin\java.exe"))) {
+    $m = Get-JavaMajor (Join-Path $env:JAVA_HOME "bin\java.exe")
+    if ($m -ge 17) { $Jdk = $env:JAVA_HOME }
+}
+
 $ok = $true
 if ($Jdk -and (Test-Path (Join-Path $Jdk "bin\java.exe"))) {
-    $env:JAVA_HOME = $Jdk
-    $env:Path = (Join-Path $Jdk "bin") + ";" + $env:Path
-    Write-Host "JAVA_HOME   = $Jdk"
+    $major = Get-JavaMajor (Join-Path $Jdk "bin\java.exe")
+    if ($major -and $major -lt 17) {
+        Write-Host "$Jdk is Java $major; Spark 4.1 needs Java 17 or later" -ForegroundColor Yellow
+        $ok = $false
+    } else {
+        $env:JAVA_HOME = $Jdk
+        # JAVA_HOME\bin goes first, ahead of any system Java (for example a Java 11 install), for this window only
+        $jbin = Join-Path $Jdk "bin"
+        $env:Path = (@($jbin) + ($env:Path -split ";" | Where-Object { $_ -and ($_.TrimEnd("\") -ne $jbin.TrimEnd("\")) })) -join ";"
+        Write-Host "JAVA_HOME   = $Jdk (Java $major, first on PATH for this window)"
+    }
 } else {
-    Write-Host "Java 17 JDK not found under $Tools (expected a folder like jdk-17.0.x+y with bin\java.exe)" -ForegroundColor Yellow
+    $sys = Get-Command java -ErrorAction SilentlyContinue
+    if ($sys) {
+        $m = Get-JavaMajor $sys.Source
+        Write-Host "Only Java $m found ($($sys.Source)). Spark 4.1 needs Java 17 or later." -ForegroundColor Yellow
+    } else {
+        Write-Host "No Java found." -ForegroundColor Yellow
+    }
+    Write-Host "Unzip a Java 17 JDK (Temurin 17, Windows x64, .zip) into $Tools so there is a folder like jdk-17.0.x+y\bin\java.exe, then run this script again. The system Java can stay installed." -ForegroundColor Yellow
     $ok = $false
 }
 if (Test-Path (Join-Path $Hadoop "bin\winutils.exe")) {

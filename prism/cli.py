@@ -198,8 +198,11 @@ def cmd_engines(args, settings: Settings) -> int:
         print(f"{mark} {e['value']:6} {e['label']}{'  (default)' if e['default'] else ''}")
         if extra:
             print(f"       {extra}")
+    import shutil
+
     for var in ("JAVA_HOME", "HADOOP_HOME", "PRISM_SPARK_JARS"):
         print(f"   {var} = {os.environ.get(var) or '(not set)'}")
+    print(f"   java on PATH = {shutil.which('java') or '(none)'}")
     if args.start:
         from prism.engine.spark_iceberg import get_session
 

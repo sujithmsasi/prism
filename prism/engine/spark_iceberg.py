@@ -65,14 +65,34 @@ class SparkUnavailable(RuntimeError):
 
 # Availability --------------------------------------------------------------------------------------
 
-def _java_binary() -> str | None:
+def _java_home_binary() -> str | None:
     home = os.environ.get("JAVA_HOME")
     if home:
         for name in ("java.exe", "java"):
             candidate = Path(home) / "bin" / name
             if candidate.exists():
                 return str(candidate)
-    return shutil.which("java")
+    return None
+
+
+def _java_binary() -> str | None:
+    """The java Spark will start: JAVA_HOME's when it is set (spark-submit prefers it), else the first on PATH."""
+    return _java_home_binary() or shutil.which("java")
+
+
+def use_java_home_first() -> None:
+    """Put JAVA_HOME\\bin first on this process's PATH, so nothing Spark starts picks an older system java."""
+    java = _java_home_binary()
+    if not java:
+        return
+    bin_dir = str(Path(java).parent)
+    parts = os.environ.get("PATH", "").split(os.pathsep)
+    if not parts or os.path.normcase(parts[0]) != os.path.normcase(bin_dir):
+        os.environ["PATH"] = os.pathsep.join([bin_dir, *[p for p in parts if os.path.normcase(p) != os.path.normcase(bin_dir)]])
+
+
+JDK_HINT = ("Unzip a Java 17 JDK (Temurin 17, .zip) into %USERPROFILE%\\tools and run . .\\scripts\\spark-env.ps1 "
+            "in this terminal to set JAVA_HOME; the system Java can stay as it is (docs/spark-local-setup.md)")
 
 
 def java_major(java: str) -> int | None:
@@ -106,14 +126,25 @@ def spark_status(settings: Settings | None = None) -> dict[str, Any]:
         status["pyspark"] = "unknown"
     java = _java_binary()
     if not java:
-        status["reason"] = ("Java not found. Unzip a Java 17 JDK and set JAVA_HOME for this terminal "
-                            "(docs/spark-local-setup.md)")
+        status["reason"] = f"Java not found. {JDK_HINT}"
         return status
     major = java_major(java)
     status["java"] = major
+    from_home = _java_home_binary() is not None
     if major is not None and major < MIN_JAVA:
-        status["reason"] = f"Java {major} found at {java}; Spark 4 needs Java {MIN_JAVA} or later"
+        if from_home:
+            status["reason"] = (f"JAVA_HOME points to Java {major} ({os.environ.get('JAVA_HOME')}); Spark 4.1 needs "
+                                f"Java {MIN_JAVA} or later. {JDK_HINT}")
+        else:
+            status["reason"] = (f"Only Java {major} found ({java}, on PATH; JAVA_HOME is not set). Spark 4.1 needs "
+                                f"Java {MIN_JAVA} or later. {JDK_HINT}")
         return status
+    path_java = shutil.which("java")
+    if from_home and path_java and os.path.normcase(path_java) != os.path.normcase(java):
+        path_major = java_major(path_java)
+        if path_major is not None and path_major < MIN_JAVA:
+            status["note"] = (f"java on PATH is Java {path_major} ({path_java}); Spark uses JAVA_HOME "
+                              f"(Java {major}) and puts it first on PATH for this server")
     if os.name == "nt":
         hadoop = os.environ.get("HADOOP_HOME")
         if not hadoop or not (Path(hadoop) / "bin" / "winutils.exe").exists():
@@ -213,6 +244,7 @@ def get_session(settings: Settings):
             raise SparkUnavailable(status["reason"])
         os.environ.setdefault("PYSPARK_PYTHON", sys.executable)
         os.environ.setdefault("PYSPARK_DRIVER_PYTHON", sys.executable)
+        use_java_home_first()
         from pyspark.sql import SparkSession
 
         spark_warehouse(settings).mkdir(parents=True, exist_ok=True)

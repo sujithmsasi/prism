@@ -17,7 +17,7 @@ Notes:
 
 - Use folders without spaces (`%USERPROFILE%\tools` is fine when the user name has no spaces; otherwise use something like `D:\tools`).
 - `winutils.exe` and `hadoop.dll` are what Hadoop's local file system needs on Windows to write files; without them Spark fails with "HADOOP_HOME and hadoop.home.dir are unset" or an `UnsatisfiedLinkError`. If a security policy blocks community binaries, keep the local engine for the demo and run Spark in Glue or EMR (the production path, D47).
-- PySpark 4.1 needs Python 3.10 or later and Java 17 or later.
+- PySpark 4.1 needs Python 3.10 or later and Java 17 or later. A system Java 11 (`java -version` says 11) can stay installed: the portable JDK 17 is used through `JAVA_HOME`, put first on `PATH` for the window, and `prism engines` shows both.
 
 ## Every new terminal
 
@@ -56,7 +56,9 @@ Then start the app from the same window (`python -m prism serve`), so the server
 | --- | --- |
 | `Java not found` in `prism engines` or on the Engine menu | `JAVA_HOME` is not set in this window: dot-source `spark-env.ps1` again |
 | `winutils.exe not found` | put `winutils.exe` and `hadoop.dll` in `%HADOOP_HOME%\bin` |
-| `Java 11 found ...; Spark 4 needs Java 17` | another Java is first on `PATH`; `spark-env.ps1` puts the JDK first |
+| `Only Java 11 found ...; Spark 4.1 needs Java 17` | only a system Java 11 (for example Zulu 11) is installed: unzip the Temurin 17 JDK into `%USERPROFILE%\tools` and dot-source `spark-env.ps1`. The system Java can stay; nothing is uninstalled |
+| `JAVA_HOME points to Java 11` | `JAVA_HOME` is set (often by the Java 11 installer) to the old Java: dot-source `spark-env.ps1`, which sets it to the JDK 17 for this window |
+| `Note: java on PATH is Java 11` (Spark still ok) | harmless: Spark uses `JAVA_HOME`, and `spark-env.ps1` and the server put `JAVA_HOME\bin` first on `PATH` |
 | The first run hangs, then fails on `iceberg-spark-runtime` | Maven Central is blocked: download the jar and set `PRISM_SPARK_JARS` |
 | `Failed to delete ... spark-...` warnings when the server stops | harmless on Windows (temp files still open); delete `%TEMP%\spark-*` later |
 | `Python worker failed to connect back` | `PYSPARK_PYTHON` points elsewhere: run `spark-env.ps1` with the venv active |

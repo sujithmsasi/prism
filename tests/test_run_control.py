@@ -2,6 +2,8 @@
 
 from datetime import date, datetime, timedelta, timezone
 
+import os
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -111,6 +113,47 @@ def test_spark_without_java_says_what_to_install(settings, no_java):
     options = {o["value"]: o for o in catalog.engine_options(settings)}
     assert options["local"]["available"] and options["local"]["default"]
     assert not options["spark"]["available"] and "JAVA_HOME" in options["spark"]["reason"]
+
+
+def _fake_java(folder, major):
+    """A java that only answers -version, like the org laptop's Zulu 11 or a portable Temurin 17."""
+    bin_dir = folder / "bin"
+    bin_dir.mkdir(parents=True)
+    java = bin_dir / "java"
+    java.write_text(f'#!/bin/sh\necho \'openjdk version "{major}.0.21" 2023-10-17 LTS\' >&2\n', encoding="utf-8")
+    java.chmod(0o755)
+    return folder
+
+
+@pytest.fixture
+def pyspark_present(monkeypatch):
+    monkeypatch.setattr(spark_iceberg.importlib.util, "find_spec", lambda name: object())
+    monkeypatch.setattr(spark_iceberg.os, "name", "posix")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="fake java is a shell script")
+def test_only_java_11_on_path_says_spark_needs_17(settings, tmp_path, monkeypatch, pyspark_present):
+    old = _fake_java(tmp_path / "zulu11", 11)
+    monkeypatch.delenv("JAVA_HOME", raising=False)
+    monkeypatch.setenv("PATH", str(old / "bin"))
+    reason = spark_iceberg.spark_status(settings)["reason"]
+    assert reason.startswith("Only Java 11 found") and "needs Java 17" in reason and "spark-env.ps1" in reason
+    monkeypatch.setenv("JAVA_HOME", str(old))
+    assert spark_iceberg.spark_status(settings)["reason"].startswith("JAVA_HOME points to Java 11")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="fake java is a shell script")
+def test_java_home_17_wins_over_an_older_java_first_on_path(settings, tmp_path, monkeypatch, pyspark_present):
+    old, jdk = _fake_java(tmp_path / "zulu11", 11), _fake_java(tmp_path / "jdk-17", 17)
+    monkeypatch.setenv("JAVA_HOME", str(jdk))
+    monkeypatch.setenv("PATH", os.pathsep.join([str(old / "bin"), "/usr/bin"]))
+    status = spark_iceberg.spark_status(settings)
+    assert status["available"] and status["java"] == 17
+    assert "java on PATH is Java 11" in status["note"]
+    spec_option = {o["value"]: o for o in catalog.engine_options(settings)}["spark"]
+    assert "Note: java on PATH is Java 11" in spec_option["detail"]
+    spark_iceberg.use_java_home_first()
+    assert os.environ["PATH"].split(os.pathsep)[:2] == [str(jdk / "bin"), str(old / "bin")]
 
 
 def test_spark_without_pyspark(settings, monkeypatch):
