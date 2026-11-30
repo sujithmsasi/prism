@@ -217,6 +217,18 @@ def test_existing_jdbc_object_runs_full_then_incremental(settings, sample):
     assert catalog.preview(settings, spec, "base")["total"] == 42
 
 
+def test_reprocess_of_an_incremental_object_re_reads_the_table(settings, sample):
+    """Reprocess (force) after "no rows changed" reads the whole table again; base does not double."""
+    spec = catalog.load_object(settings, DOMAIN, "vendor_invoice")
+    assert catalog.run_object(settings, spec, sample="extract")[0]["status"] == "succeeded"
+    assert catalog.run_object(settings, spec)[0]["status"] == "skipped_already_loaded"
+    again = catalog.run_object(settings, spec, sample="extract", force=True)[0]
+    assert again["status"] == "succeeded", again["message"]
+    assert again["extract"]["mode"] == "full" and again["rows"]["file"] == 40
+    assert again["rows"]["base_inserted"] == 0
+    assert catalog.preview(settings, spec, "base")["total"] == 40
+
+
 def test_full_load_reference_table_skips_unchanged_snapshot(settings, sample):
     spec = catalog.load_object(settings, DOMAIN, "currency")
     assert [o["value"] for o in catalog.run_options(settings, spec)] == ["extract"]

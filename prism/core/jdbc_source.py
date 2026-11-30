@@ -396,7 +396,8 @@ def run_extract(settings: Settings, spec: ObjectSpec, engine, *, full: bool = Fa
     url = _require_url(settings, sys)
     wm_source = spec.column(src.watermark_column).source if src.watermark_column else None
     incremental = src.extract == "incremental" and wm_source is not None
-    since = None if (full or not incremental) else watermark(settings, spec)
+    # Reprocess (force) reads the whole table again, like Full re-extract; base MERGE skips unchanged rows.
+    since = None if (full or force or not incremental) else watermark(settings, spec)
     now = datetime.now(timezone.utc)
     target = (settings.landing / spec.domain / src.system / (src.source_schema or "default") / src.source_table
               / f"load_date={now.date().isoformat()}" / f"{src.source_table}_{now.strftime('%Y%m%dT%H%M%S%fZ')}.csv")
