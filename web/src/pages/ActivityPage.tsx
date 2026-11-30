@@ -34,7 +34,7 @@ function Target({ item }: { item: ActivityItem }) {
       </a>
     );
   }
-  if (item.domain && item.kind === "domain_created") {
+  if (item.domain && (item.kind === "domain_created" || item.kind === "domain_updated")) {
     return (
       <a href={href.domain(item.domain)} className="font-mono text-xs">
         {item.domain}

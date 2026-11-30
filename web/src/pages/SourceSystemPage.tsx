@@ -128,7 +128,7 @@ function columnsFor(connector: string, domain: string): ColumnDef<ObjectSummary>
           </div>
         ),
     },
-    { id: "rows", header: "Rows", accessorFn: (o) => o.base_rows, cell: (i) => <span className="tabular-nums">{(i.getValue() as number).toLocaleString()}</span> },
+    { id: "rows", header: "Rows", accessorFn: (o) => o.datalake_rows ?? 0, cell: (i) => <span className="tabular-nums">{(i.getValue() as number).toLocaleString()}</span> },
     { id: "tests", header: "Tests", accessorFn: (o) => o.tests.passed, cell: ({ row }) => <TestsCell t={row.original.tests} /> },
     {
       id: "alerts",

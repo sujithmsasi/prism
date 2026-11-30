@@ -38,18 +38,14 @@ import {
 import { useDomains, useHealth, useLlmStatus, useSidebar } from "@/queries";
 import { href, routeDomain, type Route } from "@/router";
 import { useTheme, type Theme } from "@/theme";
+import { PrismLogo } from "@/components/Logo";
 
 export type Crumb = { label: ReactNode; href?: string };
 
 function Brand() {
   return (
     <a href="#/" className="flex items-center gap-2.5 px-2 hover:no-underline">
-      <span className="grid size-8 place-items-center rounded-lg bg-gradient-to-br from-primary to-violet-500 text-white shadow-sm">
-        <svg viewBox="0 0 24 24" className="size-4" fill="none" stroke="currentColor" strokeWidth="2.2" aria-hidden>
-          <path d="M12 3 3 19h18L12 3Z" strokeLinejoin="round" />
-          <path d="M12 3v16" strokeLinecap="round" opacity=".6" />
-        </svg>
-      </span>
+      <PrismLogo className="size-8 rounded-lg shadow-sm" />
       <span className="leading-tight">
         <span className="block text-sm font-semibold tracking-wide">PRISM</span>
         <span className="block text-[11px] text-muted-foreground">Data platform</span>

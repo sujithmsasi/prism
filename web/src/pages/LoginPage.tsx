@@ -2,6 +2,7 @@ import { useState, type FormEvent } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { ArrowRight, Boxes, KeyRound, Loader2, ShieldCheck, Sparkles, Workflow } from "lucide-react";
 import { BRAND } from "@/brand";
+import { PrismLogo } from "@/components/Logo";
 import { Button } from "@/components/ui/button";
 import { Input, Label } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
@@ -14,14 +15,7 @@ const FEATURES = [
 ];
 
 function BrandMark({ className }: { className?: string }) {
-  return (
-    <span className={cn("grid place-items-center rounded-xl bg-gradient-to-br from-primary to-violet-500 text-white shadow-sm", className)}>
-      <svg viewBox="0 0 24 24" className="size-1/2" fill="none" stroke="currentColor" strokeWidth="2.2" aria-hidden>
-        <path d="M12 3 3 19h18L12 3Z" strokeLinejoin="round" />
-        <path d="M12 3v16" strokeLinecap="round" opacity=".6" />
-      </svg>
-    </span>
-  );
+  return <PrismLogo className={cn("rounded-xl shadow-sm", className)} title={BRAND.name} />;
 }
 
 function UserChip({ user, selected, onPick }: { user: User; selected: boolean; onPick: () => void }) {
@@ -73,11 +67,11 @@ export function LoginPage() {
       <aside className="relative hidden overflow-hidden bg-gradient-to-br from-[#1e1b4b] via-[#312e81] to-[#4c1d95] p-12 text-white lg:flex lg:flex-col">
         <div className="pointer-events-none absolute -right-24 -top-24 size-96 rounded-full bg-violet-400/20 blur-3xl" />
         <div className="pointer-events-none absolute -bottom-32 -left-16 size-96 rounded-full bg-indigo-400/20 blur-3xl" />
-        <div className="relative flex items-center gap-3">
-          <BrandMark className="size-10" />
+        <div className="relative flex items-center gap-4">
+          <BrandMark className="size-14" />
           <div>
-            <div className="text-lg font-semibold tracking-wide">{BRAND.name}</div>
-            <div className="text-xs text-white/70">{BRAND.expansion}</div>
+            <div className="text-3xl font-semibold tracking-wide">{BRAND.name}</div>
+            <div className="text-base font-medium text-white/85">{BRAND.expansion}</div>
           </div>
         </div>
         <div className="relative mt-auto max-w-lg space-y-8">
@@ -106,10 +100,10 @@ export function LoginPage() {
       <main className="flex items-center justify-center px-4 py-10 sm:px-8">
         <div className="w-full max-w-md space-y-7">
           <div className="flex items-center gap-3 lg:hidden">
-            <BrandMark className="size-9" />
+            <BrandMark className="size-12" />
             <span className="leading-tight">
-              <span className="block text-lg font-semibold">{BRAND.name}</span>
-              <span className="block text-xs text-muted-foreground">{BRAND.expansion}</span>
+              <span className="block text-2xl font-semibold">{BRAND.name}</span>
+              <span className="block text-sm font-medium text-muted-foreground">{BRAND.expansion}</span>
             </span>
           </div>
           <div className="space-y-1.5">

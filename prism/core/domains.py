@@ -14,7 +14,12 @@ from pydantic import ValidationError
 
 from prism.core import activity, catalog, domain_store, lifecycle, navigation
 from prism.core.config import Settings
-from prism.core.spec import CONNECTION_CONNECTORS, LANDING_CONNECTORS, DomainSpec, method_only_name
+from prism.core.spec import (
+    CONNECTION_CONNECTORS,
+    LANDING_CONNECTORS,
+    DomainSpec,
+    method_only_name,
+)
 
 
 class DomainError(ValueError):
@@ -80,6 +85,46 @@ def create(settings: Settings, data: dict[str, Any], actor: str | None = None) -
     (folder / f"{spec.domain}.yaml").write_text(header + result["yaml"], encoding="utf-8", newline="\n")
     activity.record(settings, "domain_created", actor, f"Created domain {spec.domain}", domain=spec.domain)
     return {**spec.model_dump(mode="json"), "origin": "local"}
+
+
+EDITABLE = ("owner", "description", "steward", "classification", "tags")
+
+
+def update(settings: Settings, domain: str, data: dict[str, Any], actor: str | None = None) -> dict[str, Any]:
+    """Edit a domain's details (D77). A domain created in the UI is rewritten in the local store; a repo domain keeps
+    its _domain.yaml and the edit is kept in this workspace (local overrides, like D76) until Reset local data.
+    Source systems are added, renamed and deleted with their own actions."""
+    origin = domain_store.origin(settings, domain)
+    if origin is None:
+        raise catalog.NotFound(f"domain {domain!r} not found")
+    current = catalog.load_domain(settings, domain)
+    details = {k: v for k, v in _clean({**data, "domain": domain}).items() if k in EDITABLE}
+    for k in ("description", "steward", "classification"):
+        details.setdefault(k, None)
+    details.setdefault("tags", [])
+    if not (details.get("owner") or "").strip():
+        raise DomainError("owner: the domain needs an owner")
+    try:
+        DomainSpec.model_validate({**current.model_dump(mode="json"), **details})
+    except ValidationError as exc:
+        raise DomainError("; ".join(f"{'.'.join(e['loc'])}: {e['msg']}" for e in _errors(exc))) from exc
+    if origin == "repo":
+        from prism.core import local_overrides
+
+        local_overrides.set_details(settings, domain, details)
+    else:
+        path = domain_store.local_domain_files(settings)[domain]
+        text = path.read_text(encoding="utf-8")
+        header = "".join(line + "\n" for line in text.splitlines() if line.startswith("#"))
+        raw = yaml.safe_load(text) or {}
+        raw.update({k: v for k, v in details.items() if v not in (None, [])})
+        for k, v in details.items():
+            if v in (None, []):
+                raw.pop(k, None)
+        spec = DomainSpec.model_validate(raw)
+        path.write_text(header + dump(spec), encoding="utf-8", newline="\n")
+    activity.record(settings, "domain_updated", actor, f"Edited domain {domain}", domain=domain)
+    return {**catalog.load_domain(settings, domain).model_dump(mode="json"), "origin": origin}
 
 
 def delete(settings: Settings, domain: str, actor: str | None = None) -> dict[str, Any]:

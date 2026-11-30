@@ -3,9 +3,9 @@ import {
   AlertTriangle,
   Boxes,
   CheckCircle2,
-  Database,
   FilePenLine,
   Inbox,
+  PencilLine,
   Plug,
   Rows3,
   Search,
@@ -26,7 +26,8 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { formatTime } from "@/format";
 import { useDomainPage, useSearch } from "@/queries";
 import { href } from "@/router";
-import { AddDatabaseSource } from "./DatabaseSource";
+import { AddSourceSystem } from "@/components/AddSourceSystem";
+import { EditDomain } from "@/components/EditDomain";
 
 export function SystemsTable({ domain, systems }: { domain: string; systems: DomainPage["systems"] }) {
   return (
@@ -170,6 +171,7 @@ function DomainSearch() {
 export function DomainHome({ domain }: { domain: string }) {
   const { data, error, isLoading } = useDomainPage(domain);
   const [adding, setAdding] = useState(false);
+  const [editing, setEditing] = useState(false);
   if (error) return <ErrorState error={error} />;
   if (isLoading || !data) return <PageSkeleton />;
   const k = data.kpis;
@@ -190,8 +192,11 @@ export function DomainHome({ domain }: { domain: string }) {
         }
         actions={
           <>
-            <Button variant="outline" onClick={() => setAdding(true)} disabled={adding}>
-              <Database /> Add database source
+            <Button variant="outline" onClick={() => { setAdding(false); setEditing(true); }} disabled={editing}>
+              <PencilLine /> Edit domain
+            </Button>
+            <Button variant="outline" onClick={() => { setEditing(false); setAdding(true); }} disabled={adding}>
+              <Plug /> Add source system
             </Button>
             <Button asChild>
               <a href={href.onboard(data.domain)} className="hover:no-underline">
@@ -202,7 +207,8 @@ export function DomainHome({ domain }: { domain: string }) {
         }
       />
 
-      {adding && <AddDatabaseSource domain={data.domain} onClose={() => setAdding(false)} />}
+      {editing && <EditDomain domain={data} onClose={() => setEditing(false)} />}
+      {adding && <AddSourceSystem domain={data.domain} onClose={() => setAdding(false)} />}
 
       <div className="grid grid-cols-2 gap-4 xl:grid-cols-4">
         <StatCard label="Objects" icon={<Boxes />} value={k.objects} hint={`Across ${data.systems.length} source systems; ${k.never_run} never run`} />
@@ -214,7 +220,7 @@ export function DomainHome({ domain }: { domain: string }) {
           hint={`${k.failed} failed · ${k.schema_changes} schema changes · ${k.open_drafts} drafts`}
           tone={k.failed ? "bad" : attention ? "warn" : "good"}
         />
-        <StatCard label="Rows in base" icon={<Rows3 />} value={k.base_rows.toLocaleString()} hint="Across all objects" />
+        <StatCard label="Rows in datalake" icon={<Rows3 />} value={(k.datalake_rows ?? 0).toLocaleString()} hint="Current rows across all objects" />
       </div>
 
       <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_360px]">

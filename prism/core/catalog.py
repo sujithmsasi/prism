@@ -134,7 +134,7 @@ def load_domain(settings: Settings, domain: str) -> DomainSpec:
     spec = load_domain_spec(path)
     if domain_store.origin(settings, domain) == "repo":  # seeded systems deleted or renamed in this workspace (D76)
         spec = spec.model_copy(update={"source_systems": local_overrides.apply_to_systems(
-            settings, domain, spec.source_systems)})
+            settings, domain, spec.source_systems), **local_overrides.load(settings, domain)["details"]})
     return local_systems.merge(settings, spec)  # plus systems added from the UI (D49)
 
 
@@ -271,13 +271,18 @@ def object_summary(settings: Settings, spec: ObjectSpec, engine=None, *, all_run
     last = runs[0] if runs else None
     last_tested = next((r for r in runs if r.get("checks")), None)
     events = schema_events_for(settings, spec, all_events)
-    base_rows = 0
+    base_rows = datalake_rows = 0
     if runs:  # a never-run object has no tables yet; counting would create them
+
+        def _counts(e) -> tuple[int, int]:
+            dl = e.count_current(spec, "datalake")
+            return (e.count(spec, "base") if spec.base.enabled else 0), dl
+
         if engine is None:
             with engine_session(settings) as owned:
-                base_rows = owned.count(spec, "base")
+                base_rows, datalake_rows = _counts(owned)
         else:
-            base_rows = engine.count(spec, "base")
+            base_rows, datalake_rows = _counts(engine)
     open_alerts = sum(1 for e in events if e.get("decision") == "pending")
     has_draft = (spec.object in drafts) if drafts is not None else \
         lifecycle.open_draft(settings, spec.domain, spec.object) is not None
@@ -306,6 +311,7 @@ def object_summary(settings: Settings, spec: ObjectSpec, engine=None, *, all_run
         "open_draft": has_draft,
         "health": object_health(last, open_alerts, has_draft),
         "base_rows": base_rows,
+        "datalake_rows": datalake_rows,
     }
 
 

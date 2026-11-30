@@ -1073,6 +1073,11 @@ class SparkIcebergEngine(TableSchemas):
     def count(self, spec: ObjectSpec, layer: str) -> int:
         return self.spark.table(self.table(spec, layer)).count()
 
+    def count_current(self, spec: ObjectSpec, layer: str = "datalake") -> int:
+        """Current versions only (SCD2 latest rows); a table without the flag counts every row."""
+        df = self.spark.table(self.table(spec, layer))
+        return df.where(self._is_current_col()).count() if self._cur in df.columns else df.count()
+
     def rename_tables(self, old_table: str, new_table: str) -> list[str]:
         """The local Hadoop catalog cannot rename tables; a catalog that can (Glue, REST) renames all three."""
         renamed = []

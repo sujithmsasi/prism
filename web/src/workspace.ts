@@ -47,7 +47,7 @@ export interface DomainCard {
   tags: string[];
   origin: "repo" | "local";
   health: Health;
-  kpis: { objects: number; healthy: number; failed: number; never_run: number; schema_changes: number; open_drafts: number; base_rows: number };
+  kpis: { objects: number; healthy: number; failed: number; never_run: number; schema_changes: number; open_drafts: number; base_rows: number; datalake_rows?: number };
   systems: { name: string; connector: string; cdc_tool?: string | null; object_count: number }[];
   needs_attention: number;
 }

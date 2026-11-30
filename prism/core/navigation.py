@@ -105,6 +105,7 @@ def domain_page(settings: Settings, domain: str) -> dict[str, Any]:
         "schema_changes": sum(o["open_alerts"] for o in objects),
         "open_drafts": sum(1 for i in attention if i["kind"] == "draft"),
         "base_rows": sum(o["base_rows"] for o in objects),
+        "datalake_rows": sum(o.get("datalake_rows", 0) for o in objects),
     }
     return {**spec.model_dump(mode="json"), "kpis": kpis, "systems": systems, "needs_attention": attention}
 

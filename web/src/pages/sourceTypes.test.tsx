@@ -3,7 +3,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { SourceType } from "../api";
-import { ConnectorOnboarding, JdbcOnboarding, SourceTypeStep } from "./OnboardWizard";
+import { queryClient } from "../queries";
+import { ConnectorOnboarding, FileOnboarding, JdbcOnboarding, SourceTypeStep } from "./OnboardWizard";
 
 afterEach(() => {
   cleanup();
@@ -149,5 +150,36 @@ describe("JDBC on the source type step", () => {
     expect(screen.queryByText("Add a database source")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: /Add a new database source/ }));
     expect(screen.getByText("Add a database source")).toBeTruthy();
+  });
+});
+
+describe("File onboarding into a new source system", () => {
+  it("offers New source system and adds it as a file system before the sample", async () => {
+    let systems: unknown[] = [];
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/source-systems")) {
+        const body = JSON.parse(String(init?.body));
+        systems = [{ name: body.name, connector: body.connector, landing_location: `landing/fin/${body.name}/` }];
+        return new Response(JSON.stringify(systems[0]));
+      }
+      if (url.endsWith("/api/domains/fin")) {
+        return new Response(JSON.stringify({ domain: "fin", owner: "o", objects: [], source_systems: systems }));
+      }
+      return new Response(JSON.stringify({ available: false }));
+    });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <FileOnboarding domain="fin" />
+      </QueryClientProvider>,
+    );
+    const input = await screen.findByLabelText("New system name");
+    expect((screen.getByLabelText("Source system") as HTMLSelectElement).value).toBe("__new");
+    fireEvent.change(input, { target: { value: "bank_gateway" } });
+    expect(screen.getByText("Files land in landing/fin/bank_gateway/")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Add source system" }));
+    await waitFor(() => expect((screen.getByLabelText("Source system") as HTMLSelectElement).value).toBe("bank_gateway"));
+    const call = fetchMock.mock.calls.find(([u]) => String(u).endsWith("/source-systems"));
+    expect(JSON.parse(String(call?.[1]?.body))).toEqual({ name: "bank_gateway", connector: "file_csv" });
   });
 });

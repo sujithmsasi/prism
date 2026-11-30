@@ -90,8 +90,19 @@ class SignIn(BaseModel):
     password: str
 
 
+PUBLIC_FILES = {"favicon.svg"}
+
+
 class DomainCreate(BaseModel):
     spec: dict[str, Any]
+
+
+class DomainUpdate(BaseModel):
+    owner: str
+    description: str | None = None
+    steward: str | None = None
+    classification: str | None = None
+    tags: list[str] = []
 
 
 class ConnectionSave(BaseModel):
@@ -236,6 +247,15 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
     def create_domain(req: DomainCreate) -> dict[str, Any]:
         try:
             return domain_ops.create(settings, req.spec, auth.actor_name())
+        except domain_ops.DomainError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.put("/api/domains/{domain}")
+    def update_domain(domain: str, req: DomainUpdate) -> dict[str, Any]:
+        try:
+            return domain_ops.update(settings, domain, req.model_dump(), auth.actor_name())
+        except catalog.NotFound as exc:
+            raise _not_found(exc) from exc
         except domain_ops.DomainError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -690,6 +710,8 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
         def spa(path: str) -> FileResponse:
             if path.startswith("api/"):
                 raise HTTPException(status_code=404, detail="not found")
+            if path in PUBLIC_FILES and (dist / path).is_file():  # files from web/public, such as the favicon
+                return FileResponse(dist / path)
             return FileResponse(dist / "index.html")
 
     return app

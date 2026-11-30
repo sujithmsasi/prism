@@ -54,6 +54,7 @@ const SNAKE = /^[a-z][a-z0-9_]*$/;
 export function FileOnboarding({ domain }: { domain: string }) {
   const dom = useDomain(domain);
   const [system, setSystem] = useState<string | null>(null);
+  const [newSystem, setNewSystem] = useState("");
   const [profile, setProfile] = useState<Profile | null>(null);
   const [objectName, setObjectName] = useState("");
   const [pattern, setPattern] = useState("");
@@ -67,9 +68,28 @@ export function FileOnboarding({ domain }: { domain: string }) {
   if (!dom.data) return <PageSkeleton />;
   // Onboarding from a sample file fits file systems; the other source types have their own steps (D53).
   const systems = dom.data.source_systems.filter((s) => s.connector === "file_csv");
-  const sys = system ?? systems[0]?.name ?? "";
+  const sys = system ?? systems[0]?.name ?? "__new";
+  const newOk = SNAKE.test(newSystem) && !methodOnlyName(newSystem);
+  const createSystem = async () => {
+    setBusy("system");
+    setError(null);
+    try {
+      const s = await api.addSourceSystem(domain, { name: newSystem, connector: "file_csv" });
+      await queryClient.invalidateQueries();
+      setSystem(s.name);
+      setNewSystem("");
+    } catch (e) {
+      setError(e instanceof Error ? e.message.replace(/^\d+: /, "") : String(e));
+    } finally {
+      setBusy(null);
+    }
+  };
 
   const loadSample = async (get: () => Promise<{ id: string }>) => {
+    if (sys === "__new") {
+      setError("Add the source system first, then upload its sample file.");
+      return;
+    }
     setBusy("upload");
     setError(null);
     try {
@@ -122,17 +142,37 @@ export function FileOnboarding({ domain }: { domain: string }) {
           </div>
         </CardHeader>
         <CardContent className="grid gap-6 lg:grid-cols-[260px_minmax(0,1fr)]">
-          <label className="flex flex-col gap-1.5">
+          <div className="flex flex-col gap-1.5">
             <span className="text-xs font-medium text-muted-foreground">Source system</span>
-            <NativeSelect value={sys} onChange={(e) => setSystem(e.target.value)} disabled={!!profile}>
+            <NativeSelect aria-label="Source system" value={sys} onChange={(e) => setSystem(e.target.value)} disabled={!!profile}>
               {systems.map((s) => (
                 <option key={s.name} value={s.name}>
                   {s.name} · {s.connector}
                 </option>
               ))}
+              <option value="__new">New source system…</option>
             </NativeSelect>
-            <span className="text-xs text-muted-foreground">{systems.find((s) => s.name === sys)?.landing_location}</span>
-          </label>
+            {sys === "__new" ? (
+              <div className="flex flex-col gap-1.5">
+                <Input
+                  className="font-mono text-xs"
+                  aria-label="New system name"
+                  placeholder="bank_gateway"
+                  value={newSystem}
+                  onChange={(e) => setNewSystem(e.target.value)}
+                  onKeyDown={(e) => e.key === "Enter" && newOk && !busy && createSystem()}
+                />
+                <span className={methodOnlyName(newSystem) ? "text-xs text-danger" : "text-xs text-muted-foreground"}>
+                  {methodOnlyName(newSystem) ? METHOD_NAME_HINT : `Files land in landing/${domain}/${newSystem || "system"}/`}
+                </span>
+                <Button size="sm" variant="outline" disabled={!newOk || !!busy} onClick={createSystem}>
+                  {busy === "system" ? "Adding…" : "Add source system"}
+                </Button>
+              </div>
+            ) : (
+              <span className="text-xs text-muted-foreground">{systems.find((s) => s.name === sys)?.landing_location}</span>
+            )}
+          </div>
           <div>
             <div
               onDragOver={(e) => {
