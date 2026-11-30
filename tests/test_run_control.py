@@ -137,7 +137,7 @@ def test_only_java_11_on_path_says_spark_needs_17(settings, tmp_path, monkeypatc
     monkeypatch.delenv("JAVA_HOME", raising=False)
     monkeypatch.setenv("PATH", str(old / "bin"))
     reason = spark_iceberg.spark_status(settings)["reason"]
-    assert reason.startswith("Only Java 11 found") and "needs Java 17" in reason and "spark-env.ps1" in reason
+    assert reason.startswith("Only Java 11 found") and "needs Java 17" in reason and "setup-spark.ps1" in reason
     monkeypatch.setenv("JAVA_HOME", str(old))
     assert spark_iceberg.spark_status(settings)["reason"].startswith("JAVA_HOME points to Java 11")
 
@@ -154,6 +154,26 @@ def test_java_home_17_wins_over_an_older_java_first_on_path(settings, tmp_path, 
     assert "Note: java on PATH is Java 11" in spec_option["detail"]
     spark_iceberg.use_java_home_first()
     assert os.environ["PATH"].split(os.pathsep)[:2] == [str(jdk / "bin"), str(old / "bin")]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="fake java is a shell script")
+def test_spark_settings_from_env_file_written_by_setup_script(settings, tmp_path, monkeypatch, pyspark_present):
+    jdk = _fake_java(tmp_path / "tools" / "jdk-17.0.13+11", 17)
+    jar = tmp_path / "tools" / "jars" / "iceberg-spark-runtime-4.1_2.13-1.11.0.jar"
+    (settings.root / ".env").write_text(f"ANTHROPIC_API_KEY=\nJAVA_HOME={jdk}\nPRISM_SPARK_JARS={jar}\n",
+                                        encoding="utf-8")
+    for name in ("JAVA_HOME", "PRISM_SPARK_JARS"):
+        monkeypatch.setenv(name, "")  # this terminal set nothing; restored after the test
+    status = spark_iceberg.spark_status(settings)
+    assert status["available"] and status["java"] == 17
+    assert os.environ["JAVA_HOME"] == str(jdk) and os.environ["PRISM_SPARK_JARS"] == str(jar)
+    other = _fake_java(tmp_path / "jdk-21", 21)
+    monkeypatch.setenv("JAVA_HOME", str(other))  # a terminal's own JDK 17+ wins over .env
+    spark_iceberg.apply_env_file(settings)
+    assert os.environ["JAVA_HOME"] == str(other)
+    zulu11 = _fake_java(tmp_path / "zulu11", 11)
+    monkeypatch.setenv("JAVA_HOME", str(zulu11))  # a system JAVA_HOME on Java 11 does not
+    assert spark_iceberg.spark_status(settings)["available"] and os.environ["JAVA_HOME"] == str(jdk)
 
 
 def test_spark_without_pyspark(settings, monkeypatch):

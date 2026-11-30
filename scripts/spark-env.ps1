@@ -1,4 +1,4 @@
-# Set up the Spark engine for THIS PowerShell window only (no admin rights, nothing system-wide). D64.
+# Optional since setup-spark.ps1 writes .env (D67). Sets up the Spark engine for THIS PowerShell window only (no admin rights, nothing system-wide). D64.
 #
 #   Set-ExecutionPolicy -Scope Process Bypass     # only if scripts are blocked; affects this window only
 #   . .\scripts\spark-env.ps1                     # note the leading dot: it keeps the variables in this window
@@ -14,12 +14,11 @@ param(
 )
 
 if (-not $Jdk) {
-    $found = Get-ChildItem -Path $Tools -Directory -Filter "jdk-17*" -ErrorAction SilentlyContinue |
-        Sort-Object Name -Descending | Select-Object -First 1
-    if (-not $found) {
-        $found = Get-ChildItem -Path $Tools -Directory -Filter "jdk-2*" -ErrorAction SilentlyContinue |
-            Sort-Object Name -Descending | Select-Object -First 1
-    }
+    # setup-spark.ps1 unzips Zulu (zulu17...) or Temurin (jdk-17...); a newer JDK (jdk-21...) works too
+    $found = Get-ChildItem -Path $Tools -Directory -ErrorAction SilentlyContinue |
+        Where-Object { ($_.Name -like "jdk-17*" -or $_.Name -like "zulu17*" -or $_.Name -like "jdk-2*" -or $_.Name -like "zulu2*") -and
+                       (Test-Path (Join-Path $_.FullName "bin\java.exe")) } |
+        Sort-Object LastWriteTime -Descending | Select-Object -First 1
     if ($found) { $Jdk = $found.FullName }
 }
 if (-not $Hadoop) { $Hadoop = Join-Path $Tools "hadoop" }
