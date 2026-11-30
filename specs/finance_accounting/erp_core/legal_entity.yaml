@@ -1,0 +1,33 @@
+spec_version: 1
+domain: finance_accounting
+object: legal_entity
+description: "Legal entities (synthetic metadata)."
+owner: "domain owner"
+source:
+  system: erp_core
+  connector: jdbc
+  source_schema: ref
+  source_table: legal_entity
+  extract: full
+group: ref
+tags:
+- reference
+freshness_tier: end_of_day
+load_mode: full_file
+columns:
+- {name: legal_entity_id, source: legal_entity_id, type: int, required: true}
+- {name: entity_code, source: entity_code, type: string, required: true}
+- {name: entity_name, source: entity_name, type: string, required: true}
+- {name: country_code, source: country_code, type: string, required: true}
+- {name: functional_currency, source: functional_currency, type: string, required: true}
+- {name: created_at, source: created_at, type: timestamp, description: "Row creation time in the source system"}
+- {name: updated_at, source: updated_at, type: timestamp, required: true, description: "Last change time in the source system; incremental watermark"}
+key: [legal_entity_id]
+datalake:
+  history: scd2
+base:
+  history: scd1
+  dedupe: exact_duplicates
+schema_change: stop_and_flag
+tests:
+  generated: [key_unique, key_not_null, required_not_null, types_parse, row_counts]

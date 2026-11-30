@@ -127,7 +127,7 @@ describe("JDBC on the source type step", () => {
   it("opens the Add database source form when the domain has no database", async () => {
     mount([]);
     expect(await screen.findByText("Add a database source")).toBeTruthy();
-    expect(screen.getByLabelText("System name")).toBeTruthy();
+    expect(screen.getByLabelText("Source system name")).toBeTruthy();
   });
 
   it("links existing databases to their tables and offers the form on request", async () => {

@@ -24,7 +24,7 @@ from prism.connectors.jdbc import DRIVERS, DbConnectionError, Details, build_url
 from prism.core import catalog, lifecycle, local_systems, onboard
 from prism.core.config import Settings
 from prism.core.ledger import Ledger
-from prism.core.spec import ENV_VAR, ObjectSpec, SourceSystem
+from prism.core.spec import ENV_VAR, ObjectSpec, SourceSystem, method_only_name
 
 SAMPLE_DIR = Path("data") / "synthetic" / "out" / "sample_db"
 PROFILE_ROWS = 1000
@@ -208,6 +208,8 @@ def add_system(settings: Settings, domain: str, name: str, description: str | No
         raise SourceError("system name must be snake_case (lowercase letters, digits, underscores)")
     if name in {s.name for s in dom.source_systems}:
         raise SourceError(f"{domain} already has a source system named {name}")
+    if method_only_name(name):
+        raise SourceError(method_only_name(name))
     ref = f"PRISM_{name.upper()}_URL"
     if not ENV_VAR.match(ref):
         raise SourceError("system name gives an invalid env var name")

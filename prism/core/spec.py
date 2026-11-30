@@ -180,6 +180,12 @@ Source = Annotated[Union[FileSource, JdbcSource, CdcSource, KafkaSource, Salesfo
                    Field(discriminator="connector")]
 
 
+class DatalakeLayer(_Model):
+    """The datalake keeps every version of every row (SCD2) by platform standard; append keeps every landed row."""
+    history: Literal["scd2", "append"] = "scd2"
+    description: str | None = None
+
+
 class BaseLayer(_Model):
     history: Literal["scd1", "scd2"] = "scd1"
     dedupe: Literal["exact_duplicates", "none"] = "exact_duplicates"
@@ -217,6 +223,7 @@ class ObjectSpec(_Model):
     columns: list[Column] = Field(min_length=1)
     key: list[str] = Field(min_length=1)
     key_description: str | None = None
+    datalake: DatalakeLayer = Field(default_factory=DatalakeLayer)
     base: BaseLayer = Field(default_factory=BaseLayer)
     schema_change: Literal["stop_and_flag", "allow_new_columns"] = "stop_and_flag"
     tests: Tests = Field(default_factory=Tests)
@@ -282,6 +289,26 @@ class ObjectSpec(_Model):
 
 
 DOMAIN_PREFIXES = {"finance_accounting": "fin"}
+
+
+# Words that name how data arrives, not which business system it comes from (D57).
+METHOD_WORDS = {
+    "jdbc", "odbc", "cdc", "csv", "file", "files", "extract", "extracts", "feed", "feeds", "system", "systems",
+    "source", "sources", "kafka", "topic", "stream", "salesforce", "api", "sftp", "ftp", "db", "database",
+    "qlik", "dms", "appflow", "bulk", "pubsub", "upload", "uploads", "landing", "load", "data", "sql",
+}
+
+
+def method_only_name(name: str) -> str | None:
+    """A message when a source system name only describes the ingestion method, else None.
+
+    A source system is the business system (erp_core, payments_platform); JDBC, files or CDC is how it is
+    ingested and is set separately as the connector."""
+    parts = [p for p in (name or "").split("_") if p and not p.isdigit()]
+    if parts and all(p in METHOD_WORDS for p in parts):
+        return (f"{name} names the ingestion method, not the source system. Use the business system's name "
+                "(for example erp_core or payments_platform) and pick the method separately.")
+    return None
 
 
 class SourceSystem(_Model):

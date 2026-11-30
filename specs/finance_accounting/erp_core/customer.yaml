@@ -1,0 +1,32 @@
+spec_version: 1
+domain: finance_accounting
+object: customer
+description: "Customers (synthetic metadata)."
+owner: "domain owner"
+source:
+  system: erp_core
+  connector: jdbc
+  source_schema: ar
+  source_table: customer
+  extract: incremental
+  watermark_column: updated_at
+group: ar
+freshness_tier: end_of_day
+load_mode: incremental_file
+columns:
+- {name: customer_id, source: customer_id, type: bigint, required: true}
+- {name: customer_name, source: customer_name, type: string, required: true}
+- {name: country_code, source: country_code, type: string, required: true}
+- {name: credit_limit, source: credit_limit, type: "decimal(18,2)"}
+- {name: segment, source: segment, type: string}
+- {name: created_at, source: created_at, type: timestamp, description: "Row creation time in the source system"}
+- {name: updated_at, source: updated_at, type: timestamp, required: true, description: "Last change time in the source system; incremental watermark"}
+key: [customer_id]
+datalake:
+  history: scd2
+base:
+  history: scd1
+  dedupe: exact_duplicates
+schema_change: stop_and_flag
+tests:
+  generated: [key_unique, key_not_null, required_not_null, types_parse, row_counts]

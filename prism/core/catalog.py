@@ -535,11 +535,13 @@ def classify_change(old: ObjectSpec, new: ObjectSpec) -> dict[str, Any]:
             compatible.append(f"column {name} pattern, description or required flag changed")
     if old.key != new.key:
         breaking.append("key changed")
+    if old.datalake.history != new.datalake.history:
+        breaking.append(f"datalake history {old.datalake.history} -> {new.datalake.history}")
     if old.base.history != new.base.history:
         breaking.append(f"history {old.base.history} -> {new.base.history}")
     if old.tests != new.tests:
         compatible.append("tests changed")
-    rest = {"columns", "key", "base", "tests"}
+    rest = {"columns", "key", "datalake", "base", "tests"}
     if old.model_dump(exclude=rest) != new.model_dump(exclude=rest) or old.base.dedupe != new.base.dedupe \
             or old.base.description != new.base.description:
         compatible.append("basics, source or base settings changed")

@@ -134,7 +134,7 @@ export function ObjectPage({ domain, object, tab }: { domain: string; object: st
             <Meta icon={<Plug />} label="Source">{summary.system} · {summary.connector}</Meta>
             <Meta icon={<Timer />} label="Tier">{humanize(summary.freshness_tier)}</Meta>
             <Meta icon={<Layers />} label="Load">{humanize(summary.load_mode)}</Meta>
-            <Meta icon={<History />} label="History">{summary.history.toUpperCase()}</Meta>
+            <Meta icon={<History />} label="Base history">{summary.history.toUpperCase()}</Meta>
             <Meta icon={<Table2 />} label="Table"><Mono className="text-xs">base.{summary.table_name}</Mono></Meta>
           </>
         }
@@ -463,7 +463,8 @@ function SpecTab({ spec, yaml, versions }: { spec: ObjectSpec; yaml: string; ver
               </div>
               {spec.key_description && <p className="text-xs text-muted-foreground">{spec.key_description}</p>}
               <div className="flex gap-2">
-                <Badge tone="outline">History {spec.base.history.toUpperCase()}</Badge>
+                <Badge tone="outline">Datalake {(spec.datalake?.history ?? "scd2") === "scd2" ? "SCD2" : "append only"}</Badge>
+                <Badge tone="outline">Base {spec.base.history.toUpperCase()}</Badge>
                 <Badge tone="outline">Dedupe {humanize(spec.base.dedupe)}</Badge>
                 <Badge tone="outline">Schema change {humanize(spec.schema_change)}</Badge>
               </div>

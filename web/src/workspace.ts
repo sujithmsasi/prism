@@ -123,6 +123,21 @@ export function toSnake(text: string): string {
     .replace(/^(\d)/, "d_$1");
 }
 
+// Words that say how data arrives, not which business system it comes from (D57; same list as the server).
+const METHOD_WORDS = new Set([
+  "jdbc", "odbc", "cdc", "csv", "file", "files", "extract", "extracts", "feed", "feeds", "system", "systems",
+  "source", "sources", "kafka", "topic", "stream", "salesforce", "api", "sftp", "ftp", "db", "database",
+  "qlik", "dms", "appflow", "bulk", "pubsub", "upload", "uploads", "landing", "load", "data", "sql",
+]);
+
+/** True when a source system name only describes the ingestion method (jdbc_extract, cdc_feed, csv_files). */
+export function methodOnlyName(name: string): boolean {
+  const parts = name.split("_").filter((p) => p && !/^\d+$/.test(p));
+  return parts.length > 0 && parts.every((p) => METHOD_WORDS.has(p));
+}
+
+export const METHOD_NAME_HINT = "Name the business system (for example erp_core), not how it is ingested; pick the method separately";
+
 /** Client-side checks for the domain form, so mistakes show before the server preview. */
 export function domainFormErrors(d: NewDomain): Record<string, string> {
   const errors: Record<string, string> = {};
@@ -134,6 +149,7 @@ export function domainFormErrors(d: NewDomain): Record<string, string> {
     if (!s.name) errors[`system.${i}`] = "Name the source system";
     else if (!SNAKE.test(s.name)) errors[`system.${i}`] = "Use snake_case";
     else if (names.indexOf(s.name) !== i) errors[`system.${i}`] = "Names must be unique";
+    else if (methodOnlyName(s.name)) errors[`system.${i}`] = METHOD_NAME_HINT;
   });
   return errors;
 }

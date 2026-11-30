@@ -277,10 +277,10 @@ export function NewDomainPage() {
                 {d.source_systems.map((s, i) => (
                   <div key={i} className="rounded-lg border p-4">
                     <div className="grid gap-4 md:grid-cols-[1fr_180px_auto]">
-                      <Field label="System name" error={s.name ? errors[`system.${i}`] : undefined}>
-                        <Input className="h-9 font-mono" placeholder="bank_statements" value={s.name} aria-label={`System ${i + 1} name`} onChange={(e) => setSystem(i, { name: e.target.value })} />
+                      <Field label="Source system name" hint="The business system, for example erp_core or payments_platform" error={s.name ? errors[`system.${i}`] : undefined}>
+                        <Input className="h-9 font-mono" placeholder="erp_core" value={s.name} aria-label={`System ${i + 1} name`} onChange={(e) => setSystem(i, { name: e.target.value })} />
                       </Field>
-                      <Field label="Source type" hint={CONNECTORS.find((c) => c.value === kindOf(s))?.hint}>
+                      <Field label="Ingestion method" hint={CONNECTORS.find((c) => c.value === kindOf(s))?.hint}>
                         <NativeSelect
                           className="h-9"
                           value={kindOf(s)}

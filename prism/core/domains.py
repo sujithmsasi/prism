@@ -14,7 +14,7 @@ from pydantic import ValidationError
 
 from prism.core import activity, catalog, domain_store, lifecycle, navigation
 from prism.core.config import Settings
-from prism.core.spec import CONNECTION_CONNECTORS, LANDING_CONNECTORS, DomainSpec
+from prism.core.spec import CONNECTION_CONNECTORS, LANDING_CONNECTORS, DomainSpec, method_only_name
 
 
 class DomainError(ValueError):
@@ -57,7 +57,8 @@ def preview(settings: Settings, data: dict[str, Any]) -> dict[str, Any]:
         spec = DomainSpec.model_validate(cleaned)
     except ValidationError as exc:
         return {"valid": False, "errors": _errors(exc), "yaml": None}
-    errors = []
+    errors = [{"loc": ["source_systems", str(i), "name"], "msg": msg} for i, s in enumerate(spec.source_systems)
+              if (msg := method_only_name(s.name))]
     if domain_store.origin(settings, spec.domain):
         errors.append({"loc": ["domain"], "msg": f"a domain named {spec.domain} already exists"})
     return {"valid": not errors, "errors": errors, "yaml": dump(spec)}

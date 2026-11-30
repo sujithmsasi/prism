@@ -20,6 +20,7 @@ from prism.core.spec import (
     LANDING_CONNECTORS,
     ObjectSpec,
     SourceSystem,
+    method_only_name,
 )
 
 SOURCE_TYPES: list[dict[str, Any]] = [
@@ -74,6 +75,8 @@ def add_system(settings: Settings, domain: str, name: str, connector: str, cdc_t
     name = _snake(name, "system name")
     if name in {s.name for s in dom.source_systems}:
         raise SourceTypeError(f"{domain} already has a source system named {name}")
+    if method_only_name(name):
+        raise SourceTypeError(method_only_name(name))
     if connector == "jdbc":
         raise SourceTypeError("add jdbc systems with their connection (Add database source)")
     data: dict[str, Any] = {"name": name, "connector": connector,

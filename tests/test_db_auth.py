@@ -17,7 +17,7 @@ DOMAIN = "finance_accounting"
 
 @pytest.fixture(autouse=True)
 def clean_env(monkeypatch):
-    for name in ("PRISM_JDBC_EXTRACT_URL", "PRISM_ERP_DB_URL", "PRISM_TD_URL"):
+    for name in ("PRISM_ERP_CORE_URL", "PRISM_ERP_DB_URL", "PRISM_TD_URL"):
         monkeypatch.setenv(name, "")
 
 
@@ -144,17 +144,17 @@ def test_missing_library_says_what_to_install(monkeypatch, tmp_path):
 def test_saved_connection_refills_the_form_and_keeps_the_password(settings):
     details = {"db_type": "sqlserver", "host": "db01", "port": 1433, "database": "Finance", "auth": "sql",
                "username": "reader", "password": "TopSecret1", "options": {"encrypt": "yes"}}
-    view = jdbc_source.save_connection(settings, DOMAIN, "jdbc_extract_system", None, details)
+    view = jdbc_source.save_connection(settings, DOMAIN, "erp_core", None, details)
     assert view["details"] == {"db_type": "sqlserver", "host": "db01", "port": 1433, "database": "Finance",
                                "auth": "sql", "username": "reader", "password_set": True,
                                "options": {"encrypt": "yes"}}
-    assert "TopSecret1" in local_systems.env_file_value(settings, "PRISM_JDBC_EXTRACT_URL")
+    assert "TopSecret1" in local_systems.env_file_value(settings, "PRISM_ERP_CORE_URL")
     # Change the port, leave the password blank: the saved password is kept
-    jdbc_source.save_connection(settings, DOMAIN, "jdbc_extract_system", None, {**details, "port": 1444, "password": ""})
-    assert parse_url(local_systems.env_file_value(settings, "PRISM_JDBC_EXTRACT_URL")).password == "TopSecret1"
+    jdbc_source.save_connection(settings, DOMAIN, "erp_core", None, {**details, "port": 1444, "password": ""})
+    assert parse_url(local_systems.env_file_value(settings, "PRISM_ERP_CORE_URL")).password == "TopSecret1"
     # A different user must type a password
     with pytest.raises(jdbc_source.SourceError, match="password"):
-        jdbc_source.save_connection(settings, DOMAIN, "jdbc_extract_system", None,
+        jdbc_source.save_connection(settings, DOMAIN, "erp_core", None,
                                     {**details, "username": "other", "password": ""})
 
 

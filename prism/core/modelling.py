@@ -262,13 +262,16 @@ def _business_columns(spec: ObjectSpec) -> list[str]:
 
 
 def _current_state(con, spec: ObjectSpec, table: pa.Table, settings: Settings) -> pa.Table:
-    """Latest row per key over all datalake batches; business columns plus batch id and load time."""
+    """Current version per key in the datalake (latest row per key for an append-only table); business columns
+    plus batch id and load time."""
     batch, loaded = settings.col("batch_id"), settings.col("load_timestamp")
     cols = [c for c in _business_columns(spec) if c in table.schema.names]
     con.register("__dl", table)
     key = ", ".join(f'"{k}"' for k in spec.key)
     sel = ", ".join(f'"{c}"' for c in cols + [batch, loaded])
-    out = con.sql(f'SELECT {sel} FROM __dl QUALIFY row_number() OVER (PARTITION BY {key} ORDER BY "{loaded}" DESC) = 1'
+    # SCD2 datalake: only current versions (a deleted key has none); an append-only table has no is_current.
+    where = "WHERE is_current IS NOT FALSE " if "is_current" in table.schema.names else ""
+    out = con.sql(f'SELECT {sel} FROM __dl {where}QUALIFY row_number() OVER (PARTITION BY {key} ORDER BY "{loaded}" DESC) = 1'
                       ).to_arrow_table()
     con.unregister("__dl")
     return _utc(_as_table(out))

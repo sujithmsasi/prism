@@ -1,0 +1,33 @@
+spec_version: 1
+domain: finance_accounting
+object: gl_account
+description: "Chart of accounts (synthetic metadata)."
+owner: "domain owner"
+source:
+  system: erp_core
+  connector: jdbc
+  source_schema: gl
+  source_table: gl_account
+  extract: incremental
+  watermark_column: updated_at
+group: gl
+freshness_tier: end_of_day
+load_mode: incremental_file
+columns:
+- {name: account_id, source: account_id, type: bigint, required: true}
+- {name: account_code, source: account_code, type: string, required: true}
+- {name: account_name, source: account_name, type: string, required: true}
+- {name: account_type, source: account_type, type: string, required: true, description: "Asset, liability, equity, income or expense"}
+- {name: parent_account_id, source: parent_account_id, type: bigint}
+- {name: is_active, source: is_active, type: boolean, required: true}
+- {name: created_at, source: created_at, type: timestamp, description: "Row creation time in the source system"}
+- {name: updated_at, source: updated_at, type: timestamp, required: true, description: "Last change time in the source system; incremental watermark"}
+key: [account_id]
+datalake:
+  history: scd2
+base:
+  history: scd1
+  dedupe: exact_duplicates
+schema_change: stop_and_flag
+tests:
+  generated: [key_unique, key_not_null, required_not_null, types_parse, row_counts]

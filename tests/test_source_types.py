@@ -51,25 +51,25 @@ def test_salesforce_source_needs_the_fields_of_its_api():
 
 def test_existing_cdc_specs_still_load(settings):
     dom = catalog.load_domain(settings, D)
-    assert {s.name: s.cdc_tool for s in dom.source_systems}["cdc_feed"] == "qlik"
+    assert {s.name: s.cdc_tool for s in dom.source_systems}["finance_ledger"] == "qlik"
 
 
 def test_domain_wizard_fills_connector_defaults():
     spec = domains._clean({"domain": "ops", "owner": "o", "source_systems": [
-        {"name": "dms_feed", "connector": "cdc", "cdc_tool": "aws_dms"},
+        {"name": "treasury_platform", "connector": "cdc", "cdc_tool": "aws_dms"},
         {"name": "events", "connector": "kafka"},
         {"name": "crm", "connector": "salesforce", "cdc_tool": "qlik"},
     ]})
     dom = DomainSpec.model_validate(spec)
     by = {s.name: s for s in dom.source_systems}
-    assert by["dms_feed"].landing_location == "landing/ops/dms_feed/" and by["dms_feed"].cdc_tool == "aws_dms"
+    assert by["treasury_platform"].landing_location == "landing/ops/treasury_platform/" and by["treasury_platform"].cdc_tool == "aws_dms"
     assert by["events"].connection_ref == "PRISM_EVENTS_URL"
     assert by["crm"].connection_ref == "PRISM_CRM_URL" and by["crm"].cdc_tool is None
 
 
 def test_cdc_dms_object_from_column_names_adds_operation_columns(settings):
-    source_types.add_system(settings, D, "dms_feed", "cdc", "aws_dms")
-    draft = source_types.draft_object(settings, D, "dms_feed", "dms_balance_changes", {},
+    source_types.add_system(settings, D, "treasury_platform", "cdc", "aws_dms")
+    draft = source_types.draft_object(settings, D, "treasury_platform", "balance_changes", {},
                                       columns=["Account Id", "Balance"], key=["Account Id"])
     assert draft["valid"], draft["errors"]
     src = draft["spec"]["source"]
@@ -86,7 +86,7 @@ def test_qlik_object_from_a_sample_file(settings):
     from prism.core import onboard
 
     sample = onboard.synthetic_sample(settings, next(iter(onboard.SYNTHETIC_SAMPLES)))
-    draft = source_types.draft_object(settings, D, "cdc_feed", "payout_changes", {}, sample_id=sample["id"])
+    draft = source_types.draft_object(settings, D, "finance_ledger", "payout_changes", {}, sample_id=sample["id"])
     assert draft["valid"], draft["errors"]
     names = [c["name"] for c in draft["spec"]["columns"]]
     assert names[-2:] == ["header__change_oper", "header__change_seq"]
@@ -121,9 +121,9 @@ def test_draft_refusals(settings):
     with pytest.raises(source_types.SourceTypeError, match="sample file or by importing"):
         source_types.draft_object(settings, D, "adyen", "x_obj", {}, columns=["a"])
     with pytest.raises(source_types.SourceTypeError, match="columns"):
-        source_types.draft_object(settings, D, "cdc_feed", "x_obj", {}, columns=[])
+        source_types.draft_object(settings, D, "finance_ledger", "x_obj", {}, columns=[])
     with pytest.raises(source_types.SourceTypeError, match="key columns"):
-        source_types.draft_object(settings, D, "cdc_feed", "x_obj", {}, columns=["a"], key=["b"])
+        source_types.draft_object(settings, D, "finance_ledger", "x_obj", {}, columns=["a"], key=["b"])
     with pytest.raises(source_types.SourceTypeError, match="jdbc"):
         source_types.add_system(settings, D, "db2", "jdbc")
 
@@ -138,3 +138,18 @@ def test_api_source_types_add_system_and_onboard(client, settings):
     r = client.post("/api/onboard/connector", json={"domain": D, "system": "events", "object": "bad_obj",
                                                     "source": {}, "columns": ["id"]})
     assert r.status_code == 422 and "topic" in r.json()["detail"].lower()
+
+
+def test_system_names_must_name_the_business_system_not_the_method(settings):
+    from prism.core import jdbc_source
+    from prism.core.spec import method_only_name
+
+    assert method_only_name("jdbc_extract_system") and method_only_name("cdc_feed") and method_only_name("files")
+    assert method_only_name("erp_core") is None and method_only_name("bank_gateway") is None
+    with pytest.raises(source_types.SourceTypeError, match="names the ingestion method"):
+        source_types.add_system(settings, D, "kafka_feed", "kafka")
+    with pytest.raises(jdbc_source.SourceError, match="names the ingestion method"):
+        jdbc_source.add_system(settings, D, "jdbc_extract", use_sample_db=True)
+    check = domains.preview(settings, {"domain": "ops", "owner": "o",
+                                       "source_systems": [{"name": "csv_files", "connector": "file_csv"}]})
+    assert not check["valid"] and check["errors"][0]["loc"] == ["source_systems", "0", "name"]

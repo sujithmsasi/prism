@@ -37,6 +37,16 @@ describe("PipelineStrip", () => {
     expect(container.querySelectorAll(".stage-done")).toHaveLength(2);
     expect(container.querySelector(".stage-stopped")?.textContent).toContain("Datalake");
   });
+  it("shows how an SCD2 datalake batch split into new, changed and unchanged rows", () => {
+    render(
+      <PipelineStrip
+        run={{ batch_id: "b", file: "f.csv", status: "succeeded", message: "", started: "", finished: "",
+          rows: { file: 44, staging: 44, datalake: 4, datalake_inserted: 2, datalake_updated: 2, datalake_skipped: 40,
+            base_total: 42, base_inserted: 2, base_updated: 2, base_skipped: 40 } }}
+      />,
+    );
+    expect(screen.getByText("+2 new · 2 changed · 40 unchanged")).toBeTruthy();
+  });
 });
 
 describe("DomainHome", () => {
@@ -54,7 +64,7 @@ describe("DomainHome", () => {
           failed: 0, schema_changes: 1, open_drafts: 0, groups: [], freshness_tiers: ["end_of_day"],
         },
         {
-          name: "jdbc_extract_system", connector: "jdbc", connection_ref: "PRISM_JDBC", description: null, object_count: 25,
+          name: "erp_core", connector: "jdbc", connection_ref: "PRISM_JDBC", description: null, object_count: 25,
           health: "never_run", last_run: null, failed: 0, schema_changes: 0, open_drafts: 0, groups: ["gl"], freshness_tiers: ["end_of_day"],
         },
       ],
@@ -69,7 +79,7 @@ describe("DomainHome", () => {
         <DomainHome domain="finance_accounting" />
       </QueryClientProvider>,
     );
-    expect(await screen.findByText("jdbc_extract_system")).toBeTruthy();
+    expect(await screen.findByText("erp_core")).toBeTruthy();
     expect(screen.getByText("JDBC")).toBeTruthy();
     expect(screen.getByText("25")).toBeTruthy();
     expect(screen.getByText("adyen_settlement_detail")).toBeTruthy();

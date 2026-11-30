@@ -8,6 +8,7 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 
 from prism.connectors.file_csv import land_file
+from prism.core import system_renames
 from prism.core.catalog import make_engine, reset_local_data
 from prism.core.config import Settings, load_settings
 from prism.core.pipeline import RunResult, run_file
@@ -248,6 +249,7 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     settings = load_settings(config_file=args.config)
+    system_renames.migrate(settings)  # once: local data of the renamed seeded systems (D57)
     root = str(settings.root)
     if root not in sys.path:
         sys.path.insert(0, root)

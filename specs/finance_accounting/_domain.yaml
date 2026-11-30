@@ -7,16 +7,16 @@ source_systems:
   connector: file_csv
   landing_location: landing/finance_accounting/adyen/
   description: "Payment service provider reports delivered as CSV files."
-- name: jdbc_extract_system
+- name: erp_core
   connector: jdbc
-  connection_ref: PRISM_JDBC_EXTRACT_URL
-  description: "Synthetic example: a finance database read table by table over JDBC (general ledger, payables, receivables, reference data)."
-- name: eft_files
+  connection_ref: PRISM_ERP_CORE_URL
+  description: "Synthetic example: the ERP finance database (general ledger, payables, receivables, reference data), extracted table by table over JDBC."
+- name: bank_gateway
   connector: file_csv
-  landing_location: landing/finance_accounting/eft_files/
-  description: "Synthetic example: electronic funds transfer files from the bank, each delivered as a full snapshot."
-- name: cdc_feed
+  landing_location: landing/finance_accounting/bank_gateway/
+  description: "Synthetic example: the bank payment gateway, which delivers electronic funds transfer files, each a full snapshot."
+- name: finance_ledger
   connector: cdc
-  landing_location: landing/finance_accounting/cdc_feed/
+  landing_location: landing/finance_accounting/finance_ledger/
   cdc_tool: qlik
-  description: "Synthetic example: change records (insert, update, delete) for ledger balances from a CDC tool."
+  description: "Synthetic example: the finance ledger platform; ledger balance changes (insert, update, delete) arrive from a CDC tool."

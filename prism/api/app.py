@@ -24,6 +24,7 @@ from prism.core import (
     source_types,
 )
 from prism.core import domains as domain_ops
+from prism.core import system_renames
 from prism.core.config import Settings, load_settings
 from prism.core.lifecycle import LifecycleError
 from prism.core.model_spec import format_sql
@@ -160,6 +161,7 @@ def _not_found(exc: catalog.NotFound) -> HTTPException:
 
 def create_app(settings: Settings | None = None, web_dist: Path | None = None) -> FastAPI:
     settings = settings or load_settings()
+    system_renames.migrate(settings)  # once: local data of the renamed seeded systems (D57)
     app = FastAPI(title="PRISM", version="0.1.0")
 
     def obj(domain: str, name: str):
