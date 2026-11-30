@@ -41,7 +41,7 @@ def test_url_parsing_and_safe_label(tmp_path):
     driver, target = split_url("sqlite:////abs/x.db")
     assert driver.path(target, tmp_path) == Path("/abs/x.db")
     with pytest.raises(DbConnectionError, match="no driver"):
-        split_url("oracle:thin:@host")
+        split_url("informix://host")
     with pytest.raises(DbConnectionError, match="starts with a driver"):
         split_url("just text")
     assert safe_label("odbc:Driver={X};Server=db1;UID=u;PWD=secret") == "odbc: ODBC Server=db1"

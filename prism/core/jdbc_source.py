@@ -19,8 +19,8 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from prism.connectors.jdbc import DRIVERS, DbConnectionError, connect, extract_table, safe_label, spec_type, \
-    split_url, to_text
+from prism.connectors.jdbc import DRIVERS, DbConnectionError, Details, build_url, connect, db_types, extract_table, \
+    parse_url, safe_label, spec_type, split_url, to_text
 from prism.core import catalog, lifecycle, local_systems, onboard
 from prism.core.config import Settings
 from prism.core.ledger import Ledger
@@ -74,6 +74,16 @@ def _require_url(settings: Settings, system: SourceSystem) -> str:
     return url
 
 
+def _details_view(url: str | None) -> dict[str, Any] | None:
+    """The form fields of the saved connection, without the password, to refill the form."""
+    if not url:
+        return None
+    try:
+        return parse_url(url).public()
+    except DbConnectionError:
+        return None  # an odbc: or custom URL entered as text
+
+
 def connection_view(settings: Settings, domain: str, system: str) -> dict[str, Any]:
     sys = jdbc_system(settings, domain, system)
     url, source = local_systems.env_value(settings, sys.connection_ref or "")
@@ -85,9 +95,15 @@ def connection_view(settings: Settings, domain: str, system: str) -> dict[str, A
         "label": safe_label(url) if url else None,
         "is_sample": url == sample_url(),
         "sample_url": sample_url(),
+        "details": None if url == sample_url() else _details_view(url),
         "drivers": [{"name": k, "label": d.label} for k, d in sorted(DRIVERS.items())],
         "local": sys.name in {s.name for s in local_systems.load(settings, domain)},
     }
+
+
+def database_types() -> list[dict[str, Any]]:
+    """Database types the Add database source form offers, with the library each needs and whether it is installed."""
+    return db_types()
 
 
 def _check_url(url: str) -> None:
@@ -97,13 +113,47 @@ def _check_url(url: str) -> None:
         raise SourceError(str(exc)) from exc
 
 
-def save_connection(settings: Settings, domain: str, system: str, url: str | None) -> dict[str, Any]:
-    """Write the URL to .env under the system's connection_ref; empty clears it."""
-    sys = jdbc_system(settings, domain, system)
+def resolve_url(settings: Settings, sys: SourceSystem | None, url: str | None = None,
+                details: dict[str, Any] | None = None) -> str:
+    """The connection URL from a typed URL or from the form fields (database type, host, sign-in, ...).
+
+    A blank password keeps the saved one when the type, host and user are unchanged, so editing the port
+    does not mean typing the password again.
+    """
+    if details:
+        try:
+            d = Details(db_type=str(details.get("db_type", "")), host=str(details.get("host") or ""),
+                        port=int(details["port"]) if details.get("port") not in (None, "") else None,
+                        database=str(details.get("database") or ""), auth=str(details.get("auth") or ""),
+                        username=str(details.get("username") or ""), password=str(details.get("password") or ""),
+                        options={str(k): str(v) for k, v in (details.get("options") or {}).items()})
+        except (TypeError, ValueError) as exc:
+            raise SourceError("port must be a number") from exc
+        saved = connection_url(settings, sys) if sys else None
+        if not d.password and saved:
+            try:
+                old = parse_url(saved)
+            except DbConnectionError:
+                old = None
+            if old and (old.db_type, old.host.lower(), old.username) == (d.db_type, d.host.lower(), d.username):
+                d.password = old.password
+        try:
+            return build_url(d)
+        except DbConnectionError as exc:
+            raise SourceError(str(exc)) from exc
     url = (url or "").strip()
     if url:
         _check_url(url)
-    local_systems.write_env(settings, sys.connection_ref or "", url or None)
+    return url
+
+
+def save_connection(settings: Settings, domain: str, system: str, url: str | None,
+                    details: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Write the URL (typed, or built from the form fields) to .env under the system's connection_ref.
+    Nothing given clears it."""
+    sys = jdbc_system(settings, domain, system)
+    target = resolve_url(settings, sys, url, details)
+    local_systems.write_env(settings, sys.connection_ref or "", target or None)
     return connection_view(settings, domain, system)
 
 
@@ -112,26 +162,45 @@ def use_sample(settings: Settings, domain: str, system: str) -> dict[str, Any]:
     return save_connection(settings, domain, system, sample_url())
 
 
-def test_connection(settings: Settings, domain: str, system: str, url: str | None = None) -> dict[str, Any]:
-    """Open the connection (the saved one, or an unsaved URL from the form) and count the tables."""
-    sys = jdbc_system(settings, domain, system)
+def _test(settings: Settings, target: str) -> dict[str, Any]:
     try:
-        if url:
-            _check_url(url)
-            if url.strip() == sample_url():
-                ensure_sample(settings)
-        target = url.strip() if url else _require_url(settings, sys)
+        if target == sample_url():
+            ensure_sample(settings)
         with connect(target, settings.root) as conn:
             tables = conn.tables()
     except (SourceError, DbConnectionError) as exc:
-        return {"ok": False, "message": str(exc), "label": safe_label(url) if url else None, "tables": 0}
+        return {"ok": False, "message": str(exc), "label": safe_label(target), "tables": 0}
     schemas = sorted({t.schema for t in tables})
     return {"ok": True, "message": f"Connected: {len(tables)} tables in {len(schemas)} schemas",
             "label": safe_label(target), "tables": len(tables), "schemas": schemas}
 
 
+def test_connection(settings: Settings, domain: str, system: str, url: str | None = None,
+                    details: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Open the connection (the saved one, or unsaved form values) and count the tables."""
+    sys = jdbc_system(settings, domain, system)
+    try:
+        target = resolve_url(settings, sys, url, details) or _require_url(settings, sys)
+    except SourceError as exc:
+        return {"ok": False, "message": str(exc), "label": None, "tables": 0}
+    return _test(settings, target)
+
+
+def test_new_connection(settings: Settings, url: str | None = None,
+                        details: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Test form values before the source system exists (Add database source)."""
+    try:
+        target = resolve_url(settings, None, url, details)
+    except SourceError as exc:
+        return {"ok": False, "message": str(exc), "label": None, "tables": 0}
+    if not target:
+        return {"ok": False, "message": "enter the connection details first", "label": None, "tables": 0}
+    return _test(settings, target)
+
+
 def add_system(settings: Settings, domain: str, name: str, description: str | None = None,
-               url: str | None = None, use_sample_db: bool = False) -> dict[str, Any]:
+               url: str | None = None, use_sample_db: bool = False,
+               details: dict[str, Any] | None = None) -> dict[str, Any]:
     """Add a jdbc source system to a domain from the UI. The URL goes to .env, never into the spec."""
     dom = catalog.load_domain(settings, domain)
     name = (name or "").strip()
@@ -142,15 +211,18 @@ def add_system(settings: Settings, domain: str, name: str, description: str | No
     ref = f"PRISM_{name.upper()}_URL"
     if not ENV_VAR.match(ref):
         raise SourceError("system name gives an invalid env var name")
-    if url:
-        _check_url(url)
+    target = "" if use_sample_db else resolve_url(settings, None, url, details)
+    db_label = ""
+    if details and details.get("db_type") in {t["name"]: t for t in db_types()}:
+        db_label = next(t["label"] for t in db_types() if t["name"] == details["db_type"])
     system = SourceSystem(name=name, connector="jdbc", connection_ref=ref,
-                          description=(description or "").strip() or "Database source added from the UI.")
+                          description=(description or "").strip()
+                          or (f"{db_label} database added from the UI." if db_label else "Database source added from the UI."))
     local_systems.add(settings, domain, system)
     if use_sample_db:
         use_sample(settings, domain, name)
-    elif url:
-        save_connection(settings, domain, name, url)
+    elif target:
+        local_systems.write_env(settings, ref, target)
     return connection_view(settings, domain, name)
 
 

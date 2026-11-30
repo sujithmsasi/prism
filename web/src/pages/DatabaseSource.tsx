@@ -1,7 +1,8 @@
 import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CheckCircle2, Database, DatabaseZap, Download, KeyRound, Play, Plug, Plus, RefreshCw, Search, Shuffle, XCircle } from "lucide-react";
-import { api, type DbTable, type TableImportResult } from "@/api";
+import { api, type ConnectionPayload, type DbTable, type TableImportResult } from "@/api";
+import { ConnectionFields, emptyForm, missing, toPayload, TypeBadge, useDatabaseTypes, type ConnForm } from "./ConnectionForm";
 import { Callout, EmptyState, ErrorState, Mono } from "@/components/page";
 import { RunStatusBadge } from "@/components/status";
 import { Badge } from "@/components/ui/badge";
@@ -32,33 +33,27 @@ function useInvalidateDomain(domain: string) {
 
 export function ConnectionCard({ domain, system }: { domain: string; system: string }) {
   const conn = useQuery({ queryKey: ["domain", domain, "system", system, "connection"], queryFn: () => api.connection(domain, system) });
+  const types = useDatabaseTypes();
   const invalidate = useInvalidateDomain(domain);
-  const [url, setUrl] = useState("");
-  const [editing, setEditing] = useState(false);
-  const test = useMutation({ mutationFn: (u: string | null) => api.testConnection(domain, system, u) });
+  const [form, setForm] = useState<ConnForm | null>(null);
+  const test = useMutation({ mutationFn: (p: ConnectionPayload | null) => api.testConnection(domain, system, p) });
+  const done = () => {
+    setForm(null);
+    test.mutate(null);
+    invalidate();
+  };
   const save = useMutation({
-    mutationFn: (u: string | null) => api.saveConnection(domain, system, u),
-    onSuccess: () => {
-      setUrl("");
-      setEditing(false);
-      test.reset();
-      invalidate();
-    },
-  });
-  const sample = useMutation({
-    mutationFn: () => api.useSampleDb(domain, system),
-    onSuccess: () => {
-      setEditing(false);
-      test.mutate(null);
-      invalidate();
-    },
+    mutationFn: (f: ConnForm) =>
+      f.mode === "sample" ? api.useSampleDb(domain, system) : api.saveConnection(domain, system, toPayload(f, types.data ?? [])),
+    onSuccess: done,
   });
   const changes = useMutation({ mutationFn: () => api.sampleChanges(domain, system), onSuccess: invalidate });
 
   if (conn.error) return <ErrorState error={conn.error} />;
   if (!conn.data) return <Skeleton className="h-40" />;
   const c = conn.data;
-  const showForm = editing || !c.configured;
+  const editing = form ?? (!c.configured ? emptyForm(null, true) : null);
+  const todo = editing ? missing(editing, types.data ?? []) : [];
 
   return (
     <Card>
@@ -68,10 +63,11 @@ export function ConnectionCard({ domain, system }: { domain: string; system: str
             <Plug className="size-4 text-primary" /> Connection
             {c.configured ? <Badge tone="good">Configured</Badge> : <Badge tone="warn">Not set</Badge>}
             {c.is_sample && <Badge tone="info">Sample database</Badge>}
+            {c.details && <TypeBadge dbType={c.details.db_type} />}
           </CardTitle>
           <CardDescription>
-            The URL is saved to <Mono className="text-xs">.env</Mono> as <Mono className="text-xs">{c.connection_ref}</Mono>. Specs only name the
-            variable, and the URL is never shown again.
+            Saved to <Mono className="text-xs">.env</Mono> as <Mono className="text-xs">{c.connection_ref}</Mono>. Specs only name the variable,
+            and passwords are never shown again.
           </CardDescription>
         </div>
         <div className="flex shrink-0 flex-wrap justify-end gap-2">
@@ -80,8 +76,8 @@ export function ConnectionCard({ domain, system }: { domain: string; system: str
               <RefreshCw className={test.isPending ? "animate-spin" : ""} /> Test connection
             </Button>
           )}
-          {c.configured && !editing && (
-            <Button variant="outline" size="sm" onClick={() => setEditing(true)}>
+          {c.configured && !form && (
+            <Button variant="outline" size="sm" onClick={() => setForm(emptyForm(c.details, c.is_sample))}>
               <KeyRound /> Change
             </Button>
           )}
@@ -94,49 +90,45 @@ export function ConnectionCard({ domain, system }: { domain: string; system: str
               <span className="text-muted-foreground">Target </span>
               <Mono>{c.label}</Mono>
             </span>
+            {c.details && !["none", ""].includes(c.details.auth) && (
+              <span>
+                <span className="text-muted-foreground">Sign-in </span>
+                <Mono>
+                  {c.details.auth}
+                  {c.details.username ? ` as ${c.details.username}` : ""}
+                </Mono>
+              </span>
+            )}
             <span>
               <span className="text-muted-foreground">From </span>
               <Mono>{c.source === "env" ? `environment variable ${c.connection_ref}` : ".env file"}</Mono>
             </span>
           </div>
         )}
-        {showForm && (
-          <div className="space-y-2 rounded-lg border bg-muted/30 p-3">
-            <Label htmlFor="db-url">Connection URL</Label>
-            <div className="flex flex-wrap gap-2">
-              <Input
-                id="db-url"
-                type="password"
-                autoComplete="off"
-                className="min-w-72 flex-1 font-mono"
-                value={url}
-                onChange={(e) => setUrl(e.target.value)}
-                placeholder="sqlite:///path/to/file.db  or  odbc:DSN=finance;UID=reader;PWD=…"
-              />
-              <Button variant="outline" onClick={() => test.mutate(url)} disabled={!url.trim() || test.isPending}>
+        {editing && (
+          <div className="space-y-3 rounded-lg border p-3">
+            <ConnectionFields form={editing} onChange={setForm} />
+            <div className="flex flex-wrap items-center gap-2 border-t pt-3">
+              <Button
+                variant="outline"
+                onClick={() => test.mutate(editing.mode === "sample" ? null : toPayload(editing, types.data ?? []))}
+                disabled={todo.length > 0 || test.isPending || (editing.mode === "sample" && !c.is_sample)}
+              >
                 Test
               </Button>
-              <Button onClick={() => save.mutate(url)} disabled={!url.trim() || save.isPending}>
-                Save
+              <Button onClick={() => save.mutate(editing)} disabled={todo.length > 0 || save.isPending}>
+                {editing.mode === "sample" ? <><DatabaseZap /> Use the sample database</> : "Save connection"}
               </Button>
-              {editing && (
-                <Button variant="ghost" onClick={() => setEditing(false)}>
+              {form && c.configured && (
+                <Button variant="ghost" onClick={() => setForm(null)}>
                   Cancel
                 </Button>
               )}
-            </div>
-            <p className="text-xs text-muted-foreground">
-              Drivers: {c.drivers.map((d) => d.label).join(", ")}. A <Mono className="text-xs">jdbc:</Mono> prefix is accepted.
-            </p>
-            <div className="flex flex-wrap items-center gap-2 border-t pt-2">
-              <Button variant="secondary" size="sm" onClick={() => sample.mutate()} disabled={sample.isPending}>
-                <DatabaseZap /> {sample.isPending ? "Preparing…" : "Use the sample database"}
-              </Button>
-              <span className="text-xs text-muted-foreground">A local SQLite finance database with synthetic data, no server needed.</span>
+              {todo.length > 0 && <span className="text-xs text-muted-foreground">Still needed: {todo.join(", ")}</span>}
             </div>
           </div>
         )}
-        {(save.error || sample.error) && <ErrorState error={save.error ?? sample.error} />}
+        {save.error && <ErrorState error={new Error(errText(save.error))} />}
         {test.data && (
           <Callout tone={test.data.ok ? "good" : "bad"} icon={test.data.ok ? <CheckCircle2 /> : <XCircle />} title={test.data.message}>
             {test.data.ok && test.data.schemas && <>Schemas: {test.data.schemas.join(", ")}</>}
@@ -373,21 +365,23 @@ export function DatabaseTab({ domain, system }: { domain: string; system: string
   );
 }
 
-/** Add a database source system to the domain: a name, then a URL or the sample database. */
+/** Add a database source system: a name, the database type, where it is and how to sign in (D53). */
 export function AddDatabaseSource({ domain, onClose }: { domain: string; onClose: () => void }) {
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
-  const [url, setUrl] = useState("");
-  const [useSample, setUseSample] = useState(true);
+  const [form, setForm] = useState<ConnForm>(() => emptyForm(null, true));
+  const types = useDatabaseTypes();
   const invalidate = useInvalidateDomain(domain);
+  const test = useMutation({ mutationFn: () => api.testNewConnection(toPayload(form, types.data ?? [])) });
   const add = useMutation({
-    mutationFn: () => api.addSystem(domain, { name: name.trim(), description, url: useSample ? undefined : url, use_sample: useSample }),
+    mutationFn: () => api.addSystem(domain, { name: name.trim(), description, ...toPayload(form, types.data ?? []) }),
     onSuccess: (c) => {
       invalidate();
       window.location.hash = href.system(domain, c.system, "database");
     },
   });
   const validName = /^[a-z][a-z0-9_]*$/.test(name.trim());
+  const todo = [...(validName ? [] : ["system name"]), ...missing(form, types.data ?? [])];
   return (
     <Card className="border-primary/30">
       <CardHeader>
@@ -395,47 +389,41 @@ export function AddDatabaseSource({ domain, onClose }: { domain: string; onClose
           <CardTitle className="flex items-center gap-2">
             <Database className="size-4 text-primary" /> Add a database source
           </CardTitle>
-          <CardDescription>Connect a database over JDBC-style URLs, then pick the tables to bring into PRISM.</CardDescription>
+          <CardDescription>Pick the database type and how to sign in, test it, then choose the tables to bring into PRISM.</CardDescription>
         </div>
       </CardHeader>
-      <div className="grid gap-3 px-5 pb-5 md:grid-cols-2">
-        <div className="space-y-1">
-          <Label htmlFor="sys-name">System name</Label>
-          <Input id="sys-name" className="font-mono" value={name} onChange={(e) => setName(e.target.value)} placeholder="erp_finance_db" aria-invalid={!!name && !validName} />
-          <p className="text-xs text-muted-foreground">snake_case. The connection is kept in .env as PRISM_{(name.trim() || "name").toUpperCase()}_URL.</p>
-        </div>
-        <div className="space-y-1">
-          <Label htmlFor="sys-desc">Description</Label>
-          <Input id="sys-desc" value={description} onChange={(e) => setDescription(e.target.value)} placeholder="What this database holds" />
-        </div>
-        <div className="space-y-2 md:col-span-2">
-          <label className="flex items-center gap-2 text-sm">
-            <Checkbox checked={useSample} onChange={(e) => setUseSample(e.target.checked)} /> Use the sample database (SQLite, synthetic finance tables)
-          </label>
-          {!useSample && (
-            <Input
-              type="password"
-              autoComplete="off"
-              className="font-mono"
-              value={url}
-              onChange={(e) => setUrl(e.target.value)}
-              placeholder="sqlite:///path/to/file.db  or  odbc:DSN=finance;UID=reader;PWD=…"
-              aria-label="Connection URL"
-            />
-          )}
-        </div>
-        {add.error && (
-          <div className="md:col-span-2">
-            <ErrorState error={new Error(errText(add.error))} />
+      <div className="space-y-4 px-5 pb-5">
+        <div className="grid gap-3 md:grid-cols-2">
+          <div className="space-y-1">
+            <Label htmlFor="sys-name">System name</Label>
+            <Input id="sys-name" className="font-mono" value={name} onChange={(e) => setName(e.target.value)} placeholder="erp_finance_db" aria-invalid={!!name && !validName} />
+            <p className="text-xs text-muted-foreground">snake_case. The connection is kept in .env as PRISM_{(name.trim() || "name").toUpperCase()}_URL.</p>
           </div>
+          <div className="space-y-1">
+            <Label htmlFor="sys-desc">Description</Label>
+            <Input id="sys-desc" value={description} onChange={(e) => setDescription(e.target.value)} placeholder="What this database holds" />
+          </div>
+        </div>
+        <ConnectionFields form={form} onChange={(f) => { setForm(f); test.reset(); }} />
+        {test.data && (
+          <Callout tone={test.data.ok ? "good" : "bad"} icon={test.data.ok ? <CheckCircle2 /> : <XCircle />} title={test.data.message}>
+            {test.data.ok && test.data.schemas && <>Schemas: {test.data.schemas.join(", ")}</>}
+          </Callout>
         )}
-        <div className="flex gap-2 md:col-span-2">
-          <Button onClick={() => add.mutate()} disabled={!validName || (!useSample && !url.trim()) || add.isPending}>
+        {add.error && <ErrorState error={new Error(errText(add.error))} />}
+        <div className="flex flex-wrap items-center gap-2">
+          {form.mode !== "sample" && (
+            <Button variant="outline" onClick={() => test.mutate()} disabled={missing(form, types.data ?? []).length > 0 || test.isPending}>
+              <RefreshCw className={test.isPending ? "animate-spin" : ""} /> Test connection
+            </Button>
+          )}
+          <Button onClick={() => add.mutate()} disabled={todo.length > 0 || add.isPending}>
             <Plus /> Add source
           </Button>
           <Button variant="ghost" onClick={onClose}>
             Cancel
           </Button>
+          {todo.length > 0 && <span className="text-xs text-muted-foreground">Still needed: {todo.join(", ")}</span>}
         </div>
       </div>
     </Card>

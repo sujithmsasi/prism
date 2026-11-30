@@ -2,8 +2,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import type { DbConnection, DbTable } from "../api";
-import { DatabaseTab, filterTables, importable } from "./DatabaseSource";
+import type { DbConnection, DbTable, DbType } from "../api";
+import { emptyForm, missing, pickType, toPayload } from "./ConnectionForm";
+import { AddDatabaseSource, DatabaseTab, filterTables, importable } from "./DatabaseSource";
 
 afterEach(() => {
   cleanup();
@@ -23,8 +24,43 @@ const TABLES = [
 
 const conn = (configured: boolean): DbConnection => ({
   system: "jdbc_extract_system", connection_ref: "PRISM_JDBC_EXTRACT_URL", configured, source: configured ? ".env" : null,
-  label: configured ? "sqlite: file finance.db" : null, is_sample: configured, sample_url: "sqlite:///x.db",
+  label: configured ? "sqlite: file finance.db" : null, is_sample: configured, sample_url: "sqlite:///x.db", details: null,
   drivers: [{ name: "odbc", label: "ODBC (pyodbc)" }, { name: "sqlite", label: "SQLite (built in)" }], local: false,
+});
+
+export const TYPES: DbType[] = [
+  {
+    name: "sqlserver", label: "Microsoft SQL Server", package: "pyodbc", install: "python -m pip install pyodbc", installed: false,
+    default_port: 1433, database_label: "Database", note: "", file_based: false,
+    auth: [
+      { name: "sql", label: "SQL Server login (user and password)", needs_user: true, needs_password: true, hint: "" },
+      { name: "windows", label: "Windows authentication (integrated)", needs_user: false, needs_password: false, hint: "nothing is stored" },
+    ],
+    options: [{ name: "encrypt", label: "Encrypt", default: "yes", choices: ["yes", "no"], hint: "" }],
+  },
+  {
+    name: "sqlite", label: "SQLite file", package: "", install: null, installed: true, default_port: null, database_label: "File path",
+    note: "", file_based: true, auth: [{ name: "none", label: "No sign-in", needs_user: false, needs_password: false, hint: "" }], options: [],
+  },
+];
+
+describe("connection form helpers", () => {
+  const sql = pickType(emptyForm(null, false), TYPES[0]);
+  it("picking a type sets its first sign-in and option defaults", () => {
+    expect(sql.auth).toBe("sql");
+    expect(sql.options).toEqual({ encrypt: "yes" });
+  });
+  it("lists what is still missing for the chosen sign-in", () => {
+    expect(missing(sql, TYPES)).toEqual(["host", "user name", "password"]);
+    expect(missing({ ...sql, host: "db01", auth: "windows" }, TYPES)).toEqual([]);
+    expect(missing({ ...sql, host: "db01", username: "u", password_set: true }, TYPES)).toEqual([]);
+    expect(missing(emptyForm(null, true), TYPES)).toEqual([]);
+  });
+  it("sends no user or password for integrated sign-in", () => {
+    const p = toPayload({ ...sql, host: "db01", port: "1433", auth: "windows", username: "x", password: "y" }, TYPES);
+    expect(p.details).toMatchObject({ db_type: "sqlserver", host: "db01", port: 1433, auth: "windows", username: "", password: "" });
+    expect(toPayload(emptyForm(null, true), TYPES)).toEqual({ use_sample: true });
+  });
 });
 
 describe("table helpers", () => {
@@ -43,6 +79,7 @@ function mockApi(configured: boolean) {
     const url = String(input);
     calls.push({ url, body: init?.body ? JSON.parse(String(init.body)) : null });
     if (url.endsWith("/connection")) return new Response(JSON.stringify(conn(configured)));
+    if (url.endsWith("/database-types")) return new Response(JSON.stringify(TYPES));
     if (url.endsWith("/tables")) return new Response(JSON.stringify({ system: "s", label: "l", tables: TABLES }));
     if (url.endsWith("/import")) {
       return new Response(JSON.stringify({ results: [{ schema: "treasury", table: "loan_facility", status: "published", object: "loan_facility",
@@ -95,5 +132,29 @@ describe("DatabaseTab", () => {
     const body = calls.find((c) => c.url.endsWith("/import"))?.body as { tables: unknown[]; publish: boolean };
     expect(body.tables).toEqual([{ schema: "treasury", table: "cash_position" }, { schema: "treasury", table: "loan_facility" }]);
     expect(body.publish).toBe(false);
+  });
+});
+
+describe("AddDatabaseSource", () => {
+  it("asks for the type and sign-in, shows the library to install, and sends the fields", async () => {
+    const { calls } = mockApi(true);
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <AddDatabaseSource domain="finance_accounting" onClose={() => undefined} />
+      </QueryClientProvider>,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: /Microsoft SQL Server/ }));
+    expect(screen.getByText("python -m pip install pyodbc")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("System name"), { target: { value: "erp_db" } });
+    fireEvent.change(screen.getByLabelText("Host"), { target: { value: "db01" } });
+    expect(screen.getByText(/Still needed: user name, password/)).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Sign-in"), { target: { value: "windows" } });
+    expect(screen.queryByLabelText("Password")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /Add source/ }));
+    await waitFor(() => expect(calls.some((c) => c.url.endsWith("/systems"))).toBe(true));
+    const body = calls.find((c) => c.url.endsWith("/systems"))?.body as { name: string; details: Record<string, unknown> };
+    expect(body.name).toBe("erp_db");
+    expect(body.details).toMatchObject({ db_type: "sqlserver", host: "db01", auth: "windows", password: "", options: { encrypt: "yes" } });
   });
 });

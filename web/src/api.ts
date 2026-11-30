@@ -398,8 +398,59 @@ export interface DbConnection {
   label: string | null;
   is_sample: boolean;
   sample_url: string;
+  details: DbDetails | null;
   drivers: { name: string; label: string }[];
   local: boolean;
+}
+
+/** Saved connection fields, without the password (D53). */
+export interface DbDetails {
+  db_type: string;
+  host: string;
+  port: number | null;
+  database: string;
+  auth: string;
+  username: string;
+  password_set: boolean;
+  options: Record<string, string>;
+}
+
+export interface DbAuthMethod {
+  name: string;
+  label: string;
+  needs_user: boolean;
+  needs_password: boolean;
+  hint: string;
+}
+
+export interface DbType {
+  name: string;
+  label: string;
+  package: string;
+  install: string | null;
+  installed: boolean;
+  default_port: number | null;
+  database_label: string;
+  note: string;
+  file_based: boolean;
+  auth: DbAuthMethod[];
+  options: { name: string; label: string; default: string; choices: string[]; hint: string }[];
+}
+
+/** What a connection form sends: typed fields, a raw URL, or the sample database. */
+export interface ConnectionPayload {
+  url?: string | null;
+  details?: {
+    db_type: string;
+    host: string;
+    port: number | null;
+    database: string;
+    auth: string;
+    username: string;
+    password: string;
+    options: Record<string, string>;
+  } | null;
+  use_sample?: boolean;
 }
 
 export interface DbConnectionTest {
@@ -756,11 +807,23 @@ export const api = {
     request<SsoJob>("/api/settings/llm/sso-login", { method: "POST", body: JSON.stringify({ profile }) }),
   ssoJob: (id: string) => request<SsoJob>(`/api/settings/llm/sso-login/${id}`),
   connection: (d: string, s: string) => request<DbConnection>(`${sys(d, s)}/connection`),
-  saveConnection: (d: string, s: string, url: string | null) =>
-    request<DbConnection>(`${sys(d, s)}/connection`, { method: "PUT", body: JSON.stringify({ url }) }),
+  saveConnection: (d: string, s: string, payload: ConnectionPayload) =>
+    request<DbConnection>(`${sys(d, s)}/connection`, {
+      method: "PUT",
+      body: JSON.stringify({ url: payload.url ?? null, details: payload.details ?? null }),
+    }),
   useSampleDb: (d: string, s: string) => request<DbConnection>(`${sys(d, s)}/connection/sample`, { method: "POST" }),
-  testConnection: (d: string, s: string, url?: string | null) =>
-    request<DbConnectionTest>(`${sys(d, s)}/connection/test`, { method: "POST", body: JSON.stringify({ url: url || null }) }),
+  testConnection: (d: string, s: string, payload?: ConnectionPayload | null) =>
+    request<DbConnectionTest>(`${sys(d, s)}/connection/test`, {
+      method: "POST",
+      body: JSON.stringify({ url: payload?.url || null, details: payload?.details ?? null }),
+    }),
+  databaseTypes: () => request<DbType[]>("/api/connectors/database-types"),
+  testNewConnection: (payload: ConnectionPayload) =>
+    request<DbConnectionTest>("/api/connectors/test", {
+      method: "POST",
+      body: JSON.stringify({ url: payload.url || null, details: payload.details ?? null }),
+    }),
   sampleChanges: (d: string, s: string) =>
     request<{ tables: number; updated: number; inserted: number }>(`${sys(d, s)}/connection/sample-changes`, { method: "POST" }),
   tables: (d: string, s: string) => request<{ system: string; label: string; tables: DbTable[] }>(`${sys(d, s)}/tables`),
@@ -769,6 +832,6 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ tables, publish: !!opts.publish, run: !!opts.run }),
     }),
-  addSystem: (d: string, body: { name: string; description?: string; url?: string; use_sample?: boolean }) =>
+  addSystem: (d: string, body: { name: string; description?: string } & ConnectionPayload) =>
     request<DbConnection>(`/api/domains/${d}/systems`, { method: "POST", body: JSON.stringify(body) }),
 };
