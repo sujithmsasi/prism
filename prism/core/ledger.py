@@ -39,8 +39,14 @@ class Ledger:
     def record_schema_event(self, record: dict[str, Any]) -> None:
         self._append("schema_events.jsonl", record)
 
-    def runs(self) -> list[dict[str, Any]]:
-        path = self.dir / "runs.jsonl"
+    def _read(self, name: str) -> list[dict[str, Any]]:
+        path = self.dir / name
         if not path.exists():
             return []
         return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+    def runs(self) -> list[dict[str, Any]]:
+        return self._read("runs.jsonl")
+
+    def schema_events(self) -> list[dict[str, Any]]:
+        return self._read("schema_events.jsonl")

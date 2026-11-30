@@ -62,6 +62,10 @@ class LocalIcebergEngine:
             except NamespaceAlreadyExistsError:
                 pass
 
+    def close(self) -> None:
+        """Release the catalog's database connections (Windows keeps open files locked)."""
+        self.catalog.engine.dispose()
+
     # Schemas ---------------------------------------------------------------------------------
     def _business_fields(self, spec: ObjectSpec) -> list[pa.Field]:
         return [pa.field(c.name, arrow_type(c.type)) for c in spec.columns]
