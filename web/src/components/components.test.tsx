@@ -1,0 +1,78 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { cleanup, render, screen } from "@testing-library/react";
+import { ChecksTable } from "./ChecksTable";
+import { PipelineStrip } from "./PipelineStrip";
+import { DomainHome } from "../pages/DomainHome";
+import type { Check, DomainOverview } from "../api";
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+describe("ChecksTable", () => {
+  it("shows pass, FAIL and warn with failing samples", () => {
+    const checks: Check[] = [
+      { name: "types_parse", layer: "staging", passed: true, detail: "0 values failed", samples: [], blocking: true, status: "pass" },
+      { name: "patterns", layer: "staging", passed: false, detail: "1 value", samples: ["row 2 gross_currency='EURO'"], blocking: true, status: "FAIL" },
+      { name: "batch_balances_to_payout", layer: "base", passed: false, detail: "to confirm", samples: [], blocking: false, status: "warn" },
+    ];
+    render(<ChecksTable checks={checks} />);
+    expect(screen.getByText("pass")).toBeTruthy();
+    expect(screen.getByText("FAIL")).toBeTruthy();
+    expect(screen.getByText("warn")).toBeTruthy();
+    expect(screen.getByText("row 2 gross_currency='EURO'")).toBeTruthy();
+  });
+});
+
+describe("PipelineStrip", () => {
+  it("marks the layer where a run stopped", () => {
+    const { container } = render(
+      <PipelineStrip
+        run={{ batch_id: "b", file: "f.csv", status: "stopped_tests_failed", message: "", started: "", finished: "", rows: { file: 40, staging: 40 } }}
+      />,
+    );
+    expect(container.querySelectorAll(".stage-done")).toHaveLength(2);
+    expect(container.querySelector(".stage-stopped")?.textContent).toContain("Datalake");
+  });
+});
+
+describe("DomainHome", () => {
+  it("renders an object card from the API", async () => {
+    const overview: DomainOverview = {
+      domain: "finance_accounting",
+      owner: "domain owner",
+      description: "Finance",
+      source_systems: [{ name: "adyen", connector: "file_csv", landing_location: "landing/x/", description: null }],
+      objects: [
+        {
+          domain: "finance_accounting",
+          object: "adyen_settlement_detail",
+          description: "Settlement",
+          owner: "domain owner",
+          system: "adyen",
+          connector: "file_csv",
+          freshness_tier: "end_of_day",
+          load_mode: "incremental_file",
+          history: "scd1",
+          table_name: "fin_adyen_settlement_detail",
+          column_count: 23,
+          key: ["merchant_account"],
+          spec_version: 1,
+          last_run: { batch_id: "b", file: "f.csv", status: "succeeded", message: "", started: "", finished: "", rows: {} },
+          tests: { total: 12, passed: 12, failed: 0, warned: 0 },
+          open_alerts: 1,
+          base_rows: 40,
+        },
+      ],
+    };
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify(overview), { status: 200 }));
+    render(<DomainHome domain="finance_accounting" />);
+    expect(await screen.findByText("adyen_settlement_detail")).toBeTruthy();
+    expect(screen.getByText("Loaded")).toBeTruthy();
+    expect(screen.getByText("12/12 passed")).toBeTruthy();
+    expect(screen.getByText("1 schema change")).toBeTruthy();
+    expect(globalThis.fetch).toHaveBeenCalledWith("/api/domains/finance_accounting", expect.anything());
+  });
+});

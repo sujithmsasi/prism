@@ -1,0 +1,47 @@
+import { describe, expect, it } from "vitest";
+import { checkTone, diffLines, formatCell, formatTime, humanize, runStatus } from "./format";
+import { parseRoute, href } from "./router";
+
+describe("format", () => {
+  it("labels run statuses like the CLI outcomes", () => {
+    expect(runStatus("succeeded")).toEqual({ label: "Loaded", tone: "good" });
+    expect(runStatus("stopped_schema_change").tone).toBe("warn");
+    expect(runStatus("stopped_tests_failed").tone).toBe("bad");
+    expect(runStatus("something_new")).toEqual({ label: "something_new", tone: "muted" });
+    expect(checkTone("pass")).toBe("good");
+    expect(checkTone("FAIL")).toBe("bad");
+    expect(checkTone("warn")).toBe("warn");
+  });
+
+  it("formats values and times", () => {
+    expect(humanize("end_of_day")).toBe("End of day");
+    expect(formatCell(null)).toBe("");
+    expect(formatCell("12.30")).toBe("12.30");
+    const now = new Date("2026-11-30T12:00:00Z");
+    expect(formatTime(null, now)).toBe("never");
+    expect(formatTime("2026-11-30T11:59:30Z", now)).toBe("just now");
+    expect(formatTime("2026-11-30T11:30:00Z", now)).toBe("30 min ago");
+  });
+
+  it("diffs lines", () => {
+    const d = diffLines("a\nb\nc\n", "a\nc\nd\n");
+    expect(d).toEqual([
+      { kind: "same", text: "a" },
+      { kind: "del", text: "b" },
+      { kind: "same", text: "c" },
+      { kind: "add", text: "d" },
+    ]);
+    expect(diffLines("x", "x")).toEqual([{ kind: "same", text: "x" }]);
+  });
+});
+
+describe("router", () => {
+  it("round-trips routes", () => {
+    expect(parseRoute("")).toEqual({ page: "home" });
+    expect(parseRoute(href.domain("finance_accounting"))).toEqual({ page: "domain", domain: "finance_accounting" });
+    expect(parseRoute(href.object("d", "o", "tests"))).toEqual({ page: "object", domain: "d", object: "o", tab: "tests" });
+    expect(parseRoute("#/objects/d/o")).toMatchObject({ tab: "spec" });
+    expect(parseRoute(href.edit("d", "o", "b_1"))).toEqual({ page: "edit", domain: "d", object: "o", event: "b_1" });
+    expect(parseRoute(href.edit("d", "o"))).toMatchObject({ event: null });
+  });
+});

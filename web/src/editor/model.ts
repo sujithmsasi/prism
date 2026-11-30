@@ -1,0 +1,72 @@
+// Pure edits on a spec draft. The editor calls these; validation stays in core (the API).
+import type { Column, FieldError, ObjectSpec } from "../api";
+
+export const TYPES = ["string", "int", "bigint", "boolean", "date", "timestamp", "decimal(18,2)", "decimal(18,8)"];
+export const GENERATED_TESTS = ["key_unique", "key_not_null", "required_not_null", "types_parse", "patterns", "row_counts"];
+
+export function updateColumn(spec: ObjectSpec, index: number, patch: Partial<Column>): ObjectSpec {
+  const old = spec.columns[index];
+  const columns = spec.columns.map((c, i) => (i === index ? { ...c, ...patch } : c));
+  let key = spec.key;
+  if (patch.name !== undefined && patch.name !== old.name) {
+    key = key.map((k) => (k === old.name ? patch.name! : k));
+  }
+  return { ...spec, columns, key };
+}
+
+export function addColumn(spec: ObjectSpec): ObjectSpec {
+  let n = spec.columns.length + 1;
+  while (spec.columns.some((c) => c.name === `new_column_${n}`)) n++;
+  const col: Column = {
+    name: `new_column_${n}`,
+    source: `New Column ${n}`,
+    type: "string",
+    required: false,
+    pattern: null,
+    time_zone_from: null,
+    description: null,
+  };
+  return { ...spec, columns: [...spec.columns, col] };
+}
+
+export function removeColumn(spec: ObjectSpec, index: number): ObjectSpec {
+  const name = spec.columns[index].name;
+  return { ...spec, columns: spec.columns.filter((_, i) => i !== index), key: spec.key.filter((k) => k !== name) };
+}
+
+export function toggleKey(spec: ObjectSpec, name: string): ObjectSpec {
+  const key = spec.key.includes(name) ? spec.key.filter((k) => k !== name) : [...spec.key, name];
+  return { ...spec, key };
+}
+
+export function moveKey(spec: ObjectSpec, index: number, delta: -1 | 1): ObjectSpec {
+  const target = index + delta;
+  if (target < 0 || target >= spec.key.length) return spec;
+  const key = [...spec.key];
+  [key[index], key[target]] = [key[target], key[index]];
+  return { ...spec, key };
+}
+
+export function toggleGenerated(spec: ObjectSpec, test: string): ObjectSpec {
+  const on = spec.tests.generated.includes(test);
+  const generated = on
+    ? spec.tests.generated.filter((t) => t !== test)
+    : GENERATED_TESTS.filter((t) => t === test || spec.tests.generated.includes(t));
+  return { ...spec, tests: { ...spec.tests, generated } };
+}
+
+/** Errors whose field path starts with the given path, for example ["columns", "3"]. */
+export function errorsAt(errors: FieldError[], path: (string | number)[]): FieldError[] {
+  const p = path.map(String);
+  return errors.filter((e) => p.every((part, i) => e.loc[i] === part));
+}
+
+export function describeLoc(loc: string[]): string {
+  if (loc.length === 0) return "Spec";
+  return loc.map((p) => (/^\d+$/.test(p) ? `#${Number(p) + 1}` : p)).join(" › ");
+}
+
+/** Empty strings from inputs become null so optional fields drop out of the YAML. */
+export function blankToNull(value: string): string | null {
+  return value.trim() === "" ? null : value;
+}

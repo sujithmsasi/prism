@@ -1,0 +1,197 @@
+// Types and calls for the PRISM API. The API (and core behind it) owns every rule; the UI only shows results.
+
+export interface SourceSystem {
+  name: string;
+  connector: string;
+  landing_location: string;
+  description?: string | null;
+}
+
+export interface DomainSpec {
+  domain: string;
+  owner: string;
+  description?: string | null;
+  source_systems: SourceSystem[];
+}
+
+export interface RunBrief {
+  batch_id: string;
+  file: string;
+  status: string;
+  message: string;
+  started: string;
+  finished: string;
+  rows: Record<string, number>;
+}
+
+export interface TestSummary {
+  total: number;
+  passed: number;
+  failed: number;
+  warned: number;
+}
+
+export interface ObjectSummary {
+  domain: string;
+  object: string;
+  description?: string | null;
+  owner: string;
+  system: string;
+  connector: string;
+  freshness_tier: string;
+  load_mode: string;
+  history: string;
+  table_name: string;
+  column_count: number;
+  key: string[];
+  spec_version: number;
+  last_run: RunBrief | null;
+  tests: TestSummary;
+  open_alerts: number;
+  base_rows: number;
+}
+
+export interface DomainOverview extends DomainSpec {
+  objects: ObjectSummary[];
+}
+
+export interface Check {
+  name: string;
+  layer: string;
+  passed: boolean;
+  detail: string;
+  samples: string[];
+  blocking: boolean;
+  status: "pass" | "FAIL" | "warn";
+}
+
+export interface Run extends RunBrief {
+  checks: Check[];
+  schema_change: { added: string[]; missing: string[]; reordered: boolean } | null;
+}
+
+export interface Column {
+  name: string;
+  source: string;
+  type: string;
+  required: boolean;
+  pattern: string | null;
+  time_zone_from: string | null;
+  description: string | null;
+}
+
+export interface BusinessTest {
+  name: string;
+  rule: string;
+  description: string | null;
+  status: "active" | "to_confirm";
+}
+
+export interface ObjectSpec {
+  spec_version: number;
+  domain: string;
+  object: string;
+  description: string | null;
+  owner: string;
+  source: { system: string; connector: string; location: string; file_pattern: string; description: string | null };
+  freshness_tier: string;
+  load_mode: string;
+  columns: Column[];
+  key: string[];
+  key_description: string | null;
+  base: { history: string; dedupe: string; description: string | null };
+  schema_change: string;
+  tests: { generated: string[]; business: BusinessTest[] };
+}
+
+export interface ObjectDetail {
+  summary: ObjectSummary;
+  spec: ObjectSpec;
+  yaml: string;
+}
+
+export interface SchemaEvent {
+  object: string;
+  file: string;
+  batch_id: string;
+  time: string;
+  added: string[];
+  missing: string[];
+  decision: string;
+  policy: string;
+}
+
+export interface DataPreview {
+  layer: string;
+  table: string;
+  columns: string[];
+  rows: Record<string, unknown>[];
+  total: number;
+}
+
+export interface Sample {
+  name: string;
+  description: string;
+}
+
+export interface FieldError {
+  loc: string[];
+  msg: string;
+}
+
+export interface ChangeClass {
+  kind: "none" | "compatible" | "breaking";
+  breaking: string[];
+  compatible: string[];
+}
+
+export interface SpecPreview {
+  valid: boolean;
+  errors: FieldError[];
+  yaml: string | null;
+  change: ChangeClass | null;
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(path, {
+    ...init,
+    headers: { "Content-Type": "application/json", ...(init?.headers ?? {}) },
+  });
+  if (!res.ok) {
+    let detail = res.statusText;
+    try {
+      const body = await res.json();
+      detail = typeof body.detail === "string" ? body.detail : JSON.stringify(body.detail);
+    } catch {
+      /* keep statusText */
+    }
+    throw new Error(`${res.status}: ${detail}`);
+  }
+  return res.json() as Promise<T>;
+}
+
+const obj = (domain: string, name: string) => `/api/objects/${domain}/${name}`;
+
+export const api = {
+  domains: () => request<DomainSpec[]>("/api/domains"),
+  domain: (domain: string) => request<DomainOverview>(`/api/domains/${domain}`),
+  object: (domain: string, name: string) => request<ObjectDetail>(obj(domain, name)),
+  runs: (domain: string, name: string) => request<Run[]>(`${obj(domain, name)}/runs`),
+  runNow: (domain: string, name: string, sample: string | null, force = false) =>
+    request<{ results: Run[]; summary: ObjectSummary }>(`${obj(domain, name)}/runs`, {
+      method: "POST",
+      body: JSON.stringify({ sample, force }),
+    }),
+  schemaEvents: (domain: string, name: string) => request<SchemaEvent[]>(`${obj(domain, name)}/schema-events`),
+  schemaEventDraft: (domain: string, name: string, batchId: string) =>
+    request<{ spec: ObjectSpec; event: SchemaEvent }>(`${obj(domain, name)}/schema-events/${batchId}/draft`),
+  data: (domain: string, name: string, layer: string) =>
+    request<DataPreview>(`${obj(domain, name)}/data?layer=${layer}`),
+  samples: () => request<Sample[]>("/api/samples"),
+  previewSpec: (spec: ObjectSpec, compareTo?: string) =>
+    request<SpecPreview>("/api/spec/preview", {
+      method: "POST",
+      body: JSON.stringify({ spec, compare_to: compareTo ?? null }),
+    }),
+  reset: () => request<{ status: string }>("/api/local/reset", { method: "POST" }),
+};
