@@ -14,6 +14,7 @@ import hashlib
 import json
 import re
 import uuid
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -25,6 +26,7 @@ from pydantic import ValidationError
 from prism.core import catalog
 from prism.core.config import Settings
 from prism.core.ledger import Ledger
+from prism.core.run_log import log
 from prism.core.model_spec import ModelInput, ModelSpec, OutputColumn, format_sql, model_sql
 from prism.core.sample_data import sample_table
 from prism.core.spec import ObjectSpec
@@ -362,8 +364,48 @@ def _q(name: str) -> str:
 
 # Build, preview, tests ---------------------------------------------------------------------------
 
+def is_spark(engine) -> bool:
+    return getattr(engine, "name", "") == "spark_iceberg"
+
+
+def spark_sql(sql: str) -> str:
+    """Model SQL is written for DuckDB; Spark SQL gets it through sqlglot (D66)."""
+    import sqlglot
+
+    try:
+        return sqlglot.transpile(sql, read="duckdb", write="spark", pretty=True)[0]
+    except sqlglot.errors.ParseError as exc:
+        raise ModelError(f"SQL cannot be converted to Spark SQL: {exc}") from exc
+
+
+def _spark_inputs(settings: Settings, engine, spec: ModelSpec, depth: int) -> tuple[dict[str, Any], list[dict]]:
+    """Each input as a Spark DataFrame: an object's current rows in the Spark datalake (else its synthetic
+    sample), a model's Spark table (else the model built on Spark)."""
+    views: dict[str, Any] = {}
+    info = []
+    for inp in spec.inputs:
+        if inp.kind == "object":
+            ospec = catalog.load_object(settings, spec.domain, inp.ref)
+            df, source = engine.current_state(ospec), "spark datalake"
+            if df is None:
+                df, source = engine.frame_from_arrow(sample_table(ospec)), "synthetic"
+        else:
+            mspec, _ = load_model(settings, spec.domain, inp.ref)
+            if depth >= MAX_DEPTH:
+                raise ModelError(f"models nest more than {MAX_DEPTH} deep (is there a cycle through {inp.ref}?)")
+            df, source = engine.table_frame(mspec.layer, mspec.model), f"spark {mspec.layer} table"
+            if df is None:
+                df, source = engine.frame_from_arrow(_build(settings, engine, mspec, depth + 1)["output"]), "computed"
+        views[inp.alias] = df
+        log(f"Input {inp.alias} ({inp.ref}): {df.count()} rows from the {source}")
+        info.append({"alias": inp.alias, "ref": inp.ref, "kind": inp.kind, "rows": None, "source": source,
+                     "columns": df.columns})
+    return views, info
+
+
 def _build(settings: Settings, engine, spec: ModelSpec, depth: int = 0) -> dict[str, Any]:
-    """Run the model SQL over its inputs; returns output and inputs (Arrow) plus join warnings."""
+    """Run the model SQL over its inputs; returns output and inputs (Arrow) plus join warnings. On the Spark
+    engine the SQL runs in Spark SQL over the Spark tables; tests and join checks then run on the result."""
     duckdb = _duckdb()
     sql = model_sql(spec)
     check_select(sql)
@@ -371,18 +413,33 @@ def _build(settings: Settings, engine, spec: ModelSpec, depth: int = 0) -> dict[
     try:
         inputs: dict[str, pa.Table] = {}
         info = []
-        for inp in spec.inputs:
-            table, source = _input_table(settings, engine, con, spec.domain, inp, depth)
-            inputs[inp.alias] = table
-            info.append({"alias": inp.alias, "ref": inp.ref, "kind": inp.kind, "rows": table.num_rows,
-                         "source": source, "columns": table.schema.names})
+        engine_sql = None
+        if is_spark(engine):
+            views, info = _spark_inputs(settings, engine, spec, depth)
+            engine_sql = spark_sql(sql)
+            log(f"Running the model SQL in Spark SQL:\n{engine_sql}")
+            try:
+                output = _utc(engine.run_sql(engine_sql, views))
+            except Exception as exc:  # noqa: BLE001 - Spark analysis errors come back as the model's error
+                raise ModelError(f"Spark SQL failed: {_clean(exc).splitlines()[0]}") from exc
+            log(f"Spark SQL returned {output.num_rows} rows")
+            for i in info:
+                inputs[i["alias"]] = _utc(engine.to_arrow(views[i["alias"]]))
+                i["rows"] = inputs[i["alias"]].num_rows
+        else:
+            for inp in spec.inputs:
+                table, source = _input_table(settings, engine, con, spec.domain, inp, depth)
+                inputs[inp.alias] = table
+                info.append({"alias": inp.alias, "ref": inp.ref, "kind": inp.kind, "rows": table.num_rows,
+                             "source": source, "columns": table.schema.names})
         for alias, table in inputs.items():
             con.register(alias, table)
         _lock(con)
-        try:
-            output = _utc(_as_table(con.sql(sql).to_arrow_table()))
-        except duckdb.Error as exc:
-            raise ModelError(f"SQL failed: {_clean(exc)}") from exc
+        if not is_spark(engine):
+            try:
+                output = _utc(_as_table(con.sql(sql).to_arrow_table()))
+            except duckdb.Error as exc:
+                raise ModelError(f"SQL failed: {_clean(exc)}") from exc
         missing = [k for k in spec.key if k not in output.schema.names]
         if missing:
             raise ModelError(f"key columns {missing} are not in the output (columns: {output.schema.names})")
@@ -391,7 +448,11 @@ def _build(settings: Settings, engine, spec: ModelSpec, depth: int = 0) -> dict[
         tests = _tests(con, spec, output, info)
     finally:
         con.close()
-    return {"sql": sql, "output": output, "inputs": info, "warnings": warnings, "tests": tests}
+    for t in tests:
+        log(f"Test {t['name']}: {t['status']}: {t['message']}",
+            "error" if t["status"] in ("failed", "error") else "warn" if t["status"] == "warned" else "info")
+    return {"sql": sql, "engine_sql": engine_sql, "output": output, "inputs": info, "warnings": warnings,
+            "tests": tests}
 
 
 def _join_warnings(con, spec: ModelSpec) -> list[dict[str, Any]]:
@@ -463,25 +524,48 @@ def _tests(con, spec: ModelSpec, output: pa.Table, inputs: list[dict[str, Any]])
     return results
 
 
-def preview(settings: Settings, domain: str, data: dict[str, Any], limit: int = PREVIEW_ROWS) -> dict[str, Any]:
-    """Validate and build without writing. Never raises for a bad model: errors come back in the result."""
+def preview(settings: Settings, domain: str, data: dict[str, Any], limit: int = PREVIEW_ROWS,
+            engine: str | None = None, log_id: str | None = None) -> dict[str, Any]:
+    """Validate and build without writing. Never raises for a bad model: errors come back in the result.
+    engine: local (DuckDB, default) or spark (Spark SQL over the Spark tables, D66)."""
+    from prism.core import run_log
+
+    with run_log.capture(log_id):
+        return _preview(settings, domain, data, limit, engine)
+
+
+def _preview(settings: Settings, domain: str, data: dict[str, Any], limit: int, engine: str | None
+             ) -> dict[str, Any]:
     catalog.load_domain(settings, domain)
     try:
         spec = ModelSpec.model_validate({**data, "domain": domain})
     except ValidationError as exc:
         return {"ok": False, "errors": validation_errors(exc), "error": None}
     sql = model_sql(spec)
+    name = catalog.resolve_engine(settings, engine)
+    log(f"Verify {spec.layer}.{spec.model} on the {name} engine")
     try:
-        with catalog.engine_session(settings) as engine:
-            built = _build(settings, engine, spec)
-    except (ModelError, catalog.NotFound) as exc:
-        return {"ok": False, "errors": [], "error": str(exc), "sql": format_sql(sql)}
+        with _model_session(settings, name) as eng:
+            built = _build(settings, eng, spec)
+    except (ModelError, catalog.NotFound, catalog.EngineUnavailable) as exc:
+        log(str(exc), "error")
+        return {"ok": False, "errors": [], "error": str(exc), "sql": format_sql(sql), "engine": name}
     out = built["output"]
     targets = [c.model_dump() for c in target_columns(settings, spec, out)]
     return {"ok": True, "errors": [], "error": None, "sql": format_sql(built["sql"]), "inputs": built["inputs"],
             "columns": [{"name": f.name, "type": str(f.type)} for f in out.schema], "target_columns": targets,
             "rows": _rows(out.slice(0, limit)), "row_count": out.num_rows,
-            "warnings": built["warnings"], "tests": built["tests"], "yaml": dump_model(spec)}
+            "warnings": built["warnings"], "tests": built["tests"], "yaml": dump_model(spec), "engine": name,
+            "engine_sql": built["engine_sql"]}
+
+
+@contextmanager
+def _model_session(settings: Settings, engine: str):
+    """An engine session; on Spark, Spark stages and log lines go to the live log too."""
+    with catalog.engine_session(settings, engine) as eng:
+        monitor = getattr(eng, "monitor", None)
+        with (monitor() if monitor else nullcontext()):
+            yield eng
 
 
 # Run ---------------------------------------------------------------------------------------------
@@ -491,14 +575,26 @@ def _key_hash(row: dict[str, Any], key: list[str]) -> str:
     return hashlib.sha256("\x1f".join(parts).encode()).hexdigest()
 
 
-def run_model(settings: Settings, domain: str, model: str) -> dict[str, Any]:
-    """Build the saved model and rebuild <layer>.<model>; failing active tests stop the write."""
+def run_model(settings: Settings, domain: str, model: str, engine: str | None = None,
+              log_id: str | None = None) -> dict[str, Any]:
+    """Build the saved model and rebuild <layer>.<model>; failing active tests stop the write. On the Spark
+    engine the table is written to the Spark catalog (D66)."""
+    from prism.core import run_log
+
+    with run_log.capture(log_id or f"model-{uuid.uuid4().hex[:12]}"):  # always captured: the run keeps its log
+        return _run_model(settings, domain, model, catalog.resolve_engine(settings, engine))
+
+
+def _run_model(settings: Settings, domain: str, model: str, name: str) -> dict[str, Any]:
+    from prism.core import run_log
+
     spec, status = load_model(settings, domain, model)
     started = datetime.now(timezone.utc)
     record: dict[str, Any] = {"run_id": uuid.uuid4().hex[:12], "started": started.isoformat(), "spec_status": status,
-                              "table": f"{spec.layer}.{spec.model}"}
+                              "table": f"{spec.layer}.{spec.model}", "engine": name}
+    log(f"Run {spec.layer}.{spec.model} on the {name} engine")
     try:
-        with catalog.engine_session(settings) as engine:
+        with _model_session(settings, name) as engine:
             built = _build(settings, engine, spec)
             failed = [t["name"] for t in built["tests"] if t["status"] in ("failed", "error")]
             record.update(inputs=[{k: i[k] for k in ("alias", "ref", "rows", "source")} for i in built["inputs"]],
@@ -522,8 +618,10 @@ def run_model(settings: Settings, domain: str, model: str) -> dict[str, Any]:
                 kept = sum(1 for h in hashes if h in created)
                 record.update(status="passed", message=f"Wrote {len(rows)} rows to {spec.layer}.{spec.model} "
                                                        f"({len(rows) - kept} new keys, {kept} kept).")
-    except (ModelError, catalog.NotFound) as exc:
+    except (ModelError, catalog.NotFound, catalog.EngineUnavailable) as exc:
         record.update(status="failed", message=str(exc), tests=[], inputs=[], rows_out=0)
+    log(record["message"], "info" if record["status"] == "passed" else "error")
+    record["log"] = run_log.lines_since(0)
     record["finished"] = datetime.now(timezone.utc).isoformat()
     path = _paths(settings, domain, model)["runs"]
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -532,8 +630,16 @@ def run_model(settings: Settings, domain: str, model: str) -> dict[str, Any]:
     return record
 
 
-def model_data(settings: Settings, domain: str, model: str, limit: int = PREVIEW_ROWS) -> dict[str, Any]:
+def model_data(settings: Settings, domain: str, model: str, limit: int = PREVIEW_ROWS,
+               engine: str | None = None) -> dict[str, Any]:
     spec, _ = load_model(settings, domain, model)
+    if catalog.resolve_engine(settings, engine) == "spark":  # read without a JVM (D66)
+        from prism.engine.spark_iceberg import read_spark_layer
+
+        found = read_spark_layer(settings, spec.layer, spec.model, limit)
+        columns, rows, total = found if found else ([], [], 0)
+        return {"table": f"{spec.layer}.{spec.model}", "engine": "spark", "columns": columns,
+                "rows": [{k: catalog._json_value(v) for k, v in r.items()} for r in rows], "total": total}
     with catalog.engine_session(settings) as engine:
         table = engine.load_arrow(spec.layer, spec.model)
     if table is None:

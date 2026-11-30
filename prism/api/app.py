@@ -142,6 +142,8 @@ class TableImport(BaseModel):
 
 class ModelBody(BaseModel):
     spec: dict[str, Any]
+    engine: str | None = None  # Verify on local (DuckDB, default) or spark (D66)
+    log_id: str | None = None  # live log id, polled at /api/run-logs/{log_id}
 
 
 class SqlText(BaseModel):
@@ -604,6 +606,8 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
             raise HTTPException(status_code=422, detail=modelling.validation_errors(exc)) from exc
         except modelling.ModelError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except ValueError as exc:  # an unknown engine name
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     @app.post("/api/models/format-sql")
     def model_format_sql(req: SqlText) -> dict[str, str]:
@@ -632,7 +636,7 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
 
     @app.post("/api/domains/{domain}/models/preview")
     def model_preview(domain: str, req: ModelBody) -> dict[str, Any]:
-        return model_call(modelling.preview, settings, domain, req.spec)
+        return model_call(modelling.preview, settings, domain, req.spec, engine=req.engine, log_id=req.log_id)
 
     @app.get("/api/domains/{domain}/models/{model}")
     def model_detail(domain: str, model: str) -> dict[str, Any]:
@@ -651,12 +655,12 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
         return {"detail": model_call(modelling.discard_draft, settings, domain, model)}
 
     @app.post("/api/domains/{domain}/models/{model}/run")
-    def model_run(domain: str, model: str) -> dict[str, Any]:
-        return model_call(modelling.run_model, settings, domain, model)
+    def model_run(domain: str, model: str, engine: str | None = None, log_id: str | None = None) -> dict[str, Any]:
+        return model_call(modelling.run_model, settings, domain, model, engine=engine, log_id=log_id)
 
     @app.get("/api/domains/{domain}/models/{model}/data")
-    def model_data(domain: str, model: str) -> dict[str, Any]:
-        return model_call(modelling.model_data, settings, domain, model)
+    def model_data(domain: str, model: str, engine: str | None = None) -> dict[str, Any]:
+        return model_call(modelling.model_data, settings, domain, model, engine=engine)
 
     @app.post("/api/local/reset")
     def reset() -> dict[str, str]:

@@ -153,4 +153,45 @@ describe("models pages", () => {
     fireEvent.click(screen.getAllByText("View SQL")[0]);
     expect(screen.getByRole("dialog").textContent).toContain("FROM gjl");
   });
+
+  it("runs a model on Spark from the review step and shows the live log and the run's log", async () => {
+    const spec = mapped();
+    const run = {
+      run_id: "m1-1", started: "2026-11-30T06:00:00Z", finished: "2026-11-30T06:00:05Z", status: "passed",
+      message: "Wrote 2 rows to base.m1", table: "base.m1", rows_out: 2, spec_status: "published", inputs: [], tests: [],
+      engine: "spark", log: [{ time: "06:00:01", level: "info", text: "Running the model SQL in Spark SQL" }],
+    };
+    const fetchMock = mockFetch({
+      "GET /api/domains/d/models/m1/data": { table: "base.m1", columns: ["journal_id"], rows: [], total: 2, engine: "spark" },
+      "GET /api/domains/d/models/m1": {
+        spec, status: "published", yaml: "", sql: "SELECT 1", runs: [run], has_published: true,
+        target_columns: [], build_error: null,
+      },
+      "POST /api/domains/d/models/m1/run": run,
+      "POST /api/domains/d/models/preview": { ok: true, errors: [], error: null, sql: "SELECT 1", engine_sql: "SELECT 1", tests: [] },
+      "GET /api/engines": [
+        { value: "local", label: "Local", available: true, reason: "", default: true },
+        { value: "spark", label: "Spark", available: true, reason: "", default: false },
+      ],
+      "GET /api/run-logs/": { lines: [{ time: "06:00:01", level: "spark", text: "Spark stage 3 done" }], next: 1, done: true, failed: false },
+      "GET /api/domains/d/model-inputs": { objects: [LINE, ACCT], models: [] },
+      "GET /api/model-skills": [],
+      "GET /api/settings/llm/status": { state: "not_set_up" },
+    });
+    wrap(<ModelDesigner domain="d" model="m1" />);
+    expect(await screen.findByText("Wrote 2 rows to base.m1")).toBeTruthy();
+    expect(screen.getByText("Spark")).toBeTruthy(); // the run's engine badge
+    const select = (await screen.findByLabelText("Engine")) as HTMLSelectElement;
+    fireEvent.change(select, { target: { value: "spark" } });
+    fireEvent.click(screen.getByRole("button", { name: /Run on Spark/ }));
+    await waitFor(() => {
+      const call = fetchMock.mock.calls.find(([u, i]) => String(u).includes("/models/m1/run") && i?.method === "POST");
+      expect(String(call?.[0])).toMatch(/engine=spark&log_id=model-/);
+    });
+    expect(await screen.findByText("Spark stage 3 done")).toBeTruthy();
+    expect(screen.getByRole("dialog").textContent).toContain("Run log · Spark");
+    fireEvent.click(screen.getByLabelText("Close"));
+    fireEvent.click(screen.getAllByRole("button", { name: /Log/ }).at(-1)!);
+    expect(screen.getByRole("dialog").textContent).toContain("Running the model SQL in Spark SQL");
+  });
 });

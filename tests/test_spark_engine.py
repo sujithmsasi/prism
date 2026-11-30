@@ -190,3 +190,41 @@ def test_spark_run_streams_stages_snapshots_and_commits_to_the_live_log(spark_ok
     assert any(t.startswith("Spark stage") for t in texts)
     saved = run_log.saved(settings.warehouse, result["batch_id"])
     assert saved and any("MERGE" in line["text"] for line in saved)
+
+
+def _model_rows(table):
+    return sorted(({k: _norm(v) for k, v in r.items()} for r in table.to_pylist()),
+                  key=lambda r: tuple(str(r.get(k)) for k in sorted(r)))
+
+
+@pytest.mark.parametrize("model", ["settlement_entry", "card_transaction"])
+def test_models_verify_and_run_on_spark_like_duckdb(spark_ok, settings, model):
+    """The model SQL (written for DuckDB) runs in Spark SQL over the Spark tables and gives the same output (D66)."""
+    from prism.core import modelling, run_log
+
+    adyen = catalog.load_object(settings, D, "adyen_settlement_detail")
+    for name in ("local", "spark"):  # the same input data in both engines' datalakes
+        assert catalog.run_object(settings, adyen, sample="clean", engine=name)[0]["status"] == "succeeded"
+    spec, _ = modelling.load_model(settings, D, model)
+    local = modelling.preview(settings, D, spec.model_dump(mode="json"))
+    spark = modelling.preview(settings, D, spec.model_dump(mode="json"), engine="spark", log_id=f"m-{model}")
+    assert spark["ok"], spark.get("error")
+    assert spark["engine"] == "spark" and spark["engine_sql"]
+    assert spark["row_count"] == local["row_count"]
+    assert [t["status"] for t in spark["tests"]] == [t["status"] for t in local["tests"]]
+    assert [i["source"] for i in spark["inputs"]][0] in ("spark datalake", "synthetic")
+    texts = [line["text"] for line in run_log.live(f"m-{model}")["lines"]]
+    assert any(t.startswith("Running the model SQL in Spark SQL") for t in texts)
+
+    ran = modelling.run_model(settings, D, model, engine="spark")
+    assert ran["status"] == "passed", ran["message"]
+    assert ran["engine"] == "spark" and any("Wrote" in line["text"] for line in ran["log"])
+    with catalog.engine_session(settings, "spark") as eng:
+        out = eng.load_arrow(spec.layer, spec.model)
+    with catalog.engine_session(settings, "local") as eng:
+        modelling.run_model(settings, D, model)
+        ref = eng.load_arrow(spec.layer, spec.model)
+    drop = {"created_ts", "updated_ts"}
+    assert _model_rows(out.drop_columns(list(drop))) == _model_rows(ref.drop_columns(list(drop)))
+    data = modelling.model_data(settings, D, model, engine="spark")
+    assert data["total"] == out.num_rows and data["engine"] == "spark"

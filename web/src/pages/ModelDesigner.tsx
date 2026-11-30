@@ -11,6 +11,7 @@ import {
   CheckCircle2,
   Code2,
   Database,
+  FileText,
   FlaskConical,
   Play,
   Plus,
@@ -26,6 +27,8 @@ import {
 } from "lucide-react";
 import {
   api,
+  type EngineOption,
+  type LogLine,
   type ModelAgentResult,
   type ModelPreview,
   type ModelRule,
@@ -36,6 +39,7 @@ import {
   type TargetColumn,
 } from "@/api";
 import { DataTable } from "@/components/DataTable";
+import { LiveRunLog, LogLines } from "@/components/RunLog";
 import { ConnectorIcon } from "@/components/health";
 import { Callout, ErrorState, Mono, PageHeader, PageSkeleton } from "@/components/page";
 import { Badge } from "@/components/ui/badge";
@@ -45,9 +49,10 @@ import { Input, Label, NativeSelect, Textarea } from "@/components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { formatTime } from "@/format";
 import { cn } from "@/lib/utils";
-import { useLlmStatus, useModel, useModelData, useModelInputs, useModelSkills } from "@/queries";
+import { useEngines, useLlmStatus, useModel, useModelData, useModelInputs, useModelSkills } from "@/queries";
 import { href } from "@/router";
 import { MODEL_STATUS } from "./ModelsPage";
+import { EngineBadge } from "./ObjectPage";
 import { addInput, emptySpec, leftColumns, parseKey, removeInput, toSql } from "./modelEdit";
 
 const SOURCE_LABEL: Record<string, { label: string; tone: "good" | "warn" | "info" | "muted" }> = {
@@ -671,8 +676,23 @@ export function ModelDesigner({ domain, model }: { domain: string; model: string
   };
   const refresh = () => qc.invalidateQueries({ queryKey: ["models", domain] });
 
+  const engines = useEngines();
+  const [engine, setEngine] = useState<string | null>(null);
+  const engineList = engines.data ?? [];
+  const chosenEngine = engine ?? engineList.find((e) => e.default)?.value ?? "local";
+  const spark = chosenEngine === "spark";
+  const [liveLog, setLiveLog] = useState<{ id: string; engine: string; open: boolean } | null>(null);
+  const [savedLog, setSavedLog] = useState<{ title: string; lines: LogLine[] } | null>(null);
+  // A Spark preview or run gets a log id, so the live log window can follow it (D65, D66).
+  const startLog = (kind: string) => {
+    if (!spark) return undefined;
+    const id = `${kind}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    setLiveLog({ id, engine: chosenEngine, open: true });
+    return id;
+  };
+
   const runPreview = useMutation({
-    mutationFn: (s: ModelSpec) => api.previewModel(domain, s),
+    mutationFn: (s: ModelSpec) => api.previewModel(domain, s, chosenEngine, startLog("preview")),
     onSuccess: (r, s) => {
       setPreview(r);
       setPreviewOf(JSON.stringify(s));
@@ -708,7 +728,7 @@ export function ModelDesigner({ domain, model }: { domain: string; model: string
     onError: (e) => setMessage({ tone: "bad", text: (e as Error).message }),
   });
   const run = useMutation({
-    mutationFn: () => api.runModel(domain, model),
+    mutationFn: () => api.runModel(domain, model, chosenEngine, startLog("model")),
     onSuccess: (r) => {
       setMessage({ tone: r.status === "passed" ? "good" : "bad", text: r.message });
       refresh();
@@ -716,7 +736,11 @@ export function ModelDesigner({ domain, model }: { domain: string; model: string
     onError: (e) => setMessage({ tone: "bad", text: (e as Error).message }),
   });
   const runs = detail.data?.runs ?? [];
-  const data = useModelData(domain, model, !isNew && runs.some((r) => r.status === "passed"));
+  const engineOf = (r: { engine?: string }) => (r.engine?.startsWith("spark") ? "spark" : "local");
+  // Each engine writes its own tables: show the table of the engine that last built it.
+  const lastPassed = runs.find((r) => r.status === "passed");
+  const dataEngine = lastPassed ? engineOf(lastPassed) : "local";
+  const data = useModelData(domain, model, !isNew && !!lastPassed, dataEngine);
 
   // Entering Verify or Review runs the preview for the current spec, once per change.
   useEffect(() => {
@@ -851,11 +875,21 @@ export function ModelDesigner({ domain, model }: { domain: string; model: string
         <Step
           n={4}
           title="Verify"
-          description="Runs locally with DuckDB on the inputs' test data. Nothing is written."
+          description={
+            spark
+              ? "Runs the SQL in Spark SQL on the Spark tables (test data where an input has none). Nothing is written."
+              : "Runs locally with DuckDB on the inputs' test data. Nothing is written."
+          }
           actions={
-            <Button size="sm" onClick={() => runPreview.mutate(spec)} disabled={runPreview.isPending || !spec.inputs.length}>
-              <FlaskConical /> {runPreview.isPending ? "Running…" : "Run tests again"}
-            </Button>
+            <div className="flex items-center gap-2">
+              <EngineSelect engines={engineList} value={chosenEngine} onChange={setEngine} disabled={runPreview.isPending} />
+              {liveLog && !liveLog.open && (
+                <Button size="sm" variant="ghost" onClick={() => setLiveLog({ ...liveLog, open: true })}><FileText /> Log</Button>
+              )}
+              <Button size="sm" onClick={() => runPreview.mutate(spec)} disabled={runPreview.isPending || !spec.inputs.length}>
+                <FlaskConical /> {runPreview.isPending ? (spark ? "Running on Spark…" : "Running…") : "Run tests again"}
+              </Button>
+            </div>
           }
         >
           <div className="grid gap-4 md:grid-cols-[1fr_2fr]">
@@ -935,8 +969,9 @@ export function ModelDesigner({ domain, model }: { domain: string; model: string
             <Button variant="outline" onClick={() => publish.mutate()} disabled={isNew || dirty || status !== "draft" || publish.isPending}>
               <Rocket /> {publish.isPending ? "Publishing…" : "Publish"}
             </Button>
+            <EngineSelect engines={engineList} value={chosenEngine} onChange={setEngine} disabled={run.isPending} />
             <Button onClick={() => run.mutate()} disabled={isNew || dirty || run.isPending}>
-              <Play /> {run.isPending ? "Running…" : "Run locally"}
+              <Play /> {run.isPending ? (spark ? "Running on Spark…" : "Running…") : spark ? "Run on Spark" : "Run locally"}
             </Button>
             <span className="text-xs text-muted-foreground">
               {isNew ? "Save the draft first." : dirty ? "Save your changes before publishing or running." : status === "draft" ? "Publish makes this the version that runs." : "Run builds the table from the saved spec."}
@@ -955,7 +990,13 @@ export function ModelDesigner({ domain, model }: { domain: string; model: string
                   <li key={r.run_id} className="flex flex-wrap items-center gap-3 px-3 py-2">
                     <Badge tone={r.status === "passed" ? "good" : "bad"}>{r.status}</Badge>
                     <span className="min-w-0 flex-1">{r.message}</span>
+                    <EngineBadge engine={r.engine ?? "local"} />
                     <span className="text-xs text-muted-foreground">{formatTime(r.finished)} · {r.spec_status}</span>
+                    {r.log && r.log.length > 0 && (
+                      <Button size="sm" variant="ghost" onClick={() => setSavedLog({ title: `Run log · ${r.run_id}`, lines: r.log ?? [] })}>
+                        <FileText /> Log
+                      </Button>
+                    )}
                   </li>
                 ))}
               </ul>
@@ -983,6 +1024,12 @@ export function ModelDesigner({ domain, model }: { domain: string; model: string
       {modal === "sql" && (
         <Modal title="Model SQL" onClose={() => setModal(null)}>
           <SqlBlock sql={preview?.sql ?? detail.data?.sql ?? (spec.build.mode === "sql" ? (spec.build.sql ?? "") : "")} />
+          {preview?.engine_sql && (
+            <div className="mt-4 space-y-2">
+              <div className="text-sm font-medium">As run in Spark SQL</div>
+              <SqlBlock sql={preview.engine_sql} />
+            </div>
+          )}
         </Modal>
       )}
       {modal === "table" && data.data && (
@@ -990,7 +1037,48 @@ export function ModelDesigner({ domain, model }: { domain: string; model: string
           <DataTable columns={data.data.columns} rows={data.data.rows} systemColumns={["key_hash", "created_ts", "updated_ts"]} />
         </Modal>
       )}
+      {liveLog?.open && (
+        <LiveRunLog logId={liveLog.id} engine={liveLog.engine} onClose={() => setLiveLog({ ...liveLog, open: false })} />
+      )}
+      {savedLog && (
+        <Modal title={savedLog.title} onClose={() => setSavedLog(null)}>
+          <LogLines lines={savedLog.lines} />
+        </Modal>
+      )}
     </div>
+  );
+}
+
+/** Local (DuckDB) or Spark (Spark SQL on the Spark Iceberg tables); Spark is offered once it is set up (D64, D66). */
+function EngineSelect({
+  engines,
+  value,
+  onChange,
+  disabled,
+}: {
+  engines: EngineOption[];
+  value: string;
+  onChange: (v: string) => void;
+  disabled?: boolean;
+}) {
+  if (engines.length < 2) return null;
+  const current = engines.find((e) => e.value === value);
+  return (
+    <NativeSelect
+      value={value}
+      onChange={(e) => onChange(e.target.value)}
+      disabled={disabled}
+      aria-label="Engine"
+      title={current?.available ? current.detail || current.label : current?.reason}
+      className="w-36"
+    >
+      {engines.map((e) => (
+        <option key={e.value} value={e.value} disabled={!e.available} title={e.available ? e.label : e.reason}>
+          Engine: {e.value === "local" ? "Local" : "Spark"}
+          {e.available ? "" : " (not set up)"}
+        </option>
+      ))}
+    </NativeSelect>
   );
 }
 

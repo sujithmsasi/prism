@@ -645,6 +645,8 @@ export interface ModelRun {
   spec_status: string;
   inputs: { alias: string; ref: string; rows: number; source: string }[];
   tests: { name: string; status: string; message: string }[];
+  engine?: string;
+  log?: LogLine[];
 }
 
 export interface ModelListItem {
@@ -709,6 +711,8 @@ export interface ModelPreview {
   warnings?: { kind: string; input: string; message: string }[];
   tests?: ModelTestResult[];
   yaml?: string;
+  engine?: string;
+  engine_sql?: string | null;
 }
 
 export interface ModelSkill {
@@ -727,6 +731,14 @@ export interface ModelAgentResult {
   tries: number;
   model: string;
   provider: string;
+}
+
+/** "?a=1&b=2" from the values that are set, or "" when none is. */
+export function query(params: Record<string, string | null | undefined>): string {
+  const q = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) if (v) q.set(k, v);
+  const s = q.toString();
+  return s ? `?${s}` : "";
 }
 
 export async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -762,14 +774,22 @@ export const api = {
     request<ModelDetail>(`/api/domains/${domain}/models/${model}/publish`, { method: "POST" }),
   discardModelDraft: (domain: string, model: string) =>
     request<{ detail: ModelDetail | null }>(`/api/domains/${domain}/models/${model}/draft`, { method: "DELETE" }),
-  runModel: (domain: string, model: string) =>
-    request<ModelRun>(`/api/domains/${domain}/models/${model}/run`, { method: "POST" }),
-  modelData: (domain: string, model: string) =>
-    request<Omit<DataPreview, "layer">>(`/api/domains/${domain}/models/${model}/data`),
+  runModel: (domain: string, model: string, engine?: string, logId?: string) =>
+    request<ModelRun>(
+      `/api/domains/${domain}/models/${model}/run${query({ engine, log_id: logId })}`,
+      { method: "POST" },
+    ),
+  modelData: (domain: string, model: string, engine?: string) =>
+    request<Omit<DataPreview, "layer"> & { engine?: string }>(
+      `/api/domains/${domain}/models/${model}/data${query({ engine })}`,
+    ),
   formatSql: (sql: string) =>
     request<{ sql: string }>("/api/models/format-sql", { method: "POST", body: JSON.stringify({ sql }) }),
-  previewModel: (domain: string, spec: ModelSpec) =>
-    request<ModelPreview>(`/api/domains/${domain}/models/preview`, { method: "POST", body: JSON.stringify({ spec }) }),
+  previewModel: (domain: string, spec: ModelSpec, engine?: string, logId?: string) =>
+    request<ModelPreview>(`/api/domains/${domain}/models/preview`, {
+      method: "POST",
+      body: JSON.stringify({ spec, engine: engine ?? null, log_id: logId ?? null }),
+    }),
   suggestModel: (domain: string, body: { model: string; layer: string; inputs: Partial<ModelInput>[] }) =>
     request<{ spec: ModelSpec; notes: string[] }>(`/api/domains/${domain}/models/suggest`, {
       method: "POST",

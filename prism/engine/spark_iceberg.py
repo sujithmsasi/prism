@@ -143,6 +143,7 @@ def session_conf(settings: Settings) -> dict[str, str]:
         "spark.sql.shuffle.partitions": "4",
         "spark.ui.enabled": "false",
         "spark.sql.sources.partitionOverwriteMode": "dynamic",
+        "spark.sql.runSQLOnFiles": "false",  # model SQL sees its inputs only, never parquet.`/a/path` (D66)
         f"spark.sql.catalog.{CATALOG}": "org.apache.iceberg.spark.SparkCatalog",
         f"spark.sql.catalog.{CATALOG}.type": "hadoop",
         f"spark.sql.catalog.{CATALOG}.warehouse": spark_warehouse(settings).as_uri(),
@@ -183,6 +184,8 @@ logger.commit.name = org.apache.iceberg.SnapshotProducer
 logger.commit.level = info
 logger.write.name = org.apache.iceberg.spark.source.SparkWrite
 logger.write.level = info
+logger.hint.name = org.apache.iceberg.hadoop.HadoopTableOperations
+logger.hint.level = error
 """
 
 
@@ -901,6 +904,61 @@ class SparkIcebergEngine(TableSchemas):
                           "snapshot_id": self._snapshots.get(layer)}
         return out
 
+    # Models on Spark (D66) ----------------------------------------------------------------------
+    def table_frame(self, layer: str, name: str):
+        """A Spark table as a DataFrame, or None when it does not exist or is empty."""
+        ident = f"{self.cat}.{layer}.{name}"
+        if not self._exists(ident):
+            return None
+        df = self.spark.table(ident)
+        return df if df.limit(1).count() else None
+
+    def current_state(self, spec: ObjectSpec):
+        """An object's current rows in the Spark datalake (latest row per key, current versions only): its
+        business columns plus batch id and load time, as a DataFrame; None before Spark has loaded it."""
+        from pyspark.sql import Window
+        from pyspark.sql import functions as F
+
+        df = self.table_frame("datalake", spec.table_name)
+        if df is None:
+            return None
+        batch, loaded = self.settings.col("batch_id"), self.settings.col("load_timestamp")
+        if self._cur in df.columns:
+            df = df.where(self._is_current_col())
+        w = Window.partitionBy(*spec.key).orderBy(F.col(loaded).desc())
+        cols = [c.name for c in spec.columns if c.name in df.columns] + [batch, loaded]
+        return df.withColumn("_rn", F.row_number().over(w)).where(F.col("_rn") == 1).select(*cols)
+
+    def frame_from_arrow(self, table: pa.Table):
+        return self.spark.createDataFrame(table)
+
+    def to_arrow(self, df) -> pa.Table:
+        return df.toArrow()
+
+    def run_sql(self, sql: str, views: dict[str, Any]) -> pa.Table:
+        """Run a model's SELECT in Spark SQL over its inputs, registered as temporary views under their aliases."""
+        for alias, df in views.items():
+            df.createOrReplaceTempView(alias)
+        try:
+            return self.spark.sql(sql).toArrow()
+        finally:
+            for alias in views:
+                self.spark.catalog.dropTempView(alias)
+
+    def load_arrow(self, layer: str, name: str) -> pa.Table | None:
+        ident = f"{self.cat}.{layer}.{name}"
+        return self.spark.table(ident).toArrow() if self._exists(ident) else None
+
+    def replace_table(self, layer: str, name: str, data: pa.Table) -> None:
+        """Rebuild a model's output table in full (models are rebuilt, not merged)."""
+        self.spark.sql(f"CREATE NAMESPACE IF NOT EXISTS {self.cat}.{layer}")
+        ident = f"{self.cat}.{layer}.{name}"
+        writer = self.spark.createDataFrame(data).writeTo(ident).using("iceberg")
+        for key, value in TABLE_PROPERTIES.items():
+            writer = writer.tableProperty(key, value)
+        writer.createOrReplace()
+        log(f"Wrote {data.num_rows} rows to {ident} (snapshot {self._current_snapshot(ident)})")
+
     # Reading -----------------------------------------------------------------------------------
     def read_table(self, spec: ObjectSpec, layer: str, limit: int | None = None) -> list[dict[str, Any]]:
         df = self.spark.table(self.table(spec, layer))
@@ -960,9 +1018,14 @@ def read_spark_table(settings: Settings, spec: ObjectSpec, layer: str, limit: in
                      ) -> tuple[list[str], list[dict[str, Any]], int] | None:
     """Columns, rows and total of a table the Spark engine wrote, read with PyIceberg from the Hadoop catalog's
     metadata files. None when Spark has not written it yet."""
+    return read_spark_layer(settings, layer, spec.table_name, limit)
+
+
+def read_spark_layer(settings: Settings, layer: str, name: str, limit: int | None = None
+                     ) -> tuple[list[str], list[dict[str, Any]], int] | None:
     from pyiceberg.table import StaticTable
 
-    meta = spark_warehouse(settings) / layer / spec.table_name / "metadata"
+    meta = spark_warehouse(settings) / layer / name / "metadata"
     hint = meta / "version-hint.text"
     if not hint.exists():
         return None
