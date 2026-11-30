@@ -9,10 +9,12 @@ dependencies = [
   "pyarrow>=17",
   "pyiceberg[sql-sqlite]>=0.12,<0.13",
   "tzdata; sys_platform == 'win32'",
+  "fastapi>=0.115,<1",
+  "uvicorn>=0.30,<1",
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8"]
+dev = ["pytest>=8", "httpx>=0.27"]
 
 [project.scripts]
 prism = "prism.cli:main"
