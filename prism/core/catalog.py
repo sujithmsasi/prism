@@ -19,7 +19,7 @@ from typing import Any, Iterator
 
 from pydantic import ValidationError
 
-from prism.core import lifecycle, onboard
+from prism.core import lifecycle, local_systems, onboard
 from prism.core.config import Settings
 from prism.core.ledger import Ledger
 from prism.core.spec import DomainSpec, ObjectSpec
@@ -75,7 +75,7 @@ def list_domains(settings: Settings) -> list[dict[str, Any]]:
     if not settings.specs.exists():
         return out
     for path in sorted(settings.specs.glob(f"*/{DOMAIN_FILE}")):
-        spec = load_domain_spec(path)
+        spec = local_systems.merge(settings, load_domain_spec(path))
         objects = list(_object_paths(settings, spec.domain))
         out.append({**spec.model_dump(mode="json"), "object_count": len(objects), "objects": objects})
     return out
@@ -85,7 +85,7 @@ def load_domain(settings: Settings, domain: str) -> DomainSpec:
     path = settings.specs / domain / DOMAIN_FILE
     if not _safe_name(domain) or not path.exists():
         raise NotFound(f"domain {domain!r} not found")
-    return load_domain_spec(path)
+    return local_systems.merge(settings, load_domain_spec(path))  # plus systems added from the UI (D44)
 
 
 def _safe_name(value: str) -> bool:
@@ -159,7 +159,7 @@ def test_summary(run: dict[str, Any] | None) -> dict[str, int]:
     }
 
 
-RUNNABLE_CONNECTORS = {"file_csv"}
+RUNNABLE_CONNECTORS = {"file_csv", "jdbc"}  # jdbc extracts to landing, then runs like a file (D44)
 FAILED_STATUSES = {"stopped_tests_failed", "stopped_empty_file", "failed"}
 OK_STATUSES = {"succeeded", "skipped_already_loaded"}
 
@@ -374,7 +374,7 @@ def preview(settings: Settings, spec: ObjectSpec, layer: str, limit: int = PREVI
 # Running -----------------------------------------------------------------------------------------
 
 def landed_files(settings: Settings, spec: ObjectSpec) -> list[Path]:
-    if spec.source.connector not in RUNNABLE_CONNECTORS:
+    if spec.source.connector != "file_csv":
         return []
     location = Path(spec.source.location)
     if location.parts and location.parts[0] == "landing":
@@ -394,6 +394,10 @@ def run_options(settings: Settings, spec: ObjectSpec) -> list[dict[str, str]]:
     """What Run now can use for this object: landed files, matching synthetic samples, matching uploads."""
     import fnmatch
 
+    if spec.source.connector == "jdbc":
+        from prism.core import jdbc_source
+
+        return jdbc_source.run_options(settings, spec)
     if spec.source.connector not in RUNNABLE_CONNECTORS:
         return []
     pattern = spec.source.file_pattern
@@ -416,14 +420,22 @@ def run_object(settings: Settings, spec: ObjectSpec, *, sample: str | None = Non
                force: bool = False) -> list[dict[str, Any]]:
     """Run now. With a sample, land that synthetic file first and run it; otherwise run every landed file.
 
-    Files already loaded are skipped by the pipeline unless force is set.
+    Files already loaded are skipped by the pipeline unless force is set. A jdbc object extracts its table
+    to landing first (sample "extract_full" ignores the incremental watermark).
     """
     from prism.connectors.file_csv import land_file
     from prism.core.pipeline import run_file
 
     if spec.source.connector not in RUNNABLE_CONNECTORS:
         raise NotRunnable(f"Run is not available yet for {spec.source.connector} objects; "
-                          "only file_csv objects run in the prototype")
+                          "file_csv and jdbc objects run in the prototype")
+    if spec.source.connector == "jdbc":
+        from prism.core import jdbc_source
+
+        if sample not in (None, "extract", "extract_full"):
+            raise NotFound(f"run option {sample!r} not found; use extract or extract_full")
+        with _run_lock, engine_session(settings) as engine:
+            return [jdbc_source.run_extract(settings, spec, engine, full=sample == "extract_full", force=force)]
     with _run_lock:
         if sample is not None:
             files = [land_file(settings, spec, sample_file(settings, sample))]

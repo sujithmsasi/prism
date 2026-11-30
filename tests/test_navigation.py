@@ -118,7 +118,7 @@ def test_source_system_page_lists_its_objects_and_runs(settings):
     page = navigation.source_system_page(settings, D, "jdbc_extract_system")
     assert len(page["objects"]) == 25 and page["runs"] == []
     row = next(o for o in page["objects"] if o["object"] == "fx_rate")
-    assert row["source"]["source_schema"] == "ref" and row["runnable"] is False and row["tags"] == ["reference"]
+    assert row["source"]["source_schema"] == "ref" and row["runnable"] is True and row["tags"] == ["reference"]
     with pytest.raises(catalog.NotFound):
         navigation.source_system_page(settings, D, "nope")
     spec = catalog.load_object(settings, D, "adyen_settlement_detail")
@@ -127,10 +127,10 @@ def test_source_system_page_lists_its_objects_and_runs(settings):
     assert runs[0]["object"] == "adyen_settlement_detail" and runs[0]["status"] == "succeeded"
 
 
-def test_only_file_csv_objects_run(settings):
-    spec = catalog.load_object(settings, D, "gl_account")
+def test_cdc_objects_do_not_run_yet(settings):
+    spec = catalog.load_object(settings, D, "ledger_balance_changes")
     assert catalog.run_options(settings, spec) == []
-    with pytest.raises(catalog.NotRunnable, match="not available yet for jdbc"):
+    with pytest.raises(catalog.NotRunnable, match="not available yet for cdc"):
         catalog.run_object(settings, spec)
 
 
@@ -163,7 +163,7 @@ def test_navigation_api(settings, tmp_path):
     assert len(client.get(f"/api/domains/{D}/systems/eft_files").json()["objects"]) == 8
     assert client.get(f"/api/domains/{D}/systems/nope").status_code == 404
     assert client.get("/api/search", params={"q": "fx_rate"}).json()[0]["object"] == "fx_rate"
-    r = client.post(f"/api/objects/{D}/gl_account/runs", json={})
+    r = client.post(f"/api/objects/{D}/ledger_balance_changes/runs", json={})
     assert r.status_code == 422 and "not available yet" in r.json()["detail"]
     detail = client.get(f"/api/objects/{D}/gl_account").json()
     assert detail["summary"]["connector"] == "jdbc" and detail["summary"]["group"] == "gl"
