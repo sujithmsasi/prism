@@ -1,6 +1,7 @@
 # Local configuration and secrets
 .env
 config.yaml
+settings.local.yaml
 .scrub-patterns
 .claude/settings.local.json
 

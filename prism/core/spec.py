@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from typing import Literal
+from typing import Annotated, Literal, Union
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -75,17 +75,67 @@ class Column(_Model):
         return v
 
 
-class Source(_Model):
+Connector = Literal["file_csv", "jdbc", "cdc"]
+ENV_VAR = re.compile(r"^[A-Z][A-Z0-9_]*$")
+
+
+class _SourceBase(_Model):
+    """Fields are declared per connector so the canonical YAML keeps system, connector, ..., description."""
+
+    @field_validator("system", check_fields=False)
+    @classmethod
+    def _system(cls, v: str) -> str:
+        return _check_snake(v, "source system")
+
+
+class FileSource(_SourceBase):
+    """A file delivered to landing, matched by a glob pattern (today's connector)."""
+
     system: str
-    connector: Literal["file_csv"]
+    connector: Literal["file_csv"] = "file_csv"
     location: str
     file_pattern: str
     description: str | None = None
 
-    @field_validator("system")
-    @classmethod
-    def _system(cls, v: str) -> str:
-        return _check_snake(v, "source system")
+
+class JdbcSource(_SourceBase):
+    """A table read from a database. The connection lives on the source system as connection_ref (D41)."""
+
+    system: str
+    connector: Literal["jdbc"] = "jdbc"
+    source_schema: str
+    source_table: str
+    extract: Literal["full", "incremental"] = "full"
+    watermark_column: str | None = Field(default=None, description="Column that orders incremental extracts")
+    description: str | None = None
+
+    @model_validator(mode="after")
+    def _watermark(self) -> "JdbcSource":
+        if self.extract == "incremental" and not self.watermark_column:
+            raise ValueError("an incremental jdbc extract needs a watermark_column")
+        return self
+
+
+class CdcOpValues(_Model):
+    insert: str = "I"
+    update: str = "U"
+    delete: str = "D"
+
+
+class CdcSource(_SourceBase):
+    """Change files from a CDC tool: one row per insert, update or delete, mapped onto op_type (D41)."""
+
+    system: str
+    connector: Literal["cdc"] = "cdc"
+    location: str
+    file_pattern: str
+    op_column: str = Field(description="Column holding the operation code")
+    op_values: CdcOpValues = Field(default_factory=CdcOpValues)
+    sequence_column: str = Field(description="Column that orders changes to the same key")
+    description: str | None = None
+
+
+Source = Annotated[Union[FileSource, JdbcSource, CdcSource], Field(discriminator="connector")]
 
 
 class BaseLayer(_Model):
@@ -118,6 +168,8 @@ class ObjectSpec(_Model):
     description: str | None = None
     owner: str
     source: Source
+    group: str | None = Field(default=None, description="Grouping inside the source system, for example a schema")
+    tags: list[str] = Field(default_factory=list)
     freshness_tier: Literal["end_of_day", "intraday", "near_real_time"] = "end_of_day"
     load_mode: Literal["incremental_file", "full_file"] = "incremental_file"
     columns: list[Column] = Field(min_length=1)
@@ -155,6 +207,10 @@ class ObjectSpec(_Model):
             raise ValueError("key lists a column more than once")
         if not any(self.column(k).required for k in self.key):
             raise ValueError("at least one key column must be required")
+        for field in ("watermark_column", "op_column", "sequence_column"):
+            ref = getattr(self.source, field, None)
+            if ref is not None and ref not in names:
+                raise ValueError(f"source.{field} names an unknown column: {ref}")
         from prism.core.rules import NAMED_TESTS, RuleError, compile_rule
 
         for i, test in enumerate(self.tests.business):
@@ -188,14 +244,30 @@ DOMAIN_PREFIXES = {"finance_accounting": "fin"}
 
 class SourceSystem(_Model):
     name: str
-    connector: Literal["file_csv"]
-    landing_location: str
+    connector: Connector
+    landing_location: str | None = Field(default=None, description="Where files arrive (file_csv and cdc)")
+    connection_ref: str | None = Field(
+        default=None, description="jdbc: name of the env var or secret holding the connection, never a URL"
+    )
+    owner: str | None = None
     description: str | None = None
 
     @field_validator("name")
     @classmethod
     def _name(cls, v: str) -> str:
         return _check_snake(v, "source system name")
+
+    @model_validator(mode="after")
+    def _by_connector(self) -> "SourceSystem":
+        if self.connector in ("file_csv", "cdc") and not self.landing_location:
+            raise ValueError(f"source system {self.name}: a {self.connector} system needs a landing_location")
+        if self.connector == "jdbc":
+            if not self.connection_ref:
+                raise ValueError(f"source system {self.name}: a jdbc system needs a connection_ref")
+            if not ENV_VAR.match(self.connection_ref):
+                raise ValueError(f"source system {self.name}: connection_ref must be an env var or secret name "
+                                 "(UPPER_SNAKE_CASE), never a connection URL")
+        return self
 
 
 class DomainSpec(_Model):

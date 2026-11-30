@@ -1,0 +1,29 @@
+spec_version: 1
+domain: finance_accounting
+object: eft_beneficiary
+description: "Payee master data held at the bank (synthetic metadata)."
+owner: "domain owner"
+source:
+  system: eft_files
+  connector: file_csv
+  location: landing/finance_accounting/eft_files/beneficiary/
+  file_pattern: "beneficiary_*.csv"
+  description: "Each file is a full snapshot (load_mode full_file)."
+group: outbound
+tags:
+- full_load
+freshness_tier: end_of_day
+load_mode: full_file
+columns:
+- {name: beneficiary_id, source: "Beneficiary Id", type: string, required: true}
+- {name: name, source: Name, type: string, required: true}
+- {name: iban, source: IBAN, type: string, required: true}
+- {name: bic, source: BIC, type: string}
+- {name: country, source: Country, type: string, required: true}
+key: [beneficiary_id]
+base:
+  history: scd1
+  dedupe: exact_duplicates
+schema_change: stop_and_flag
+tests:
+  generated: [key_unique, key_not_null, required_not_null, types_parse, row_counts]

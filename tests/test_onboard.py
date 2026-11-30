@@ -70,7 +70,7 @@ def test_onboard_new_object_end_to_end(settings, tmp_path):
     assert catalog.publish_draft(settings, draft["id"])["published_version"] == 1
 
     names = [d for d in catalog.list_domains(settings)[0]["objects"]]
-    assert names == ["adyen_payout_summary", "adyen_settlement_detail"]
+    assert {"adyen_payout_summary", "adyen_settlement_detail"} <= set(names)
     spec = catalog.load_object(settings, D, "adyen_payout_summary")
     assert spec.table_name == "fin_adyen_payout_summary"
     options = [o["value"] for o in catalog.run_options(settings, spec)]

@@ -108,6 +108,8 @@ export function SpecEditor({ domain, object, event }: Props) {
 
   const errors = preview?.errors ?? [];
   const set = (next: ObjectSpec) => setDraft(next);
+  const setSource = (patch: Partial<ObjectSpec["source"]>) =>
+    setDraft((d) => (d ? { ...d, source: { ...d.source, ...patch } } : d));
   const colNames = draft.columns.map((c) => c.name);
   const added = diff.filter((d) => d.kind === "add").length;
   const removed = diff.filter((d) => d.kind === "del").length;
@@ -265,13 +267,62 @@ export function SpecEditor({ domain, object, event }: Props) {
             </div>
           </Section>
 
-          <Section title="Source" description="Where files land and which ones belong to this object.">
+          <Section
+            title="Source"
+            description={
+              draft.source.connector === "jdbc"
+                ? "The database table this object reads; the connection is set on the source system."
+                : draft.source.connector === "cdc"
+                  ? "Where change files land, and which columns carry the operation and the order."
+                  : "Where files land and which ones belong to this object."
+            }
+          >
             <div className="grid gap-4 md:grid-cols-3">
-              <Field label="Landing location" errors={errorsAt(errors, ["source", "location"])} className="md:col-span-3">
-                <Input className="font-mono text-xs" value={draft.source.location} onChange={(e) => set({ ...draft, source: { ...draft.source, location: e.target.value } })} />
-              </Field>
-              <Field label="File pattern" errors={errorsAt(errors, ["source", "file_pattern"])} className="md:col-span-2">
-                <Input className="font-mono text-xs" value={draft.source.file_pattern} onChange={(e) => set({ ...draft, source: { ...draft.source, file_pattern: e.target.value } })} />
+              {draft.source.connector === "jdbc" ? (
+                <>
+                  <Field label="Source schema" errors={errorsAt(errors, ["source", "jdbc", "source_schema"])}>
+                    <Input className="font-mono text-xs" value={draft.source.source_schema ?? ""} onChange={(e) => setSource({ source_schema: e.target.value })} />
+                  </Field>
+                  <Field label="Source table" errors={errorsAt(errors, ["source", "jdbc", "source_table"])}>
+                    <Input className="font-mono text-xs" value={draft.source.source_table ?? ""} onChange={(e) => setSource({ source_table: e.target.value })} />
+                  </Field>
+                  <Field label="Extract" errors={errorsAt(errors, ["source", "jdbc", "extract"])}>
+                    <NativeSelect value={draft.source.extract ?? "full"} onChange={(e) => setSource({ extract: e.target.value })}>
+                      <option value="full">Full</option>
+                      <option value="incremental">Incremental</option>
+                    </NativeSelect>
+                  </Field>
+                  <Field label="Watermark column" errors={errorsAt(errors, ["source", "jdbc", "watermark_column"])} className="md:col-span-2">
+                    <NativeSelect value={draft.source.watermark_column ?? ""} onChange={(e) => setSource({ watermark_column: e.target.value || null })}>
+                      <option value="">None</option>
+                      {draft.columns.map((c) => (
+                        <option key={c.name} value={c.name}>{c.name}</option>
+                      ))}
+                    </NativeSelect>
+                  </Field>
+                </>
+              ) : (
+                <>
+                  <Field label="Landing location" errors={errorsAt(errors, ["source", draft.source.connector, "location"])} className="md:col-span-3">
+                    <Input className="font-mono text-xs" value={draft.source.location ?? ""} onChange={(e) => setSource({ location: e.target.value })} />
+                  </Field>
+                  <Field label="File pattern" errors={errorsAt(errors, ["source", draft.source.connector, "file_pattern"])} className="md:col-span-2">
+                    <Input className="font-mono text-xs" value={draft.source.file_pattern ?? ""} onChange={(e) => setSource({ file_pattern: e.target.value })} />
+                  </Field>
+                  {draft.source.connector === "cdc" && (
+                    <>
+                      <Field label="Operation column" errors={errorsAt(errors, ["source", "cdc", "op_column"])}>
+                        <Input className="font-mono text-xs" value={draft.source.op_column ?? ""} onChange={(e) => setSource({ op_column: e.target.value })} />
+                      </Field>
+                      <Field label="Sequence column" errors={errorsAt(errors, ["source", "cdc", "sequence_column"])}>
+                        <Input className="font-mono text-xs" value={draft.source.sequence_column ?? ""} onChange={(e) => setSource({ sequence_column: e.target.value })} />
+                      </Field>
+                    </>
+                  )}
+                </>
+              )}
+              <Field label="Group" errors={errorsAt(errors, ["group"])}>
+                <Input className="font-mono text-xs" placeholder="optional, e.g. a schema" value={draft.group ?? ""} onChange={(e) => set({ ...draft, group: e.target.value || null })} />
               </Field>
               <Field label="Schema change policy" errors={errorsAt(errors, ["schema_change"])}>
                 <NativeSelect value={draft.schema_change} onChange={(e) => set({ ...draft, schema_change: e.target.value })}>

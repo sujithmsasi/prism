@@ -1,0 +1,32 @@
+spec_version: 1
+domain: finance_accounting
+object: gl_journal_header
+description: "Journal entries, one row per entry (synthetic metadata)."
+owner: "domain owner"
+source:
+  system: jdbc_extract_system
+  connector: jdbc
+  source_schema: gl
+  source_table: gl_journal_header
+  extract: incremental
+  watermark_column: updated_at
+group: gl
+freshness_tier: end_of_day
+load_mode: incremental_file
+columns:
+- {name: journal_id, source: journal_id, type: bigint, required: true}
+- {name: legal_entity_id, source: legal_entity_id, type: int, required: true}
+- {name: period_id, source: period_id, type: int, required: true}
+- {name: journal_source, source: journal_source, type: string, required: true}
+- {name: posting_date, source: posting_date, type: date, required: true}
+- {name: description, source: description, type: string}
+- {name: status, source: status, type: string, required: true}
+- {name: created_at, source: created_at, type: timestamp, description: "Row creation time in the source system"}
+- {name: updated_at, source: updated_at, type: timestamp, required: true, description: "Last change time in the source system; incremental watermark"}
+key: [journal_id]
+base:
+  history: scd1
+  dedupe: exact_duplicates
+schema_change: stop_and_flag
+tests:
+  generated: [key_unique, key_not_null, required_not_null, types_parse, row_counts]

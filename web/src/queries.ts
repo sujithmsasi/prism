@@ -20,7 +20,8 @@ const k = {
 export const useDomains = () => useQuery({ queryKey: k.domains, queryFn: api.domains });
 export const useHealth = () => useQuery({ queryKey: k.health, queryFn: api.health });
 export const useDomain = (d: string) => useQuery({ queryKey: k.domain(d), queryFn: () => api.domain(d) });
-export const useObject = (d: string, o: string) => useQuery({ queryKey: k.object(d, o), queryFn: () => api.object(d, o) });
+export const useObject = (d: string, o: string) =>
+  useQuery({ queryKey: k.object(d, o), queryFn: () => api.object(d, o), enabled: !!d && !!o });
 export const useRuns = (d: string, o: string) => useQuery({ queryKey: k.runs(d, o), queryFn: () => api.runs(d, o) });
 export const useSchemaEvents = (d: string, o: string) =>
   useQuery({ queryKey: k.events(d, o), queryFn: () => api.schemaEvents(d, o) });
@@ -29,6 +30,19 @@ export const useRunOptions = (d: string, o: string) =>
   useQuery({ queryKey: ["object", d, o, "run-options"], queryFn: () => api.runOptions(d, o) });
 export const useData = (d: string, o: string, layer: string) =>
   useQuery({ queryKey: k.data(d, o, layer), queryFn: () => api.data(d, o, layer) });
+
+export const useDomainPage = (d: string) => useQuery({ queryKey: ["domain", d, "page"], queryFn: () => api.domainPage(d) });
+export const useSidebar = (d: string | null) =>
+  useQuery({ queryKey: ["domain", d, "sidebar"], queryFn: () => api.sidebar(d as string), enabled: !!d });
+export const useSourceSystem = (d: string, s: string) =>
+  useQuery({ queryKey: ["domain", d, "system", s], queryFn: () => api.sourceSystem(d, s) });
+export const useSearch = (q: string) =>
+  useQuery({ queryKey: ["search", q], queryFn: () => api.search(q), enabled: q.trim().length > 0, staleTime: 30_000 });
+export const useLlmSettings = () => useQuery({ queryKey: ["settings", "llm"], queryFn: api.llmSettings });
+export const useLlmStatus = () =>
+  useQuery({ queryKey: ["settings", "llm", "status"], queryFn: api.llmStatus, refetchInterval: 60_000 });
+export const useAwsProfiles = (enabled: boolean) =>
+  useQuery({ queryKey: ["settings", "aws-profiles"], queryFn: api.awsProfiles, enabled });
 
 function useInvalidateAll() {
   const qc = useQueryClient();

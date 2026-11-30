@@ -1,0 +1,30 @@
+spec_version: 1
+domain: finance_accounting
+object: credit_note
+description: "Credit notes (synthetic metadata)."
+owner: "domain owner"
+source:
+  system: jdbc_extract_system
+  connector: jdbc
+  source_schema: ar
+  source_table: credit_note
+  extract: incremental
+  watermark_column: updated_at
+group: ar
+freshness_tier: end_of_day
+load_mode: incremental_file
+columns:
+- {name: credit_note_id, source: credit_note_id, type: bigint, required: true}
+- {name: invoice_id, source: invoice_id, type: bigint}
+- {name: customer_id, source: customer_id, type: bigint, required: true}
+- {name: issue_date, source: issue_date, type: date, required: true}
+- {name: amount, source: amount, type: "decimal(18,2)", required: true}
+- {name: created_at, source: created_at, type: timestamp, description: "Row creation time in the source system"}
+- {name: updated_at, source: updated_at, type: timestamp, required: true, description: "Last change time in the source system; incremental watermark"}
+key: [credit_note_id]
+base:
+  history: scd1
+  dedupe: exact_duplicates
+schema_change: stop_and_flag
+tests:
+  generated: [key_unique, key_not_null, required_not_null, types_parse, row_counts]

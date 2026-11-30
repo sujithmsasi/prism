@@ -23,6 +23,11 @@ class LLMUnavailable(RuntimeError):
     """The model could not be reached; the message is safe to show in the UI (never contains a secret)."""
 
 
+EFFORTS = ("low", "medium", "high", "max")
+BEDROCK_APIS = ("mantle", "invoke")
+LOCAL_SETTINGS_FILE = "settings.local.yaml"  # written only by the Settings page (D40), gitignored
+
+
 @dataclass
 class LLMSettings:
     provider: str = "anthropic"
@@ -33,10 +38,11 @@ class LLMSettings:
     effort: str = "low"
     timeout_seconds: float = 120.0
     bedrock_api: str = "mantle"  # mantle (Messages API endpoint) | invoke (bedrock-runtime InvokeModel)
+    aws_profile_name: str | None = None  # saved on the Settings page; the env var named by aws_profile_env wins
 
     @property
     def aws_profile(self) -> str | None:
-        return os.environ.get(self.aws_profile_env) or None
+        return os.environ.get(self.aws_profile_env) or self.aws_profile_name or None
 
     def public(self) -> dict[str, Any]:
         return {"provider": self.provider, "model": self.model_id}
@@ -68,25 +74,64 @@ def _set(value: Any) -> str | None:
     return None if not text or text.startswith("<") else text
 
 
-def load_llm_settings(settings: Settings) -> LLMSettings:
+def _yaml_llm(path: Path) -> dict[str, Any]:
+    if not path.exists():
+        return {}
+    data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    return (data.get("llm") or {}) if isinstance(data, dict) else {}
+
+
+# Fields a person can set, with the env var that overrides each (aws_profile's var comes from aws_profile_env).
+FIELD_ENV = {"provider": "PRISM_LLM_PROVIDER", "model_id": "PRISM_LLM_MODEL", "region": "PRISM_LLM_REGION",
+             "aws_profile": None, "effort": None, "timeout_seconds": None, "bedrock_api": None}
+
+
+def resolve_llm_fields(settings: Settings) -> dict[str, dict[str, Any]]:
+    """Each setting with its value and where it came from, lowest to highest precedence (D40):
+    built-in default, config.example.yaml, config.yaml, settings.local.yaml, environment variable."""
     load_dotenv(settings.root)
-    raw: dict[str, Any] = {}
-    for candidate in (settings.root / "config.yaml", settings.root / "config.example.yaml"):
-        if candidate.exists():
-            raw = (yaml.safe_load(candidate.read_text(encoding="utf-8")) or {}).get("llm", {}) or {}
-            break
-    provider = (_set(os.environ.get("PRISM_LLM_PROVIDER")) or _set(raw.get("provider")) or "anthropic").lower()
+    config_name = "config.yaml" if (settings.root / "config.yaml").exists() else "config.example.yaml"
+    layers = [(config_name, _yaml_llm(settings.root / config_name)),
+              (LOCAL_SETTINGS_FILE, _yaml_llm(settings.root / LOCAL_SETTINGS_FILE))]
+    merged: dict[str, Any] = {}
+    for _, raw in layers:
+        merged.update({k: v for k, v in raw.items() if _set(v) is not None})
+    profile_env = _set(merged.get("aws_profile_env")) or "PRISM_AWS_PROFILE"
+    out: dict[str, dict[str, Any]] = {}
+    for name, env in FIELD_ENV.items():
+        env = env or (profile_env if name == "aws_profile" else None)
+        value, source = None, "default"
+        for layer_name, raw in layers:
+            if _set(raw.get(name)) is not None:
+                value, source = _set(raw.get(name)), layer_name
+        if env and _set(os.environ.get(env)) is not None:
+            value, source = _set(os.environ.get(env)), f"env:{env}"
+        out[name] = {"value": value, "source": source, "env_var": env}
+    out["_keys"] = {"value": {"api_key_env": _set(merged.get("api_key_env")) or "ANTHROPIC_API_KEY",
+                              "aws_profile_env": profile_env}, "source": "config", "env_var": None}
+    return out
+
+
+def load_llm_settings(settings: Settings) -> LLMSettings:
+    fields = resolve_llm_fields(settings)
+    v = {k: f["value"] for k, f in fields.items()}
+    provider = (v["provider"] or "anthropic").lower()
     if provider not in PROVIDERS:
         provider = "anthropic"
+    try:
+        timeout = float(v["timeout_seconds"] or 120)
+    except ValueError:
+        timeout = 120.0
     return LLMSettings(
         provider=provider,
-        model_id=_set(os.environ.get("PRISM_LLM_MODEL")) or _set(raw.get("model_id")) or DEFAULT_MODELS[provider],
-        region=_set(os.environ.get("PRISM_LLM_REGION")) or _set(raw.get("region")),
-        api_key_env=_set(raw.get("api_key_env")) or "ANTHROPIC_API_KEY",
-        aws_profile_env=_set(raw.get("aws_profile_env")) or "PRISM_AWS_PROFILE",
-        effort=_set(raw.get("effort")) or "low",
-        timeout_seconds=float(raw.get("timeout_seconds") or 120),
-        bedrock_api="invoke" if (_set(raw.get("bedrock_api")) or "").lower() == "invoke" else "mantle",
+        model_id=v["model_id"] or DEFAULT_MODELS[provider],
+        region=v["region"],
+        api_key_env=v["_keys"]["api_key_env"],
+        aws_profile_env=v["_keys"]["aws_profile_env"],
+        effort=v["effort"] if v["effort"] in EFFORTS else "low",
+        timeout_seconds=timeout,
+        bedrock_api="invoke" if (v["bedrock_api"] or "").lower() == "invoke" else "mantle",
+        aws_profile_name=None if fields["aws_profile"]["source"].startswith("env:") else v["aws_profile"],
     )
 
 
@@ -112,7 +157,7 @@ def status(llm: LLMSettings) -> dict[str, Any]:
         out["reason"] = f'The Anthropic SDK is not installed. Run: pip install -e ".[{extra}]"'
         return out
     if llm.provider == "anthropic" and not os.environ.get(llm.api_key_env):
-        out["reason"] = f"No API key: set {llm.api_key_env} in .env and restart PRISM."
+        out["reason"] = f"No API key: add one in Settings > LLM connection (or set {llm.api_key_env} in .env)."
         return out
     if llm.provider == "bedrock":
         try:
@@ -126,7 +171,7 @@ def status(llm: LLMSettings) -> dict[str, Any]:
                              "Create it with: aws configure sso")
             return out
         if not bedrock_region(llm):
-            out["reason"] = "No AWS region: set llm.region in config.yaml or a region on the AWS profile."
+            out["reason"] = "No AWS region: pick one in Settings > LLM connection, or set a region on the AWS profile."
             return out
     out["available"] = True
     return out

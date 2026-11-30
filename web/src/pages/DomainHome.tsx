@@ -1,81 +1,75 @@
-import { AlertTriangle, Boxes, CheckCircle2, FlaskConical, Plug, Rows3, Upload, User } from "lucide-react";
-import type { ObjectSummary } from "@/api";
-import { EmptyState, ErrorState, Meta, Mono, PageHeader, PageSkeleton, StatCard } from "@/components/page";
+import { useState } from "react";
+import {
+  AlertTriangle,
+  Boxes,
+  CheckCircle2,
+  FilePenLine,
+  Inbox,
+  Plug,
+  Rows3,
+  Search,
+  Upload,
+  User,
+  XCircle,
+} from "lucide-react";
+import type { AttentionItem, DomainPage } from "@/api";
+import { hitToItem } from "@/components/CommandPalette";
+import { CONNECTOR_LABEL, ConnectorIcon, HEALTH, HealthDot } from "@/components/health";
+import { ErrorState, Meta, Mono, PageHeader, PageSkeleton, StatCard } from "@/components/page";
 import { RunStatusBadge } from "@/components/status";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { formatTime, humanize } from "@/format";
-import { useDomain } from "@/queries";
+import { formatTime } from "@/format";
+import { useDomainPage, useSearch } from "@/queries";
 import { href } from "@/router";
 
-function TestsCell({ t }: { t: ObjectSummary["tests"] }) {
-  if (t.total === 0) return <span className="text-muted-foreground">—</span>;
-  const pct = Math.round((t.passed / t.total) * 100);
-  return (
-    <div className="flex min-w-36 items-center gap-2">
-      <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-muted">
-        <div className={t.failed ? "h-full bg-danger" : "h-full bg-success"} style={{ width: `${pct}%` }} />
-      </div>
-      <span className={`tabular-nums text-xs font-medium ${t.failed ? "text-danger" : "text-success"}`}>
-        {t.passed}/{t.total}
-      </span>
-    </div>
-  );
-}
-
-export function ObjectsTable({ objects }: { objects: ObjectSummary[] }) {
+export function SystemsTable({ domain, systems }: { domain: string; systems: DomainPage["systems"] }) {
   return (
     <Table>
       <TableHeader>
         <TableRow className="hover:bg-transparent">
-          <TableHead>Object</TableHead>
-          <TableHead>Source</TableHead>
-          <TableHead>Tier</TableHead>
+          <TableHead>Source system</TableHead>
+          <TableHead>Connector</TableHead>
+          <TableHead className="text-right">Objects</TableHead>
           <TableHead>Last run</TableHead>
-          <TableHead>Tests</TableHead>
-          <TableHead>Alerts</TableHead>
-          <TableHead className="text-right">Base rows</TableHead>
+          <TableHead>Health</TableHead>
+          <TableHead className="text-right">Drafts</TableHead>
         </TableRow>
       </TableHeader>
       <TableBody>
-        {objects.map((o) => (
-          <TableRow
-            key={o.object}
-            className="cursor-pointer"
-            onClick={() => (window.location.hash = href.object(o.domain, o.object))}
-          >
-            <TableCell>
-              <a href={href.object(o.domain, o.object)} className="font-mono text-[13px] font-medium text-foreground hover:text-primary">
-                {o.object}
+        {systems.map((s) => (
+          <TableRow key={s.name} className="cursor-pointer" onClick={() => (window.location.hash = href.system(domain, s.name))}>
+            <TableCell className="max-w-64">
+              <a href={href.system(domain, s.name)} className="flex items-center gap-2 font-mono text-[13px] font-medium text-foreground hover:text-primary">
+                <ConnectorIcon connector={s.connector} className="text-muted-foreground" />
+                {s.name}
               </a>
-              <div className="mt-0.5 font-mono text-xs text-muted-foreground">base.{o.table_name}</div>
+              {s.description && <div className="mt-0.5 line-clamp-1 text-xs text-muted-foreground">{s.description}</div>}
             </TableCell>
             <TableCell>
-              <div className="font-medium">{o.system}</div>
-              <div className="text-xs text-muted-foreground">{o.connector}</div>
+              <Badge tone="info">{CONNECTOR_LABEL[s.connector] ?? s.connector}</Badge>
             </TableCell>
+            <TableCell className="text-right tabular-nums">{s.object_count}</TableCell>
             <TableCell>
-              <Badge tone="outline">{humanize(o.freshness_tier)}</Badge>
-            </TableCell>
-            <TableCell>
-              <RunStatusBadge status={o.last_run?.status} />
-              <div className="mt-1 text-xs text-muted-foreground">{formatTime(o.last_run?.finished)}</div>
-            </TableCell>
-            <TableCell>
-              <TestsCell t={o.tests} />
-            </TableCell>
-            <TableCell>
-              {o.open_alerts > 0 ? (
-                <Badge tone="warn">
-                  <AlertTriangle /> {o.open_alerts} schema change{o.open_alerts > 1 ? "s" : ""}
-                </Badge>
+              {s.last_run ? (
+                <>
+                  <RunStatusBadge status={s.last_run.status} />
+                  <div className="mt-1 text-xs text-muted-foreground">{formatTime(s.last_run.finished)}</div>
+                </>
               ) : (
-                <span className="text-muted-foreground">—</span>
+                <span className="whitespace-nowrap text-xs text-muted-foreground">{s.connector === "file_csv" ? "Never" : "Run not available yet"}</span>
               )}
             </TableCell>
-            <TableCell className="text-right tabular-nums">{o.base_rows.toLocaleString()}</TableCell>
+            <TableCell>
+              <span className="inline-flex items-center gap-2 whitespace-nowrap text-xs">
+                <HealthDot health={s.health} />
+                {HEALTH[s.health].label}
+              </span>
+            </TableCell>
+            <TableCell className="text-right tabular-nums">{s.open_drafts || <span className="text-muted-foreground">—</span>}</TableCell>
           </TableRow>
         ))}
       </TableBody>
@@ -83,16 +77,99 @@ export function ObjectsTable({ objects }: { objects: ObjectSummary[] }) {
   );
 }
 
+const ATTENTION_ICON = { run_failed: XCircle, tests_failed: XCircle, schema_change: AlertTriangle, draft: FilePenLine };
+const ATTENTION_TONE = { bad: "text-danger", warn: "text-warning", info: "text-primary" };
+
+export function attentionLink(domain: string, item: AttentionItem): string {
+  if (item.kind === "schema_change") return href.object(domain, item.object, "alerts");
+  if (item.kind === "tests_failed") return href.object(domain, item.object, "tests");
+  if (item.kind === "run_failed") return href.object(domain, item.object, "runs");
+  if (item.new_object) return href.onboard(domain);
+  return href.edit(domain, item.object);
+}
+
+export function NeedsAttention({ domain, items, limit = 8 }: { domain: string; items: AttentionItem[]; limit?: number }) {
+  if (items.length === 0) {
+    return (
+      <div className="flex flex-col items-center px-5 py-10 text-center">
+        <div className="mb-2 rounded-full bg-success-soft p-2.5 text-success">
+          <CheckCircle2 className="size-5" />
+        </div>
+        <div className="text-sm font-medium">Nothing needs attention</div>
+        <div className="mt-0.5 text-xs text-muted-foreground">No failed runs, waiting schema changes or drafts to review.</div>
+      </div>
+    );
+  }
+  return (
+    <ul className="divide-y">
+      {items.slice(0, limit).map((item, i) => {
+        const Icon = ATTENTION_ICON[item.kind];
+        return (
+          <li key={`${item.kind}-${item.object}-${i}`}>
+            <a href={attentionLink(domain, item)} className="flex items-start gap-3 px-5 py-3 hover:bg-accent/50 hover:no-underline">
+              <Icon className={`mt-0.5 size-4 shrink-0 ${ATTENTION_TONE[item.severity]}`} />
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-2">
+                  <Mono className="truncate font-medium text-foreground">{item.object}</Mono>
+                  {item.system && <span className="truncate text-xs text-muted-foreground">{item.system}</span>}
+                </div>
+                <div className="mt-0.5 text-xs text-muted-foreground">{item.message}</div>
+              </div>
+              <span className="shrink-0 text-xs text-muted-foreground">{formatTime(item.time)}</span>
+            </a>
+          </li>
+        );
+      })}
+      {items.length > limit && <li className="px-5 py-2.5 text-xs text-muted-foreground">and {items.length - limit} more</li>}
+    </ul>
+  );
+}
+
+function DomainSearch() {
+  const [q, setQ] = useState("");
+  const results = useSearch(q);
+  const items = (results.data ?? []).slice(0, 8).map(hitToItem);
+  return (
+    <div className="relative w-full max-w-md">
+      <Search className="pointer-events-none absolute left-2.5 top-2 size-4 text-muted-foreground" />
+      <Input
+        className="h-8 pl-8"
+        value={q}
+        onChange={(e) => setQ(e.target.value)}
+        placeholder="Find an object, column or source system"
+        aria-label="Search this domain"
+      />
+      {q.trim() && (
+        <div className="absolute inset-x-0 top-9 z-10 overflow-hidden rounded-lg border bg-popover shadow-lg">
+          {items.length === 0 ? (
+            <div className="flex items-center gap-2 px-3 py-3 text-sm text-muted-foreground">
+              <Inbox className="size-4" /> {results.isFetching ? "Searching…" : "No matches"}
+            </div>
+          ) : (
+            <ul>
+              {items.map((it) => (
+                <li key={it.id}>
+                  <a href={it.to} className="flex items-center gap-2.5 px-3 py-2 text-sm hover:bg-accent hover:no-underline [&_svg]:size-4">
+                    <span className="text-muted-foreground">{it.icon}</span>
+                    <Mono className="truncate text-foreground">{it.label}</Mono>
+                    <span className="ml-auto truncate text-xs text-muted-foreground">{it.detail}</span>
+                  </a>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function DomainHome({ domain }: { domain: string }) {
-  const { data, error, isLoading } = useDomain(domain);
+  const { data, error, isLoading } = useDomainPage(domain);
   if (error) return <ErrorState error={error} />;
   if (isLoading || !data) return <PageSkeleton />;
-
-  const objs = data.objects;
-  const tests = objs.reduce((a, o) => ({ passed: a.passed + o.tests.passed, total: a.total + o.tests.total }), { passed: 0, total: 0 });
-  const healthy = objs.filter((o) => o.last_run && ["succeeded", "skipped_already_loaded"].includes(o.last_run.status)).length;
-  const alerts = objs.reduce((a, o) => a + o.open_alerts, 0);
-  const rows = objs.reduce((a, o) => a + o.base_rows, 0);
+  const k = data.kpis;
+  const attention = data.needs_attention.length;
 
   return (
     <div className="space-y-6">
@@ -103,8 +180,8 @@ export function DomainHome({ domain }: { domain: string }) {
         meta={
           <>
             <Meta icon={<User />} label="Owner">{data.owner}</Meta>
-            <Meta icon={<Plug />} label="Source systems">{data.source_systems.length}</Meta>
-            <Meta icon={<Boxes />} label="Objects">{objs.length}</Meta>
+            <Meta icon={<Plug />} label="Source systems">{data.systems.length}</Meta>
+            <Meta icon={<Boxes />} label="Objects">{k.objects}</Meta>
           </>
         }
         actions={
@@ -117,64 +194,42 @@ export function DomainHome({ domain }: { domain: string }) {
       />
 
       <div className="grid grid-cols-2 gap-4 xl:grid-cols-4">
-        <StatCard label="Healthy objects" icon={<CheckCircle2 />} value={`${healthy}/${objs.length}`} hint="Last run loaded or skipped" tone={healthy === objs.length && objs.length ? "good" : undefined} />
+        <StatCard label="Objects" icon={<Boxes />} value={k.objects} hint={`Across ${data.systems.length} source systems; ${k.never_run} never run`} />
+        <StatCard label="Healthy" icon={<CheckCircle2 />} value={k.healthy} hint="Last run loaded or skipped" tone={k.healthy ? "good" : undefined} />
         <StatCard
-          label="Tests passing"
-          icon={<FlaskConical />}
-          value={tests.total ? `${Math.round((tests.passed / tests.total) * 100)}%` : "—"}
-          hint={tests.total ? `${tests.passed} of ${tests.total} in the latest tested runs` : "No tests run yet"}
-          tone={tests.total ? (tests.passed === tests.total ? "good" : "bad") : undefined}
+          label="Needs attention"
+          icon={<AlertTriangle />}
+          value={attention}
+          hint={`${k.failed} failed · ${k.schema_changes} schema changes · ${k.open_drafts} drafts`}
+          tone={k.failed ? "bad" : attention ? "warn" : "good"}
         />
-        <StatCard label="Open schema changes" icon={<AlertTriangle />} value={alerts} hint="Waiting for a spec decision" tone={alerts ? "warn" : undefined} />
-        <StatCard label="Rows in base" icon={<Rows3 />} value={rows.toLocaleString()} hint="Across all objects" />
+        <StatCard label="Rows in base" icon={<Rows3 />} value={k.base_rows.toLocaleString()} hint="Across all objects" />
       </div>
 
-      <Card>
-        <CardHeader>
-          <div>
-            <CardTitle>Objects</CardTitle>
-            <CardDescription>Source objects in this domain, each driven by one spec.</CardDescription>
-          </div>
-        </CardHeader>
-        {objs.length === 0 ? (
-          <div className="p-5">
-            <EmptyState title="No objects yet">Onboard a source object to add the first spec.</EmptyState>
-          </div>
-        ) : (
-          <ObjectsTable objects={objs} />
-        )}
-      </Card>
-
-      <Card>
-        <CardHeader>
-          <div>
-            <CardTitle>Source systems</CardTitle>
-            <CardDescription>Where this domain's files arrive from.</CardDescription>
-          </div>
-        </CardHeader>
-        <Table>
-          <TableHeader>
-            <TableRow className="hover:bg-transparent">
-              <TableHead>System</TableHead>
-              <TableHead>Connector</TableHead>
-              <TableHead>Landing location</TableHead>
-              <TableHead>Description</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {data.source_systems.map((s) => (
-              <TableRow key={s.name}>
-                <TableCell className="font-medium">{s.name}</TableCell>
-                <TableCell>
-                  <Badge tone="info">{s.connector}</Badge>
-                </TableCell>
-                <TableCell className="font-mono text-xs text-muted-foreground">{s.landing_location}</TableCell>
-                <TableCell className="text-muted-foreground">{s.description}</TableCell>
-              </TableRow>
-            ))}
-          </TableBody>
-        </Table>
-      </Card>
+      <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_360px]">
+        <Card className="min-w-0">
+          <CardHeader className="flex flex-col gap-3 2xl:flex-row 2xl:items-center 2xl:justify-between">
+            <div>
+              <CardTitle>Source systems</CardTitle>
+              <CardDescription>Open a system to see and filter its objects.</CardDescription>
+            </div>
+            <DomainSearch />
+          </CardHeader>
+          <SystemsTable domain={data.domain} systems={data.systems} />
+        </Card>
+        <Card>
+          <CardHeader>
+            <div>
+              <CardTitle className="flex items-center gap-2">
+                Needs attention
+                {attention > 0 && <Badge tone={k.failed ? "bad" : "warn"}>{attention}</Badge>}
+              </CardTitle>
+              <CardDescription>Failed runs, schema changes and drafts across every system.</CardDescription>
+            </div>
+          </CardHeader>
+          <NeedsAttention domain={data.domain} items={data.needs_attention} />
+        </Card>
+      </div>
     </div>
   );
 }

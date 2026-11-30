@@ -3,7 +3,9 @@
 export interface SourceSystem {
   name: string;
   connector: string;
-  landing_location: string;
+  landing_location?: string | null;
+  connection_ref?: string | null;
+  owner?: string | null;
   description?: string | null;
 }
 
@@ -53,7 +55,158 @@ export interface ObjectSummary {
   last_run: RunBrief | null;
   tests: TestSummary;
   open_alerts: number;
+  open_draft?: boolean;
+  health?: Health;
+  source?: Record<string, string | null>;
+  group?: string | null;
+  tags?: string[];
+  runnable?: boolean;
   base_rows: number;
+}
+
+/** Worst first; drives the health dots (D42). */
+export type Health = "failed" | "schema_change" | "draft" | "healthy" | "never_run";
+
+export interface SystemCard extends SourceSystem {
+  object_count: number;
+  health: Health;
+  last_run: RunBrief | null;
+  failed: number;
+  schema_changes: number;
+  open_drafts: number;
+  groups: string[];
+  freshness_tiers: string[];
+}
+
+export interface AttentionItem {
+  object: string;
+  system: string | null;
+  kind: "run_failed" | "tests_failed" | "schema_change" | "draft";
+  severity: "bad" | "warn" | "info";
+  message: string;
+  time: string | null;
+  draft_id?: string;
+  new_object?: boolean;
+}
+
+export interface DomainPage extends DomainSpec {
+  kpis: {
+    objects: number;
+    healthy: number;
+    failed: number;
+    never_run: number;
+    schema_changes: number;
+    open_drafts: number;
+    base_rows: number;
+  };
+  systems: SystemCard[];
+  needs_attention: AttentionItem[];
+}
+
+export interface SidebarData {
+  domain: string;
+  systems: Pick<SystemCard, "name" | "connector" | "object_count" | "health">[];
+}
+
+export interface SourceSystemPage {
+  domain: string;
+  domain_owner: string;
+  system: SystemCard;
+  objects: ObjectSummary[];
+  drafts: AttentionItem[];
+  runs: (RunBrief & { object: string })[];
+}
+
+export interface SearchHit {
+  kind: "domain" | "system" | "object" | "column";
+  domain: string;
+  system?: string;
+  object?: string;
+  column?: string;
+  label: string;
+  detail?: string | null;
+}
+
+export interface SettingField {
+  value: string | number | null;
+  effective: string | number | null;
+  source: string;
+  env_var: string | null;
+  locked: boolean;
+}
+
+export type LlmFieldName = "provider" | "model_id" | "region" | "aws_profile" | "effort" | "timeout_seconds" | "bedrock_api";
+
+export type ConnectionState = "not_set_up" | "sso_expired" | "connected" | "failed" | "untested";
+
+export interface SsoSession {
+  state: "signed_in" | "expired" | "not_signed_in";
+  expires_at: string | null;
+  seconds_left: number;
+}
+
+export interface ConnectionStatus {
+  state: ConnectionState;
+  provider: string;
+  model: string;
+  profile: string | null;
+  message: string | null;
+  session?: SsoSession | null;
+  tested_at?: string;
+}
+
+export interface LlmSettingsView {
+  editable: boolean;
+  fields: Record<LlmFieldName, SettingField>;
+  defaults: { model_id: Record<string, string>; effort: string; timeout_seconds: number };
+  options: { provider: string[]; effort: string[]; bedrock_api: string[]; regions: string[] };
+  api_key: { env_var: string; set: boolean; last4: string | null; source: string | null };
+  aws_profile_env: string;
+  aws_cli: boolean;
+  last_test: { time: string; ok: boolean; provider: string; model: string; latency_ms: number | null; message: string } | null;
+  status: ConnectionStatus;
+}
+
+export interface AwsProfile {
+  name: string;
+  kind: "sso" | "static" | "other";
+  region: string | null;
+  sso_session: string | null;
+  sso_region: string | null;
+  account: string | null;
+  role_name: string | null;
+  has_start_url: boolean;
+  session: SsoSession | null;
+}
+
+export interface TestStep {
+  name: "sdk" | "credentials" | "call";
+  ok: boolean;
+  detail: string;
+  action?: "sso_login";
+  command?: string;
+}
+
+export interface TestResult {
+  ok: boolean;
+  provider: string;
+  model: string;
+  steps: TestStep[];
+  latency_ms: number | null;
+  time: string;
+  message: string | null;
+}
+
+export interface SsoJob {
+  id: string;
+  profile: string;
+  state: "running" | "succeeded" | "failed" | "cli_missing";
+  output: string[];
+  code: string | null;
+  url: string | null;
+  command: string;
+  message: string | null;
+  install_url?: string;
 }
 
 export interface DomainOverview extends DomainSpec {
@@ -98,7 +251,9 @@ export interface ObjectSpec {
   object: string;
   description: string | null;
   owner: string;
-  source: { system: string; connector: string; location: string; file_pattern: string; description: string | null };
+  source: SpecSource;
+  group?: string | null;
+  tags?: string[];
   freshness_tier: string;
   load_mode: string;
   columns: Column[];
@@ -107,6 +262,24 @@ export interface ObjectSpec {
   base: { history: string; dedupe: string; description: string | null };
   schema_change: string;
   tests: { generated: string[]; business: BusinessTest[] };
+}
+
+export type Connector = "file_csv" | "jdbc" | "cdc";
+
+/** The source block: which fields apply depends on the connector (D41). */
+export interface SpecSource {
+  system: string;
+  connector: Connector | string;
+  description: string | null;
+  location?: string;
+  file_pattern?: string;
+  source_schema?: string;
+  source_table?: string;
+  extract?: string;
+  watermark_column?: string | null;
+  op_column?: string;
+  op_values?: { insert: string; update: string; delete: string };
+  sequence_column?: string;
 }
 
 export interface SpecVersion {
@@ -325,4 +498,22 @@ export const api = {
       body: JSON.stringify({ spec, compare_to: compareTo ?? null }),
     }),
   reset: () => request<{ status: string }>("/api/local/reset", { method: "POST" }),
+  domainPage: (domain: string) => request<DomainPage>(`/api/domains/${domain}/page`),
+  sidebar: (domain: string) => request<SidebarData>(`/api/domains/${domain}/sidebar`),
+  sourceSystem: (domain: string, system: string) => request<SourceSystemPage>(`/api/domains/${domain}/systems/${system}`),
+  search: (q: string) => request<SearchHit[]>(`/api/search?q=${encodeURIComponent(q)}`),
+  llmSettings: () => request<LlmSettingsView>("/api/settings/llm"),
+  saveLlmSettings: (values: Partial<Record<LlmFieldName, string | number | null>>) =>
+    request<LlmSettingsView>("/api/settings/llm", { method: "PUT", body: JSON.stringify({ values }) }),
+  resetLlmSetting: (field: LlmFieldName) => request<LlmSettingsView>(`/api/settings/llm/${field}`, { method: "DELETE" }),
+  saveApiKey: (apiKey: string | null) =>
+    request<LlmSettingsView>("/api/settings/llm/api-key", { method: "PUT", body: JSON.stringify({ api_key: apiKey }) }),
+  llmStatus: () => request<ConnectionStatus>("/api/settings/llm/status"),
+  testLlm: (values?: Partial<Record<LlmFieldName, string | number | null>>) =>
+    request<TestResult>("/api/settings/llm/test", { method: "POST", body: JSON.stringify({ values: values ?? null }) }),
+  awsProfiles: () =>
+    request<{ profiles: AwsProfile[]; aws_cli: boolean; install_url: string }>("/api/settings/llm/aws-profiles"),
+  ssoLogin: (profile: string) =>
+    request<SsoJob>("/api/settings/llm/sso-login", { method: "POST", body: JSON.stringify({ profile }) }),
+  ssoJob: (id: string) => request<SsoJob>(`/api/settings/llm/sso-login/${id}`),
 };

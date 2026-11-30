@@ -26,12 +26,14 @@ echo "== Home-folder paths"
 if grep -RInE "${skip_dirs[@]}" --exclude="$self" '(/Users/[A-Za-z0-9._-]+|/home/[A-Za-z0-9._-]+|[A-Za-z]:\\Users\\)' . ; then fail=1; fi
 
 echo "== Files that must not travel"
-for f in .env config.yaml .scrub-patterns .claude/settings.local.json; do
+for f in .env config.yaml settings.local.yaml .scrub-patterns .claude/settings.local.json; do
   if [ -e "$f" ]; then echo "present locally, keep out of the copy: $f"; fi
 done
-if git ls-files --error-unmatch .env config.yaml .claude/settings.local.json >/dev/null 2>&1; then
-  echo "tracked by git and must be removed: .env, config.yaml or .claude/settings.local.json"; fail=1
-fi
+for f in .env config.yaml settings.local.yaml .claude/settings.local.json; do
+  if git ls-files --error-unmatch "$f" >/dev/null 2>&1; then
+    echo "tracked by git and must be removed: $f"; fail=1
+  fi
+done
 
 echo "== Notebooks with outputs"
 while IFS= read -r nb; do

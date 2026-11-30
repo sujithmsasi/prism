@@ -1,0 +1,31 @@
+spec_version: 1
+domain: finance_accounting
+object: purchase_order
+description: "Purchase orders (synthetic metadata)."
+owner: "domain owner"
+source:
+  system: jdbc_extract_system
+  connector: jdbc
+  source_schema: ap
+  source_table: purchase_order
+  extract: incremental
+  watermark_column: updated_at
+group: ap
+freshness_tier: end_of_day
+load_mode: incremental_file
+columns:
+- {name: po_id, source: po_id, type: bigint, required: true}
+- {name: vendor_id, source: vendor_id, type: bigint, required: true}
+- {name: order_date, source: order_date, type: date, required: true}
+- {name: currency_code, source: currency_code, type: string, required: true}
+- {name: total_amount, source: total_amount, type: "decimal(18,2)", required: true}
+- {name: status, source: status, type: string, required: true}
+- {name: created_at, source: created_at, type: timestamp, description: "Row creation time in the source system"}
+- {name: updated_at, source: updated_at, type: timestamp, required: true, description: "Last change time in the source system; incremental watermark"}
+key: [po_id]
+base:
+  history: scd1
+  dedupe: exact_duplicates
+schema_change: stop_and_flag
+tests:
+  generated: [key_unique, key_not_null, required_not_null, types_parse, row_counts]
