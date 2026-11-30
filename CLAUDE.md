@@ -19,7 +19,7 @@ Before starting any milestone, read `docs/plan.md`. Kickoff prompts are in `docs
 ## Data standards
 - Iceberg tables, merge-on-read.
 - Landing columns: `batch_id`, `load_timestamp`, `record_hash`, `op_type`, `schema_version`, `source_file`. Names come from config so they can match another organisation's standard later.
-- Base audit columns: `created_ts`, `updated_ts`. When history is `scd2`: `effective_from`, `effective_to`, `is_current`.
+- Every row carries `etl_business_date`. Base audit columns: `created_ts`, `updated_ts`. SCD2 (datalake by standard, base when history is `scd2`): `record_effective_date`, `record_expiration_date`, `latest_row_indicator` (Y/N); names come from config.
 - snake_case column names, decimal amounts, UTC timestamps.
 
 ## Keep this repo company-free

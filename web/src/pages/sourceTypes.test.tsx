@@ -13,8 +13,8 @@ afterEach(() => {
 const TYPES: SourceType[] = [
   { id: "file", label: "File based", connector: "file_csv", runs: true, hint: "Files" },
   { id: "jdbc", label: "JDBC", connector: "jdbc", runs: true, hint: "Tables" },
-  { id: "cdc_qlik", label: "CDC (Qlik)", connector: "cdc", cdc_tool: "qlik", runs: false, hint: "Qlik" },
-  { id: "cdc_aws_dms", label: "CDC (AWS DMS)", connector: "cdc", cdc_tool: "aws_dms", runs: false, hint: "DMS" },
+  { id: "cdc_qlik", label: "CDC (Qlik)", connector: "cdc", cdc_tool: "qlik", runs: true, hint: "Qlik" },
+  { id: "cdc_aws_dms", label: "CDC (AWS DMS)", connector: "cdc", cdc_tool: "aws_dms", runs: true, hint: "DMS" },
   { id: "kafka", label: "Kafka", connector: "kafka", runs: false, hint: "Topics" },
   {
     id: "salesforce", label: "Salesforce", connector: "salesforce", runs: false, hint: "SF",
@@ -32,7 +32,7 @@ describe("Source type step", () => {
     const links = screen.getAllByRole("link").map((a) => a.getAttribute("href"));
     expect(links).toEqual(["#/onboard/fin?type=file", "#/onboard/fin?type=jdbc", "#/onboard/fin?type=cdc_qlik",
       "#/onboard/fin?type=cdc_aws_dms", "#/onboard/fin?type=kafka"]);
-    expect(screen.getAllByText("Runs")).toHaveLength(2);
+    expect(screen.getAllByText("Runs")).toHaveLength(4);
     fireEvent.click(screen.getByText("Salesforce"));
     expect(screen.getByText("Pub/Sub API").closest("a")?.getAttribute("href")).toBe(
       `#/onboard/fin?type=${encodeURIComponent("salesforce:pubsub_api")}`,
@@ -41,6 +41,18 @@ describe("Source type step", () => {
 });
 
 describe("Connection details form", () => {
+  it("says CDC (Qlik) objects run from change files", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      new Response(JSON.stringify({ domain: "fin", owner: "o", source_systems: [], objects: [] })));
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <ConnectorOnboarding domain="fin" type={TYPES[2]} option={null} />
+      </QueryClientProvider>,
+    );
+    await screen.findByText("Runs from change files");
+    expect(screen.queryByText("Run not available yet")).toBeNull();
+  });
+
   it("creates a kafka system and drafts the object from typed columns", async () => {
     const calls: { url: string; body: unknown }[] = [];
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {

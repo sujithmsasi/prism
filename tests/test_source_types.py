@@ -24,7 +24,7 @@ def publish(settings, draft):
 def test_source_type_list_matches_the_onboarding_choices():
     types = {t["id"]: t for t in source_types.source_types()}
     assert list(types) == ["file", "jdbc", "cdc_qlik", "cdc_aws_dms", "kafka", "salesforce"]
-    assert [k for k, t in types.items() if t["runs"]] == ["file", "jdbc"]
+    assert [k for k, t in types.items() if t["runs"]] == ["file", "jdbc", "cdc_qlik", "cdc_aws_dms"]
     assert [o["id"] for o in types["salesforce"]["options"]] == ["bulk_api", "appflow", "pubsub_api"]
 
 
@@ -51,7 +51,7 @@ def test_salesforce_source_needs_the_fields_of_its_api():
 
 def test_existing_cdc_specs_still_load(settings):
     dom = catalog.load_domain(settings, D)
-    assert {s.name: s.cdc_tool for s in dom.source_systems}["finance_ledger"] == "qlik"
+    assert {s.name: s.cdc_tool for s in dom.source_systems}["fin"] == "qlik"
 
 
 def test_domain_wizard_fills_connector_defaults():
@@ -77,16 +77,15 @@ def test_cdc_dms_object_from_column_names_adds_operation_columns(settings):
     assert [c["source"] for c in draft["spec"]["columns"]] == ["Account Id", "Balance", "Op", "transact_seq"]
     spec = publish(settings, draft)
     summary = catalog.object_summary(settings, spec)
-    assert summary["runnable"] is False
-    with pytest.raises(catalog.NotRunnable, match="not available yet"):
-        catalog.run_object(settings, spec)
+    assert summary["runnable"] is True  # cdc files run (D61)
+    assert catalog.run_object(settings, spec) == []  # nothing landed yet
 
 
 def test_qlik_object_from_a_sample_file(settings):
     from prism.core import onboard
 
     sample = onboard.synthetic_sample(settings, next(iter(onboard.SYNTHETIC_SAMPLES)))
-    draft = source_types.draft_object(settings, D, "finance_ledger", "payout_changes", {}, sample_id=sample["id"])
+    draft = source_types.draft_object(settings, D, "fin", "payout_changes", {}, sample_id=sample["id"])
     assert draft["valid"], draft["errors"]
     names = [c["name"] for c in draft["spec"]["columns"]]
     assert names[-2:] == ["header__change_oper", "header__change_seq"]
@@ -121,9 +120,9 @@ def test_draft_refusals(settings):
     with pytest.raises(source_types.SourceTypeError, match="sample file or by importing"):
         source_types.draft_object(settings, D, "adyen", "x_obj", {}, columns=["a"])
     with pytest.raises(source_types.SourceTypeError, match="columns"):
-        source_types.draft_object(settings, D, "finance_ledger", "x_obj", {}, columns=[])
+        source_types.draft_object(settings, D, "fin", "x_obj", {}, columns=[])
     with pytest.raises(source_types.SourceTypeError, match="key columns"):
-        source_types.draft_object(settings, D, "finance_ledger", "x_obj", {}, columns=["a"], key=["b"])
+        source_types.draft_object(settings, D, "fin", "x_obj", {}, columns=["a"], key=["b"])
     with pytest.raises(source_types.SourceTypeError, match="jdbc"):
         source_types.add_system(settings, D, "db2", "jdbc")
 

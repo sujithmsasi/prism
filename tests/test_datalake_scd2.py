@@ -5,11 +5,14 @@ from datetime import datetime, timedelta, timezone
 
 import duckdb
 
+from prism.core.config import DEFAULT_SCD2_OPEN_END
+from tests.conftest import payment_term_spec
 from prism.core import catalog
 from prism.core.checks import Reconciliation
 from prism.core.modelling import _current_state
 from prism.engine.local_iceberg import LocalIcebergEngine
 
+OPEN_END = datetime.fromisoformat(DEFAULT_SCD2_OPEN_END)
 DOMAIN = "finance_accounting"
 T0 = datetime(2026, 11, 1, tzinfo=timezone.utc)
 
@@ -31,16 +34,16 @@ def rows(spec, settings, values: dict[int, str], at=T0, op="I"):
 
 
 def by_key(table_rows, key):
-    return sorted((r for r in table_rows if r["payment_term_id"] == key), key=lambda r: r["effective_from"])
+    return sorted((r for r in table_rows if r["payment_term_id"] == key), key=lambda r: r["record_effective_date"])
 
 
 def test_seeded_specs_default_to_scd2_datalake(settings):
-    for name in ("adyen_settlement_detail", "vendor", "eft_bank_ack", "ledger_balance_changes"):
+    for name in ("adyen_settlement_detail", "paninfo", "eft_bank_ack", "payment_in_transit"):
         assert catalog.load_object(settings, DOMAIN, name).datalake.history == "scd2"
 
 
 def test_datalake_versions_changes_skips_repeats_and_closes_deletes(settings):
-    spec = catalog.load_object(settings, DOMAIN, "payment_term")
+    spec = payment_term_spec(load_mode="incremental_file")
     engine = LocalIcebergEngine(settings)
     try:
         first = engine.merge_datalake(spec, rows(spec, settings, {1: "A", 2: "B"}), T0)
@@ -55,16 +58,16 @@ def test_datalake_versions_changes_skips_repeats_and_closes_deletes(settings):
         data = engine.read_table(spec, "datalake")
         assert len(data) == 4
         key1 = by_key(data, 1)
-        assert [(r["term_code"], r["is_current"]) for r in key1] == [("A", False), ("A2", True)]
-        assert (key1[0]["effective_to"], key1[1]["effective_from"], key1[1]["effective_to"]) == (t2, t2, None)
+        assert [(r["term_code"], r["latest_row_indicator"]) for r in key1] == [("A", "N"), ("A2", "Y")]
+        assert (key1[0]["record_expiration_date"], key1[1]["record_effective_date"], key1[1]["record_expiration_date"]) == (t2, t2, OPEN_END)
         assert key1[1]["load_date"] == t2.date()
 
         t3 = T0 + timedelta(days=3)
         gone = engine.merge_datalake(spec, rows(spec, settings, {2: "B", 9: "X"}, t3, op="D"), t3)
         assert (gone.inserted, gone.updated, gone.skipped) == (0, 1, 1)  # key 9 was never loaded
         key2 = by_key(engine.read_table(spec, "datalake"), 2)
-        assert [(r["op_type"], r["is_current"]) for r in key2] == [("I", False), ("D", False)]
-        assert key2[0]["effective_to"] == t3
+        assert [(r["op_type"], r["latest_row_indicator"]) for r in key2] == [("I", "N"), ("D", "N")]
+        assert key2[0]["record_expiration_date"] == t3
 
         current = _current_state(duckdb.connect(), spec, engine.load_arrow("datalake", spec.table_name), settings)
         assert sorted(current.column("term_code").to_pylist()) == ["A2", "C"]
@@ -73,7 +76,7 @@ def test_datalake_versions_changes_skips_repeats_and_closes_deletes(settings):
 
 
 def test_append_only_datalake_is_still_available(settings):
-    spec = lake(catalog.load_object(settings, DOMAIN, "payment_term"), "append")
+    spec = lake(payment_term_spec(), "append")
     engine = LocalIcebergEngine(settings)
     try:
         for day in range(2):
@@ -81,13 +84,13 @@ def test_append_only_datalake_is_still_available(settings):
             result = engine.merge_datalake(spec, rows(spec, settings, {1: "A", 2: "B"}, at), at)
             assert (result.inserted, result.updated, result.skipped) == (2, 0, 0)
         data = engine.read_table(spec, "datalake")
-        assert len(data) == 4 and "is_current" not in data[0]
+        assert len(data) == 4 and "latest_row_indicator" not in data[0]
     finally:
         engine.close()
 
 
 def test_append_only_table_converts_to_scd2_in_place(settings):
-    spec = catalog.load_object(settings, DOMAIN, "payment_term")
+    spec = payment_term_spec()
     engine = LocalIcebergEngine(settings)
     try:
         old = lake(spec, "append")
@@ -101,9 +104,9 @@ def test_append_only_table_converts_to_scd2_in_place(settings):
         assert (result.inserted, result.updated, result.skipped) == (0, 1, 1)
         data = engine.read_table(spec, "datalake")
         key1, key2 = by_key(data, 1), by_key(data, 2)
-        assert [(r["term_code"], r["is_current"]) for r in key1] == [("A", False), ("A2", True)]
-        assert key1[0]["effective_to"] == t2
-        assert [(r["term_code"], r["is_current"]) for r in key2] == [("B", False), ("B2", True)]
+        assert [(r["term_code"], r["latest_row_indicator"]) for r in key1] == [("A", "N"), ("A2", "Y")]
+        assert key1[0]["record_expiration_date"] == t2
+        assert [(r["term_code"], r["latest_row_indicator"]) for r in key2] == [("B", "N"), ("B2", "Y")]
     finally:
         engine.close()
 
@@ -124,7 +127,7 @@ def test_renamed_systems_move_existing_local_data(settings, monkeypatch):
 
     monkeypatch.delenv("PRISM_ERP_CORE_URL", raising=False)
     monkeypatch.delenv("PRISM_JDBC_EXTRACT_URL", raising=False)
-    spec = catalog.load_object(settings, DOMAIN, "payment_term")
+    spec = payment_term_spec()
     old = spec.model_copy(update={"source": spec.source.model_copy(update={"system": "jdbc_extract_system"}),
                                   "spec_version": 2})
     assert old.table_name == "fin_jdbc_extract_system_payment_term"

@@ -69,6 +69,29 @@ def record_hash(values: list[str]) -> str:
     return hashlib.sha256(joined.encode("utf-8")).hexdigest()
 
 
+def hashed_columns(spec: ObjectSpec) -> set[str]:
+    """Columns the record hash covers: every column, except a cdc source's operation, sequence, change time
+    and header columns (an update that changes no business value then has the same hash)."""
+    names = {col.name for col in spec.columns}
+    src = spec.source
+    if src.connector != "cdc":
+        return names
+    skip = {src.op_column, src.sequence_column, src.timestamp_column}
+    prefix = (src.header_prefix or "").lower()
+    return {n for n in names if n not in skip and not (prefix and n.startswith(prefix))}
+
+
+def op_codes(spec: ObjectSpec) -> dict[str, str]:
+    """A cdc source's operation values (upper case) -> op_type I, U, D or B; empty for other connectors."""
+    if spec.source.connector != "cdc":
+        return {}
+    v = spec.source.op_values
+    out = {v.insert.upper(): "I", v.update.upper(): "U", v.delete.upper(): "D"}
+    if v.before_image:
+        out[v.before_image.upper()] = "B"
+    return out
+
+
 def matches_pattern(spec: ObjectSpec, path: Path) -> bool:
     return fnmatch.fnmatch(path.name, spec.source.file_pattern)
 
@@ -95,8 +118,12 @@ def read_file(
     path: str | Path,
     batch_id: str,
     load_timestamp: datetime,
+    business_date: date | None = None,
 ) -> FileRead:
-    """Read a landed CSV. Values stay raw strings here; typing happens at staging."""
+    """Read a landed CSV. Values stay raw strings here; typing happens at staging.
+
+    A cdc source maps its operation column onto op_type (I, U, D, B for a before-image), and the CDC tool's
+    header columns are left out of the record hash so the hash describes the business values only."""
     path = Path(path)
     with path.open("r", newline="", encoding="utf-8-sig") as fh:
         reader = csv.reader(fh)
@@ -109,6 +136,9 @@ def read_file(
     change = compare_header(spec, header)
     index = {h: i for i, h in enumerate(header)}
     c = settings.col
+    business_date = business_date or load_timestamp.date()
+    hashed = hashed_columns(spec)
+    ops = op_codes(spec)
     rows: list[dict[str, str]] = []
     for raw in raw_rows:
         values = [raw[index[col.source]] if col.source in index and index[col.source] < len(raw) else ""
@@ -116,8 +146,13 @@ def read_file(
         row = {col.name: value for col, value in zip(spec.columns, values)}
         row[c("batch_id")] = batch_id
         row[c("load_timestamp")] = load_timestamp
-        row[c("record_hash")] = record_hash(values)
-        row[c("op_type")] = OP_INSERT
+        row[c("record_hash")] = record_hash([v for col, v in zip(spec.columns, values) if col.name in hashed])
+        if ops:
+            raw_op = (row.get(spec.source.op_column) or "").strip()
+            row[c("op_type")] = ops.get(raw_op.upper(), raw_op.upper() or OP_INSERT)
+        else:
+            row[c("op_type")] = OP_INSERT
+        row[c("etl_business_date")] = business_date
         row[c("schema_version")] = spec.spec_version
         row[c("source_file")] = path.name
         rows.append(row)

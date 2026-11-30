@@ -1,0 +1,39 @@
+spec_version: 1
+domain: finance_accounting
+object: onetimetransaction
+description: "One-time card transactions, one row per transaction (synthetic metadata)."
+owner: "domain owner"
+source:
+  system: aps
+  connector: jdbc
+  source_schema: aps
+  source_table: onetimetransaction
+  extract: full
+  description: "Full extract every day; keys missing from the extract are closed in the datalake."
+group: aps
+tags:
+- full_load
+freshness_tier: end_of_day
+load_mode: full_file
+columns:
+- {name: transaction_id, source: transaction_id, type: bigint, required: true}
+- {name: pan_id, source: pan_id, type: bigint, required: true, description: "Card, see paninfo"}
+- {name: merchant_account, source: merchant_account, type: string, required: true}
+- {name: psp_reference, source: psp_reference, type: string, required: true, description: "Payment provider reference"}
+- {name: transaction_type, source: transaction_type, type: string, required: true, description: "sale or refund"}
+- {name: transaction_ts, source: transaction_ts, type: timestamp, required: true}
+- {name: currency_code, source: currency_code, type: string, required: true}
+- {name: amount, source: amount, type: "decimal(18,2)", required: true}
+- {name: status, source: status, type: string, required: true}
+- {name: created_at, source: created_at, type: timestamp, description: "Row creation time in the source system"}
+- {name: updated_at, source: updated_at, type: timestamp, required: true, description: "Last change time in the source system; incremental watermark"}
+key: [transaction_id]
+datalake:
+  history: scd2
+  effective_date: business_date
+base:
+  history: scd1
+  dedupe: exact_duplicates
+schema_change: stop_and_flag
+tests:
+  generated: [key_unique, key_not_null, required_not_null, types_parse, row_counts]

@@ -77,4 +77,4 @@ def test_changed_row_updates_base_and_keeps_created_ts(settings, spec, tmp_path)
     lake = engine.read_table(spec, "datalake")
     versions = [r for r in lake if r["merchant_reference"] == target["Merchant Reference"]
                 and r["psp_reference"] == target["Psp Reference"]]
-    assert len(lake) == 41 and sorted(r["is_current"] for r in versions) == [False, True]
+    assert len(lake) == 41 and sorted(r["latest_row_indicator"] for r in versions) == ["N", "Y"]

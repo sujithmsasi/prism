@@ -31,11 +31,11 @@ def test_run_jdbc_object_from_the_cli(tmp_path, monkeypatch, capsys):
 
     shutil.copytree(REPO / "specs", tmp_path / "specs")
     monkeypatch.setenv("PRISM_ROOT", str(tmp_path))
-    monkeypatch.setenv("PRISM_ERP_CORE_URL", "")
-    spec = "specs/finance_accounting/erp_core/currency.yaml"
+    monkeypatch.setenv("PRISM_APS_URL", "")
+    spec = "specs/finance_accounting/aps/paninfo.yaml"
     assert main(["run", "--spec", spec]) == 1
     assert "not set" in capsys.readouterr().out
-    monkeypatch.setenv("PRISM_ERP_CORE_URL", SAMPLE_URL)
+    monkeypatch.setenv("PRISM_APS_URL", SAMPLE_URL)
     assert main(["run", "--spec", spec]) == 0
     assert "succeeded" in capsys.readouterr().out
     assert main(["run", "--spec", spec, "--full"]) == 0

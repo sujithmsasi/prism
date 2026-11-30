@@ -528,7 +528,7 @@ export function SpecEditor({ domain, object, event }: Props) {
               )}
             </Section>
 
-            <Section title="Datalake" description="How rows are kept in the datalake. The platform standard is SCD2: every version of every row, with effective_from, effective_to and is_current.">
+            <Section title="Datalake" description="How rows are kept in the datalake. The platform standard is SCD2: every version of every row, with record_effective_date, record_expiration_date and latest_row_indicator (Y or N).">
               <div className="grid gap-4 sm:grid-cols-2">
                 <Field label="History" errors={errorsAt(errors, ["datalake", "history"])}>
                   <NativeSelect
@@ -540,6 +540,56 @@ export function SpecEditor({ domain, object, event }: Props) {
                     <option value="append">Append only (every landed row)</option>
                   </NativeSelect>
                 </Field>
+                {(draft.datalake?.history ?? "scd2") === "scd2" && (
+                  <Field label="Effective date from" errors={errorsAt(errors, ["datalake", "effective_date"])}>
+                    <NativeSelect
+                      aria-label="Effective date from"
+                      value={draft.datalake?.effective_date ?? "arrival"}
+                      onChange={(e) => set({ ...draft, datalake: { history: "scd2", description: null, ...draft.datalake, effective_date: e.target.value === "arrival" ? null : e.target.value } })}
+                    >
+                      <option value="arrival">Arrival time of the batch</option>
+                      <option value="business_date">The run's business date (etl_business_date)</option>
+                      <option value="column">A date or timestamp column</option>
+                      <option value="file_name">A date in the file name</option>
+                    </NativeSelect>
+                  </Field>
+                )}
+                {draft.datalake?.effective_date === "column" && (
+                  <Field label="Effective date column" errors={errorsAt(errors, ["datalake"])}>
+                    <NativeSelect
+                      aria-label="Effective date column"
+                      value={draft.datalake?.effective_date_column ?? ""}
+                      onChange={(e) => set({ ...draft, datalake: { history: "scd2", description: null, ...draft.datalake, effective_date_column: e.target.value || null } })}
+                    >
+                      <option value="">Choose a column</option>
+                      {draft.columns.filter((c) => c.type === "date" || c.type === "timestamp").map((c) => (
+                        <option key={c.name} value={c.name}>{c.name}</option>
+                      ))}
+                    </NativeSelect>
+                  </Field>
+                )}
+                {draft.datalake?.effective_date === "file_name" && (
+                  <>
+                    <Field label="Date pattern in the file name (first group is the date)" errors={errorsAt(errors, ["datalake"])}>
+                      <Input
+                        aria-label="Effective date pattern"
+                        className="font-mono"
+                        placeholder="_(\d{8})\.csv$"
+                        value={draft.datalake?.effective_date_pattern ?? ""}
+                        onChange={(e) => set({ ...draft, datalake: { history: "scd2", description: null, ...draft.datalake, effective_date_pattern: e.target.value || null } })}
+                      />
+                    </Field>
+                    <Field label="Date format (%Y%m%d when empty)" errors={[]}>
+                      <Input
+                        aria-label="Effective date format"
+                        className="font-mono"
+                        placeholder="%Y%m%d"
+                        value={draft.datalake?.effective_date_format ?? ""}
+                        onChange={(e) => set({ ...draft, datalake: { history: "scd2", description: null, ...draft.datalake, effective_date_format: e.target.value || null } })}
+                      />
+                    </Field>
+                  </>
+                )}
               </div>
             </Section>
 

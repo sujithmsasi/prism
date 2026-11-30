@@ -32,7 +32,7 @@ export const CONNECTOR_LABEL: Record<string, string> = {
 };
 
 /** Connectors that Run now supports in the prototype; the others are specs only (D53). */
-export const RUNNABLE_CONNECTORS: string[] = ["file_csv", "jdbc"];
+export const RUNNABLE_CONNECTORS: string[] = ["file_csv", "jdbc", "cdc"];
 
 export const CDC_TOOL_LABEL: Record<string, string> = { qlik: "Qlik", aws_dms: "AWS DMS" };
 

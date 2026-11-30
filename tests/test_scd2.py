@@ -6,17 +6,20 @@ import pytest
 from fastapi.testclient import TestClient
 
 from data.synthetic import sample_db
+from prism.core.config import DEFAULT_SCD2_OPEN_END
+from tests.conftest import payment_term_spec
 from prism.api.app import create_app
 from prism.core import catalog, jdbc_source
 from prism.engine.local_iceberg import LocalIcebergEngine
 
+OPEN_END = datetime.fromisoformat(DEFAULT_SCD2_OPEN_END)
 DOMAIN = "finance_accounting"
 T0 = datetime(2026, 11, 1, tzinfo=timezone.utc)
 
 
 @pytest.fixture(autouse=True)
 def clean_env(monkeypatch):
-    monkeypatch.setenv("PRISM_ERP_CORE_URL", "")
+    monkeypatch.setenv("PRISM_APS_URL", "")
 
 
 def scd2(spec):
@@ -37,7 +40,7 @@ def rows(spec, settings, values: dict[int, str], batch="b1"):
 
 
 def test_scd2_merge_keeps_history_and_is_idempotent(settings):
-    spec = scd2(catalog.load_object(settings, DOMAIN, "payment_term"))
+    spec = scd2(payment_term_spec())
     engine = LocalIcebergEngine(settings)
     try:
         first = engine.merge_base(spec, rows(spec, settings, {1: "A", 2: "B"}), T0)
@@ -50,10 +53,10 @@ def test_scd2_merge_keeps_history_and_is_idempotent(settings):
         assert (changed.inserted, changed.updated, changed.skipped) == (1, 1, 1)
         base = engine.read_table(spec, "base")
         assert len(base) == 4
-        key1 = sorted((r for r in base if r["payment_term_id"] == 1), key=lambda r: r["effective_from"])
-        assert [(r["term_code"], r["is_current"]) for r in key1] == [("A", False), ("A2", True)]
-        assert key1[0]["effective_from"] == T0 and key1[0]["effective_to"] == t2
-        assert key1[1]["effective_from"] == t2 and key1[1]["effective_to"] is None
+        key1 = sorted((r for r in base if r["payment_term_id"] == 1), key=lambda r: r["record_effective_date"])
+        assert [(r["term_code"], r["latest_row_indicator"]) for r in key1] == [("A", "N"), ("A2", "Y")]
+        assert key1[0]["record_effective_date"] == T0 and key1[0]["record_expiration_date"] == t2
+        assert key1[1]["record_effective_date"] == t2 and key1[1]["record_expiration_date"] == OPEN_END
         # Reprocessing the changed batch adds nothing
         again = engine.merge_base(spec, rows(spec, settings, {1: "A2", 2: "B", 3: "C"}), t2 + timedelta(hours=1))
         assert (again.inserted, again.updated) == (0, 0) and len(engine.read_table(spec, "base")) == 4
@@ -62,7 +65,7 @@ def test_scd2_merge_keeps_history_and_is_idempotent(settings):
 
 
 def test_switching_an_scd1_object_to_scd2_keeps_its_rows(settings):
-    spec1 = catalog.load_object(settings, DOMAIN, "payment_term")
+    spec1 = payment_term_spec()
     engine = LocalIcebergEngine(settings)
     try:
         engine.merge_base(spec1, rows(spec1, settings, {1: "A"}), T0)
@@ -70,14 +73,14 @@ def test_switching_an_scd1_object_to_scd2_keeps_its_rows(settings):
         result = engine.merge_base(spec2, rows(spec2, settings, {1: "A2"}), T0 + timedelta(days=1))
         assert (result.inserted, result.updated) == (0, 1)
         base = engine.read_table(spec2, "base")
-        assert sorted((r["term_code"], r["is_current"]) for r in base) == [("A", False), ("A2", True)]
+        assert sorted((r["term_code"], r["latest_row_indicator"]) for r in base) == [("A", "N"), ("A2", "Y")]
     finally:
         engine.close()
 
 
 def test_jdbc_scd2_run_then_changes_then_reprocess(settings):
-    jdbc_source.use_sample(settings, DOMAIN, "erp_core")
-    spec = scd2(catalog.load_object(settings, DOMAIN, "vendor_invoice"))
+    jdbc_source.use_sample(settings, DOMAIN, "aps")
+    spec = scd2(catalog.load_object(settings, DOMAIN, "onetimetransaction"))
     first = catalog.run_object(settings, spec, sample="extract")[0]
     assert first["status"] == "succeeded", first["message"]
     assert first["rows"]["base_inserted"] == 40 and first["rows"]["base_total"] == 40
@@ -86,7 +89,8 @@ def test_jdbc_scd2_run_then_changes_then_reprocess(settings):
     changes = catalog.run_object(settings, spec)[0]
     assert changes["status"] == "succeeded", changes["message"]
     assert changes["rows"]["base_inserted"] == 2 and changes["rows"]["base_updated"] == 2
-    assert changes["rows"]["base_total"] == 42  # current versions
+    assert changes["rows"]["base_total"] == 42  # current versions; the key removed at the source stays in base
+    assert changes["rows"]["datalake_deleted"] == 1  # the full extract closes it in the datalake
     assert next(c for c in changes["checks"] if c["name"] == "key_unique")["status"] == "pass"
     assert catalog.preview(settings, spec, "base")["total"] == 44  # plus two closed versions
 

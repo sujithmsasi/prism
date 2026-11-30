@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -34,6 +35,7 @@ from prism.core.spec_io import json_schema
 class RunRequest(BaseModel):
     sample: str | None = None  # a synthetic sample name, or "upload:<sample id>"
     force: bool = False
+    business_date: date | None = None  # etl_business_date of the run; default today (UTC), earlier = backfill
 
 
 class RenameRequest(BaseModel):
@@ -434,7 +436,8 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
     def run_now(domain: str, name: str, req: RunRequest) -> dict[str, Any]:
         spec = obj(domain, name)
         try:
-            results = catalog.run_object(settings, spec, sample=req.sample, force=req.force)
+            results = catalog.run_object(settings, spec, sample=req.sample, force=req.force,
+                                         business_date=req.business_date)
         except catalog.NotFound as exc:
             raise _not_found(exc) from exc
         except (ValueError, NotImplementedError) as exc:  # bad file name, connection problem, unsupported pattern

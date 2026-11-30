@@ -461,7 +461,7 @@ def run_options(settings: Settings, spec: ObjectSpec) -> list[dict[str, str]]:
 
 
 def run_extract(settings: Settings, spec: ObjectSpec, engine, *, full: bool = False,
-                force: bool = False) -> dict[str, Any]:
+                force: bool = False, business_date: date | None = None) -> dict[str, Any]:
     """Extract the table to landing and run it through the pipeline. Returns the run result as a dict."""
     from prism.core.pipeline import SKIPPED, SUCCEEDED, RunResult, run_file
 
@@ -486,10 +486,11 @@ def run_extract(settings: Settings, spec: ObjectSpec, engine, *, full: bool = Fa
         result = RunResult(batch_id=f"{spec.table_name}_{now.strftime('%Y%m%dT%H%M%S%fZ')}_nochange",
                            file=f"{src.source_schema}.{src.source_table}", status=SKIPPED,
                            message=f"no rows changed since {src.watermark_column} {since}",
-                           rows={"file": 0}, started=now.isoformat(), finished=datetime.now(timezone.utc).isoformat())
+                           rows={"file": 0}, started=now.isoformat(), finished=datetime.now(timezone.utc).isoformat(),
+                           etl_business_date=(business_date or now.date()).isoformat())
         Ledger(settings.warehouse).record_run({"object": spec.object, "table": spec.table_name, **result.to_dict()})
         return result.to_dict()
-    result = run_file(settings, spec, ex.path, engine, force=force, now=now)
+    result = run_file(settings, spec, ex.path, engine, force=force, now=now, business_date=business_date)
     if result.status == SKIPPED:
         ex.path.unlink(missing_ok=True)  # same content as an earlier extract: keep landing tidy
     if result.status == SUCCEEDED and incremental and ex.watermark is not None:

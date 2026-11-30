@@ -44,13 +44,15 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { formatTime, humanize, runStatus } from "@/format";
 import { cn } from "@/lib/utils";
 import { pushRecent } from "@/lib/recent";
+import { Input } from "@/components/ui/input";
 import { useData, useObject, useReset, useRunNow, useRunOptions, useRuns, useSchemaEvents } from "@/queries";
 import { href } from "@/router";
 
 const TABS = ["spec", "runs", "tests", "alerts", "data"] as const;
 const SYSTEM_COLUMNS = [
   "batch_id", "load_timestamp", "record_hash", "op_type", "schema_version", "source_file",
-  "load_date", "key_hash", "created_ts", "updated_ts",
+  "load_date", "key_hash", "created_ts", "updated_ts", "etl_business_date",
+  "record_effective_date", "record_expiration_date", "latest_row_indicator",
 ];
 
 export function ObjectPage({ domain, object, tab }: { domain: string; object: string; tab: string }) {
@@ -67,6 +69,7 @@ export function ObjectPage({ domain, object, tab }: { domain: string; object: st
   const [lastRun, setLastRun] = useState<string | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
+  const [businessDate, setBusinessDate] = useState("");
   const fileInput = useRef<HTMLInputElement>(null);
   const system = detail.data?.summary.system;
 
@@ -89,7 +92,7 @@ export function ObjectPage({ domain, object, tab }: { domain: string; object: st
   const runWith = (value: string, force = false) => {
     setLastRun(value);
     runNow.mutate(
-      { sample: value === "landed" ? null : value, force },
+      { sample: value === "landed" ? null : value, force, businessDate: businessDate || null },
       {
         onSuccess: (res) => {
           if (res.results.length) setSelectedRun(res.results[res.results.length - 1].batch_id);
@@ -141,7 +144,7 @@ export function ObjectPage({ domain, object, tab }: { domain: string; object: st
         actions={
           <>
             {summary.runnable === false ? (
-              <Badge tone="outline" className="h-9 px-3 text-sm" title="Running cdc objects needs engine support the prototype does not have yet">
+              <Badge tone="outline" className="h-9 px-3 text-sm" title="Running this source type needs engine support the prototype does not have yet">
                 Run not available yet for {summary.connector}
               </Badge>
             ) : (
@@ -158,6 +161,15 @@ export function ObjectPage({ domain, object, tab }: { domain: string; object: st
                 ))}
               </SelectContent>
             </Select>
+            <Input
+              type="date"
+              className="h-9 w-40"
+              aria-label="Business date"
+              title="etl_business_date of the run; empty means today (UTC). An earlier date is a backfill."
+              value={businessDate}
+              onChange={(e) => setBusinessDate(e.target.value)}
+              disabled={runNow.isPending}
+            />
             <Button onClick={run} disabled={runNow.isPending}>
               <Play className={runNow.isPending ? "animate-pulse" : ""} /> {runNow.isPending ? "Running…" : "Run now"}
             </Button>
@@ -676,14 +688,15 @@ function AlertsTab({ events, domain, object }: { events: SchemaEvent[]; domain: 
   );
 }
 
-function DataTab({ domain, object }: { domain: string; object: string }) {
-  const [layer, setLayer] = useState("base");
+export function DataTab({ domain, object }: { domain: string; object: string }) {
+  // Objects show staging and the datalake; base and master are built as models (D50, D62).
+  const [layer, setLayer] = useState("datalake");
   const data = useData(domain, object, layer);
   return (
     <Card>
       <CardHeader className="items-center">
         <div className="inline-flex rounded-lg border bg-muted/40 p-0.5" role="group" aria-label="Layer">
-          {["staging", "datalake", "base"].map((l) => (
+          {["staging", "datalake"].map((l) => (
             <button
               key={l}
               onClick={() => setLayer(l)}

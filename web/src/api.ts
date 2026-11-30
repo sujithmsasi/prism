@@ -263,7 +263,14 @@ export interface ObjectSpec {
   columns: Column[];
   key: string[];
   key_description: string | null;
-  datalake?: { history: string; description: string | null };
+  datalake?: {
+    history: string;
+    effective_date?: string | null;
+    effective_date_column?: string | null;
+    effective_date_pattern?: string | null;
+    effective_date_format?: string | null;
+    description: string | null;
+  };
   base: { history: string; dedupe: string; description: string | null };
   schema_change: string;
   tests: { generated: string[]; business: BusinessTest[] };
@@ -760,10 +767,11 @@ export const api = {
   domain: (domain: string) => request<DomainOverview>(`/api/domains/${domain}`),
   object: (domain: string, name: string) => request<ObjectDetail>(obj(domain, name)),
   runs: (domain: string, name: string) => request<Run[]>(`${obj(domain, name)}/runs`),
-  runNow: (domain: string, name: string, sample: string | null, force = false) =>
+  runNow: (domain: string, name: string, sample: string | null, force = false, businessDate: string | null = null) =>
     request<{ results: Run[]; summary: ObjectSummary }>(`${obj(domain, name)}/runs`, {
       method: "POST",
-      body: JSON.stringify({ sample, force }),
+      // business_date: the run's etl_business_date; left out, the server uses today (UTC)
+      body: JSON.stringify(businessDate ? { sample, force, business_date: businessDate } : { sample, force }),
     }),
   renameObject: (domain: string, name: string, newName: string) =>
     request<RenameResult>(`${obj(domain, name)}/rename`, {

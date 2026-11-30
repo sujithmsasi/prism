@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -37,6 +37,7 @@ class RunResult:
     finished: str = ""
     spec_version: int | None = None
     reprocessed_from: str | None = None  # batch that loaded the same file before a reprocess (D44)
+    etl_business_date: str | None = None  # the business date this run loaded (run control, D58)
 
     @property
     def ok(self) -> bool:
@@ -63,14 +64,17 @@ def make_batch_id(spec: ObjectSpec, file_hash: str, now: datetime) -> str:
 
 
 def run_file(settings: Settings, spec: ObjectSpec, path: str | Path, engine, *, force: bool = False,
-             now: datetime | None = None) -> RunResult:
+             now: datetime | None = None, business_date: date | None = None) -> RunResult:
+    """Load one landed file. business_date is the run's etl_business_date (default: today in UTC); it is
+    written on every row and can drive record_effective_date (datalake.effective_date business_date)."""
     path = Path(path)
     now = now or datetime.now(timezone.utc)
+    business_date = business_date or now.date()
     ledger = Ledger(settings.warehouse)
     file_hash = file_sha256(path)
     batch_id = make_batch_id(spec, file_hash, now)
     result = RunResult(batch_id=batch_id, file=path.name, status=FAILED, started=now.isoformat(),
-                       spec_version=spec.spec_version)
+                       spec_version=spec.spec_version, etl_business_date=business_date.isoformat())
 
     def finish(status: str, message: str) -> RunResult:
         result.status, result.message = status, message
@@ -85,7 +89,7 @@ def run_file(settings: Settings, spec: ObjectSpec, path: str | Path, engine, *, 
     if previous:
         result.reprocessed_from = previous["batch_id"]
 
-    read = read_file(settings, spec, path, batch_id, now)
+    read = read_file(settings, spec, path, batch_id, now, business_date)
     result.rows["file"] = len(read.rows)
     if not read.header or not read.rows:
         return finish(EMPTY, "file has no header or no data rows")
@@ -119,6 +123,8 @@ def run_file(settings: Settings, spec: ObjectSpec, path: str | Path, engine, *, 
         if scd2:
             result.rows.update(datalake_inserted=lake.inserted, datalake_updated=lake.updated,
                                datalake_skipped=lake.skipped)
+            if lake.deleted:
+                result.rows["datalake_deleted"] = lake.deleted
 
         # Base: MERGE
         merge = engine.merge_base(spec, typed.rows, now)
@@ -133,7 +139,7 @@ def run_file(settings: Settings, spec: ObjectSpec, path: str | Path, engine, *, 
         result.checks += recon.checks()
 
         base_rows = engine.read_table(spec, "base")
-        base_rows = [r for r in base_rows if r.get("is_current") is not False]  # SCD2: current versions only
+        base_rows = [r for r in base_rows if engine.is_current(r)]  # SCD2: current versions only
         result.rows["base_total"] = len(base_rows)
         result.checks += base_checks(spec, base_rows)
         batches = {r.get("batch_number") for r in typed.rows}

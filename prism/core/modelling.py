@@ -269,8 +269,9 @@ def _current_state(con, spec: ObjectSpec, table: pa.Table, settings: Settings) -
     con.register("__dl", table)
     key = ", ".join(f'"{k}"' for k in spec.key)
     sel = ", ".join(f'"{c}"' for c in cols + [batch, loaded])
-    # SCD2 datalake: only current versions (a deleted key has none); an append-only table has no is_current.
-    where = "WHERE is_current IS NOT FALSE " if "is_current" in table.schema.names else ""
+    # SCD2 datalake: only current versions (a deleted key has none); an append-only table has no indicator.
+    cur, flag = settings.scd2("is_current"), settings.scd2_flags["current"].replace("'", "''")
+    where = f"""WHERE ("{cur}" IS NULL OR "{cur}" = '{flag}') """ if cur in table.schema.names else ""
     out = con.sql(f'SELECT {sel} FROM __dl {where}QUALIFY row_number() OVER (PARTITION BY {key} ORDER BY "{loaded}" DESC) = 1'
                       ).to_arrow_table()
     con.unregister("__dl")

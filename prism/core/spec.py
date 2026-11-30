@@ -124,6 +124,7 @@ class CdcOpValues(_Model):
     insert: str = "I"
     update: str = "U"
     delete: str = "D"
+    before_image: str | None = Field(default=None, description="Before-image rows (Qlik B / BEFOREIMAGE) are skipped")
 
 
 class CdcSource(_SourceBase):
@@ -136,6 +137,10 @@ class CdcSource(_SourceBase):
     op_column: str = Field(description="Column holding the operation code")
     op_values: CdcOpValues = Field(default_factory=CdcOpValues)
     sequence_column: str = Field(description="Column that orders changes to the same key")
+    timestamp_column: str | None = Field(default=None, description="Column with the source change time (UTC)")
+    header_prefix: str | None = Field(
+        default=None, description="Prefix of the CDC tool's header columns (Qlik: header__); they are left out of "
+                                  "the record hash, so an update that changes no business value adds no version")
     description: str | None = None
 
 
@@ -180,10 +185,35 @@ Source = Annotated[Union[FileSource, JdbcSource, CdcSource, KafkaSource, Salesfo
                    Field(discriminator="connector")]
 
 
+EffectiveDateFrom = Literal["arrival", "business_date", "column", "file_name"]
+
+
 class DatalakeLayer(_Model):
-    """The datalake keeps every version of every row (SCD2) by platform standard; append keeps every landed row."""
+    """The datalake keeps every version of every row (SCD2) by platform standard; append keeps every landed row.
+
+    effective_date says where a version's record_effective_date comes from (D59): the time the batch arrived
+    (default), the run's etl_business_date, a date or timestamp column in the data, or a date in the file name."""
     history: Literal["scd2", "append"] = "scd2"
+    effective_date: EffectiveDateFrom | None = Field(default=None, description="Left out: arrival")
+    effective_date_column: str | None = Field(default=None, description="effective_date column: the column to use")
+    effective_date_pattern: str | None = Field(
+        default=None, description="effective_date file_name: a regular expression whose first group is the date")
+    effective_date_format: str | None = Field(default=None, description="strptime format of the file name date (%Y%m%d)")
     description: str | None = None
+
+    @model_validator(mode="after")
+    def _effective(self) -> "DatalakeLayer":
+        if self.effective_date == "column" and not self.effective_date_column:
+            raise ValueError("effective_date column needs an effective_date_column")
+        if self.effective_date == "file_name":
+            if not self.effective_date_pattern:
+                raise ValueError(r"effective_date file_name needs an effective_date_pattern, for example _(\d{8})\.csv$")
+            try:
+                if re.compile(self.effective_date_pattern).groups < 1:
+                    raise ValueError("effective_date_pattern needs one group around the date")
+            except re.error as exc:
+                raise ValueError(f"effective_date_pattern is not a valid regular expression: {exc}") from exc
+        return self
 
 
 class BaseLayer(_Model):
@@ -256,7 +286,13 @@ class ObjectSpec(_Model):
             raise ValueError("key lists a column more than once")
         if not any(self.column(k).required for k in self.key):
             raise ValueError("at least one key column must be required")
-        for field in ("watermark_column", "op_column", "sequence_column"):
+        if self.datalake.effective_date_column is not None:
+            name = self.datalake.effective_date_column
+            if name not in names:
+                raise ValueError(f"datalake.effective_date_column names an unknown column: {name}")
+            if parse_type(self.column(name).type)[0] not in ("date", "timestamp"):
+                raise ValueError(f"datalake.effective_date_column must be a date or timestamp column: {name}")
+        for field in ("watermark_column", "op_column", "sequence_column", "timestamp_column"):
             ref = getattr(self.source, field, None)
             if ref is not None and ref not in names:
                 raise ValueError(f"source.{field} names an unknown column: {ref}")

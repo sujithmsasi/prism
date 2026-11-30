@@ -10,6 +10,14 @@ landing_columns:                         # rename here to match another organisa
   op_type: op_type
   schema_version: schema_version
   source_file: source_file
+  etl_business_date: etl_business_date   # the business date of the run (run control), a date
+scd2:                                    # SCD2 columns in the datalake (standard) and in base when history is scd2
+  columns:
+    effective_from: record_effective_date
+    effective_to: record_expiration_date
+    is_current: latest_row_indicator
+  flags: {current: "Y", expired: "N"}    # values of latest_row_indicator
+  open_end: "9999-12-31T00:00:00+00:00"  # record_expiration_date of a current version; null leaves it empty
 llm:                                     # the Settings page saves changes to settings.local.yaml (gitignored), which wins over this file
   provider: anthropic                    # anthropic | bedrock
   model_id: claude-opus-5-5              # bedrock: anthropic.claude-opus-5-5
