@@ -196,7 +196,7 @@ def suggest_file_pattern(filename: str) -> str:
 
 def suggest_object_name(system: str, filename: str) -> str:
     stem = Path(filename).stem
-    stem = re.sub(r"(_batch)?_?\d+$", "", stem)
+    stem = re.sub(r"(_batch|_v)?_?\d+$", "", stem)
     stem = re.sub(r"_?report$", "", stem)
     name = snake_case(stem) or "new_object"
     return name if name.startswith(system + "_") else f"{system}_{name}"
