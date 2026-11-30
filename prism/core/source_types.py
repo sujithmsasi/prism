@@ -28,9 +28,9 @@ SOURCE_TYPES: list[dict[str, Any]] = [
      "hint": "Files delivered to a landing folder. CSV today; other file formats follow."},
     {"id": "jdbc", "label": "JDBC", "connector": "jdbc", "runs": True,
      "hint": "Tables read from a database; import several tables at once."},
-    {"id": "cdc_qlik", "label": "CDC (Qlik)", "connector": "cdc", "cdc_tool": "qlik", "runs": False,
+    {"id": "cdc_qlik", "label": "CDC (Qlik)", "connector": "cdc", "cdc_tool": "qlik", "runs": True,
      "hint": "Change files written by Qlik Replicate: one row per insert, update or delete."},
-    {"id": "cdc_aws_dms", "label": "CDC (AWS DMS)", "connector": "cdc", "cdc_tool": "aws_dms", "runs": False,
+    {"id": "cdc_aws_dms", "label": "CDC (AWS DMS)", "connector": "cdc", "cdc_tool": "aws_dms", "runs": True,
      "hint": "Change files written by AWS Database Migration Service, with the Op column."},
     {"id": "kafka", "label": "Kafka", "connector": "kafka", "runs": False,
      "hint": "Messages read from a Kafka topic."},
@@ -170,6 +170,9 @@ def draft_object(settings: Settings, domain: str, system: str, obj: str, source:
         src.setdefault("file_pattern", "*.csv")
         src.setdefault("op_column", op)
         src.setdefault("sequence_column", seq)
+        if tool == "qlik":  # Qlik writes before-images (B) and header__ columns (D61)
+            src.setdefault("op_values", {"insert": "I", "update": "U", "delete": "D", "before_image": "B"})
+            src.setdefault("header_prefix", "header__")
         if src["op_column"] == op:
             _ensure(cols, op, op_src, "string", op_desc)
         if src["sequence_column"] == seq:

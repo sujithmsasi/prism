@@ -16,7 +16,7 @@ export function PipelineStrip({ run }: { run: RunBrief | null }) {
       // SCD2 datalake (the standard): versions written for this batch, and rows equal to the current version
       detail:
         rows.datalake_inserted != null
-          ? `+${rows.datalake_inserted} new · ${rows.datalake_updated} changed · ${rows.datalake_skipped} unchanged`
+          ? `+${rows.datalake_inserted} new · ${rows.datalake_updated} changed · ${rows.datalake_skipped} unchanged${rows.datalake_deleted ? ` · ${rows.datalake_deleted} removed` : ""}`
           : undefined,
     },
     {

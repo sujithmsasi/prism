@@ -216,6 +216,30 @@ Why: the platform standard is SCD2 in the datalake, and a scd2 base spec crashed
 The seeded systems were named after their method and are renamed: `jdbc_extract_system` to `erp_core` (connection `PRISM_ERP_CORE_URL`), `eft_files` to `bank_gateway`, `cdc_feed` to `finance_ledger`. The method stays the system's `connector` (and `cdc_tool`) and shows beside the name. New domain, onboarding and Add database source label the fields "source system name" and "ingestion method", and refuse a name made only of method words (jdbc, cdc, files, extract, feed, system, and so on). Because table names contain the system name, a local warehouse built before the rename is moved once at startup (`prism/core/system_renames.py`): tables, run history and loaded-file ledger, JDBC watermarks, specs published or drafted from the UI, landing folders and the `.env` connection.
 Why: in the organisation a source system (an ERP, a payments platform) can be read by JDBC, files or CDC; grouping by method hid which business system the data comes from.
 
+## D58. SCD2 columns follow the organisation's standard, from config; every row carries etl_business_date
+SCD2 columns are `record_effective_date`, `record_expiration_date` and `latest_row_indicator` (`Y`/`N`), set under `scd2:` in `config.yaml` like the landing columns. A current version's `record_expiration_date` is the open-end date `9999-12-31` (configurable, or null). A table written with the earlier names (`effective_from`, `effective_to`, `is_current` true/false) is rewritten once with the new names when the engine next opens it. Every run has a business date (`etl_business_date`, a landing column): Run now and the API take it, it defaults to today in UTC, it is written on every staging, datalake and base row and recorded on the run.
+Why: the organisation's SCD2 standard uses these names, and loads need the business day they belong to, separate from the load time, for SCD2 and backfills.
+
+## D59. The datalake's effective date can come from arrival, the business date, a column or the file name
+`datalake.effective_date` is left out (arrival time), `business_date`, `column` (with `effective_date_column`, a date or timestamp column) or `file_name` (with `effective_date_pattern`, a regular expression whose first group is the date, and `effective_date_format`, `%Y%m%d` by default). The spec editor shows the choice.
+Why: when a version becomes valid depends on the source: CDC carries a change time, daily extracts belong to a business date, some files name their date.
+
+## D60. APS replaces the generic JDBC seed; full snapshots close missing keys
+The seeded JDBC system is `aps` (connection `PRISM_APS_URL`) with `onetimetransaction` and `paninfo`, both full extracts every day (`load_mode: full_file`, effective date = business date). The sample database holds schema `aps` with those two tables plus `recurringtransaction`, `chargeback` and `merchantinfo` for the import demo; "Simulate source changes" now also removes one row per table. The 25 generic `erp_core` tables, the treasury schema and the `gl_journal_entry` model are removed; `card_transaction` (APS transactions with card details) replaces that model and `settlement_entry` joins the APS transactions instead of the currency table. In an SCD2 datalake, a full-file object closes the current version of every key missing from the snapshot (`datalake_deleted` on the run).
+Why: the demo should show the person's real source shapes; a full extract that never closes removed keys keeps deleted rows current forever.
+
+## D61. Qlik CDC files run: changes apply in sequence order, before-images skipped
+CDC objects run like files. The connector maps the operation column through `op_values` (with `before_image`) onto `op_type`, and leaves the tool's header columns (`source.header_prefix`, plus the op, sequence and timestamp columns) out of the record hash. The datalake applies changes per key in `sequence_column` order: each insert or update becomes a version, a delete closes the key and keeps the tombstone, before-images and changes at or below the current version's sequence are skipped (so reprocessing adds nothing). Base takes the last change per key and removes deleted keys; superseded changes count as skipped so reconciliation holds. The seeded `fin` system (Qlik) has `payment_in_transit` with two synthetic Qlik change files (`python -m data.synthetic.qlik_cdc`). Qlik drafts from the onboarding wizard get `before_image: B` and `header_prefix: header__`.
+Why: CDC (Qlik) is one of the organisation's main ingestion methods; header columns and order come from the Qlik Replicate documentation.
+
+## D62. The object page shows staging and datalake, not base
+The Data tab offers Staging and Datalake and opens on Datalake. Base and master tables are built and shown on the Models page (D50).
+Why: onboarding an object covers the datalake; base belongs to models.
+
+## D63. Production runner: our own load patterns; run control, audit, controls and notifications designed
+`docs/run-control-and-controls.md` confirms one metadata-driven Spark runner with load patterns on Iceberg MERGE (D47) over Spark 4.1 Declarative Pipelines, and designs: the run control, load state (watermarks, Iceberg snapshot ids), table audit and control result tables; objects identified by `domain.system.object` plus a generated, never reused `object_id`; staging read incrementally by snapshot id as the standard hop to the datalake; datalake load assurance, base reconciliation and integrity, and custom SQL controls on models with `fail`/`warn` severity; notifications in the spec through named channels mapped in config. Proposal only; nothing of it runs yet.
+Why: the person asked how runs, CDC, controls and notifications work on Spark before building the runner.
+
 ## Open
 - Where Spark runs (Docker or a cloud sandbox); the Spark/SDP engine follows the local engine (D19)
 - LLM provider: config chooses (D29); `anthropic` on the personal machine, `bedrock` on the organisation laptop
@@ -224,6 +248,7 @@ Why: in the organisation a source system (an ERP, a payments platform) can be re
 - Editor dependencies: approved; Tailwind, shadcn/ui, TanStack Query and TanStack Table are in (D26); React Hook Form, React Flow, Monaco and openapi-typescript come with week 3
 - Raw YAML editing in the UI: read-only preview for now
 - Role-based permissions: roles are shown (D47) but not enforced
-- Engines for CDC, Kafka and Salesforce sources (D53): which runtime reads them (Spark streaming, AppFlow to landing, a Pub/Sub client)
+- Engines for Kafka and Salesforce sources (D53): which runtime reads them (Spark streaming, AppFlow to landing, a Pub/Sub client); CDC files run (D61)
+- Run control and controls (D63): metadata database choice, backfill replay, late-arriving versions, whether `header__timestamp` is UTC in the real Qlik files
 - Other file formats for File based sources (JSON, Parquet, fixed width)
 - Sample upload size limit, and how long samples are kept

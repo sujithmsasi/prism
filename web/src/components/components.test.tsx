@@ -47,6 +47,16 @@ describe("PipelineStrip", () => {
     );
     expect(screen.getByText("+2 new · 2 changed · 40 unchanged")).toBeTruthy();
   });
+  it("adds the keys a full extract or a CDC delete closed", () => {
+    render(
+      <PipelineStrip
+        run={{ batch_id: "b", file: "f.csv", status: "succeeded", message: "", started: "", finished: "",
+          rows: { file: 41, staging: 41, datalake: 41, datalake_inserted: 2, datalake_updated: 2, datalake_skipped: 37,
+            datalake_deleted: 1 } }}
+      />,
+    );
+    expect(screen.getByText("+2 new · 2 changed · 37 unchanged · 1 removed")).toBeTruthy();
+  });
 });
 
 describe("DomainHome", () => {

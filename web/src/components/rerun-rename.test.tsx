@@ -5,7 +5,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { api, type Run } from "../api";
 import { RenameObject } from "./RenameObject";
-import { RunResults } from "../pages/ObjectPage";
+import { DataTab, RunResults } from "../pages/ObjectPage";
 
 afterEach(() => {
   cleanup();
@@ -57,5 +57,35 @@ describe("RenameObject", () => {
     fireEvent.click(button);
     await waitFor(() => expect(onRenamed).toHaveBeenCalledWith("new_name"));
     expect(spy).toHaveBeenCalledWith("d", "old_name", "new_name");
+  });
+});
+
+describe("DataTab", () => {
+  it("shows staging and the datalake only, opening on the datalake", async () => {
+    const data = vi.spyOn(api, "data").mockResolvedValue({
+      layer: "datalake", table: "datalake.fin_fin_payment_in_transit", total: 1,
+      columns: ["payment_id", "latest_row_indicator"], rows: [{ payment_id: 1, latest_row_indicator: "Y" }],
+    } as never);
+    wrap(<DataTab domain="d" object="o" />);
+    expect(screen.getByRole("button", { name: "Staging" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Datalake" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Base" })).toBeNull();
+    await waitFor(() => expect(screen.getByText("datalake.fin_fin_payment_in_transit")).toBeTruthy());
+    expect(data).toHaveBeenCalledWith("d", "o", "datalake");
+  });
+});
+
+describe("api.runNow", () => {
+  it("sends the business date only when one is picked", async () => {
+    const fetchMock = vi.fn().mockImplementation(async () => new Response(JSON.stringify({ results: [], summary: {} }), {
+      status: 200, headers: { "Content-Type": "application/json" },
+    }));
+    vi.stubGlobal("fetch", fetchMock);
+    await api.runNow("d", "o", "qlik_initial", false, "2026-11-29");
+    await api.runNow("d", "o", null);
+    const bodies = fetchMock.mock.calls.map((c) => JSON.parse((c[1] as RequestInit).body as string));
+    expect(bodies[0]).toEqual({ sample: "qlik_initial", force: false, business_date: "2026-11-29" });
+    expect(bodies[1]).toEqual({ sample: null, force: false });
+    vi.unstubAllGlobals();
   });
 });

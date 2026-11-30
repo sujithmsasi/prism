@@ -17,15 +17,15 @@ D = "finance_accounting"
 def mapping_spec(**over):
     spec = {
         "domain": D, "model": "m1", "layer": "base",
-        "inputs": [{"ref": "gl_journal_line", "alias": "line"}, {"ref": "gl_account", "alias": "acct"}],
+        "inputs": [{"ref": "onetimetransaction", "alias": "txn"}, {"ref": "paninfo", "alias": "pan"}],
         "build": {"mode": "mapping", "mapping": {
-            "primary": "line",
-            "joins": [{"input": "acct", "how": "left", "on": [{"left": "line.account_id", "right": "account_id"}]}],
+            "primary": "txn",
+            "joins": [{"input": "pan", "how": "left", "on": [{"left": "txn.pan_id", "right": "pan_id"}]}],
             "filters": [],
-            "columns": [{"name": "journal_id", "expr": "line.journal_id"},
-                        {"name": "line_number", "expr": "line.line_number"},
-                        {"name": "account_name", "expr": "acct.account_name"}]}},
-        "key": ["journal_id", "line_number"],
+            "columns": [{"name": "transaction_id", "expr": "txn.transaction_id"},
+                        {"name": "currency_code", "expr": "txn.currency_code"},
+                        {"name": "pan_token", "expr": "pan.pan_token"}]}},
+        "key": ["transaction_id", "currency_code"],
     }
     spec.update(over)
     return spec
@@ -36,13 +36,13 @@ def mapping_spec(**over):
 def test_mapping_compiles_to_one_select():
     spec = ModelSpec.model_validate(mapping_spec())
     sql = compile_mapping(spec.build.mapping)
-    assert sql.startswith("SELECT\n  line.journal_id AS journal_id")
-    assert "LEFT JOIN acct ON line.account_id = acct.account_id" in sql
+    assert sql.startswith("SELECT\n  txn.transaction_id AS transaction_id")
+    assert "LEFT JOIN pan ON txn.pan_id = pan.pan_id" in sql
 
 
 @pytest.mark.parametrize("change, message", [
     ({"key": ["nope"]}, "not target columns"),
-    ({"inputs": [{"ref": "gl_account", "alias": "a"}, {"ref": "currency", "alias": "a"}]}, "aliases must be unique"),
+    ({"inputs": [{"ref": "paninfo", "alias": "a"}, {"ref": "onetimetransaction", "alias": "a"}]}, "aliases must be unique"),
     ({"build": {"mode": "sql"}}, "build.sql is required"),
     ({"build": {"mode": "mapping", "mapping": {"primary": "zzz", "columns": [{"name": "a", "expr": "1"}]}}},
      "not an input alias"),
@@ -55,20 +55,20 @@ def test_invalid_model_specs(change, message):
 
 def test_repo_model_specs_validate_and_are_not_objects(settings):
     names = modelling.model_names(settings, D)
-    assert {"settlement_entry", "gl_journal_entry"} <= set(names)
+    assert {"settlement_entry", "card_transaction"} <= set(names)
     assert "settlement_entry" not in catalog.baseline_paths(settings, D)
 
 
 # Synthetic inputs ------------------------------------------------------------------------------
 
 def test_sample_rows_are_seeded_with_unique_keys(settings):
-    spec = catalog.load_object(settings, D, "gl_journal_line")
+    spec = catalog.load_object(settings, D, "adyen_settlement_detail")
     rows = sample_rows(spec)
     assert rows == sample_rows(spec)
-    keys = {(r["journal_id"], r["line_number"]) for r in rows}
+    keys = {tuple(r[k] for k in spec.key) for r in rows}
     assert len(keys) == len(rows)
-    currency = sample_rows(catalog.load_object(settings, D, "currency"))
-    assert len({r["currency_code"] for r in currency}) == len(currency)
+    pans = sample_rows(catalog.load_object(settings, D, "paninfo"))
+    assert len({r["pan_id"] for r in pans}) == len(pans)
 
 
 # Preview and run -------------------------------------------------------------------------------
@@ -82,26 +82,26 @@ def test_preview_on_synthetic_inputs_has_rows_and_tests(settings):
 
 
 def test_preview_reports_errors_instead_of_raising(settings):
-    bad = mapping_spec(build={"mode": "sql", "sql": "SELECT nope FROM line"})
+    bad = mapping_spec(build={"mode": "sql", "sql": "SELECT nope FROM txn"})
     assert "SQL failed" in modelling.preview(settings, D, bad)["error"]
     invalid = modelling.preview(settings, D, mapping_spec(key=[]))
     assert not invalid["ok"] and invalid["errors"][0]["path"] == "key"
 
 
 @pytest.mark.parametrize("sql, message", [
-    ("SELECT 1 AS journal_id; DROP TABLE line", "exactly one statement"),
+    ("SELECT 1 AS transaction_id; DROP TABLE txn", "exactly one statement"),
     ("CREATE TABLE x AS SELECT 1", "must be a SELECT"),
     ("SELECT * FROM read_csv('/etc/hosts')", "disabled"),
 ])
 def test_sql_is_one_select_without_file_access(settings, sql, message):
-    result = modelling.preview(settings, D, mapping_spec(build={"mode": "sql", "sql": sql}, key=["journal_id"]))
+    result = modelling.preview(settings, D, mapping_spec(build={"mode": "sql", "sql": sql}, key=["transaction_id"]))
     assert message in result["error"]
 
 
 def test_join_warnings_fan_out(settings):
-    cur = mapping_spec(inputs=[{"ref": "gl_journal_line", "alias": "line"}, {"ref": "gl_journal_line", "alias": "acct"}])
-    cur["build"]["mapping"]["joins"][0]["on"] = [{"left": "line.journal_id", "right": "journal_id"}]
-    cur["build"]["mapping"]["columns"][2] = {"name": "account_name", "expr": "acct.line_description"}
+    cur = mapping_spec(inputs=[{"ref": "onetimetransaction", "alias": "txn"}, {"ref": "onetimetransaction", "alias": "pan"}],
+                       key=["transaction_id"])
+    cur["build"]["mapping"]["columns"][2] = {"name": "pan_token", "expr": "pan.merchant_account"}
     result = modelling.preview(settings, D, cur)
     assert any(w["kind"] == "fan_out" for w in result["warnings"])
     assert next(t for t in result["tests"] if t["name"] == "key_unique")["status"] == "failed"
@@ -109,8 +109,8 @@ def test_join_warnings_fan_out(settings):
 
 def test_business_rules_run_as_sql_with_samples(settings):
     spec = mapping_spec(tests={"business": [
-        {"name": "has_name", "rule": "account_name IS NOT NULL", "status": "active"},
-        {"name": "impossible", "rule": "journal_id < 0", "status": "to_confirm"},
+        {"name": "has_name", "rule": "pan_token IS NOT NULL", "status": "active"},
+        {"name": "impossible", "rule": "transaction_id < 0", "status": "to_confirm"},
         {"name": "broken", "rule": "no_such_column = 1"}]})
     tests = {t["name"]: t for t in modelling.preview(settings, D, spec)["tests"]}
     assert tests["has_name"]["status"] == "passed"
@@ -127,7 +127,7 @@ def test_datalake_input_is_latest_row_per_key(settings):
     sd = next(i for i in result["inputs"] if i["alias"] == "sd")
     assert sd["source"] == "datalake" and sd["rows"] == 40
     assert result["row_count"] == 40
-    # the mapping's join to the synthetic currency table still finds most codes; the rest are reported
+    # the mapping's join to the synthetic APS transactions finds no references; that is reported
     assert all(w["kind"] == "unmatched" for w in result["warnings"])
 
 
@@ -147,7 +147,7 @@ def test_save_publish_run_and_rerun_keeps_created_ts(settings):
 
 def test_failing_active_rule_stops_the_write(settings):
     modelling.save_model(settings, D, mapping_spec(tests={"business": [
-        {"name": "never", "rule": "journal_id < 0", "status": "active"}]}))
+        {"name": "never", "rule": "transaction_id < 0", "status": "active"}]}))
     run = modelling.run_model(settings, D, "m1")
     assert run["status"] == "failed" and "never" in run["message"]
     assert modelling.model_data(settings, D, "m1")["total"] == 0
@@ -155,9 +155,9 @@ def test_failing_active_rule_stops_the_write(settings):
 
 def test_model_can_read_another_model(settings):
     spec = {"domain": D, "model": "m2", "layer": "master",
-            "inputs": [{"ref": "gl_journal_entry", "alias": "je", "kind": "model"}],
-            "build": {"mode": "sql", "sql": "SELECT account_code, count(*) AS lines FROM je GROUP BY account_code"},
-            "key": ["account_code"]}
+            "inputs": [{"ref": "card_transaction", "alias": "ct", "kind": "model"}],
+            "build": {"mode": "sql", "sql": "SELECT card_scheme, count(*) AS txns FROM ct GROUP BY card_scheme"},
+            "key": ["card_scheme"]}
     result = modelling.preview(settings, D, spec)
     assert result["ok"], result
     assert result["inputs"][0]["source"] == "computed"
@@ -166,15 +166,12 @@ def test_model_can_read_another_model(settings):
 # Suggestion ------------------------------------------------------------------------------------
 
 def test_suggest_joins_on_keys_and_stems(settings):
-    out = modelling.suggest(settings, D, "s", "base", [{"ref": "adyen_settlement_detail"}, {"ref": "currency"}])
-    join = out["spec"]["build"]["mapping"]["joins"][0]
-    assert join["on"] == [{"left": "asd.gross_currency", "right": "currency_code"}]
-    gl = modelling.suggest(settings, D, "g", "base",
-                           [{"ref": "gl_journal_line"}, {"ref": "gl_journal_header"}, {"ref": "gl_account"}])
-    pairs = [j["on"][0] for j in gl["spec"]["build"]["mapping"]["joins"]]
-    assert pairs == [{"left": "gjl.journal_id", "right": "journal_id"}, {"left": "gjl.account_id", "right": "account_id"}]
-    assert gl["spec"]["key"] == ["journal_id", "line_number"]
-    assert modelling.preview(settings, D, gl["spec"])["ok"]
+    out = modelling.suggest(settings, D, "s", "base", [{"ref": "onetimetransaction"}, {"ref": "paninfo"}])
+    pairs = [j["on"][0] for j in out["spec"]["build"]["mapping"]["joins"]]
+    primary = out["spec"]["build"]["mapping"]["primary"]
+    assert pairs == [{"left": f"{primary}.pan_id", "right": "pan_id"}]
+    assert out["spec"]["key"] == ["transaction_id"]
+    assert modelling.preview(settings, D, out["spec"])["ok"]
 
 
 # Agent -----------------------------------------------------------------------------------------
@@ -193,9 +190,9 @@ def _reply(sql, key):
 
 def test_agent_draft_retries_with_the_engine_error(settings, monkeypatch):
     calls = []
-    replies = [_reply("SELECT nope FROM line", ["journal_id"]),
-               _reply("SELECT line.journal_id, line.line_number, acct.account_name FROM line "
-                      "LEFT JOIN acct ON acct.account_id = line.account_id", ["journal_id", "line_number"])]
+    replies = [_reply("SELECT nope FROM txn", ["transaction_id"]),
+               _reply("SELECT txn.transaction_id, pan.pan_token AS account_name FROM txn "
+                      "LEFT JOIN pan ON pan.pan_id = txn.pan_id", ["transaction_id"])]
 
     def complete(_llm, system, messages, max_tokens=0):
         calls.append(messages[-1]["content"])
@@ -204,20 +201,20 @@ def test_agent_draft_retries_with_the_engine_error(settings, monkeypatch):
     monkeypatch.setattr(llm, "status", lambda _l: {"available": True, "reason": None})
     monkeypatch.setattr(llm, "complete", complete)
     out = model_agent.draft_model(settings, llm.LLMSettings(), D, "lines", "base",
-                                  [{"ref": "gl_journal_line", "alias": "line"}, {"ref": "gl_account", "alias": "acct"}],
-                                  "conform_and_join", "lines with account names")
+                                  [{"ref": "onetimetransaction", "alias": "txn"}, {"ref": "paninfo", "alias": "pan"}],
+                                  "conform_and_join", "transactions with card tokens")
     assert out["drafter"] == "ai" and out["tries"] == 2
     assert "does not run" in calls[1] and "nope" in calls[1]
     assert out["spec"]["agent"]["requirements"] == ["One row per journal line."]
     assert out["spec"]["tests"]["business"][0]["status"] == "to_confirm"
     assert out["preview"]["ok"]
-    assert '"alias": "line"' in calls[0] and "gl_journal_line" in calls[0]
+    assert '"alias": "txn"' in calls[0] and "onetimetransaction" in calls[0]
 
 
 def test_agent_falls_back_to_the_suggestion_without_a_connection(settings, monkeypatch):
     monkeypatch.setattr(llm, "status", lambda _l: {"available": False, "reason": "No API key."})
     out = model_agent.draft_model(settings, llm.LLMSettings(), D, "x", "base",
-                                  [{"ref": "gl_journal_line"}, {"ref": "gl_account"}], "conform_and_join", "")
+                                  [{"ref": "onetimetransaction"}, {"ref": "paninfo"}], "conform_and_join", "")
     assert out["drafter"] == "rules" and "No API key." in out["notice"]
     assert out["spec"]["build"]["mode"] == "mapping" and out["preview"]["ok"]
 
@@ -227,11 +224,11 @@ def test_agent_falls_back_to_the_suggestion_without_a_connection(settings, monke
 def test_model_api_round_trip(settings, tmp_path):
     client = TestClient(create_app(settings, web_dist=tmp_path / "no-dist"))
     base = f"/api/domains/{D}/models"
-    assert {m["model"] for m in client.get(base).json()} >= {"settlement_entry", "gl_journal_entry"}
+    assert {m["model"] for m in client.get(base).json()} >= {"settlement_entry", "card_transaction"}
     picks = client.get(f"/api/domains/{D}/model-inputs").json()
-    assert any(o["ref"] == "currency" and o["data"] == "synthetic" for o in picks["objects"])
+    assert any(o["ref"] == "paninfo" and o["data"] == "synthetic" for o in picks["objects"])
     assert len(client.get("/api/model-skills").json()) == 4
-    sugg = client.post(f"{base}/suggest", json={"model": "m1", "inputs": [{"ref": "gl_journal_line"}]}).json()
+    sugg = client.post(f"{base}/suggest", json={"model": "m1", "inputs": [{"ref": "onetimetransaction"}]}).json()
     assert client.post(f"{base}/preview", json={"spec": sugg["spec"]}).json()["ok"]
     assert client.put(f"{base}/m1", json={"spec": sugg["spec"]}).json()["status"] == "draft"
     assert client.put(f"{base}/m1", json={"spec": {**sugg["spec"], "key": []}}).status_code == 422
@@ -255,10 +252,10 @@ def test_run_writes_utc_when_duckdb_uses_a_local_time_zone(settings, monkeypatch
 
     monkeypatch.setattr(duckdb, "connect", local_zone)
     spec = {"domain": D, "model": "ts_model", "layer": "base",
-            "inputs": [{"ref": "gl_journal_line", "alias": "line"}],
-            "build": {"mode": "sql", "sql": "SELECT journal_id, line_number, updated_at, "
-                                            "updated_at + INTERVAL 1 DAY AS next_day FROM line"},
-            "key": ["journal_id", "line_number"]}
+            "inputs": [{"ref": "onetimetransaction", "alias": "txn"}],
+            "build": {"mode": "sql", "sql": "SELECT transaction_id, updated_at, "
+                                            "updated_at + INTERVAL 1 DAY AS next_day FROM txn"},
+            "key": ["transaction_id"]}
     preview = modelling.preview(settings, D, spec)
     types = {c["name"]: c["type"] for c in preview["columns"]}
     assert types["updated_at"] == types["next_day"] == "timestamp[us, tz=UTC]"
@@ -272,15 +269,15 @@ def test_run_writes_utc_when_duckdb_uses_a_local_time_zone(settings, monkeypatch
 
 def test_saved_and_published_models_carry_target_columns(settings):
     spec = {"domain": D, "model": "sql_model", "layer": "base",
-            "inputs": [{"ref": "gl_journal_line", "alias": "line"}, {"ref": "gl_account", "alias": "acct"}],
-            "build": {"mode": "sql", "sql": "select line.journal_id, line.line_number, acct.account_name, "
-                                            "line.debit_amount from line left join acct on acct.account_id = line.account_id"},
-            "key": ["journal_id", "line_number"]}
+            "inputs": [{"ref": "onetimetransaction", "alias": "txn"}, {"ref": "paninfo", "alias": "pan"}],
+            "build": {"mode": "sql", "sql": "select txn.transaction_id, txn.currency_code, pan.pan_token, "
+                                            "txn.amount from txn left join pan on pan.pan_id = txn.pan_id"},
+            "key": ["transaction_id"]}
     draft = modelling.save_model(settings, D, spec)
     cols = {c["name"]: c for c in draft["spec"]["columns"]}
-    assert list(cols) == ["journal_id", "line_number", "account_name", "debit_amount"]
-    assert cols["debit_amount"]["type"] == "decimal(18,2)" and cols["journal_id"]["type"] == "bigint"
-    assert cols["account_name"]["description"] is None or isinstance(cols["account_name"]["description"], str)
+    assert list(cols) == ["transaction_id", "currency_code", "pan_token", "amount"]
+    assert cols["amount"]["type"] == "decimal(18,2)" and cols["transaction_id"]["type"] == "bigint"
+    assert cols["pan_token"]["description"] is None or isinstance(cols["pan_token"]["description"], str)
     published = modelling.publish_model(settings, D, "sql_model")
     assert [c["name"] for c in published["spec"]["columns"]] == list(cols)
     assert published["target_columns"] == published["spec"]["columns"]
@@ -289,7 +286,7 @@ def test_saved_and_published_models_carry_target_columns(settings):
 
 
 def test_publish_refuses_a_model_that_does_not_build(settings):
-    spec = mapping_spec(build={"mode": "sql", "sql": "SELECT nope AS journal_id, 1 AS line_number FROM line"})
+    spec = mapping_spec(build={"mode": "sql", "sql": "SELECT nope AS transaction_id, 'EUR' AS currency_code FROM txn"})
     detail = modelling.save_model(settings, D, spec)
     assert detail["spec"]["columns"] == [] and detail["build_error"]
     with pytest.raises(modelling.ModelError, match="does not build"):
@@ -311,5 +308,5 @@ def test_sql_is_formatted_for_reading(settings):
     assert pretty.splitlines() == ["SELECT", "  a.x,", "  COALESCE(a.y, 0) AS y", "FROM a", "LEFT JOIN b",
                                    "  ON b.id = a.id", "WHERE", "  a.x > 1"]
     assert format_sql("not sql at all (") == "not sql at all ("
-    spec = mapping_spec(build={"mode": "sql", "sql": "select line.journal_id, line.line_number from line"})
-    assert modelling.preview(settings, D, spec)["sql"].startswith("SELECT\n  line.journal_id,")
+    spec = mapping_spec(build={"mode": "sql", "sql": "select txn.transaction_id, txn.currency_code from txn"})
+    assert modelling.preview(settings, D, spec)["sql"].startswith("SELECT\n  txn.transaction_id,")

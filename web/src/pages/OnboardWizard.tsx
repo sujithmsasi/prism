@@ -557,10 +557,17 @@ export function ConnectorOnboarding({ domain, type, option }: { domain: string; 
       <Stepper at={1} />
       <ChangeType domain={domain} label={label} />
       <ErrorState error={error} />
-      <Callout tone="info" icon={<Plug />} title="Run not available yet">
-        {connectorLabel(type.connector, type.cdc_tool)} objects can be specified, reviewed and published in the prototype. Running them needs engine
-        support that is not built yet, so the object page will not offer Run now.
-      </Callout>
+      {type.runs ? (
+        <Callout tone="info" icon={<Plug />} title="Runs from change files">
+          {connectorLabel(type.connector, type.cdc_tool)} change files dropped in the object's landing folder run like files: inserts, updates and
+          deletes apply to the SCD2 datalake in sequence order, and before-images are skipped.
+        </Callout>
+      ) : (
+        <Callout tone="info" icon={<Plug />} title="Run not available yet">
+          {connectorLabel(type.connector, type.cdc_tool)} objects can be specified, reviewed and published in the prototype. Running them needs engine
+          support that is not built yet, so the object page will not offer Run now.
+        </Callout>
+      )}
 
       <Card>
         <CardHeader>

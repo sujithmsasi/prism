@@ -1,8 +1,8 @@
 """Synthetic source systems for the navigation demo (D43): generic names, generated metadata, no real systems.
 
 Writes object specs under specs/finance_accounting/<system>/ so the domain shows several source systems of
-different shapes, each named for the business system and ingested by its own method: erp_core (database
-extract over JDBC), bank_gateway (full-load files) and finance_ledger (CDC change feed).
+different shapes, each named for the business system and ingested by its own method: aps (payments database,
+full JDBC extract every day), bank_gateway (full-load files) and fin (Qlik Replicate CDC change feed).
 The specs are generated: change this file and re-run it, never edit the YAML by hand.
 
     python -m data.synthetic.catalog_seed            # rewrite the specs
@@ -30,95 +30,20 @@ RATE = "decimal(18,8)"
 AUDIT = [("created_at", "timestamp", False, "Row creation time in the source system"),
          ("updated_at", "timestamp", True, "Last change time in the source system; incremental watermark")]
 
+# APS: a payments database read over JDBC, every table a full extract once a day (D60).
 # schema -> table -> (description, primary key, extra columns)
+APS_SCHEMA = "aps"
 JDBC_TABLES: dict[str, dict[str, tuple[str, list[str], list[tuple[str, str, bool, str | None]]]]] = {
-    "gl": {
-        "gl_account": ("Chart of accounts", ["account_id"], [
-            ("account_id", "bigint", True, None), ("account_code", "string", True, None),
-            ("account_name", "string", True, None), ("account_type", "string", True, "Asset, liability, equity, income or expense"),
-            ("parent_account_id", "bigint", False, None), ("is_active", "boolean", True, None)]),
-        "gl_period": ("Accounting periods and their close status", ["period_id"], [
-            ("period_id", "int", True, None), ("fiscal_year", "int", True, None), ("period_number", "int", True, None),
-            ("start_date", "date", True, None), ("end_date", "date", True, None), ("status", "string", True, "open, closing or closed")]),
-        "gl_journal_header": ("Journal entries, one row per entry", ["journal_id"], [
-            ("journal_id", "bigint", True, None), ("legal_entity_id", "int", True, None), ("period_id", "int", True, None),
-            ("journal_source", "string", True, None), ("posting_date", "date", True, None), ("description", "string", False, None),
-            ("status", "string", True, None)]),
-        "gl_journal_line": ("Journal entry lines", ["journal_id", "line_number"], [
-            ("journal_id", "bigint", True, None), ("line_number", "int", True, None), ("account_id", "bigint", True, None),
-            ("cost_center_id", "int", False, None), ("currency_code", "string", True, None),
-            ("debit_amount", AMOUNT, False, None), ("credit_amount", AMOUNT, False, None), ("line_description", "string", False, None)]),
-        "gl_balance": ("Period balances per account", ["account_id", "period_id", "legal_entity_id"], [
-            ("account_id", "bigint", True, None), ("period_id", "int", True, None), ("legal_entity_id", "int", True, None),
-            ("opening_balance", AMOUNT, True, None), ("period_debit", AMOUNT, True, None), ("period_credit", AMOUNT, True, None),
-            ("closing_balance", AMOUNT, True, None)]),
-        "cost_center": ("Cost centers", ["cost_center_id"], [
-            ("cost_center_id", "int", True, None), ("cost_center_code", "string", True, None),
-            ("cost_center_name", "string", True, None), ("manager_role", "string", False, None)]),
-        "intercompany_txn": ("Intercompany transactions between legal entities", ["txn_id"], [
-            ("txn_id", "bigint", True, None), ("from_entity_id", "int", True, None), ("to_entity_id", "int", True, None),
-            ("currency_code", "string", True, None), ("amount", AMOUNT, True, None), ("txn_date", "date", True, None)]),
-        "budget_line": ("Budget per account, cost center and period", ["budget_id", "line_number"], [
-            ("budget_id", "int", True, None), ("line_number", "int", True, None), ("account_id", "bigint", True, None),
-            ("cost_center_id", "int", False, None), ("period_id", "int", True, None), ("amount", AMOUNT, True, None)]),
-    },
-    "ap": {
-        "vendor": ("Suppliers", ["vendor_id"], [
-            ("vendor_id", "bigint", True, None), ("vendor_name", "string", True, None), ("country_code", "string", True, None),
-            ("payment_term_id", "int", False, None), ("is_blocked", "boolean", True, None)]),
-        "vendor_invoice": ("Supplier invoices", ["invoice_id"], [
-            ("invoice_id", "bigint", True, None), ("vendor_id", "bigint", True, None), ("invoice_number", "string", True, None),
-            ("invoice_date", "date", True, None), ("due_date", "date", True, None), ("currency_code", "string", True, None),
-            ("gross_amount", AMOUNT, True, None), ("tax_amount", AMOUNT, False, None), ("status", "string", True, None)]),
-        "vendor_invoice_line": ("Supplier invoice lines", ["invoice_id", "line_number"], [
-            ("invoice_id", "bigint", True, None), ("line_number", "int", True, None), ("account_id", "bigint", True, None),
-            ("tax_code", "string", False, None), ("net_amount", AMOUNT, True, None)]),
-        "vendor_payment": ("Payments to suppliers", ["payment_id"], [
-            ("payment_id", "bigint", True, None), ("vendor_id", "bigint", True, None), ("bank_account_id", "int", True, None),
-            ("payment_date", "date", True, None), ("currency_code", "string", True, None), ("amount", AMOUNT, True, None),
-            ("payment_method", "string", True, None)]),
-        "purchase_order": ("Purchase orders", ["po_id"], [
-            ("po_id", "bigint", True, None), ("vendor_id", "bigint", True, None), ("order_date", "date", True, None),
-            ("currency_code", "string", True, None), ("total_amount", AMOUNT, True, None), ("status", "string", True, None)]),
-        "expense_claim": ("Employee expense claims", ["claim_id"], [
-            ("claim_id", "bigint", True, None), ("employee_ref", "string", True, "Pseudonymous employee reference"),
-            ("claim_date", "date", True, None), ("currency_code", "string", True, None), ("amount", AMOUNT, True, None),
-            ("status", "string", True, None)]),
-    },
-    "ar": {
-        "customer": ("Customers", ["customer_id"], [
-            ("customer_id", "bigint", True, None), ("customer_name", "string", True, None), ("country_code", "string", True, None),
-            ("credit_limit", AMOUNT, False, None), ("segment", "string", False, None)]),
-        "customer_invoice": ("Invoices to customers", ["invoice_id"], [
-            ("invoice_id", "bigint", True, None), ("customer_id", "bigint", True, None), ("invoice_number", "string", True, None),
-            ("invoice_date", "date", True, None), ("due_date", "date", True, None), ("currency_code", "string", True, None),
-            ("gross_amount", AMOUNT, True, None), ("status", "string", True, None)]),
-        "customer_receipt": ("Cash received from customers", ["receipt_id"], [
-            ("receipt_id", "bigint", True, None), ("customer_id", "bigint", True, None), ("bank_account_id", "int", True, None),
-            ("receipt_date", "date", True, None), ("currency_code", "string", True, None), ("amount", AMOUNT, True, None)]),
-        "credit_note": ("Credit notes", ["credit_note_id"], [
-            ("credit_note_id", "bigint", True, None), ("invoice_id", "bigint", False, None), ("customer_id", "bigint", True, None),
-            ("issue_date", "date", True, None), ("amount", AMOUNT, True, None)]),
-        "dunning_level": ("Dunning stage per open invoice", ["invoice_id"], [
-            ("invoice_id", "bigint", True, None), ("level", "int", True, None), ("last_notice_date", "date", False, None)]),
-    },
-    "ref": {
-        "legal_entity": ("Legal entities", ["legal_entity_id"], [
-            ("legal_entity_id", "int", True, None), ("entity_code", "string", True, None), ("entity_name", "string", True, None),
-            ("country_code", "string", True, None), ("functional_currency", "string", True, None)]),
-        "currency": ("ISO currencies", ["currency_code"], [
-            ("currency_code", "string", True, None), ("currency_name", "string", True, None), ("minor_units", "int", True, None)]),
-        "fx_rate": ("Daily exchange rates", ["rate_date", "from_currency", "to_currency"], [
-            ("rate_date", "date", True, None), ("from_currency", "string", True, None), ("to_currency", "string", True, None),
-            ("rate", RATE, True, None), ("rate_type", "string", True, None)]),
-        "tax_code": ("Tax codes and rates", ["tax_code"], [
-            ("tax_code", "string", True, None), ("description", "string", False, None), ("rate_percent", "decimal(9,4)", True, None),
-            ("country_code", "string", True, None)]),
-        "payment_term": ("Payment terms", ["payment_term_id"], [
-            ("payment_term_id", "int", True, None), ("term_code", "string", True, None), ("days_due", "int", True, None)]),
-        "bank_account": ("Company bank accounts", ["bank_account_id"], [
-            ("bank_account_id", "int", True, None), ("legal_entity_id", "int", True, None), ("currency_code", "string", True, None),
-            ("account_label", "string", True, None), ("is_active", "boolean", True, None)]),
+    APS_SCHEMA: {
+        "onetimetransaction": ("One-time card transactions, one row per transaction", ["transaction_id"], [
+            ("transaction_id", "bigint", True, None), ("pan_id", "bigint", True, "Card, see paninfo"),
+            ("merchant_account", "string", True, None), ("psp_reference", "string", True, "Payment provider reference"),
+            ("transaction_type", "string", True, "sale or refund"), ("transaction_ts", "timestamp", True, None),
+            ("currency_code", "string", True, None), ("amount", AMOUNT, True, None), ("status", "string", True, None)]),
+        "paninfo": ("Card details per tokenised card number (no real card numbers)", ["pan_id"], [
+            ("pan_id", "bigint", True, None), ("pan_token", "string", True, "Token that stands for the card number"),
+            ("card_scheme", "string", True, None), ("issuer_country", "string", True, None),
+            ("expiry_month", "int", True, None), ("expiry_year", "int", True, None), ("is_active", "boolean", True, None)]),
     },
 }
 
@@ -158,15 +83,15 @@ def _jdbc_spec(schema: str, table: str, description: str, key: list[str],
                columns: list[tuple[str, str, bool, str | None]]) -> dict[str, Any]:
     cols = [{"name": n, "source": n, "type": t, "required": r, "description": d} for n, t, r, d in columns]
     cols += [{"name": n, "source": n, "type": t, "required": r, "description": d} for n, t, r, d in AUDIT]
-    reference = schema == "ref"
     return {
         "domain": DOMAIN, "object": table, "description": f"{description} (synthetic metadata).", "owner": OWNER,
-        "source": {"system": "erp_core", "connector": "jdbc", "source_schema": schema,
-                   "source_table": table, "extract": "full" if reference else "incremental",
-                   "watermark_column": None if reference else "updated_at"},
-        "group": schema, "tags": ["reference"] if reference else [],
-        "freshness_tier": "end_of_day", "load_mode": "full_file" if reference else "incremental_file",
+        "source": {"system": "aps", "connector": "jdbc", "source_schema": schema, "source_table": table,
+                   "extract": "full", "description": "Full extract every day; keys missing from the extract are "
+                                                     "closed in the datalake."},
+        "group": schema, "tags": ["full_load"],
+        "freshness_tier": "end_of_day", "load_mode": "full_file",
         "columns": cols, "key": key,
+        "datalake": {"history": "scd2", "effective_date": "business_date"},
         "tests": {"generated": ["key_unique", "key_not_null", "required_not_null", "types_parse", "row_counts"]},
     }
 
@@ -187,25 +112,49 @@ def _eft_spec(name: str, description: str, key: list[str], columns: list[tuple[s
     }
 
 
+# FIN: a Qlik Replicate change feed (D61). Header columns as Qlik writes them to its change files.
+QLIK_HEADERS = [
+    ("header__change_seq", "header__change_seq", "string", True,
+     "Qlik change sequence: commit time and a 19-digit change number, increases monotonically"),
+    ("header__change_oper", "header__change_oper", "string", True, "I, U, D or B (before-image)"),
+    ("header__timestamp", "header__timestamp", "timestamp", True, "Original change time in UTC"),
+    ("header__change_mask", "header__change_mask", "string", False, "Bit mask of the changed columns (hex)"),
+    ("header__stream_position", "header__stream_position", "string", False, "Position in the source log"),
+    ("header__operation", "header__operation", "string", True, "INSERT, UPDATE, DELETE or BEFOREIMAGE"),
+    ("header__transaction_id", "header__transaction_id", "string", False, "Source transaction id"),
+]
+PAYMENT_IN_TRANSIT = [
+    ("payment_id", "payment_id", "bigint", True, None),
+    ("payment_reference", "payment_reference", "string", True, None),
+    ("legal_entity_code", "legal_entity_code", "string", True, None),
+    ("bank_account_id", "bank_account_id", "int", True, None),
+    ("currency_code", "currency_code", "string", True, None),
+    ("amount", "amount", AMOUNT, True, None),
+    ("transit_status", "transit_status", "string", True, "initiated, in_transit, settled or returned"),
+    ("value_date", "value_date", "date", True, None),
+    ("expected_settlement_date", "expected_settlement_date", "date", False, None),
+]
+
+
 def _cdc_spec() -> dict[str, Any]:
-    columns = [
-        ("change_seq", "CHANGE_SEQ", "bigint", True), ("op", "OP", "string", True),
-        ("change_ts", "CHANGE_TS", "timestamp", True), ("ledger_id", "LEDGER_ID", "bigint", True),
-        ("account_code", "ACCOUNT_CODE", "string", True), ("currency_code", "CURRENCY_CODE", "string", True),
-        ("balance", "BALANCE", AMOUNT, True), ("as_of_date", "AS_OF_DATE", "date", True),
-    ]
     return {
-        "domain": DOMAIN, "object": "ledger_balance_changes",
-        "description": "Change records for ledger balances from a CDC tool: inserts, updates and deletes "
-                       "(synthetic metadata).",
+        "domain": DOMAIN, "object": "payment_in_transit",
+        "description": "Payments sent but not yet settled, from the finance platform's Qlik Replicate change feed: "
+                       "inserts, updates and deletes (synthetic metadata).",
         "owner": OWNER,
-        "source": {"system": "finance_ledger", "connector": "cdc", "location": f"landing/{DOMAIN}/finance_ledger/ledger_balance/",
-                   "file_pattern": "ledger_balance_*.csv", "op_column": "op",
-                   "op_values": {"insert": "I", "update": "U", "delete": "D"}, "sequence_column": "change_seq"},
-        "group": "ledger", "tags": ["cdc"],
+        "source": {"system": "fin", "connector": "cdc", "location": f"landing/{DOMAIN}/fin/payment_in_transit/",
+                   "file_pattern": "payment_in_transit__ct_*.csv", "op_column": "header__operation",
+                   "op_values": {"insert": "INSERT", "update": "UPDATE", "delete": "DELETE",
+                                 "before_image": "BEFOREIMAGE"},
+                   "sequence_column": "header__change_seq", "timestamp_column": "header__timestamp",
+                   "header_prefix": "header__",
+                   "description": "Qlik Replicate change table files (__ct); changes apply in header__change_seq order."},
+        "group": "treasury", "tags": ["cdc"],
         "freshness_tier": "intraday", "load_mode": "incremental_file",
-        "columns": [{"name": n, "source": h, "type": t, "required": r} for n, h, t, r in columns],
-        "key": ["ledger_id"],
+        "columns": [{"name": n, "source": h, "type": t, "required": r, "description": d}
+                    for n, h, t, r, d in QLIK_HEADERS + PAYMENT_IN_TRANSIT],
+        "key": ["payment_id"],
+        "datalake": {"history": "scd2", "effective_date": "column", "effective_date_column": "header__timestamp"},
         "tests": {"generated": ["key_not_null", "required_not_null", "types_parse"]},
     }
 
@@ -219,10 +168,10 @@ def build() -> dict[Path, str]:
 
     for schema, tables in JDBC_TABLES.items():
         for table, (description, key, columns) in tables.items():
-            add("erp_core", _jdbc_spec(schema, table, description, key, columns))
+            add("aps", _jdbc_spec(schema, table, description, key, columns))
     for name, (description, key, columns) in EFT_FILES.items():
         add("bank_gateway", _eft_spec(name, description, key, columns))
-    add("finance_ledger", _cdc_spec())
+    add("fin", _cdc_spec())
     return out
 
 

@@ -47,7 +47,7 @@ class NotFound(LookupError):
 
 
 class NotRunnable(ValueError):
-    """The object's connector cannot run in the prototype yet (jdbc, cdc)."""
+    """The object's connector cannot run in the prototype yet (kafka, salesforce)."""
 
 
 def make_engine(settings: Settings):
@@ -159,7 +159,7 @@ def test_summary(run: dict[str, Any] | None) -> dict[str, int]:
     }
 
 
-RUNNABLE_CONNECTORS = {"file_csv", "jdbc"}  # jdbc extracts to landing, then runs like a file (D49)
+RUNNABLE_CONNECTORS = {"file_csv", "jdbc", "cdc"}  # jdbc extracts to landing, then runs like a file (D49); cdc files (D61)
 FAILED_STATUSES = {"stopped_tests_failed", "stopped_empty_file", "failed"}
 OK_STATUSES = {"succeeded", "skipped_already_loaded"}
 
@@ -394,13 +394,18 @@ def preview(settings: Settings, spec: ObjectSpec, layer: str, limit: int = PREVI
 # Running -----------------------------------------------------------------------------------------
 
 def landed_files(settings: Settings, spec: ObjectSpec) -> list[Path]:
-    if spec.source.connector != "file_csv":
+    if spec.source.connector not in ("file_csv", "cdc"):
         return []
     location = Path(spec.source.location)
     if location.parts and location.parts[0] == "landing":
         location = Path(*location.parts[1:])
     return sorted((settings.landing / location).rglob(spec.source.file_pattern))
 
+
+QLIK_SAMPLES = {  # synthetic Qlik Replicate change files for cdc objects (D61)
+    "qlik_initial": "Day 1: eight payments inserted",
+    "qlik_changes": "Day 2: updates with before-images, one payment settled in two steps, a delete and two inserts",
+}
 
 FIXTURE_FILES = {
     "clean": "settlement_detail_report_batch_101.csv",
@@ -423,6 +428,13 @@ def run_options(settings: Settings, spec: ObjectSpec) -> list[dict[str, str]]:
     pattern = spec.source.file_pattern
     out = [{"value": "landed", "label": "Files already in landing",
             "hint": "Every file in landing; loaded files are skipped unless you reprocess"}]
+    if spec.source.connector == "cdc":
+        from data.synthetic.qlik_cdc import FILES as QLIK_FILES
+
+        for i, (name, description) in enumerate(QLIK_SAMPLES.items(), start=1):
+            if fnmatch.fnmatch(QLIK_FILES[name.removeprefix("qlik_")], pattern):
+                out.append({"value": name, "label": f"Qlik file {i}: {name.removeprefix('qlik_').capitalize()}",
+                            "hint": description})
     n = 0
     for name, description in SAMPLES.items():
         if fnmatch.fnmatch(FIXTURE_FILES[name], pattern):
@@ -437,32 +449,35 @@ def run_options(settings: Settings, spec: ObjectSpec) -> list[dict[str, str]]:
 
 
 def run_object(settings: Settings, spec: ObjectSpec, *, sample: str | None = None,
-               force: bool = False) -> list[dict[str, Any]]:
+               force: bool = False, business_date: date | None = None) -> list[dict[str, Any]]:
     """Run now. With a sample, land that synthetic file first and run it; otherwise run every landed file.
 
     Files already loaded are skipped by the pipeline unless force is set. A jdbc object extracts its table
-    to landing first (sample "extract_full" ignores the incremental watermark).
+    to landing first (sample "extract_full" ignores the incremental watermark). business_date is the run's
+    etl_business_date (default today, UTC); an earlier date is a backfill.
     """
     from prism.connectors.file_csv import land_file
     from prism.core.pipeline import run_file
 
     if spec.source.connector not in RUNNABLE_CONNECTORS:
         raise NotRunnable(f"Run is not available yet for {spec.source.connector} objects; "
-                          "file_csv and jdbc objects run in the prototype")
+                          "file_csv, jdbc and cdc objects run in the prototype")
     if spec.source.connector == "jdbc":
         from prism.core import jdbc_source
 
         if sample not in (None, "extract", "extract_full"):
             raise NotFound(f"run option {sample!r} not found; use extract or extract_full")
         with _run_lock, engine_session(settings) as engine:
-            return [jdbc_source.run_extract(settings, spec, engine, full=sample == "extract_full", force=force)]
+            return [jdbc_source.run_extract(settings, spec, engine, full=sample == "extract_full", force=force,
+                                            business_date=business_date)]
     with _run_lock:
         if sample is not None:
             files = [land_file(settings, spec, sample_file(settings, sample))]
         else:
             files = landed_files(settings, spec)
         with engine_session(settings) as engine:
-            return [run_file(settings, spec, f, engine, force=force).to_dict() for f in files]
+            return [run_file(settings, spec, f, engine, force=force, business_date=business_date).to_dict()
+                    for f in files]
 
 
 def sample_file(settings: Settings, name: str) -> Path:
@@ -471,8 +486,12 @@ def sample_file(settings: Settings, name: str) -> Path:
             return Path(onboard.get_sample(settings, name.removeprefix("upload:"))["path"])
         except LookupError as exc:
             raise NotFound(str(exc)) from exc
+    if name in QLIK_SAMPLES:
+        from data.synthetic.qlik_cdc import write_files
+
+        return write_files(settings.root / "data" / "synthetic" / "out" / "qlik_cdc")[name.removeprefix("qlik_")]
     if name not in SAMPLES:
-        raise NotFound(f"sample {name!r} not found; use one of {list(SAMPLES)}")
+        raise NotFound(f"sample {name!r} not found; use one of {list(SAMPLES) + list(QLIK_SAMPLES)}")
     from data.synthetic.generate import write_fixtures
 
     return write_fixtures(settings.root / "data" / "synthetic" / "out")[name]

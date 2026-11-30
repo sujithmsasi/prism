@@ -1,7 +1,7 @@
 """jdbc connector, sample database, table import and runnable jdbc objects (D49)."""
 
 import sqlite3
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
 
@@ -14,8 +14,8 @@ from prism.connectors.jdbc import DbConnectionError, connect, safe_label, spec_t
 from prism.core import catalog, jdbc_source, local_systems
 
 DOMAIN = "finance_accounting"
-SYSTEM = "erp_core"
-REF = "PRISM_ERP_CORE_URL"
+SYSTEM = "aps"
+REF = "PRISM_APS_URL"
 
 
 @pytest.fixture(autouse=True)
@@ -84,7 +84,7 @@ def test_sample_db_matches_the_jdbc_specs(settings, tmp_path):
     main = sample_db.write_sample_db(tmp_path / "db")
     with connect(f"sqlite:///{main.relative_to(tmp_path).as_posix()}", tmp_path) as conn:
         tables = {(t.schema, t.table) for t in conn.tables()}
-        assert ("treasury", "cash_position") in tables and len(tables) == 28
+        assert ("aps", "chargeback") in tables and len(tables) == 5
         for path in sorted((settings.specs / DOMAIN / SYSTEM).glob("*.yaml")):
             spec = catalog.load_object(settings, DOMAIN, path.stem)
             cols = conn.describe(spec.source.source_schema, spec.source.source_table)
@@ -96,9 +96,9 @@ def test_sample_db_matches_the_jdbc_specs(settings, tmp_path):
 
 
 def _dump(main: Path) -> list:
-    conn = sqlite3.connect(main.parent / "finance.ap.db")
+    conn = sqlite3.connect(main.parent / "finance.aps.db")
     try:
-        return conn.execute("SELECT * FROM vendor_invoice ORDER BY invoice_id").fetchall()
+        return conn.execute("SELECT * FROM onetimetransaction ORDER BY transaction_id").fetchall()
     finally:
         conn.close()
 
@@ -116,7 +116,7 @@ def test_connection_is_saved_to_env_file_not_the_spec(settings):
     assert local_systems.env_file_value(settings, REF) == sample_db.SAMPLE_URL
     assert "url" not in view  # the URL itself is never returned
     ok = jdbc_source.test_connection(settings, DOMAIN, SYSTEM)
-    assert ok["ok"] and ok["tables"] == 28 and "treasury" in ok["schemas"]
+    assert ok["ok"] and ok["tables"] == 5 and "aps" in ok["schemas"]
 
     bad = jdbc_source.test_connection(settings, DOMAIN, SYSTEM, url="sqlite:///missing.db")
     assert bad["ok"] is False and "not found" in bad["message"]
@@ -148,31 +148,31 @@ def test_add_system_from_the_ui(settings):
 
 def test_list_tables_marks_imported_ones(settings, sample):
     tables = {(t["schema"], t["table"]): t for t in jdbc_source.list_tables(settings, DOMAIN, SYSTEM)["tables"]}
-    assert tables[("ap", "vendor_invoice")]["object"] == "vendor_invoice"
-    new = tables[("treasury", "bank_statement_line")]
-    assert new["object"] is None and new["primary_key"] == ["statement_id", "line_number"] and new["rows"] == 40
+    assert tables[("aps", "onetimetransaction")]["object"] == "onetimetransaction"
+    new = tables[("aps", "chargeback")]
+    assert new["object"] is None and new["primary_key"] == ["chargeback_id"] and new["rows"] == 40
 
 
 def test_import_drafts_specs_from_table_metadata(settings, sample):
     out = jdbc_source.import_tables(settings, DOMAIN, SYSTEM, [
-        {"schema": "treasury", "table": "bank_statement_line"},
-        {"schema": "ap", "table": "vendor"},
-        {"schema": "treasury", "table": "nope"},
+        {"schema": "aps", "table": "chargeback"},
+        {"schema": "aps", "table": "paninfo"},
+        {"schema": "aps", "table": "nope"},
     ])["results"]
     assert [r["status"] for r in out] == ["drafted", "exists", "error"]
     draft = catalog.get_draft(settings, out[0]["draft_id"])
     assert draft["valid"], draft["errors"]
     spec = draft["spec"]
-    assert spec["source"] == {"system": SYSTEM, "connector": "jdbc", "source_schema": "treasury",
-                              "source_table": "bank_statement_line", "extract": "incremental",
+    assert spec["source"] == {"system": SYSTEM, "connector": "jdbc", "source_schema": "aps",
+                              "source_table": "chargeback", "extract": "incremental",
                               "watermark_column": "updated_at", "description": None}
-    assert spec["key"] == ["statement_id", "line_number"] and spec["group"] == "treasury"
+    assert spec["key"] == ["chargeback_id"] and spec["group"] == "aps"
     types = {c["name"]: (c["type"], c["required"]) for c in spec["columns"]}
-    assert types["amount"] == ("decimal(18,2)", True) and types["counterparty_name"] == ("string", False)
+    assert types["amount"] == ("decimal(18,2)", True) and types["created_at"] == ("timestamp", False)
     # The draft shows up as a new table being imported, and importing again returns the same draft
     listed = {t["table"]: t for t in jdbc_source.list_tables(settings, DOMAIN, SYSTEM)["tables"]}
-    assert listed["bank_statement_line"]["draft_id"] == out[0]["draft_id"]
-    again = jdbc_source.import_tables(settings, DOMAIN, SYSTEM, [{"schema": "treasury", "table": "bank_statement_line"}])
+    assert listed["chargeback"]["draft_id"] == out[0]["draft_id"]
+    again = jdbc_source.import_tables(settings, DOMAIN, SYSTEM, [{"schema": "aps", "table": "chargeback"}])
     assert again["results"][0]["draft_id"] == out[0]["draft_id"]
 
 
@@ -194,8 +194,14 @@ def test_import_table_without_primary_key_suggests_a_key(settings, tmp_path):
 
 # Running --------------------------------------------------------------------------------------------
 
+def _incremental(spec):
+    """The aps tables are full extracts; the same table read incrementally on updated_at."""
+    return spec.model_copy(update={"load_mode": "incremental_file", "source": spec.source.model_copy(
+        update={"extract": "incremental", "watermark_column": "updated_at"})})
+
+
 def test_existing_jdbc_object_runs_full_then_incremental(settings, sample):
-    spec = catalog.load_object(settings, DOMAIN, "vendor_invoice")
+    spec = _incremental(catalog.load_object(settings, DOMAIN, "onetimetransaction"))
     assert catalog.object_summary(settings, spec)["runnable"] is True
     options = [o["value"] for o in catalog.run_options(settings, spec)]
     assert options == ["extract", "extract_full"]
@@ -219,7 +225,7 @@ def test_existing_jdbc_object_runs_full_then_incremental(settings, sample):
 
 def test_reprocess_of_an_incremental_object_re_reads_the_table(settings, sample):
     """Reprocess (force) after "no rows changed" reads the whole table again; base does not double."""
-    spec = catalog.load_object(settings, DOMAIN, "vendor_invoice")
+    spec = _incremental(catalog.load_object(settings, DOMAIN, "onetimetransaction"))
     assert catalog.run_object(settings, spec, sample="extract")[0]["status"] == "succeeded"
     assert catalog.run_object(settings, spec)[0]["status"] == "skipped_already_loaded"
     again = catalog.run_object(settings, spec, sample="extract", force=True)[0]
@@ -230,19 +236,42 @@ def test_reprocess_of_an_incremental_object_re_reads_the_table(settings, sample)
 
 
 def test_full_load_reference_table_skips_unchanged_snapshot(settings, sample):
-    spec = catalog.load_object(settings, DOMAIN, "currency")
+    spec = catalog.load_object(settings, DOMAIN, "paninfo")
     assert [o["value"] for o in catalog.run_options(settings, spec)] == ["extract"]
-    assert catalog.run_object(settings, spec)[0]["status"] == "succeeded"
+    first = catalog.run_object(settings, spec, business_date=date(2026, 11, 29))[0]
+    assert first["status"] == "succeeded" and first["etl_business_date"] == "2026-11-29"
     again = catalog.run_object(settings, spec)[0]
     assert again["status"] == "skipped_already_loaded"
     forced = catalog.run_object(settings, spec, force=True)[0]
     assert forced["status"] == "succeeded"
 
 
+def test_full_extract_closes_keys_removed_at_the_source(settings, sample):
+    """APS is a full extract every day: the next day's changes and removals become versions and closures."""
+    spec = catalog.load_object(settings, DOMAIN, "paninfo")
+    day1 = catalog.run_object(settings, spec, business_date=date(2026, 11, 29))[0]
+    assert day1["rows"]["datalake_inserted"] == 40
+    summary = sample_db.apply_changes(sample, seed=7)["aps.paninfo"]
+    day2 = catalog.run_object(settings, spec, business_date=date(2026, 11, 30))[0]
+    assert day2["status"] == "succeeded", day2["message"]
+    rows = day2["rows"]
+    assert (rows["datalake_inserted"], rows["datalake_updated"], rows["datalake_deleted"]) == (2, 2, summary["deleted"])
+    lake = catalog.preview(settings, spec, "datalake")
+    assert lake["total"] == 40 + 2 + 2  # new versions; the closed ones are rewritten, not added
+    with catalog.engine_session(settings) as engine:
+        data = engine.read_table(spec, "datalake")
+    current = [r for r in data if r["latest_row_indicator"] == "Y"]
+    assert len(current) == 40 + 2 - 1
+    new = [r for r in data if r["etl_business_date"] == date(2026, 11, 30) and r["latest_row_indicator"] == "Y"]
+    assert {r["record_effective_date"].date() for r in new} == {date(2026, 11, 30)}  # effective_date business_date
+    closed = [r for r in data if r["latest_row_indicator"] == "N"]
+    assert len(closed) == 3 and {r["record_expiration_date"].date() for r in closed} == {date(2026, 11, 30)}
+
+
 def test_new_database_column_is_flagged_like_a_file(settings, sample):
-    spec = catalog.load_object(settings, DOMAIN, "payment_term")
-    conn = sqlite3.connect(sample / "finance.ref.db")
-    conn.execute("ALTER TABLE payment_term ADD COLUMN discount_percent DECIMAL(9,4)")
+    spec = catalog.load_object(settings, DOMAIN, "paninfo")
+    conn = sqlite3.connect(sample / "finance.aps.db")
+    conn.execute("ALTER TABLE paninfo ADD COLUMN discount_percent DECIMAL(9,4)")
     conn.commit()
     conn.close()
     result = catalog.run_object(settings, spec)[0]
@@ -251,7 +280,7 @@ def test_new_database_column_is_flagged_like_a_file(settings, sample):
 
 
 def test_run_without_connection_explains_what_to_do(settings):
-    spec = catalog.load_object(settings, DOMAIN, "vendor")
+    spec = catalog.load_object(settings, DOMAIN, "paninfo")
     with pytest.raises(jdbc_source.SourceError, match="Connection tab"):
         catalog.run_object(settings, spec)
 
@@ -270,18 +299,18 @@ def test_api_connect_list_import_publish_and_run(client, settings):
     assert client.post(base + "/connection/sample").json()["is_sample"] is True
     assert client.post(base + "/connection/test", json={}).json()["ok"] is True
     tables = client.get(base + "/tables").json()["tables"]
-    assert any(t["table"] == "loan_facility" and t["object"] is None for t in tables)
+    assert any(t["table"] == "merchantinfo" and t["object"] is None for t in tables)
 
-    out = client.post(base + "/import", json={"tables": [{"schema": "treasury", "table": "loan_facility"}],
+    out = client.post(base + "/import", json={"tables": [{"schema": "aps", "table": "merchantinfo"}],
                                               "run": True}).json()["results"][0]
-    assert out["status"] == "published" and out["object"] == "loan_facility"
+    assert out["status"] == "published" and out["object"] == "merchantinfo"
     assert out["run"]["status"] == "succeeded", out["run"]["message"]
     page = client.get(base).json()
-    assert any(o["object"] == "loan_facility" and o["health"] == "healthy" for o in page["objects"])
+    assert any(o["object"] == "merchantinfo" and o["health"] == "healthy" for o in page["objects"])
 
-    run = client.post(f"/api/objects/{DOMAIN}/loan_facility/runs", json={"sample": "extract"}).json()
+    run = client.post(f"/api/objects/{DOMAIN}/merchantinfo/runs", json={"sample": "extract"}).json()
     assert run["results"][0]["status"] == "skipped_already_loaded"
-    assert client.post(f"/api/objects/{DOMAIN}/loan_facility/runs", json={"sample": "clean"}).status_code == 404
+    assert client.post(f"/api/objects/{DOMAIN}/merchantinfo/runs", json={"sample": "clean"}).status_code == 404
     changed = client.post(base + "/connection/sample-changes").json()
     assert changed["inserted"] > 0
     assert client.post(base + "/import", json={"tables": []}).status_code == 422

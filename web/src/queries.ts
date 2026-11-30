@@ -61,8 +61,8 @@ function useInvalidateAll() {
 export function useRunNow(d: string, o: string) {
   const invalidate = useInvalidateAll();
   return useMutation({
-    mutationFn: ({ sample, force = false }: { sample: string | null; force?: boolean }) =>
-      api.runNow(d, o, sample, force),
+    mutationFn: ({ sample, force = false, businessDate = null }: { sample: string | null; force?: boolean; businessDate?: string | null }) =>
+      api.runNow(d, o, sample, force, businessDate),
     onSettled: invalidate,
   });
 }
