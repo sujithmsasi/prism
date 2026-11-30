@@ -9,7 +9,7 @@ from prism.api.app import create_app
 from prism.core import catalog
 from prism.core.ledger import Ledger
 from prism.core.lifecycle import LifecycleError
-from prism.core.run_control import RunControl, object_key
+from prism.core.run_control import RunControl
 from tests.test_rerun_rename import _onboard_payouts
 
 D, NEW = "finance_accounting", "adyen_payout_summary"
@@ -51,9 +51,24 @@ def test_delete_removes_spec_tables_records_and_state_so_it_can_be_onboarded_aga
     assert again["status"] == "succeeded" and again["rows"]["datalake_inserted"] == 25
 
 
-def test_delete_refuses_repo_objects_and_objects_models_use(settings):
+def test_delete_a_seeded_object_hides_it_in_this_workspace_until_reset(settings, client):
+    obj = "eft_rejection"
+    repo_file = next((settings.specs / D).rglob(f"{obj}.yaml"))
+    assert catalog.delete_check(settings, D, obj)["allowed"] is True
+    r = client.delete(f"/api/objects/{D}/{obj}")
+    assert r.status_code == 200, r.text
+    assert r.json()["seeded"] is True
+    assert repo_file.exists()
+    with pytest.raises(catalog.NotFound):
+        catalog.load_object(settings, D, obj)
+    assert obj not in catalog.baseline_paths(settings, D) and obj in catalog.baseline_paths(settings, D, strict=True)
+    catalog.reset_local_data(settings)
+    assert catalog.load_object(settings, D, obj).object == obj
+
+
+def test_delete_refuses_objects_models_use(settings):
     check = catalog.delete_check(settings, D, "adyen_settlement_detail")
-    assert check["allowed"] is False and "specs/" in check["reason"]
+    assert check["allowed"] is False and "settlement_entry" in check["reason"]
     with pytest.raises(LifecycleError):
         catalog.delete_object(settings, D, "adyen_settlement_detail")
     with pytest.raises(catalog.NotFound):

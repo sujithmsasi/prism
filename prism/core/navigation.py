@@ -137,6 +137,7 @@ def source_system_page(settings: Settings, domain: str, system: str) -> dict[str
         "drafts": drafts,
         "runs": runs,
         "rename": system_renames.rename_check(settings, domain, system),
+        "delete": system_renames.delete_system_check(settings, domain, system),
     }
 
 

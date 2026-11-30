@@ -136,6 +136,7 @@ export interface SourceSystemPage {
   runs: (RunBrief & { object: string })[];
   /** Whether the UI can rename this system, and why not (D75). */
   rename?: RenameCheck;
+  delete?: RenameCheck;
 }
 
 export interface SearchHit {
@@ -400,6 +401,10 @@ export interface ObjectDetail {
 export interface RenameCheck {
   allowed: boolean;
   reason: string | null;
+  /** Defined in the repo (specs/): the change applies to this workspace only, until Reset local data (D76). */
+  seeded?: boolean;
+  /** Delete system: the objects deleted with it. */
+  objects?: string[];
 }
 
 export interface RenameResult {
@@ -842,6 +847,10 @@ export const api = {
     request<{ system: string; objects: string[] }>(`/api/domains/${domain}/systems/${system}/rename`, {
       method: "POST",
       body: JSON.stringify({ new_name: newName }),
+    }),
+  deleteSystem: (domain: string, system: string) =>
+    request<{ system: string; objects: string[]; seeded: boolean }>(`/api/domains/${domain}/systems/${system}`, {
+      method: "DELETE",
     }),
   deleteObject: (domain: string, name: string) =>
     request<{ object: string; tables_dropped: Record<string, string[]>; drafts_discarded: number }>(obj(domain, name), {

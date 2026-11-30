@@ -331,6 +331,11 @@ export function ObjectPage({ domain, object, tab }: { domain: string; object: st
           {detail.data.delete?.allowed === false
             ? detail.data.delete.reason
             : "Removes the spec and its drafts, its tables on the local and Spark engines, its run records and load state. Landed files are kept."}
+          {detail.data.delete?.allowed !== false && detail.data.delete?.seeded && (
+            <div className="mt-1">
+              This object comes from the repo (specs/). It is removed from this workspace only; Reset local data brings it back.
+            </div>
+          )}
           {deleteError && <div className="mt-1 text-danger">{deleteError}</div>}
         </Callout>
       )}

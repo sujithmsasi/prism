@@ -1,0 +1,79 @@
+"""Local changes to the repo's seeded domain content, kept in this workspace only (D76).
+
+Objects and source systems defined in specs/ can be deleted and source systems renamed from the UI. The repo files
+are never touched: the change is recorded beside the other local UI state,
+
+    _prism/overrides/<domain>.json   {"hidden_objects": [...], "hidden_systems": [...], "system_names": {old: new}}
+
+and applied when the domain and its specs are loaded. "Reset local data" removes it, which brings the seeded
+content back; making a change permanent is a pull request on specs/.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+from prism.core.config import Settings
+
+
+def _path(settings: Settings, domain: str) -> Path:
+    return settings.warehouse / "_prism" / "overrides" / f"{domain}.json"
+
+
+def load(settings: Settings, domain: str) -> dict[str, Any]:
+    path = _path(settings, domain)
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    return {"hidden_objects": list(data.get("hidden_objects") or []),
+            "hidden_systems": list(data.get("hidden_systems") or []),
+            "system_names": dict(data.get("system_names") or {})}
+
+
+def save(settings: Settings, domain: str, data: dict[str, Any]) -> None:
+    path = _path(settings, domain)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2, sort_keys=True), encoding="utf-8")
+
+
+def hide_object(settings: Settings, domain: str, obj: str) -> None:
+    data = load(settings, domain)
+    if obj not in data["hidden_objects"]:
+        data["hidden_objects"].append(obj)
+    save(settings, domain, data)
+
+
+def hide_system(settings: Settings, domain: str, system: str) -> None:
+    data = load(settings, domain)
+    if system not in data["hidden_systems"]:
+        data["hidden_systems"].append(system)
+    save(settings, domain, data)
+
+
+def rename_system(settings: Settings, domain: str, old: str, new: str) -> None:
+    """Record a rename of a repo system; a second rename of the same system replaces the first."""
+    data = load(settings, domain)
+    original = next((k for k, v in data["system_names"].items() if v == old), old)
+    data["system_names"][original] = new
+    save(settings, domain, data)
+
+
+def apply_to_systems(settings: Settings, domain: str, systems: list) -> list:
+    """Repo source systems with this workspace's deletions and renames applied."""
+    data = load(settings, domain)
+    if not (data["hidden_systems"] or data["system_names"]):
+        return systems
+    names = data["system_names"]
+    out = []
+    for s in systems:
+        name = names.get(s.name, s.name)
+        if name in data["hidden_systems"] or s.name in data["hidden_systems"]:
+            continue
+        if name != s.name:
+            update: dict[str, Any] = {"name": name}
+            if s.landing_location:
+                update["landing_location"] = s.landing_location.replace(
+                    f"landing/{domain}/{s.name}/", f"landing/{domain}/{name}/")
+            s = s.model_copy(update=update)
+        out.append(s)
+    return out

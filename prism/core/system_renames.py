@@ -147,23 +147,22 @@ def _tables(settings: Settings, domain: str, names: dict[str, str]) -> list[str]
 # Renaming a source system from the UI (D75) ------------------------------------------------------------
 
 def rename_check(settings: Settings, domain: str, system: str) -> dict[str, Any]:
-    """Whether the UI can rename this source system, and why not when it cannot."""
-    from prism.core import catalog, domain_store, local_systems
+    """Whether the UI can rename this source system. Every system can be renamed (D75); a seeded one from specs/ is
+    renamed in this workspace only, and Reset local data brings the repo name back (D76)."""
+    from prism.core import catalog
 
     dom = catalog.load_domain(settings, domain)
     if system not in {s.name for s in dom.source_systems}:
         raise catalog.NotFound(f"source system {domain}.{system} not found")
-    in_local = system in {s.name for s in local_systems.load(settings, domain)}
-    repo = domain_store.origin(settings, domain) == "repo"
-    if repo and not in_local:
-        return {"allowed": False,
-                "reason": "This source system is defined in the repo (specs/<domain>/_domain.yaml), with its objects' "
-                          "spec files. Rename it there in a pull request, so the specs and their history move together."}
-    repo_objects = [o for o in _objects_of(settings, domain, system) if o in catalog.baseline_paths(settings, domain)]
-    if repo_objects:
-        return {"allowed": False, "reason": f"Objects in specs/ use this system: {', '.join(repo_objects)}. "
-                                            "Rename it there in a pull request."}
-    return {"allowed": True, "reason": None}
+    return {"allowed": True, "reason": None, "seeded": _seeded(settings, domain, system)}
+
+
+def _seeded(settings: Settings, domain: str, system: str) -> bool:
+    """The system is defined in the repo's _domain.yaml, not added from the UI."""
+    from prism.core import domain_store, local_systems
+
+    return (domain_store.origin(settings, domain) == "repo"
+            and system not in {s.name for s in local_systems.load(settings, domain)})
 
 
 def _objects_of(settings: Settings, domain: str, system: str) -> list[str]:
@@ -173,7 +172,7 @@ def _objects_of(settings: Settings, domain: str, system: str) -> list[str]:
 
 
 def rename_system(settings: Settings, domain: str, old: str, new: str) -> dict[str, Any]:
-    """Rename a source system added from the UI, and move what carries its name: the system entry, its objects'
+    """Rename a source system, and move what carries its name: the system entry, its objects'
     published specs and drafts (source.system, landing locations), landing folders, local tables (the table name
     holds the system), loaded-file records, runs, run-control keys and jdbc watermarks. The connection setting
     in .env keeps its name. Spark tables cannot be renamed in the local Hadoop catalog: they are dropped and the
@@ -210,12 +209,17 @@ def rename_system(settings: Settings, domain: str, old: str, new: str) -> dict[s
             import yaml
 
             path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8", newline="\n")
+        elif _seeded(settings, domain, old):  # the repo file stays; this workspace records the new name (D76)
+            from prism.core import local_overrides
+
+            local_overrides.rename_system(settings, domain, old, new)
         else:
             path = domain_store.local_domain_files(settings)[domain]
             text = path.read_text(encoding="utf-8").replace(f"landing/{domain}/{old}/", f"landing/{domain}/{new}/")
             path.write_text(re.sub(rf"(^\s*-?\s*name:\s*){re.escape(old)}\s*$", rf"\g<1>{new}", text, flags=re.M),
                             encoding="utf-8", newline="\n")
         moved = _stored_specs(settings, domain, names) + _landing(settings, domain, names)
+        moved += _publish_seeded(settings, domain, names, before)
         ledger, rc = Ledger(settings.warehouse), RunControl(settings.warehouse)
         state_path = jdbc_source._state_path(settings)
         state = json.loads(state_path.read_text(encoding="utf-8")) if state_path.exists() else {}
@@ -235,3 +239,77 @@ def rename_system(settings: Settings, domain: str, old: str, new: str) -> dict[s
             state_path.write_text(json.dumps(state, indent=2, default=str), encoding="utf-8")
     return {"domain": domain, "old": old, "system": new, "objects": [s.object for s in before],
             "tables_renamed": tables, "moved": moved}
+
+
+def _publish_seeded(settings: Settings, domain: str, names: dict[str, str], specs: list) -> list[str]:
+    """Seeded objects that are still the repo baseline get a published version naming the new system, which then
+    wins over the file in specs/ (D76). Objects already published from the UI were moved by _stored_specs."""
+    import yaml
+
+    from prism.core import lifecycle
+    from prism.core.spec_io import dump_object_spec
+
+    done = []
+    for spec in specs:
+        if lifecycle.latest_published_path(settings, domain, spec.object):
+            continue
+        data = _swap(yaml.safe_load(dump_object_spec(spec)), domain, names)
+        version = lifecycle.publish_local(settings, data, spec, {"change": "source system renamed",
+                                                                 "renamed_system": names})
+        done.append(f"published spec {spec.object}/v{version}.yaml")
+    return done
+
+
+# Deleting a source system from the UI (D76) ------------------------------------------------------------
+
+def delete_system_check(settings: Settings, domain: str, system: str) -> dict[str, Any]:
+    """Whether the UI can delete this source system: not while a model reads one of its objects."""
+    from prism.core import modelling
+
+    rename_check(settings, domain, system)  # raises NotFound
+    used = {o: modelling.models_using(settings, domain, o) for o in _objects_of(settings, domain, system)}
+    used = {o: m for o, m in used.items() if m}
+    if used:
+        detail = "; ".join(f"{o} (used by {', '.join(m)})" for o, m in used.items())
+        return {"allowed": False, "reason": f"Models read objects of this system: {detail}. Change or delete "
+                                            "those models first.", "seeded": _seeded(settings, domain, system)}
+    return {"allowed": True, "reason": None, "seeded": _seeded(settings, domain, system),
+            "objects": _objects_of(settings, domain, system)}
+
+
+def delete_system(settings: Settings, domain: str, system: str) -> dict[str, Any]:
+    """Delete a source system and every object in it (each as Delete object does: specs, drafts, tables on both
+    engines, loaded-file records, load state, watermarks). Landing files stay. A system added from the UI is removed
+    from the local store; a seeded one is hidden in this workspace only, until Reset local data (D76)."""
+    import yaml
+
+    from prism.core import (
+        catalog,
+        domain_store,
+        lifecycle,
+        local_overrides,
+        local_systems,
+    )
+
+    check = delete_system_check(settings, domain, system)
+    if not check["allowed"]:
+        raise lifecycle.LifecycleError(check["reason"])
+    with catalog._run_lock:
+        objects = [catalog.delete_object(settings, domain, o) for o in _objects_of(settings, domain, system)]
+        for draft in lifecycle.list_drafts(settings, domain, open_only=True):
+            if (draft.get("spec") or {}).get("source", {}).get("system") == system:
+                lifecycle.delete_store(settings, domain, draft["object"])
+        if system in {s.name for s in local_systems.load(settings, domain)}:
+            path = local_systems._path(settings, domain)
+            data = [s.model_dump(mode="json", exclude_none=True) for s in local_systems.load(settings, domain)
+                    if s.name != system]
+            path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8", newline="\n")
+        elif check["seeded"]:
+            local_overrides.hide_system(settings, domain, system)
+        else:
+            path = domain_store.local_domain_files(settings)[domain]
+            data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+            data["source_systems"] = [s for s in data.get("source_systems") or [] if s.get("name") != system]
+            path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8", newline="\n")
+    return {"domain": domain, "system": system, "seeded": check["seeded"],
+            "objects": [o["object"] for o in objects]}
