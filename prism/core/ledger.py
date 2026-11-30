@@ -1,0 +1,46 @@
+"""A small local record of loaded files, runs and schema events, kept beside the warehouse.
+
+Week 2 moves this into the metadata database (run, recon_result, test_result, schema_event tables).
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+
+class Ledger:
+    def __init__(self, warehouse: Path):
+        self.dir = warehouse / "_prism"
+        self.dir.mkdir(parents=True, exist_ok=True)
+        self.loaded_path = self.dir / "loaded_files.json"
+
+    def _loaded(self) -> dict[str, dict[str, Any]]:
+        if self.loaded_path.exists():
+            return json.loads(self.loaded_path.read_text(encoding="utf-8"))
+        return {}
+
+    def loaded_before(self, table: str, file_hash: str) -> dict[str, Any] | None:
+        return self._loaded().get(f"{table}:{file_hash}")
+
+    def mark_loaded(self, table: str, file_hash: str, info: dict[str, Any]) -> None:
+        data = self._loaded()
+        data[f"{table}:{file_hash}"] = info
+        self.loaded_path.write_text(json.dumps(data, indent=2, default=str), encoding="utf-8")
+
+    def _append(self, name: str, record: dict[str, Any]) -> None:
+        with (self.dir / name).open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(record, default=str) + "\n")
+
+    def record_run(self, record: dict[str, Any]) -> None:
+        self._append("runs.jsonl", record)
+
+    def record_schema_event(self, record: dict[str, Any]) -> None:
+        self._append("schema_events.jsonl", record)
+
+    def runs(self) -> list[dict[str, Any]]:
+        path = self.dir / "runs.jsonl"
+        if not path.exists():
+            return []
+        return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
