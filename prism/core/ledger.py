@@ -50,3 +50,11 @@ class Ledger:
 
     def schema_events(self) -> list[dict[str, Any]]:
         return self._read("schema_events.jsonl")
+
+    def update_schema_event(self, batch_id: str, **fields: Any) -> None:
+        events = self.schema_events()
+        for e in events:
+            if e.get("batch_id") == batch_id:
+                e.update(fields)
+        path = self.dir / "schema_events.jsonl"
+        path.write_text("".join(json.dumps(e, default=str) + "\n" for e in events), encoding="utf-8")

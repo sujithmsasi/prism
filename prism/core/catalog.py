@@ -19,6 +19,7 @@ from typing import Any, Iterator
 
 from pydantic import ValidationError
 
+from prism.core import lifecycle
 from prism.core.config import Settings
 from prism.core.ledger import Ledger
 from prism.core.spec import DomainSpec, ObjectSpec
@@ -88,8 +89,16 @@ def _safe_name(value: str) -> bool:
 
 
 def _object_paths(settings: Settings, domain: str) -> dict[str, Path]:
+    """Live spec file per object: the latest version published from the UI, else the repo baseline."""
     folder = settings.specs / domain
-    return {p.stem: p for p in sorted(folder.glob("*.yaml")) if not p.name.startswith("_")}
+    paths = {p.stem: p for p in sorted(folder.glob("*.yaml")) if not p.name.startswith("_")}
+    for name in paths:
+        latest = lifecycle.latest_published_path(settings, domain, name)
+        if latest:
+            paths[name] = latest
+    for name, path in lifecycle.published_objects(settings, domain).items():
+        paths.setdefault(name, path)
+    return dict(sorted(paths.items()))
 
 
 def load_object(settings: Settings, domain: str, obj: str) -> ObjectSpec:
@@ -180,7 +189,85 @@ def object_detail(settings: Settings, domain: str, obj: str) -> dict[str, Any]:
         "summary": object_summary(settings, spec),
         "spec": spec.model_dump(mode="json"),
         "yaml": object_yaml(settings, domain, obj),
+        "versions": object_versions(settings, domain, obj),
+        "open_draft": lifecycle.open_draft(settings, domain, obj),
     }
+
+
+def object_versions(settings: Settings, domain: str, obj: str) -> list[dict[str, Any]]:
+    """Version history, newest first: the repo baseline plus versions published from the UI."""
+    out = []
+    baseline = settings.specs / domain / f"{obj}.yaml"
+    if baseline.exists():
+        out.append({"version": load_object_spec(baseline).spec_version, "source": "repo",
+                    "published_at": None, "approved_by": None, "change": None})
+    for v in lifecycle.published_versions(settings, domain, obj):
+        out.append({"version": v["version"], "source": "ui", "published_at": v.get("published_at"),
+                    "approved_by": v.get("approved_by"), "change": v.get("change")})
+    return sorted(out, key=lambda v: v["version"], reverse=True)
+
+
+# Drafts: thin wrappers that pass the live spec to the lifecycle -----------------------------------
+
+def start_draft(settings: Settings, domain: str, obj: str, source_event: str | None = None) -> dict[str, Any]:
+    spec = load_object(settings, domain, obj)
+    existing = lifecycle.open_draft(settings, domain, obj)
+    if existing:
+        return existing
+    if source_event:
+        event = next((e for e in schema_events_for(settings, spec) if e.get("batch_id") == source_event), None)
+        if event is None:
+            raise NotFound(f"schema event {source_event!r} not found")
+        data = draft_from_schema_event(settings, spec, event)
+        return lifecycle.create_draft(settings, domain, obj, data, spec, source="schema_change",
+                                      source_event=source_event)
+    return lifecycle.create_draft(settings, domain, obj, spec.model_dump(mode="json"), spec)
+
+
+def _draft_target(settings: Settings, draft_id: str) -> tuple[dict[str, Any], ObjectSpec | None]:
+    try:
+        draft = lifecycle.get_draft(settings, draft_id)
+    except LookupError as exc:
+        raise NotFound(str(exc)) from exc
+    try:
+        live = load_object(settings, draft["domain"], draft["object"])
+    except NotFound:
+        live = None  # a new object onboarded from the UI
+    return draft, live
+
+
+def get_draft(settings: Settings, draft_id: str) -> dict[str, Any]:
+    draft, live = _draft_target(settings, draft_id)
+    out = dict(draft)
+    check = preview_spec(draft["spec"], live)
+    out["yaml"] = check["yaml"]
+    out["live_yaml"] = dump_object_spec(live) if live else ""
+    return out
+
+
+def save_draft(settings: Settings, draft_id: str, spec_data: dict[str, Any]) -> dict[str, Any]:
+    _, live = _draft_target(settings, draft_id)
+    lifecycle.save_draft(settings, draft_id, spec_data, live)
+    return get_draft(settings, draft_id)
+
+
+def approve_draft(settings: Settings, draft_id: str, confirm_breaking: bool = False) -> dict[str, Any]:
+    _, live = _draft_target(settings, draft_id)
+    lifecycle.approve_draft(settings, draft_id, live, confirm_breaking=confirm_breaking)
+    return get_draft(settings, draft_id)
+
+
+def publish_draft(settings: Settings, draft_id: str) -> dict[str, Any]:
+    _, live = _draft_target(settings, draft_id)
+    with _run_lock:
+        lifecycle.publish_draft(settings, draft_id, live)
+    return get_draft(settings, draft_id)
+
+
+def discard_draft(settings: Settings, draft_id: str) -> dict[str, Any]:
+    _draft_target(settings, draft_id)
+    lifecycle.discard_draft(settings, draft_id)
+    return get_draft(settings, draft_id)
 
 
 # Data preview ------------------------------------------------------------------------------------

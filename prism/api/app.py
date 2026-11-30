@@ -12,6 +12,7 @@ from pydantic import BaseModel
 
 from prism.core import catalog
 from prism.core.config import Settings, load_settings
+from prism.core.lifecycle import LifecycleError
 from prism.core.spec_io import json_schema
 
 
@@ -23,6 +24,18 @@ class RunRequest(BaseModel):
 class SpecPreviewRequest(BaseModel):
     spec: dict[str, Any]
     compare_to: str | None = None  # "<domain>/<object>" of the published spec to label the change against
+
+
+class DraftStart(BaseModel):
+    source_event: str | None = None
+
+
+class DraftSave(BaseModel):
+    spec: dict[str, Any]
+
+
+class DraftApprove(BaseModel):
+    confirm_breaking: bool = False
 
 
 def _not_found(exc: catalog.NotFound) -> HTTPException:
@@ -90,6 +103,39 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
             return catalog.preview(settings, obj(domain, name), layer, limit)
         except catalog.NotFound as exc:
             raise _not_found(exc) from exc
+
+    def lifecycle_call(fn, *args, **kwargs) -> dict[str, Any]:
+        try:
+            return fn(settings, *args, **kwargs)
+        except catalog.NotFound as exc:
+            raise _not_found(exc) from exc
+        except LifecycleError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @app.post("/api/objects/{domain}/{name}/drafts")
+    def start_draft(domain: str, name: str, req: DraftStart) -> dict[str, Any]:
+        draft = lifecycle_call(catalog.start_draft, domain, name, req.source_event)
+        return lifecycle_call(catalog.get_draft, draft["id"])
+
+    @app.get("/api/drafts/{draft_id}")
+    def get_draft(draft_id: str) -> dict[str, Any]:
+        return lifecycle_call(catalog.get_draft, draft_id)
+
+    @app.put("/api/drafts/{draft_id}")
+    def save_draft(draft_id: str, req: DraftSave) -> dict[str, Any]:
+        return lifecycle_call(catalog.save_draft, draft_id, req.spec)
+
+    @app.post("/api/drafts/{draft_id}/approve")
+    def approve_draft(draft_id: str, req: DraftApprove) -> dict[str, Any]:
+        return lifecycle_call(catalog.approve_draft, draft_id, req.confirm_breaking)
+
+    @app.post("/api/drafts/{draft_id}/publish")
+    def publish_draft(draft_id: str) -> dict[str, Any]:
+        return lifecycle_call(catalog.publish_draft, draft_id)
+
+    @app.delete("/api/drafts/{draft_id}")
+    def discard_draft(draft_id: str) -> dict[str, Any]:
+        return lifecycle_call(catalog.discard_draft, draft_id)
 
     @app.get("/api/samples")
     def samples() -> list[dict[str, str]]:

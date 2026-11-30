@@ -102,8 +102,19 @@ class LocalIcebergEngine:
     def table(self, spec: ObjectSpec, layer: str):
         ident = f"{layer}.{spec.table_name}"
         try:
-            return self.catalog.load_table(ident)
+            tbl = self.catalog.load_table(ident)
         except NoSuchTableError:
+            tbl = None
+        if tbl is not None:
+            # A newer spec version may add columns: evolve the table (new columns are null for old rows).
+            wanted = self.schema(spec, layer)
+            have = {f.name for f in tbl.schema().fields}
+            if any(f.name not in have for f in wanted):
+                with tbl.update_schema() as update:
+                    update.union_by_name(wanted)
+                tbl = self.catalog.load_table(ident)
+            return tbl
+        else:
             tbl = self.catalog.create_table(ident, schema=self.schema(spec, layer), properties=TABLE_PROPERTIES)
             if layer == "datalake":
                 with tbl.update_spec() as update:
