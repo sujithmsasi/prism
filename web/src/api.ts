@@ -389,6 +389,49 @@ export interface RunOption {
   hint: string;
 }
 
+/** A jdbc source system's connection, without the URL itself (D49). */
+export interface DbConnection {
+  system: string;
+  connection_ref: string;
+  configured: boolean;
+  source: ".env" | "env" | null;
+  label: string | null;
+  is_sample: boolean;
+  sample_url: string;
+  drivers: { name: string; label: string }[];
+  local: boolean;
+}
+
+export interface DbConnectionTest {
+  ok: boolean;
+  message: string;
+  label: string | null;
+  tables: number;
+  schemas?: string[];
+}
+
+export interface DbTable {
+  schema: string;
+  table: string;
+  kind: string;
+  columns: number;
+  primary_key: string[];
+  rows: number;
+  object: string | null;
+  draft_id: string | null;
+  draft_object: string | null;
+}
+
+export interface TableImportResult {
+  schema: string;
+  table: string;
+  status: "drafted" | "published" | "exists" | "error";
+  message: string;
+  object?: string;
+  draft_id?: string;
+  run?: Run | null;
+}
+
 export interface SampleFile {
   id: string;
   name: string;
@@ -453,6 +496,7 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 const obj = (domain: string, name: string) => `/api/objects/${domain}/${name}`;
+const sys = (d: string, s: string) => `/api/domains/${d}/systems/${s}`;
 
 export const api = {
   domains: () => request<DomainListItem[]>("/api/domains"),
@@ -538,4 +582,20 @@ export const api = {
   ssoLogin: (profile: string) =>
     request<SsoJob>("/api/settings/llm/sso-login", { method: "POST", body: JSON.stringify({ profile }) }),
   ssoJob: (id: string) => request<SsoJob>(`/api/settings/llm/sso-login/${id}`),
+  connection: (d: string, s: string) => request<DbConnection>(`${sys(d, s)}/connection`),
+  saveConnection: (d: string, s: string, url: string | null) =>
+    request<DbConnection>(`${sys(d, s)}/connection`, { method: "PUT", body: JSON.stringify({ url }) }),
+  useSampleDb: (d: string, s: string) => request<DbConnection>(`${sys(d, s)}/connection/sample`, { method: "POST" }),
+  testConnection: (d: string, s: string, url?: string | null) =>
+    request<DbConnectionTest>(`${sys(d, s)}/connection/test`, { method: "POST", body: JSON.stringify({ url: url || null }) }),
+  sampleChanges: (d: string, s: string) =>
+    request<{ tables: number; updated: number; inserted: number }>(`${sys(d, s)}/connection/sample-changes`, { method: "POST" }),
+  tables: (d: string, s: string) => request<{ system: string; label: string; tables: DbTable[] }>(`${sys(d, s)}/tables`),
+  importTables: (d: string, s: string, tables: { schema: string; table: string }[], opts: { publish?: boolean; run?: boolean }) =>
+    request<{ results: TableImportResult[] }>(`${sys(d, s)}/import`, {
+      method: "POST",
+      body: JSON.stringify({ tables, publish: !!opts.publish, run: !!opts.run }),
+    }),
+  addSystem: (d: string, body: { name: string; description?: string; url?: string; use_sample?: boolean }) =>
+    request<DbConnection>(`/api/domains/${d}/systems`, { method: "POST", body: JSON.stringify(body) }),
 };

@@ -87,11 +87,25 @@ def cmd_land(args, settings: Settings) -> int:
 
 def cmd_run(args, settings: Settings) -> int:
     spec = load_object_spec(_spec_path(settings, args.spec))
-    engine = _engine(settings)
-    files = [Path(f) for f in args.files]
+    if spec.source.connector == "jdbc":  # extract the table to landing, then run it (D49)
+        from prism.core import catalog
+        from prism.core.jdbc_source import SourceError
+
+        try:
+            spec = catalog.load_object(settings, spec.domain, spec.object)
+            results = catalog.run_object(settings, spec, sample="extract_full" if args.full else "extract",
+                                         force=args.force)
+        except SourceError as exc:
+            print(exc)
+            return 1
+        for r in results:
+            print(f"{r['status']:24} {r['file']}  {r['message']}")
+        return 0 if all(r["status"] in ("succeeded", "skipped_already_loaded") for r in results) else 2
     if spec.source.connector != "file_csv":
         print(f"run is not available yet for {spec.source.connector} objects")
         return 1
+    engine = _engine(settings)
+    files = [Path(f) for f in args.files]
     if not files:
         location = Path(spec.source.location)
         if location.parts and location.parts[0] == "landing":
@@ -209,6 +223,7 @@ def build_parser() -> argparse.ArgumentParser:
     s = with_spec(sub.add_parser("run", help="run landed files to base"))
     s.add_argument("files", nargs="*")
     s.add_argument("--force", action="store_true", help="reload files already loaded")
+    s.add_argument("--full", action="store_true", help="jdbc: re-extract the whole table, ignoring the watermark")
     s.set_defaults(func=cmd_run)
 
     s = with_spec(sub.add_parser("show", help="print rows from a layer"))

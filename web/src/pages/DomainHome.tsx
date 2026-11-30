@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   Boxes,
   CheckCircle2,
+  Database,
   FilePenLine,
   Inbox,
   Plug,
@@ -25,6 +26,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { formatTime } from "@/format";
 import { useDomainPage, useSearch } from "@/queries";
 import { href } from "@/router";
+import { AddDatabaseSource } from "./DatabaseSource";
 
 export function SystemsTable({ domain, systems }: { domain: string; systems: DomainPage["systems"] }) {
   return (
@@ -60,7 +62,7 @@ export function SystemsTable({ domain, systems }: { domain: string; systems: Dom
                   <div className="mt-1 text-xs text-muted-foreground">{formatTime(s.last_run.finished)}</div>
                 </>
               ) : (
-                <span className="whitespace-nowrap text-xs text-muted-foreground">{s.connector === "file_csv" ? "Never" : "Run not available yet"}</span>
+                <span className="whitespace-nowrap text-xs text-muted-foreground">{s.connector === "cdc" ? "Run not available yet" : "Never"}</span>
               )}
             </TableCell>
             <TableCell>
@@ -166,6 +168,7 @@ function DomainSearch() {
 
 export function DomainHome({ domain }: { domain: string }) {
   const { data, error, isLoading } = useDomainPage(domain);
+  const [adding, setAdding] = useState(false);
   if (error) return <ErrorState error={error} />;
   if (isLoading || !data) return <PageSkeleton />;
   const k = data.kpis;
@@ -185,13 +188,20 @@ export function DomainHome({ domain }: { domain: string }) {
           </>
         }
         actions={
-          <Button asChild>
-            <a href={href.onboard(data.domain)} className="hover:no-underline">
-              <Upload /> Onboard a source object
-            </a>
-          </Button>
+          <>
+            <Button variant="outline" onClick={() => setAdding(true)} disabled={adding}>
+              <Database /> Add database source
+            </Button>
+            <Button asChild>
+              <a href={href.onboard(data.domain)} className="hover:no-underline">
+                <Upload /> Onboard a source object
+              </a>
+            </Button>
+          </>
         }
       />
+
+      {adding && <AddDatabaseSource domain={data.domain} onClose={() => setAdding(false)} />}
 
       <div className="grid grid-cols-2 gap-4 xl:grid-cols-4">
         <StatCard label="Objects" icon={<Boxes />} value={k.objects} hint={`Across ${data.systems.length} source systems; ${k.never_run} never run`} />
