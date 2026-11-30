@@ -1,0 +1,791 @@
+import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import {
+  AlertTriangle,
+  Bot,
+  CheckCircle2,
+  Code2,
+  Database,
+  Eye,
+  FlaskConical,
+  Play,
+  Plus,
+  Rocket,
+  Save,
+  Search,
+  Sparkles,
+  Trash2,
+  Wand2,
+  Workflow,
+  X,
+  XCircle,
+} from "lucide-react";
+import {
+  api,
+  type ModelAgentResult,
+  type ModelPreview,
+  type ModelRule,
+  type ModelSpec,
+  type ModelTestResult,
+  type PickableInput,
+  type TargetColumn,
+} from "@/api";
+import { DataTable } from "@/components/DataTable";
+import { ConnectorIcon } from "@/components/health";
+import { Callout, ErrorState, Mono, PageHeader, PageSkeleton } from "@/components/page";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Input, Label, NativeSelect, Textarea } from "@/components/ui/input";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { formatTime } from "@/format";
+import { cn } from "@/lib/utils";
+import { useLlmStatus, useModel, useModelData, useModelInputs, useModelSkills } from "@/queries";
+import { href } from "@/router";
+import { MODEL_STATUS } from "./ModelsPage";
+import { addInput, emptySpec, leftColumns, parseKey, removeInput, toSql } from "./modelEdit";
+
+const SOURCE_LABEL: Record<string, { label: string; tone: "good" | "warn" | "info" | "muted" }> = {
+  datalake: { label: "datalake data", tone: "good" },
+  synthetic: { label: "synthetic sample", tone: "warn" },
+  computed: { label: "model preview", tone: "info" },
+  preview: { label: "model preview", tone: "info" },
+  base: { label: "base table", tone: "good" },
+  "base table": { label: "base table", tone: "good" },
+  "master table": { label: "master table", tone: "good" },
+};
+
+function SourceBadge({ source }: { source: string }) {
+  const s = SOURCE_LABEL[source] ?? { label: source, tone: "muted" as const };
+  return <Badge tone={s.tone}>{s.label}</Badge>;
+}
+
+function Step({ n, title, description, children, actions }: { n: number; title: string; description?: ReactNode; children: ReactNode; actions?: ReactNode }) {
+  return (
+    <Card className="p-0">
+      <CardHeader className="flex flex-row items-start justify-between gap-3 border-b px-5 py-4">
+        <div className="flex items-start gap-3">
+          <span className="grid size-6 shrink-0 place-items-center rounded-full bg-primary text-xs font-semibold text-primary-foreground">{n}</span>
+          <div>
+            <CardTitle className="text-base">{title}</CardTitle>
+            {description && <CardDescription className="mt-0.5">{description}</CardDescription>}
+          </div>
+        </div>
+        {actions}
+      </CardHeader>
+      <div className="space-y-4 p-5">{children}</div>
+    </Card>
+  );
+}
+
+// Inputs: catalog checkout -------------------------------------------------------------------------
+
+function InputPicker({ picks, spec, onAdd }: { picks: PickableInput[]; spec: ModelSpec; onAdd: (p: PickableInput) => void }) {
+  const [q, setQ] = useState("");
+  const taken = new Set(spec.inputs.map((i) => i.ref));
+  const hits = picks
+    .filter((p) => p.ref !== spec.model && !taken.has(p.ref))
+    .filter((p) => !q || `${p.ref} ${p.system} ${p.group ?? ""} ${p.description ?? ""}`.toLowerCase().includes(q.toLowerCase()))
+    .slice(0, 8);
+  return (
+    <div className="rounded-lg border bg-muted/30 p-3">
+      <div className="relative">
+        <Search className="pointer-events-none absolute left-2.5 top-2.5 size-4 text-muted-foreground" />
+        <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search objects and models to add…" className="pl-8" aria-label="Search inputs" />
+      </div>
+      <ul className="mt-2 divide-y">
+        {hits.map((p) => (
+          <li key={`${p.kind}-${p.ref}`} className="flex items-center gap-3 py-2">
+            <ConnectorIcon connector={p.connector} className="size-4 shrink-0 text-muted-foreground" />
+            <div className="min-w-0 flex-1">
+              <Mono className="font-medium">{p.ref}</Mono>
+              <div className="truncate text-xs text-muted-foreground">
+                {p.system} · {p.columns.length} columns · key {p.key.join(", ")}
+              </div>
+            </div>
+            <SourceBadge source={p.data} />
+            <Button size="sm" variant="outline" onClick={() => onAdd(p)} aria-label={`Add ${p.ref}`}>
+              <Plus /> Add
+            </Button>
+          </li>
+        ))}
+        {hits.length === 0 && <li className="py-3 text-center text-sm text-muted-foreground">No matching objects</li>}
+      </ul>
+    </div>
+  );
+}
+
+function InputTray({
+  spec,
+  pickOf,
+  preview,
+  onRemove,
+  onAlias,
+}: {
+  spec: ModelSpec;
+  pickOf: (ref: string) => PickableInput | undefined;
+  preview: ModelPreview | null;
+  onRemove: (alias: string) => void;
+  onAlias: (index: number, alias: string) => void;
+}) {
+  if (spec.inputs.length === 0) {
+    return <div className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">Add the objects this model reads.</div>;
+  }
+  return (
+    <ul className="space-y-2">
+      {spec.inputs.map((inp, i) => {
+        const pick = pickOf(inp.ref);
+        const seen = preview?.inputs?.find((x) => x.alias === inp.alias);
+        return (
+          <li key={inp.ref} className="rounded-lg border bg-card p-3">
+            <div className="flex items-center gap-2">
+              <ConnectorIcon connector={pick?.connector ?? "model"} className="size-4 text-muted-foreground" />
+              <Mono className="min-w-0 flex-1 truncate font-medium">{inp.ref}</Mono>
+              {i === 0 && spec.build.mode === "mapping" && <Badge tone="info">primary</Badge>}
+              <SourceBadge source={seen?.source ?? pick?.data ?? "synthetic"} />
+              <Button size="icon" variant="ghost" onClick={() => onRemove(inp.alias)} aria-label={`Remove ${inp.ref}`}>
+                <X />
+              </Button>
+            </div>
+            <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
+              <label className="flex items-center gap-1.5">
+                alias
+                <Input value={inp.alias} onChange={(e) => onAlias(i, e.target.value)} className="h-7 w-24 font-mono text-xs" aria-label={`Alias of ${inp.ref}`} />
+              </label>
+              <span>{pick?.columns.length ?? "?"} columns</span>
+              <span>key {pick?.key.join(", ")}</span>
+              {seen && <span>{seen.rows} rows in preview</span>}
+            </div>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+// Build: visual mapping ----------------------------------------------------------------------------
+
+function VisualBuilder({ spec, setSpec, columnsOf, onSuggest, suggesting }: {
+  spec: ModelSpec;
+  setSpec: (s: ModelSpec) => void;
+  columnsOf: (ref: string) => string[];
+  onSuggest: () => void;
+  suggesting: boolean;
+}) {
+  const m = spec.build.mapping;
+  if (spec.build.mode !== "mapping" || !m) {
+    return (
+      <Callout tone="info" icon={<Code2 />} title="This model is written in SQL" action={
+        <Button size="sm" variant="outline" onClick={onSuggest} disabled={suggesting || !spec.inputs.length}>
+          <Wand2 /> Start a visual mapping
+        </Button>
+      }>
+        Visual editing works for mapping models. Starting a visual mapping replaces the SQL with a suggestion from the inputs.
+      </Callout>
+    );
+  }
+  const setMapping = (patch: Partial<typeof m>) => setSpec({ ...spec, build: { ...spec.build, mapping: { ...m, ...patch } } });
+  const joinable = spec.inputs.filter((i) => i.alias !== m.primary && !m.joins.some((j) => j.input === i.alias));
+  const setColumn = (i: number, patch: Partial<TargetColumn>) =>
+    setMapping({ columns: m.columns.map((c, j) => (j === i ? { ...c, ...patch } : c)) });
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-end gap-3">
+        <div>
+          <Label>Primary input (sets the grain)</Label>
+          <NativeSelect value={m.primary} onChange={(e) => setMapping({ primary: e.target.value })} aria-label="Primary input" className="mt-1 w-56">
+            {spec.inputs.map((i) => (
+              <option key={i.alias} value={i.alias}>{i.alias} ({i.ref})</option>
+            ))}
+          </NativeSelect>
+        </div>
+        <Button variant="outline" size="sm" onClick={onSuggest} disabled={suggesting || !spec.inputs.length}>
+          <Wand2 /> {suggesting ? "Suggesting…" : "Suggest joins and columns"}
+        </Button>
+      </div>
+
+      <div className="space-y-2">
+        <div className="text-sm font-medium">Joins</div>
+        {m.joins.map((j, ji) => {
+          const ref = spec.inputs.find((i) => i.alias === j.input)?.ref ?? "";
+          const lefts = leftColumns(spec, j.input, columnsOf);
+          const setJoin = (patch: Partial<typeof j>) => setMapping({ joins: m.joins.map((x, k) => (k === ji ? { ...x, ...patch } : x)) });
+          return (
+            <div key={j.input} className="rounded-lg border p-3">
+              <div className="flex flex-wrap items-center gap-2 text-sm">
+                <NativeSelect value={j.how} onChange={(e) => setJoin({ how: e.target.value as "left" | "inner" })} className="h-8 w-32" aria-label={`Join type for ${j.input}`}>
+                  <option value="left">LEFT JOIN</option>
+                  <option value="inner">INNER JOIN</option>
+                </NativeSelect>
+                <Mono className="font-medium">{j.input}</Mono>
+                <span className="text-xs text-muted-foreground">({ref})</span>
+                <Button size="icon" variant="ghost" className="ml-auto" onClick={() => setMapping({ joins: m.joins.filter((_, k) => k !== ji) })} aria-label={`Remove join ${j.input}`}>
+                  <Trash2 />
+                </Button>
+              </div>
+              {j.on.map((k, ki) => (
+                <div key={ki} className="mt-2 flex flex-wrap items-center gap-2 text-sm">
+                  <span className="w-6 text-xs text-muted-foreground">{ki === 0 ? "on" : "and"}</span>
+                  <NativeSelect value={k.left} onChange={(e) => setJoin({ on: j.on.map((x, y) => (y === ki ? { ...x, left: e.target.value } : x)) })} className="h-8 w-60 font-mono text-xs" aria-label="Left join column">
+                    {!lefts.includes(k.left) && <option value={k.left}>{k.left}</option>}
+                    {lefts.map((c) => <option key={c} value={c}>{c}</option>)}
+                  </NativeSelect>
+                  <span>=</span>
+                  <NativeSelect value={k.right} onChange={(e) => setJoin({ on: j.on.map((x, y) => (y === ki ? { ...x, right: e.target.value } : x)) })} className="h-8 w-56 font-mono text-xs" aria-label="Right join column">
+                    {!columnsOf(ref).includes(k.right) && <option value={k.right}>{k.right}</option>}
+                    {columnsOf(ref).map((c) => <option key={c} value={c}>{j.input}.{c}</option>)}
+                  </NativeSelect>
+                  {j.on.length > 1 && (
+                    <Button size="icon" variant="ghost" onClick={() => setJoin({ on: j.on.filter((_, y) => y !== ki) })} aria-label="Remove key pair"><X /></Button>
+                  )}
+                </div>
+              ))}
+              <Button size="sm" variant="ghost" className="mt-1" onClick={() => setJoin({ on: [...j.on, { left: lefts[0] ?? "", right: columnsOf(ref)[0] ?? "" }] })}>
+                <Plus /> Key pair
+              </Button>
+            </div>
+          );
+        })}
+        {joinable.length > 0 && (
+          <NativeSelect
+            value=""
+            onChange={(e) => {
+              const alias = e.target.value;
+              const ref = spec.inputs.find((i) => i.alias === alias)?.ref ?? "";
+              const lefts = leftColumns(spec, "", columnsOf);
+              setMapping({ joins: [...m.joins, { input: alias, how: "left", on: [{ left: lefts[0] ?? "", right: columnsOf(ref)[0] ?? "" }] }] });
+            }}
+            className="h-8 w-64"
+            aria-label="Add a join"
+          >
+            <option value="">+ Join another input…</option>
+            {joinable.map((i) => <option key={i.alias} value={i.alias}>{i.alias} ({i.ref})</option>)}
+          </NativeSelect>
+        )}
+      </div>
+
+      <div>
+        <Label>Filters (one SQL condition per line)</Label>
+        <Textarea
+          value={m.filters.join("\n")}
+          onChange={(e) => setMapping({ filters: e.target.value.split("\n").filter((l) => l.trim()) })}
+          placeholder="sd.journal_type <> 'Fee'"
+          className="mt-1 font-mono text-xs"
+          aria-label="Filters"
+        />
+      </div>
+
+      <div className="space-y-2">
+        <div className="flex items-center justify-between">
+          <div className="text-sm font-medium">Target columns ({m.columns.length})</div>
+          <Button size="sm" variant="ghost" onClick={() => setMapping({ columns: [...m.columns, { name: "", expr: "" }] })}>
+            <Plus /> Column
+          </Button>
+        </div>
+        <div className="max-h-96 overflow-auto rounded-lg border">
+          <table className="w-full text-sm">
+            <thead className="sticky top-0 bg-muted text-xs text-muted-foreground">
+              <tr>
+                <th className="px-2 py-1.5 text-left font-medium">Key</th>
+                <th className="px-2 py-1.5 text-left font-medium">Name</th>
+                <th className="px-2 py-1.5 text-left font-medium">Expression</th>
+                <th />
+              </tr>
+            </thead>
+            <tbody>
+              {m.columns.map((c, i) => (
+                <tr key={i} className="border-t">
+                  <td className="px-2 py-1">
+                    <input
+                      type="checkbox"
+                      checked={spec.key.includes(c.name)}
+                      onChange={(e) => setSpec({ ...spec, key: e.target.checked ? [...spec.key, c.name] : spec.key.filter((k) => k !== c.name) })}
+                      aria-label={`${c.name} is a key column`}
+                    />
+                  </td>
+                  <td className="px-2 py-1">
+                    <Input value={c.name} onChange={(e) => setColumn(i, { name: e.target.value })} className="h-7 font-mono text-xs" aria-label="Column name" />
+                  </td>
+                  <td className="px-2 py-1">
+                    <Input value={c.expr} onChange={(e) => setColumn(i, { expr: e.target.value })} className="h-7 font-mono text-xs" aria-label="Column expression" />
+                  </td>
+                  <td className="px-1">
+                    <Button size="icon" variant="ghost" onClick={() => setMapping({ columns: m.columns.filter((_, j) => j !== i) })} aria-label={`Remove column ${c.name}`}>
+                      <Trash2 />
+                    </Button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// Build: SQL ---------------------------------------------------------------------------------------
+
+function SqlEditor({ spec, setSpec, columnsOf }: { spec: ModelSpec; setSpec: (s: ModelSpec) => void; columnsOf: (ref: string) => string[] }) {
+  const sqlSpec = spec.build.mode === "sql" ? spec : null;
+  return (
+    <div className="grid gap-4 lg:grid-cols-[1fr_15rem]">
+      <div className="space-y-2">
+        {!sqlSpec && (
+          <Callout tone="info" icon={<Code2 />} title="Edit as SQL" action={
+            <Button size="sm" variant="outline" onClick={() => setSpec(toSql(spec))}>Convert to SQL</Button>
+          }>
+            The visual mapping becomes one SELECT you can edit. This is one way: the model stays SQL afterwards.
+          </Callout>
+        )}
+        <Textarea
+          value={sqlSpec ? (spec.build.sql ?? "") : ""}
+          onChange={(e) => setSpec({ ...spec, build: { mode: "sql", sql: e.target.value, mapping: null } })}
+          disabled={!sqlSpec}
+          spellCheck={false}
+          className="min-h-80 font-mono text-xs leading-5"
+          placeholder={"SELECT ...\nFROM <alias>\nLEFT JOIN <alias> ON ..."}
+          aria-label="Model SQL"
+        />
+        <p className="text-xs text-muted-foreground">One SELECT. Each input's alias is its table name. Keep to portable SQL so Spark can run it later.</p>
+      </div>
+      <div className="max-h-96 overflow-auto rounded-lg border p-3 text-xs">
+        <div className="mb-2 font-medium">Tables</div>
+        {spec.inputs.map((i) => (
+          <details key={i.alias} open className="mb-2">
+            <summary className="cursor-pointer font-mono font-medium">{i.alias} <span className="font-sans text-muted-foreground">({i.ref})</span></summary>
+            <ul className="mt-1 space-y-0.5 pl-3 font-mono text-muted-foreground">
+              {columnsOf(i.ref).map((c) => <li key={c}>{c}</li>)}
+            </ul>
+          </details>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+// Build: agent ------------------------------------------------------------------------------------
+
+function AgentPanel({ domain, spec, onApply }: { domain: string; spec: ModelSpec; onApply: (r: ModelAgentResult) => void }) {
+  const skills = useModelSkills();
+  const llm = useLlmStatus();
+  const [skill, setSkill] = useState("conform_and_join");
+  const [prompt, setPrompt] = useState(spec.agent?.prompt ?? "");
+  const [result, setResult] = useState<ModelAgentResult | null>(null);
+  const draft = useMutation({
+    mutationFn: () => api.agentDraft(domain, { model: spec.model || "new_model", layer: spec.layer, inputs: spec.inputs, skill, prompt }),
+    onSuccess: setResult,
+  });
+  const fits = (skills.data ?? []).filter((s) => s.layers.includes(spec.layer));
+  useEffect(() => {
+    if (fits.length && !fits.some((s) => s.name === skill)) setSkill(fits[0].name);
+  }, [spec.layer, fits, skill]);
+  return (
+    <div className="space-y-4">
+      <div>
+        <Label>Skill</Label>
+        <div className="mt-1.5 grid gap-2 sm:grid-cols-2">
+          {fits.map((s) => (
+            <button
+              key={s.name}
+              type="button"
+              onClick={() => setSkill(s.name)}
+              className={cn("rounded-lg border p-3 text-left transition-colors hover:bg-accent/60", skill === s.name && "border-primary bg-info-soft")}
+              aria-pressed={skill === s.name}
+            >
+              <div className="text-sm font-medium">{s.title}</div>
+              <div className="mt-0.5 text-xs text-muted-foreground">{s.description}</div>
+            </button>
+          ))}
+        </div>
+      </div>
+      <div>
+        <Label>What should the model do?</Label>
+        <Textarea
+          value={prompt}
+          onChange={(e) => setPrompt(e.target.value)}
+          className="mt-1 min-h-24"
+          placeholder="One row per settlement entry, with the currency name, a signed gross and net amount, and total fees."
+          aria-label="Prompt for the agent"
+        />
+      </div>
+      <div className="flex flex-wrap items-center gap-3">
+        <Button onClick={() => draft.mutate()} disabled={draft.isPending || !spec.inputs.length}>
+          <Sparkles /> {draft.isPending ? "Drafting…" : "Generate requirements and SQL"}
+        </Button>
+        <span className="text-xs text-muted-foreground">
+          {llm.data?.state === "connected" ? "Uses your LLM connection." : "No tested LLM connection: you get the rule-based suggestion."}{" "}
+          <a href={href.settings("llm")}>Settings</a>
+        </span>
+      </div>
+      <ErrorState error={draft.error} />
+      {result && (
+        <div className="space-y-3 rounded-lg border p-4">
+          {result.notice && <Callout tone="warn" icon={<AlertTriangle />} title="Rule-based suggestion">{result.notice}</Callout>}
+          <div className="flex items-center gap-2 text-sm font-medium">
+            <Bot className="size-4 text-primary" />
+            {result.drafter === "ai" ? `Drafted by ${result.model}${result.tries > 1 ? ` after ${result.tries} tries` : ""}` : "Suggested from the inputs"}
+          </div>
+          {(result.spec.agent?.requirements ?? []).length > 0 && (
+            <div>
+              <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Requirements</div>
+              <ul className="mt-1 list-disc space-y-0.5 pl-5 text-sm">
+                {result.spec.agent?.requirements.map((r) => <li key={r}>{r}</li>)}
+              </ul>
+            </div>
+          )}
+          {(result.spec.agent?.rationale ?? []).length > 0 && (
+            <div className="text-sm text-muted-foreground">{result.spec.agent?.rationale.join(" ")}</div>
+          )}
+          <pre className="max-h-64 overflow-auto rounded-md bg-muted p-3 font-mono text-xs">{result.preview.sql ?? result.spec.build.sql}</pre>
+          <div className="flex items-center gap-3 text-xs text-muted-foreground">
+            {result.preview.ok ? (
+              <span className="flex items-center gap-1 text-success"><CheckCircle2 className="size-3.5" /> Runs on the test data: {result.preview.row_count} rows</span>
+            ) : (
+              <span className="text-danger">{result.preview.error}</span>
+            )}
+            <span>Key: {result.spec.key.join(", ")}</span>
+            <span>{result.spec.tests.business.length} rules</span>
+          </div>
+          <Button onClick={() => onApply(result)}><CheckCircle2 /> Apply to the model</Button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// Preview and tests -------------------------------------------------------------------------------
+
+const TEST_TONE: Record<string, "good" | "bad" | "warn" | "muted"> = { passed: "good", failed: "bad", warned: "warn", error: "bad" };
+
+function TestsList({ tests }: { tests: ModelTestResult[] }) {
+  return (
+    <ul className="divide-y rounded-lg border">
+      {tests.map((t) => (
+        <li key={t.name} className={cn("px-3 py-2 text-sm", t.status === "failed" || t.status === "error" ? "bg-danger-soft/40" : t.status === "warned" && "bg-warning-soft/40")}>
+          <div className="flex items-center gap-2">
+            <Badge tone={TEST_TONE[t.status] ?? "muted"}>{t.status}</Badge>
+            <Mono>{t.name}</Mono>
+            {t.rule && <Mono className="truncate text-xs text-muted-foreground">{t.rule}</Mono>}
+          </div>
+          <div className="mt-0.5 text-xs text-muted-foreground">{t.message}</div>
+          {t.samples.length > 0 && t.status !== "passed" && (
+            <pre className="mt-1 max-h-32 overflow-auto rounded bg-card p-2 font-mono text-[11px]">{t.samples.map((s) => JSON.stringify(s)).join("\n")}</pre>
+          )}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function RulesEditor({ spec, setSpec }: { spec: ModelSpec; setSpec: (s: ModelSpec) => void }) {
+  const rules = spec.tests.business;
+  const set = (next: ModelRule[]) => setSpec({ ...spec, tests: { ...spec.tests, business: next } });
+  return (
+    <div className="space-y-2">
+      {rules.map((r, i) => (
+        <div key={i} className="flex flex-wrap items-center gap-2">
+          <Input value={r.name} onChange={(e) => set(rules.map((x, j) => (j === i ? { ...x, name: e.target.value } : x)))} className="h-8 w-44 font-mono text-xs" aria-label="Rule name" />
+          <Input value={r.rule} onChange={(e) => set(rules.map((x, j) => (j === i ? { ...x, rule: e.target.value } : x)))} className="h-8 min-w-60 flex-1 font-mono text-xs" aria-label="Rule condition" />
+          <NativeSelect value={r.status} onChange={(e) => set(rules.map((x, j) => (j === i ? { ...x, status: e.target.value as ModelRule["status"] } : x)))} className="h-8 w-32" aria-label="Rule status">
+            <option value="to_confirm">to confirm</option>
+            <option value="active">active</option>
+          </NativeSelect>
+          <Button size="icon" variant="ghost" onClick={() => set(rules.filter((_, j) => j !== i))} aria-label={`Remove rule ${r.name}`}><Trash2 /></Button>
+        </div>
+      ))}
+      <Button size="sm" variant="ghost" onClick={() => set([...rules, { name: `rule_${rules.length + 1}`, rule: "", status: "to_confirm" }])}>
+        <Plus /> Business rule
+      </Button>
+    </div>
+  );
+}
+
+// The page ----------------------------------------------------------------------------------------
+
+export function ModelDesigner({ domain, model }: { domain: string; model: string }) {
+  const isNew = model === "new";
+  const qc = useQueryClient();
+  const detail = useModel(domain, model);
+  const inputs = useModelInputs(domain);
+  const [spec, setSpecState] = useState<ModelSpec | null>(isNew ? emptySpec(domain) : null);
+  const [dirty, setDirty] = useState(false);
+  const [tab, setTab] = useState("visual");
+  const [preview, setPreview] = useState<ModelPreview | null>(null);
+  const [keyText, setKeyText] = useState("");
+  const [notes, setNotes] = useState<string[]>([]);
+  const [message, setMessage] = useState<{ tone: "good" | "bad"; text: string } | null>(null);
+
+  useEffect(() => {
+    if (detail.data && !spec) {
+      setSpecState(detail.data.spec);
+      setTab(detail.data.spec.build.mode === "sql" ? "sql" : "visual");
+    }
+  }, [detail.data, spec]);
+  useEffect(() => {
+    if (spec) setKeyText(spec.key.join(", "));
+  }, [spec?.key.join(",")]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const setSpec = (s: ModelSpec) => {
+    setSpecState(s);
+    setDirty(true);
+  };
+  const picks = useMemo(() => [...(inputs.data?.objects ?? []), ...(inputs.data?.models ?? [])], [inputs.data]);
+  const pickOf = (ref: string) => picks.find((p) => p.ref === ref);
+  const columnsOf = (ref: string) => {
+    const fromPreview = preview?.inputs?.find((i) => i.ref === ref)?.columns;
+    const fromCatalog = pickOf(ref)?.columns.map((c) => c.name) ?? [];
+    return fromCatalog.length ? fromCatalog : (fromPreview ?? []);
+  };
+  const refresh = () => qc.invalidateQueries({ queryKey: ["models", domain] });
+
+  const runPreview = useMutation({ mutationFn: (s: ModelSpec) => api.previewModel(domain, s), onSuccess: setPreview });
+  const suggest = useMutation({
+    mutationFn: () => api.suggestModel(domain, { model: spec?.model || "new_model", layer: spec?.layer ?? "base", inputs: spec?.inputs ?? [] }),
+    onSuccess: (r) => {
+      if (!spec) return;
+      const next = { ...r.spec, model: spec.model, description: spec.description || r.spec.description, tests: { ...r.spec.tests, business: spec.tests.business } };
+      setSpec(next);
+      setNotes(r.notes);
+      setTab("visual");
+      runPreview.mutate(next);
+    },
+  });
+  const save = useMutation({
+    mutationFn: (s: ModelSpec) => api.saveModel(domain, s.model, s),
+    onSuccess: (d) => {
+      setDirty(false);
+      setMessage({ tone: "good", text: "Draft saved." });
+      refresh();
+      if (isNew) window.location.hash = href.model(domain, d.spec.model);
+    },
+    onError: (e) => setMessage({ tone: "bad", text: (e as Error).message }),
+  });
+  const publish = useMutation({
+    mutationFn: () => api.publishModel(domain, model),
+    onSuccess: () => {
+      setMessage({ tone: "good", text: "Published. Run it to build the table." });
+      refresh();
+    },
+    onError: (e) => setMessage({ tone: "bad", text: (e as Error).message }),
+  });
+  const run = useMutation({
+    mutationFn: () => api.runModel(domain, model),
+    onSuccess: (r) => {
+      setMessage({ tone: r.status === "passed" ? "good" : "bad", text: r.message });
+      refresh();
+    },
+    onError: (e) => setMessage({ tone: "bad", text: (e as Error).message }),
+  });
+  const runs = detail.data?.runs ?? [];
+  const data = useModelData(domain, model, !isNew && runs.some((r) => r.status === "passed"));
+
+  if (!spec) return detail.error ? <ErrorState error={detail.error} /> : <PageSkeleton />;
+  const status = isNew ? null : detail.data?.status;
+  const validName = /^[a-z][a-z0-9_]*$/.test(spec.model);
+
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        eyebrow={`${spec.layer} model`}
+        title={
+          <>
+            <Mono className="text-2xl">{isNew ? spec.model || "New model" : spec.model}</Mono>
+            {status && <Badge tone={MODEL_STATUS[status]?.tone}>{MODEL_STATUS[status]?.label}</Badge>}
+            {dirty && <Badge tone="warn">Unsaved changes</Badge>}
+          </>
+        }
+        description={spec.description || "Pick the inputs, define the build, preview on the objects' test data, then save, publish and run locally."}
+        actions={
+          <>
+            <Button variant="outline" onClick={() => runPreview.mutate(spec)} disabled={runPreview.isPending || !spec.inputs.length}>
+              <Eye /> {runPreview.isPending ? "Previewing…" : "Preview"}
+            </Button>
+            <Button variant="outline" onClick={() => save.mutate(spec)} disabled={save.isPending || !validName || !spec.inputs.length}>
+              <Save /> Save draft
+            </Button>
+            <Button variant="outline" onClick={() => publish.mutate()} disabled={isNew || dirty || status !== "draft" || publish.isPending}>
+              <Rocket /> Publish
+            </Button>
+            <Button onClick={() => run.mutate()} disabled={isNew || dirty || run.isPending}>
+              <Play /> {run.isPending ? "Running…" : "Run locally"}
+            </Button>
+          </>
+        }
+      />
+      {message && (
+        <Callout tone={message.tone} icon={message.tone === "good" ? <CheckCircle2 /> : <XCircle />} title={message.text}
+          action={<Button size="icon" variant="ghost" onClick={() => setMessage(null)} aria-label="Dismiss"><X /></Button>} />
+      )}
+
+      <div className="grid gap-6 xl:grid-cols-[minmax(0,26rem)_minmax(0,1fr)]">
+        <div className="space-y-6">
+          <Step n={1} title="Target" description="The table this model builds.">
+            <div>
+              <Label>Model name</Label>
+              <Input value={spec.model} onChange={(e) => setSpec({ ...spec, model: e.target.value })} disabled={!isNew} className="mt-1 font-mono" placeholder="settlement_entry" aria-label="Model name" />
+              {isNew && spec.model && !validName && <p className="mt-1 text-xs text-danger">Use snake_case: lowercase letters, digits and underscores.</p>}
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <Label>Layer</Label>
+                <NativeSelect value={spec.layer} onChange={(e) => setSpec({ ...spec, layer: e.target.value as ModelSpec["layer"] })} className="mt-1" aria-label="Layer">
+                  <option value="base">base</option>
+                  <option value="master">master</option>
+                </NativeSelect>
+              </div>
+              <div>
+                <Label>Owner</Label>
+                <Input value={spec.owner} onChange={(e) => setSpec({ ...spec, owner: e.target.value })} className="mt-1" aria-label="Owner" />
+              </div>
+            </div>
+            <div>
+              <Label>Description</Label>
+              <Textarea value={spec.description ?? ""} onChange={(e) => setSpec({ ...spec, description: e.target.value })} className="mt-1" aria-label="Description" />
+            </div>
+          </Step>
+
+          <Step n={2} title="Inputs" description="Catalog objects, from any source system, or other models.">
+            <InputTray
+              spec={spec}
+              pickOf={pickOf}
+              preview={preview}
+              onRemove={(alias) => setSpec(removeInput(spec, alias))}
+              onAlias={(i, alias) => setSpec({ ...spec, inputs: spec.inputs.map((x, j) => (j === i ? { ...x, alias } : x)) })}
+            />
+            <InputPicker picks={picks} spec={spec} onAdd={(p) => setSpec(addInput(spec, p))} />
+          </Step>
+        </div>
+
+        <div className="space-y-6">
+          <Step n={3} title="Build" description="Design visually, write SQL, or let the agent draft it from a skill and a prompt.">
+            {notes.length > 0 && (
+              <Callout tone="info" icon={<Wand2 />} title="Suggested from the inputs">
+                <ul className="list-disc pl-4">{notes.map((n) => <li key={n}>{n}</li>)}</ul>
+              </Callout>
+            )}
+            <Tabs value={tab} onValueChange={setTab}>
+              <TabsList>
+                <TabsTrigger value="visual"><Workflow /> Visual</TabsTrigger>
+                <TabsTrigger value="sql"><Code2 /> SQL</TabsTrigger>
+                <TabsTrigger value="agent"><Sparkles /> Ask the agent</TabsTrigger>
+              </TabsList>
+              <TabsContent value="visual" className="pt-4">
+                <VisualBuilder spec={spec} setSpec={setSpec} columnsOf={columnsOf} onSuggest={() => suggest.mutate()} suggesting={suggest.isPending} />
+              </TabsContent>
+              <TabsContent value="sql" className="pt-4">
+                <SqlEditor spec={spec} setSpec={setSpec} columnsOf={columnsOf} />
+              </TabsContent>
+              <TabsContent value="agent" className="pt-4">
+                <AgentPanel
+                  domain={domain}
+                  spec={spec}
+                  onApply={(r) => {
+                    const next = { ...r.spec, model: spec.model, owner: spec.owner };
+                    setSpec(next);
+                    setPreview(r.preview);
+                    setTab(next.build.mode === "sql" ? "sql" : "visual");
+                  }}
+                />
+              </TabsContent>
+            </Tabs>
+            <ErrorState error={suggest.error} />
+          </Step>
+
+          <Step
+            n={4}
+            title="Key, tests and preview"
+            description="Runs locally with DuckDB on the inputs' test data. Nothing is written."
+            actions={
+              <Button size="sm" onClick={() => runPreview.mutate(spec)} disabled={runPreview.isPending || !spec.inputs.length}>
+                <FlaskConical /> {runPreview.isPending ? "Running…" : "Preview and test"}
+              </Button>
+            }
+          >
+            <div>
+              <Label>Key (columns that identify a row)</Label>
+              <Input
+                value={keyText}
+                onChange={(e) => setKeyText(e.target.value)}
+                onBlur={() => setSpec({ ...spec, key: parseKey(keyText) })}
+                className="mt-1 font-mono text-xs"
+                placeholder="journal_id, line_number"
+                aria-label="Key columns"
+              />
+            </div>
+            <div>
+              <Label>Business rules (SQL conditions every output row must meet)</Label>
+              <div className="mt-1"><RulesEditor spec={spec} setSpec={setSpec} /></div>
+            </div>
+            <ErrorState error={runPreview.error} />
+            {preview && <PreviewResult preview={preview} />}
+          </Step>
+
+          {!isNew && (
+            <Step n={5} title="Runs" description="Run locally rebuilds the Iceberg table from the saved spec. Failing active tests stop the write.">
+              {runs.length === 0 ? (
+                <p className="text-sm text-muted-foreground">Not run yet.</p>
+              ) : (
+                <ul className="divide-y rounded-lg border text-sm">
+                  {runs.slice(0, 5).map((r) => (
+                    <li key={r.run_id} className="flex flex-wrap items-center gap-3 px-3 py-2">
+                      <Badge tone={r.status === "passed" ? "good" : "bad"}>{r.status}</Badge>
+                      <span className="min-w-0 flex-1">{r.message}</span>
+                      <span className="text-xs text-muted-foreground">{formatTime(r.finished)} · {r.spec_status}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {data.data && data.data.total > 0 && (
+                <div className="space-y-2">
+                  <div className="flex items-center gap-2 text-sm font-medium"><Database className="size-4" /> <Mono>{data.data.table}</Mono> · {data.data.total} rows</div>
+                  <DataTable columns={data.data.columns} rows={data.data.rows} systemColumns={["key_hash", "created_ts", "updated_ts"]} />
+                </div>
+              )}
+            </Step>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function PreviewResult({ preview }: { preview: ModelPreview }) {
+  if (!preview.ok) {
+    return (
+      <Callout tone="bad" icon={<XCircle />} title="The model does not build">
+        {preview.error}
+        {preview.errors.length > 0 && (
+          <ul className="mt-1 list-disc pl-4">{preview.errors.map((e) => <li key={e.path + e.message}><Mono>{e.path}</Mono>: {e.message}</li>)}</ul>
+        )}
+      </Callout>
+    );
+  }
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap gap-2 text-xs">
+        {preview.inputs?.map((i) => (
+          <span key={i.alias} className="inline-flex items-center gap-1.5 rounded-md border px-2 py-1">
+            <Mono className="text-xs">{i.alias}</Mono> {i.rows} rows <SourceBadge source={i.source} />
+          </span>
+        ))}
+        <span className="inline-flex items-center gap-1.5 rounded-md border border-primary/40 bg-info-soft px-2 py-1 font-medium">
+          output {preview.row_count} rows
+        </span>
+      </div>
+      {preview.warnings?.map((w) => (
+        <Callout key={w.kind + w.input} tone="warn" icon={<AlertTriangle />} title={w.kind === "fan_out" ? "Join multiplies rows" : "Unmatched rows"}>
+          {w.message}
+        </Callout>
+      ))}
+      {preview.tests && <TestsList tests={preview.tests} />}
+      {preview.rows && preview.columns && <DataTable columns={preview.columns.map((c) => c.name)} rows={preview.rows} />}
+      {preview.sql && (
+        <details>
+          <summary className="cursor-pointer text-xs text-muted-foreground">SQL that ran</summary>
+          <pre className="mt-1 max-h-64 overflow-auto rounded-md bg-muted p-3 font-mono text-xs">{preview.sql}</pre>
+        </details>
+      )}
+    </div>
+  );
+}

@@ -8,6 +8,7 @@ import {
   FolderTree,
   GitBranch,
   Laptop,
+  Layers,
   Menu,
   Moon,
   Search,
@@ -231,6 +232,14 @@ function Sidebar({ route, activeSystem, onNavigate }: { route: Route; activeSyst
           <div className="space-y-0.5">
             <NavItem icon={<Upload />} href={domain ? href.onboard(domain) : undefined} active={route.page === "onboard"} disabled={!domain}>
               Onboard a source
+            </NavItem>
+            <NavItem
+              icon={<Layers />}
+              href={domain ? href.models(domain) : undefined}
+              active={route.page === "models" || route.page === "model"}
+              disabled={!domain}
+            >
+              Models: base and master
             </NavItem>
             <NavItem icon={<GitBranch />} disabled pill="Soon">
               Lineage

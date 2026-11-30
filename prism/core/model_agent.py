@@ -130,7 +130,7 @@ def draft_model(settings: Settings, llm: llm_mod.LLMSettings, domain: str, model
     def fallback(why: str) -> dict[str, Any]:
         spec = {**base, "agent": {"skill": skill["name"], "prompt": prompt, "requirements": suggestion["notes"],
                                   "rationale": []}}
-        return {**info, "spec": spec, "drafter": "rules", "notice": f"{why} Showing the rule-based suggestion instead.",
+        return {**info, "spec": spec, "drafter": "rules", "notice": f"{why.rstrip().rstrip('.')}. Showing the rule-based suggestion instead.",
                 "preview": modelling.preview(settings, domain, spec)}
 
     status = llm_mod.status(llm)

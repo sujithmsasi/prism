@@ -44,6 +44,15 @@ export const useLlmStatus = () =>
 export const useAwsProfiles = (enabled: boolean) =>
   useQuery({ queryKey: ["settings", "aws-profiles"], queryFn: api.awsProfiles, enabled });
 
+export const useModels = (d: string) => useQuery({ queryKey: ["models", d], queryFn: () => api.models(d) });
+export const useModelInputs = (d: string) =>
+  useQuery({ queryKey: ["models", d, "inputs"], queryFn: () => api.modelInputs(d) });
+export const useModelSkills = () => useQuery({ queryKey: ["model-skills"], queryFn: api.modelSkills, staleTime: Infinity });
+export const useModel = (d: string, m: string) =>
+  useQuery({ queryKey: ["models", d, "detail", m], queryFn: () => api.model(d, m), enabled: !!m && m !== "new", retry: false });
+export const useModelData = (d: string, m: string, enabled: boolean) =>
+  useQuery({ queryKey: ["models", d, "data", m], queryFn: () => api.modelData(d, m), enabled });
+
 function useInvalidateAll() {
   const qc = useQueryClient();
   return () => qc.invalidateQueries({ predicate: (q) => q.queryKey[0] !== "samples" });

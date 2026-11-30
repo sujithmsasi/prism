@@ -1,4 +1,4 @@
-import { Database, FileSpreadsheet, GitCommitHorizontal } from "lucide-react";
+import { Database, FileSpreadsheet, GitCommitHorizontal, Layers } from "lucide-react";
 import type { Health } from "@/api";
 import { cn } from "@/lib/utils";
 
@@ -26,6 +26,6 @@ export function HealthDot({ health, className }: { health: Health | undefined; c
 export const CONNECTOR_LABEL: Record<string, string> = { file_csv: "CSV files", jdbc: "JDBC", cdc: "CDC" };
 
 export function ConnectorIcon({ connector, className }: { connector: string; className?: string }) {
-  const Icon = connector === "jdbc" ? Database : connector === "cdc" ? GitCommitHorizontal : FileSpreadsheet;
+  const Icon = connector === "jdbc" ? Database : connector === "cdc" ? GitCommitHorizontal : connector === "model" ? Layers : FileSpreadsheet;
   return <Icon className={cn("size-4 shrink-0", className)} aria-label={CONNECTOR_LABEL[connector] ?? connector} />;
 }
