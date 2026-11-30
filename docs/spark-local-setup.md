@@ -1,0 +1,65 @@
+# Running the Spark engine on a laptop (no admin rights)
+
+The Spark engine (D64) runs the same published specs as the default local engine, with PySpark and Iceberg
+`MERGE INTO`. It is optional: the local engine (PyIceberg, no Java) stays the default, and Run now only offers
+Spark when this set-up is complete. Nothing below needs administrator rights or changes system settings.
+
+## What to download
+
+| What | Where to get it | Put it in | Size |
+| --- | --- | --- | --- |
+| Java 17 JDK, **.zip** (not .msi) | Eclipse Temurin 17, Windows x64, package "JDK", file type ".zip" (adoptium.net). Java 21 works too. | `%USERPROFILE%\tools\jdk-17.0.x+y` (unzip; the folder has `bin\java.exe`) | ~190 MB |
+| `winutils.exe` and `hadoop.dll` | A community winutils repository on GitHub, the build for Hadoop 3.4 (3.3.x builds also work). Only these two files are needed. | `%USERPROFILE%\tools\hadoop\bin` | ~1 MB |
+| PySpark 4.1 | `pip install -e ".[spark]"` in the prism virtual environment | the venv | ~450 MB |
+| Iceberg Spark runtime | Downloaded by Spark from Maven Central on the first run. Behind a proxy that blocks this, download `org/apache/iceberg/iceberg-spark-runtime-4.1_2.13/1.11.0/iceberg-spark-runtime-4.1_2.13-1.11.0.jar` from Maven Central by hand. | `%USERPROFILE%\tools\jars` | 48 MB |
+
+Notes:
+
+- Use folders without spaces (`%USERPROFILE%\tools` is fine when the user name has no spaces; otherwise use something like `D:\tools`).
+- `winutils.exe` and `hadoop.dll` are what Hadoop's local file system needs on Windows to write files; without them Spark fails with "HADOOP_HOME and hadoop.home.dir are unset" or an `UnsatisfiedLinkError`. If a security policy blocks community binaries, keep the local engine for the demo and run Spark in Glue or EMR (the production path, D47).
+- PySpark 4.1 needs Python 3.10 or later and Java 17 or later.
+
+## Every new terminal
+
+The variables are set for one PowerShell window only:
+
+```powershell
+cd <your prism clone>
+.venv\Scripts\Activate.ps1
+Set-ExecutionPolicy -Scope Process Bypass   # only if scripts are blocked; affects this window only
+. .\scripts\spark-env.ps1                   # the leading dot keeps JAVA_HOME and HADOOP_HOME in this window
+python -m prism engines                     # "ok  spark" when everything is found
+python -m prism engines --start             # optional: starts Spark once and fetches the Iceberg jar
+```
+
+`spark-env.ps1` looks in `%USERPROFILE%\tools` for `jdk-17*`, `hadoop\bin\winutils.exe` and `jars\iceberg-spark-runtime-*.jar`, and sets `JAVA_HOME`, `HADOOP_HOME`, `PATH`, `PRISM_SPARK_JARS` and `PYSPARK_PYTHON`. Pass `-Jdk`, `-Hadoop` or `-Jar` for other places. The same by hand:
+
+```powershell
+$env:JAVA_HOME = "$env:USERPROFILE\tools\jdk-17.0.13+11"
+$env:HADOOP_HOME = "$env:USERPROFILE\tools\hadoop"
+$env:Path = "$env:JAVA_HOME\bin;$env:HADOOP_HOME\bin;$env:Path"
+$env:PRISM_SPARK_JARS = "$env:USERPROFILE\tools\jars\iceberg-spark-runtime-4.1_2.13-1.11.0.jar"   # optional
+```
+
+Then start the app from the same window (`python -m prism serve`), so the server sees the variables. macOS and Linux need only Java 17 (`JAVA_HOME`) and `pip install -e ".[spark]"`.
+
+## Using it
+
+- **UI**: on an object page, pick "Engine: Spark" next to Run now. The first Spark run starts the session (10 to 30 seconds, longer while the jar downloads); later runs reuse it. The Runs tab shows which engine loaded each run, and the Data tab has "Local tables" and "Spark tables".
+- **CLI**: `python -m prism demo --engine spark` (the four Adyen samples), `python -m prism run --spec <spec> --engine spark [--business-date 2026-11-30]`, `python -m prism show --engine spark --layer datalake`, and `python -m prism runs` for the run control (runs, layer counts, failed controls).
+- Each engine keeps its own tables (`warehouse/` for local, `warehouse/spark/` for Spark) and its own record of loaded files, so a file loaded by one engine still runs on the other. Run every file of an object on the same engine (for example both Qlik files on Spark). "Reset local data" clears both.
+
+## Troubleshooting
+
+| Message | Fix |
+| --- | --- |
+| `Java not found` in `prism engines` or on the Engine menu | `JAVA_HOME` is not set in this window: dot-source `spark-env.ps1` again |
+| `winutils.exe not found` | put `winutils.exe` and `hadoop.dll` in `%HADOOP_HOME%\bin` |
+| `Java 11 found ...; Spark 4 needs Java 17` | another Java is first on `PATH`; `spark-env.ps1` puts the JDK first |
+| The first run hangs, then fails on `iceberg-spark-runtime` | Maven Central is blocked: download the jar and set `PRISM_SPARK_JARS` |
+| `Failed to delete ... spark-...` warnings when the server stops | harmless on Windows (temp files still open); delete `%TEMP%\spark-*` later |
+| `Python worker failed to connect back` | `PYSPARK_PYTHON` points elsewhere: run `spark-env.ps1` with the venv active |
+
+## How this maps to Glue or EMR
+
+The engine builds its Spark session from `config.yaml`'s `spark:` block. Locally it uses an Iceberg Hadoop catalog in `warehouse/spark`; in AWS the same code runs with `spark.catalog` set to the Glue catalog (`type: glue`, `warehouse: s3://<bucket>/<prefix>`) and the run control in the metadata database. Glue 5 is on Spark 3.5: use `iceberg-spark-runtime-3.5_2.12` there; the engine uses only DataFrames and `MERGE INTO`, which both versions support.
