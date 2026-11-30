@@ -89,6 +89,9 @@ def cmd_run(args, settings: Settings) -> int:
     spec = load_object_spec(_spec_path(settings, args.spec))
     engine = _engine(settings)
     files = [Path(f) for f in args.files]
+    if spec.source.connector != "file_csv":
+        print(f"run is not available yet for {spec.source.connector} objects")
+        return 1
     if not files:
         location = Path(spec.source.location)
         if location.parts and location.parts[0] == "landing":

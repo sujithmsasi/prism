@@ -10,7 +10,7 @@ landing_columns:                         # rename here to match another organisa
   op_type: op_type
   schema_version: schema_version
   source_file: source_file
-llm:
+llm:                                     # the Settings page saves changes to settings.local.yaml (gitignored), which wins over this file
   provider: anthropic                    # anthropic | bedrock
   model_id: claude-opus-5-5              # bedrock: anthropic.claude-opus-5-5
   region: "<aws region, bedrock only; optional when the AWS profile has a region>"
@@ -19,6 +19,8 @@ llm:
   timeout_seconds: 120
   aws_profile_env: PRISM_AWS_PROFILE     # env var holding the AWS (SSO) profile name, never the profile itself
   api_key_env: ANTHROPIC_API_KEY         # anthropic only
+settings:
+  ui_editable: true                      # false makes the Settings page read-only (managed set-ups)
 github:
   repo: "<owner>/<repo>"
   token_env: PRISM_GITHUB_TOKEN

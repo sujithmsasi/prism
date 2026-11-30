@@ -1,0 +1,29 @@
+spec_version: 1
+domain: finance_accounting
+object: cost_center
+description: "Cost centers (synthetic metadata)."
+owner: "domain owner"
+source:
+  system: jdbc_extract_system
+  connector: jdbc
+  source_schema: gl
+  source_table: cost_center
+  extract: incremental
+  watermark_column: updated_at
+group: gl
+freshness_tier: end_of_day
+load_mode: incremental_file
+columns:
+- {name: cost_center_id, source: cost_center_id, type: int, required: true}
+- {name: cost_center_code, source: cost_center_code, type: string, required: true}
+- {name: cost_center_name, source: cost_center_name, type: string, required: true}
+- {name: manager_role, source: manager_role, type: string}
+- {name: created_at, source: created_at, type: timestamp, description: "Row creation time in the source system"}
+- {name: updated_at, source: updated_at, type: timestamp, required: true, description: "Last change time in the source system; incremental watermark"}
+key: [cost_center_id]
+base:
+  history: scd1
+  dedupe: exact_duplicates
+schema_change: stop_and_flag
+tests:
+  generated: [key_unique, key_not_null, required_not_null, types_parse, row_counts]

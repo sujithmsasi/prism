@@ -46,6 +46,10 @@ class NotFound(LookupError):
     """A domain, object, layer or sample that does not exist."""
 
 
+class NotRunnable(ValueError):
+    """The object's connector cannot run in the prototype yet (jdbc, cdc)."""
+
+
 def make_engine(settings: Settings):
     from prism.engine.local_iceberg import LocalIcebergEngine
 
@@ -88,10 +92,23 @@ def _safe_name(value: str) -> bool:
     return bool(re.fullmatch(r"[a-z][a-z0-9_]*", value))
 
 
+def baseline_paths(settings: Settings, domain: str) -> dict[str, Path]:
+    """Repo spec file per object, in either layout: specs/<domain>/<object>.yaml or
+    specs/<domain>/<system>/<object>.yaml (D42). Object names are unique per domain."""
+    folder = settings.specs / domain
+    paths: dict[str, Path] = {}
+    for p in sorted(folder.glob("*.yaml")) + sorted(folder.glob("*/*.yaml")):
+        if p.name.startswith("_") or p.parent.name.startswith("_"):
+            continue
+        if p.stem in paths:
+            raise ValueError(f"object {domain}.{p.stem} is defined twice: {paths[p.stem]} and {p}")
+        paths[p.stem] = p
+    return paths
+
+
 def _object_paths(settings: Settings, domain: str) -> dict[str, Path]:
     """Live spec file per object: the latest version published from the UI, else the repo baseline."""
-    folder = settings.specs / domain
-    paths = {p.stem: p for p in sorted(folder.glob("*.yaml")) if not p.name.startswith("_")}
+    paths = baseline_paths(settings, domain)
     for name in paths:
         latest = lifecycle.latest_published_path(settings, domain, name)
         if latest:
@@ -116,14 +133,18 @@ def object_yaml(settings: Settings, domain: str, obj: str) -> str:
 
 # Runs, tests and schema events -------------------------------------------------------------------
 
-def runs_for(settings: Settings, spec: ObjectSpec) -> list[dict[str, Any]]:
-    """Runs of one object, newest first."""
-    runs = [r for r in Ledger(settings.warehouse).runs() if r.get("table") == spec.table_name]
+def runs_for(settings: Settings, spec: ObjectSpec, all_runs: list[dict[str, Any]] | None = None
+             ) -> list[dict[str, Any]]:
+    """Runs of one object, newest first. Pass all_runs to reuse one ledger read across many objects."""
+    source = Ledger(settings.warehouse).runs() if all_runs is None else all_runs
+    runs = [r for r in source if r.get("table") == spec.table_name]
     return sorted(runs, key=lambda r: r.get("started", ""), reverse=True)
 
 
-def schema_events_for(settings: Settings, spec: ObjectSpec) -> list[dict[str, Any]]:
-    events = [e for e in Ledger(settings.warehouse).schema_events() if e.get("object") == spec.object]
+def schema_events_for(settings: Settings, spec: ObjectSpec, all_events: list[dict[str, Any]] | None = None
+                      ) -> list[dict[str, Any]]:
+    source = Ledger(settings.warehouse).schema_events() if all_events is None else all_events
+    events = [e for e in source if e.get("object") == spec.object]
     return sorted(events, key=lambda e: e.get("time", ""), reverse=True)
 
 
@@ -138,16 +159,53 @@ def test_summary(run: dict[str, Any] | None) -> dict[str, int]:
     }
 
 
-def object_summary(settings: Settings, spec: ObjectSpec, engine=None) -> dict[str, Any]:
-    runs = runs_for(settings, spec)
+RUNNABLE_CONNECTORS = {"file_csv"}
+FAILED_STATUSES = {"stopped_tests_failed", "stopped_empty_file", "failed"}
+OK_STATUSES = {"succeeded", "skipped_already_loaded"}
+
+
+def object_health(last_run: dict[str, Any] | None, open_alerts: int, has_draft: bool) -> str:
+    """failed, schema_change, draft, healthy or never_run, worst first (drives the health dots)."""
+    status = (last_run or {}).get("status")
+    if status in FAILED_STATUSES:
+        return "failed"
+    if open_alerts:
+        return "schema_change"
+    if has_draft:
+        return "draft"
+    if status in OK_STATUSES:
+        return "healthy"
+    return "never_run"
+
+
+def source_details(spec: ObjectSpec) -> dict[str, Any]:
+    """Connector-specific fields of the source block, for tables and headers (D41)."""
+    src = spec.source
+    if src.connector == "jdbc":
+        return {"source_schema": src.source_schema, "source_table": src.source_table, "extract": src.extract,
+                "watermark_column": src.watermark_column}
+    out = {"location": src.location, "file_pattern": src.file_pattern}
+    if src.connector == "cdc":
+        out.update(op_column=src.op_column, sequence_column=src.sequence_column)
+    return out
+
+
+def object_summary(settings: Settings, spec: ObjectSpec, engine=None, *, all_runs=None, all_events=None,
+                   drafts: set[str] | None = None) -> dict[str, Any]:
+    runs = runs_for(settings, spec, all_runs)
     last = runs[0] if runs else None
     last_tested = next((r for r in runs if r.get("checks")), None)
-    events = schema_events_for(settings, spec)
-    if engine is None:
-        with engine_session(settings) as owned:
-            base_rows = owned.count(spec, "base")
-    else:
-        base_rows = engine.count(spec, "base")
+    events = schema_events_for(settings, spec, all_events)
+    base_rows = 0
+    if runs:  # a never-run object has no tables yet; counting would create them
+        if engine is None:
+            with engine_session(settings) as owned:
+                base_rows = owned.count(spec, "base")
+        else:
+            base_rows = engine.count(spec, "base")
+    open_alerts = sum(1 for e in events if e.get("decision") == "pending")
+    has_draft = (spec.object in drafts) if drafts is not None else \
+        lifecycle.open_draft(settings, spec.domain, spec.object) is not None
     return {
         "domain": spec.domain,
         "object": spec.object,
@@ -155,6 +213,10 @@ def object_summary(settings: Settings, spec: ObjectSpec, engine=None) -> dict[st
         "owner": spec.owner,
         "system": spec.source.system,
         "connector": spec.source.connector,
+        "source": source_details(spec),
+        "group": spec.group,
+        "tags": spec.tags,
+        "runnable": spec.source.connector in RUNNABLE_CONNECTORS,
         "freshness_tier": spec.freshness_tier,
         "load_mode": spec.load_mode,
         "history": spec.base.history,
@@ -164,7 +226,9 @@ def object_summary(settings: Settings, spec: ObjectSpec, engine=None) -> dict[st
         "spec_version": spec.spec_version,
         "last_run": _run_brief(last),
         "tests": test_summary(last_tested),
-        "open_alerts": sum(1 for e in events if e.get("decision") == "pending"),
+        "open_alerts": open_alerts,
+        "open_draft": has_draft,
+        "health": object_health(last, open_alerts, has_draft),
         "base_rows": base_rows,
     }
 
@@ -175,12 +239,20 @@ def _run_brief(run: dict[str, Any] | None) -> dict[str, Any] | None:
     return {k: run.get(k) for k in ("batch_id", "file", "status", "message", "started", "finished", "rows")}
 
 
+def object_summaries(settings: Settings, domain: str) -> list[dict[str, Any]]:
+    """Summaries of every object in a domain, reading the ledger and drafts once."""
+    ledger = Ledger(settings.warehouse)
+    all_runs, all_events = ledger.runs(), ledger.schema_events()
+    drafts = {d["object"] for d in lifecycle.list_drafts(settings, domain, open_only=True)}
+    specs = [load_object_spec(p) for p in _object_paths(settings, domain).values()]
+    with engine_session(settings) as engine:
+        return [object_summary(settings, s, engine, all_runs=all_runs, all_events=all_events, drafts=drafts)
+                for s in specs]
+
+
 def domain_overview(settings: Settings, domain: str) -> dict[str, Any]:
     spec = load_domain(settings, domain)
-    with engine_session(settings) as engine:
-        objects = [object_summary(settings, load_object_spec(p), engine)
-                   for p in _object_paths(settings, domain).values()]
-    return {**spec.model_dump(mode="json"), "objects": objects}
+    return {**spec.model_dump(mode="json"), "objects": object_summaries(settings, domain)}
 
 
 def object_detail(settings: Settings, domain: str, obj: str) -> dict[str, Any]:
@@ -197,8 +269,8 @@ def object_detail(settings: Settings, domain: str, obj: str) -> dict[str, Any]:
 def object_versions(settings: Settings, domain: str, obj: str) -> list[dict[str, Any]]:
     """Version history, newest first: the repo baseline plus versions published from the UI."""
     out = []
-    baseline = settings.specs / domain / f"{obj}.yaml"
-    if baseline.exists():
+    baseline = baseline_paths(settings, domain).get(obj)
+    if baseline is not None:
         out.append({"version": load_object_spec(baseline).spec_version, "source": "repo",
                     "published_at": None, "approved_by": None, "change": None})
     for v in lifecycle.published_versions(settings, domain, obj):
@@ -302,6 +374,8 @@ def preview(settings: Settings, spec: ObjectSpec, layer: str, limit: int = PREVI
 # Running -----------------------------------------------------------------------------------------
 
 def landed_files(settings: Settings, spec: ObjectSpec) -> list[Path]:
+    if spec.source.connector not in RUNNABLE_CONNECTORS:
+        return []
     location = Path(spec.source.location)
     if location.parts and location.parts[0] == "landing":
         location = Path(*location.parts[1:])
@@ -320,6 +394,8 @@ def run_options(settings: Settings, spec: ObjectSpec) -> list[dict[str, str]]:
     """What Run now can use for this object: landed files, matching synthetic samples, matching uploads."""
     import fnmatch
 
+    if spec.source.connector not in RUNNABLE_CONNECTORS:
+        return []
     pattern = spec.source.file_pattern
     out = [{"value": "landed", "label": "Files already in landing",
             "hint": "Every file in landing; loaded files are skipped"}]
@@ -345,6 +421,9 @@ def run_object(settings: Settings, spec: ObjectSpec, *, sample: str | None = Non
     from prism.connectors.file_csv import land_file
     from prism.core.pipeline import run_file
 
+    if spec.source.connector not in RUNNABLE_CONNECTORS:
+        raise NotRunnable(f"Run is not available yet for {spec.source.connector} objects; "
+                          "only file_csv objects run in the prototype")
     with _run_lock:
         if sample is not None:
             files = [land_file(settings, spec, sample_file(settings, sample))]
@@ -489,8 +568,12 @@ def onboard_draft(settings: Settings, domain: str, system: str, obj: str, sample
                   use_ai: bool = False) -> dict[str, Any]:
     """Start a draft for a new object from a profiled sample: rule-based, or AI with a rule-based fallback."""
     dom = load_domain(settings, domain)
-    if system not in {s.name for s in dom.source_systems}:
+    systems = {s.name: s for s in dom.source_systems}
+    if system not in systems:
         raise lifecycle.LifecycleError(f"{system!r} is not a source system of {domain}")
+    if systems[system].connector != "file_csv":
+        raise lifecycle.LifecycleError(f"{system!r} is a {systems[system].connector} system; onboarding from a "
+                                       "sample file works for file_csv systems only")
     if not _safe_name(obj):
         raise lifecycle.LifecycleError("object name must be snake_case (lowercase letters, digits, underscores)")
     if obj in _object_paths(settings, domain):

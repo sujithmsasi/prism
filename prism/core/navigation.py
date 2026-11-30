@@ -1,0 +1,192 @@
+"""Navigation over domain > source system > object (D42), for the sidebar, list pages and search.
+
+Front ends call these instead of listing every object: a domain can hold hundreds of objects across
+source systems of different shapes (file_csv, jdbc, cdc).
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from prism.core import catalog, lifecycle
+from prism.core.config import Settings
+from prism.core.ledger import Ledger
+from prism.core.spec_io import load_object_spec
+
+HEALTH_ORDER = ("failed", "schema_change", "draft", "healthy", "never_run")
+SEARCH_LIMIT = 25
+
+
+def system_health(objects: list[dict[str, Any]]) -> str:
+    """Worst object health in a system; a system where nothing ran yet is never_run."""
+    seen = {o["health"] for o in objects}
+    for health in HEALTH_ORDER:
+        if health in seen:
+            return health
+    return "never_run"
+
+
+def _last_run(objects: list[dict[str, Any]]) -> dict[str, Any] | None:
+    runs = [o["last_run"] for o in objects if o["last_run"]]
+    return max(runs, key=lambda r: r.get("started") or "") if runs else None
+
+
+def _system_card(system: dict[str, Any], objects: list[dict[str, Any]]) -> dict[str, Any]:
+    return {
+        **system,
+        "object_count": len(objects),
+        "health": system_health(objects),
+        "last_run": _last_run(objects),
+        "failed": sum(1 for o in objects if o["health"] == "failed"),
+        "schema_changes": sum(o["open_alerts"] for o in objects),
+        "open_drafts": sum(1 for o in objects if o["open_draft"]),
+        "groups": sorted({o["group"] for o in objects if o["group"]}),
+        "freshness_tiers": sorted({o["freshness_tier"] for o in objects}),
+    }
+
+
+def needs_attention(settings: Settings, domain: str, objects: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Failed runs, failed tests, waiting schema changes and drafts to review, worst first."""
+    items: list[dict[str, Any]] = []
+    for o in objects:
+        base = {"object": o["object"], "system": o["system"]}
+        status = (o["last_run"] or {}).get("status")
+        if status in catalog.FAILED_STATUSES:
+            items.append({**base, "kind": "run_failed", "severity": "bad",
+                          "message": (o["last_run"] or {}).get("message") or "The last run failed",
+                          "time": (o["last_run"] or {}).get("finished")})
+        elif o["tests"]["failed"]:
+            items.append({**base, "kind": "tests_failed", "severity": "bad",
+                          "message": f"{o['tests']['failed']} test(s) failed in the latest tested run",
+                          "time": (o["last_run"] or {}).get("finished")})
+        if o["open_alerts"]:
+            items.append({**base, "kind": "schema_change", "severity": "warn",
+                          "message": f"{o['open_alerts']} schema change(s) waiting for a spec decision",
+                          "time": (o["last_run"] or {}).get("finished")})
+    known = {o["object"] for o in objects}
+    systems = {o["object"]: o["system"] for o in objects}
+    for d in lifecycle.list_drafts(settings, domain, open_only=True):
+        new = d["object"] not in known
+        items.append({
+            "object": d["object"], "system": systems.get(d["object"]) or (d.get("spec") or {}).get(
+                "source", {}).get("system"),
+            "kind": "draft", "severity": "warn" if d["status"] == "draft" else "info", "draft_id": d["id"],
+            "new_object": new,
+            "message": ("New object waiting for review" if new else "Spec draft waiting for review")
+            if d["status"] == "draft" else "Approved draft waiting to be published",
+            "time": d.get("updated"),
+        })
+    rank = {"bad": 0, "warn": 1, "info": 2}
+    return sorted(items, key=lambda i: (rank[i["severity"]], -_ts(i.get("time"))))
+
+
+def _ts(value: str | None) -> float:
+    from datetime import datetime
+
+    try:
+        return datetime.fromisoformat(value).timestamp() if value else 0.0
+    except ValueError:
+        return 0.0
+
+
+def domain_page(settings: Settings, domain: str) -> dict[str, Any]:
+    """Everything the domain page and sidebar need: KPIs, source system cards, needs attention."""
+    spec = catalog.load_domain(settings, domain)
+    objects = catalog.object_summaries(settings, domain)
+    by_system: dict[str, list[dict[str, Any]]] = {}
+    for o in objects:
+        by_system.setdefault(o["system"], []).append(o)
+    systems = [_system_card(s.model_dump(mode="json"), by_system.get(s.name, [])) for s in spec.source_systems]
+    attention = needs_attention(settings, domain, objects)
+    kpis = {
+        "objects": len(objects),
+        "healthy": sum(1 for o in objects if o["health"] == "healthy"),
+        "failed": sum(1 for o in objects if o["health"] == "failed"),
+        "never_run": sum(1 for o in objects if o["health"] == "never_run"),
+        "schema_changes": sum(o["open_alerts"] for o in objects),
+        "open_drafts": sum(1 for i in attention if i["kind"] == "draft"),
+        "base_rows": sum(o["base_rows"] for o in objects),
+    }
+    return {**spec.model_dump(mode="json"), "kpis": kpis, "systems": systems, "needs_attention": attention}
+
+
+def sidebar(settings: Settings, domain: str) -> dict[str, Any]:
+    """The sidebar's source systems with health dots; cheaper than the domain page (no needs-attention list)."""
+    page = domain_page(settings, domain)
+    keep = ("name", "connector", "object_count", "health")
+    return {"domain": domain, "systems": [{k: s[k] for k in keep} for s in page["systems"]]}
+
+
+def source_system_page(settings: Settings, domain: str, system: str) -> dict[str, Any]:
+    spec = catalog.load_domain(settings, domain)
+    match = next((s for s in spec.source_systems if s.name == system), None)
+    if match is None:
+        raise catalog.NotFound(f"source system {domain}.{system} not found")
+    objects = [o for o in catalog.object_summaries(settings, domain) if o["system"] == system]
+    drafts = [d for d in needs_attention(settings, domain, objects) if d["kind"] == "draft"]
+    tables = {o["table_name"]: o["object"] for o in objects}
+    runs = sorted(
+        ({**catalog._run_brief(r), "object": tables[r["table"]]} for r in Ledger(settings.warehouse).runs()
+         if r.get("table") in tables),
+        key=lambda r: r.get("started") or "", reverse=True,
+    )[:50]
+    return {
+        "domain": domain,
+        "domain_owner": spec.owner,
+        "system": _system_card(match.model_dump(mode="json"), objects),
+        "objects": objects,
+        "drafts": drafts,
+        "runs": runs,
+    }
+
+
+def search(settings: Settings, q: str, limit: int = SEARCH_LIMIT) -> list[dict[str, Any]]:
+    """Find domains, source systems, objects and columns by name or description (Ctrl+K, and later MCP).
+
+    Ranked: exact name, then name prefix, then name contains, then description contains.
+    """
+    needle = q.strip().lower()
+    if not needle:
+        return []
+    hits: list[tuple[int, int, dict[str, Any]]] = []
+
+    def score(name: str, text: str | None = None) -> int | None:
+        n = name.lower()
+        if n == needle:
+            return 0
+        if n.startswith(needle):
+            return 1
+        if needle in n:
+            return 2
+        if text and needle in text.lower():
+            return 3
+        return None
+
+    kind_rank = {"domain": 0, "system": 1, "object": 2, "column": 3}
+    for d in catalog.list_domains(settings):
+        domain = d["domain"]
+        s = score(domain, d.get("description"))
+        if s is not None:
+            hits.append((s, kind_rank["domain"], {"kind": "domain", "domain": domain, "label": domain,
+                                                   "detail": d.get("description")}))
+        for sys in d["source_systems"]:
+            s = score(sys["name"], sys.get("description"))
+            if s is not None:
+                hits.append((s, kind_rank["system"], {"kind": "system", "domain": domain, "system": sys["name"],
+                                                       "label": sys["name"], "detail": sys["connector"]}))
+        for name, path in catalog._object_paths(settings, domain).items():
+            spec = load_object_spec(path)
+            s = score(name, spec.description)
+            if s is not None:
+                hits.append((s, kind_rank["object"], {"kind": "object", "domain": domain, "system": spec.source.system,
+                                                       "object": name, "label": name,
+                                                       "detail": f"{spec.source.system} · {spec.source.connector}"}))
+            for c in spec.columns:
+                s = score(c.name, c.source)
+                if s is not None and (s < 3 or len(needle) >= 3):
+                    hits.append((s, kind_rank["column"], {"kind": "column", "domain": domain,
+                                                           "system": spec.source.system, "object": name,
+                                                           "column": c.name, "label": c.name,
+                                                           "detail": f"{name} · {c.type}"}))
+    hits.sort(key=lambda h: (h[0], h[1], h[2]["label"]))
+    return [h[2] for h in hits[:limit]]

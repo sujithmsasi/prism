@@ -1,0 +1,28 @@
+spec_version: 1
+domain: finance_accounting
+object: eft_batch_summary
+description: "Totals per payment batch (synthetic metadata)."
+owner: "domain owner"
+source:
+  system: eft_files
+  connector: file_csv
+  location: landing/finance_accounting/eft_files/batch_summary/
+  file_pattern: "batch_summary_*.csv"
+  description: "Each file is a full snapshot (load_mode full_file)."
+group: outbound
+tags:
+- full_load
+freshness_tier: end_of_day
+load_mode: full_file
+columns:
+- {name: batch_ref, source: "Batch Reference", type: string, required: true}
+- {name: currency, source: Currency, type: string, required: true}
+- {name: total_amount, source: "Total Amount", type: "decimal(18,2)", required: true}
+- {name: instruction_count, source: "Instruction Count", type: int, required: true}
+key: [batch_ref]
+base:
+  history: scd1
+  dedupe: exact_duplicates
+schema_change: stop_and_flag
+tests:
+  generated: [key_unique, key_not_null, required_not_null, types_parse, row_counts]

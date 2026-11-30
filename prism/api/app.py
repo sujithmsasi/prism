@@ -10,7 +10,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from prism.core import catalog, onboard
+from prism.core import aws_profiles, catalog, navigation, onboard, settings_store
 from prism.core.config import Settings, load_settings
 from prism.core.lifecycle import LifecycleError
 from prism.core.spec_io import json_schema
@@ -46,6 +46,22 @@ class DraftApprove(BaseModel):
     confirm_breaking: bool = False
 
 
+class LLMSettingsSave(BaseModel):
+    values: dict[str, Any]
+
+
+class ApiKeySave(BaseModel):
+    api_key: str | None = None  # empty clears it; never returned
+
+
+class LLMTest(BaseModel):
+    values: dict[str, Any] | None = None  # unsaved form values to test before saving
+
+
+class SsoLogin(BaseModel):
+    profile: str
+
+
 def _not_found(exc: catalog.NotFound) -> HTTPException:
     return HTTPException(status_code=404, detail=str(exc))
 
@@ -75,6 +91,85 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
             return catalog.domain_overview(settings, domain)
         except catalog.NotFound as exc:
             raise _not_found(exc) from exc
+
+    @app.get("/api/domains/{domain}/page")
+    def domain_page(domain: str) -> dict[str, Any]:
+        try:
+            return navigation.domain_page(settings, domain)
+        except catalog.NotFound as exc:
+            raise _not_found(exc) from exc
+
+    @app.get("/api/domains/{domain}/sidebar")
+    def domain_sidebar(domain: str) -> dict[str, Any]:
+        try:
+            return navigation.sidebar(settings, domain)
+        except catalog.NotFound as exc:
+            raise _not_found(exc) from exc
+
+    @app.get("/api/domains/{domain}/systems/{system}")
+    def source_system(domain: str, system: str) -> dict[str, Any]:
+        try:
+            return navigation.source_system_page(settings, domain, system)
+        except catalog.NotFound as exc:
+            raise _not_found(exc) from exc
+
+    @app.get("/api/search")
+    def search(q: str = "", limit: int = navigation.SEARCH_LIMIT) -> list[dict[str, Any]]:
+        return navigation.search(settings, q, max(1, min(limit, 100)))
+
+    def settings_call(request: Request, fn, *args, write: bool = True) -> dict[str, Any]:
+        if write and not settings_store.is_local_client(request.client.host if request.client else None):
+            raise HTTPException(status_code=403, detail="Settings can only be changed from this machine")
+        try:
+            return fn(settings, *args)
+        except settings_store.SettingsLocked as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except settings_store.SettingsError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.get("/api/settings/llm")
+    def llm_settings() -> dict[str, Any]:
+        return settings_store.llm_view(settings)
+
+    @app.put("/api/settings/llm")
+    def save_llm_settings(request: Request, req: LLMSettingsSave) -> dict[str, Any]:
+        return settings_call(request, settings_store.save_llm, req.values)
+
+    @app.delete("/api/settings/llm/{field}")
+    def reset_llm_setting(request: Request, field: str) -> dict[str, Any]:
+        return settings_call(request, settings_store.reset_field, field)
+
+    @app.put("/api/settings/llm/api-key")
+    def save_api_key(request: Request, req: ApiKeySave) -> dict[str, Any]:
+        return settings_call(request, settings_store.set_api_key, req.api_key)
+
+    @app.get("/api/settings/llm/status")
+    def llm_status() -> dict[str, Any]:
+        return settings_store.connection_status(settings)
+
+    @app.post("/api/settings/llm/test")
+    def test_llm(request: Request, req: LLMTest) -> dict[str, Any]:
+        return settings_call(request, settings_store.run_connection_test, req.values)
+
+    @app.get("/api/settings/llm/aws-profiles")
+    def aws_profile_list() -> dict[str, Any]:
+        return {"profiles": aws_profiles.list_profiles(), "aws_cli": aws_profiles.aws_cli() is not None,
+                "install_url": aws_profiles.AWS_CLI_INSTALL}
+
+    @app.post("/api/settings/llm/sso-login")
+    def sso_login(request: Request, req: SsoLogin) -> dict[str, Any]:
+        if not settings_store.is_local_client(request.client.host if request.client else None):
+            raise HTTPException(status_code=403, detail="SSO sign-in can only start from this machine")
+        if aws_profiles.get_profile(req.profile) is None:
+            raise HTTPException(status_code=404, detail=f"AWS profile {req.profile!r} not found")
+        return aws_profiles.start_sso_login(req.profile)
+
+    @app.get("/api/settings/llm/sso-login/{job_id}")
+    def sso_login_job(job_id: str) -> dict[str, Any]:
+        try:
+            return aws_profiles.sso_login_job(job_id)
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     @app.get("/api/objects/{domain}/{name}")
     def object_detail(domain: str, name: str) -> dict[str, Any]:
