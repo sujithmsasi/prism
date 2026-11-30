@@ -104,6 +104,11 @@ The person approved the plan's UI libraries and asked for an enterprise look. Ad
 Why: a consistent design system makes the demo read as a product, and these are the libraries the plan already chose. The Tailwind and Rollup native binaries for Windows are in `package-lock.json`, so `npm ci` works there.
 Also: engine sessions, runs and resets now take turns behind one lock, because parallel UI requests on a fresh warehouse raced to create the SQLite catalog.
 
+## D27. Spec lifecycle with a local store for the demo
+Save, approve, publish and discard work from the spec editor. Drafts are JSON files under `warehouse/_prism/drafts/`; a published version is written to `warehouse/_prism/published/<domain>/<object>/v<N>.yaml` (plus who approved it and the change label) and becomes the live spec. The repo's `specs/` file stays the baseline (version 1). One open draft per object; editing an approved draft sends it back to draft; an unchanged draft cannot be approved; a breaking change needs a confirmation tick; publishing a draft started from a schema change marks that event accepted. The approver name comes from `PRISM_APPROVER` (default "local user"). Iceberg tables gain new spec columns by schema evolution (`union_by_name`), so a re-run after publishing loads the file that was flagged.
+Why: the person needs an end-to-end demo within a day on a Windows laptop. Writing into `specs/` or committing to the person's working branch (`local_git`, D12) would change their checkout during rehearsals; the local store needs no Git or database, and "Reset local data" returns to the committed baseline.
+Revisit: week 2 moves drafts and versions into the metadata database and adds `local_git` and `github_pr` approval as the plan describes.
+
 ## Open
 - Where Spark runs (Docker or a cloud sandbox); the Spark/SDP engine follows the local engine (D19)
 - LLM provider on this machine (Anthropic API or Bedrock)

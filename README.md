@@ -52,7 +52,16 @@ python -m prism serve                 # then open http://127.0.0.1:8000
 
 macOS or Linux: `make setup web-setup web-build serve`.
 
-On the object page, pick a sample file and press Run now; try them in order (clean, re-sent, extra column, bad data) to see a load, duplicate skipping, a flagged schema change and failing tests. "Review the change in the spec editor" opens the form editor with the new column added and a live YAML diff. Reset local data clears `landing/` and `warehouse/`.
+Demo path (about five minutes):
+1. Open the domain page, then the `adyen_settlement_detail` object.
+2. Run Sample 1 (clean): it loads and reconciles; see the pipeline strip, Tests and Data.
+3. Run Sample 2 (re-sent): base skips every row as a duplicate.
+4. Run Sample 3 (extra column): stopped before staging; a schema change is flagged.
+5. Click "Review in spec editor": the new column is already added. Save draft, Approve, then Publish version 2.
+6. Click "Go to the object and run", run Sample 3 again: it loads, and Data shows `acquirer_reference`.
+7. Run Sample 4 (bad data): stopped at staging; the Tests tab lists the failing rows.
+
+"Reset local data" (the ⋯ menu) clears `landing/`, `warehouse/`, drafts and versions published from the UI, so the demo starts again from version 1.
 
 For UI development, run `python -m prism serve` in one terminal and `cd web; npm run dev` in another, then open http://localhost:5173 (Vite proxies `/api` to port 8000). UI tests: `cd web; npm test`.
 
