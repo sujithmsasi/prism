@@ -293,6 +293,10 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
         except catalog.NotFound as exc:
             raise _not_found(exc) from exc
 
+    @app.post("/api/domains/{domain}/systems/{system}/rename")
+    def rename_system(domain: str, system: str, req: RenameRequest) -> dict[str, Any]:
+        return lifecycle_call(system_renames.rename_system, domain, system, req.new_name)
+
     @app.get("/api/search")
     def search(q: str = "", limit: int = navigation.SEARCH_LIMIT) -> list[dict[str, Any]]:
         return navigation.search(settings, q, max(1, min(limit, 100)))

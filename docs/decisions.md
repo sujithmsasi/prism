@@ -280,6 +280,14 @@ Why: removing a spec or local data after a Spark run left state that failed runs
 `python -m prism serve` takes its port from `--port`, else `PRISM_PORT` in the environment or `.env`, else 8000; the host likewise from `--host` or `PRISM_HOST`. Vite's dev proxy follows `PRISM_PORT`.
 Why: another app on the organisation laptop already uses port 8000.
 
+## D74. No base table unless the spec says so
+`base.enabled` now defaults to false. The seeded repo specs say `enabled: true` (the seed generator writes it), so they keep their base table; an object onboarded from the UI before D71, whose published spec has no flag, now ends at the datalake like a new one. The spec editor shows the base settings only when "Also keep a 1:1 base table" is ticked. "Delete object" is also on the spec editor, beside Discard draft, for objects the UI can delete.
+Why: objects onboarded before D71 still showed a Base card and loaded base.
+
+## D75. Rename a source system added from the UI
+"Rename system" on a source system page (`POST /api/domains/{domain}/systems/{system}/rename`) renames a system added from the UI or belonging to a domain created in the UI, and moves what carries its name: the system entry and landing location, its objects' published specs and drafts (`source.system`), landing folders, local tables (the table name holds the system), loaded-file records and runs, the run-control key (the object id and run history stay) and jdbc watermarks. The connection setting in `.env` keeps its name, so runs work at once. The local Hadoop catalog cannot rename Spark tables: they are dropped with their Spark load state and rebuilt by the next Spark run. Repo systems, and systems whose objects are in `specs/`, are renamed in a pull request; the page says so.
+Why: the person asked to rename source systems from the UI, like objects (D45).
+
 ## Open
 - Where Spark runs: locally in-process (D64); Glue or EMR Serverless for AWS (D47). CLAUDE.md's engine line still names SDP; D63 and D64 chose our own runner on MERGE
 - LLM provider: config chooses (D29); `anthropic` on the personal machine, `bedrock` on the organisation laptop

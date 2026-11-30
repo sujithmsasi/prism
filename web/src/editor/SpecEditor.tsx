@@ -47,6 +47,8 @@ export function SpecEditor({ domain, object, event }: Props) {
   const [confirmBreaking, setConfirmBreaking] = useState(false);
   const [side, setSide] = useState<"yaml" | "diff">("yaml");
   const [renameCheck, setRenameCheck] = useState<RenameCheck | undefined>(undefined);
+  const [deleteCheck, setDeleteCheck] = useState<RenameCheck | undefined>(undefined);
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const [renaming, setRenaming] = useState(false);
 
   const adopt = (d: Draft) => {
@@ -73,6 +75,7 @@ export function SpecEditor({ domain, object, event }: Props) {
         setPublished(detail ? { spec: detail.spec, yaml: detail.yaml } : { spec: null, yaml: "" });
         // An object not published yet has only its draft, which can always be renamed.
         setRenameCheck(detail ? detail.rename : { allowed: true, reason: null });
+        setDeleteCheck(detail ? detail.delete : { allowed: true, reason: null });
         adopt(d);
         setFromEvent(ev);
         if (ev) setSide("diff");
@@ -192,10 +195,48 @@ export function SpecEditor({ domain, object, event }: Props) {
                 <Trash2 /> Discard draft
               </Button>
             )}
+            {deleteCheck?.allowed && (
+              <Button variant="outline" className="text-danger" onClick={() => setConfirmDelete(true)} disabled={busy !== null}>
+                <Trash2 /> Delete object
+              </Button>
+            )}
             {primary}
           </>
         }
       />
+
+      {confirmDelete && (
+        <Callout
+          tone="bad"
+          icon={<Trash2 />}
+          title={`Delete ${object}?`}
+          action={
+            <div className="flex gap-2">
+              <Button variant="outline" size="sm" onClick={() => setConfirmDelete(false)}>
+                Cancel
+              </Button>
+              <Button
+                variant="destructive"
+                size="sm"
+                disabled={busy !== null}
+                onClick={() =>
+                  act("delete", async () => {
+                    await api.deleteObject(domain, object);
+                    await queryClient.invalidateQueries();
+                    window.location.hash = draft.source.system ? href.system(domain, draft.source.system) : href.domain(domain);
+                    return record;
+                  })
+                }
+              >
+                {busy === "delete" ? "Deleting…" : "Delete object"}
+              </Button>
+            </div>
+          }
+        >
+          Removes the spec, its drafts and versions, its tables on the local and Spark engines, its run records and load
+          state. Landed files are kept.
+        </Callout>
+      )}
 
       <LifecycleSteps status={record.status} dirty={dirty} record={record} />
 
@@ -603,12 +644,12 @@ export function SpecEditor({ domain, object, event }: Props) {
               <label className="inline-flex cursor-pointer items-center gap-2 text-sm">
                 <Checkbox
                   aria-label="Also keep a 1:1 base table"
-                  checked={draft.base.enabled !== false}
+                  checked={draft.base.enabled === true}
                   onChange={(e) => set({ ...draft, base: { ...draft.base, enabled: e.target.checked } })}
                 />
                 Also keep a 1:1 base table
               </label>
-              {draft.base.enabled !== false && (
+              {draft.base.enabled === true && (
                 <div className="mt-3 grid gap-4 sm:grid-cols-2">
                   <Field label="History" errors={errorsAt(errors, ["base", "history"])}>
                     <NativeSelect value={draft.base.history} onChange={(e) => set({ ...draft, base: { ...draft.base, history: e.target.value } })}>

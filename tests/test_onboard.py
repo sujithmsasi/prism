@@ -5,6 +5,7 @@ from data.synthetic.payouts import write_payouts
 from prism.api.app import create_app
 from prism.core import catalog, onboard
 from prism.core.lifecycle import LifecycleError
+from prism.core.spec import ObjectSpec
 
 D = "finance_accounting"
 
@@ -98,3 +99,11 @@ def test_onboard_api(client):
     assert draft["status"] == "draft" and draft["live_yaml"] == "" and draft["yaml"]
     assert client.post("/api/onboard", json=dict(body, object="Bad Name")).status_code == 409
     assert client.get("/api/samples/000000000000/profile").status_code == 404
+
+
+def test_a_spec_without_the_base_flag_ends_at_the_datalake(spec):
+    """Objects onboarded before base.enabled existed have no flag: they keep no base table (D74)."""
+    data = spec.model_dump(mode="json")
+    data["base"].pop("enabled")
+    assert ObjectSpec.model_validate(data).base.enabled is False
+    assert spec.base.enabled is True  # the seeded repo specs say so explicitly

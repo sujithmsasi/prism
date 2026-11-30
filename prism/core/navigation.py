@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from prism.core import catalog, lifecycle
+from prism.core import catalog, lifecycle, system_renames
 from prism.core.config import Settings
 from prism.core.ledger import Ledger
 
@@ -136,6 +136,7 @@ def source_system_page(settings: Settings, domain: str, system: str) -> dict[str
         "objects": objects,
         "drafts": drafts,
         "runs": runs,
+        "rename": system_renames.rename_check(settings, domain, system),
     }
 
 

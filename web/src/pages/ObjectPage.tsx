@@ -152,9 +152,9 @@ export function ObjectPage({ domain, object, tab }: { domain: string; object: st
             <Meta icon={<Plug />} label="Source">{summary.system} · {summary.connector}</Meta>
             <Meta icon={<Timer />} label="Tier">{humanize(summary.freshness_tier)}</Meta>
             <Meta icon={<Layers />} label="Load">{humanize(summary.load_mode)}</Meta>
-            {summary.base_enabled !== false && <Meta icon={<History />} label="Base history">{summary.history.toUpperCase()}</Meta>}
+            {summary.base_enabled === true && <Meta icon={<History />} label="Base history">{summary.history.toUpperCase()}</Meta>}
             <Meta icon={<Table2 />} label="Table">
-              <Mono className="text-xs">{summary.base_enabled !== false ? "base" : "datalake"}.{summary.table_name}</Mono>
+              <Mono className="text-xs">{summary.base_enabled === true ? "base" : "datalake"}.{summary.table_name}</Mono>
             </Meta>
           </>
         }
@@ -396,7 +396,7 @@ export function ObjectPage({ domain, object, tab }: { domain: string; object: st
         </Callout>
       )}
 
-      <PipelineStrip run={stripRun} withBase={summary.base_enabled !== false} />
+      <PipelineStrip run={stripRun} withBase={summary.base_enabled === true} />
 
       <Tabs value={active} onValueChange={(t) => (window.location.hash = href.object(domain, object, t))}>
         <TabsList>
@@ -568,7 +568,7 @@ function SpecTab({ spec, yaml, versions }: { spec: ObjectSpec; yaml: string; ver
               {spec.key_description && <p className="text-xs text-muted-foreground">{spec.key_description}</p>}
               <div className="flex gap-2">
                 <Badge tone="outline">Datalake {(spec.datalake?.history ?? "scd2") === "scd2" ? "SCD2" : "append only"}</Badge>
-                {spec.base.enabled !== false ? (
+                {spec.base.enabled === true ? (
                   <>
                     <Badge tone="outline">Base {spec.base.history.toUpperCase()}</Badge>
                     <Badge tone="outline">Dedupe {humanize(spec.base.dedupe)}</Badge>

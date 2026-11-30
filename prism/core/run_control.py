@@ -169,6 +169,20 @@ class RunControl:
             db.execute("INSERT OR IGNORE INTO staging_rejected VALUES (?, ?, ?, ?)",
                        (object_id, engine, snapshot_id, batch_id))
 
+    def rename_key(self, old_key: str, new_key: str) -> None:
+        """A source system was renamed (D75): the object keeps its id and run history under its new key. Spark
+        load state is cleared because the Spark tables were dropped."""
+        with self._db() as db:
+            row = db.execute("SELECT object_id FROM object_registry WHERE object_key = ?", (old_key,)).fetchone()
+            if row is None or db.execute("SELECT 1 FROM object_registry WHERE object_key = ?", (new_key,)).fetchone():
+                return
+            db.execute("UPDATE object_registry SET object_key = ?, updated_at = ? WHERE object_id = ?",
+                       (new_key, _now(), row["object_id"]))
+            db.execute("UPDATE run_control SET object_key = ? WHERE object_id = ?", (new_key, row["object_id"]))
+            db.execute("DELETE FROM load_state WHERE object_id = ? AND engine = 'spark_iceberg'", (row["object_id"],))
+            db.execute("DELETE FROM staging_rejected WHERE object_id = ? AND engine = 'spark_iceberg'",
+                       (row["object_id"],))
+
     def forget_object(self, key: str) -> None:
         """An object was deleted (D72): drop its load state and rejected snapshots, so an object onboarded again
         under the same name starts clean. The registry row and run history stay (object ids are never reused)."""

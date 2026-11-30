@@ -53,6 +53,11 @@ class Ledger:
             (self.dir / name).write_text("".join(json.dumps(r, default=str) + "\n" for r in records),
                                          encoding="utf-8")
 
+    def forget_spark_files(self, table: str) -> None:
+        """The Spark engine's loaded-file records of a table whose Spark tables were dropped (D75)."""
+        loaded = {k: v for k, v in self._loaded().items() if k.split(":", 1)[0] != f"spark/{table}"}
+        self.loaded_path.write_text(json.dumps(loaded, indent=2, default=str), encoding="utf-8")
+
     def _append(self, name: str, record: dict[str, Any]) -> None:
         with (self.dir / name).open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(record, default=str) + "\n")
