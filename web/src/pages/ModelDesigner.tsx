@@ -2,11 +2,15 @@ import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
+  AlignLeft,
+  ArrowLeft,
+  ArrowRight,
+  Check,
+  Table2,
   Bot,
   CheckCircle2,
   Code2,
   Database,
-  Eye,
   FlaskConical,
   Play,
   Plus,
@@ -27,6 +31,7 @@ import {
   type ModelRule,
   type ModelSpec,
   type ModelTestResult,
+  type OutputColumn,
   type PickableInput,
   type TargetColumn,
 } from "@/api";
@@ -347,7 +352,21 @@ function SqlEditor({ spec, setSpec, columnsOf }: { spec: ModelSpec; setSpec: (s:
           placeholder={"SELECT ...\nFROM <alias>\nLEFT JOIN <alias> ON ..."}
           aria-label="Model SQL"
         />
-        <p className="text-xs text-muted-foreground">One SELECT. Each input's alias is its table name. Keep to portable SQL so Spark can run it later.</p>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="text-xs text-muted-foreground">One SELECT. Each input's alias is its table name. Keep to portable SQL so Spark can run it later.</p>
+          {sqlSpec && (
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={async () => {
+                const { sql } = await api.formatSql(spec.build.sql ?? "");
+                setSpec({ ...spec, build: { mode: "sql", sql, mapping: null } });
+              }}
+            >
+              <AlignLeft /> Format SQL
+            </Button>
+          )}
+        </div>
       </div>
       <div className="max-h-96 overflow-auto rounded-lg border p-3 text-xs">
         <div className="mb-2 font-medium">Tables</div>
@@ -501,7 +520,117 @@ function RulesEditor({ spec, setSpec }: { spec: ModelSpec; setSpec: (s: ModelSpe
   );
 }
 
-// The page ----------------------------------------------------------------------------------------
+// The wizard --------------------------------------------------------------------------------------
+
+export const WIZARD_STEPS = [
+  { id: "target", title: "Target", hint: "Name and layer" },
+  { id: "inputs", title: "Inputs", hint: "Pick catalog objects" },
+  { id: "build", title: "Build", hint: "Visual, SQL or agent" },
+  { id: "verify", title: "Verify", hint: "Key, tests and data" },
+  { id: "publish", title: "Review and publish", hint: "Columns, publish, run" },
+] as const;
+
+function Stepper({ current, reachable, onGo }: { current: number; reachable: (i: number) => boolean; onGo: (i: number) => void }) {
+  return (
+    <ol className="grid grid-cols-2 gap-2 sm:grid-cols-5" aria-label="Wizard steps">
+      {WIZARD_STEPS.map((s, i) => {
+        const done = i < current;
+        const active = i === current;
+        return (
+          <li key={s.id}>
+            <button
+              type="button"
+              onClick={() => onGo(i)}
+              disabled={!reachable(i)}
+              aria-current={active ? "step" : undefined}
+              className={cn(
+                "flex w-full items-center gap-2.5 rounded-lg border px-3 py-2 text-left transition-colors disabled:cursor-not-allowed disabled:opacity-50",
+                active ? "border-primary bg-info-soft" : "bg-card hover:bg-accent/60",
+              )}
+            >
+              <span
+                className={cn(
+                  "grid size-6 shrink-0 place-items-center rounded-full text-xs font-semibold",
+                  active ? "bg-primary text-primary-foreground" : done ? "bg-success text-white" : "bg-muted text-muted-foreground",
+                )}
+              >
+                {done ? <Check className="size-3.5" /> : i + 1}
+              </span>
+              <span className="min-w-0">
+                <span className="block truncate text-sm font-medium">{s.title}</span>
+                <span className="block truncate text-xs text-muted-foreground">{s.hint}</span>
+              </span>
+            </button>
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
+/** A plain modal: no dialog dependency. Escape or the backdrop closes it. */
+export function Modal({ title, onClose, children }: { title: ReactNode; onClose: () => void; children: ReactNode }) {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-label={typeof title === "string" ? title : "Details"}>
+      <div className="absolute inset-0 bg-black/50" onClick={onClose} />
+      <div className="relative flex max-h-[90vh] w-full max-w-6xl flex-col rounded-xl border bg-background shadow-2xl">
+        <div className="flex items-center justify-between gap-3 border-b px-5 py-3">
+          <div className="text-base font-semibold">{title}</div>
+          <Button size="icon" variant="ghost" onClick={onClose} aria-label="Close"><X /></Button>
+        </div>
+        <div className="min-h-0 flex-1 overflow-auto p-5">{children}</div>
+      </div>
+    </div>
+  );
+}
+
+function Summary({ label, value, tone }: { label: string; value: ReactNode; tone?: "good" | "bad" | "warn" }) {
+  return (
+    <div className="rounded-lg border bg-card px-3 py-2">
+      <div className="text-xs text-muted-foreground">{label}</div>
+      <div className={cn("text-lg font-semibold tabular-nums", tone === "good" && "text-success", tone === "bad" && "text-danger", tone === "warn" && "text-warning")}>
+        {value}
+      </div>
+    </div>
+  );
+}
+
+function TargetColumnsTable({ columns, keyCols }: { columns: OutputColumn[]; keyCols: string[] }) {
+  if (!columns.length) return <p className="text-sm text-muted-foreground">Run the verification step to see the target columns.</p>;
+  return (
+    <div className="max-h-80 overflow-auto rounded-lg border">
+      <table className="w-full text-sm">
+        <thead className="sticky top-0 bg-muted text-xs text-muted-foreground">
+          <tr>
+            <th className="px-3 py-1.5 text-left font-medium">Column</th>
+            <th className="px-3 py-1.5 text-left font-medium">Type</th>
+            <th className="px-3 py-1.5 text-left font-medium">Description</th>
+          </tr>
+        </thead>
+        <tbody>
+          {columns.map((c) => (
+            <tr key={c.name} className="border-t">
+              <td className="px-3 py-1.5">
+                <Mono>{c.name}</Mono> {keyCols.includes(c.name) && <Badge tone="info" className="ml-1">key</Badge>}
+              </td>
+              <td className="px-3 py-1.5"><Mono className="text-xs text-muted-foreground">{c.type}</Mono></td>
+              <td className="px-3 py-1.5 text-xs text-muted-foreground">{c.description ?? ""}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function SqlBlock({ sql }: { sql: string }) {
+  return <pre className="max-h-96 overflow-auto rounded-md bg-muted p-3 font-mono text-xs leading-5">{sql}</pre>;
+}
 
 export function ModelDesigner({ domain, model }: { domain: string; model: string }) {
   const isNew = model === "new";
@@ -510,16 +639,20 @@ export function ModelDesigner({ domain, model }: { domain: string; model: string
   const inputs = useModelInputs(domain);
   const [spec, setSpecState] = useState<ModelSpec | null>(isNew ? emptySpec(domain) : null);
   const [dirty, setDirty] = useState(false);
+  const [step, setStep] = useState(0);
   const [tab, setTab] = useState("visual");
   const [preview, setPreview] = useState<ModelPreview | null>(null);
+  const [previewOf, setPreviewOf] = useState<string>("");
   const [keyText, setKeyText] = useState("");
   const [notes, setNotes] = useState<string[]>([]);
+  const [modal, setModal] = useState<"data" | "sql" | "table" | null>(null);
   const [message, setMessage] = useState<{ tone: "good" | "bad"; text: string } | null>(null);
 
   useEffect(() => {
     if (detail.data && !spec) {
       setSpecState(detail.data.spec);
       setTab(detail.data.spec.build.mode === "sql" ? "sql" : "visual");
+      setStep(WIZARD_STEPS.length - 1); // an existing model opens on its review
     }
   }, [detail.data, spec]);
   useEffect(() => {
@@ -533,29 +666,33 @@ export function ModelDesigner({ domain, model }: { domain: string; model: string
   const picks = useMemo(() => [...(inputs.data?.objects ?? []), ...(inputs.data?.models ?? [])], [inputs.data]);
   const pickOf = (ref: string) => picks.find((p) => p.ref === ref);
   const columnsOf = (ref: string) => {
-    const fromPreview = preview?.inputs?.find((i) => i.ref === ref)?.columns;
     const fromCatalog = pickOf(ref)?.columns.map((c) => c.name) ?? [];
-    return fromCatalog.length ? fromCatalog : (fromPreview ?? []);
+    return fromCatalog.length ? fromCatalog : (preview?.inputs?.find((i) => i.ref === ref)?.columns ?? []);
   };
   const refresh = () => qc.invalidateQueries({ queryKey: ["models", domain] });
 
-  const runPreview = useMutation({ mutationFn: (s: ModelSpec) => api.previewModel(domain, s), onSuccess: setPreview });
+  const runPreview = useMutation({
+    mutationFn: (s: ModelSpec) => api.previewModel(domain, s),
+    onSuccess: (r, s) => {
+      setPreview(r);
+      setPreviewOf(JSON.stringify(s));
+    },
+  });
   const suggest = useMutation({
     mutationFn: () => api.suggestModel(domain, { model: spec?.model || "new_model", layer: spec?.layer ?? "base", inputs: spec?.inputs ?? [] }),
     onSuccess: (r) => {
       if (!spec) return;
-      const next = { ...r.spec, model: spec.model, description: spec.description || r.spec.description, tests: { ...r.spec.tests, business: spec.tests.business } };
-      setSpec(next);
+      setSpec({ ...r.spec, model: spec.model, owner: spec.owner, description: spec.description || r.spec.description, tests: { ...r.spec.tests, business: spec.tests.business } });
       setNotes(r.notes);
       setTab("visual");
-      runPreview.mutate(next);
     },
   });
   const save = useMutation({
     mutationFn: (s: ModelSpec) => api.saveModel(domain, s.model, s),
     onSuccess: (d) => {
       setDirty(false);
-      setMessage({ tone: "good", text: "Draft saved." });
+      setSpecState(d.spec);
+      setMessage(d.build_error ? { tone: "bad", text: `Draft saved, but it does not build yet: ${d.build_error}` } : { tone: "good", text: "Draft saved." });
       refresh();
       if (isNew) window.location.hash = href.model(domain, d.spec.model);
     },
@@ -563,8 +700,9 @@ export function ModelDesigner({ domain, model }: { domain: string; model: string
   });
   const publish = useMutation({
     mutationFn: () => api.publishModel(domain, model),
-    onSuccess: () => {
-      setMessage({ tone: "good", text: "Published. Run it to build the table." });
+    onSuccess: (d) => {
+      setSpecState(d.spec);
+      setMessage({ tone: "good", text: `Published with ${d.target_columns.length} target columns. Run it to build the table.` });
       refresh();
     },
     onError: (e) => setMessage({ tone: "bad", text: (e as Error).message }),
@@ -580,12 +718,26 @@ export function ModelDesigner({ domain, model }: { domain: string; model: string
   const runs = detail.data?.runs ?? [];
   const data = useModelData(domain, model, !isNew && runs.some((r) => r.status === "passed"));
 
+  // Entering Verify or Review runs the preview for the current spec, once per change.
+  useEffect(() => {
+    if (!spec || step < 3 || !spec.inputs.length || runPreview.isPending) return;
+    if (previewOf !== JSON.stringify(spec)) runPreview.mutate(spec);
+  }, [step, spec, previewOf]); // eslint-disable-line react-hooks/exhaustive-deps
+
   if (!spec) return detail.error ? <ErrorState error={detail.error} /> : <PageSkeleton />;
   const status = isNew ? null : detail.data?.status;
   const validName = /^[a-z][a-z0-9_]*$/.test(spec.model);
+  const ready = [validName, spec.inputs.length > 0, true, true, true];
+  const reachable = (i: number) => ready.slice(0, i).every(Boolean);
+  const tests = preview?.tests ?? [];
+  const failing = tests.filter((t) => t.status === "failed" || t.status === "error").length;
+  const warned = tests.filter((t) => t.status === "warned").length;
+  const targets = (dirty ? preview?.target_columns : undefined) ?? (spec.columns?.length ? spec.columns : undefined)
+    ?? preview?.target_columns ?? detail.data?.target_columns ?? [];
+  const current = WIZARD_STEPS[step];
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       <PageHeader
         eyebrow={`${spec.layer} model`}
         title={
@@ -595,32 +747,22 @@ export function ModelDesigner({ domain, model }: { domain: string; model: string
             {dirty && <Badge tone="warn">Unsaved changes</Badge>}
           </>
         }
-        description={spec.description || "Pick the inputs, define the build, preview on the objects' test data, then save, publish and run locally."}
+        description={spec.description || undefined}
         actions={
-          <>
-            <Button variant="outline" onClick={() => runPreview.mutate(spec)} disabled={runPreview.isPending || !spec.inputs.length}>
-              <Eye /> {runPreview.isPending ? "Previewing…" : "Preview"}
-            </Button>
-            <Button variant="outline" onClick={() => save.mutate(spec)} disabled={save.isPending || !validName || !spec.inputs.length}>
-              <Save /> Save draft
-            </Button>
-            <Button variant="outline" onClick={() => publish.mutate()} disabled={isNew || dirty || status !== "draft" || publish.isPending}>
-              <Rocket /> Publish
-            </Button>
-            <Button onClick={() => run.mutate()} disabled={isNew || dirty || run.isPending}>
-              <Play /> {run.isPending ? "Running…" : "Run locally"}
-            </Button>
-          </>
+          <Button variant="outline" onClick={() => save.mutate(spec)} disabled={save.isPending || !validName || !spec.inputs.length}>
+            <Save /> {save.isPending ? "Saving…" : "Save draft"}
+          </Button>
         }
       />
+      <Stepper current={step} reachable={reachable} onGo={setStep} />
       {message && (
         <Callout tone={message.tone} icon={message.tone === "good" ? <CheckCircle2 /> : <XCircle />} title={message.text}
           action={<Button size="icon" variant="ghost" onClick={() => setMessage(null)} aria-label="Dismiss"><X /></Button>} />
       )}
 
-      <div className="grid gap-6 xl:grid-cols-[minmax(0,26rem)_minmax(0,1fr)]">
-        <div className="space-y-6">
-          <Step n={1} title="Target" description="The table this model builds.">
+      {current.id === "target" && (
+        <Step n={1} title="Target" description="The table this model builds.">
+          <div className="grid gap-4 md:grid-cols-2">
             <div>
               <Label>Model name</Label>
               <Input value={spec.model} onChange={(e) => setSpec({ ...spec, model: e.target.value })} disabled={!isNew} className="mt-1 font-mono" placeholder="settlement_entry" aria-label="Model name" />
@@ -639,69 +781,84 @@ export function ModelDesigner({ domain, model }: { domain: string; model: string
                 <Input value={spec.owner} onChange={(e) => setSpec({ ...spec, owner: e.target.value })} className="mt-1" aria-label="Owner" />
               </div>
             </div>
-            <div>
-              <Label>Description</Label>
-              <Textarea value={spec.description ?? ""} onChange={(e) => setSpec({ ...spec, description: e.target.value })} className="mt-1" aria-label="Description" />
+          </div>
+          <div>
+            <Label>Description</Label>
+            <Textarea value={spec.description ?? ""} onChange={(e) => setSpec({ ...spec, description: e.target.value })} className="mt-1" aria-label="Description" />
+          </div>
+        </Step>
+      )}
+
+      {current.id === "inputs" && (
+        <Step n={2} title="Inputs" description="Catalog objects from any source system, or other models. The first one sets the grain.">
+          <div className="grid gap-5 lg:grid-cols-2">
+            <div className="space-y-2">
+              <div className="text-sm font-medium">Selected ({spec.inputs.length})</div>
+              <InputTray
+                spec={spec}
+                pickOf={pickOf}
+                preview={preview}
+                onRemove={(alias) => setSpec(removeInput(spec, alias))}
+                onAlias={(i, alias) => setSpec({ ...spec, inputs: spec.inputs.map((x, j) => (j === i ? { ...x, alias } : x)) })}
+              />
             </div>
-          </Step>
+            <div className="space-y-2">
+              <div className="text-sm font-medium">Catalog</div>
+              <InputPicker picks={picks} spec={spec} onAdd={(p) => setSpec(addInput(spec, p))} />
+            </div>
+          </div>
+        </Step>
+      )}
 
-          <Step n={2} title="Inputs" description="Catalog objects, from any source system, or other models.">
-            <InputTray
-              spec={spec}
-              pickOf={pickOf}
-              preview={preview}
-              onRemove={(alias) => setSpec(removeInput(spec, alias))}
-              onAlias={(i, alias) => setSpec({ ...spec, inputs: spec.inputs.map((x, j) => (j === i ? { ...x, alias } : x)) })}
-            />
-            <InputPicker picks={picks} spec={spec} onAdd={(p) => setSpec(addInput(spec, p))} />
-          </Step>
-        </div>
+      {current.id === "build" && (
+        <Step n={3} title="Build" description="Design visually, write SQL, or let the agent draft it from a skill and a prompt.">
+          {notes.length > 0 && (
+            <Callout tone="info" icon={<Wand2 />} title="Suggested from the inputs">
+              <ul className="list-disc pl-4">{notes.map((n) => <li key={n}>{n}</li>)}</ul>
+            </Callout>
+          )}
+          <Tabs value={tab} onValueChange={setTab}>
+            <TabsList>
+              <TabsTrigger value="visual"><Workflow /> Visual</TabsTrigger>
+              <TabsTrigger value="sql"><Code2 /> SQL</TabsTrigger>
+              <TabsTrigger value="agent"><Sparkles /> Ask the agent</TabsTrigger>
+            </TabsList>
+            <TabsContent value="visual" className="pt-4">
+              <VisualBuilder spec={spec} setSpec={setSpec} columnsOf={columnsOf} onSuggest={() => suggest.mutate()} suggesting={suggest.isPending} />
+            </TabsContent>
+            <TabsContent value="sql" className="pt-4">
+              <SqlEditor spec={spec} setSpec={setSpec} columnsOf={columnsOf} />
+            </TabsContent>
+            <TabsContent value="agent" className="pt-4">
+              <AgentPanel
+                domain={domain}
+                spec={spec}
+                onApply={(r) => {
+                  const next = { ...r.spec, model: spec.model, owner: spec.owner };
+                  setSpec(next);
+                  setPreview(r.preview);
+                  setPreviewOf(JSON.stringify(next));
+                  setTab(next.build.mode === "sql" ? "sql" : "visual");
+                }}
+              />
+            </TabsContent>
+          </Tabs>
+          <ErrorState error={suggest.error} />
+        </Step>
+      )}
 
-        <div className="space-y-6">
-          <Step n={3} title="Build" description="Design visually, write SQL, or let the agent draft it from a skill and a prompt.">
-            {notes.length > 0 && (
-              <Callout tone="info" icon={<Wand2 />} title="Suggested from the inputs">
-                <ul className="list-disc pl-4">{notes.map((n) => <li key={n}>{n}</li>)}</ul>
-              </Callout>
-            )}
-            <Tabs value={tab} onValueChange={setTab}>
-              <TabsList>
-                <TabsTrigger value="visual"><Workflow /> Visual</TabsTrigger>
-                <TabsTrigger value="sql"><Code2 /> SQL</TabsTrigger>
-                <TabsTrigger value="agent"><Sparkles /> Ask the agent</TabsTrigger>
-              </TabsList>
-              <TabsContent value="visual" className="pt-4">
-                <VisualBuilder spec={spec} setSpec={setSpec} columnsOf={columnsOf} onSuggest={() => suggest.mutate()} suggesting={suggest.isPending} />
-              </TabsContent>
-              <TabsContent value="sql" className="pt-4">
-                <SqlEditor spec={spec} setSpec={setSpec} columnsOf={columnsOf} />
-              </TabsContent>
-              <TabsContent value="agent" className="pt-4">
-                <AgentPanel
-                  domain={domain}
-                  spec={spec}
-                  onApply={(r) => {
-                    const next = { ...r.spec, model: spec.model, owner: spec.owner };
-                    setSpec(next);
-                    setPreview(r.preview);
-                    setTab(next.build.mode === "sql" ? "sql" : "visual");
-                  }}
-                />
-              </TabsContent>
-            </Tabs>
-            <ErrorState error={suggest.error} />
-          </Step>
-
-          <Step
-            n={4}
-            title="Key, tests and preview"
-            description="Runs locally with DuckDB on the inputs' test data. Nothing is written."
-            actions={
-              <Button size="sm" onClick={() => runPreview.mutate(spec)} disabled={runPreview.isPending || !spec.inputs.length}>
-                <FlaskConical /> {runPreview.isPending ? "Running…" : "Preview and test"}
-              </Button>
-            }
-          >
+      {current.id === "verify" && (
+        <Step
+          n={4}
+          title="Verify"
+          description="Runs locally with DuckDB on the inputs' test data. Nothing is written."
+          actions={
+            <Button size="sm" onClick={() => runPreview.mutate(spec)} disabled={runPreview.isPending || !spec.inputs.length}>
+              <FlaskConical /> {runPreview.isPending ? "Running…" : "Run tests again"}
+            </Button>
+          }
+        >
+          <div className="grid gap-4 md:grid-cols-[1fr_2fr]">
             <div>
               <Label>Key (columns that identify a row)</Label>
               <Input
@@ -717,75 +874,133 @@ export function ModelDesigner({ domain, model }: { domain: string; model: string
               <Label>Business rules (SQL conditions every output row must meet)</Label>
               <div className="mt-1"><RulesEditor spec={spec} setSpec={setSpec} /></div>
             </div>
-            <ErrorState error={runPreview.error} />
-            {preview && <PreviewResult preview={preview} />}
-          </Step>
-
-          {!isNew && (
-            <Step n={5} title="Runs" description="Run locally rebuilds the Iceberg table from the saved spec. Failing active tests stop the write.">
-              {runs.length === 0 ? (
-                <p className="text-sm text-muted-foreground">Not run yet.</p>
-              ) : (
-                <ul className="divide-y rounded-lg border text-sm">
-                  {runs.slice(0, 5).map((r) => (
-                    <li key={r.run_id} className="flex flex-wrap items-center gap-3 px-3 py-2">
-                      <Badge tone={r.status === "passed" ? "good" : "bad"}>{r.status}</Badge>
-                      <span className="min-w-0 flex-1">{r.message}</span>
-                      <span className="text-xs text-muted-foreground">{formatTime(r.finished)} · {r.spec_status}</span>
-                    </li>
-                  ))}
-                </ul>
-              )}
-              {data.data && data.data.total > 0 && (
-                <div className="space-y-2">
-                  <div className="flex items-center gap-2 text-sm font-medium"><Database className="size-4" /> <Mono>{data.data.table}</Mono> · {data.data.total} rows</div>
-                  <DataTable columns={data.data.columns} rows={data.data.rows} systemColumns={["key_hash", "created_ts", "updated_ts"]} />
-                </div>
-              )}
-            </Step>
+          </div>
+          <ErrorState error={runPreview.error} />
+          {runPreview.isPending && !preview && <p className="text-sm text-muted-foreground">Running the model on the test data…</p>}
+          {preview && !preview.ok && <PreviewError preview={preview} />}
+          {preview?.ok && (
+            <div className="space-y-4">
+              <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+                <Summary label="Input rows" value={(preview.inputs ?? []).map((i) => i.rows).join(" + ")} />
+                <Summary label="Output rows" value={preview.row_count} />
+                <Summary label="Tests passed" value={`${tests.length - failing - warned} of ${tests.length}`} tone={failing ? "bad" : warned ? "warn" : "good"} />
+                <Summary label="Join warnings" value={preview.warnings?.length ?? 0} tone={preview.warnings?.length ? "warn" : "good"} />
+              </div>
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                {preview.inputs?.map((i) => (
+                  <span key={i.alias} className="inline-flex items-center gap-1.5 rounded-md border px-2 py-1">
+                    <Mono className="text-xs">{i.alias}</Mono> {i.rows} rows <SourceBadge source={i.source} />
+                  </span>
+                ))}
+                <span className="ml-auto flex gap-2">
+                  <Button size="sm" variant="outline" onClick={() => setModal("data")}><Table2 /> View output data</Button>
+                  <Button size="sm" variant="outline" onClick={() => setModal("sql")}><Code2 /> View SQL</Button>
+                </span>
+              </div>
+              {preview.warnings?.map((w) => (
+                <Callout key={w.kind + w.input} tone="warn" icon={<AlertTriangle />} title={w.kind === "fan_out" ? "Join multiplies rows" : "Unmatched rows"}>
+                  {w.message}
+                </Callout>
+              ))}
+              <TestsList tests={tests} />
+            </div>
           )}
-        </div>
+        </Step>
+      )}
+
+      {current.id === "publish" && (
+        <Step n={5} title="Review and publish" description="Check the target columns, save, publish, then run locally to build the Iceberg table.">
+          <div className="grid gap-3 md:grid-cols-4">
+            <Summary label="Layer" value={<span className="capitalize">{spec.layer}</span>} />
+            <Summary label="Inputs" value={spec.inputs.length} />
+            <Summary label="Built with" value={spec.build.mode === "sql" ? "SQL" : "Visual mapping"} />
+            <Summary label="Key" value={<Mono className="text-sm">{spec.key.join(", ") || "none"}</Mono>} />
+          </div>
+          <div className="space-y-2">
+            <div className="flex items-center justify-between">
+              <div className="text-sm font-medium">Target columns ({targets.length})</div>
+              <Button size="sm" variant="ghost" onClick={() => setModal("sql")}><Code2 /> View SQL</Button>
+            </div>
+            <TargetColumnsTable columns={targets} keyCols={spec.key} />
+          </div>
+          {failing > 0 && (
+            <Callout tone="bad" icon={<XCircle />} title={`${failing} test${failing > 1 ? "s" : ""} fail on the test data`}>
+              A run stops before writing while an active test fails. See the Verify step.
+            </Callout>
+          )}
+          <div className="flex flex-wrap items-center gap-2 border-t pt-4">
+            <Button variant="outline" onClick={() => save.mutate(spec)} disabled={save.isPending || !validName || !spec.inputs.length}>
+              <Save /> Save draft
+            </Button>
+            <Button variant="outline" onClick={() => publish.mutate()} disabled={isNew || dirty || status !== "draft" || publish.isPending}>
+              <Rocket /> {publish.isPending ? "Publishing…" : "Publish"}
+            </Button>
+            <Button onClick={() => run.mutate()} disabled={isNew || dirty || run.isPending}>
+              <Play /> {run.isPending ? "Running…" : "Run locally"}
+            </Button>
+            <span className="text-xs text-muted-foreground">
+              {isNew ? "Save the draft first." : dirty ? "Save your changes before publishing or running." : status === "draft" ? "Publish makes this the version that runs." : "Run builds the table from the saved spec."}
+            </span>
+          </div>
+          {!isNew && runs.length > 0 && (
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <div className="text-sm font-medium">Runs</div>
+                {data.data && data.data.total > 0 && (
+                  <Button size="sm" variant="outline" onClick={() => setModal("table")}><Database /> View {data.data.table} ({data.data.total} rows)</Button>
+                )}
+              </div>
+              <ul className="divide-y rounded-lg border text-sm">
+                {runs.slice(0, 5).map((r) => (
+                  <li key={r.run_id} className="flex flex-wrap items-center gap-3 px-3 py-2">
+                    <Badge tone={r.status === "passed" ? "good" : "bad"}>{r.status}</Badge>
+                    <span className="min-w-0 flex-1">{r.message}</span>
+                    <span className="text-xs text-muted-foreground">{formatTime(r.finished)} · {r.spec_status}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </Step>
+      )}
+
+      <div className="flex items-center justify-between">
+        <Button variant="outline" onClick={() => setStep(step - 1)} disabled={step === 0}>
+          <ArrowLeft /> Back
+        </Button>
+        {step < WIZARD_STEPS.length - 1 && (
+          <Button onClick={() => setStep(step + 1)} disabled={!ready[step]}>
+            Next: {WIZARD_STEPS[step + 1].title} <ArrowRight />
+          </Button>
+        )}
       </div>
+
+      {modal === "data" && preview?.ok && (
+        <Modal title={`Output data: first ${preview.rows?.length ?? 0} of ${preview.row_count} rows`} onClose={() => setModal(null)}>
+          <DataTable columns={(preview.columns ?? []).map((c) => c.name)} rows={preview.rows ?? []} />
+        </Modal>
+      )}
+      {modal === "sql" && (
+        <Modal title="Model SQL" onClose={() => setModal(null)}>
+          <SqlBlock sql={preview?.sql ?? detail.data?.sql ?? (spec.build.mode === "sql" ? (spec.build.sql ?? "") : "")} />
+        </Modal>
+      )}
+      {modal === "table" && data.data && (
+        <Modal title={`${data.data.table}: ${data.data.total} rows`} onClose={() => setModal(null)}>
+          <DataTable columns={data.data.columns} rows={data.data.rows} systemColumns={["key_hash", "created_ts", "updated_ts"]} />
+        </Modal>
+      )}
     </div>
   );
 }
 
-function PreviewResult({ preview }: { preview: ModelPreview }) {
-  if (!preview.ok) {
-    return (
-      <Callout tone="bad" icon={<XCircle />} title="The model does not build">
-        {preview.error}
-        {preview.errors.length > 0 && (
-          <ul className="mt-1 list-disc pl-4">{preview.errors.map((e) => <li key={e.path + e.message}><Mono>{e.path}</Mono>: {e.message}</li>)}</ul>
-        )}
-      </Callout>
-    );
-  }
+function PreviewError({ preview }: { preview: ModelPreview }) {
   return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap gap-2 text-xs">
-        {preview.inputs?.map((i) => (
-          <span key={i.alias} className="inline-flex items-center gap-1.5 rounded-md border px-2 py-1">
-            <Mono className="text-xs">{i.alias}</Mono> {i.rows} rows <SourceBadge source={i.source} />
-          </span>
-        ))}
-        <span className="inline-flex items-center gap-1.5 rounded-md border border-primary/40 bg-info-soft px-2 py-1 font-medium">
-          output {preview.row_count} rows
-        </span>
-      </div>
-      {preview.warnings?.map((w) => (
-        <Callout key={w.kind + w.input} tone="warn" icon={<AlertTriangle />} title={w.kind === "fan_out" ? "Join multiplies rows" : "Unmatched rows"}>
-          {w.message}
-        </Callout>
-      ))}
-      {preview.tests && <TestsList tests={preview.tests} />}
-      {preview.rows && preview.columns && <DataTable columns={preview.columns.map((c) => c.name)} rows={preview.rows} />}
-      {preview.sql && (
-        <details>
-          <summary className="cursor-pointer text-xs text-muted-foreground">SQL that ran</summary>
-          <pre className="mt-1 max-h-64 overflow-auto rounded-md bg-muted p-3 font-mono text-xs">{preview.sql}</pre>
-        </details>
+    <Callout tone="bad" icon={<XCircle />} title="The model does not build">
+      {preview.error}
+      {preview.errors.length > 0 && (
+        <ul className="mt-1 list-disc pl-4">{preview.errors.map((e) => <li key={e.path + e.message}><Mono>{e.path}</Mono>: {e.message}</li>)}</ul>
       )}
-    </div>
+    </Callout>
   );
 }

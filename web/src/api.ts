@@ -517,6 +517,12 @@ export interface ModelRule {
   status: "active" | "to_confirm";
 }
 
+export interface OutputColumn {
+  name: string;
+  type: string;
+  description?: string | null;
+}
+
 export interface ModelSpec {
   spec_version?: number;
   domain: string;
@@ -529,6 +535,7 @@ export interface ModelSpec {
   key: string[];
   history?: string;
   tests: { generated: string[]; business: ModelRule[] };
+  columns?: OutputColumn[];
   agent?: { skill?: string | null; prompt?: string | null; requirements: string[]; rationale: string[] } | null;
 }
 
@@ -563,6 +570,8 @@ export interface ModelDetail {
   sql: string;
   runs: ModelRun[];
   has_published: boolean;
+  target_columns: OutputColumn[];
+  build_error: string | null;
 }
 
 export interface PickableInput {
@@ -599,6 +608,7 @@ export interface ModelPreview {
   sql?: string;
   inputs?: { alias: string; ref: string; kind: string; rows: number; source: string; columns: string[] }[];
   columns?: { name: string; type: string }[];
+  target_columns?: OutputColumn[];
   rows?: Record<string, unknown>[];
   row_count?: number;
   warnings?: { kind: string; input: string; message: string }[];
@@ -661,6 +671,8 @@ export const api = {
     request<ModelRun>(`/api/domains/${domain}/models/${model}/run`, { method: "POST" }),
   modelData: (domain: string, model: string) =>
     request<Omit<DataPreview, "layer">>(`/api/domains/${domain}/models/${model}/data`),
+  formatSql: (sql: string) =>
+    request<{ sql: string }>("/api/models/format-sql", { method: "POST", body: JSON.stringify({ sql }) }),
   previewModel: (domain: string, spec: ModelSpec) =>
     request<ModelPreview>(`/api/domains/${domain}/models/preview`, { method: "POST", body: JSON.stringify({ spec }) }),
   suggestModel: (domain: string, body: { model: string; layer: string; inputs: Partial<ModelInput>[] }) =>

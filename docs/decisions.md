@@ -193,6 +193,11 @@ Why: real SQL with no server; the same plain SQL can run on Spark later, where i
 A skill is a markdown file in `prism/core/model_skills/` (front matter: name, title, layers, description; body: instructions). Four ship: conform and join, latest record per key, reconcile two sources, master golden record. The agent gets the skill, the person's prompt, and the inputs' columns, keys, descriptions and five synthetic rows; it replies with requirements, SQL, key, description, rules and rationale. Core previews the SQL and sends errors back (at most three tries); rules arrive as `to_confirm`. Without an LLM connection the page shows the rule-based suggestion (join on matching key or id columns, then key stems such as `gross_currency` to `currency_code`) with a notice.
 Why: the person wanted a skill picker and a prompt box; files keep skills reviewable and easy to add.
 
+## D53. The model designer is a five-step wizard; model specs carry their target columns
+The Models page was one crowded screen. The designer is now a wizard: Target, Inputs, Build (Visual, SQL, Ask the agent), Verify (key, business rules, row counts, join warnings and test results on one step, with the output data and the SQL in a popup), and Review and publish (target columns, Save draft, Publish, Run locally, runs and the built table in a popup). A new model starts at Target; an existing one opens on its review and any step can be reopened from the stepper.
+Model specs gain `columns` (name, type, description), filled by core from the build on every save and publish, with descriptions from the mapping or the input column of the same name. Publishing refuses a model that does not build, so a published model always lists its target columns; repo examples without them show columns worked out from the build. SQL models previously listed no target columns anywhere, which is the bug the person saw.
+Model SQL is formatted with `sqlglot` (pure Python, new dependency) for display, after "Edit as SQL", for the agent's SQL and with a "Format SQL" button; SQL that does not parse is shown as written.
+
 ## Open
 - Where Spark runs (Docker or a cloud sandbox); the Spark/SDP engine follows the local engine (D19)
 - LLM provider: config chooses (D29); `anthropic` on the personal machine, `bedrock` on the organisation laptop
