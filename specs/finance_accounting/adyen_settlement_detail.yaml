@@ -1,0 +1,48 @@
+# Adyen Settlement details report, one row per journal entry.
+# Format: https://docs.adyen.com/reporting/settlement-reconciliation/transaction-level/settlement-details-report
+spec_version: 1
+domain: finance_accounting
+object: adyen_settlement_detail
+owner: "<domain owner>"
+source:
+  system: adyen
+  connector: file_csv
+  location: landing/finance_accounting/adyen/settlement_detail/
+  file_pattern: "settlement_detail_report_batch_*.csv"
+freshness_tier: end_of_day
+load_mode: incremental_file          # each new file is a delta
+columns:
+  - {name: company_account,  source: "Company Account",   type: string}
+  - {name: merchant_account, source: "Merchant Account",  type: string, required: true}
+  - {name: psp_reference,    source: "Psp Reference",     type: string}
+  - {name: merchant_reference, source: "Merchant Reference", type: string}
+  - {name: payment_method,   source: "Payment Method",    type: string}
+  - {name: creation_ts,      source: "Creation Date",     type: timestamp}
+  - {name: time_zone,        source: "TimeZone",          type: string}
+  - {name: journal_type,     source: "Type",              type: string, required: true}
+  - {name: modification_reference, source: "Modification Reference", type: string}
+  - {name: gross_currency,   source: "Gross Currency",    type: string, pattern: "^[A-Z]{3}$"}
+  - {name: gross_debit,      source: "Gross Debit (GC)",  type: "decimal(18,2)"}
+  - {name: gross_credit,     source: "Gross Credit (GC)", type: "decimal(18,2)"}
+  - {name: exchange_rate,    source: "Exchange Rate",     type: "decimal(18,8)"}
+  - {name: net_currency,     source: "Net Currency",      type: string, pattern: "^[A-Z]{3}$"}
+  - {name: net_debit,        source: "Net Debit (NC)",    type: "decimal(18,2)"}
+  - {name: net_credit,       source: "Net Credit (NC)",   type: "decimal(18,2)"}
+  - {name: commission,       source: "Commission (NC)",   type: "decimal(18,2)"}
+  - {name: markup,           source: "Markup (NC)",       type: "decimal(18,2)"}
+  - {name: scheme_fees,      source: "Scheme Fees (NC)",  type: "decimal(18,2)"}
+  - {name: interchange,      source: "Interchange (NC)",  type: "decimal(18,2)"}
+  - {name: payment_method_variant, source: "Payment Method Variant", type: string}
+  - {name: modification_merchant_reference, source: "Modification Merchant Reference", type: string}
+  - {name: batch_number,     source: "Batch Number",      type: int, required: true}
+# Fee and MerchantPayout rows have no PSP reference; nulls are hashed as blanks. Confirm on a realistic sample.
+key: [merchant_account, batch_number, journal_type, psp_reference, modification_reference]
+base:
+  history: scd1                      # scd2 available
+  dedupe: exact_duplicates
+schema_change: stop_and_flag
+tests:
+  generated: [key_unique, key_not_null, types_parse, row_counts]
+  business:
+    - name: batch_balances_to_payout   # confirm on a realistic sample
+      rule: per batch, net credits minus net debits of all entries except MerchantPayout equal the MerchantPayout net debit

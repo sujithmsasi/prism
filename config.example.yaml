@@ -1,0 +1,21 @@
+# Copy to config.yaml (gitignored) and fill in locally. Never commit real values.
+paths:
+  landing: ./landing
+  warehouse: ./warehouse                 # s3://<bucket>/<prefix> in a cloud environment
+metadata_db_url: postgresql+psycopg://prism:prism@localhost:5432/prism   # or sqlite:///prism.db
+landing_columns:                         # rename here to match another organisation's standard
+  batch_id: batch_id
+  load_timestamp: load_timestamp
+  record_hash: record_hash
+  op_type: op_type
+  schema_version: schema_version
+  source_file: source_file
+llm:
+  provider: anthropic                    # anthropic | bedrock
+  model_id: "<model id>"
+  region: "<aws region, bedrock only>"
+  aws_profile_env: PRISM_AWS_PROFILE     # name of the env var that holds the profile, never the profile itself
+  api_key_env: ANTHROPIC_API_KEY         # anthropic only
+github:
+  repo: "<owner>/<repo>"
+  token_env: PRISM_GITHUB_TOKEN

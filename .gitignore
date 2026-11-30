@@ -1,0 +1,33 @@
+# Local configuration and secrets
+.env
+config.yaml
+.scrub-patterns
+.claude/settings.local.json
+
+# Data produced locally
+landing/
+warehouse/
+data/synthetic/out/
+*.db
+spark-warehouse/
+metastore_db/
+derby.log
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+
+# Node
+node_modules/
+web/dist/
+
+# OS and editors
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

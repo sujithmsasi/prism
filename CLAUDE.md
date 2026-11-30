@@ -1,0 +1,38 @@
+# PRISM prototype
+
+PRISM is a declarative, config-driven data platform prototype. One YAML spec per source object drives ingestion, testing and loading from landing to base, and an AI agent drafts those specs for a person to approve.
+
+Before starting any milestone, read `docs/plan.md`. Kickoff prompts are in `docs/kickoff-prompts.md`. Record every design decision in `docs/decisions.md`.
+
+## Prototype scope
+- Domain: `finance_accounting`. Source: the Adyen Settlement details report (a public format), as CSV.
+- Layers: landing (files) → staging → datalake → base. Master and mart are out of scope.
+- Synthetic data only, produced by `data/synthetic/`. Never use real payment files.
+
+## Architecture rules
+- All logic lives in `prism/core` and `prism/connectors`. `prism/api` (FastAPI), `prism/mcp` (MCP server) and `prism/agents` stay thin: they call core and nothing else.
+- Specs are YAML under `specs/<domain>/`, validated by Pydantic models in `prism/core`. Generated code is never hand-edited.
+- The React app in `web/` talks only to FastAPI, never to the database or Spark.
+- Engine: Spark Declarative Pipelines on PySpark 4.1, writing Iceberg tables. If SDP cannot express the base MERGE, use a plain PySpark MERGE for base; the spec does not change.
+- The LLM provider is configurable (`bedrock` or `anthropic`) through `config.yaml`; no code assumes one.
+
+## Data standards
+- Iceberg tables, merge-on-read.
+- Landing columns: `batch_id`, `load_timestamp`, `record_hash`, `op_type`, `schema_version`, `source_file`. Names come from config so they can match another organisation's standard later.
+- Base audit columns: `created_ts`, `updated_ts`. When history is `scd2`: `effective_from`, `effective_to`, `is_current`.
+- snake_case column names, decimal amounts, UTC timestamps.
+
+## Keep this repo company-free
+This code will be copied into another organisation's repo later. Never add:
+- company, team or people names, internal hostnames, account IDs, bucket or database names
+- personal emails, usernames, home-folder paths or AWS profile names (use env vars)
+- LICENSE files or copyright headers
+
+Configuration lives in `.env` and `config.yaml` (both gitignored); commit only the `.example` versions. Run `make scrub` before copying anything out of this repo.
+
+## Working rules
+- Plan first for anything bigger than a small fix, and wait for approval before large changes.
+- Tests first. Every change ships with pytest tests (Vitest for `web/`). Run `make test` before saying a task is done.
+- Ask before adding a dependency, and say why it is needed.
+- Small commits with clear messages; one pull request per slice.
+- Never commit secrets, `.env`, `config.yaml`, or anything under `warehouse/` or `landing/`.
