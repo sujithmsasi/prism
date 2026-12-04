@@ -2,6 +2,8 @@
 
 Status: design only. Nothing here is built yet. It changes where the Spark runner of D64 lives and how runs are dispatched; it does not change the spec.
 
+> **Partly replaced by D83** (`docs/aws-integration.md`): LUMEN is a versioned library that each domain repository pins, not a central runtime; PRISM opens pull requests in domain repositories and receives nothing from LUMEN; runs, watermarks and SLAs move to a future central control service, and Control-M runs the jobs. Size classes, run groups with one run per spec, units per domain, engine and size, and the adapter list still hold.
+
 ## The short answer
 
 - **PRISM becomes the control plane; a separate project, LUMEN, becomes the runtime.** PRISM keeps the specs, the UI, approve and publish (release records go to IRIS, D82), the object registry, run control, SLAs and lineage. The runtime, LUMEN (Lakehouse Unified Multi-Engine Nexus, in its own repository), executes runs on whichever technology suits the source: Lambda with PyIceberg, Glue or EMR Serverless Spark, AppFlow provisioned through CloudFormation, and the local engines for development.
