@@ -203,7 +203,7 @@ The domain's infrastructure code instantiates LUMEN's building block once, for e
 | Run group created or edited | Run group file, job entry, Control-M job | Members run in one Glue execution, each still its own task |
 | LUMEN upgrade | `prism.lock` (LUMEN version) only | Every job of the domain moves to the new version together |
 
-One PR per proposal. PRISM names the branch `prism/<object_key>-v<version>` (or `prism/lumen-<version>` for upgrades), writes the PR description from the change facts (change class, columns added or removed, consumers affected, the data check results with links, the SCD2 plan if any), and keeps the draft linked to the PR so the studio shows "In review", "Merged" and the commit.
+One PR per proposal. PRISM names the branch `prism/<object_key>-v<version>` (or `prism/lumen-<version>` for upgrades), with the spec's Jira key in front when it has one (`prism/PAY-123-<object_key>-v<version>`) and in the PR title and commit message, so Jira's development panel links the story to the PR (D85). It writes the PR description from the change facts (change class, columns added or removed, consumers affected, the data check results with links, the SCD2 plan if any), and keeps the draft linked to the PR so the studio shows "In review", "Merged" and the commit.
 
 ## PRISM and the domain repositories: access through a GitHub App
 
@@ -215,7 +215,7 @@ PRISM uses one **GitHub App**, installed by the organisation on the domain repos
 - **Required checks in the domain repository:** regenerate `prism/` and compare (no hand edits), `lumen validate` on every spec and task with the pinned version (including that every dependency names a registered task and the dependency graph has no cycle), the separation check, IaC synth and lint, the Control-M Jobs-as-Code build, and `make scrub` where the repository leaves the organisation. These ship as one reusable workflow from LUMEN, so domains do not copy them.
 - **Secrets:** the App's private key and webhook secret live in Secrets Manager in the studio account (an env var locally). Tokens are short-lived and minted per repository.
 - **Webhooks to PRISM:** pull request opened, reviewed, merged or closed, and check results. That is how PRISM shows review status: GitHub reporting on a PR PRISM opened, not a run report from LUMEN.
-- **Which repository:** each domain's settings in PRISM name its repository and base branch, so a new domain is a setting, not code. PRISM's existing `github_pr` spec store mode becomes "per domain repository".
+- **Which repository:** a domain lists one or more repositories, added on the New domain wizard and the domain page (D84). Each entry has a URL, a base branch, and optionally the source systems it serves; one is the domain's default. A spec goes to its source system's repository if one is named, else to the default. A new domain or repository is a setting, not code. PRISM's existing `github_pr` spec store mode becomes "per domain repository".
 - **Other Git hosts:** a small provider interface (open branch, commit, open PR, read status) has a GitHub implementation first.
 
 ## LUMEN as a central library
@@ -443,6 +443,8 @@ IRIS takes over once a change has merged and run in dev. A **release** is a comm
 | `deployment.activated`, `deployment.rolled_back` | The domain pipeline | After each deploy or rollback |
 
 The preprod and prod stages call IRIS's decision API with the commit and fail on anything but approved. IRIS's subject gains a `kind` of `domain_release` (repository, commit, spec digests, LUMEN version), a minor version of `iris-evidence/v1`. A rollback is a revert commit through the same pipeline, plus, for a change that rewrote history, rolling tables back to the restore point the pipeline tagged before activation (D82) and reopening the affected intervals. LUMEN's releases go through IRIS too, with the conformance suite as evidence.
+
+**Release scope from Jira.** Each `change.proposed` carries the spec's Jira keys as work item references (D85). IRIS can read those stories, their acceptance criteria and status through the same Jira and Confluence MCP servers PRISM uses for drafting, to show a release's scope next to its evidence and flag a story that is not done or has no evidence for an acceptance criterion. The detail belongs to the IRIS repository.
 
 ## The contracts
 
