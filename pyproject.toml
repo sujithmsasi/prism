@@ -32,7 +32,7 @@ build-backend = "setuptools.build_meta"
 include = ["prism*"]
 
 [tool.setuptools.package-data]
-"prism.core" = ["model_skills/*.md"]
+"prism.core" = ["model_skills/*.md", "domain_repo_files/*.py"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -18,6 +18,7 @@ VERSION = re.compile(r"^\d+\.\d+\.\d+([.-][A-Za-z0-9.]+)?$")
 NAME = re.compile(r"^[a-z][a-z0-9_-]{0,39}$")
 PLACEHOLDERS = {"domain", "system", "object"}
 IAC_TARGETS = ("cloudformation",)  # one renderer per target in job_bundle; Terraform can join later (D86)
+DEPLOY_MODES = ("codepipeline", "github_actions")  # how the domain repository deploys after merge (D87)
 
 
 class DomainRepo(BaseModel):
@@ -35,7 +36,16 @@ class DomainRepo(BaseModel):
     lumen_version: str = Field(default="0.1.0", description="LUMEN release every job of this domain is pinned to")
     glue_version: str = Field(default="5.1", description="AWS Glue version for glue_spark jobs")
     branch_prefix: str = Field(default="prism/", description="Prefix of the branches PRISM pushes")
-    include_workflow: bool = Field(default=True, description="Add the deploy workflow when the repository lacks it")
+    deploy: Literal["codepipeline", "github_actions"] = Field(
+        default="codepipeline",
+        description="How the repository deploys after merge: an AWS CodePipeline on the base branch that runs PRISM's "
+                    "buildspec, or a GitHub Actions workflow with OIDC (D87)")
+    include_workflow: bool = Field(
+        default=True, description="Add the deploy files (buildspec and parameter file, or the GitHub Actions deploy "
+                                  "workflow) when the repository lacks them")
+    include_checks: bool = Field(
+        default=True, description="Add the pull request checks (GitHub Actions, no AWS access) when the repository "
+                                  "lacks them (D87)")
 
     @field_validator("repo")
     @classmethod
@@ -100,7 +110,28 @@ class DomainRepo(BaseModel):
         return f"{self.root}/{rel}" if self.root else rel
 
     def lock_path(self) -> str:
-        return f"{self.root}/prism.lock" if self.root else "prism.lock"
+        return self._under_root("prism.lock")
+
+    def buildspec_path(self) -> str:
+        return self._under_root("deploy/buildspec.yml")
+
+    def parameters_path(self) -> str:
+        return self._under_root("deploy/parameters.json")
+
+    def check_script_path(self) -> str:
+        return self._under_root("ci/prism_check.py")
+
+    def jobs_root(self) -> str:
+        """The folder the deploy and check scripts search for job configs: the fixed start of the job path."""
+        fixed = []
+        for part in self.job_path.split("/")[:-1]:
+            if "{" in part:
+                break
+            fixed.append(part)
+        return self._under_root("/".join(fixed)) if fixed else (self.root or ".")
+
+    def _under_root(self, rel: str) -> str:
+        return f"{self.root}/{rel}".strip("/") if self.root else rel
 
     def managed_dirs(self) -> list[str]:
         """Top folders PRISM writes specs and job configs into (the deploy workflow uploads them)."""

@@ -2,7 +2,7 @@
 
 PRISM never deploys or runs anything in AWS. It renders the bundle (job_bundle), compares it with the domain
 repository's base branch, and opens a pull request on a new branch. The domain repository's own review, merge and
-deploy workflow take it from there. PRISM keeps a record of each pull request it opened under
+deploy (an AWS CodePipeline or a GitHub Actions workflow, D87) take it from there. PRISM keeps a record of each pull request it opened under
 warehouse/_prism/domain_publish/<domain>/<object>.json and reads its state back from GitHub for the object page.
 """
 
@@ -137,11 +137,34 @@ def pr_body(bundle: job_bundle.Bundle, repo: DomainRepo, files: list[dict[str, A
 | --- | --- | --- |
 {rows}
 
-After merge, the deploy workflow uploads the spec and job config and deploys the stack. LUMEN checks the spec
-digest before it runs, so the spec that runs is the one approved here.
+{_deploy_text(bundle, repo)}
+
+LUMEN checks the spec digest before it runs, so the spec that runs is the one approved here.
 
 Generated files: do not edit them in this repository. Change the spec in PRISM and publish again.
 """
+
+
+def _deploy_text(bundle: job_bundle.Bundle, repo: DomainRepo) -> str:
+    checks = (" The PRISM checks on this pull request compare the spec, job config, template and `prism.lock`, "
+              "lint the template and run the spec's data tests with the pinned LUMEN release."
+              if repo.include_checks else "")
+    if repo.deploy == "github_actions":
+        return ("After merge, the deploy workflow (GitHub Actions) uploads the spec and job config and deploys the "
+                "stack." + checks)
+    action = job_bundle.codepipeline_action(bundle, repo)
+    return f"""After merge, the CodePipeline on `{repo.base_branch}` deploys it: its CodeBuild step
+(`{repo.buildspec_path()}`) uploads the spec and job config and deploys one stack per job config.{checks}
+
+If the pipeline deploys one stack per CloudFormation action instead, add an action for this object:
+
+| CloudFormation deploy action | |
+| --- | --- |
+| Action mode | Create or update a stack |
+| Stack name | `{action['stack']}` |
+| Template | `{action['template']}` |
+| Template configuration | `{action['template_configuration']}` |
+| Capabilities | none (the template creates no IAM resources) |"""
 
 
 def open_pull_request(settings: Settings, domain: str, obj: str, adapter: str | None = None,
@@ -182,7 +205,7 @@ def open_pull_request(settings: Settings, domain: str, obj: str, adapter: str | 
         "version": bundle.version, "digest": bundle.digest, "link": repo.name, "repo": repo.repo, "base_branch": repo.base_branch,
         "branch": branch, "commit": commit, "number": pull["number"], "url": pull.get("html_url"),
         "adapter": bundle.adapter, "reason": bundle.reason, "lumen_version": repo.lumen_version,
-        "files": sorted(writes), "opened_by": published_by, "opened_at": _now(),
+        "files": sorted(writes), "deploy_mode": repo.deploy, "opened_by": published_by, "opened_at": _now(),
     }
     _append(settings, domain, obj, entry)
     return {"publish": entry, "status": status(settings, domain, obj)}
@@ -221,7 +244,14 @@ def status(settings: Settings, domain: str, obj: str) -> dict[str, Any]:
         head = (pull.get("head") or {}).get("sha")
         last["checks"] = _summarise_checks(gh.check_runs(last["repo"], head)) if head and not merged else None
         merge_sha = pull.get("merge_commit_sha") if merged else None
-        last["deploy"] = _summarise_checks(gh.check_runs(last["repo"], merge_sha)) if merge_sha else None
+        if not merge_sha:
+            last["deploy"] = None
+        elif last.get("deploy_mode") == "codepipeline":
+            # CodePipeline reports nothing back to GitHub, and PRISM reads nothing from AWS (D83): the deploy is
+            # followed in the pipeline itself.
+            last["deploy"] = {"state": "external", "runs": [], "via": "codepipeline"}
+        else:
+            last["deploy"] = _summarise_checks(gh.check_runs(last["repo"], merge_sha))
     except GitHubError as exc:
         out["error"] = str(exc)
         last.setdefault("state", "unknown")
