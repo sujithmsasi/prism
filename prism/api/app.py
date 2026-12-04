@@ -16,6 +16,8 @@ from prism.core import (
     auth,
     aws_profiles,
     catalog,
+    domain_publish,
+    domain_repos,
     jdbc_source,
     model_agent,
     modelling,
@@ -81,6 +83,19 @@ class LLMTest(BaseModel):
     values: dict[str, Any] | None = None  # unsaved form values to test before saving
 
 
+class DomainRepoTest(BaseModel):
+    values: dict[str, Any]  # a repository link from the domain form, saved or not
+
+
+class TokenSave(BaseModel):
+    token: str | None = None  # empty clears it; never returned
+
+
+class DomainPublish(BaseModel):
+    adapter: str | None = None  # empty: the routing rules choose (D86)
+    link: str | None = None  # empty: the domain's link for the object's source system, else its default
+
+
 class SsoLogin(BaseModel):
     profile: str
 
@@ -103,6 +118,7 @@ class DomainUpdate(BaseModel):
     steward: str | None = None
     classification: str | None = None
     tags: list[str] = []
+    repositories: list[dict[str, Any]] | None = None  # GitHub repositories (D86); left out keeps the current links
 
 
 class ConnectionSave(BaseModel):
@@ -456,6 +472,40 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
             return aws_profiles.sso_login_job(job_id)
         except LookupError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    # Domain repositories (D86) ---------------------------------------------------------------------------
+    @app.get("/api/settings/domain-repos")
+    def domain_repo_settings() -> dict[str, Any]:
+        return domain_repos.view(settings)
+
+    @app.put("/api/settings/domain-repos/token")
+    def save_github_token(request: Request, req: TokenSave) -> dict[str, Any]:
+        return settings_call(request, domain_repos.set_token, req.token)
+
+    @app.post("/api/settings/domain-repos/test")
+    def test_domain_repo(request: Request, req: DomainRepoTest) -> dict[str, Any]:
+        return settings_call(request, domain_repos.test_connection, req.values, write=False)
+
+    def publish_call(fn, *args, **kwargs) -> dict[str, Any]:
+        try:
+            return fn(settings, *args, **kwargs)
+        except catalog.NotFound as exc:
+            raise _not_found(exc) from exc
+        except domain_publish.PublishError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @app.get("/api/objects/{domain}/{name}/domain-repo/preview")
+    def domain_repo_preview(domain: str, name: str, adapter: str | None = None, link: str | None = None
+                            ) -> dict[str, Any]:
+        return publish_call(domain_publish.preview, domain, name, adapter, link)
+
+    @app.post("/api/objects/{domain}/{name}/domain-repo/publish")
+    def domain_repo_publish(domain: str, name: str, req: DomainPublish) -> dict[str, Any]:
+        return publish_call(domain_publish.open_pull_request, domain, name, req.adapter, req.link)
+
+    @app.get("/api/objects/{domain}/{name}/domain-repo/status")
+    def domain_repo_status(domain: str, name: str) -> dict[str, Any]:
+        return publish_call(domain_publish.status, domain, name)
 
     @app.get("/api/objects/{domain}/{name}")
     def object_detail(domain: str, name: str) -> dict[str, Any]:

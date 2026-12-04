@@ -50,6 +50,12 @@ auth:                                    # demo sign-in only (D45); a real deplo
   - {username: viewer, name: Read-only viewer, role: viewer}
 settings:
   ui_editable: true                      # false makes the Settings page read-only (managed set-ups)
-github:
+github:                                  # Publish to domain repo (D86); repositories are linked on each domain
   repo: "<owner>/<repo>"
-  token_env: PRISM_GITHUB_TOKEN
+  token_env: PRISM_GITHUB_TOKEN          # env var with the GitHub token; the Settings page writes it to .env
+  api_url: https://api.github.com        # GitHub Enterprise Server: https://<host>/api/v3
+# runtime:                               # engine routing for published jobs (D79, D86); first match wins
+#   routing:
+#     - {match: {connector: jdbc}, adapter: glue_spark}
+#     - {match: {connector: [file_csv, cdc]}, adapter: lambda_pyiceberg}
+#   default: glue_spark
