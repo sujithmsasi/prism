@@ -10,7 +10,9 @@ import { ModelDesigner } from "@/pages/ModelDesigner";
 import { ModelsPage } from "@/pages/ModelsPage";
 import { ObjectPage } from "@/pages/ObjectPage";
 import { OnboardWizard } from "@/pages/OnboardWizard";
+import { DomainReposPage } from "@/pages/DomainReposPage";
 import { SettingsPage } from "@/pages/SettingsPage";
+import { SettingsNav } from "@/components/SettingsNav";
 import { SourceSystemPage } from "@/pages/SourceSystemPage";
 import { useDomains, useObject } from "@/queries";
 import { href, useRoute, type Route } from "@/router";
@@ -20,7 +22,9 @@ export function crumbsFor(route: Route, objectSystem: string | null): Crumb[] {
   if (route.page === "home") return [{ label: "All domains" }];
   if (route.page === "new-domain") return [{ label: "All domains", href: href.home() }, { label: "New domain" }];
   if (route.page === "activity") return [{ label: "Activity log" }];
-  if (route.page === "settings") return [{ label: "Settings", href: href.settings() }, { label: "LLM connection" }];
+  if (route.page === "settings") {
+    return [{ label: "Settings", href: href.settings() }, { label: route.section === "domain-repos" ? "Domain repositories" : "LLM connection" }];
+  }
   const domain: Crumb = { label: route.domain, href: href.domain(route.domain) };
   if (route.page === "domain") return [{ label: route.domain }];
   if (route.page === "onboard") return [domain, { label: "Onboard a source object" }];
@@ -64,7 +68,12 @@ export function App() {
       {route.page === "edit" && (
         <SpecEditor key={`${route.domain}/${route.object}/${route.event}`} domain={route.domain} object={route.object} event={route.event} />
       )}
-      {route.page === "settings" && <SettingsPage />}
+      {route.page === "settings" && (
+        <>
+          <SettingsNav section={route.section} />
+          {route.section === "domain-repos" ? <DomainReposPage /> : <SettingsPage />}
+        </>
+      )}
       {route.page === "models" && <ModelsPage key={route.domain} domain={route.domain} />}
       {route.page === "model" && <ModelDesigner key={`${route.domain}/${route.model}`} domain={route.domain} model={route.model} />}
     </AppShell>

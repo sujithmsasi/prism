@@ -189,28 +189,36 @@ def set_api_key(settings: Settings, key: str | None) -> dict[str, Any]:
         raise SettingsError("That does not look like an API key (letters, digits, - _ . only, no spaces)")
     if not key and os.environ.get(env_var) and _env_file_value(settings, env_var) != os.environ.get(env_var):
         raise SettingsError(f"The key comes from the environment variable {env_var}; unset it there")
+    write_env_value(settings, env_var, key or None)
+    data = _read_local(settings)
+    if data.pop("last_test", None) is not None:
+        _write_local(settings, data)
+    return llm_view(settings)
+
+
+def write_env_value(settings: Settings, env_var: str, value: str | None) -> None:
+    """Set or clear one KEY=value line in .env (other lines kept) and in the running process. A value that comes
+    from the real environment, not .env, cannot be cleared here."""
+    if not value and os.environ.get(env_var) and _env_file_value(settings, env_var) != os.environ.get(env_var):
+        raise SettingsError(f"The value comes from the environment variable {env_var}; unset it there")
     path = settings.root / ".env"
     lines = path.read_text(encoding="utf-8-sig").splitlines() if path.exists() else []
     kept, replaced = [], False
     for line in lines:
         name = line.strip().partition("=")[0].strip().removeprefix("export ").strip()
         if name == env_var and "=" in line:
-            if key and not replaced:
-                kept.append(f"{env_var}={key}")
+            if value and not replaced:
+                kept.append(f"{env_var}={value}")
             replaced = True
             continue
         kept.append(line)
-    if key and not replaced:
-        kept.append(f"{env_var}={key}")
+    if value and not replaced:
+        kept.append(f"{env_var}={value}")
     path.write_text("\n".join(kept) + "\n", encoding="utf-8", newline="\n")
-    data = _read_local(settings)
-    if data.pop("last_test", None) is not None:
-        _write_local(settings, data)
-    if key:
-        os.environ[env_var] = key
+    if value:
+        os.environ[env_var] = value
     else:
         os.environ.pop(env_var, None)
-    return llm_view(settings)
 
 
 # Status and test connection ----------------------------------------------------------------------------

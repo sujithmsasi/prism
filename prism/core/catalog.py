@@ -133,8 +133,10 @@ def load_domain(settings: Settings, domain: str) -> DomainSpec:
 
     spec = load_domain_spec(path)
     if domain_store.origin(settings, domain) == "repo":  # seeded systems deleted or renamed in this workspace (D76)
-        spec = spec.model_copy(update={"source_systems": local_overrides.apply_to_systems(
-            settings, domain, spec.source_systems), **local_overrides.load(settings, domain)["details"]})
+        systems = local_overrides.apply_to_systems(settings, domain, spec.source_systems)
+        details = local_overrides.load(settings, domain)["details"]
+        spec = DomainSpec.model_validate({**spec.model_dump(mode="json"),
+                                          "source_systems": [s.model_dump(mode="json") for s in systems], **details})
     return local_systems.merge(settings, spec)  # plus systems added from the UI (D49)
 
 

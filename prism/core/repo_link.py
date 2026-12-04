@@ -1,0 +1,138 @@
+"""A link from a domain to one of its GitHub repositories (D84, D86). Pure Pydantic, so the domain spec can hold it.
+
+A domain may link several repositories (for example one per source system or per engine). One is the default;
+a repository that lists source systems takes those systems' objects. Publish to domain repo resolves the link for
+an object from its source system, and the person can pick another link at publish.
+"""
+
+from __future__ import annotations
+
+import re
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+REPO = re.compile(r"^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$")
+BRANCH = re.compile(r"^(?!/)(?!.*//)(?!.*\.\.)[A-Za-z0-9._/-]{1,200}(?<!/)$")
+VERSION = re.compile(r"^\d+\.\d+\.\d+([.-][A-Za-z0-9.]+)?$")
+NAME = re.compile(r"^[a-z][a-z0-9_-]{0,39}$")
+PLACEHOLDERS = {"domain", "system", "object"}
+IAC_TARGETS = ("cloudformation",)  # one renderer per target in job_bundle; Terraform can join later (D86)
+
+
+class DomainRepo(BaseModel):
+    """Where one domain's jobs go, and the LUMEN release they run on."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    repo: str = Field(description="owner/name of the domain's GitHub repository")
+    base_branch: str = Field(default="main", description="Branch the pull requests target")
+    root: str = Field(default="prism", description="Folder PRISM owns in the repository (D83); empty = top")
+    spec_path: str = Field(default="specs/{system}/{object}.yaml")
+    job_path: str = Field(default="generated/jobs/{system}/{object}.json")
+    infra_path: str = Field(default="generated/cloudformation/{system}/{object}.yaml")
+    iac: Literal["cloudformation"] = "cloudformation"
+    lumen_version: str = Field(default="0.1.0", description="LUMEN release every job of this domain is pinned to")
+    glue_version: str = Field(default="5.1", description="AWS Glue version for glue_spark jobs")
+    branch_prefix: str = Field(default="prism/", description="Prefix of the branches PRISM pushes")
+    include_workflow: bool = Field(default=True, description="Add the deploy workflow when the repository lacks it")
+
+    @field_validator("repo")
+    @classmethod
+    def _repo(cls, v: str) -> str:
+        """owner/name, or a repository URL (https or ssh) of the Git host, kept as owner/name."""
+        v = v.strip()
+        m = re.fullmatch(r"(?:https?://[^/\s]+/|git@[^:\s]+:)([^/\s]+/[^/\s]+?)(?:\.git)?/?", v)
+        if m:
+            v = m.group(1)
+        if not REPO.match(v):
+            raise ValueError("repo must be owner/name or the repository's URL")
+        return v
+
+    @field_validator("base_branch", "branch_prefix")
+    @classmethod
+    def _branch(cls, v: str) -> str:
+        v = v.strip()
+        if v and not BRANCH.match(v.rstrip("/") or "x"):
+            raise ValueError("branch names use letters, digits and . _ / - only")
+        return v
+
+    @field_validator("lumen_version")
+    @classmethod
+    def _version(cls, v: str) -> str:
+        v = v.strip()
+        if not VERSION.match(v):
+            raise ValueError("the LUMEN version must be a release number such as 0.1.0")
+        return v
+
+    @field_validator("glue_version")
+    @classmethod
+    def _glue(cls, v: str) -> str:
+        v = v.strip()
+        if not re.fullmatch(r"\d+\.\d+", v):
+            raise ValueError("the Glue version looks like 5.1")
+        return v
+
+    @field_validator("root")
+    @classmethod
+    def _root(cls, v: str) -> str:
+        v = v.strip().strip("/")
+        if v and (not re.fullmatch(r"[A-Za-z0-9._/-]+", v) or ".." in v.split("/")):
+            raise ValueError("root must be a plain folder path inside the repository")
+        return v
+
+    @field_validator("spec_path", "job_path", "infra_path")
+    @classmethod
+    def _path(cls, v: str) -> str:
+        v = v.strip()
+        names = set(re.findall(r"\{([^}]*)\}", v))
+        if names - PLACEHOLDERS:
+            raise ValueError(f"paths may use only {{domain}}, {{system}} and {{object}}, not {sorted(names - PLACEHOLDERS)}")
+        if "{object}" not in v:
+            raise ValueError("each path must contain {object} so objects do not overwrite each other")
+        bare = re.sub(r"\{[^}]*\}", "x", v)
+        if v.startswith("/") or ".." in bare.split("/") or not re.fullmatch(r"[A-Za-z0-9._/-]+", bare):
+            raise ValueError("paths are relative, without .. or spaces")
+        return v
+
+    def path(self, template: str, domain: str, system: str, obj: str) -> str:
+        rel = template.format(domain=domain, system=system, object=obj)
+        return f"{self.root}/{rel}" if self.root else rel
+
+    def lock_path(self) -> str:
+        return f"{self.root}/prism.lock" if self.root else "prism.lock"
+
+    def managed_dirs(self) -> list[str]:
+        """Top folders PRISM writes specs and job configs into (the deploy workflow uploads them)."""
+        out = []
+        for template in (self.spec_path, self.job_path):
+            first = template.split("/")[0]
+            folder = first if "{" not in first else ""
+            folder = f"{self.root}/{folder}".strip("/") if self.root else folder
+            if folder and folder not in out:
+                out.append(folder)
+        return out or [self.root or "."]
+
+
+
+class DomainRepository(DomainRepo):
+    """A repository linked on a domain: DomainRepo plus its name, whether it is the default, and the source systems
+    it takes. The domain spec checks that names are unique, one link is the default and no system is in two."""
+
+    name: str = Field(default="default", description="Short name of the link, unique in the domain")
+    default: bool = Field(default=False, description="Takes every object whose system no other link lists")
+    systems: list[str] = Field(default_factory=list, description="Source systems whose objects go to this repository")
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, v: str) -> str:
+        v = v.strip()
+        if not NAME.match(v):
+            raise ValueError("link names are lower case letters, digits, - and _, starting with a letter")
+        return v
+
+    @field_validator("systems")
+    @classmethod
+    def _systems(cls, v: list[str]) -> list[str]:
+        out = sorted({s.strip() for s in v if s and s.strip()})
+        return out

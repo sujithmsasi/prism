@@ -165,6 +165,12 @@ describe("new domain page", () => {
 
     fireEvent.change(screen.getByLabelText("System 1 name"), { target: { value: "bank_statements" } });
     fireEvent.click(screen.getByRole("button", { name: /Continue/ }));
+
+    // Repositories (D84): link the domain's GitHub repository and give it the system.
+    fireEvent.click(screen.getByRole("button", { name: /Link a repository/ }));
+    fireEvent.change(screen.getByLabelText("Repository 1"), { target: { value: "example-org/treasury-aws" } });
+    fireEvent.click(screen.getByRole("button", { name: "bank_statements" }));
+    fireEvent.click(screen.getByRole("button", { name: /Continue/ }));
     await waitFor(() => expect((screen.getByRole("button", { name: /Create domain/ }) as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(screen.getByRole("button", { name: /Create domain/ }));
 
@@ -175,6 +181,7 @@ describe("new domain page", () => {
       classification: "restricted",
       tags: ["cash", "liquidity"],
       source_systems: [{ name: "bank_statements", connector: "file_csv" }],
+      repositories: [{ name: "default", default: true, repo: "example-org/treasury-aws", systems: ["bank_statements"] }],
     });
     expect(screen.getByRole("link", { name: /Onboard a source object/ }).getAttribute("href")).toBe("#/onboard/treasury_ops");
   });

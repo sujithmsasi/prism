@@ -1,7 +1,7 @@
 // Sign-in (D47), domain onboarding (D46) and the activity log (D48): types, calls and query hooks.
 // Kept apart from api.ts so the catalog calls stay in one place and this slice stays easy to review.
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { request, type FieldError, type Health, type SourceSystem } from "./api";
+import { request, type FieldError, type Health, type SourceSystem, type DomainRepository } from "./api";
 
 export type Role = "admin" | "engineer" | "steward" | "viewer";
 
@@ -30,6 +30,7 @@ export interface NewDomain {
   classification?: Classification | "";
   tags: string[];
   source_systems: SourceSystem[];
+  repositories?: Partial<DomainRepository>[];
 }
 
 export interface DomainPreview {

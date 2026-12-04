@@ -42,6 +42,19 @@ export const useSearch = (q: string) =>
 export const useLlmSettings = () => useQuery({ queryKey: ["settings", "llm"], queryFn: api.llmSettings });
 export const useLlmStatus = () =>
   useQuery({ queryKey: ["settings", "llm", "status"], queryFn: api.llmStatus, refetchInterval: 60_000 });
+export const useDomainRepos = () => useQuery({ queryKey: ["settings", "domain-repos"], queryFn: api.domainRepos });
+export const useDomainRepoStatus = (d: string, o: string) =>
+  useQuery({
+    queryKey: ["domain-repo-status", d, o],
+    queryFn: () => api.domainRepoStatus(d, o),
+    // Follow an open pull request and a running deploy; settle once merged and deployed.
+    refetchInterval: (q) => {
+      const l = q.state.data?.latest;
+      if (!l) return false;
+      if (l.state === "open" || l.deploy?.state === "running" || (l.state === "merged" && !l.deploy)) return 30_000;
+      return false;
+    },
+  });
 export const useAwsProfiles = (enabled: boolean) =>
   useQuery({ queryKey: ["settings", "aws-profiles"], queryFn: api.awsProfiles, enabled });
 

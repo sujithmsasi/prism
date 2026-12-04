@@ -2,6 +2,7 @@ import { useState } from "react";
 import { PencilLine, Plug } from "lucide-react";
 import { api, type DomainSpec } from "@/api";
 import { AddSourceSystem } from "@/components/AddSourceSystem";
+import { RepoLinksEditor, type RepoLink } from "@/components/RepoLinksEditor";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input, NativeSelect, Textarea } from "@/components/ui/input";
@@ -17,6 +18,7 @@ export function EditDomain({ domain, onClose }: { domain: DomainSpec; onClose: (
   const [steward, setSteward] = useState(domain.steward ?? "");
   const [classification, setClassification] = useState<string>(domain.classification ?? "");
   const [tags, setTags] = useState((domain.tags ?? []).join(", "));
+  const [repos, setRepos] = useState<RepoLink[]>(domain.repositories ?? []);
   const [adding, setAdding] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -33,6 +35,7 @@ export function EditDomain({ domain, onClose }: { domain: DomainSpec; onClose: (
         steward: steward.trim() || null,
         classification: classification || null,
         tags: tags.split(",").map((t) => t.trim()).filter(Boolean),
+        repositories: repos.filter((r) => (r.repo ?? "").trim()),
       });
       await queryClient.invalidateQueries();
       setSaved(true);
@@ -52,7 +55,7 @@ export function EditDomain({ domain, onClose }: { domain: DomainSpec; onClose: (
               <PencilLine className="size-4 text-primary" /> Edit domain
             </CardTitle>
             <CardDescription>
-              Change the domain's details or add source systems. Rename or delete a source system from its own page.
+              Change the domain's details, its repositories, or add source systems. Rename or delete a source system from its own page.
             </CardDescription>
           </div>
         </CardHeader>
@@ -86,6 +89,16 @@ export function EditDomain({ domain, onClose }: { domain: DomainSpec; onClose: (
               <span className="text-xs font-medium text-muted-foreground">Tags (comma separated)</span>
               <Input aria-label="Tags" value={tags} onChange={(e) => setTags(e.target.value)} />
             </label>
+          </div>
+          <div className="space-y-2 border-t pt-4">
+            <div>
+              <div className="text-sm font-semibold">Repositories</div>
+              <p className="text-xs text-muted-foreground">
+                The domain's GitHub repositories for its AWS jobs. Publish to domain repo opens a pull request in the link for the
+                object's source system, else in the default. PRISM never deploys; the repository does after merge.
+              </p>
+            </div>
+            <RepoLinksEditor links={repos} systems={domain.source_systems.map((x) => x.name)} onChange={setRepos} />
           </div>
           {error && <p className="text-sm text-danger">{error}</p>}
           {saved && <p className="text-sm text-success">Saved.</p>}
