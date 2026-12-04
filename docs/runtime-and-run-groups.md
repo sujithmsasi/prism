@@ -1,4 +1,4 @@
-# A separate runtime, and run groups (D79, D80)
+# A separate runtime, and run groups (D79 to D81)
 
 Status: design only. Nothing here is built yet. It changes where the Spark runner of D64 lives and how runs are dispatched; it does not change the spec.
 
@@ -6,7 +6,8 @@ Status: design only. Nothing here is built yet. It changes where the Spark runne
 
 - **PRISM becomes the control plane; a separate project becomes the runtime.** PRISM keeps the specs, the UI, approvals and releases, the object registry, run control, SLAs and lineage. The runtime (working name `prism-runtime`, its own repository) executes runs on whichever technology suits the source: Lambda with PyIceberg, Glue or EMR Serverless Spark, AppFlow provisioned through CloudFormation, and the local engines for development.
 - **They talk through a versioned contract, not shared code.** PRISM sends a *run request* (JSON); the runtime sends back *run events* and a final *result manifest*. PRISM writes its run control tables from those; the runtime never writes PRISM's database.
-- **One generic job per adapter and size, never one job per spec.** A Glue job definition such as `runtime-spark-small` runs whatever specs its request names. Tracking is per spec because every spec in a request gets its own `run_id`, status, counts, controls, logs and metrics.
+- **One runner codebase, deployed as separate units per domain (D81).** Each domain gets its own job definitions per engine and size (for example `finance-accounting-spark-small`), with its own IAM role, sizing, concurrency limit, cost tags, alarms and release pin; a heavy or sensitive source system can get its own unit. Never one deployment for every domain, and never one job per spec. Tracking is per spec because every spec in a request gets its own `run_id`, status, counts, controls, logs and metrics.
+- **Each spec has a size class (small, medium, large), measured, not guessed (D81).** Before the first run it comes from the onboarding profile; after that from run history. Thresholds per engine live in config. A spec that outgrows its class is flagged and a move is suggested; nothing moves silently.
 - **The engine is chosen by routing rules in config**, from the source type, the Salesforce API, the load pattern and the expected size, never by the spec.
 - **Run groups** let a person pick small specs in the UI and club them into one execution. A grouped run is still one run row per spec, so per-spec status, errors and metrics stay separate. The saving is the per-run minimum and start-up time: 69 small JDBC tables in one Glue run instead of 69.
 
@@ -58,7 +59,8 @@ One request is one execution. A single spec run is a request with one item; a gr
   "environment": "dev",
   "business_date": "2026-12-03",
   "run_type": "scheduled",
-  "adapter": {"id": "glue_spark", "version": "1.4", "profile": "small"},
+  "adapter": {"id": "glue_spark", "version": "1.4"},
+  "unit": "finance-accounting-spark-small",
   "group": {"group_id": "grp_aps_daily_small", "group_run_id": "gr_01JE6Z8R...", "max_parallel": 4, "failure_policy": "continue"},
   "settings": {
     "landing_columns": {"batch_id": "batch_id", "load_timestamp": "load_timestamp", "record_hash": "record_hash"},
@@ -162,46 +164,111 @@ The Spark adapters share one entry point and one implementation of each load pat
 
 **Conformance suite.** In the runtime repository: the synthetic fixtures PRISM uses (Adyen settlement, APS full extracts, FIN Qlik CDC), each run through every adapter that claims the source type, comparing the final tables and the events (ignoring times and ids). Same idea as the D64 test that compares the two local engines.
 
-## Choosing the engine
+## Small or big: the size class
 
-The spec never names an engine, so the same spec runs on a laptop and in AWS (CLAUDE.md engine rule). The choice is made per run by routing rules in `config.yaml`, per environment:
+Every spec has a **size class**, stored in the object registry per environment and shown on the object page with the numbers behind it. Routing and run groups use the class, so the thresholds live in one place.
+
+| Class | Meaning | Where it runs |
+| --- | --- | --- |
+| `small` | Fits comfortably in a Lambda | `lambda_pyiceberg`, or a shared Spark unit inside a run group |
+| `medium` | Too big for Lambda, small for Spark | The domain's shared small Spark unit; can be grouped |
+| `large` | Needs its own Spark execution | The domain's large Spark unit (or EMR Serverless); never grouped |
+| `isolated` | Pinned by the owner: heavy, critical or sensitive | Its own execution, optionally its own unit; never grouped |
+
+**Before the first run** the class comes from onboarding, which already profiles the source:
+
+| Source type | Estimate |
+| --- | --- |
+| File based, CDC files | The sample file's size and rows, times the expected files per run (asked in the wizard, default 1) |
+| JDBC | The table's row count and average row size, from database statistics or a `COUNT(*)` at import (the table import already lists tables) |
+| Salesforce Bulk API, AppFlow | The object's record count from the API |
+| Kafka, Salesforce Pub/Sub API | Streaming: the class sets the cluster size, from the expected events per second asked in the wizard |
+
+The first estimate is marked "estimated" in the UI until there is history.
+
+**After that** the class comes from run control. Over the last 14 successful runs PRISM takes the 90th percentile (not the median, because a timeout happens on the big days) of: input bytes, `rows_in`, the target table's `total_rows` (a MERGE reads the target as well as the batch) and the run's duration on its engine. Each class has limits per engine in config:
 
 ```yaml
 runtime:
-  release: "2027.01.1"
+  size_classes:
+    small:                # Lambda-safe: a third of the Lambda limits, so a big day still fits
+      max_input_mb: 256
+      max_rows_in: 2000000
+      max_target_rows: 5000000
+      max_minutes: 10     # the Lambda timeout is 30 minutes (Lambda quotas page, checked 2026-12-04)
+    medium:               # one small Spark execution
+      max_input_mb: 5000
+      max_rows_in: 50000000
+      max_minutes: 20
+    large: {}             # anything bigger
+  reclassify:
+    promote_after_runs: 3     # consecutive runs over the class's limits
+    demote_after_runs: 10     # consecutive runs under half of the lower class's limits
+```
+
+- **No silent moves.** When a spec crosses its limits for `promote_after_runs` runs in a row, the object page and the domain's run groups tab show "paninfo has outgrown small: p90 4.1M rows" with a one-click "Move to medium" for the owner (an operational change, standard tier under D78). Demotion is suggested the same way. The gap between the promote and demote limits stops a spec flapping between classes.
+- **Safety on the day.** If one run's input is far over its class at dispatch (for example a backlog of CDC files), that run alone goes to the next engine up and is recorded as `upsized` with the reason. The class does not change.
+- **Owners can pin** a spec to a class or to `isolated`, with a reason. A pinned spec gets no suggestions.
+
+## Deployment units: one codebase, separate runners per domain (D81)
+
+A single deployed runner for every domain would put every domain's data behind one IAM role, one concurrency limit and one release, so one domain's bad day or bad release becomes everyone's. The runner stays one codebase and one runtime release, but it is deployed as several **units**. A unit is one deployed job definition (a Glue job, a Lambda function, an EMR Serverless application) with its own:
+
+- **IAM role**, scoped to that domain's catalog databases, lake prefixes and source secrets;
+- **sizing** (worker type and count, Lambda memory) and **concurrency limit** (Glue maximum concurrent runs, Lambda reserved concurrency), so one domain cannot starve another;
+- **cost allocation tags** (`domain`, `source_system`, `unit`), so cost per domain needs no apportioning across domains;
+- **alarms and dashboards**;
+- **runtime release pin**, so a new release can go to one unit first (a canary) and roll out unit by unit.
+
+Options compared:
+
+| | One runner for all | Per domain (recommended default) | Per source system | Per spec |
+| --- | --- | --- | --- | --- |
+| Blast radius of a bad release or role | Every domain | One domain | One source system | One spec |
+| IAM scope | Everything | One domain's data | One system's data and secrets | One table |
+| Deployments to patch | 1 per engine | Domains × engines × sizes (tens) | Systems × engines × sizes (can be hundreds) | Hundreds to thousands |
+| Noisy neighbours | Across the whole platform | Within a domain | Within a system | None |
+| Run groups | Possible across domains | Within a domain | Within a system | Impossible |
+| Idle or underused units | None | Few | Many small systems with one daily run | Most |
+
+**Recommendation.** The default unit is **domain × engine × size**, for example `finance-accounting-lambda`, `finance-accounting-spark-small`, `finance-accounting-spark-large`. A source system gets its own units when it is heavy (many tables or large volumes), needs its own network path (a JDBC source reached through its own VPC connection), holds data more sensitive than the rest of the domain, or has its own operating hours. Per-spec deployment is never used; `isolated` specs run alone on their domain's large unit.
+
+Units are listed in config and deployed by the runtime's infrastructure code from that list (one stack per unit), so adding a domain is a config change and a deploy, not new code:
+
+```yaml
+runtime:
+  release: "2027.01.1"            # default runtime release; a unit can pin another
+  units:
+    - {name: finance-accounting-lambda,       domain: finance_accounting, adapter: lambda_pyiceberg, memory_mb: 4096, reserved_concurrency: 20}
+    - {name: finance-accounting-spark-small,  domain: finance_accounting, adapter: glue_spark, workers: 2,  max_concurrent_runs: 5}
+    - {name: finance-accounting-spark-large,  domain: finance_accounting, adapter: glue_spark, workers: 10, max_concurrent_runs: 2}
+    - {name: finance-accounting-aps-spark,    domain: finance_accounting, system: aps, adapter: glue_spark, workers: 4, max_concurrent_runs: 3, connection_env: RUNTIME_APS_CONNECTION}
+    - {name: finance-accounting-sfdc-stream,  domain: finance_accounting, system: crm, adapter: emr_serverless_spark, mode: streaming}
+```
+
+## Choosing the engine and the unit
+
+The spec never names an engine, so the same spec runs on a laptop and in AWS (CLAUDE.md engine rule). Each run is routed in two steps, both from `config.yaml`, per environment:
+
+1. **Adapter**, from the source type, the Salesforce API and the size class:
+
+```yaml
+runtime:
   routing:                       # first match wins
-    - match: {connector: salesforce, api: appflow}
-      adapter: appflow
-      then: lambda_pyiceberg     # load from landing onward
-    - match: {connector: salesforce, api: pubsub_api}
-      adapter: emr_serverless_spark
-      mode: streaming
-    - match: {connector: kafka}
-      adapter: emr_serverless_spark
-      mode: streaming
-    - match: {connector: salesforce, api: bulk_api}
-      adapter: lambda_pyiceberg
-      when: {max_input_mb: 512, max_target_rows: 5000000}
-      else: glue_spark
-    - match: {connector: cdc}
-      adapter: lambda_pyiceberg
-      when: {max_input_mb: 256, max_target_rows: 5000000}
-      else: glue_spark
-    - match: {connector: file_csv}
-      adapter: lambda_pyiceberg
-      when: {max_input_mb: 256, max_target_rows: 5000000}
-      else: glue_spark
-    - match: {connector: jdbc}
-      adapter: glue_spark
-      profile: {small: {max_rows: 1000000}, large: {}}
+    - {match: {connector: salesforce, api: appflow},    adapter: appflow, then: {small: lambda_pyiceberg, default: glue_spark}}
+    - {match: {connector: salesforce, api: pubsub_api}, adapter: emr_serverless_spark, mode: streaming}
+    - {match: {connector: kafka},                       adapter: emr_serverless_spark, mode: streaming}
+    - {match: {size_class: small, connector: [file_csv, cdc, salesforce]}, adapter: lambda_pyiceberg}
+    - {match: {connector: jdbc},                        adapter: glue_spark}   # JDBC needs the network path and drivers
   default: glue_spark
 ```
 
-- **Size estimate.** Files: the bytes in landing at dispatch time. JDBC and the Bulk API: the last run's `rows_in` from `table_audit`, or a `COUNT(*)` at extract time for the first run. Target size: the last `total_rows` of the datalake table, because a MERGE reads the target as well as the batch.
-- **Overrides.** An operator can pin an object to an adapter in the object registry (an operational setting per environment, not a spec field). The spec may carry hints that do not name a technology: `runtime.size_class` (`small`, `large`) and `runtime.isolated: true` for a heavy or critical object that must never share an execution.
-- **Recorded reason.** Each run stores the adapter and why, for example `cdc, 12 MB <= 256 MB, target 40k rows -> lambda_pyiceberg`. The UI shows it on the run.
-- **Fallback.** An item that fails on `lambda_pyiceberg` with a timeout or out-of-memory is retried once on the rule's `else` adapter (attempt 2). Any other failure is not retried automatically.
-- **Run now** keeps an Engine choice: "Auto (routing)" by default, or any adapter available in this environment. Locally that is `local_pyiceberg` and `local_spark`, as today.
+2. **Unit**, the most specific match on domain, source system, adapter and size: a source system's own unit wins over the domain's, and `large` and `isolated` specs go to the large unit.
+
+- **Overrides.** An operator can pin an object to a unit in the object registry (an operational setting per environment, not a spec field). The spec may carry hints that do not name a technology: `runtime.size_class` (an owner pin, see above) and `runtime.isolated: true`.
+- **Recorded reason.** Each run stores the adapter, the unit and why, for example `cdc, small (p90 12 MB, 40k target rows) -> lambda_pyiceberg -> finance-accounting-lambda`. The UI shows it on the run.
+- **Fallback.** An item that fails on `lambda_pyiceberg` with a timeout or out-of-memory is retried once on the domain's small Spark unit (attempt 2) and counts towards a promotion suggestion. Any other failure is not retried automatically.
+- **Run now** keeps an Engine choice: "Auto (routing)" by default, or any adapter available in this environment. Locally that is `local_pyiceberg` and `local_spark`, as today; units are an AWS concern.
 
 ## Run groups
 
@@ -211,9 +278,9 @@ A run group is a named set of small specs, picked by a person in the UI, that ru
 
 - **The group is the unit that is triggered.** While a spec is in a group, it runs when the group runs: on the group's schedule, when every member's input has arrived (`trigger: on_inputs`, with a wait limit after which the members that are ready run), or from "Run group now". All members of one execution share its business date. The group's schedule is optional; a group with no schedule runs on its inputs or by hand.
 - An object is in at most one group per environment. Objects not in a group run alone, as today. Removing a spec from a group gives it back its own schedule.
-- **Only small specs.** Core refuses a member whose recent size routes it to a bigger adapter or profile than the group's, and warns when a member's freshness tier or schedule in its own spec is tighter than the group's trigger, because the group would make it late.
+- **Only small specs.** Members must be `small` or `medium`. Core refuses a `large` or `isolated` spec, and warns when a member's freshness tier or schedule in its own spec is tighter than the group's trigger, because the group would make it late.
 - A group belongs to one domain and is usually one source system (APS's 69 small tables), but may span systems in the domain.
-- A group has a target adapter (normally a Spark one: Glue's 1-minute minimum and start-up time are what grouping saves; Lambda items already start fast and bill per millisecond, so they rarely need a group).
+- A group runs on one deployment unit, normally a Spark one (Glue's 1-minute minimum and start-up time are what grouping saves; Lambda items already start fast and bill per millisecond, so they rarely need a group). All members must resolve to that unit, so a group stays inside one domain, or one source system where the system has its own unit.
 - A group is a small YAML document under `specs/<domain>/run_groups/<name>.yaml`, edited in the UI like a spec and released like one (D78): adding or removing members changes when those specs run, so it is reviewed; it is a standard-tier change unless a member is on a critical data flow.
 
 ```yaml
@@ -222,8 +289,7 @@ domain: finance_accounting
 description: Small APS reference tables loaded together after the nightly extract
 trigger: schedule                 # schedule | on_inputs | manual
 schedule: "cron(0 6 * * ? *)"     # optional; only with trigger: schedule
-adapter: glue_spark
-profile: small
+unit: finance-accounting-spark-small
 max_parallel: 4                 # members processed at once inside the execution
 failure_policy: continue        # continue | stop_dependents
 member_timeout_minutes: 20
@@ -258,22 +324,23 @@ notifications:
 
 **When the whole execution fails** (driver out of memory, Glue job killed): members that already sent `item.finished` keep their result and their advanced state. Every other member is marked `failed` with reason `group_aborted`, and the retry runs those members, individually or as a smaller group, by the group's retry setting. Idempotent MERGEs make the retry safe.
 
-**Oversized members.** At dispatch, a member whose size estimate exceeds the group's adapter or profile limits runs alone that day on the adapter its routing rule picks, recorded as `split_out` with the reason. The group does not grow its cluster for one member.
+**Oversized members.** At dispatch, a member whose input that day is far over its class runs alone on the next unit up, recorded as `split_out` with the reason. A member promoted to `large` leaves the group only when its owner accepts the suggestion; until then it is split out on each run where it is too big. The group does not grow its cluster for one member.
 
 ### Tables
 
 | Table | Columns |
 | --- | --- |
-| `run_group` | group_id, name, domain, environment, schedule, adapter, profile, max_parallel, failure_policy, member_timeout_minutes, budget, owner, enabled, active_version |
+| `run_group` | group_id, name, domain, environment, trigger, schedule, unit, max_parallel, failure_policy, member_timeout_minutes, budget, owner, enabled, active_version |
 | `run_group_member` | group_id, object_id, position, after (object ids), added_in_version |
 | `group_run` | group_run_id, group_id, request_id, etl_business_date, adapter and version, execution_id, status, started_at, finished_at, members_total, members_succeeded, members_failed, members_split_out, cost |
-| `run_control` (existing) | adds `group_run_id`, `request_id`, `adapter`, `engine_reason` |
+| `run_control` (existing) | adds `group_run_id`, `request_id`, `adapter`, `unit`, `size_class`, `engine_reason` |
+| `object_registry` (existing) | adds `size_class`, `size_class_source` (`estimated`, `measured`, `pinned`), `size_stats` (the p90 figures), `pinned_unit` |
 
 ### The UI
 
 - **Club objects from a list.** On a source system's object list, select several objects and choose "Add to run group…": pick an existing group or create one. This is the main gesture.
 - **Run groups tab** on the domain and source system pages: name, trigger, adapter, members, estimated size and duration against the budget, last run (for example "38 of 40 succeeded"), and the estimated saving (runs avoided per day, minutes of minimum billing saved).
-- **Group editor** (a wizard like New domain): 1 Name and trigger; 2 Members (the specs the person picks), a table with each object's connector, last rows in, routed adapter and current group, with warnings for objects that route to a bigger adapter or already belong to a group; 3 Settings: parallelism, failure policy, member timeout, budget; 4 Review: the plan from `plan()` (estimated duration against the budget, members that would split out) and the cost comparison. Save makes a draft; approve and publish as for specs.
+- **Group editor** (a wizard like New domain): 1 Name and trigger; 2 Members (the specs the person picks), a table with each object's connector, size class and the figures behind it, routed unit and current group; `large` and `isolated` specs cannot be ticked, and objects already in a group are marked; 3 Settings: parallelism, failure policy, member timeout, budget; 4 Review: the plan from `plan()` (estimated duration against the budget, members that would split out) and the cost comparison. Save makes a draft; approve and publish as for specs.
 - **Suggest groups.** A rule-based helper lists small specs that are not in a group yet and proposes groupings, by source system and similar run times, packed into the budget by their recent durations. An agent can propose the same later; a person always accepts.
 - **Group run page.** Header: group, business date, adapter, execution link, duration, cost, roll-up status. Body: one row per member with status, counts, controls passed and failed, duration, the error and a log link filtered to that member, and a timeline of members across the execution. Actions: "Rerun failed members", and "Rerun" on a single member.
 - **Object page.** A run that belonged to a group shows a "Group: aps_daily_small" badge that links to the group run. Everything else is unchanged. Run now on a grouped object runs it alone (run type `manual`); "Run group now" is on the group.
@@ -297,7 +364,7 @@ The local engine stays the default and the demo keeps working at every step.
 
 1. **Draw the line inside PRISM (one PR).** Add the contract models (run request, run event, result manifest) in `prism/core`, generated JSON Schemas, and wrap today's two engines as the `local_pyiceberg` and `local_spark` adapters. Core builds a request for every run (a single item for now) and writes `run_control`, `table_audit`, `control_result` and `load_state` from the events, instead of the engines writing `run_control.db` directly (a change to D64). Tests: both adapters produce identical tables and identical events (ignoring times and ids) for the existing fixtures.
 2. **Create the runtime repository and move Spark out.** New private repository, company-free with its own scrub check. It takes the contract package, the Spark adapter (`prism/engine/spark_iceberg.py`, the load patterns and controls), the Spark side of models (D66: the sqlglot transpile and Spark execution), `scripts/setup-spark.ps1`, `scripts/spark-env.ps1`, `tools/hadoop` and `docs/spark-local-setup.md`, with the conformance suite. PRISM keeps `local_pyiceberg` in process and runs `local_spark` through the runtime's command line, `runtime run --request request.json --events events.jsonl`, installed as an optional extra; that is exactly what the Glue entry point does in AWS. PRISM's `.[spark]` extra is replaced by the runtime package.
-3. **AWS adapters.** `glue_spark` and `lambda_pyiceberg` first (they cover JDBC, files and CDC), with their infrastructure templates, the dispatch state machine and the event bus; then `appflow`, the Bulk API on Lambda, and `emr_serverless_spark` for Pub/Sub and Kafka. Each lands with conformance results and its D78 profile 3 check.
+3. **AWS adapters and units.** `glue_spark` and `lambda_pyiceberg` first (they cover JDBC, files and CDC), deployed as the first domain's units from the `units` list, with size classes computed from run control, the dispatch state machine and the event bus; then `appflow`, the Bulk API on Lambda, and `emr_serverless_spark` for Pub/Sub and Kafka. Each lands with conformance results and its D78 profile 3 check.
 4. **Run groups.** The group spec, tables, editor, group run page and the Spark adapter's multi-item execution. This can start after step 1 on the local adapters (a local group runs its members in one process), so the UI can be shown before AWS exists.
 5. **Decide on the local engine.** Either it stays in PRISM as the demo engine, or it moves to the runtime too and PRISM depends only on the contract package. Decide once steps 2 and 3 have run for a while.
 
@@ -309,6 +376,7 @@ What changes in existing decisions: D64 (engines write run control directly) bec
 - Event transport in AWS: an event bus with a queue, a queue alone, or an HTTPS callback to the API.
 - Step Functions or the existing Airflow for dispatch (open since D47).
 - Salesforce Pub/Sub API: a Spark streaming job on EMR Serverless (as proposed) or a small always-on container subscriber that writes micro-batches to landing; the always-on cost of a streaming Spark job decides it.
-- The Lambda routing limits (input size and target rows): set them from measurements on the synthetic fixtures scaled up.
+- The size class limits: set them from measurements on the synthetic fixtures scaled up, then from the first weeks of real runs.
+- Whether the organisation already has one AWS account per domain; if so, a domain's units go in its account and the IAM boundary is the account.
 - Design-time source operations (test connection, list JDBC tables, profile a sample) run in PRISM today. In an organisation where the control plane cannot reach source databases, they become runtime request kinds (`discover`, `profile`). Decide when the network layout is known.
 - Whether a run group may span domains (proposed: no).
