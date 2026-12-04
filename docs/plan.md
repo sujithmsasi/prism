@@ -265,13 +265,14 @@ Design only.
 - **Repositories on the domain page (D84).** The New domain wizard and the domain page take one or more repository links per domain (URL, base branch, optionally the source systems each serves, one marked default). Publishing to a domain repository (D83) uses the source system's repository, else the default.
 - **Drafting context from Jira and Confluence (D85).** The onboarding wizard and the model designer take a Jira story key and optional Confluence page links. Core reads them read-only through the organisation's Jira and Confluence MCP servers and adds them to the AI draft as context: column descriptions, the key, business tests from acceptance criteria (saved as `to_confirm`, as in D29), cadence and SLA. The Jira key is stored on the spec (`work_items`), goes into the branch, PR title and `change.proposed`, and IRIS can pull a release's scope and acceptance criteria from Jira the same way.
 
-## Publish to domain repo (D86)
+## Publish to domain repo (D86, D87)
 Built for the end-to-end demo. Full design in `docs/domain-repo-publish.md`.
 
 - **Repository links on the domain (D84)**: New domain and Edit domain link one or more GitHub repositories, one default, others taking the source systems they list, each with its base branch, layout and LUMEN release.
-- **Publish to domain repo** on the object page: a preview of the files (spec, `prism-job/v1` job config, `prism.lock`, CloudFormation template, starter deploy workflow) compared with the base branch, then one pull request per spec version, opened with the person's token.
+- **Publish to domain repo** on the object page: a preview of the files (spec, `prism-job/v1` job config, `prism.lock`, CloudFormation template, starter deploy files) compared with the base branch, then one pull request per spec version, opened with the person's token.
 - **Status on the object page**: open with its checks, merged with the deploy run, closed; a newer live version is flagged.
-- **The domain repository deploys**: GitHub Actions with OIDC uploads specs and job configs and deploys one stack per job; a manual run starts one job. PRISM never deploys or runs anything in AWS.
+- **The domain repository deploys (D87)**: by default an AWS CodePipeline on the base branch runs PRISM's CodeBuild buildspec, which uploads specs and job configs and deploys one stack per job with one shared parameter file; a link can use GitHub Actions with OIDC instead. PRISM never deploys or runs anything in AWS.
+- **Pull request checks (D87)**: a GitHub Actions workflow with no AWS access checks digests, `prism.lock` and templates, runs cfn-lint and LUMEN's data tests on fixtures, and writes `iris-evidence/v1` results.
 
 Next: the demo domain repository and AWS dev account, LUMEN's first release, then the GitHub App of D83.
 
@@ -294,6 +295,6 @@ Next: the demo domain repository and AWS dev account, LUMEN's first release, the
 | Nullable columns in the key | Treat the key as null-safe (nulls hashed as blanks) and apply `key_not_null` to the key as a whole; the editor warns when a key column has nulls in the sample |
 | Approver identity with no logins | Display name from an env var, stored on `spec_version` |
 | Release governance | IRIS product (D82); PRISM publishes `iris-evidence/v1` and keeps its own gates (`docs/release-governance.md`) |
-| Publish to domain repo | Domain links with CloudFormation per job (D86); PAT for the demo, the GitHub App of D83 later |
+| Publish to domain repo | Domain links with CloudFormation per job (D86); CodePipeline deploy by default, PR checks in GitHub Actions (D87); PAT for the demo, the GitHub App of D83 later |
 | Runtime and run groups | Design in `docs/runtime-and-run-groups.md` (D79 to D81), partly replaced by D83 |
 | AWS integration | `docs/aws-integration.md` (D83): PRISM opens domain PRs, LUMEN is a library, IRIS gates releases; control service and Control-M are future state |

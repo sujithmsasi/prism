@@ -1,6 +1,6 @@
-# Publish to domain repo (D86)
+# Publish to domain repo (D86, D87)
 
-PRISM is the pipeline studio. When an object's spec is published, a person can press **Publish to domain repo** on the object page: PRISM renders the spec, a job config pinned to a LUMEN release and a CloudFormation template, and opens a pull request in the domain's GitHub repository. After the domain team merges it, the repository's own workflow deploys the job to AWS, and LUMEN runs it. PRISM never deploys, runs or schedules anything in AWS, and gets nothing back from LUMEN (D83). The object page shows the pull request, its checks and, once merged, the deploy run, which GitHub reports.
+PRISM is the pipeline studio. When an object's spec is published, a person can press **Publish to domain repo** on the object page: PRISM renders the spec, a job config pinned to a LUMEN release and a CloudFormation template, and opens a pull request in the domain's GitHub repository. While it is open, a GitHub Actions workflow with no AWS access checks it (D87). After the domain team merges it, the repository deploys the job to AWS, through an AWS CodePipeline on the base branch (the default, D87) or a GitHub Actions workflow, and LUMEN runs it. PRISM never deploys, runs or schedules anything in AWS, and gets nothing back from LUMEN (D83). The object page shows the pull request and its checks and, once merged, the deploy: the GitHub Actions deploy run, or "deploys in CodePipeline", since CodePipeline reports nothing to GitHub.
 
 This is the "domain PRs" step of `docs/aws-integration.md` (D83), with the repository links of D84, built for the end-to-end demo.
 
@@ -11,20 +11,22 @@ sequenceDiagram
   actor Eng as Data engineer
   participant P as PRISM
   participant G as Domain repo (GitHub)
-  participant A as GitHub Actions (domain)
+  participant A as GitHub Actions (PR checks)
+  participant CP as AWS CodePipeline (domain account)
   participant AWS as AWS (domain account)
   Eng->>P: Publish spec v3 (approve, publish, D11)
   Eng->>P: Publish to domain repo
   P->>G: read base branch tree, compare files
   P->>G: commit on prism/<domain>/<system>/<object>-v3, open PR
-  P-->>Eng: PR #12 open, checks running
+  G->>A: pull request runs prism-checks.yml (no AWS access)
+  A-->>G: check: digests, prism.lock, cfn-lint, LUMEN data tests; iris-evidence/v1 artifact
+  P-->>Eng: PR #12 open, checks passed
   G->>G: review by the domain team, merge
-  G->>A: push to main runs prism-deploy.yml
-  A->>AWS: OIDC role, s3 sync specs and job configs, cloudformation deploy per job
-  Eng->>A: Run workflow (optional): start one job
+  G->>CP: push to main starts the pipeline (CodeStar connection)
+  CP->>AWS: CodeBuild runs prism/deploy/buildspec.yml: s3 sync, cloudformation deploy per job
   AWS->>AWS: Glue job or Lambda runs LUMEN with the job config
-  P->>G: read PR and deploy check runs
-  P-->>Eng: Merged, deployed
+  P->>G: read PR state
+  P-->>Eng: Merged, deploys in CodePipeline
 ```
 
 ## Repository links live on the domain
@@ -37,14 +39,16 @@ A domain links one or more GitHub repositories (`repositories` in the domain spe
 | `repo` | | `owner/name`, or the repository's URL (kept as `owner/name`); it must exist, since PRISM only opens pull requests |
 | `default` | first link | Takes every object whose source system no other link lists; exactly one link is the default |
 | `systems` | none | Source systems whose objects publish to this link; a system belongs to at most one link |
-| `base_branch` | `main` | Pull requests target it; the deploy workflow runs on it |
+| `base_branch` | `main` | Pull requests target it; the pipeline or deploy workflow runs on it |
 | `lumen_version` | `0.1.0` | The LUMEN release every job published through this link is pinned to |
 | `root` | `prism` | The folder PRISM owns in the repository (D83) |
 | `spec_path`, `job_path`, `infra_path` | see below | Paths inside `root`; `{domain}`, `{system}`, `{object}` are filled in, `{object}` is required |
 | `iac` | `cloudformation` | The template renderer; Terraform or LUMEN's CDK building block can be added as other renderers |
 | `glue_version` | `5.1` | For `glue_spark` jobs |
 | `branch_prefix` | `prism/` | Prefix of every branch PRISM pushes (a ruleset can restrict PRISM to it) |
-| `include_workflow` | true | Add the starter deploy workflow when the repository has none |
+| `deploy` | `codepipeline` | How the repository deploys after merge: `codepipeline` (an AWS CodePipeline on the base branch runs PRISM's buildspec) or `github_actions` (a workflow with OIDC), D87 |
+| `include_workflow` | true | Add the deploy files for that mode when the repository has none: the buildspec and parameter file, or the deploy workflow |
+| `include_checks` | true | Add the pull request checks workflow (GitHub Actions, no AWS access) when the repository has none, and keep the check script current |
 
 Publish picks the link for the object's source system, else the default; the publish dialog lets the person pick another link for that one pull request. A repo domain (from `specs/`) keeps its links in this workspace (`_prism/overrides/<domain>.json`, as D76 and D77 do for its other details) until they are committed to its `_domain.yaml`.
 
@@ -60,10 +64,15 @@ Publish picks the link for the object's source system, else the default; the pub
     generated/
       jobs/<system>/<object>.json                     # prism-job/v1: one job config per object
       cloudformation/<system>/<object>.yaml           # one stack per job: a Glue job or a Lambda function
-  .github/workflows/prism-deploy.yml                  # starter, written once; the domain owns it after that
+    ci/prism_check.py                                 # the PR check script, kept current on every publish
+    deploy/buildspec.yml                              # CodePipeline mode: starter, written once
+    deploy/parameters.json                            # CodePipeline mode: stack parameters, written once, filled in by the domain
+    fixtures/<system>/<object>/                       # optional sample files for the data tests (the domain's own)
+  .github/workflows/prism-checks.yml                  # PR checks: starter, written once
+  .github/workflows/prism-deploy.yml                  # GitHub Actions mode: starter, written once
 ```
 
-Each file in the publish dialog shows its status against the base branch: **New**, **Changed**, **Unchanged** (not written), **Repo keeps its own** (the workflow, once the repository has one) or **Not compared** (no token yet). When nothing would change, the dialog says the repository is up to date and there is no pull request to open.
+Each file in the publish dialog shows its status against the base branch: **New**, **Changed**, **Unchanged** (not written), **Repo keeps its own** (a starter file, once the repository has one) or **Not compared** (no token yet). When nothing would change, the dialog says the repository is up to date and there is no pull request to open.
 
 Two deliberate differences from the `prism-bundle/v1` sketch in D83:
 
@@ -99,13 +108,13 @@ Two deliberate differences from the `prism-bundle/v1` sketch in D83:
 
 ### CloudFormation
 
-One template per job. It **creates only the job** (an `AWS::Glue::Job` or an `AWS::Lambda::Function`); buckets, roles, the warehouse and the LUMEN artefact stores are parameters, because shared infrastructure owns them (often Terraform):
+One template per job. It **creates only the job** (an `AWS::Glue::Job` or an `AWS::Lambda::Function`); buckets, roles, the warehouse and the LUMEN artefact stores are parameters, because shared infrastructure owns them (often Terraform). Every template takes the same six parameters (the one a job does not use has an empty default), so one parameter file deploys every stack in the repository (D87):
 
 | Parameter | Used by | What the domain passes |
 | --- | --- | --- |
 | `Environment` | both | `dev`, `preprod`, `prod`; prefixes every name |
 | `JobRoleArn` | both | The job's IAM role, scoped to the domain's data |
-| `DomainArtifactUri` | both | `s3://<bucket>/<prefix>` where the workflow uploads `prism/specs` and `prism/generated` |
+| `DomainArtifactUri` | both | `s3://<bucket>/<prefix>` where the deploy uploads `prism/specs` and `prism/generated` |
 | `WarehouseUri` | both | The Iceberg warehouse location |
 | `LumenArtifactBucket` | Glue | The bucket with LUMEN's Glue releases |
 | `LumenImageUri` | Lambda | The ECR repository of LUMEN's Lambda image, without a tag |
@@ -122,11 +131,31 @@ To hand to the LUMEN project. These names are the contract; changing one is a ne
 | Glue wheel | `s3://<LumenArtifactBucket>/lumen/<version>/glue/lumen-<version>-py3-none-any.whl` | Installed with `--additional-python-modules`; Iceberg through `--datalake-formats iceberg` |
 | Lambda image | `<LumenImageUri>:<version>` in ECR | Handler `lumen.entry.lambda_handler.handler`; env `PRISM_JOB_CONFIG_URI`, `LUMEN_ENVIRONMENT`, `LUMEN_WAREHOUSE_URI`; event `{"business_date": "YYYY-MM-DD"}` (optional) |
 
+| Check module | `python -m lumen.check --job-config <path> --spec <path> --fixtures <dir> --json` in the pinned release | For the pull request checks: validates the spec against LUMEN's spec model, runs its data tests on the fixture files, prints `{"tests": [{"name", "state", "expected", "actual"}]}` (states `passed`, `failed`, `not_applicable`, `deferred`) and exits 1 when a test failed; no AWS access |
+
 At run time LUMEN: reads the job config; resolves `spec.path` against the same `DomainArtifactUri`; checks `spec.digest`; refuses a `contract` major it does not know; loads the object with the load pattern the spec implies (file, CDC, JDBC, SCD2 datalake, optional base) using the names in `settings`; and writes its own run state where the control service decides (D83). Nothing comes back to PRISM.
+
+## The domain repository: deploy with AWS CodePipeline (default)
+
+Many organisations already deploy through AWS CodePipeline connected to GitHub (a CodeStar connection), so this is the default deploy mode. PRISM adds two starter files, only when the repository has none, and never changes them after:
+
+- **`prism/deploy/buildspec.yml`**: one CodeBuild step that uploads `prism/specs` and `prism/generated` to `DomainArtifactUri`, then runs `aws cloudformation deploy` for every job config (no change set is a no-op). A new object therefore needs no change to the pipeline. It stops before deploying anything when `JobRoleArn`, `DomainArtifactUri` or `WarehouseUri` is empty.
+- **`prism/deploy/parameters.json`**: the stack parameters, in CodePipeline's template configuration format (`{"Parameters": {...}, "Tags": {...}}`), so the same file serves the buildspec and a CloudFormation deploy action. The domain team fills in the empty values once in a pull request; for another environment, copy it (for example `parameters-prod.json`) and set `PRISM_PARAMETERS_FILE` on that stage's CodeBuild action.
+
+Pipeline setup, once per domain repository (no OIDC, no GitHub secrets):
+
+1. **Source stage**: GitHub (via the existing CodeStar connection), the domain repository, branch `main` (the link's `base_branch`), output format "CodePipeline default". Trigger on push to that branch; a file path filter of `prism/**` keeps unrelated commits from deploying.
+2. **Deploy stage**, either:
+   - **one CodeBuild action (recommended)**: a CodeBuild project with buildspec `prism/deploy/buildspec.yml` and the source artefact as input. Its service role needs: `s3:PutObject`, `s3:DeleteObject` and `s3:ListBucket` on the artefact prefix; CloudFormation create, update and describe on stacks named `<environment>-prism-*`; `glue:*Job*` and `lambda:*Function*` on `*-prism-*`; and `iam:PassRole` on the job role (CloudFormation then creates the jobs as that CodeBuild role, or pass a CloudFormation service role in the buildspec if the organisation requires one); or
+   - **one CloudFormation deploy action per object**, if the organisation wants each stack visible in the pipeline: action mode "Create or update a stack", template `SourceArtifact::prism/generated/cloudformation/<system>/<object>.yaml`, template configuration `SourceArtifact::prism/deploy/parameters.json`, stack name `<environment>-prism-<domain>-<system>-<object>`, no capabilities (the templates create no IAM). Add an S3 deploy action (extract, to the artefact bucket and prefix) before them so the job configs reach `DomainArtifactUri`. Every PRISM pull request lists the action values for its object, ready to paste; the cost is a pipeline edit for each new object.
+3. **Later stages**: preprod and prod copies of the deploy stage with their own parameter file, behind a manual approval or IRIS's decision (D82, D83).
+4. The job role (Glue and Lambda trust), with read on the artefact prefix and LUMEN's artefacts and read/write on the warehouse and the domain's Glue Data Catalog database.
+
+To start a job after the deploy, use the console or `aws glue start-job-run --job-name <environment>-prism-<domain>-<system>-<object>` until Control-M takes over (D83). CodePipeline reports nothing back to GitHub and PRISM reads nothing from AWS, so the object page shows "Merged · deploys in CodePipeline" and the pipeline itself shows the deploy.
 
 ## The domain repository: deploy with GitHub Actions and OIDC
 
-The starter workflow (`.github/workflows/prism-deploy.yml`) runs on every push to the base branch and on demand. It assumes an AWS role through GitHub's OIDC provider, uploads `prism/specs` and `prism/generated` to `DOMAIN_ARTIFACT_URI`, then runs `aws cloudformation deploy` for every job config (no change set is a no-op). Run it by hand with `run_object` set to `<system>/<object>` to start that job after the deploy (`aws glue start-job-run` or an asynchronous `aws lambda invoke`), with an optional business date. Control-M takes over starting jobs later (D83).
+For a link whose `deploy` is `github_actions`. The starter workflow (`.github/workflows/prism-deploy.yml`) runs on every push to the base branch and on demand. It assumes an AWS role through GitHub's OIDC provider, uploads `prism/specs` and `prism/generated` to `DOMAIN_ARTIFACT_URI`, then runs `aws cloudformation deploy` for every job config (no change set is a no-op). Run it by hand with `run_object` set to `<system>/<object>` to start that job after the deploy (`aws glue start-job-run` or an asynchronous `aws lambda invoke`), with an optional business date. Control-M takes over starting jobs later (D83).
 
 Everything about the account comes from repository variables, never from PRISM: `AWS_REGION`, `AWS_DEPLOY_ROLE_ARN`, `PRISM_ENVIRONMENT`, `DOMAIN_ARTIFACT_URI`, `JOB_ROLE_ARN`, `WAREHOUSE_URI`, `LUMEN_ARTIFACT_BUCKET`, `LUMEN_IMAGE_URI`.
 
@@ -153,25 +182,40 @@ One-time AWS setup for the demo account (placeholders in angle brackets):
 
 The workflow is a starter: PRISM writes it only when the repository has none and never changes it afterwards, so the domain team owns it. With a GitHub App that has no Workflows permission (D83), turn off `include_workflow` and copy the starter from a published object's preview.
 
+## Pull request checks (D87)
+
+With `include_checks` on (the default, in either deploy mode), PRISM adds `.github/workflows/prism-checks.yml` once and keeps `prism/ci/prism_check.py` current on every publish. The workflow runs on every pull request that touches `prism/`, with `contents: read` only and **no AWS access**, and becomes a check on the pull request (a branch protection rule can require it). For each job config the script checks:
+
+| Check | Control | Passes when |
+| --- | --- | --- |
+| `spec_digest` | `PRISM-BUNDLE-01` | The spec file exists, matches the job config's digest (nobody edited it outside PRISM) and names the same domain, object and version |
+| `lumen_pin` | `PRISM-BUNDLE-02` | The job config's LUMEN release is the one in `prism.lock` |
+| `template_matches_job` | `PRISM-BUNDLE-03` | The template exists and was rendered for this job config and spec digest |
+| `cfn_lint` | `PRISM-IAC-01` | cfn-lint reports no errors (warnings do not fail) |
+| `data_tests.<test>` | `PRISM-DATA-01` | LUMEN's `lumen.check`, at the pinned release, passes the spec's data tests on `prism/fixtures/<system>/<object>/` |
+
+The data tests need LUMEN: set the repository secret `LUMEN_PIP_INDEX_URL` (a pip index, with its token, that serves LUMEN and its dependencies, such as CodeArtifact with a PyPI upstream; only that index is used, so a public package with the same name cannot be picked up) and, if the package is not called `lumen`, the variable `LUMEN_PACKAGE`. Without them, or before LUMEN ships `lumen.check`, the data tests are reported as `deferred` to preprod; with no fixture files they are `not_applicable`. Each result is an `iris-evidence/v1` `check.result` event (`docs/release-governance.md`), written to the job summary and to the `iris-evidence` artifact as JSON lines, ready for IRIS to collect; no data rows go into evidence.
+
 ## GitHub access
 
-For the demo, PRISM uses a fine-grained personal access token from the person who publishes, with Contents and Pull requests (read and write) on the domain repositories, plus Workflows while the starter workflow is added. The pull request and commit are then the person's own, and GitHub refuses their own approval. The commit message carries `Published-by:` with the PRISM user's name. D83's GitHub App (user access tokens per person, installation token with a `Proposed-by:` trailer for agents) replaces the token later behind the same client (`prism/core/github_client.py`, standard library only, no new dependency).
+For the demo, PRISM uses a fine-grained personal access token from the person who publishes, with Contents and Pull requests (read and write) on the domain repositories, plus Workflows while a starter workflow (checks or deploy) is added. The pull request and commit are then the person's own, and GitHub refuses their own approval. The commit message carries `Published-by:` with the PRISM user's name. D83's GitHub App (user access tokens per person, installation token with a `Proposed-by:` trailer for agents) replaces the token later behind the same client (`prism/core/github_client.py`, standard library only, no new dependency).
 
-PRISM keeps a record of every pull request it opened in `warehouse/_prism/domain_publish/<domain>/<object>.json` and reads the state back on the object page: open (with its checks), merged (with the deploy run's check results on the merge commit) or closed. The page polls every 30 seconds while a pull request is open or a deploy runs. A newer live spec version than the one in the repository is flagged, with Publish again.
+PRISM keeps a record of every pull request it opened in `warehouse/_prism/domain_publish/<domain>/<object>.json` and reads the state back on the object page: open (with its checks), merged (with the deploy run's check results on the merge commit) or closed. In CodePipeline mode a merged pull request shows "deploys in CodePipeline" instead of a deploy run. The page polls every 30 seconds while a pull request is open or a deploy runs. A newer live spec version than the one in the repository is flagged, with Publish again.
 
 ## Demo runbook
 
 1. Create the domain repository on GitHub (private, with a README).
 2. In PRISM, Settings > Domain repositories: paste the token.
 3. On the domain page, Edit domain > Link a repository: `owner/name`, LUMEN release; Test; Save.
-4. On an object page: Publish to domain repo; check the files; Open pull request.
-5. On GitHub: set the repository variables once; review and merge the PR; watch "PRISM deploy".
-6. Back in PRISM: the object page shows Merged, then deployed.
-7. Run the workflow by hand with `run_object` to start the job in AWS (needs LUMEN's artefacts for the pinned version).
+4. On an object page: Publish to domain repo; check the files; Open pull request. The PRISM checks run on it.
+5. Fill in `prism/deploy/parameters.json` (in the same pull request or the next one); create the CodePipeline once (source on `main`, one CodeBuild action with `prism/deploy/buildspec.yml`).
+6. Review and merge the PR; the pipeline deploys the stack. The object page shows Merged · deploys in CodePipeline.
+7. Start the Glue job from the console or the CLI (needs LUMEN's artefacts for the pinned version).
 
 ## Open
 
-- AWS account and region for the demo, and who creates the OIDC provider and the two roles.
+- AWS account and region for the demo, the CodePipeline and CodeBuild project, and the job role (the OIDC provider and deploy role only for `github_actions` links).
+- LUMEN's `lumen.check` module and a pip index that serves LUMEN to the pull request checks.
 - LUMEN's first release with the Glue entry point and the artefact names above.
 - Per-object job configs versus D83's single `jobs.json` (chosen here to avoid conflicts); LUMEN's CDK building block can read either.
 - Templates for `emr_serverless_spark` and `appflow`; deploying only changed stacks once domains have many jobs.
