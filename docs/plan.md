@@ -238,6 +238,17 @@ PRISM keeps its own gates:
 
 PRISM steps: 1 evidence outbox (works without IRIS); 2 data gates; 3 IRIS sender, gated Publish and rollback.
 
+## Separate runtime and run groups (D79 to D81)
+Design only. Full design in `docs/runtime-and-run-groups.md`.
+
+- **PRISM is the control plane; the runtime is a separate project, LUMEN.** PRISM keeps specs, UI, approve and publish, the object registry, run control, SLAs and lineage. LUMEN executes on the right technology per source: Lambda with PyIceberg, Glue or EMR Serverless Spark, AppFlow through CloudFormation, and the local engines.
+- **A versioned contract between them**: a run request (items with a `run_id`, the spec by digest, the current load state), run events and a result manifest. PRISM writes run control from the events; LUMEN is stateless. The fields match IRIS's `iris-evidence/v1` `run.event` and `check.result` (D82).
+- **One runner codebase, deployed per domain** (D81): units per domain, engine and size, each with its own IAM role, sizing, concurrency, cost tags, alarms and release pin; heavy or sensitive source systems can have their own. Never one deployment for all domains, never one job per spec.
+- **Size class per spec** (small, medium, large, isolated): estimated from onboarding, then measured from run history against limits in config; moves are suggested to the owner, never silent. Routing picks the adapter from source type and size class, then the unit, and records why.
+- **Run groups**: a person picks small specs in the UI and clubs them into one execution. Each spec keeps its own run row, status, errors, counts, logs, metrics, cost share and SLA.
+
+Steps: 1 contract and adapters inside PRISM; 2 new runtime repository takes the Spark code; 3 Glue and Lambda adapters, then AppFlow, Bulk API and EMR Serverless; 4 run groups (can start on the local adapters after step 1); 5 decide where the local engine lives.
+
 ## Moving to another organisation's repo
 1. Run `make scrub` and fix everything it reports.
 2. Copy only the final code, not the history: `git archive --format=tar HEAD | tar -x -C ../prism-import`
@@ -257,3 +268,4 @@ PRISM steps: 1 evidence outbox (works without IRIS); 2 data gates; 3 IRIS sender
 | Nullable columns in the key | Treat the key as null-safe (nulls hashed as blanks) and apply `key_not_null` to the key as a whole; the editor warns when a key column has nulls in the sample |
 | Approver identity with no logins | Display name from an env var, stored on `spec_version` |
 | Release governance | IRIS product (D82); PRISM publishes `iris-evidence/v1` and keeps its own gates (`docs/release-governance.md`) |
+| Runtime and run groups | Design in `docs/runtime-and-run-groups.md` (D79 to D81); step 1 is the contract inside PRISM, the demo keeps the local engine |
