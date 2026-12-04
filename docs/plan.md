@@ -259,6 +259,12 @@ Design only. Full plan in `docs/aws-integration.md`.
 
 Next: the end-to-end demo: PRISM opens the domain PR, the domain deploys a job using LUMEN and runs it in AWS dev, IRIS takes one deployment through.
 
+## Domain repositories and Jira and Confluence context (D84, D85)
+Design only.
+
+- **Repositories on the domain page (D84).** The New domain wizard and the domain page take one or more repository links per domain (URL, base branch, optionally the source systems each serves, one marked default). Publishing to a domain repository (D83) uses the source system's repository, else the default.
+- **Drafting context from Jira and Confluence (D85).** The onboarding wizard and the model designer take a Jira story key and optional Confluence page links. Core reads them read-only through the organisation's Jira and Confluence MCP servers and adds them to the AI draft as context: column descriptions, the key, business tests from acceptance criteria (saved as `to_confirm`, as in D29), cadence and SLA. The Jira key is stored on the spec (`work_items`), goes into the branch, PR title and `change.proposed`, and IRIS can pull a release's scope and acceptance criteria from Jira the same way.
+
 ## Moving to another organisation's repo
 1. Run `make scrub` and fix everything it reports.
 2. Copy only the final code, not the history: `git archive --format=tar HEAD | tar -x -C ../prism-import`
