@@ -249,6 +249,16 @@ Design only. Full design in `docs/runtime-and-run-groups.md`.
 
 Steps: 1 contract and adapters inside PRISM; 2 new runtime repository takes the Spark code; 3 Glue and Lambda adapters, then AppFlow, Bulk API and EMR Serverless; 4 run groups (can start on the local adapters after step 1); 5 decide where the local engine lives.
 
+## AWS integration: domain repositories, LUMEN library, IRIS (D83)
+Design only. Full plan in `docs/aws-integration.md`.
+
+- **PRISM is the pipeline studio.** It generates specs and job configuration into a `prism/` folder and opens a pull request in each domain's own repository through a GitHub App, as the signed-in person. It never deploys or runs anything in AWS and receives nothing from LUMEN.
+- **LUMEN is a versioned library** (CodeArtifact package, Glue wheel in S3, Lambda and stream images in ECR, CDK building blocks); each domain repository pins a version and upgrades by pull request.
+- **IRIS takes over the release path** after dev: the domain pipeline asks it before preprod and prod.
+- **Future state:** Control-M runs the jobs from generated definitions, and a central control service (DynamoDB behind an API) tracks tasks, data intervals and completeness watermarks so daily, intraday, micro-batch and streaming tasks depend on each other through one readiness call, with SLAs as freshness objectives.
+
+Next: the end-to-end demo: PRISM opens the domain PR, the domain deploys a job using LUMEN and runs it in AWS dev, IRIS takes one deployment through.
+
 ## Moving to another organisation's repo
 1. Run `make scrub` and fix everything it reports.
 2. Copy only the final code, not the history: `git archive --format=tar HEAD | tar -x -C ../prism-import`
@@ -268,4 +278,5 @@ Steps: 1 contract and adapters inside PRISM; 2 new runtime repository takes the 
 | Nullable columns in the key | Treat the key as null-safe (nulls hashed as blanks) and apply `key_not_null` to the key as a whole; the editor warns when a key column has nulls in the sample |
 | Approver identity with no logins | Display name from an env var, stored on `spec_version` |
 | Release governance | IRIS product (D82); PRISM publishes `iris-evidence/v1` and keeps its own gates (`docs/release-governance.md`) |
-| Runtime and run groups | Design in `docs/runtime-and-run-groups.md` (D79 to D81); step 1 is the contract inside PRISM, the demo keeps the local engine |
+| Runtime and run groups | Design in `docs/runtime-and-run-groups.md` (D79 to D81), partly replaced by D83 |
+| AWS integration | `docs/aws-integration.md` (D83): PRISM opens domain PRs, LUMEN is a library, IRIS gates releases; control service and Control-M are future state |

@@ -2,6 +2,8 @@
 
 Plan only. Nothing here is built yet. It is the next phase after the 12-01 demo.
 
+> **Updated by D83** (`docs/aws-integration.md`): PRISM no longer publishes to environments. Approve becomes the pull request review in the domain repository, and the domain pipeline (not PRISM's Publish) asks IRIS before preprod and prod. The data checks, data gates and the evidence contract below still hold.
+
 The release dashboard and release governance are a separate product, **IRIS** (Integrated Release Inspection System; "IRiS Release Management"), in its own repository and owned by Data Operations. The product family:
 
 | Product | Role |
