@@ -21,7 +21,7 @@ scd2:                                    # SCD2 columns in the datalake (standar
 engine: local                            # default engine for runs: local (PyIceberg, no Java) | spark (D64)
 spark:                                   # the Spark engine (pip install -e ".[spark]", Java 17; docs/spark-local-setup.md)
   master: "local[*]"                     # local Spark in this process; Glue or EMR set their own
-  packages: org.apache.iceberg:iceberg-spark-runtime-4.1_2.13:1.11.0   # fetched from Maven on first use
+  # packages: org.apache.iceberg:iceberg-spark-runtime-4.1_2.13:1.11.0  # default: derived from the installed PySpark (D88)
   jars_env: PRISM_SPARK_JARS             # env var with a downloaded runtime jar path; wins over packages (offline)
   # warehouse: <paths.warehouse>/spark  # where Spark writes its Iceberg tables (a Hadoop catalog); the default shown
   catalog: {}                            # extra Iceberg catalog options, e.g. type: glue + warehouse: s3://<bucket>/<prefix>

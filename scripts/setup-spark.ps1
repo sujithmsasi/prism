@@ -10,8 +10,9 @@
 #     cdn.azul.com), or Eclipse Temurin with -Vendor temurin (api.adoptium.net, github.com/adoptium)
 #   - winutils.exe and hadoop.dll for Hadoop 3.3.6 (what Spark needs to write files on Windows), copied from the
 #     repo's tools\hadoop\bin (see tools\hadoop\README.md), SHA-256 checked; -DownloadHadoop fetches them instead
-#   - the Iceberg Spark runtime jar (from Maven Central or your mirror, SHA-1 checked)
-# then runs pip install -e ".[spark]" in the active venv and writes JAVA_HOME, HADOOP_HOME and PRISM_SPARK_JARS
+# then runs pip install -e ".[spark]" in the active venv (PySpark at the exact version PRISM pins), downloads
+#   - the Iceberg Spark runtime jar built for that Spark (from Maven Central or your mirror, SHA-1 checked)
+# and writes JAVA_HOME, HADOOP_HOME and PRISM_SPARK_JARS
 # to .env, so `python -m prism serve` finds Spark in any new window. A system Java 11 can stay installed.
 # Running it again skips whatever is already in place.
 #
@@ -32,7 +33,7 @@ param(
     [string]$WinutilsUrl = "https://raw.githubusercontent.com/cdarlint/winutils/7386986d5d8a079b5cd4464f4599766dd27e7d13/hadoop-3.3.6/bin",
     [string]$MavenRepo = "https://repo1.maven.org/maven2",   # or your Artifactory / Nexus mirror of Maven Central
     [string]$IcebergVersion = "1.11.0",
-    [string]$SparkScala = "4.1_2.13",
+    [string]$SparkScala = "",                 # Spark line and Scala of the jar, e.g. 4.1_2.13; default: from the installed PySpark
     [int]$JavaVersion = 17,
     [switch]$SkipPip
 )
@@ -199,10 +200,57 @@ foreach ($f in "winutils.exe", "hadoop.dll") {
     Assert-Hash $target $HadoopSha256[$f] "SHA256"
 }
 
-# 3. Iceberg Spark runtime jar ---------------------------------------------------------------------------
+# 3. PySpark in the venv, at the exact version PRISM pins (D88) ---------------------------------------------
+Step "PySpark"
+$py = $null
+if ($env:VIRTUAL_ENV -and (Test-Path (Join-Path $env:VIRTUAL_ENV "Scripts\python.exe"))) {
+    $py = Join-Path $env:VIRTUAL_ENV "Scripts\python.exe"
+} elseif (Test-Path (Join-Path $Repo ".venv\Scripts\python.exe")) {
+    $py = Join-Path $Repo ".venv\Scripts\python.exe"
+}
+if ($env:SPARK_HOME) {
+    Say "   SPARK_HOME is set ($env:SPARK_HOME): PySpark starts that Spark instead of its own." "Yellow"
+    Say "   Remove it (Remove-Item Env:SPARK_HOME, and from your user environment variables) unless it is the same Spark." "Yellow"
+}
+if ($SkipPip) {
+    Say "   skipped (-SkipPip)"
+} elseif (-not $py) {
+    Say "   no virtual environment found: activate the prism venv and run this script again, or run pip install -e "".[spark]"" yourself" "Yellow"
+} else {
+    $ErrorActionPreference = "Continue"
+    $pyMinor = (& $py -c "import sys; print('%d.%d' % sys.version_info[:2])" 2>$null)
+    if ($pyMinor -and -not ($pyMinor -match '^3\.(1[0-4])$')) {
+        Say "   The venv runs Python $pyMinor; PySpark $(if ($pin) { $pin } else { '4.1' }) supports Python 3.10 to 3.14. Make the venv with one of those (py --list)." "Yellow"
+    }
+    $have = (& $py -c "import importlib.util as u, importlib.metadata as m; print(m.version('pyspark') if u.find_spec('pyspark') else '')" 2>$null)
+    $pin = (& $py -c "from prism.engine.spark_iceberg import pinned_pyspark; print(pinned_pyspark())" 2>$null)
+    if ($pin -and $have -eq $pin) {
+        Say "   PySpark $have already installed in $py (the pinned version)" "Green"
+    } else {
+        if ($have) { Say "   PySpark $have is installed; PRISM pins $(if ($pin) { $pin } else { 'another version' })" "Yellow" }
+        $pipArgs = @("-m", "pip", "install", "-e", ".[spark]")
+        if ($Proxy) { $pipArgs += @("--proxy", $Proxy) }
+        Say "   pip install -e "".[spark]"" with $py (about 450 MB the first time)"
+        Push-Location $Repo
+        try { & $py @pipArgs } finally { Pop-Location }
+        if ($LASTEXITCODE -ne 0) { throw "pip install failed (exit $LASTEXITCODE). Behind a proxy? Re-run with -Proxy, or set PIP_INDEX_URL to your PyPI mirror." }
+    }
+}
+
+$ErrorActionPreference = "Stop"
+
+# 4. Iceberg Spark runtime jar, built for the Spark installed above (D88) ------------------------------
 Step "Iceberg Spark runtime"
 $jarsDir = Join-Path $Tools "jars"
 New-Item -ItemType Directory -Force -Path $jarsDir | Out-Null
+if (-not $SparkScala -and $py) {
+    $ErrorActionPreference = "Continue"
+    $derived = (& $py -c "from prism.engine.spark_iceberg import iceberg_runtime_artifact, spark_runtime; print(iceberg_runtime_artifact(spark_runtime()))" 2>$null)
+    $ErrorActionPreference = "Stop"
+    if ($derived -match '^iceberg-spark-runtime-(\d+\.\d+_\d+\.\d+)$') { $SparkScala = $Matches[1] }
+}
+if (-not $SparkScala) { $SparkScala = "4.1_2.13" }   # the Spark line PRISM pins
+Say "   for Spark/Scala $SparkScala"
 $artifact = "iceberg-spark-runtime-$SparkScala"
 $jarName = "$artifact-$IcebergVersion.jar"
 $Jar = Join-Path $jarsDir $jarName
@@ -225,35 +273,6 @@ if (Test-Path $Jar) {
     } catch { Say "   no .sha1 published next to the jar; skipping the checksum" "Yellow" }
     Assert-Hash $Jar $sha1 "SHA1"
 }
-
-# 4. PySpark in the venv ----------------------------------------------------------------------------------
-Step "PySpark"
-$py = $null
-if ($env:VIRTUAL_ENV -and (Test-Path (Join-Path $env:VIRTUAL_ENV "Scripts\python.exe"))) {
-    $py = Join-Path $env:VIRTUAL_ENV "Scripts\python.exe"
-} elseif (Test-Path (Join-Path $Repo ".venv\Scripts\python.exe")) {
-    $py = Join-Path $Repo ".venv\Scripts\python.exe"
-}
-if ($SkipPip) {
-    Say "   skipped (-SkipPip)"
-} elseif (-not $py) {
-    Say "   no virtual environment found: activate the prism venv and run this script again, or run pip install -e "".[spark]"" yourself" "Yellow"
-} else {
-    $ErrorActionPreference = "Continue"
-    $have = (& $py -c "import importlib.util as u, importlib.metadata as m; print(m.version('pyspark') if u.find_spec('pyspark') else '')" 2>$null)
-    if ($have -like "4.1*") {
-        Say "   PySpark $have already installed in $py" "Green"
-    } else {
-        $pipArgs = @("-m", "pip", "install", "-e", ".[spark]")
-        if ($Proxy) { $pipArgs += @("--proxy", $Proxy) }
-        Say "   pip install -e "".[spark]"" with $py (about 450 MB)"
-        Push-Location $Repo
-        try { & $py @pipArgs } finally { Pop-Location }
-        if ($LASTEXITCODE -ne 0) { throw "pip install failed (exit $LASTEXITCODE). Behind a proxy? Re-run with -Proxy, or set PIP_INDEX_URL to your PyPI mirror." }
-    }
-}
-
-$ErrorActionPreference = "Stop"
 
 # 5. .env and this window ---------------------------------------------------------------------------------
 Step "Settings"
