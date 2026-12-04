@@ -1,0 +1,30 @@
+// The Settings sections: how PRISM reaches Claude (D40) and where each domain's jobs are published (D86).
+import { GitBranch, Sparkles } from "lucide-react";
+import { cn } from "@/lib/utils";
+import { href } from "@/router";
+
+const SECTIONS = [
+  { id: "llm", label: "LLM connection", icon: Sparkles },
+  { id: "domain-repos", label: "Domain repositories", icon: GitBranch },
+];
+
+export function SettingsNav({ section }: { section: string }) {
+  const current = SECTIONS.some((s) => s.id === section) ? section : "llm";
+  return (
+    <nav aria-label="Settings sections" className={cn("mx-auto mb-6 flex gap-1 border-b", current === "llm" ? "max-w-4xl" : "max-w-5xl")}>
+      {SECTIONS.map(({ id, label, icon: Icon }) => (
+        <a
+          key={id}
+          href={href.settings(id)}
+          aria-current={current === id ? "page" : undefined}
+          className={cn(
+            "-mb-px inline-flex items-center gap-1.5 border-b-2 px-3 py-2 text-sm hover:no-underline",
+            current === id ? "border-primary font-medium text-foreground" : "border-transparent text-muted-foreground hover:text-foreground",
+          )}
+        >
+          <Icon className="size-4" /> {label}
+        </a>
+      ))}
+    </nav>
+  );
+}

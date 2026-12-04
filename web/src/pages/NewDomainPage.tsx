@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, ArrowRight, Check, CheckCircle2, FileCode2, FolderPlus, Loader2, Plug, Plus, Trash2, Upload, Users } from "lucide-react";
+import { ArrowLeft, ArrowRight, Check, CheckCircle2, FileCode2, FolderPlus, GitBranch, Loader2, Plug, Plus, Trash2, Upload, Users } from "lucide-react";
 import type { SourceSystem } from "@/api";
 import { ConnectorIcon, connectorLabel } from "@/components/health";
+import { RepoLinksEditor } from "@/components/RepoLinksEditor";
 import { Callout, ErrorState, Mono, PageHeader } from "@/components/page";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -24,6 +25,7 @@ const STEPS = [
   { label: "Details", icon: FolderPlus },
   { label: "Ownership", icon: Users },
   { label: "Source systems", icon: Plug },
+  { label: "Repositories", icon: GitBranch },
   { label: "Review and create", icon: FileCode2 },
 ];
 
@@ -95,6 +97,7 @@ export function NewDomainPage() {
     classification: "internal",
     tags: [],
     source_systems: [emptySystem()],
+    repositories: [],
   });
   const [preview, setPreview] = useState<DomainPreview | null>(null);
   const [busy, setBusy] = useState(false);
@@ -105,6 +108,7 @@ export function NewDomainPage() {
     ...d,
     tags: tagText.split(",").map((t) => t.trim()).filter(Boolean),
     source_systems: d.source_systems.filter((s) => s.name.trim()), // blank rows are ignored
+    repositories: (d.repositories ?? []).filter((r) => (r.repo ?? "").trim()),
   };
   const errors = domainFormErrors({ ...d, source_systems: spec.source_systems });
 
@@ -130,6 +134,7 @@ export function NewDomainPage() {
     !errors.domain && !serverError("domain"),
     !errors.owner,
     !Object.keys(errors).some((k) => k.startsWith("system.")),
+    !preview?.errors.some((e) => e.loc[0] === "repositories"),
     !!preview?.valid,
   ];
 
@@ -198,6 +203,7 @@ export function NewDomainPage() {
                   "Name the domain and say what data it holds.",
                   "Who is accountable for the data, and how sensitive is it?",
                   "Where the domain's data comes from. You can onboard objects for each system next.",
+                  "The GitHub repositories that hold the domain's AWS jobs. Optional: you can link them later with Edit domain.",
                   "Check the domain spec, then create it.",
                 ][step]
               }
@@ -341,6 +347,20 @@ export function NewDomainPage() {
               </div>
             )}
             {step === 3 && (
+              <div className="space-y-3">
+                <RepoLinksEditor
+                  links={d.repositories ?? []}
+                  systems={spec.source_systems.map((s) => s.name)}
+                  onChange={(repositories) => set({ repositories })}
+                />
+                {preview?.errors
+                  .filter((e) => e.loc[0] === "repositories")
+                  .map((e) => (
+                    <ErrorState key={e.loc.join(".")} error={`${e.loc.slice(1).join(".") || "repositories"}: ${e.msg}`} />
+                  ))}
+              </div>
+            )}
+            {step === 4 && (
               <div className="space-y-4">
                 <dl className="grid gap-x-6 gap-y-3 text-sm sm:grid-cols-2">
                   {[
@@ -349,6 +369,7 @@ export function NewDomainPage() {
                     ["Steward", spec.steward || "—"],
                     ["Classification", spec.classification || "—"],
                     ["Tags", spec.tags.length ? spec.tags.join(", ") : "—"],
+                    ["Repositories", spec.repositories?.length ? spec.repositories.map((r) => r.repo).join(", ") : "—"],
                     ["Created by", user?.name ?? "local user"],
                   ].map(([k, v]) => (
                     <div key={k as string}>

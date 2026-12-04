@@ -26,6 +26,7 @@ import {
 import { api, type ObjectSpec, type Run, type SchemaEvent, type SpecVersion } from "@/api";
 import { ChecksTable } from "@/components/ChecksTable";
 import { DataTable } from "@/components/DataTable";
+import { DomainRepoPanel } from "@/components/DomainRepoPublish";
 import { PipelineStrip } from "@/components/PipelineStrip";
 import { RenameObject } from "@/components/RenameObject";
 import { LiveRunLog, SavedRunLog } from "@/components/RunLog";
@@ -402,6 +403,8 @@ export function ObjectPage({ domain, object, tab }: { domain: string; object: st
       )}
 
       <PipelineStrip run={stripRun} withBase={summary.base_enabled === true} />
+
+      <DomainRepoPanel domain={domain} object={object} />
 
       <Tabs value={active} onValueChange={(t) => (window.location.hash = href.object(domain, object, t))}>
         <TabsList>

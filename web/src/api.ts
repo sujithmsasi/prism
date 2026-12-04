@@ -18,6 +18,7 @@ export interface DomainSpec {
   classification?: "public" | "internal" | "confidential" | "restricted" | null;
   tags?: string[];
   source_systems: SourceSystem[];
+  repositories?: DomainRepository[];
 }
 
 export interface DomainDetails {
@@ -26,6 +27,8 @@ export interface DomainDetails {
   steward?: string | null;
   classification?: string | null;
   tags?: string[];
+  /** Left out keeps the domain's repository links (D86). */
+  repositories?: Partial<DomainRepository>[];
 }
 
 export interface DomainListItem extends DomainSpec {
@@ -765,6 +768,117 @@ export function query(params: Record<string, string | null | undefined>): string
   return s ? `?${s}` : "";
 }
 
+// Domain repositories and Publish to domain repo (D86) ---------------------------------------------------------
+
+export interface DomainRepoConfig {
+  repo: string;
+  base_branch: string;
+  root: string;
+  spec_path: string;
+  job_path: string;
+  infra_path: string;
+  iac: "cloudformation";
+  lumen_version: string;
+  glue_version: string;
+  branch_prefix: string;
+  include_workflow: boolean;
+}
+
+/** A GitHub repository linked on a domain (D86): one is the default, others take the systems they list. */
+export interface DomainRepository extends DomainRepoConfig {
+  name: string;
+  default: boolean;
+  systems: string[];
+}
+
+export interface DomainReposView {
+  editable: boolean;
+  domains: { domain: string; repositories: DomainRepository[] }[];
+  defaults: Omit<DomainRepository, "repo">;
+  iac_targets: string[];
+  api_url: string;
+  token: { env_var: string; set: boolean; last4: string | null; source: string | null };
+}
+
+export interface RepoTestResult {
+  ok: boolean;
+  steps: { name: string; ok: boolean; detail: string }[];
+  message: string | null;
+}
+
+export type BundleFileStatus = "new" | "changed" | "unchanged" | "kept" | "unknown";
+
+export interface BundleFile {
+  path: string;
+  kind: "spec" | "job" | "infra" | "lock" | "workflow";
+  bootstrap: boolean;
+  content: string;
+  status: BundleFileStatus;
+}
+
+export interface DomainPublishRecord {
+  version: number;
+  digest: string;
+  link?: string;
+  repo: string;
+  base_branch: string;
+  branch: string;
+  commit: string;
+  number: number;
+  url: string | null;
+  adapter: string;
+  reason: string;
+  lumen_version: string;
+  files: string[];
+  opened_by: string;
+  opened_at: string;
+}
+
+export interface PublishPreview {
+  domain: string;
+  object: string;
+  system: string;
+  version: number;
+  digest: string;
+  adapter: string;
+  reason: string;
+  adapters: { value: string; label: string; publishable: boolean }[];
+  lumen_version: string;
+  repo: DomainRepository;
+  links: { name: string; repo: string; default: boolean; systems: string[] }[];
+  branch: string;
+  files: BundleFile[];
+  warnings: string[];
+  repo_error: string | null;
+  publishable: boolean;
+  up_to_date: boolean;
+  last: DomainPublishRecord | null;
+}
+
+export interface CheckSummary {
+  state: "none" | "running" | "passed" | "failed";
+  runs: { name: string; status: string; conclusion: string | null; url: string | null }[];
+}
+
+export interface DomainPublishStatus {
+  configured: boolean;
+  repo: string | null;
+  history: DomainPublishRecord[];
+  latest:
+    | (DomainPublishRecord & {
+        state?: "open" | "closed" | "merged" | "unknown";
+        title?: string;
+        merged_at?: string | null;
+        merged_by?: string | null;
+        checks?: CheckSummary | null;
+        deploy?: CheckSummary | null;
+        behind: boolean;
+        current_version: number;
+      })
+    | null;
+  error: string | null;
+}
+
 export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, {
     ...init,
@@ -984,4 +1098,17 @@ export const api = {
     }),
   addSystem: (d: string, body: { name: string; description?: string } & ConnectionPayload) =>
     request<DbConnection>(`/api/domains/${d}/systems`, { method: "POST", body: JSON.stringify(body) }),
+  domainRepos: () => request<DomainReposView>("/api/settings/domain-repos"),
+  saveGithubToken: (token: string | null) =>
+    request<DomainReposView>("/api/settings/domain-repos/token", { method: "PUT", body: JSON.stringify({ token }) }),
+  testDomainRepo: (values: Partial<DomainRepository>) =>
+    request<RepoTestResult>("/api/settings/domain-repos/test", { method: "POST", body: JSON.stringify({ values }) }),
+  publishPreview: (d: string, o: string, adapter?: string | null, link?: string | null) =>
+    request<PublishPreview>(`${obj(d, o)}/domain-repo/preview${query({ adapter, link })}`),
+  publishToDomainRepo: (d: string, o: string, adapter?: string | null, link?: string | null) =>
+    request<{ publish: DomainPublishRecord; status: DomainPublishStatus }>(`${obj(d, o)}/domain-repo/publish`, {
+      method: "POST",
+      body: JSON.stringify({ adapter: adapter || null, link: link || null }),
+    }),
+  domainRepoStatus: (d: string, o: string) => request<DomainPublishStatus>(`${obj(d, o)}/domain-repo/status`),
 };

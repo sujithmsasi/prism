@@ -171,7 +171,7 @@ function DomainSearch() {
 export function DomainHome({ domain }: { domain: string }) {
   const { data, error, isLoading } = useDomainPage(domain);
   const [adding, setAdding] = useState(false);
-  const [editing, setEditing] = useState(false);
+  const [editing, setEditing] = useState(() => new URLSearchParams(window.location.hash.split("?")[1] ?? "").get("edit") === "1");
   if (error) return <ErrorState error={error} />;
   if (isLoading || !data) return <PageSkeleton />;
   const k = data.kpis;
