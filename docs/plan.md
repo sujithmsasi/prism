@@ -244,7 +244,7 @@ Design only. Full design in `docs/runtime-and-run-groups.md`.
 - **PRISM is the control plane; the runtime is a separate project.** PRISM keeps specs, UI, approvals and releases, the object registry, run control, SLAs and lineage. The runtime executes on the right technology per source: Lambda with PyIceberg, Glue or EMR Serverless Spark, AppFlow through CloudFormation, and the local engines.
 - **A versioned contract between them**: a run request (items with a `run_id`, the spec by digest, the current load state), run events and a result manifest. PRISM writes run control from the events; the runtime is stateless. The fields match the D78 evidence record.
 - **One generic job per adapter and size**, never per spec. Routing rules in config pick the adapter from the source type, the Salesforce API and the size, and record why.
-- **Run groups** club small specs in the same slot into one execution from the UI. Each spec keeps its own run row, status, errors, counts, logs, metrics, cost share and SLA.
+- **Run groups**: a person picks small specs in the UI and clubs them into one execution. Each spec keeps its own run row, status, errors, counts, logs, metrics, cost share and SLA.
 
 Steps: 1 contract and adapters inside PRISM; 2 new runtime repository takes the Spark code; 3 Glue and Lambda adapters, then AppFlow, Bulk API and EMR Serverless; 4 run groups (can start on the local adapters after step 1); 5 decide where the local engine lives.
 

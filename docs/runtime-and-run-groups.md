@@ -8,7 +8,7 @@ Status: design only. Nothing here is built yet. It changes where the Spark runne
 - **They talk through a versioned contract, not shared code.** PRISM sends a *run request* (JSON); the runtime sends back *run events* and a final *result manifest*. PRISM writes its run control tables from those; the runtime never writes PRISM's database.
 - **One generic job per adapter and size, never one job per spec.** A Glue job definition such as `runtime-spark-small` runs whatever specs its request names. Tracking is per spec because every spec in a request gets its own `run_id`, status, counts, controls, logs and metrics.
 - **The engine is chosen by routing rules in config**, from the source type, the Salesforce API, the load pattern and the expected size, never by the spec.
-- **Run groups** let a person club small specs that run in the same slot into one execution, from the UI. A grouped run is still one run row per spec, so per-spec status, errors and metrics stay separate. The saving is the per-run minimum and start-up time: 69 small JDBC tables in one Glue run instead of 69.
+- **Run groups** let a person pick small specs in the UI and club them into one execution. A grouped run is still one run row per spec, so per-spec status, errors and metrics stay separate. The saving is the per-run minimum and start-up time: 69 small JDBC tables in one Glue run instead of 69.
 
 ## Why split the runtime out
 
@@ -207,18 +207,21 @@ runtime:
 
 ### What a group is
 
-A run group is a named set of objects that run together in one execution, in one **slot**: the same schedule (for example the daily 06:00 load) and the same business date. It is how a person clubs small specs to avoid paying a per-run minimum and start-up time for each.
+A run group is a named set of small specs, picked by a person in the UI, that run together in one execution. It is how a person clubs small specs to avoid paying a per-run minimum and start-up time for each. The person decides the membership; PRISM only checks it and can suggest candidates.
 
-- An object is in at most one group per environment. Objects not in a group run alone, as today.
+- **The group is the unit that is triggered.** While a spec is in a group, it runs when the group runs: on the group's schedule, when every member's input has arrived (`trigger: on_inputs`, with a wait limit after which the members that are ready run), or from "Run group now". All members of one execution share its business date. The group's schedule is optional; a group with no schedule runs on its inputs or by hand.
+- An object is in at most one group per environment. Objects not in a group run alone, as today. Removing a spec from a group gives it back its own schedule.
+- **Only small specs.** Core refuses a member whose recent size routes it to a bigger adapter or profile than the group's, and warns when a member's freshness tier or schedule in its own spec is tighter than the group's trigger, because the group would make it late.
 - A group belongs to one domain and is usually one source system (APS's 69 small tables), but may span systems in the domain.
 - A group has a target adapter (normally a Spark one: Glue's 1-minute minimum and start-up time are what grouping saves; Lambda items already start fast and bill per millisecond, so they rarely need a group).
-- A group is a small YAML document under `specs/<domain>/run_groups/<name>.yaml`, edited in the UI like a spec and released like one (D78): adding or removing members changes schedules, so it is reviewed; it is a standard-tier change unless a member is on a critical data flow.
+- A group is a small YAML document under `specs/<domain>/run_groups/<name>.yaml`, edited in the UI like a spec and released like one (D78): adding or removing members changes when those specs run, so it is reviewed; it is a standard-tier change unless a member is on a critical data flow.
 
 ```yaml
 name: aps_daily_small
 domain: finance_accounting
 description: Small APS reference tables loaded together after the nightly extract
-schedule: "cron(0 6 * * ? *)"
+trigger: schedule                 # schedule | on_inputs | manual
+schedule: "cron(0 6 * * ? *)"     # optional; only with trigger: schedule
 adapter: glue_spark
 profile: small
 max_parallel: 4                 # members processed at once inside the execution
@@ -269,9 +272,9 @@ notifications:
 ### The UI
 
 - **Club objects from a list.** On a source system's object list, select several objects and choose "Add to run group…": pick an existing group or create one. This is the main gesture.
-- **Run groups tab** on the domain and source system pages: name, slot, adapter, members, estimated size and duration against the budget, last run (for example "38 of 40 succeeded"), and the estimated saving (runs avoided per day, minutes of minimum billing saved).
-- **Group editor** (a wizard like New domain): 1 Name and slot; 2 Members, a table with each object's connector, last rows in, routed adapter and current group, with warnings for objects that route to a bigger adapter or already belong to a group; 3 Settings: parallelism, failure policy, member timeout, budget; 4 Review: the plan from `plan()` (estimated duration against the budget, members that would split out) and the cost comparison. Save makes a draft; approve and publish as for specs.
-- **Suggest groups.** A rule-based helper proposes groups per slot by packing small objects into the budget by their recent durations. An agent can propose the same later; a person always accepts.
+- **Run groups tab** on the domain and source system pages: name, trigger, adapter, members, estimated size and duration against the budget, last run (for example "38 of 40 succeeded"), and the estimated saving (runs avoided per day, minutes of minimum billing saved).
+- **Group editor** (a wizard like New domain): 1 Name and trigger; 2 Members (the specs the person picks), a table with each object's connector, last rows in, routed adapter and current group, with warnings for objects that route to a bigger adapter or already belong to a group; 3 Settings: parallelism, failure policy, member timeout, budget; 4 Review: the plan from `plan()` (estimated duration against the budget, members that would split out) and the cost comparison. Save makes a draft; approve and publish as for specs.
+- **Suggest groups.** A rule-based helper lists small specs that are not in a group yet and proposes groupings, by source system and similar run times, packed into the budget by their recent durations. An agent can propose the same later; a person always accepts.
 - **Group run page.** Header: group, business date, adapter, execution link, duration, cost, roll-up status. Body: one row per member with status, counts, controls passed and failed, duration, the error and a log link filtered to that member, and a timeline of members across the execution. Actions: "Rerun failed members", and "Rerun" on a single member.
 - **Object page.** A run that belonged to a group shows a "Group: aps_daily_small" badge that links to the group run. Everything else is unchanged. Run now on a grouped object runs it alone (run type `manual`); "Run group now" is on the group.
 
