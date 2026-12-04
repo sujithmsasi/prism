@@ -4,7 +4,7 @@ Status: design only. Nothing here is built yet. It changes where the Spark runne
 
 ## The short answer
 
-- **PRISM becomes the control plane; a separate project becomes the runtime.** PRISM keeps the specs, the UI, approvals and releases, the object registry, run control, SLAs and lineage. The runtime (working name `prism-runtime`, its own repository) executes runs on whichever technology suits the source: Lambda with PyIceberg, Glue or EMR Serverless Spark, AppFlow provisioned through CloudFormation, and the local engines for development.
+- **PRISM becomes the control plane; a separate project, LUMEN, becomes the runtime.** PRISM keeps the specs, the UI, approve and publish (release records go to IRIS, D82), the object registry, run control, SLAs and lineage. The runtime, LUMEN (Lakehouse Unified Multi-Engine Nexus, in its own repository), executes runs on whichever technology suits the source: Lambda with PyIceberg, Glue or EMR Serverless Spark, AppFlow provisioned through CloudFormation, and the local engines for development.
 - **They talk through a versioned contract, not shared code.** PRISM sends a *run request* (JSON); the runtime sends back *run events* and a final *result manifest*. PRISM writes its run control tables from those; the runtime never writes PRISM's database.
 - **One runner codebase, deployed as separate units per domain (D81).** Each domain gets its own job definitions per engine and size (for example `finance-accounting-spark-small`), with its own IAM role, sizing, concurrency limit, cost tags, alarms and release pin; a heavy or sensitive source system can get its own unit. Never one deployment for every domain, and never one job per spec. Tracking is per spec because every spec in a request gets its own `run_id`, status, counts, controls, logs and metrics.
 - **Each spec has a size class (small, medium, large), measured, not guessed (D81).** Before the first run it comes from the onboarding profile; after that from run history. Thresholds per engine live in config. A spec that outgrows its class is flagged and a move is suggested; nothing moves silently.
@@ -27,7 +27,7 @@ The risk is contract drift between two repositories. It is handled by a versione
 
 | Concern | PRISM (control plane) | Runtime |
 | --- | --- | --- |
-| Specs, drafts, approvals, releases (D78) | Owns | Reads the released spec by digest |
+| Specs, drafts, approve and publish (D78, D82) | Owns | Reads the published spec by digest |
 | Object registry, schedules, run groups | Owns | Never sees groups as config, only a request with several items |
 | Deciding what runs and when (schedule, file arrival, Run now, backfill) | Owns | |
 | Engine selection | Owns the routing rules and records the reason | Publishes each adapter's capabilities and limits |
@@ -87,7 +87,7 @@ One request is one execution. A single spec run is a request with one item; a gr
 
 Points that matter:
 
-- **The spec travels by reference and digest.** The runtime fetches the spec and refuses to run if its digest differs. That is the "the released artefact is the one that was tested" control of D78, enforced where the data is written.
+- **The spec travels by reference and digest.** The runtime fetches the spec and refuses to run if its digest differs. That is the "the released artefact is the one that was tested" control (D78, now checked in IRIS under D82), enforced where the data is written.
 - **Names come from config, not from the runtime.** Landing columns, SCD2 column names and flags are in `settings`, so another organisation's standard needs no runtime change (CLAUDE.md data standards).
 - **No secrets in the request.** Connection details are names of secrets (as the spec already has them); the adapter's role resolves them.
 - **`kind`** is `object` today and `model` later, so models on Spark (D66) become requests too.
@@ -110,32 +110,32 @@ Every event carries the same envelope: `contract`, `event_id` (ULID), `sequence`
 
 Delivery is at least once and may arrive out of order, so PRISM ingests by `event_id` (duplicates ignored) and orders by `sequence`. Events can be lost (a crashed Lambda, a full queue), so the **result manifest** at `result_uri` is the record: the runtime writes it last, with every item's final status, counts, control results and new state. PRISM reconciles each request against its manifest; an item with no final event and no manifest after its timeout is marked `failed` with `lost` as the reason, and its state is not advanced.
 
-### Aligned with the release governance evidence (D78)
+### Aligned with the IRIS evidence contract (D82)
 
-The event and manifest fields are chosen so that a control result can go straight into the evidence log of `docs/release-governance.md` with no translation. When a run is evidence (a preprod verification, a shadow run, a post-deploy check, profile 3 runners), PRISM writes the `item.control_result` events as `check_result` rows.
+Release governance is its own product, IRIS, and producers publish to it only through `iris-evidence/v1` (`docs/release-governance.md`). The run event and manifest fields are chosen so that LUMEN emits one record that serves both PRISM's run control and IRIS, with no translation table in between:
 
-| Evidence field (D78) | Comes from |
+| `iris-evidence/v1` | Comes from |
 | --- | --- |
-| Control id and criterion | `item.control_result.control_id`, `criterion` |
-| Package digest | Envelope `spec_digest` (and the release package digest PRISM put on the request) |
-| Check and runner version | Envelope `adapter` and version, plus the runtime release version in the manifest |
-| Environment, parameter fingerprint | Envelope `environment`; hash of the request's `settings` |
-| Fixture version and seed | `inputs` (synthetic fixtures name their version and seed) |
-| Expected and actual values | `expected`, `actual` |
-| Start and end time | `item.started`, `item.finished` |
-| Link to the run and its logs | `execution_id` and the log location in the manifest |
-| Result state | `state`, using the D78 states |
+| `run.event` | `item.started`, `item.layer_completed` and `item.finished`: run ID, group run ID, adapter and unit, status, rows per layer, duration |
+| `check.result` | `item.control_result`: control ID, criterion, state, expected and actual, attempt, start and end, link to the run |
+| Envelope `subject.digest` | Envelope `spec_digest` (the digest PRISM put on the request) |
+| Envelope `producer` | `lumen` with the runtime release; the adapter and its version go in the check's `version` |
+| Envelope `environment` | Envelope `environment` |
+| `parameters` (fingerprint) | Hash of the request's `settings` |
+| `fixture` | `inputs` (synthetic fixtures name their version and seed) |
 
-A control result uses the D78 states directly: `passed`, `failed`, `not_applicable`. The run statuses map onto them for item-level evidence:
+When IRIS is configured, LUMEN publishes these for every run (IRIS watches the post-deploy verification window from `run.event`); when it is not, nothing changes for PRISM.
 
-| Run status | D78 result state |
+States follow the contract. A control result is `passed`, `failed` or `not_applicable`. Item statuses map as:
+
+| Item status | `iris-evidence/v1` state |
 | --- | --- |
-| `succeeded` | Passed |
-| `failed` (a fail control, an error, a timeout) | Failed |
-| `skipped` (file already loaded, nothing new) | Not applicable, with the reason |
-| `lost` (no final event, no manifest) | Evidence missing |
+| `succeeded` | `passed` |
+| `failed` (a fail control, an error, a timeout) | `failed` |
+| `skipped` (file already loaded, nothing new) | `not_applicable`, with the reason |
+| `lost` (no final event, no manifest) | Nothing is sent; IRIS derives `evidence_missing` from its policy |
 
-Deferred, Approved exception and Stale stay PRISM decisions; the runtime never sets them.
+`evidence_missing`, `stale` and `approved_exception` are IRIS's to derive or grant; LUMEN and PRISM never send them.
 
 ### Adapters
 
@@ -143,7 +143,7 @@ An adapter is one execution technology. Each implements the same small interface
 
 ```text
 capabilities() -> connectors, load patterns, kinds, contract majors, limits (bytes, rows, minutes, concurrency)
-plan(request)  -> what would run, estimated size and duration; no data written (used by the UI and by profile 3)
+plan(request)  -> what would run, estimated size and duration; no data written (used by the UI and by pre-release checks)
 submit(request) -> execution id
 status(execution id) -> running | finished | failed, with the manifest location
 cancel(execution id)
@@ -156,11 +156,11 @@ cancel(execution id)
 | `lambda_pyiceberg` | Lambda container image with PyIceberg and PyArrow | Small CDC and file batches, Salesforce Bulk API extracts | Up to 10,240 MB memory and 10,240 MB of `/tmp`, and a 30-minute timeout per the Lambda quotas page (checked 2026-12-04). PyIceberg row-level deletes rewrite data files (copy-on-write; merge-on-read deletes are an open request, iceberg-python issue 3618), so it suits small target tables; the routing limits below include the target table size. |
 | `glue_spark` | AWS Glue job running the generic Spark entry point | JDBC extracts, large files, large CDC, large Bulk API | Glue 5.1 ships Spark 3.5.6, Python 3.11 and Iceberg 1.10; the load patterns use plain DataFrames and `MERGE INTO`, which work there (D63). Billed per second with a 1-minute minimum per run, which is why run groups exist. |
 | `emr_serverless_spark` | EMR Serverless application, same entry point | Salesforce Pub/Sub API and Kafka (streaming), very large or long runs, a newer Spark | A streaming item is a long-running execution that emits `item.layer_completed` per micro-batch. |
-| `appflow` | Amazon AppFlow flow, defined as `AWS::AppFlow::Flow` in CloudFormation | Salesforce through AppFlow | The adapter deploys or updates the flow from the spec (a CloudFormation change set, reviewed under D78 profile 3), starts it, waits for its files in landing, then hands the load from landing onward to `lambda_pyiceberg` or `glue_spark` as a follow-on item in the same request. |
+| `appflow` | Amazon AppFlow flow, defined as `AWS::AppFlow::Flow` in CloudFormation | Salesforce through AppFlow | The adapter deploys or updates the flow from the spec (a CloudFormation change set, reviewed as a release in IRIS, D82), starts it, waits for its files in landing, then hands the load from landing onward to `lambda_pyiceberg` or `glue_spark` as a follow-on item in the same request. |
 
 The Spark adapters share one entry point and one implementation of each load pattern. The person's examples map directly: small CDC files on Lambda with PyIceberg, Salesforce AppFlow through CloudFormation, the Bulk API on Lambda, the Pub/Sub API on Spark, and JDBC or large loads on Glue or EMR Serverless.
 
-**Versioning.** Adapters follow semantic versions. A runtime release is a manifest (`runtime-release.yaml`) listing each adapter's version and image or bundle digest; each environment pins one runtime release. Changing it is a code release under D78 (its own validation profile: the conformance suite plus a bounded run of each changed adapter). Every run records the runtime release, adapter and version (the `runner_version` column of D63 today).
+**Versioning.** Adapters follow semantic versions. A runtime release is a manifest (`runtime-release.yaml`) listing each adapter's version and image or bundle digest; each environment pins one runtime release. Changing it is a LUMEN code release governed in IRIS (D82), with its own checks: the conformance suite plus a bounded run of each changed adapter. Every run records the runtime release, adapter and version (the `runner_version` column of D63 today).
 
 **Conformance suite.** In the runtime repository: the synthetic fixtures PRISM uses (Adyen settlement, APS full extracts, FIN Qlik CDC), each run through every adapter that claims the source type, comparing the final tables and the events (ignoring times and ids). Same idea as the D64 test that compares the two local engines.
 
@@ -206,7 +206,7 @@ runtime:
     demote_after_runs: 10     # consecutive runs under half of the lower class's limits
 ```
 
-- **No silent moves.** When a spec crosses its limits for `promote_after_runs` runs in a row, the object page and the domain's run groups tab show "paninfo has outgrown small: p90 4.1M rows" with a one-click "Move to medium" for the owner (an operational change, standard tier under D78). Demotion is suggested the same way. The gap between the promote and demote limits stops a spec flapping between classes.
+- **No silent moves.** When a spec crosses its limits for `promote_after_runs` runs in a row, the object page and the domain's run groups tab show "paninfo has outgrown small: p90 4.1M rows" with a one-click "Move to medium" for the owner (an operational change; IRIS would class it as standard). Demotion is suggested the same way. The gap between the promote and demote limits stops a spec flapping between classes.
 - **Safety on the day.** If one run's input is far over its class at dispatch (for example a backlog of CDC files), that run alone goes to the next engine up and is recorded as `upsized` with the reason. The class does not change.
 - **Owners can pin** a spec to a class or to `isolated`, with a reason. A pinned spec gets no suggestions.
 
@@ -281,7 +281,7 @@ A run group is a named set of small specs, picked by a person in the UI, that ru
 - **Only small specs.** Members must be `small` or `medium`. Core refuses a `large` or `isolated` spec, and warns when a member's freshness tier or schedule in its own spec is tighter than the group's trigger, because the group would make it late.
 - A group belongs to one domain and is usually one source system (APS's 69 small tables), but may span systems in the domain.
 - A group runs on one deployment unit, normally a Spark one (Glue's 1-minute minimum and start-up time are what grouping saves; Lambda items already start fast and bill per millisecond, so they rarely need a group). All members must resolve to that unit, so a group stays inside one domain, or one source system where the system has its own unit.
-- A group is a small YAML document under `specs/<domain>/run_groups/<name>.yaml`, edited in the UI like a spec and released like one (D78): adding or removing members changes when those specs run, so it is reviewed; it is a standard-tier change unless a member is on a critical data flow.
+- A group is a small YAML document under `specs/<domain>/run_groups/<name>.yaml`, edited in the UI like a spec and approved and published like one (D82), so it reaches IRIS as a `change.proposed` with item kind `run group`: adding or removing members changes when those specs run, so it is reviewed; it is a standard-tier change unless a member is on a critical data flow.
 
 ```yaml
 name: aps_daily_small
@@ -363,8 +363,8 @@ The dispatch state machine belongs to the runtime; whether it is Step Functions 
 The local engine stays the default and the demo keeps working at every step.
 
 1. **Draw the line inside PRISM (one PR).** Add the contract models (run request, run event, result manifest) in `prism/core`, generated JSON Schemas, and wrap today's two engines as the `local_pyiceberg` and `local_spark` adapters. Core builds a request for every run (a single item for now) and writes `run_control`, `table_audit`, `control_result` and `load_state` from the events, instead of the engines writing `run_control.db` directly (a change to D64). Tests: both adapters produce identical tables and identical events (ignoring times and ids) for the existing fixtures.
-2. **Create the runtime repository and move Spark out.** New private repository, company-free with its own scrub check. It takes the contract package, the Spark adapter (`prism/engine/spark_iceberg.py`, the load patterns and controls), the Spark side of models (D66: the sqlglot transpile and Spark execution), `scripts/setup-spark.ps1`, `scripts/spark-env.ps1`, `tools/hadoop` and `docs/spark-local-setup.md`, with the conformance suite. PRISM keeps `local_pyiceberg` in process and runs `local_spark` through the runtime's command line, `runtime run --request request.json --events events.jsonl`, installed as an optional extra; that is exactly what the Glue entry point does in AWS. PRISM's `.[spark]` extra is replaced by the runtime package.
-3. **AWS adapters and units.** `glue_spark` and `lambda_pyiceberg` first (they cover JDBC, files and CDC), deployed as the first domain's units from the `units` list, with size classes computed from run control, the dispatch state machine and the event bus; then `appflow`, the Bulk API on Lambda, and `emr_serverless_spark` for Pub/Sub and Kafka. Each lands with conformance results and its D78 profile 3 check.
+2. **Move Spark out to LUMEN.** The LUMEN repository exists (README only); it stays company-free with its own scrub check. It takes the contract package, the Spark adapter (`prism/engine/spark_iceberg.py`, the load patterns and controls), the Spark side of models (D66: the sqlglot transpile and Spark execution), `scripts/setup-spark.ps1`, `scripts/spark-env.ps1`, `tools/hadoop` and `docs/spark-local-setup.md`, with the conformance suite. PRISM keeps `local_pyiceberg` in process and runs `local_spark` through the runtime's command line, `lumen run --request request.json --events events.jsonl`, installed as an optional extra; that is exactly what the Glue entry point does in AWS. PRISM's `.[spark]` extra is replaced by the LUMEN package.
+3. **AWS adapters and units.** `glue_spark` and `lambda_pyiceberg` first (they cover JDBC, files and CDC), deployed as the first domain's units from the `units` list, with size classes computed from run control, the dispatch state machine and the event bus; then `appflow`, the Bulk API on Lambda, and `emr_serverless_spark` for Pub/Sub and Kafka. Each lands with conformance results published to IRIS as `check.result` evidence.
 4. **Run groups.** The group spec, tables, editor, group run page and the Spark adapter's multi-item execution. This can start after step 1 on the local adapters (a local group runs its members in one process), so the UI can be shown before AWS exists.
 5. **Decide on the local engine.** Either it stays in PRISM as the demo engine, or it moves to the runtime too and PRISM depends only on the contract package. Decide once steps 2 and 3 have run for a while.
 
@@ -372,8 +372,7 @@ What changes in existing decisions: D64 (engines write run control directly) bec
 
 ## Open questions
 
-- The runtime repository's name.
-- Event transport in AWS: an event bus with a queue, a queue alone, or an HTTPS callback to the API.
+- Event transport in AWS: an event bus with a queue, a queue alone, or an HTTPS callback to the API (shared with the IRIS transport question in D82).
 - Step Functions or the existing Airflow for dispatch (open since D47).
 - Salesforce Pub/Sub API: a Spark streaming job on EMR Serverless (as proposed) or a small always-on container subscriber that writes micro-batches to landing; the always-on cost of a streaming Spark job decides it.
 - The size class limits: set them from measurements on the synthetic fixtures scaled up, then from the first weeks of real runs.

@@ -225,24 +225,24 @@ Onboarding ends at the datalake: one delivered file or table becomes one source 
 
 **Not in this slice.** Master tables are allowed by the spec (`layer: master`, inputs may be models) but are a scope change in CLAUDE.md; mart; column-level lineage (needs `sqlglot`); model runs triggered by input loads; SCD2.
 
-## Release governance: from a published spec to an audited production release (D78)
+## Release governance: PRISM's gates and the IRIS evidence contract (D78, D82)
 Plan only, for after the 12-01 demo. Full design in `docs/release-governance.md`.
 
-- **A release is a set of spec and model publishes** with a draft reference, then a release ID and a content digest once merge verification packages it. Promotion moves that exact package.
-- **Risk tiers** decide the gates: standard (compatible change, pre-approved, automatic), normal (breaking change, new model, classified column, critical flow: reviewer, owners and change approval) and emergency (one reviewer now, retro review later). Not every change runs every stage.
-- **One result format** for every check: Passed, Failed, Evidence missing, Not applicable, Deferred, Approved exception, Stale. Results are bound to the digest and kept in an append-only, hash-chained evidence log.
-- **Validation profiles**: PRISM's existing checks (spec validation, generated and business tests, reconciliation, replay, schema drift, SCD2 integrity, model preview) first; data contract and consumer checks next; AWS runners later behind the same format.
-- **Data gates**: breaking changes need consumer sign-off through lineage, SCD2 and backfill changes need a plan and a restore point, classification changes need the data steward, and preprod runs a shadow reconciliation against the current version.
-- **Controls**: author is never approver (enforced in core), a post-deploy verification window with a rollback signal, and a control catalog in config mapped to NIST SSDF, the FINOS SDLC controls, SLSA, ITIL change types and, for an Australian bank, APRA CPS 234 and CPS 230.
-- **Dashboard**: portfolio view per domain, release detail with the stage rail, and the DORA delivery metrics computed from release records.
+The release dashboard is its own product, **IRIS** (IRiS Release Management), in a separate repository owned by Data Operations. PRISM (control plane) and LUMEN (runtime, D79) publish change facts, check results, deployments and run events to it in the versioned evidence contract `iris-evidence/v1`, which is IRIS's public API. IRIS holds the policy: risk tiers, stages, approvals, change requests, promotion decisions, the evidence log, the dashboard and the DORA metrics.
 
-Phases: 1 release record on the local engine; 2 preprod and data gates; 3 GitHub and ITSM; 4 AWS runners and promotion; 5 portfolio and metrics.
+PRISM keeps its own gates:
+- **Approve and publish**, with the author never the approver (enforced in core), and Publish to a gated environment only when IRIS reports the release approved there.
+- **Data checks**: spec validation, generated and business tests, reconciliation, replay, schema drift, SCD2 integrity, model preview.
+- **Data gates**: consumer sign-off for breaking changes through lineage, an SCD2 and backfill plan with Iceberg restore points, classification review, and shadow reconciliation in preprod through LUMEN.
+- **Rollback**: previous spec version and, if needed, the recorded table snapshots.
+
+PRISM steps: 1 evidence outbox (works without IRIS); 2 data gates; 3 IRIS sender, gated Publish and rollback.
 
 ## Separate runtime and run groups (D79 to D81)
 Design only. Full design in `docs/runtime-and-run-groups.md`.
 
-- **PRISM is the control plane; the runtime is a separate project.** PRISM keeps specs, UI, approvals and releases, the object registry, run control, SLAs and lineage. The runtime executes on the right technology per source: Lambda with PyIceberg, Glue or EMR Serverless Spark, AppFlow through CloudFormation, and the local engines.
-- **A versioned contract between them**: a run request (items with a `run_id`, the spec by digest, the current load state), run events and a result manifest. PRISM writes run control from the events; the runtime is stateless. The fields match the D78 evidence record.
+- **PRISM is the control plane; the runtime is a separate project, LUMEN.** PRISM keeps specs, UI, approve and publish, the object registry, run control, SLAs and lineage. LUMEN executes on the right technology per source: Lambda with PyIceberg, Glue or EMR Serverless Spark, AppFlow through CloudFormation, and the local engines.
+- **A versioned contract between them**: a run request (items with a `run_id`, the spec by digest, the current load state), run events and a result manifest. PRISM writes run control from the events; LUMEN is stateless. The fields match IRIS's `iris-evidence/v1` `run.event` and `check.result` (D82).
 - **One runner codebase, deployed per domain** (D81): units per domain, engine and size, each with its own IAM role, sizing, concurrency, cost tags, alarms and release pin; heavy or sensitive source systems can have their own. Never one deployment for all domains, never one job per spec.
 - **Size class per spec** (small, medium, large, isolated): estimated from onboarding, then measured from run history against limits in config; moves are suggested to the owner, never silent. Routing picks the adapter from source type and size class, then the unit, and records why.
 - **Run groups**: a person picks small specs in the UI and clubs them into one execution. Each spec keeps its own run row, status, errors, counts, logs, metrics, cost share and SLA.
@@ -267,5 +267,5 @@ Steps: 1 contract and adapters inside PRISM; 2 new runtime repository takes the 
 | Spec store for the demo | `local_git`; `github_pr` available behind config |
 | Nullable columns in the key | Treat the key as null-safe (nulls hashed as blanks) and apply `key_not_null` to the key as a whole; the editor warns when a key column has nulls in the sample |
 | Approver identity with no logins | Display name from an env var, stored on `spec_version` |
-| Release governance | Plan in `docs/release-governance.md` (D78); MVP is the release record on the local engine, after the demo |
+| Release governance | IRIS product (D82); PRISM publishes `iris-evidence/v1` and keeps its own gates (`docs/release-governance.md`) |
 | Runtime and run groups | Design in `docs/runtime-and-run-groups.md` (D79 to D81); step 1 is the contract inside PRISM, the demo keeps the local engine |
