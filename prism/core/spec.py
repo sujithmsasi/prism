@@ -7,6 +7,8 @@ from typing import Annotated, Literal, Union
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from prism.core.repo_link import DomainRepository
+
 SNAKE_CASE = re.compile(r"^[a-z][a-z0-9_]*$")
 DECIMAL_TYPE = re.compile(r"^decimal\((\d+),\s*(\d+)\)$")
 SIMPLE_TYPES = {"string", "int", "bigint", "boolean", "date", "timestamp"}
@@ -393,11 +395,42 @@ class DomainSpec(_Model):
     classification: Literal["public", "internal", "confidential", "restricted"] | None = None
     tags: list[str] = Field(default_factory=list)
     source_systems: list[SourceSystem] = Field(default_factory=list)
+    repositories: list[DomainRepository] = Field(
+        default_factory=list, description="GitHub repositories the domain's jobs are published to (D84, D86)")
 
     @field_validator("domain")
     @classmethod
     def _domain(cls, v: str) -> str:
         return _check_snake(v, "domain")
+
+    @model_validator(mode="after")
+    def _repositories(self) -> "DomainSpec":
+        repos = self.repositories
+        if not repos:
+            return self
+        names = [r.name for r in repos]
+        if len(set(names)) != len(names):
+            raise ValueError("repository link names must be unique")
+        defaults = [r for r in repos if r.default]
+        if len(repos) == 1 and not defaults:
+            repos[0].default = True
+        elif len(defaults) != 1:
+            raise ValueError("exactly one repository link must be the default")
+        seen: dict[str, str] = {}
+        for r in repos:
+            for system in r.systems:
+                if system in seen:
+                    raise ValueError(f"source system {system} is linked to two repositories: {seen[system]} and {r.name}")
+                seen[system] = r.name
+        return self
+
+    def repository_for(self, system: str, name: str | None = None) -> DomainRepository | None:
+        """The link an object of this system publishes to: a named link, else the one listing the system, else the
+        default."""
+        if name:
+            return next((r for r in self.repositories if r.name == name), None)
+        return (next((r for r in self.repositories if system in r.systems), None)
+                or next((r for r in self.repositories if r.default), None))
 
     @model_validator(mode="after")
     def _unique_systems(self) -> "DomainSpec":

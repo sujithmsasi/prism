@@ -48,6 +48,16 @@ def _clean(data: dict[str, Any]) -> dict[str, Any]:
             s.pop("cdc_tool", None)
         systems.append(s)
     out["source_systems"] = systems
+    repos = []
+    for raw in out.get("repositories") or []:
+        if not isinstance(raw, dict):
+            continue
+        r = {k: (v.strip() if isinstance(v, str) else v) for k, v in raw.items()}
+        r = {k: v for k, v in r.items() if v not in ("", None) or k == "root"}
+        if r.get("repo"):  # a blank row in the form is ignored
+            repos.append(r)
+    if repos or "repositories" in out:
+        out["repositories"] = repos
     return out
 
 
@@ -87,7 +97,7 @@ def create(settings: Settings, data: dict[str, Any], actor: str | None = None) -
     return {**spec.model_dump(mode="json"), "origin": "local"}
 
 
-EDITABLE = ("owner", "description", "steward", "classification", "tags")
+EDITABLE = ("owner", "description", "steward", "classification", "tags", "repositories")
 
 
 def update(settings: Settings, domain: str, data: dict[str, Any], actor: str | None = None) -> dict[str, Any]:
@@ -102,12 +112,15 @@ def update(settings: Settings, domain: str, data: dict[str, Any], actor: str | N
     for k in ("description", "steward", "classification"):
         details.setdefault(k, None)
     details.setdefault("tags", [])
+    if data.get("repositories") is None:  # left out: keep the links the domain has (D84)
+        details["repositories"] = [r.model_dump(mode="json") for r in current.repositories]
     if not (details.get("owner") or "").strip():
         raise DomainError("owner: the domain needs an owner")
     try:
-        DomainSpec.model_validate({**current.model_dump(mode="json"), **details})
+        checked = DomainSpec.model_validate({**current.model_dump(mode="json"), **details})
     except ValidationError as exc:
         raise DomainError("; ".join(f"{'.'.join(e['loc'])}: {e['msg']}" for e in _errors(exc))) from exc
+    details["repositories"] = [r.model_dump(mode="json") for r in checked.repositories]  # default filled in
     if origin == "repo":
         from prism.core import local_overrides
 
