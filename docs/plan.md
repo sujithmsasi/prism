@@ -225,6 +225,19 @@ Onboarding ends at the datalake: one delivered file or table becomes one source 
 
 **Not in this slice.** Master tables are allowed by the spec (`layer: master`, inputs may be models) but are a scope change in CLAUDE.md; mart; column-level lineage (needs `sqlglot`); model runs triggered by input loads; SCD2.
 
+## Release governance: PRISM's gates and the IRIS evidence contract (D78, D82)
+Plan only, for after the 12-01 demo. Full design in `docs/release-governance.md`.
+
+The release dashboard is its own product, **IRIS** (IRiS Release Management), in a separate repository owned by Data Operations. PRISM (control plane) and LUMEN (runtime, D79) publish change facts, check results, deployments and run events to it in the versioned evidence contract `iris-evidence/v1`, which is IRIS's public API. IRIS holds the policy: risk tiers, stages, approvals, change requests, promotion decisions, the evidence log, the dashboard and the DORA metrics.
+
+PRISM keeps its own gates:
+- **Approve and publish**, with the author never the approver (enforced in core), and Publish to a gated environment only when IRIS reports the release approved there.
+- **Data checks**: spec validation, generated and business tests, reconciliation, replay, schema drift, SCD2 integrity, model preview.
+- **Data gates**: consumer sign-off for breaking changes through lineage, an SCD2 and backfill plan with Iceberg restore points, classification review, and shadow reconciliation in preprod through LUMEN.
+- **Rollback**: previous spec version and, if needed, the recorded table snapshots.
+
+PRISM steps: 1 evidence outbox (works without IRIS); 2 data gates; 3 IRIS sender, gated Publish and rollback.
+
 ## Moving to another organisation's repo
 1. Run `make scrub` and fix everything it reports.
 2. Copy only the final code, not the history: `git archive --format=tar HEAD | tar -x -C ../prism-import`
@@ -243,3 +256,4 @@ Onboarding ends at the datalake: one delivered file or table becomes one source 
 | Spec store for the demo | `local_git`; `github_pr` available behind config |
 | Nullable columns in the key | Treat the key as null-safe (nulls hashed as blanks) and apply `key_not_null` to the key as a whole; the editor warns when a key column has nulls in the sample |
 | Approver identity with no logins | Display name from an env var, stored on `spec_version` |
+| Release governance | IRIS product (D82); PRISM publishes `iris-evidence/v1` and keeps its own gates (`docs/release-governance.md`) |
