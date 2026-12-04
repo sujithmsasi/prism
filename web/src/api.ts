@@ -781,7 +781,11 @@ export interface DomainRepoConfig {
   lumen_version: string;
   glue_version: string;
   branch_prefix: string;
+  /** How the repository deploys after merge (D87). */
+  deploy: "codepipeline" | "github_actions";
   include_workflow: boolean;
+  /** Add the pull request checks workflow (GitHub Actions, no AWS access). */
+  include_checks: boolean;
 }
 
 /** A GitHub repository linked on a domain (D86): one is the default, others take the systems they list. */
@@ -810,7 +814,7 @@ export type BundleFileStatus = "new" | "changed" | "unchanged" | "kept" | "unkno
 
 export interface BundleFile {
   path: string;
-  kind: "spec" | "job" | "infra" | "lock" | "workflow";
+  kind: "spec" | "job" | "infra" | "lock" | "workflow" | "buildspec" | "parameters" | "checks" | "check_script";
   bootstrap: boolean;
   content: string;
   status: BundleFileStatus;
@@ -830,6 +834,7 @@ export interface DomainPublishRecord {
   reason: string;
   lumen_version: string;
   files: string[];
+  deploy_mode?: "codepipeline" | "github_actions";
   opened_by: string;
   opened_at: string;
 }
@@ -856,7 +861,8 @@ export interface PublishPreview {
 }
 
 export interface CheckSummary {
-  state: "none" | "running" | "passed" | "failed";
+  /** external: the deploy happens in AWS CodePipeline, which reports nothing back to GitHub (D87). */
+  state: "none" | "running" | "passed" | "failed" | "external";
   runs: { name: string; status: string; conclusion: string | null; url: string | null }[];
 }
 

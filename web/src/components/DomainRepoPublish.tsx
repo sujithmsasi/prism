@@ -33,6 +33,10 @@ const KIND_LABEL: Record<BundleFile["kind"], string> = {
   infra: "CloudFormation",
   lock: "prism.lock (LUMEN pin)",
   workflow: "Deploy workflow (starter)",
+  buildspec: "CodeBuild buildspec (starter)",
+  parameters: "Stack parameters (starter)",
+  checks: "PR checks workflow (starter)",
+  check_script: "PR check script",
 };
 
 const STATUS_TONE: Record<BundleFileStatus, "good" | "info" | "muted" | "warn" | "outline"> = {
@@ -60,6 +64,7 @@ export function prState(latest: DomainPublishStatus["latest"]): { text: string; 
     if (latest.deploy?.state === "passed") return { text: "Merged · deployed", tone: "good" };
     if (latest.deploy?.state === "failed") return { text: "Merged · deploy failed", tone: "bad" };
     if (latest.deploy?.state === "running") return { text: "Merged · deploying", tone: "info" };
+    if (latest.deploy?.state === "external") return { text: "Merged · deploys in CodePipeline", tone: "good" };
     return { text: "Merged · waiting for deploy", tone: "info" };
   }
   if (latest.state === "open") {
@@ -73,7 +78,13 @@ export function prState(latest: DomainPublishStatus["latest"]): { text: string; 
 function Checks({ label, summary }: { label: string; summary: CheckSummary | null | undefined }) {
   if (!summary) return null;
   const Icon = summary.state === "passed" ? CheckCircle2 : summary.state === "failed" ? XCircle : summary.state === "running" ? Loader2 : CircleDashed;
-  const words = { none: "no checks reported", running: "running", passed: "passed", failed: "failed" }[summary.state];
+  const words = {
+    none: "no checks reported",
+    running: "running",
+    passed: "passed",
+    failed: "failed",
+    external: "in the repository's AWS CodePipeline (not reported to GitHub)",
+  }[summary.state];
   return (
     <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
       <Icon
@@ -316,7 +327,7 @@ export function PublishDialog({ domain, object, onClose }: { domain: string; obj
                     ) : undefined
                   }
                 >
-                  The domain team reviews and merges it; the repository's deploy workflow then deploys the job. This page follows its state.
+                  The domain team reviews and merges it; the repository's pipeline then deploys the job. This page follows its state.
                 </Callout>
               )}
               <ErrorState error={error} />

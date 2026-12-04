@@ -4,7 +4,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { DomainPublishStatus, DomainReposView, PublishPreview } from "../api";
 import { DomainRepoPanel, fileStatusLabel, prState, PublishDialog } from "../components/DomainRepoPublish";
-import { makeDefault, newLink, removeLink, RepoLinksEditor, toggleSystem } from "../components/RepoLinksEditor";
+import { makeDefault, newLink, removeLink, type RepoLink, RepoLinksEditor, toggleSystem } from "../components/RepoLinksEditor";
 import { DomainReposPage, overviewRows } from "./DomainReposPage";
 
 afterEach(() => {
@@ -15,7 +15,8 @@ afterEach(() => {
 const defaults = {
   base_branch: "main", root: "", spec_path: "specs/{system}/{object}.yaml", job_path: "jobs/{system}/{object}.json",
   infra_path: "infra/{system}/{object}.yaml", iac: "cloudformation" as const, lumen_version: "0.1.0", glue_version: "5.1",
-  branch_prefix: "prism/", include_workflow: true, name: "default", default: true, systems: [] as string[],
+  branch_prefix: "prism/", deploy: "codepipeline" as const, include_workflow: true, include_checks: true, name: "default",
+  default: true, systems: [] as string[],
 };
 
 const reposView: DomainReposView = {
@@ -73,6 +74,7 @@ describe("helpers", () => {
     expect(prState({ ...latest, state: "open" }).text).toBe("Open · in review");
     expect(prState({ ...latest, state: "merged", deploy: { state: "running", runs: [] } }).text).toBe("Merged · deploying");
     expect(prState({ ...latest, state: "merged", deploy: { state: "passed", runs: [] } }).tone).toBe("good");
+    expect(prState({ ...latest, state: "merged", deploy: { state: "external", runs: [] } }).text).toBe("Merged · deploys in CodePipeline");
     expect(fileStatusLabel("kept")).toBe("Repo keeps its own");
   });
 
@@ -106,6 +108,7 @@ describe("DomainReposPage", () => {
     expect(await screen.findByText(/example-org\/fin-aws/)).toBeTruthy();
     expect(screen.getByText(/ends in …wxyz/)).toBeTruthy();
     expect(screen.getByText("No repository linked")).toBeTruthy();
+    expect(screen.getByText("CodePipeline")).toBeTruthy();
     expect(screen.getByText(/1 of 2 domains link a repository/)).toBeTruthy();
   });
 });
@@ -181,5 +184,18 @@ describe("Publish to domain repo", () => {
     expect(await screen.findByText("Merged · deployed")).toBeTruthy();
     expect(screen.getByText(/#7 · version 2/)).toBeTruthy();
     expect(screen.getByText(/The live spec is version 3/)).toBeTruthy();
+  });
+});
+
+describe("RepoLinksEditor deploy mode", () => {
+  it("defaults to CodePipeline and switches a link to GitHub Actions", () => {
+    expect(newLink([])).toMatchObject({ deploy: "codepipeline", include_checks: true });
+    const changes: RepoLink[][] = [];
+    wrap(<RepoLinksEditor links={[{ ...newLink([]), repo: "example-org/fin-aws" }]} systems={[]} onChange={(n) => changes.push(n)} />);
+    expect(screen.getByRole("button", { name: "AWS CodePipeline" }).getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(screen.getByRole("button", { name: "GitHub Actions" }));
+    expect(changes[0][0].deploy).toBe("github_actions");
+    fireEvent.click(screen.getByLabelText("Repository 1 pull request checks"));
+    expect(changes[1][0].include_checks).toBe(false);
   });
 });
