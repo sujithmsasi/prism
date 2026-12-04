@@ -339,6 +339,6 @@ Revisit if: a domain has no repository of its own (PRISM could then hold its bun
 - Run control and controls (D63): metadata database choice, backfill replay, late-arriving versions, whether `header__timestamp` is UTC in the real Qlik files
 - Other file formats for File based sources (JSON, Parquet, fixed width)
 - Sample upload size limit, and how long samples are kept
-- AWS integration (D83): whether the change request portal has an API; option A (PRISM reads freshness) or B; the control service's owner and table design with the architect; how Control-M learns readiness; source heartbeats; CDK or Terraform in domain repositories; GitHub user tokens for every PRISM user
+- AWS integration (D83): the ITSM tool for change requests (likely BMC Helix ITSM with its change REST API, to confirm); option A (PRISM reads freshness) or B; the control service's owner and table design with the architect; how Control-M learns readiness; source heartbeats; CDK or Terraform in domain repositories; GitHub user tokens for every PRISM user
 - Release governance (D78, D82): event transport to IRIS, consumer sign-off without a registered owner, whether gated Publish covers run groups; tier, ITSM and retention questions are tracked in IRIS
 - Runtime, run groups and units (D79 to D81): runtime repository name, size class limits, one AWS account per domain or not, event transport, Step Functions or Airflow for dispatch, Pub/Sub on Spark streaming or a container subscriber, Lambda routing limits, where design-time source operations (list tables, profile) run

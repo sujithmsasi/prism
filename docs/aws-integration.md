@@ -26,7 +26,7 @@ The next demo is end to end with real functionality, without the future-state pa
 1. **PRISM publishes to a domain repository.** Propose generates the `prism/` folder (spec, `prism.lock`, `jobs.json`) and opens a pull request in the domain's GitHub repository through the GitHub App, as the signed-in person. The studio shows the PR's status.
 2. **The domain repository deploys jobs that use LUMEN.** On merge, the domain pipeline deploys a Glue job (and a Lambda function for a small object) built from LUMEN's published artefacts at the pinned version.
 3. **The job runs in AWS dev.** Started by hand or by a simple scheduled trigger in dev, it loads landing to datalake as the local engine does today, and records its run where the domain can see it (the job's own run record in S3 and CloudWatch, in the shape `control-api/v1` will take later). The control service, Control-M and readiness come later.
-4. **IRIS with one deployment.** One change goes through IRIS: evidence from PRISM, the pipeline and the run, a decision before a second environment, and the change request. Whether the organisation's change request (CRQ) portal has an API to create a change is still to check; since Control-M failures already raise incidents automatically in the ITSM tool, an API likely exists. Until confirmed, IRIS records the change request number entered by a person.
+4. **IRIS with one deployment.** One change goes through IRIS: evidence from PRISM, the pipeline and the run, a decision before a second environment, and the change request. The ITSM tool is likely BMC Helix ITSM, which has a change REST API, to confirm; Control-M failures already raise incidents there automatically, so IRIS should be able to create and update change requests through it. Until confirmed, IRIS records the change request number entered by a person.
 
 PRISM's local demo (local engine, Run now, local run control) stays as it is throughout.
 
@@ -556,7 +556,7 @@ Steps 1, 2, 4 and the first part of 5 are the "now" above; step 3 and the Contro
 
 ## Open questions
 
-- Whether the CRQ portal has an API to create and update change requests (likely, since Control-M failures already raise incidents automatically).
+- The ITSM tool for change requests: likely BMC Helix ITSM (change REST API), to confirm, along with the access IRIS would need to create and update change requests.
 - Option A or B for run status in PRISM (recommended: A, read-only, behind a switch).
 - The control service with the solution architect: who owns and builds it, whether its table is one per environment (proposed), and whether the task, interval and watermark model replaces or extends their daily design.
 - How Control-M learns that a task is ready: conditions added by the bridge (proposed), or Control-M polling the readiness API.
