@@ -225,6 +225,19 @@ Onboarding ends at the datalake: one delivered file or table becomes one source 
 
 **Not in this slice.** Master tables are allowed by the spec (`layer: master`, inputs may be models) but are a scope change in CLAUDE.md; mart; column-level lineage (needs `sqlglot`); model runs triggered by input loads; SCD2.
 
+## Release governance: from a published spec to an audited production release (D78)
+Plan only, for after the 12-01 demo. Full design in `docs/release-governance.md`.
+
+- **A release is a set of spec and model publishes** with a draft reference, then a release ID and a content digest once merge verification packages it. Promotion moves that exact package.
+- **Risk tiers** decide the gates: standard (compatible change, pre-approved, automatic), normal (breaking change, new model, classified column, critical flow: reviewer, owners and change approval) and emergency (one reviewer now, retro review later). Not every change runs every stage.
+- **One result format** for every check: Passed, Failed, Evidence missing, Not applicable, Deferred, Approved exception, Stale. Results are bound to the digest and kept in an append-only, hash-chained evidence log.
+- **Validation profiles**: PRISM's existing checks (spec validation, generated and business tests, reconciliation, replay, schema drift, SCD2 integrity, model preview) first; data contract and consumer checks next; AWS runners later behind the same format.
+- **Data gates**: breaking changes need consumer sign-off through lineage, SCD2 and backfill changes need a plan and a restore point, classification changes need the data steward, and preprod runs a shadow reconciliation against the current version.
+- **Controls**: author is never approver (enforced in core), a post-deploy verification window with a rollback signal, and a control catalog in config mapped to NIST SSDF, the FINOS SDLC controls, SLSA, ITIL change types and, for an Australian bank, APRA CPS 234 and CPS 230.
+- **Dashboard**: portfolio view per domain, release detail with the stage rail, and the DORA delivery metrics computed from release records.
+
+Phases: 1 release record on the local engine; 2 preprod and data gates; 3 GitHub and ITSM; 4 AWS runners and promotion; 5 portfolio and metrics.
+
 ## Moving to another organisation's repo
 1. Run `make scrub` and fix everything it reports.
 2. Copy only the final code, not the history: `git archive --format=tar HEAD | tar -x -C ../prism-import`
@@ -243,3 +256,4 @@ Onboarding ends at the datalake: one delivered file or table becomes one source 
 | Spec store for the demo | `local_git`; `github_pr` available behind config |
 | Nullable columns in the key | Treat the key as null-safe (nulls hashed as blanks) and apply `key_not_null` to the key as a whole; the editor warns when a key column has nulls in the sample |
 | Approver identity with no logins | Display name from an env var, stored on `spec_version` |
+| Release governance | Plan in `docs/release-governance.md` (D78); MVP is the release record on the local engine, after the demo |
