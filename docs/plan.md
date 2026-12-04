@@ -238,6 +238,16 @@ Plan only, for after the 12-01 demo. Full design in `docs/release-governance.md`
 
 Phases: 1 release record on the local engine; 2 preprod and data gates; 3 GitHub and ITSM; 4 AWS runners and promotion; 5 portfolio and metrics.
 
+## Separate runtime and run groups (D79, D80)
+Design only. Full design in `docs/runtime-and-run-groups.md`.
+
+- **PRISM is the control plane; the runtime is a separate project.** PRISM keeps specs, UI, approvals and releases, the object registry, run control, SLAs and lineage. The runtime executes on the right technology per source: Lambda with PyIceberg, Glue or EMR Serverless Spark, AppFlow through CloudFormation, and the local engines.
+- **A versioned contract between them**: a run request (items with a `run_id`, the spec by digest, the current load state), run events and a result manifest. PRISM writes run control from the events; the runtime is stateless. The fields match the D78 evidence record.
+- **One generic job per adapter and size**, never per spec. Routing rules in config pick the adapter from the source type, the Salesforce API and the size, and record why.
+- **Run groups** club small specs in the same slot into one execution from the UI. Each spec keeps its own run row, status, errors, counts, logs, metrics, cost share and SLA.
+
+Steps: 1 contract and adapters inside PRISM; 2 new runtime repository takes the Spark code; 3 Glue and Lambda adapters, then AppFlow, Bulk API and EMR Serverless; 4 run groups (can start on the local adapters after step 1); 5 decide where the local engine lives.
+
 ## Moving to another organisation's repo
 1. Run `make scrub` and fix everything it reports.
 2. Copy only the final code, not the history: `git archive --format=tar HEAD | tar -x -C ../prism-import`
@@ -257,3 +267,4 @@ Phases: 1 release record on the local engine; 2 preprod and data gates; 3 GitHub
 | Nullable columns in the key | Treat the key as null-safe (nulls hashed as blanks) and apply `key_not_null` to the key as a whole; the editor warns when a key column has nulls in the sample |
 | Approver identity with no logins | Display name from an env var, stored on `spec_version` |
 | Release governance | Plan in `docs/release-governance.md` (D78); MVP is the release record on the local engine, after the demo |
+| Runtime and run groups | Design in `docs/runtime-and-run-groups.md` (D79, D80); step 1 is the contract inside PRISM, the demo keeps the local engine |
