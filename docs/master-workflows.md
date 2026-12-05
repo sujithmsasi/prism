@@ -16,7 +16,7 @@ Downstream jobs find new rows by Iceberg incremental reads, with each consumer's
 
 ## What the scanned job shows
 
-The person shared a scan of a real master job (a Glue PySpark script of about 730 lines). Its names, tables and systems stay out of this repository; the pattern is what matters. In generic terms:
+The person shared a scan of a real master job (a long, multi-step Glue PySpark script). Its names, tables and systems stay out of this repository; the pattern is what matters. In generic terms:
 
 - **Purpose**: one row per account (a household-like grouping of parties), with the primary party's details, tenure, counts of service activity in the current term, bookings in the current term, and the products held by product line.
 - **Inputs**: about a dozen tables, almost all of them other domains' master tables, one read from a second catalog in another account.
@@ -33,7 +33,7 @@ The person shared a scan of a real master job (a Glue PySpark script of about 73
 - **Configuration in the code**: the account id, the warehouse bucket, catalog names and the region are literals, and a block of commented lines swaps in pre-production table names.
 - **Errors**: every function re-raises; a failure anywhere reruns the whole job from the start.
 
-Things PRISM should catch in a job like this, which a reviewer of a 700-line script easily misses:
+Things PRISM should catch in a job like this, which a reviewer of one long script easily misses:
 
 | In the script | Risk | What PRISM does |
 | --- | --- | --- |
