@@ -270,8 +270,8 @@ export function RunGroupPage({ domain, group, tab, run }: { domain: string; grou
         </TabsContent>
 
         <TabsContent value="spec" className="grid gap-4 pt-4 lg:grid-cols-[minmax(0,1fr)_22rem]">
-          <Card>
-            <CardHeader>
+          <Card className="min-w-0">
+            <CardHeader className="flex-col gap-1">
               <CardTitle className="flex items-center gap-2">
                 <FileCode2 className="size-4 text-primary" /> run_groups/{g.name}.yaml
               </CardTitle>
@@ -401,8 +401,7 @@ function GroupRunView({ domain, run, onRerun }: { domain: string; run: GroupRun;
                 <TableHead className="w-10">#</TableHead>
                 <TableHead>Member</TableHead>
                 <TableHead>Status</TableHead>
-                <TableHead>Input</TableHead>
-                <TableHead className="text-right">Datalake rows</TableHead>
+                <TableHead className="text-right">Rows</TableHead>
                 <TableHead className="text-right">Time</TableHead>
                 <TableHead>Detail</TableHead>
               </TableRow>
@@ -415,20 +414,22 @@ function GroupRunView({ domain, run, onRerun }: { domain: string; run: GroupRun;
                     <a href={href.object(domain, m.object, "runs")} className="font-mono text-[13px] font-medium text-foreground hover:text-primary">
                       {m.object}
                     </a>
+                    {m.input && <div className="mt-0.5 text-xs text-muted-foreground">input: {m.input}</div>}
                   </TableCell>
                   <TableCell>
                     <MemberStatusBadge status={m.status} />
                   </TableCell>
-                  <TableCell className="text-xs text-muted-foreground">{m.input ?? "—"}</TableCell>
                   <TableCell className="text-right tabular-nums text-sm">{m.rows.datalake != null ? m.rows.datalake.toLocaleString() : "—"}</TableCell>
                   <TableCell className="text-right text-xs text-muted-foreground">{minutes(m.minutes)}</TableCell>
-                  <TableCell className="max-w-96 text-xs">
-                    <span className={cn(m.status === "failed" ? "text-danger" : "text-muted-foreground")}>{m.message}</span>
-                    {m.batch_ids.length > 0 && (
-                      <a href={href.object(domain, m.object, "runs")} className="ml-1 inline-flex items-center gap-0.5 whitespace-nowrap">
-                        <ScrollText className="size-3" /> runs and log <ExternalLink className="size-3" />
-                      </a>
-                    )}
+                  <TableCell className="text-xs">
+                    <div className="min-w-40 max-w-72">
+                      <div className={cn(m.status === "failed" ? "text-danger" : "text-muted-foreground")}>{m.message}</div>
+                      {m.batch_ids.length > 0 && (
+                        <a href={href.object(domain, m.object, "runs")} className="mt-0.5 inline-flex items-center gap-0.5 whitespace-nowrap">
+                          <ScrollText className="size-3" /> runs and log <ExternalLink className="size-3" />
+                        </a>
+                      )}
+                    </div>
                   </TableCell>
                 </TableRow>
               ))}

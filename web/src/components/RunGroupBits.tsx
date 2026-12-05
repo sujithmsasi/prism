@@ -81,8 +81,8 @@ export function triggerText(g: Pick<RunGroupSpec, "trigger" | "schedule" | "wait
 export function SizeBadge({ size }: { size: RunGroupCandidate["size"] }) {
   const tone: Tone = size.class === "large" ? "bad" : size.class === "medium" ? "info" : size.class === "small" ? "good" : "outline";
   return (
-    <Badge tone={tone} title={size.basis} className="capitalize">
-      {size.class === "unknown" ? "Not measured" : size.class}
+    <Badge tone={tone} title={size.basis}>
+      {size.class === "unknown" ? "Not measured" : size.class.charAt(0).toUpperCase() + size.class.slice(1)}
     </Badge>
   );
 }

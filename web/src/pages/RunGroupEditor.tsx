@@ -221,7 +221,7 @@ export function RunGroupEditor({ domain, group, add }: { domain: string; group: 
       <Steps at={step} onPick={go} reachable={reachable} />
       <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_400px]">
         <Card className="min-w-0">
-          <CardHeader>
+          <CardHeader className="flex-col gap-1">
             <CardTitle>{STEPS[step].label}</CardTitle>
             <CardDescription>
               {
@@ -319,8 +319,8 @@ export function RunGroupEditor({ domain, group, add }: { domain: string; group: 
           </CardContent>
         </Card>
 
-        <Card className="h-fit xl:sticky xl:top-20">
-          <CardHeader>
+        <Card className="h-fit min-w-0 xl:sticky xl:top-20">
+          <CardHeader className="flex-col gap-1">
             <CardTitle className="flex items-center gap-2">
               <FileCode2 className="size-4 text-primary" /> Run group spec
               {preview && (
@@ -397,7 +397,7 @@ function MemberPicker({ rows, spec, onChange }: { rows: RunGroupCandidate[]; spe
           {spec.members.length} selected
         </Badge>
       </div>
-      <div className="overflow-hidden rounded-lg border">
+      <div className="overflow-x-auto rounded-lg border">
         <Table>
           <TableHeader>
             <TableRow className="hover:bg-transparent">
@@ -408,7 +408,6 @@ function MemberPicker({ rows, spec, onChange }: { rows: RunGroupCandidate[]; spe
               <TableHead>Source system</TableHead>
               <TableHead>Size class</TableHead>
               <TableHead className="text-right">Datalake rows</TableHead>
-              <TableHead className="text-right">Last run</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -419,7 +418,7 @@ function MemberPicker({ rows, spec, onChange }: { rows: RunGroupCandidate[]; spe
                   <TableCell>
                     <Checkbox aria-label={`Include ${r.object}`} checked={on} disabled={!r.eligible && !on} onChange={(e) => toggle(r.object, e.target.checked)} />
                   </TableCell>
-                  <TableCell className="max-w-72">
+                  <TableCell className="max-w-56">
                     <Mono className="font-medium">{r.object}</Mono>
                     {r.reason ? (
                       <div className="mt-0.5 text-xs text-warning">{r.reason}</div>
@@ -436,8 +435,10 @@ function MemberPicker({ rows, spec, onChange }: { rows: RunGroupCandidate[]; spe
                   <TableCell>
                     <SizeBadge size={r.size} />
                   </TableCell>
-                  <TableCell className="text-right tabular-nums text-sm">{r.last_run ? r.datalake_rows.toLocaleString() : "—"}</TableCell>
-                  <TableCell className="text-right text-xs text-muted-foreground">{r.last_run ? minutes(r.last_run.minutes) : "Never run"}</TableCell>
+                  <TableCell className="text-right">
+                    <div className="tabular-nums text-sm">{r.last_run ? r.datalake_rows.toLocaleString() : "—"}</div>
+                    <div className="text-xs text-muted-foreground">{r.last_run ? `last run ${minutes(r.last_run.minutes)}` : "Never run"}</div>
+                  </TableCell>
                 </TableRow>
               );
             })}

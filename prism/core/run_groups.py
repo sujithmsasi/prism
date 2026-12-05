@@ -436,9 +436,9 @@ def _member_outcome(results: list[dict[str, Any]]) -> tuple[str, str]:
         return "no_input", "Nothing to load: no files in landing"
     bad = [r for r in results if r.get("status") not in catalog.OK_STATUSES]
     if bad:
-        return "failed", f"{bad[0].get('status', 'failed').replace('_', ' ')}: {bad[0].get('message', '')}".strip()
+        return "failed", (bad[0].get("message") or bad[0].get("status", "failed").replace("_", " ")).strip()
     if all(r.get("status") == "skipped_already_loaded" for r in results):
-        return "skipped", "Every file was loaded before (reprocess to load again)"
+        return "skipped", "Same data as a load already done: nothing new (reprocess to load again)"
     return "succeeded", f"{len(results)} file(s) loaded"
 
 
