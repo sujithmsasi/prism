@@ -9,8 +9,12 @@ For one published spec version the bundle is:
   from the LUMEN image for `lambda_pyiceberg`). Buckets, roles and the warehouse are parameters, never created
   here: shared infrastructure (often Terraform) owns them, and the domain repository passes them in.
 
-Plus, once per repository, a deploy workflow (GitHub Actions with OIDC) and a README section, added only when the
-repository does not have them yet. Rendering is pure: same spec version and registry entry, same bytes.
+Plus, once per repository and only when the repository does not have them yet, the deploy files for the link's
+deploy mode (D87): a CodeBuild buildspec and a CloudFormation parameter file for an AWS CodePipeline on the base
+branch, or a GitHub Actions workflow with OIDC. And, when the link asks for them, pull request checks: a GitHub
+Actions workflow with no AWS access that runs PRISM's check script (kept current on every publish), cfn-lint and
+LUMEN's data tests, and writes the results as `iris-evidence/v1` check results.
+Rendering is pure: same spec version and registry entry, same bytes.
 """
 
 from __future__ import annotations
@@ -18,6 +22,7 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Callable
 
 import yaml
@@ -32,6 +37,7 @@ from prism.core.spec_io import dump_object_spec
 JOB_CONTRACT = "prism-job/v1"
 LOCK_CONTRACT = "prism-lock/v1"
 WORKFLOW_PATH = ".github/workflows/prism-deploy.yml"
+CHECKS_WORKFLOW_PATH = ".github/workflows/prism-checks.yml"
 ADAPTERS = {
     "glue_spark": {"label": "AWS Glue (Spark)", "entry_point": "lumen.entry.glue", "iac": True},
     "lambda_pyiceberg": {"label": "AWS Lambda (PyIceberg)", "entry_point": "lumen.entry.lambda_handler.handler",
@@ -63,7 +69,7 @@ class BundleError(ValueError):
 class BundleFile:
     path: str
     content: str
-    kind: str  # spec | job | infra | lock | workflow
+    kind: str  # spec | job | infra | lock | workflow | buildspec | parameters | checks | check_script
     bootstrap: bool = False  # written only when the repository lacks the file
 
     def as_dict(self) -> dict[str, Any]:
@@ -198,6 +204,8 @@ def _ref(name: str) -> dict[str, str]:
     return {"Ref": name}
 
 
+# Every template takes the same parameters, so one parameter file (a CodePipeline template configuration) serves
+# every stack in the repository; a parameter a job does not use has an empty default.
 COMMON_PARAMETERS = {
     "Environment": {"Type": "String", "Default": "dev", "AllowedPattern": "^[a-z][a-z0-9]{0,14}$",
                     "Description": "Environment name; prefixes every resource name"},
@@ -205,7 +213,13 @@ COMMON_PARAMETERS = {
     "DomainArtifactUri": {"Type": "String",
                           "Description": "s3:// prefix where the deploy workflow uploads this repository's specs and job configs"},
     "WarehouseUri": {"Type": "String", "Description": "s3:// location of the Iceberg warehouse"},
+    "LumenArtifactBucket": {"Type": "String", "Default": "",
+                            "Description": "S3 bucket holding LUMEN's Glue releases (Glue jobs)"},
+    "LumenImageUri": {"Type": "String", "Default": "",
+                      "Description": "ECR repository URI of LUMEN's Lambda image, without a tag (Lambda jobs)"},
 }
+PARAMETER_NAMES = list(COMMON_PARAMETERS)
+REQUIRED_PARAMETERS = ["JobRoleArn", "DomainArtifactUri", "WarehouseUri"]
 
 
 def render_cloudformation(job: dict[str, Any], repo: DomainRepo, job_path: str) -> str:
@@ -218,7 +232,6 @@ def render_cloudformation(job: dict[str, Any], repo: DomainRepo, job_path: str) 
     params = dict(COMMON_PARAMETERS)
     job_config_uri = _sub("${DomainArtifactUri}/" + job_path)
     if adapter == "glue_spark":
-        params["LumenArtifactBucket"] = {"Type": "String", "Description": "S3 bucket holding LUMEN's Glue releases"}
         resources = {"Job": {"Type": "AWS::Glue::Job", "Properties": {
             "Name": _sub("${Environment}-" + name),
             "Description": f"{job['object_key']} v{job['spec']['version']} on LUMEN {version}. {GENERATED}",
@@ -243,8 +256,6 @@ def render_cloudformation(job: dict[str, Any], repo: DomainRepo, job_path: str) 
         }}}
         outputs = {"JobName": {"Value": _ref("Job")}}
     elif adapter == "lambda_pyiceberg":
-        params["LumenImageUri"] = {"Type": "String",
-                                   "Description": "ECR repository URI of LUMEN's Lambda image, without a tag"}
         resources = {"Function": {"Type": "AWS::Lambda::Function", "Properties": {
             "FunctionName": _sub("${Environment}-" + name),
             "Description": f"{job['object_key']} v{job['spec']['version']} on LUMEN {version}"[:256],
@@ -266,7 +277,9 @@ def render_cloudformation(job: dict[str, Any], repo: DomainRepo, job_path: str) 
     template = {
         "AWSTemplateFormatVersion": "2010-09-09",
         "Description": f"PRISM job {job['object_key']} v{job['spec']['version']} ({adapter}). {GENERATED}",
-        "Metadata": {"prism": {"contract": JOB_CONTRACT, "job_config": job_path, "spec_digest": job["spec"]["digest"]}},
+        "Metadata": {"prism": {"contract": JOB_CONTRACT, "job_config": job_path, "spec_digest": job["spec"]["digest"]},
+                     # The shared parameter set leaves one LUMEN parameter unused in each template, on purpose.
+                     "cfn-lint": {"config": {"ignore_checks": ["W2001"]}}},
         "Parameters": params,
         "Resources": resources,
         "Outputs": outputs,
@@ -285,8 +298,7 @@ def render_workflow(repo: DomainRepo) -> str:
     upload = "\n".join(
         f'          aws s3 sync "{d}" "${{DOMAIN_ARTIFACT_URI}}/{d}" --delete --only-show-errors'
         for d in repo.managed_dirs())
-    first = repo.job_path.split("/")[0]
-    jobs_root = "/".join(p for p in (repo.root, "" if "{" in first else first) if p) or "."
+    jobs_root = repo.jobs_root()
     return f"""# {GENERATED}
 # Deploys PRISM jobs after a pull request from PRISM is merged: uploads specs and job configs to S3, then
 # deploys one CloudFormation stack per job. Run it by hand to deploy everything and optionally start one job.
@@ -341,14 +353,12 @@ jobs:
             template=$(jq -r .deploy.template "$job")
             stack="$ENVIRONMENT-$(jq -r .deploy.stack "$job")"
             adapter=$(jq -r .lumen.adapter "$job")
-            extra=""
-            if [ "$adapter" = "glue_spark" ]; then extra="LumenArtifactBucket=${{{{ vars.LUMEN_ARTIFACT_BUCKET }}}}"; fi
-            if [ "$adapter" = "lambda_pyiceberg" ]; then extra="LumenImageUri=${{{{ vars.LUMEN_IMAGE_URI }}}}"; fi
-            echo "Deploying $stack from $template"
+            echo "Deploying $stack ($adapter) from $template"
             aws cloudformation deploy --no-fail-on-empty-changeset \\
               --stack-name "$stack" --template-file "$template" \\
               --parameter-overrides Environment="$ENVIRONMENT" JobRoleArn="${{{{ vars.JOB_ROLE_ARN }}}}" \\
-                DomainArtifactUri="$DOMAIN_ARTIFACT_URI" WarehouseUri="${{{{ vars.WAREHOUSE_URI }}}}" $extra \\
+                DomainArtifactUri="$DOMAIN_ARTIFACT_URI" WarehouseUri="${{{{ vars.WAREHOUSE_URI }}}}" \\
+                LumenArtifactBucket="${{{{ vars.LUMEN_ARTIFACT_BUCKET }}}}" LumenImageUri="${{{{ vars.LUMEN_IMAGE_URI }}}}" \\
               --tags managed-by=prism
           done
       - name: Start one job
@@ -396,8 +406,14 @@ def render(settings: Settings, spec: ObjectSpec, repo: DomainRepo, *, adapter: s
         bundle.warnings.append(f"{ADAPTERS[chosen]['label']} has no {repo.iac} template yet, so this object cannot be "
                                "published to the domain repository. Pick another engine or wait for that adapter.")
     bundle.files.append(BundleFile(repo.lock_path(), render_lock(repo), "lock"))
-    if repo.include_workflow:
+    if repo.include_checks:
+        bundle.files.append(BundleFile(repo.check_script_path(), render_check_script(), "check_script"))
+        bundle.files.append(BundleFile(CHECKS_WORKFLOW_PATH, render_checks_workflow(repo), "checks", bootstrap=True))
+    if repo.include_workflow and repo.deploy == "github_actions":
         bundle.files.append(BundleFile(WORKFLOW_PATH, render_workflow(repo), "workflow", bootstrap=True))
+    elif repo.include_workflow:
+        bundle.files.append(BundleFile(repo.buildspec_path(), render_buildspec(repo), "buildspec", bootstrap=True))
+        bundle.files.append(BundleFile(repo.parameters_path(), render_parameters(), "parameters", bootstrap=True))
     return bundle
 
 
@@ -407,3 +423,146 @@ def render_lock(repo: DomainRepo) -> str:
     changes only when the domain moves to another LUMEN release."""
     lock = {"contract": LOCK_CONTRACT, "description": GENERATED, "lumen": {"version": repo.lumen_version}}
     return json.dumps(lock, indent=2) + "\n"
+
+
+# CodePipeline (D87) -------------------------------------------------------------------------------------------
+
+def render_parameters() -> str:
+    """The parameter file every stack deploys with, in CodePipeline's template configuration format, so the same
+    file serves the buildspec and a CloudFormation deploy action. The domain team fills in the empty values once;
+    PRISM writes it only when the repository has none and never changes it after."""
+    params = {name: ("dev" if name == "Environment" else "") for name in PARAMETER_NAMES}
+    return json.dumps({"Parameters": params, "Tags": {"managed-by": "prism"}}, indent=2) + "\n"
+
+
+BUILDSPEC = """# @GENERATED@
+# CodeBuild step for an AWS CodePipeline that sources this repository's @BRANCH@ branch (D87). It uploads the
+# specs and job configs to S3, then deploys one CloudFormation stack per job config, so a new object needs no
+# change to the pipeline. Stack parameters come from @PARAMS@ (fill it in once);
+# for another environment, copy that file and set PRISM_PARAMETERS_FILE on that stage's CodeBuild action.
+# The CodeBuild service role needs: s3 sync to DomainArtifactUri, cloudformation deploy and describe on the
+# *-prism-* stacks, iam:PassRole on JobRoleArn, and create and update of the Glue jobs or Lambda functions.
+version: 0.2
+
+env:
+  shell: bash
+  variables:
+    PRISM_PARAMETERS_FILE: "@PARAMS@"
+
+phases:
+  install:
+    commands:
+      - command -v jq >/dev/null || dnf install -y jq || yum install -y jq
+  build:
+    commands:
+      - |
+        set -euo pipefail
+        params="$PRISM_PARAMETERS_FILE"
+        value() { jq -r --arg k "$1" '.Parameters[$k] // ""' "$params"; }
+        for k in @REQUIRED@; do
+          [ -n "$(value "$k")" ] || { echo "Set $k in $params"; exit 1; }
+        done
+        ENVIRONMENT="$(value Environment)"; ENVIRONMENT="${ENVIRONMENT:-dev}"
+        DOMAIN_ARTIFACT_URI="$(value DomainArtifactUri)"
+@UPLOAD@
+        mapfile -t overrides < <(jq -r '.Parameters | to_entries[] | select(.value != "") | "\\(.key)=\\(.value)"' "$params")
+        mapfile -t tags < <(jq -r '(.Tags // {}) | to_entries[] | "\\(.key)=\\(.value)"' "$params")
+        tag_args=()
+        if [ "${#tags[@]}" -gt 0 ]; then tag_args=(--tags "${tags[@]}"); fi
+        while IFS= read -r -d '' job; do
+          [ "$(jq -r '.contract // empty' "$job")" = "@CONTRACT@" ] || continue
+          template=$(jq -r .deploy.template "$job")
+          stack="$ENVIRONMENT-$(jq -r .deploy.stack "$job")"
+          echo "Deploying $stack from $template"
+          aws cloudformation deploy --no-fail-on-empty-changeset \\
+            --stack-name "$stack" --template-file "$template" \\
+            --parameter-overrides "${overrides[@]}" "${tag_args[@]}"
+        done < <(find "@JOBS@" -name '*.json' -print0 | sort -z)
+"""
+
+
+def render_buildspec(repo: DomainRepo) -> str:
+    upload = "\n".join(
+        f'        aws s3 sync "{d}" "$DOMAIN_ARTIFACT_URI/{d}" --delete --only-show-errors' for d in repo.managed_dirs())
+    return (BUILDSPEC.replace("@GENERATED@", GENERATED).replace("@BRANCH@", repo.base_branch)
+            .replace("@PARAMS@", repo.parameters_path()).replace("@REQUIRED@", " ".join(REQUIRED_PARAMETERS))
+            .replace("@UPLOAD@", upload).replace("@CONTRACT@", JOB_CONTRACT).replace("@JOBS@", repo.jobs_root()))
+
+
+def codepipeline_action(bundle: Bundle, repo: DomainRepo) -> dict[str, Any]:
+    """A CloudFormation deploy action for this one object, for a pipeline that deploys one stack per action
+    instead of running the buildspec. Shown in the pull request description."""
+    deploy = bundle.job.get("deploy") or {}
+    return {
+        "stack": f"<environment>-{deploy.get('stack')}",
+        "template": f"SourceArtifact::{deploy.get('template')}",
+        "template_configuration": f"SourceArtifact::{repo.parameters_path()}",
+    }
+
+
+# Pull request checks (D87) ------------------------------------------------------------------------------------
+
+CHECK_SCRIPT = Path(__file__).with_name("domain_repo_files") / "prism_check.py"
+
+
+def render_check_script() -> str:
+    """The check script the checks workflow runs. A generated file: PRISM keeps it current on every publish."""
+    return CHECK_SCRIPT.read_text(encoding="utf-8")
+
+
+CHECKS_WORKFLOW = """# @GENERATED@
+# Pull request checks for PRISM's files (D87). No AWS access. On every pull request that touches @WHERE@
+# it checks each job config against its spec digest, prism.lock and template, lints the templates with cfn-lint,
+# and runs the spec's data tests on @ROOTSLASH@fixtures/<system>/<object>/ with the pinned LUMEN release. Results
+# appear as this check, in the job summary, and as iris-evidence/v1 check results in the "iris-evidence" artifact.
+#
+# Optional, for the data tests: secret LUMEN_PIP_INDEX_URL (a pip index URL, with its token, that serves LUMEN)
+# and variable LUMEN_PACKAGE (default lumen). Without them the data tests are reported as deferred.
+name: PRISM checks
+
+on:
+  pull_request:
+    paths: [@PATHS@]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install the checkers
+        run: pip install pyyaml cfn-lint
+      - name: Install LUMEN at the pinned release
+        env:
+          LUMEN_PIP_INDEX_URL: ${{ secrets.LUMEN_PIP_INDEX_URL }}
+          LUMEN_PACKAGE: ${{ vars.LUMEN_PACKAGE || 'lumen' }}
+        run: |
+          if [ -z "$LUMEN_PIP_INDEX_URL" ]; then echo "No LUMEN index set: the data tests are deferred"; exit 0; fi
+          version=$(jq -r .lumen.version "@LOCK@")
+          pip install --index-url "$LUMEN_PIP_INDEX_URL" "$LUMEN_PACKAGE==$version"
+      - name: Run the PRISM checks
+        run: >-
+          python "@SCRIPT@" --root "@ROOT@" --jobs "@JOBS@" --lock "@LOCK@"
+          --evidence prism-check-evidence.jsonl
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: iris-evidence
+          path: prism-check-evidence.jsonl
+          if-no-files-found: ignore
+"""
+
+
+def render_checks_workflow(repo: DomainRepo) -> str:
+    where = f"{repo.root}/" if repo.root else "the repository"
+    paths = f'"{repo.root}/**", "{CHECKS_WORKFLOW_PATH}"' if repo.root else '"**"'
+    return (CHECKS_WORKFLOW.replace("@GENERATED@", GENERATED).replace("@WHERE@", where)
+            .replace("@ROOTSLASH@", f"{repo.root}/" if repo.root else "").replace("@PATHS@", paths)
+            .replace("@LOCK@", repo.lock_path()).replace("@SCRIPT@", repo.check_script_path())
+            .replace("@ROOT@", repo.root).replace("@JOBS@", repo.jobs_root()))

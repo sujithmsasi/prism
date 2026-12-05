@@ -1,5 +1,6 @@
 // The repositories a domain links (D84, D86), edited in New domain and Edit domain. One link is the default; a link
-// that lists source systems takes those systems' objects. PRISM only opens pull requests in them.
+// that lists source systems takes those systems' objects. PRISM only opens pull requests in them. Each link says how
+// its repository deploys after merge (D87): an AWS CodePipeline on the base branch, or GitHub Actions.
 import { useState } from "react";
 import { CheckCircle2, CircleDashed, GitBranch, Loader2, PlugZap, Plus, Trash2, XCircle } from "lucide-react";
 import { api, type DomainRepository, type RepoTestResult } from "@/api";
@@ -23,8 +24,15 @@ export const LINK_DEFAULTS: Omit<DomainRepository, "repo"> = {
   lumen_version: "0.1.0",
   glue_version: "5.1",
   branch_prefix: "prism/",
+  deploy: "codepipeline",
   include_workflow: true,
+  include_checks: true,
 };
+
+export const DEPLOY_MODES: { value: DomainRepository["deploy"]; label: string; hint: string }[] = [
+  { value: "codepipeline", label: "AWS CodePipeline", hint: "A pipeline on the base branch runs PRISM's buildspec" },
+  { value: "github_actions", label: "GitHub Actions", hint: "A workflow deploys through OIDC" },
+];
 
 /** A new link: the first one is the default and named "default"; later ones get their own name. */
 export function newLink(existing: RepoLink[]): RepoLink {
@@ -163,7 +171,28 @@ export function RepoLinksEditor({
               <Field label="Infrastructure" hint="Buckets and roles come in as parameters">
                 <Input value="CloudFormation" disabled aria-label={`Repository ${i + 1} infrastructure`} />
               </Field>
-              <Field label="Source systems" hint={l.default ? "The default also takes every system no other link lists" : "Objects of these systems publish here"} className="md:col-span-2">
+              <Field label="Deploys with" hint={DEPLOY_MODES.find((m) => m.value === (l.deploy ?? "codepipeline"))?.hint} className="md:col-span-2">
+                <div className="flex flex-wrap gap-1.5 pt-1" role="group" aria-label={`Repository ${i + 1} deploys with`}>
+                  {DEPLOY_MODES.map((m) => {
+                    const on = (l.deploy ?? "codepipeline") === m.value;
+                    return (
+                      <button
+                        key={m.value}
+                        type="button"
+                        aria-pressed={on}
+                        onClick={() => set(i, { deploy: m.value })}
+                        className={cn(
+                          "rounded-md border px-2.5 py-1 text-xs transition-colors",
+                          on ? "border-primary bg-info-soft text-primary" : "text-muted-foreground hover:bg-accent",
+                        )}
+                      >
+                        {m.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </Field>
+              <Field label="Source systems" hint={l.default ? "The default also takes every system no other link lists" : "Objects of these systems publish here"} className="md:col-span-4">
                 <div className="flex flex-wrap gap-1.5 pt-1">
                   {systems.length === 0 && <span className="text-xs text-muted-foreground">No source systems yet</span>}
                   {systems.map((s) => {
@@ -209,7 +238,17 @@ export function RepoLinksEditor({
                 </Field>
                 <label className="flex items-center gap-2 text-xs md:col-span-3">
                   <Checkbox checked={l.include_workflow ?? true} onChange={(e) => set(i, { include_workflow: e.target.checked })} />
-                  Add the deploy workflow (GitHub Actions with OIDC) when the repository has none
+                  {(l.deploy ?? "codepipeline") === "codepipeline"
+                    ? "Add the CodeBuild buildspec and stack parameter file when the repository has none"
+                    : "Add the deploy workflow (GitHub Actions with OIDC) when the repository has none"}
+                </label>
+                <label className="flex items-center gap-2 text-xs md:col-span-3">
+                  <Checkbox
+                    aria-label={`Repository ${i + 1} pull request checks`}
+                    checked={l.include_checks ?? true}
+                    onChange={(e) => set(i, { include_checks: e.target.checked })}
+                  />
+                  Add pull request checks (GitHub Actions, no AWS access): spec digest, cfn-lint, LUMEN data tests, IRIS evidence
                 </label>
               </div>
             </details>

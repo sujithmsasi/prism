@@ -198,7 +198,10 @@ def test_bundle_files_paths_and_digest(registered):
                      "job": "prism/generated/jobs/adyen/adyen_settlement_detail.json",
                      "infra": "prism/generated/cloudformation/adyen/adyen_settlement_detail.yaml",
                      "lock": "prism/prism.lock",
-                     "workflow": ".github/workflows/prism-deploy.yml"}
+                     "buildspec": "prism/deploy/buildspec.yml",
+                     "parameters": "prism/deploy/parameters.json",
+                     "check_script": "prism/ci/prism_check.py",
+                     "checks": ".github/workflows/prism-checks.yml"}
     lock = json.loads(next(f.content for f in bundle.files if f.kind == "lock"))
     assert lock["contract"] == "prism-lock/v1" and lock["lumen"] == {"version": "0.3.1"}
     spec_text = next(f.content for f in bundle.files if f.kind == "spec")
@@ -224,8 +227,8 @@ def test_cloudformation_glue_uses_parameters_not_resources(registered):
     assert "lumen/0.3.1/glue/lumen-0.3.1-py3-none-any.whl" in job["DefaultArguments"]["--additional-python-modules"]["Fn::Sub"]
     assert job["DefaultArguments"]["--job_config_uri"] == {
         "Fn::Sub": "${DomainArtifactUri}/prism/generated/jobs/adyen/adyen_settlement_detail.json"}
-    assert set(template["Parameters"]) == {"Environment", "JobRoleArn", "DomainArtifactUri", "WarehouseUri",
-                                           "LumenArtifactBucket"}
+    # Every template takes the same parameters, so one parameter file deploys every stack (D87).
+    assert list(template["Parameters"]) == job_bundle.PARAMETER_NAMES
     assert template["Metadata"]["prism"]["spec_digest"] == bundle.digest
 
 
@@ -303,7 +306,9 @@ def test_publish_goes_to_the_systems_link_or_the_picked_one(settings, fake):
     assert entry["link"] == "main" and entry["repo"] == REPO["repo"]
 
 
-def test_open_pull_request_then_status_through_merge_and_deploy(registered, fake):
+def test_open_pull_request_then_status_through_merge_and_deploy(settings, fake):
+    link(settings, {**REPO, "deploy": "github_actions", "include_checks": False})
+    registered = settings
     out = domain_publish.open_pull_request(registered, DOMAIN, OBJ)
     entry = out["publish"]
     assert entry["number"] == 1 and entry["version"] == 1 and entry["repo"] == REPO["repo"]
@@ -332,12 +337,12 @@ def test_open_pull_request_then_status_through_merge_and_deploy(registered, fake
     assert domain_publish.preview(registered, DOMAIN, OBJ)["up_to_date"]
 
 
-def test_second_publish_keeps_the_repos_own_workflow(registered, fake):
-    fake.commits["c0"][".github/workflows/prism-deploy.yml"] = "# the domain team's own version\n"
+def test_second_publish_keeps_the_repos_own_deploy_files(registered, fake):
+    fake.commits["c0"]["prism/deploy/parameters.json"] = '{"Parameters": {"Environment": "preprod"}}\n'
     domain_publish.open_pull_request(registered, DOMAIN, OBJ)
-    assert ".github/workflows/prism-deploy.yml" not in fake.calls[0][2]
+    assert "prism/deploy/parameters.json" not in fake.calls[0][2]
     statuses = {f["path"]: f["status"] for f in domain_publish.preview(registered, DOMAIN, OBJ)["files"]}
-    assert statuses[".github/workflows/prism-deploy.yml"] == "kept"
+    assert statuses["prism/deploy/parameters.json"] == "kept"
 
 
 def test_open_pr_refuses_duplicate_open_pull(registered, fake):
@@ -375,7 +380,7 @@ def test_api_round_trip(settings, fake):
     assert any(d["domain"] == DOMAIN and d["repositories"] for d in overview["domains"])
     assert client.post("/api/settings/domain-repos/test", json={"values": REPO}).json()["ok"]
     preview = client.get(f"/api/objects/{DOMAIN}/{OBJ}/domain-repo/preview").json()
-    assert preview["adapter"] == "glue_spark" and len(preview["files"]) == 5
+    assert preview["adapter"] == "glue_spark" and len(preview["files"]) == 8
     opened = client.post(f"/api/objects/{DOMAIN}/{OBJ}/domain-repo/publish", json={})
     assert opened.status_code == 200 and opened.json()["publish"]["number"] == 1
     again = client.post(f"/api/objects/{DOMAIN}/{OBJ}/domain-repo/publish", json={})
@@ -438,3 +443,211 @@ def test_blob_sha_matches_git():
                                    "git@github.com:example-org/fin-aws.git", "example-org/fin-aws"])
 def test_repository_url_is_kept_as_owner_name(given):
     assert DomainRepo(repo=given).repo == "example-org/fin-aws"
+
+
+# Deploy modes and pull request checks (D87) ---------------------------------------------------------------------
+
+def _bundle(settings, **link_values):
+    link(settings, {**REPO, **link_values})
+    spec = catalog.load_object(settings, DOMAIN, OBJ)
+    return job_bundle.render(settings, spec, repo_of(settings))
+
+
+def _file(bundle, kind):
+    return next(f for f in bundle.files if f.kind == kind)
+
+
+def test_deploy_mode_defaults_to_codepipeline_and_picks_the_deploy_files(settings):
+    pipeline = _bundle(settings)
+    assert repo_of(settings).deploy == "codepipeline"
+    kinds = {f.kind: f.bootstrap for f in pipeline.files}
+    assert kinds["buildspec"] and kinds["parameters"] and "workflow" not in kinds
+    assert kinds["checks"] and not kinds["check_script"]  # the script is kept current; the workflow is the repo's
+    actions = _bundle(settings, deploy="github_actions")
+    assert {"workflow", "checks"} <= {f.kind for f in actions.files} and "buildspec" not in {f.kind for f in actions.files}
+    bare = _bundle(settings, include_workflow=False, include_checks=False)
+    assert {f.kind for f in bare.files} == {"spec", "job", "infra", "lock"}
+    with pytest.raises(domain_ops.DomainError):
+        link(settings, {**REPO, "deploy": "jenkins"})
+
+
+def test_parameter_file_is_a_template_configuration_for_every_stack(settings):
+    params = json.loads(_file(_bundle(settings), "parameters").content)
+    assert set(params) == {"Parameters", "Tags"}  # CodePipeline accepts only these (and StackPolicy)
+    assert list(params["Parameters"]) == job_bundle.PARAMETER_NAMES
+    assert params["Parameters"]["Environment"] == "dev" and params["Parameters"]["JobRoleArn"] == ""
+
+
+def test_buildspec_deploys_every_job_from_the_parameter_file(settings, tmp_path):
+    text = _file(_bundle(settings), "buildspec").content
+    spec = yaml.safe_load(text)
+    assert spec["version"] == 0.2 and spec["env"]["shell"] == "bash"
+    assert spec["env"]["variables"]["PRISM_PARAMETERS_FILE"] == "prism/deploy/parameters.json"
+    script = spec["phases"]["build"]["commands"][0]
+    assert 'find "prism/generated/jobs" -name' in script and '"prism-job/v1"' in script
+    assert '"\\(.key)=\\(.value)"' in script and 'aws s3 sync "prism/specs"' in script
+    assert "for k in JobRoleArn DomainArtifactUri WarehouseUri" in script
+    assert "arn:aws" not in text and "s3://" not in text
+    path = tmp_path / "build.sh"
+    path.write_text(script)
+    import shutil
+    import subprocess
+
+    if shutil.which("bash"):
+        assert subprocess.run(["bash", "-n", str(path)], capture_output=True).returncode == 0
+
+
+def test_buildspec_runs_against_a_fake_aws(settings, tmp_path):
+    """Run the buildspec's script for real, with aws replaced by a recorder: one deploy per job config."""
+    import shutil
+    import subprocess
+
+    if not (shutil.which("bash") and shutil.which("jq")):
+        pytest.skip("needs bash and jq")
+    bundle = _bundle(settings)
+    for f in bundle.files:
+        target = tmp_path / "repo" / f.path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(f.content)
+    params = tmp_path / "repo" / "prism/deploy/parameters.json"
+    values = json.loads(params.read_text())
+    values["Parameters"].update(Environment="preprod", JobRoleArn="role", DomainArtifactUri="uri", WarehouseUri="wh")
+    params.write_text(json.dumps(values))
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "aws").write_text('#!/bin/bash\nprintf "%s\\n" "$*" >> "$AWS_LOG"\n')
+    (bin_dir / "aws").chmod(0o755)
+    script = yaml.safe_load(_file(bundle, "buildspec").content)["phases"]["build"]["commands"][0]
+    log = tmp_path / "aws.log"
+    env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "AWS_LOG": str(log),
+           "PRISM_PARAMETERS_FILE": "prism/deploy/parameters.json"}
+    proc = subprocess.run(["bash", "-c", script], cwd=tmp_path / "repo", env=env, capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    calls = log.read_text().splitlines()
+    assert calls[0].startswith("s3 sync prism/specs uri/prism/specs")
+    deploy = [c for c in calls if c.startswith("cloudformation deploy")]
+    assert len(deploy) == 1
+    assert "--stack-name preprod-prism-finance-accounting-adyen-adyen-settlement-detail" in deploy[0]
+    assert "JobRoleArn=role" in deploy[0] and "LumenImageUri" not in deploy[0]  # empty values keep the default
+    assert "--tags managed-by=prism" in deploy[0]
+    # A missing value stops the build before anything is deployed.
+    values["Parameters"]["WarehouseUri"] = ""
+    params.write_text(json.dumps(values))
+    log.unlink()
+    proc = subprocess.run(["bash", "-c", script], cwd=tmp_path / "repo", env=env, capture_output=True, text=True)
+    assert proc.returncode != 0 and "Set WarehouseUri" in proc.stdout and not log.exists()
+
+
+def test_checks_workflow_has_no_aws_access(settings):
+    text = _file(_bundle(settings), "checks").content
+    flow = yaml.safe_load(text)
+    assert flow["permissions"] == {"contents": "read"} and "id-token" not in text
+    assert flow[True]["pull_request"]["paths"] == ["prism/**", ".github/workflows/prism-checks.yml"]
+    steps = flow["jobs"]["check"]["steps"]
+    run = next(s["run"] for s in steps if s.get("name") == "Run the PRISM checks")
+    assert '"prism/ci/prism_check.py"' in run and '--jobs "prism/generated/jobs"' in run
+    assert "--index-url" in text and "--extra-index-url" not in text  # LUMEN only from the organisation's index
+    assert "configure-aws-credentials" not in text
+
+
+def test_codepipeline_publish_body_and_status(registered, fake):
+    entry = domain_publish.open_pull_request(registered, DOMAIN, OBJ)["publish"]
+    assert entry["deploy_mode"] == "codepipeline"
+    assert "prism/deploy/buildspec.yml" in entry["files"] and "prism/ci/prism_check.py" in entry["files"]
+    body = fake.pulls[0]["body"]
+    assert "CodePipeline on `main`" in body and "Create or update a stack" in body
+    assert "SourceArtifact::prism/generated/cloudformation/adyen/adyen_settlement_detail.yaml" in body
+    assert "SourceArtifact::prism/deploy/parameters.json" in body
+    fake.merge(1)
+    fake.checks["m"] = [{"name": "unrelated", "status": "completed", "conclusion": "failure", "url": None}]
+    latest = domain_publish.status(registered, DOMAIN, OBJ)["latest"]
+    assert latest["deploy"] == {"state": "external", "runs": [], "via": "codepipeline"}
+
+
+def _write_repo(bundle, root):
+    for f in bundle.files:
+        target = root / f.path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(f.content)
+
+
+def _run_checks(repo_dir, tmp_path, extra_path=None):
+    import os
+    import subprocess
+    import sys
+
+    env = {**os.environ, "PYTHONPATH": str(extra_path) if extra_path else ""}
+    env.pop("GITHUB_STEP_SUMMARY", None)
+    evidence = tmp_path / "evidence.jsonl"
+    proc = subprocess.run([sys.executable, "prism/ci/prism_check.py", "--root", "prism", "--jobs",
+                           "prism/generated/jobs", "--lock", "prism/prism.lock", "--evidence", str(evidence)],
+                          cwd=repo_dir, env=env, capture_output=True, text=True)
+    events = [json.loads(line) for line in evidence.read_text().splitlines()]
+    return proc, {e["check"]["name"]: e for e in events}
+
+
+def test_check_script_passes_on_a_published_bundle_and_writes_iris_evidence(settings, tmp_path):
+    repo_dir = tmp_path / "repo"
+    _write_repo(_bundle(settings), repo_dir)
+    proc, events = _run_checks(repo_dir, tmp_path)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    for name in ("spec_digest", "lumen_pin", "template_matches_job"):
+        assert events[name]["check"]["state"] == "passed"
+    assert events["cfn_lint"]["check"]["state"] in ("passed", "not_applicable")
+    assert events["data_tests"]["check"]["state"] == "not_applicable"
+    event = events["spec_digest"]
+    assert event["schema"] == "iris-evidence/v1" and event["event_type"] == "check.result"
+    assert event["subject"]["digest"].startswith("sha256:") and event["subject"]["object"] == OBJ
+    assert "## PRISM checks" in proc.stdout
+
+
+def test_check_script_fails_on_hand_edits_and_a_moved_lock(settings, tmp_path):
+    repo_dir = tmp_path / "repo"
+    _write_repo(_bundle(settings), repo_dir)
+    spec = repo_dir / "prism/specs/adyen/adyen_settlement_detail.yaml"
+    spec.write_text(spec.read_text() + "# edited by hand\n")
+    lock = repo_dir / "prism/prism.lock"
+    lock.write_text(json.dumps({"contract": "prism-lock/v1", "lumen": {"version": "0.4.0"}}))
+    proc, events = _run_checks(repo_dir, tmp_path)
+    assert proc.returncode == 1
+    assert events["spec_digest"]["check"]["state"] == "failed"
+    assert "edited outside PRISM" in events["spec_digest"]["check"]["actual"]["problems"][0]
+    assert events["lumen_pin"]["check"]["state"] == "failed"
+    assert events["template_matches_job"]["check"]["state"] == "passed"
+
+
+def test_check_script_runs_lumen_data_tests_on_fixtures(settings, tmp_path):
+    repo_dir = tmp_path / "repo"
+    _write_repo(_bundle(settings), repo_dir)
+    fixtures = repo_dir / "prism/fixtures/adyen/adyen_settlement_detail"
+    fixtures.mkdir(parents=True)
+    (fixtures / "settlement.csv").write_text("a,b\n1,2\n")
+    proc, events = _run_checks(repo_dir, tmp_path)
+    assert events["data_tests"]["check"]["state"] == "deferred"  # LUMEN is not installed here
+    assert "0.3.1" in events["data_tests"]["check"]["reason"]
+
+    fake_lumen = tmp_path / "site" / "lumen"
+    fake_lumen.mkdir(parents=True)
+    (fake_lumen / "__init__.py").write_text("")
+    (fake_lumen / "check.py").write_text(
+        "import json, sys\n"
+        "args = sys.argv[1:]\n"
+        "assert '--fixtures' in args and '--job-config' in args and '--spec' in args\n"
+        "print(json.dumps({'tests': [{'name': 'key_not_null', 'state': 'passed'},\n"
+        "                            {'name': 'row_count', 'state': 'failed', 'expected': 2, 'actual': 1}]}))\n"
+        "sys.exit(1)\n")
+    proc, events = _run_checks(repo_dir, tmp_path, extra_path=tmp_path / "site")
+    assert proc.returncode == 1
+    assert events["data_tests.key_not_null"]["check"]["state"] == "passed"
+    assert events["data_tests.row_count"]["check"]["actual"] == 1
+
+
+def test_custom_root_reaches_the_buildspec_and_checks(settings):
+    repo = DomainRepo(repo="a/b", root="data/prism", job_path="{system}/jobs/{object}.json")
+    assert repo.jobs_root() == "data/prism" and repo.buildspec_path() == "data/prism/deploy/buildspec.yml"
+    assert 'find "data/prism" -name' in job_bundle.render_buildspec(repo)
+    flow = yaml.safe_load(job_bundle.render_checks_workflow(repo))
+    assert flow[True]["pull_request"]["paths"] == ["data/prism/**", ".github/workflows/prism-checks.yml"]
+    top = DomainRepo(repo="a/b", root="")
+    assert top.jobs_root() == "generated/jobs" and top.parameters_path() == "deploy/parameters.json"
+    assert yaml.safe_load(job_bundle.render_checks_workflow(top))[True]["pull_request"]["paths"] == ["**"]

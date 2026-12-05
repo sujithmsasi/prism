@@ -135,6 +135,7 @@ export function DomainReposPage() {
                   <TableHead>Repository</TableHead>
                   <TableHead>Base branch</TableHead>
                   <TableHead>LUMEN</TableHead>
+                  <TableHead>Deploys with</TableHead>
                   <TableHead>Source systems</TableHead>
                   <TableHead className="w-12" />
                 </TableRow>
@@ -155,12 +156,13 @@ export function DomainReposPage() {
                         </TableCell>
                         <TableCell className="font-mono text-xs">{link.base_branch}</TableCell>
                         <TableCell className="font-mono text-xs">{link.lumen_version}</TableCell>
+                        <TableCell className="text-xs">{(link.deploy ?? "codepipeline") === "codepipeline" ? "CodePipeline" : "GitHub Actions"}</TableCell>
                         <TableCell className="text-xs text-muted-foreground">
                           {link.systems.length ? link.systems.join(", ") : link.default ? "All others" : "None"}
                         </TableCell>
                       </>
                     ) : (
-                      <TableCell colSpan={5} className="text-xs text-muted-foreground">
+                      <TableCell colSpan={6} className="text-xs text-muted-foreground">
                         No repository linked
                       </TableCell>
                     )}
