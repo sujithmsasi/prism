@@ -204,6 +204,8 @@ PRISM keeps a record of every pull request it opened in `warehouse/_prism/domain
 
 ## Demo runbook
 
+Step by step in a brand-new personal AWS account, with the exact policies and commands: `docs/personal-aws-test.md`.
+
 1. Create the domain repository on GitHub (private, with a README).
 2. In PRISM, Settings > Domain repositories: paste the token.
 3. On the domain page, Edit domain > Link a repository: `owner/name`, LUMEN release; Test; Save.
