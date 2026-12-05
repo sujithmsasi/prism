@@ -290,7 +290,7 @@ Design only. Full design in `docs/lumen-capability-catalogue.md`.
 
 Steps: 1 bundled catalogue replaces the hard-coded lists, no behaviour change; 2 Settings > LUMEN releases and the release list on the link; 3 Publish gate and job config fields; 4 option forms and `options` in the spec (needs `jsonschema`, to approve); 5 upgrade hints and the Upgrade LUMEN pull request; 6 templates published by LUMEN for new runners.
 
-## Complex master workflows (D94)
+## Complex master workflows (D94, D95)
 Design only. Full design in `docs/master-workflows.md`, from a scan of a real multi-step master job (its names kept out of the repo). Master is in scope; mart will follow on the same model spec.
 
 - **Multi-step model** (one job): a model spec with `build.mode: steps` is a graph of named steps, typed (`latest_per_key`, `derive`, `join` with ranges, `pivot`, `aggregate`, `union`) or one `SELECT`. Inputs say how they are read (`current`, `history`, `changes`); typed `params` and built-ins are bound by the engine; the load is declared (`merge`, `full` or `append`, record hash change detection, `when_no_rows`, partitioning). LUMEN runs the steps as temporary views in one session, with optional checkpoints for restart.
@@ -298,9 +298,10 @@ Design only. Full design in `docs/master-workflows.md`, from a scan of a real mu
 - **No processed flags**: consumers use Iceberg incremental reads by snapshot id, with their positions in the central DynamoDB control tables, instead of flags updated in the producer's table.
 - **Workflow** (across jobs): nodes for objects, run groups, models, waits for inputs, control gates, branches, publish, notifications and existing jobs, with dependencies (some derived from model inputs), params, retries, a failure policy, and conditions in one small checked expression language. Restart reruns the failed node and its dependants; backfill runs one business date at a time.
 - **Publish to Control-M**: `prism-model/v1` (one Glue job per model) and `prism-workflow/v1`, rendered as one launcher parameter file per node plus a Control-M Jobs-as-Code folder whose jobs call the existing launcher, deployed by the domain pipeline. PRISM never orders or starts anything.
+- **The Control-M launcher moves into LUMEN** (D95) as `lumen-launch`: same INI contract and a drop-in for today's script, with explicit `${VAR}` references, business date and run key, attach on rerun, stop on kill, clearer exit codes and run records in the control tables. PRISM generates one INI fragment per published job.
 - **UI**: a Steps mode in the model designer with preview per step and column lineage (`sqlglot`, approved); Import existing job, where an agent skill turns a legacy script into steps and lists its risks as questions; a Workflows page with a canvas editor, local runs and Publish.
 
-Steps: 1 multi-step models, local run and local WAP; 2 Import existing job; 3 model publish and LUMEN's model runner with WAP; 4 workflows in PRISM; 5 workflow publish to Control-M; 6 restart, checkpoints and consumer positions; 7 mart.
+Steps: 1 multi-step models, local run and local WAP; 2 Import existing job; 3 model publish and LUMEN's model runner with WAP; 4 workflows in PRISM; 5 workflow publish to Control-M with `lumen-launch`; 6 restart, checkpoints and consumer positions; 7 mart.
 
 ## Moving to another organisation's repo
 1. Run `make scrub` and fix everything it reports.
@@ -325,4 +326,4 @@ Steps: 1 multi-step models, local run and local WAP; 2 Import existing job; 3 mo
 | Runtime and run groups | Design in `docs/runtime-and-run-groups.md` (D79 to D81), partly replaced by D83; run groups built (D91) |
 | AWS integration | `docs/aws-integration.md` (D83): PRISM opens domain PRs, LUMEN is a library, IRIS gates releases; control service and Control-M are future state |
 | LUMEN capabilities | Read from each release's `lumen-release.json`, bundled manifest offline (D90, `docs/lumen-capability-catalogue.md`); store S3 or CodeArtifact to confirm |
-| Complex master workflows | Multi-step models with write-audit-publish, workflows rendered for Control-M through the existing launcher (D94, `docs/master-workflows.md`); launcher parameter format to agree |
+| Complex master workflows | Multi-step models with write-audit-publish, workflows rendered for Control-M, launcher moved into LUMEN as `lumen-launch` (D94, D95, `docs/master-workflows.md`) |

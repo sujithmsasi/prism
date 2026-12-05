@@ -1,4 +1,4 @@
-# Complex master workflows (D94)
+# Complex master workflows (D94, D95)
 
 Design only. How PRISM should author master jobs that today are one long hand-written Spark script with many steps, and the workflows that chain several such jobs together. It builds on the Models page (D50 to D52), run groups (D80, D91), the runtime split (D79 to D81), the AWS integration (D83), domain publish (D86, D87, D92) and the LUMEN capability catalogue (D90).
 
@@ -389,30 +389,102 @@ Each node names its job config by path and digest, as run group members do, and 
 
 ### Rendering for Control-M
 
-Control-M already runs the organisation's jobs, and the way it does so is kept: **a Control-M job runs a launcher script on a scheduler host and passes it a parameter file; the parameter file names the AWS job to start (a Glue job or a Lambda function), its workers and any extra settings, and the launcher starts that job and waits for it to finish.** This replaces D83's sketch, in which Control-M started Glue directly with its AWS Glue job type.
+Control-M already runs the organisation's jobs, and the shape of that stays: **a Control-M job runs a launcher on a scheduler host with two arguments, a parameter file and the job's own name (`%%JOBNAME`). The parameter file is INI: a `[global]` section and one section per Control-M job, named exactly like the job, with the AWS job to start (`awsGlueJobName`), its `WorkerType`, `NumberOfWorkers` and `Timeout`; every other key is passed to the job as an argument. The launcher starts the job, polls it until it ends, and turns the outcome into an exit code for Control-M.** This replaces D83's sketch, in which Control-M started Glue directly with its AWS Glue job type.
 
-PRISM turns `prism-workflow/v1` into a **neutral plan** (the `orchestration.json` of D83: jobs, dependencies, conditions, retries, triggers) and renders two things from it for each workflow:
+The launcher itself moves into LUMEN (next section). PRISM turns `prism-workflow/v1` into a **neutral plan** (the `orchestration.json` of D83: jobs, dependencies, conditions, retries, triggers) and renders two things from it:
 
-- **One parameter file per node**, in the launcher's existing format. The format is a template in config (`orchestration.controlm.param_template`), because each organisation's launcher has its own keys; PRISM fills it from the node's job config: the job type (`glue` or `lambda`), the AWS job name (D86's naming standard), worker type and count, timeout, and the arguments every LUMEN job takes (`lumen-job/v1`: the job config location, the business date, the workflow run id, and the node's parameter values). Environment values the launcher already knows (accounts, roles) stay out of it.
-- **A Control-M Jobs-as-Code folder** for the workflow: one job per node, each running the launcher with its parameter file, on the host group and run-as user named in the repository link's settings (never in the spec).
+- **One INI section per node**, generated from the node's published job config, in the format the launcher already reads (below). PRISM writes one fragment file per Control-M job, never one shared file, so two pull requests never edit the same file (the rule of D86).
+- **A Control-M Jobs-as-Code folder** for the workflow: one job per node, each running the launcher with the domain's parameter location and `%%JOBNAME`, plus the order date and order id, on the host group and run-as user named in the repository link's settings (never in the spec).
+
+**Job names.** The Control-M job name is also the INI section name, so PRISM builds it from a naming template in config (`orchestration.controlm.job_name`, for example `{prefix}_AWS_{domain}_{layer}_{name}`, with the prefix the scheduling team assigns), checks it against Control-M's naming rules and length limit, and shows it on the object, model and workflow pages. Organisation prefixes live in config, never in this repository.
 
 | Workflow element | In Control-M |
 | --- | --- |
-| `object`, `run_group`, `model`, `publish`, `external_job` node | A job that runs the launcher with the node's parameter file; the launcher's exit code is the job's status |
+| `object`, `run_group`, `model`, `publish`, `external_job` node | A job that runs the launcher for that node's section; the launcher's exit code is the job's status |
 | `after` | Conditions (events) between jobs: a job adds its condition when it ends OK, its successors wait for it; independent nodes simply run side by side |
-| `retries`, `timeout_minutes` | The job's rerun settings (attempts, interval) and late-time alerts; the launcher passes the timeout to the AWS job |
+| `retries`, `timeout_minutes` | The job's rerun settings (attempts, interval) and late-time alerts; the timeout goes into the section as `Timeout` |
 | `failure_policy` | `stop_dependents`: successors wait on a condition that is never added; `stop_all`: an `If` on not-OK that removes the folder's pending conditions; `continue`: successors also accept the not-OK condition |
-| `branch`, `gate`, a `when` on node results | A small decision job that runs `lumen.decide` through the same launcher: it reads the earlier nodes' `lumen-result/v1` files and exits with a code; `If` actions on the code add the condition of the chosen branch |
+| `branch`, `gate`, a `when` on node results | A small decision job, `lumen-launch decide`: it reads the earlier nodes' `lumen-result/v1` files and exits with the number of the chosen branch; `If` actions on the code add that branch's condition |
 | `when` on parameters or calendar only | The same decision job, or the folder's calendar where the condition is a business calendar |
-| `wait` | A wait on the input's ready condition: from the central control tables once readiness exists (D83), until then a decision job that checks the input has data for the business date and fails until it does, rerunning on an interval up to the wait's limit |
+| `wait` | A wait on the input's ready condition: from the central control tables once readiness exists (D83), until then `lumen-launch wait`, which exits "not ready" until the input has data for the business date, with Control-M rerunning it on an interval up to the wait's limit |
 | `notify` | Control-M notifications to the address that config maps the spec's channel to |
 | `trigger` | The folder's run calendar and time (`schedule`), the input ready conditions (`on_inputs`), or ordered by an operator (`manual`) |
-| Restart | Rerun the failed job in Control-M; its successors then run (above) |
-| Workflow run id, business date | The order date and order id, passed to every job, as in D83 |
+| Restart | Rerun the failed job in Control-M; the launcher attaches to a run still going instead of starting a second one (below), and the successors then run |
+| Workflow run id, business date | Control-M's order date (`%%$ODATE`), order id (`%%ORDERID`) and run count (`%%RUNCOUNT`), passed to every job |
 
-The launcher waits for the Glue job or Lambda function and exits non-zero on failure, so Control-M knows the outcome of every node without reading anything from AWS itself. If the organisation's launcher does not wait yet, the generated parameter file can ask it to (a key in the template), or LUMEN can provide a small `lumen.launch` with the same behaviour; which one is a question for the scheduling team.
+PRISM never orders, starts or reruns anything in Control-M. The folder and the INI fragments go into the domain repository in the pull request; the domain's pipeline uploads the fragments next to the specs and job configs (D87) and deploys the folder to Control-M through its Automation API after merge. Another orchestrator (Step Functions, Airflow) would be another renderer of the same plan, with no change to the workflow spec; none is planned.
 
-PRISM never orders, starts or reruns anything in Control-M: the folder and the parameter files go into the domain repository in the pull request, and the domain's pipeline deploys them to Control-M (through its Automation API) after merge, the same way it deploys the job templates (D87). Another orchestrator (Step Functions, Airflow) would be another renderer of the same plan, with no change to the workflow spec; none is planned.
+## The launcher becomes part of LUMEN (D95)
+
+The person shared the launcher Control-M runs today: a shell wrapper that checks its inputs and maps exit codes to messages, a Python executor that reads the job's section, removes the infrastructure keys, starts the Glue job with the rest as arguments and polls every 30 seconds, and an INI parser that merges `[global]` under the job's section and replaces a value with an environment variable's value when the value is the name of a set variable. It works, and its contract (INI section per `%%JOBNAME`, exit code to Control-M) is worth keeping. They asked whether it belongs to LUMEN and invited improvements.
+
+**Yes: it should be LUMEN's.** It is the runtime side of every job, it must know LUMEN's contracts (job configs, run state, results), it has to be versioned and tested with the jobs it starts, and every domain needs the same one. LUMEN ships it as **`lumen-launch`**, a command in the same versioned release (installed on the scheduler hosts from the organisation's package index into its own virtual environment, needing only `boto3`), and PRISM generates its parameter sections. The current shell wrapper can stay as a two-line shim that calls `lumen-launch run`, so Control-M jobs do not change on day one.
+
+### What to keep and what to improve
+
+| Today | Change | Why |
+| --- | --- | --- |
+| Region is a constant in the executor, while `[global]` has a `region` key that is passed to Glue as an argument instead | `region` (and other launcher settings) in `[global]` are read by the launcher and **never** passed to the job; `AWS_REGION` as fallback | One place for the region; no stray arguments |
+| A value that equals the name of any set environment variable is replaced by that variable's value | Only explicit references are resolved: `${VAR}` (and `${VAR:-default}`); an unset variable is an error | A value such as `HOME` or a code that happens to match a variable name is never swapped silently |
+| Every resolved parameter is logged in full | Values of keys marked secret, and any `${...}` that resolved from a variable named like a secret, are masked; logs are one JSON object per line with the job name, order id, AWS run id and run key | Control-M job output is widely readable; JSON lines can be searched |
+| No business date or run id reaches the job | The launcher passes `--business_date` (from `%%$ODATE`, or today in the domain's time zone), `--orchestrator_run_id` (order id and run count) and `--run_key` (job name and business date) | Every run knows its interval; reruns and backfills are explicit (D83 `lumen-job/v1`) |
+| Killing the Control-M job stops the launcher but leaves the Glue run going | On SIGTERM, SIGINT or SIGHUP the launcher stops the AWS run (`BatchStopJobRun`), waits briefly for it to stop, and exits with the "stopped" code | An operator's kill really stops the work and the cost |
+| A Control-M rerun always starts a new run, even if the earlier one is still going (after a host restart or a killed launcher); with one concurrent run allowed it then fails to start | Before starting, the launcher looks for an active run of the same AWS job with the same `--run_key` and **attaches** to it; it starts a new one only when none is running | Reruns are safe; no duplicate runs and no false "start failed" |
+| One failed status call during polling ends the launcher (exit 4) while the job keeps running | Status calls retry with backoff on throttling and network errors for a configurable time; only then "status unknown" | Fewer false failures in Control-M |
+| Exit code 5 covers failed, stopped, error and timeout alike, and a data problem looks like a crash | Distinct exit codes (below), including a code for "audit failed, nothing published" (WAP) read from the job's `lumen-result/v1` | Operators and Control-M `If` actions can tell a data stop from an infrastructure failure |
+| The job's error is not shown | On failure the launcher prints the AWS run's error message and the log group and stream to look at | Faster triage from the Control-M output |
+| Glue only | Targets `glue`, `lambda` (synchronous invoke, or asynchronous with polling of the result file for longer runs), and the same command for a run group or a workflow node, which are Glue jobs with another job config | One launcher for every job PRISM publishes |
+| The parameter file lives on the host and is edited by hand | The launcher reads a local path **or an S3 location**, and a file **or a folder** of fragments (`global.parm` plus one `<JOBNAME>.parm` per job); the domain pipeline uploads PRISM's fragments at deploy | No hand-maintained file drifting from what was deployed |
+| Worker settings exist both in the parameter file and the job's template | Both are generated by PRISM from the same job config; the INI values win at run time, so operations can raise workers for one run without a deploy, and PRISM shows when the two differ | One source, with an operational override |
+| Run outcome only in Control-M's output | The launcher writes a start and an end record (job name, run key, business date, order id, attempt, AWS run id, status, exit code, timings) to the central control tables once their API exists (D83), and to the job's S3 run state until then | Runs visible in one place for every domain |
+| Smoke test by running the parser directly | `lumen-launch validate --parm <location> --job <JOBNAME>` checks the section, required keys, `${...}` references and that the AWS job exists, and prints the resolved arguments masked; `--dry-run` on `run` does the same without starting anything | Safe checks before go-live |
+
+### The parameter section PRISM generates
+
+Every published job config (object, run group, model, and each workflow node) gets a fragment, so a job can run under Control-M on its own as well as inside a workflow, and publishing a spec rewrites its fragment in the same pull request (the rule of D92). For the example model, in the domain's parameter location (the prefix is a placeholder for the one the scheduling team assigns):
+
+```ini
+; prism/controlm/parm/<PREFIX>_AWS_customer_master_account_profile.parm
+; Generated by PRISM from prism/jobs/_models/account_profile.json (spec v4, sha256:9c1e...). Do not edit.
+[<PREFIX>_AWS_customer_master_account_profile]
+target          = glue
+awsGlueJobName  = ${ENVIRONMENT}-prism-customer-model-account-profile
+WorkerType      = G.1X
+NumberOfWorkers = 4
+Timeout         = 90
+job_config_uri  = ${DOMAIN_ARTIFACT_URI}/prism/jobs/_models/account_profile.json
+spec_digest     = sha256:9c1e...
+lumen_version   = 0.8.0
+```
+
+`[global]` is the domain's, written once by PRISM when missing and then owned by the domain (like `parameters.json`, D87): `region`, `poll_seconds`, `status_retry_minutes`, `exit_codes` and the environment's variables. Keys the launcher reserves (`target`, `awsGlueJobName` or `lambdaFunctionName`, `WorkerType`, `NumberOfWorkers`, `Timeout`, and everything in `[global]`) are never passed to the job; every other key is passed as `--<key>`, as today. `lumen_version` lets the launcher warn when it is older than the release the job was published for.
+
+### Exit codes
+
+`exit_codes = legacy` in `[global]` keeps today's codes (0, 1, 2, 3, 4, 5), so existing Control-M jobs and their `If` actions work unchanged. `exit_codes = v1` gives:
+
+| Code | Meaning | Rerun? |
+| --- | --- | --- |
+| 0 | Succeeded (warnings are in the log and the control tables) | |
+| 10 | Usage or parameter error (missing section or key, unresolved `${...}`) | No: fix the parameters |
+| 11 | AWS access or configuration error (credentials, region, job not found) | No: fix the setup |
+| 20 | Could not start the run (API error, concurrency limit) | Yes |
+| 21 | Status unknown after retries; the run may still be going | Yes: the rerun attaches to it |
+| 30 | The run failed | After a fix |
+| 31 | The run timed out | Yes, maybe with more workers |
+| 32 | The run was stopped (by an operator, or by the launcher on a kill) | Yes |
+| 40 | The audit failed: data was written to a branch but **not published** (WAP) | After the data is fixed |
+| 41 | No input for the business date (`when_no_rows: fail`, or `wait` not ready) | Yes, later |
+| 64 to 79 | `decide`: the chosen branch is code minus 64 | (not a failure) |
+
+Control-M treats any non-zero code as not OK unless told otherwise, so the generated folder adds `If` actions where a code is not a failure: the `decide` codes, and 41 on `wait` jobs, which reruns on an interval.
+
+### Moving over
+
+1. Install `lumen-launch` on the scheduler hosts and point the existing shell wrapper at it, with `exit_codes = legacy` and the current hand-written parameter files: no Control-M change.
+2. PRISM generates the sections for published jobs; the domain pipeline uploads them; Control-M jobs for PRISM-published work read the generated location.
+3. Switch to `exit_codes = v1` per folder as PRISM's generated folders replace hand-built jobs.
+4. Run records go to the control tables when their API is ready.
 
 ## The UI
 
@@ -479,8 +551,7 @@ To add to the LUMEN handoff brief (`lumen-handoff/lumen-brief.md` in the project
 | Checkpoints | Optional work tables per step, tagged with run id, digest and input snapshots; resume on a rerun of the same run; cleanup |
 | Run record per step | Row counts and timings per step, in the run record and in `iris-evidence/v1` events, so PRISM's preview hints and size classes (D81) can use them |
 | `lumen-result/v1` | A small result file per node run (status, counts, control severity), written where the orchestrator's decision step can read it |
-| `lumen.decide` | An entry point the launcher can run: evaluates a workflow condition against result files (and, for `wait`, input readiness) and exits with a code that Control-M's `If` actions act on |
-| Launcher behaviour | Agreed with the scheduling team: the organisation's launcher waits for the Glue job or Lambda and exits non-zero on failure, or LUMEN ships `lumen.launch` with that behaviour |
+| `lumen-launch` | The Control-M launcher as a LUMEN command (D95): `run` (Glue, Lambda, run groups, workflow nodes; INI sections from a file, folder or S3; explicit `${VAR}`; business date and run key; attach on rerun; stop on kill; status retries; exit codes `legacy` or `v1`; error and log pointers; run records), `validate`, `decide` and `wait` |
 | Catalogue entries | `step_types` in `lumen-release/v1`, each with an options schema, plus capability ids for `load_pattern:<name>` on models and `input_read:changes` (D90) |
 | `lumen.check` for models | Runs a model's steps and tests on fixture files in the PR check (D87) |
 
@@ -492,13 +563,14 @@ LUMEN does not orchestrate workflows: each node is an ordinary LUMEN job, and Co
 2. **Import existing job**: the `decompose_legacy_job` skill, mapping physical names to the catalog, the question list (including processed flags and audit tables), and the side-by-side comparison.
 3. **Model publish**: `prism-model/v1`, its Glue template and PR checks; LUMEN's model runner, step compiler and write-audit-publish (a LUMEN release).
 4. **Workflows in PRISM**: the workflow spec, the conditions language, `publish: at_end`, the Workflows page and editor, local workflow runs.
-5. **Workflow publish to Control-M**: `prism-workflow/v1`, the neutral plan, the parameter file template and the Jobs-as-Code folder, D92's rule for workflows, the new PR checks; `lumen-result/v1` and `lumen.decide` in LUMEN.
+5. **Workflow publish to Control-M**: `prism-workflow/v1`, the neutral plan, the INI fragments and the Jobs-as-Code folder, D92's rule for workflows, the new PR checks; `lumen-launch` (first as a drop-in for today's launcher), `lumen-result/v1`, `decide` and `wait` in LUMEN.
 6. **Restart, checkpoints and consumer positions**: rerun-from-node on the workflow page; checkpoints in LUMEN; consumer positions in the central control tables once their design is agreed with the architect (until then LUMEN keeps them in its S3 run state, as for load state today).
 7. **Mart**: `layer: mart` on the same model spec, with the same steps, WAP and workflows.
 
 ## Open questions
 
-- The launcher's parameter file format and whether it already waits for the AWS job and returns its status (to agree with the scheduling team); how the domain pipeline deploys a Control-M folder (Automation API from the pipeline, or a hand-over).
+- With the scheduling team: the Control-M job name template and prefixes, whether scheduler hosts can read the parameter fragments from S3, which signal Control-M sends when a job is killed (so the launcher can stop the AWS run), when folders move to `exit_codes = v1`, and how the domain pipeline deploys a Control-M folder (Automation API from the pipeline, or a hand-over).
+- One `lumen-launch` version per scheduler host serves every domain, so it must read every job config major in use; how hosts are upgraded.
 - The central control tables' design for readiness and consumer snapshot positions (with the solution architect).
 - Retention of failed audit branches, and whether `warn` results should ever hold a publish.
 - Where other-catalog inputs are mapped (the repository link or the domain's configuration), and whether cross-account reads need a role per catalog.
