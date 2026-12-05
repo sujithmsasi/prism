@@ -397,6 +397,8 @@ Datalake tasks of file, CDC and JDBC objects depend on their inputs through `com
 
 Control-M already runs the organisation's jobs, so it runs these too. PRISM generates the definitions; it never schedules anything itself.
 
+> **Updated by D94** (`docs/master-workflows.md`, "Rendering for Control-M"): Control-M does not start Glue directly. Its jobs run the organisation's existing launcher script on a scheduler host with a parameter file (the AWS job to start, its workers, extra settings), and the launcher starts the Glue job or Lambda function. PRISM therefore generates one parameter file per job, in the launcher's format from a template in config, plus the Jobs-as-Code folder whose jobs call the launcher. Where the table below says `Job:AWS Glue` or `Job:AWS Lambda`, read "the launcher with that job's parameter file".
+
 PRISM writes `orchestration.json`, a neutral plan (jobs, the tasks each runs, cadences), and renders it to **Control-M Jobs-as-Code** JSON in `controlm/<domain>.json`. The rules about time and dependencies live in the control service, so the Control-M side stays simple, and another scheduler would only need another renderer.
 
 | Task cadence | In Control-M |

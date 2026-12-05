@@ -223,7 +223,7 @@ Onboarding ends at the datalake: one delivered file or table becomes one source 
 
 **Agent skills (D52).** A skill is a markdown file under `prism/core/model_skills/` with a name, a title, the layers it fits and the instructions given to the model: conform and join, latest record per key, reconcile two sources, master golden record. The agent gets the inputs' columns, types, keys, descriptions and a few synthetic sample rows, the skill and the prompt. Core runs its SQL on the inputs and sends errors back (at most three tries). Without an LLM connection the page offers the rule-based suggestion (join on matching key and id columns, all columns of the primary input), with a notice.
 
-**Not in this slice.** Master tables are allowed by the spec (`layer: master`, inputs may be models) but are a scope change in CLAUDE.md; mart; column-level lineage (needs `sqlglot`); model runs triggered by input loads; SCD2.
+**Not in this slice.** Master tables are allowed by the spec (`layer: master`, inputs may be models) and are now in scope (D94); mart; column-level lineage (needs `sqlglot`); model runs triggered by input loads; SCD2.
 
 ## Release governance: PRISM's gates and the IRIS evidence contract (D78, D82)
 Plan only, for after the 12-01 demo. Full design in `docs/release-governance.md`.
@@ -290,6 +290,19 @@ Design only. Full design in `docs/lumen-capability-catalogue.md`.
 
 Steps: 1 bundled catalogue replaces the hard-coded lists, no behaviour change; 2 Settings > LUMEN releases and the release list on the link; 3 Publish gate and job config fields; 4 option forms and `options` in the spec (needs `jsonschema`, to approve); 5 upgrade hints and the Upgrade LUMEN pull request; 6 templates published by LUMEN for new runners.
 
+## Complex master workflows (D94, D95)
+Design only. Full design in `docs/master-workflows.md`, from a scan of a real multi-step master job (its names kept out of the repo). Master is in scope; mart will follow on the same model spec.
+
+- **Multi-step model** (one job): a model spec with `build.mode: steps` is a graph of named steps, typed (`latest_per_key`, `derive`, `join` with ranges, `pivot`, `aggregate`, `union`) or one `SELECT`. Inputs say how they are read (`current`, `history`, `changes`); typed `params` and built-ins are bound by the engine; the load is declared (`merge`, `full` or `append`, record hash change detection, `when_no_rows`, partitioning). LUMEN runs the steps as temporary views in one session, with optional checkpoints for restart.
+- **Write, audit, publish**: each model run writes to an Iceberg branch, is audited there, and only a passing run fast-forwards `main`; a workflow can publish all its tables together at the end.
+- **No processed flags**: consumers use Iceberg incremental reads by snapshot id, with their positions in the central DynamoDB control tables, instead of flags updated in the producer's table.
+- **Workflow** (across jobs): nodes for objects, run groups, models, waits for inputs, control gates, branches, publish, notifications and existing jobs, with dependencies (some derived from model inputs), params, retries, a failure policy, and conditions in one small checked expression language. Restart reruns the failed node and its dependants; backfill runs one business date at a time.
+- **Publish to Control-M**: `prism-model/v1` (one Glue job per model) and `prism-workflow/v1`, rendered as one launcher parameter file per node plus a Control-M Jobs-as-Code folder whose jobs call the existing launcher, deployed by the domain pipeline. PRISM never orders or starts anything.
+- **The Control-M launcher moves into LUMEN** (D95) as `lumen-launch`: same INI contract and a drop-in for today's script, with explicit `${VAR}` references, business date and run key, attach on rerun, stop on kill, clearer exit codes and run records in the control tables. PRISM generates one INI fragment per published job.
+- **UI**: a Steps mode in the model designer with preview per step and column lineage (`sqlglot`, approved); Import existing job, where an agent skill turns a legacy script into steps and lists its risks as questions; a Workflows page with a canvas editor, local runs and Publish.
+
+Steps: 1 multi-step models, local run and local WAP; 2 Import existing job; 3 model publish and LUMEN's model runner with WAP; 4 workflows in PRISM; 5 workflow publish to Control-M with `lumen-launch`; 6 restart, checkpoints and consumer positions; 7 mart.
+
 ## Moving to another organisation's repo
 1. Run `make scrub` and fix everything it reports.
 2. Copy only the final code, not the history: `git archive --format=tar HEAD | tar -x -C ../prism-import`
@@ -313,3 +326,4 @@ Steps: 1 bundled catalogue replaces the hard-coded lists, no behaviour change; 2
 | Runtime and run groups | Design in `docs/runtime-and-run-groups.md` (D79 to D81), partly replaced by D83; run groups built (D91) |
 | AWS integration | `docs/aws-integration.md` (D83): PRISM opens domain PRs, LUMEN is a library, IRIS gates releases; control service and Control-M are future state |
 | LUMEN capabilities | Read from each release's `lumen-release.json`, bundled manifest offline (D90, `docs/lumen-capability-catalogue.md`); store S3 or CodeArtifact to confirm |
+| Complex master workflows | Multi-step models with write-audit-publish, workflows rendered for Control-M, launcher moved into LUMEN as `lumen-launch` (D94, D95, `docs/master-workflows.md`) |
