@@ -8,6 +8,7 @@ a live log. When a file's run finishes, its lines are also written to `warehouse
 from __future__ import annotations
 
 import json
+import logging
 import re
 import threading
 import time
@@ -22,6 +23,8 @@ _SAFE_ID = re.compile(r"^[A-Za-z0-9_.-]{1,120}$")
 _lock = threading.Lock()
 _logs: dict[str, dict[str, Any]] = {}
 _active: str | None = None
+_app_log = logging.getLogger("prism.run")
+_LEVELS = {"info": logging.INFO, "warn": logging.WARNING, "error": logging.ERROR, "spark": logging.DEBUG}
 
 
 def _now() -> str:
@@ -29,7 +32,9 @@ def _now() -> str:
 
 
 def log(text: str, level: str = "info") -> None:
-    """Add a line to the active run's log (no-op when nothing is running)."""
+    """Add a line to the active run's log (no-op when nothing is running). Every line also goes to the app log
+    (D89), with Spark's own lines at DEBUG."""
+    _app_log.log(_LEVELS.get(level, logging.INFO), "%s", text)
     with _lock:
         if _active is None or _active not in _logs:
             return
@@ -66,7 +71,10 @@ def capture(log_id: str | None) -> Iterator[None]:
     try:
         yield
     except Exception as exc:
-        log(f"Run failed: {type(exc).__name__}: {exc}", "error")
+        _app_log.error("Run %s failed", log_id, exc_info=True)
+        with _lock:
+            _logs[log_id]["lines"].append({"time": _now(), "level": "error",
+                                           "text": f"Run failed: {type(exc).__name__}: {exc}"})
         with _lock:
             _logs[log_id]["failed"] = True
         raise
