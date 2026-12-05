@@ -2,16 +2,17 @@
 
 Design only. How PRISM should author master jobs that today are one long hand-written Spark script with many steps, and the workflows that chain several such jobs together. It builds on the Models page (D50 to D52), run groups (D80, D91), the runtime split (D79 to D81), the AWS integration (D83), domain publish (D86, D87, D92) and the LUMEN capability catalogue (D90).
 
-The rule stays the same as everywhere else: **PRISM authors, tests and publishes; LUMEN runs; each domain's orchestrator schedules** (per domain now, Control-M in the future state). Nothing in this design makes PRISM run anything in AWS.
+The rule stays the same as everywhere else: **PRISM authors, tests and publishes; LUMEN runs; Control-M schedules**, through the launcher the organisation already uses (below). Nothing in this design makes PRISM run anything in AWS or in Control-M. Master is in scope (the person, 2026-12-05), and mart will follow on the same model spec and the same workflows.
 
 ## The short answer
 
 There are two levels, and PRISM needs both:
 
 1. **A multi-step model** (inside one job). A master table is usually built from many inputs through a chain of intermediate results: latest row per key, a pivot, a few aggregates, a big join, a final projection, then a load. PRISM expresses that as a model spec with `build.mode: steps`: a small graph of **named steps**, each a typed step (latest per key, join, derive, pivot, aggregate) or a plain SQL `SELECT`, over the inputs and earlier steps. The load is declared, not coded: key, history, change detection, what to do with no rows. LUMEN runs all steps of one model in **one engine session** as temporary views, the way the hand-written job does, so nothing extra is written between steps unless a step asks for a checkpoint.
-2. **A workflow** (across jobs). A workflow spec chains object loads, run groups, models, waits for inputs, control gates, branches, notifications and existing jobs not built in PRISM, with dependencies between them. PRISM publishes it as one job config, `prism-workflow/v1`, and renders it for the domain's orchestrator: an AWS Step Functions state machine per domain for now (to confirm), Control-M Jobs-as-Code in the future state, from the same neutral plan.
+2. **A workflow** (across jobs). A workflow spec chains object loads, run groups, models, waits for inputs, control gates, branches, notifications and existing jobs not built in PRISM, with dependencies between them. PRISM publishes it as one job config, `prism-workflow/v1`, and renders it for **Control-M**, the scheduler already in use: a Jobs-as-Code folder whose jobs call the existing launcher with a parameter file per node, which PRISM also generates. Other orchestrators are renderers of the same neutral plan, added only if a domain needs one.
+3. **Write, audit, publish (WAP).** Every model writes to an Iceberg branch, its tests and controls run on that branch, and only a passing run is published to `main` by a fast-forward. Consumers never see a failed load, and a workflow can publish all its tables together at the end.
 
-Parameters, branching and restart are designed into both levels, with a small expression language instead of Python, so every condition can be checked in PRISM, shown in the UI and rendered for any orchestrator.
+Downstream jobs find new rows by Iceberg incremental reads, with each consumer's position kept in the central control tables, never by "processed" flags written back into the tables. Parameters, branching and restart are designed into both levels, with a small expression language instead of Python, so every condition can be checked in PRISM, shown in the UI and rendered for any orchestrator.
 
 ## What the scanned job shows
 
@@ -43,6 +44,8 @@ Things PRISM should catch in a job like this, which a reviewer of a 700-line scr
 | Hash over every column built by hand | Columns added later change every hash; types render differently | LUMEN's record hash (LUMEN brief 7.3) over the business columns, the same everywhere |
 | No tests or controls | Bad data reaches consumers | Generated tests, business rules and SQL controls (D50, D63) run before the load commits |
 | Whole job reruns on failure | Long reruns, no partial progress | Restart from the failed node; optional checkpoints inside a model |
+| Tests, if any, after the write to the live table | Consumers read bad data before anyone notices | Write, audit, publish: the run writes to a branch and only a passing audit reaches `main` |
+| Processed flags updated on the master for downstream jobs | Row-level updates on every run, full scans for unprocessed rows, snapshot build-up, storage request and audit-log cost | Incremental reads by snapshot id, positions in the control tables (below) |
 | Personal data in the output (names, contact details, dates of birth) | Exposure without review | Output columns inherit classification from their inputs by lineage; a classified column needs the steward's sign-off (D82) |
 
 ## Level 1: the multi-step model
@@ -90,6 +93,7 @@ load:
   change_detection: record_hash
   when_no_rows: skip     # skip | succeed_empty | fail
   delete_missing: false  # true: keys no longer produced are closed (scd2) or deleted (scd1)
+  publish: wap           # wap (default): write to a branch, audit, then fast-forward main | direct
 table:
   partition_by: [region_code]
   options: {}            # table properties beyond the layer's standard, checked against the LUMEN release's schema
@@ -97,10 +101,17 @@ table:
 
 That replaces, in the scan: the table-exists check, the create-table-as-select with its properties, the hash and anti-join, the `MERGE` that leaves the key and insert columns alone (`created_ts` is kept, `updated_ts` set, D51), the audit columns, and the "only when rows were produced" branch. Table properties such as target file size and snapshot age are a per-layer standard in config, and snapshot expiry is LUMEN's maintenance job, not each model's.
 
-Two steps of the scan are deliberately **not** carried over as is:
+Two steps of the scan are deliberately **not** carried over:
 
-- **Processed flags for downstream jobs.** Downstream jobs learn what is new from readiness and watermarks (the control service, D83) and from snapshot-based `read: changes`. For a legacy consumer that still reads the flag, a model can declare `post_actions: [{type: set_flag, column: processed_ind, value: "Y", rows: written_this_run}]`, which LUMEN applies in the same commit; it is marked as legacy in the UI.
-- **The audit table.** Every run already writes a run record with per-step row counts and timings, control results and `iris-evidence/v1` events. A domain that needs the old audit table reads it from those.
+- **Processed flags for downstream jobs.** The scan sets an indicator to `N` on every row it writes, and a downstream job later sets it to `Y` on the rows it took, so the next run can find rows not yet processed. On Iceberg that design is expensive and fragile:
+  - every run ends with a row-level `UPDATE` of the rows it read, which writes delete files (merge-on-read) or rewrites whole data files (copy-on-write), so the table is rewritten as often as it is read;
+  - finding unprocessed rows means scanning the table for the flag, because a flag is not a partition and file statistics do not help much;
+  - every update is a new snapshot, so snapshots and small delete files pile up, reads slow down, and compaction and snapshot expiry have more to do;
+  - all of that is storage requests (object store API cost) and, where data events are audited, a matching audit-log volume and cost;
+  - one flag serves one consumer: a second consumer needs a second flag, and the producer's table changes every time a consumer is added.
+
+  PRISM does not write processed flags. A consumer reads **only what changed since it last ran**, with Iceberg incremental reads between two snapshot ids (`read: changes`, as already planned for staging to datalake in `docs/run-control-and-controls.md`). Each consumer's last processed snapshot id, per input, is kept in the **central control tables** in DynamoDB that the solution architect is designing (D83), not in the producer's table, so any number of consumers read the same table without touching it, and a rerun or backfill moves a consumer's position back without updating a single row. An existing consumer that still reads a flag is moved to `read: changes` when its job is brought into PRISM; until then it keeps its current job, outside PRISM. The **Import existing job** agent recognises flag reads and writes and proposes this replacement.
+- **The audit table.** Every run already writes a run record with per-step row counts and timings, control results and `iris-evidence/v1` events, and LUMEN reports runs to the same control tables. A domain that needs the old audit table reads it from those.
 
 ### An example, in generic terms
 
@@ -209,7 +220,26 @@ controls:
 
 - **Branching** inside a model is limited on purpose: `when_no_rows` on the load, and `when` on a step (`when: ":full_refresh"` or `when: "calendar.is_month_end"`), where a skipped step yields an empty view with its columns. Anything bigger is a workflow branch, where it is visible.
 - **Restart**: by default a failed model reruns from its first step, which is cheapest when steps are views. A step marked `checkpoint: true` is written to a work table (`_work.<model>__<step>`, tagged with the run id, the spec digest and the input snapshot ids) and a rerun for the same run picks up from the last checkpoint whose tags still match. Work tables are dropped after success or after a retention period from config. The preview suggests checkpoints for steps that dominate the run time, from run history.
-- **The load is one Iceberg commit** (one `MERGE`, plus any `post_actions`), with a restore point tagged before it (D82). A rerun after a commit is harmless: with `record_hash` an unchanged row is not touched again.
+- **The load goes to a branch first** (write, audit, publish, below), so a failed audit leaves `main` untouched and a rerun simply writes a new branch. A rerun after a publish is harmless too: with `record_hash` an unchanged row is not touched again.
+
+## Write, audit, publish on an Iceberg branch
+
+The validation step for every model, from a write-audit-publish (WAP) design already worked out in the person's team. Nothing a run writes reaches `main`, the branch every consumer reads, until it has passed its audit:
+
+1. **Write.** LUMEN creates a branch for the run, `wap_<run_id>`, from `main`'s current snapshot, and runs the load into it (Spark's `spark.wap.branch` setting, or writing to `<table>.branch_wap_<run_id>`). The `MERGE`, full rebuild or append goes to the branch; `main` and its readers do not change.
+2. **Audit.** The model's generated tests, business rules and SQL controls (D50, D63) run against the branch, together with the load checks: rows read against rows written, key uniqueness, and the fan-out the preview warned about. Each result is recorded with the run.
+3. **Publish.** With no `fail` result, LUMEN fast-forwards `main` to the branch (Iceberg's `fast_forward` procedure), which moves `main` to the branch's snapshot in one atomic step, and drops the branch. `warn` results publish and notify. A `fail` result leaves `main` untouched, fails the run, and keeps the branch for a retention period from config so a person can look at exactly what was written ("Open audit branch" on the run).
+
+Rules that keep it safe:
+
+- **One writer per table.** A fast-forward needs `main` not to have moved since the branch was made; jobs run one at a time per table (as Glue jobs do with one concurrent run, D91). If `main` did move, the publish fails and the rerun starts a new branch; branches are never merged.
+- **Consumers read only `main`.** Incremental reads (`read: changes`) therefore see only published snapshots, and a consumer's position in the control tables never points at a snapshot that was rolled back.
+- **Rollback of a published run** is still a snapshot restore (D82); WAP removes the need for most of them.
+- **Checkpoints** (above) are separate: they are work tables for restart, not branches of the target.
+
+**Publishing a whole workflow together.** A workflow chooses `publish: per_model` (the default: each model publishes after its own audit) or `publish: at_end`. With `at_end`, every model writes and audits its own branch, a model downstream in the same workflow reads its upstream's branch instead of `main`, and a final `publish` node fast-forwards every table in dependency order once all audits passed. Iceberg has no multi-table transaction, so this is a short sequence of atomic fast-forwards; if it stops midway, rerunning the `publish` node completes the rest, because a fast-forward to a branch `main` already points at changes nothing. Consumers then see a whole business date across the workflow's tables at once, or not at all.
+
+The same WAP option can apply to object loads into the datalake (a LUMEN option per load pattern, D90); models use it by default.
 
 ## Level 2: the workflow
 
@@ -223,7 +253,8 @@ A workflow is a named graph of **nodes** in one domain, triggered as a unit. It 
 | `run_group` | A run group | Its `prism-run-group/v1` job config (D91) |
 | `model` | A model (multi-step or not) | A `prism-model/v1` job config (new, below) |
 | `wait` | Waits until an input is ready for the interval (an object or model outside the workflow, a file arrival) or until a time, with a time limit | Readiness from the control service (D83); a polling step until it exists |
-| `gate` | Passes or stops on the results of controls or tests of an earlier node (for example, fail on `severity: fail`, warn and go on for `warn`) | A decision step |
+| `gate` | Passes or stops on the results of controls or tests of an earlier node, for checks across models beyond each model's own audit (for example, fail on `severity: fail`, warn and go on for `warn`) | A decision step |
+| `publish` | With `publish: at_end`, fast-forwards every model's audited branch to `main`, in dependency order | A LUMEN publish job |
 | `branch` | Chooses which following nodes run, from a condition | A choice in the orchestrator |
 | `notify` | Sends a message to a channel from config (never an address in the spec) | The orchestrator's notification, or LUMEN's notifier |
 | `external_job` | A job that exists in the domain but is not authored in PRISM (an existing Glue job by name), so legacy and new jobs can be chained while a domain migrates | A start of that job, with the arguments given |
@@ -242,6 +273,7 @@ trigger:
   type: on_inputs          # schedule | on_inputs | manual
   schedule: null           # cron, with type: schedule
   wait_limit_minutes: 120  # with on_inputs: run what is ready after this
+publish: per_model         # per_model | at_end (adds a publish node after the last model)
 params:
   - {name: full_refresh, type: boolean, default: false}
 defaults:
@@ -287,15 +319,15 @@ One small expression language for `when` on nodes and steps, branch conditions, 
 - **Operators**: comparisons, `in`, `and`, `or`, `not`, parentheses; string, number, boolean and date literals.
 - Every expression is type-checked against what the referenced node produces, and the editor shows the result for the last local run.
 
-Keeping it this small is what lets the same workflow render to Step Functions and to Control-M. Status conditions are native to both; a condition on row counts or control results needs a node's result, which LUMEN writes as a small result file (`lumen-result/v1`: status, counts, control severity) and the renderer reads with a decision step (below).
+Keeping it this small is what lets the workflow render to Control-M (and to any other orchestrator later). Status conditions are native to Control-M; a condition on row counts or control results needs a node's result, which LUMEN writes as a small result file (`lumen-result/v1`: status, counts, control severity) and the renderer reads with a decision step (below).
 
 ### Restart, retries and backfill
 
 - **A workflow run** is identified by the workflow, the business date (or interval) and an attempt number. Every node's run carries the workflow run id, as group members carry the group run id (D80).
 - **Retries** per node (attempts and backoff) are rendered into the orchestrator's own retry settings. Loads and models are idempotent, so a retry is safe.
-- **Restart** after a failure runs the failed node and what depends on it, and skips nodes that already succeeded for the same workflow run **with the same spec digest and the same input snapshots**. If a spec or an upstream table changed since, the node runs again and the UI says why. In Step Functions this is a redrive of the failed execution; in Control-M it is a rerun of the failed job, whose successors then run.
+- **Restart** after a failure runs the failed node and what depends on it, and skips nodes that already succeeded for the same workflow run **with the same spec digest and the same input snapshots**. If a spec or an upstream table changed since, the node runs again and the UI says why. In Control-M it is a rerun of the failed job, whose successors then run; with WAP, the failed node's branch is dropped and a new one written.
 - **Rerun from a node**: a person can rerun a node and everything downstream for a business date, for example after fixing a model.
-- **Backfill**: a workflow runs for a range of business dates one date at a time, in order (SCD2 and `read: changes` depend on it), with restore points before each date's loads. Parallel dates are allowed only when every model in the workflow is `history: scd1` with `pattern: full` or `merge`.
+- **Backfill**: a workflow runs for a range of business dates one date at a time, in order (SCD2 and `read: changes` depend on it), each date written, audited and published before the next starts. Parallel dates are allowed only when every model in the workflow is `history: scd1` with `pattern: full` or `merge`.
 
 ## How it is expressed in the job configs
 
@@ -346,31 +378,41 @@ The job config names the capabilities the spec needs (step types, load pattern, 
     {"name": "month_end", "type": "branch", "after": ["profile_gate"],
      "cases": [{"when": "calendar.is_month_end", "then": ["month_end_snapshot"]}], "otherwise": []}
   ],
-  "orchestration": {"renderer": "stepfunctions", "template": "prism/generated/cloudformation/_workflows/account_profile_daily.yaml"},
+  "publish": "per_model",
+  "orchestration": {"renderer": "controlm", "folder": "prism/controlm/account_profile_daily.json",
+                    "params_dir": "prism/controlm/params/account_profile_daily/"},
   "published": {"spec_version": 2, "by": "Data engineer", "at": "2027-01-10T05:00:00+00:00"}
 }
 ```
 
 Each node names its job config by path and digest, as run group members do, and D92's rule extends to workflows: publishing a model, object or run group rewrites every workflow job config in the repository that lists it, in the same pull request, so the PR check never meets a stale digest.
 
-### Rendering for the orchestrator
+### Rendering for Control-M
 
-PRISM turns `prism-workflow/v1` into a **neutral plan** (the `orchestration.json` of D83: jobs, dependencies, conditions, retries, triggers) and renders it with one renderer per orchestrator:
+Control-M already runs the organisation's jobs, and the way it does so is kept: **a Control-M job runs a launcher script on a scheduler host and passes it a parameter file; the parameter file names the AWS job to start (a Glue job or a Lambda function), its workers and any extra settings, and the launcher starts that job and waits for it to finish.** This replaces D83's sketch, in which Control-M started Glue directly with its AWS Glue job type.
 
-| Workflow element | Step Functions (per domain, interim, to confirm) | Control-M (future state, D83) |
-| --- | --- | --- |
-| `object`, `run_group`, `model`, `external_job` node | A `glue:startJobRun.sync` task with the `lumen-job/v1` arguments | A `Job:AWS Glue` job with the same arguments |
-| `after` | State order; independent nodes in a `Parallel` state | Conditions (events) between jobs |
-| `retries`, `timeout_minutes` | `Retry` and `TimeoutSeconds` on the task | The job's rerun settings and late-time alerts |
-| `failure_policy` | `Catch` routes that skip dependants or end the execution | Conditions on ended-not-OK, and `If` actions |
-| `branch`, `gate`, a `when` on node results | A task reading the node's `lumen-result/v1` from S3, then a `Choice` state | A small `lumen.decide` job whose completion status sets one of two conditions |
-| `when` on parameters or calendar only | Evaluated by the decision step at run time | The same, or the domain's calendar where Control-M has it |
-| `wait` | Polling the control service's readiness (or a time wait) with a limit | A wait on the `task.ready` condition (D83) |
-| `notify` | An SNS publish task to the channel's topic | Control-M notification to the channel's address |
-| `trigger` | An EventBridge Scheduler schedule, or the arrival event (D83) | The folder's run calendar, or the ready condition |
-| Restart | Redrive the failed execution | Rerun the failed job |
+PRISM turns `prism-workflow/v1` into a **neutral plan** (the `orchestration.json` of D83: jobs, dependencies, conditions, retries, triggers) and renders two things from it for each workflow:
 
-The Step Functions renderer writes a CloudFormation template for the state machine (with the same parameter file as the other templates, D87), deployed by the domain's pipeline like every job. PRISM never starts it. Which interim orchestrator a domain uses is a setting on its repository link, so a domain can move to Control-M by changing the renderer, with no change to the workflow spec.
+- **One parameter file per node**, in the launcher's existing format. The format is a template in config (`orchestration.controlm.param_template`), because each organisation's launcher has its own keys; PRISM fills it from the node's job config: the job type (`glue` or `lambda`), the AWS job name (D86's naming standard), worker type and count, timeout, and the arguments every LUMEN job takes (`lumen-job/v1`: the job config location, the business date, the workflow run id, and the node's parameter values). Environment values the launcher already knows (accounts, roles) stay out of it.
+- **A Control-M Jobs-as-Code folder** for the workflow: one job per node, each running the launcher with its parameter file, on the host group and run-as user named in the repository link's settings (never in the spec).
+
+| Workflow element | In Control-M |
+| --- | --- |
+| `object`, `run_group`, `model`, `publish`, `external_job` node | A job that runs the launcher with the node's parameter file; the launcher's exit code is the job's status |
+| `after` | Conditions (events) between jobs: a job adds its condition when it ends OK, its successors wait for it; independent nodes simply run side by side |
+| `retries`, `timeout_minutes` | The job's rerun settings (attempts, interval) and late-time alerts; the launcher passes the timeout to the AWS job |
+| `failure_policy` | `stop_dependents`: successors wait on a condition that is never added; `stop_all`: an `If` on not-OK that removes the folder's pending conditions; `continue`: successors also accept the not-OK condition |
+| `branch`, `gate`, a `when` on node results | A small decision job that runs `lumen.decide` through the same launcher: it reads the earlier nodes' `lumen-result/v1` files and exits with a code; `If` actions on the code add the condition of the chosen branch |
+| `when` on parameters or calendar only | The same decision job, or the folder's calendar where the condition is a business calendar |
+| `wait` | A wait on the input's ready condition: from the central control tables once readiness exists (D83), until then a decision job that checks the input has data for the business date and fails until it does, rerunning on an interval up to the wait's limit |
+| `notify` | Control-M notifications to the address that config maps the spec's channel to |
+| `trigger` | The folder's run calendar and time (`schedule`), the input ready conditions (`on_inputs`), or ordered by an operator (`manual`) |
+| Restart | Rerun the failed job in Control-M; its successors then run (above) |
+| Workflow run id, business date | The order date and order id, passed to every job, as in D83 |
+
+The launcher waits for the Glue job or Lambda function and exits non-zero on failure, so Control-M knows the outcome of every node without reading anything from AWS itself. If the organisation's launcher does not wait yet, the generated parameter file can ask it to (a key in the template), or LUMEN can provide a small `lumen.launch` with the same behaviour; which one is a question for the scheduling team.
+
+PRISM never orders, starts or reruns anything in Control-M: the folder and the parameter files go into the domain repository in the pull request, and the domain's pipeline deploys them to Control-M (through its Automation API) after merge, the same way it deploys the job templates (D87). Another orchestrator (Step Functions, Airflow) would be another renderer of the same plan, with no change to the workflow spec; none is planned.
 
 ## The UI
 
@@ -383,9 +425,9 @@ The model page's Build step gains a third mode next to Visual and SQL: **Steps**
 - A **step graph** on the left (inputs at the top, the output at the bottom), and the selected step's form on the right. "Add step" offers the step types of the pinned LUMEN release; each form knows the columns of what it reads.
 - **Preview per step**: row count, first 50 rows, and for joins matched, unmatched and fan-out counts, as D51 does for a whole model today. Steps that produce duplicate keys, join keys of different types, or unstable lists are flagged where they happen, not at the end.
 - **Edit as SQL** on one step turns it into a `sql` step (one way, as today); the rest stay typed.
-- **Load** form: key, history, pattern, change detection, no-rows behaviour, partitioning, legacy flags.
+- **Load** form: key, history, pattern, change detection, no-rows behaviour, write-audit-publish, partitioning.
 - **Parameters** panel: declared parameters with defaults, and test values for the preview.
-- **Column lineage**: for each output column, the steps and input columns it comes from, with the classification it inherits. Exact for typed steps; for `sql` steps it needs a SQL parser (`sqlglot`, a dependency to approve when built).
+- **Column lineage**: for each output column, the steps and input columns it comes from, with the classification it inherits. Exact for typed steps; for `sql` steps it comes from parsing the SQL with `sqlglot` (approved by the person, 2026-12-05; added to the dependencies with the first slice that uses it).
 
 ### Import an existing job, with the agent
 
@@ -393,7 +435,7 @@ Most of these masters already exist as scripts, so the fastest path is to bring 
 
 1. Each `SELECT` into a temporary view becomes a step; recognised patterns become typed steps (`ROW_NUMBER() ... = 1` is `latest_per_key`, `CASE` by a value list is `pivot`, `GROUP BY` is `aggregate`).
 2. Physical table names are matched to catalog objects and models; anything unmatched is listed for the person to map or mark as an external input in another catalog.
-3. Boilerplate is recognised and replaced by declarations: session and catalog setup, table-exists checks, create-or-merge, hash and anti-join, audit columns, row-count gates become the `load` block; audit-table writes and processed flags are listed with the recommended replacement.
+3. Boilerplate is recognised and replaced by declarations: session and catalog setup, table-exists checks, create-or-merge, hash and anti-join, audit columns, row-count gates become the `load` block; audit-table writes are replaced by run records, and processed-flag reads and writes by `read: changes` with positions in the control tables, each listed so the person sees what changed.
 4. Hard-coded environment values, commented-out conditions, casted join keys and duplicate removal are listed as **questions for the person**, never silently decided.
 5. Core previews every step on synthetic or loaded data, and the draft opens in the designer with a **side-by-side comparison** when the legacy output table is reachable locally (row counts, key overlap, column differences).
 
@@ -411,15 +453,16 @@ A **Workflows** page per domain, next to Models and Run groups:
 ## Running locally
 
 - **A multi-step model** runs on DuckDB in memory, as D51 does: each step becomes a view (or a CTE) in one connection, parameters are bound, checks run, and the output is previewed or loaded. Run locally gains the `merge` pattern with record hash and `when_no_rows`, so the local result matches what LUMEN will do; `full` stays a full rebuild. The Spark engine (D64) can run the same spec for anyone with Spark set up.
-- **One dialect**: step SQL is written in the engine-neutral subset of D51 (joins, `CASE`, `COALESCE`, window functions). The typed steps compile per engine, which is how `list_distinct` and `pivot` hide the differences between DuckDB and Spark SQL. For `sql` steps, the preview warns about functions known to differ, and a transpile check (with `sqlglot`, to approve) can come later.
+- **One dialect**: step SQL is written in the engine-neutral subset of D51 (joins, `CASE`, `COALESCE`, window functions). The typed steps compile per engine, which is how `list_distinct` and `pivot` hide the differences between DuckDB and Spark SQL. For `sql` steps, `sqlglot` parses the SQL as written for DuckDB, transpiles it to Spark SQL and back, and the preview flags any function or construct that does not survive the round trip, so what passes locally runs on LUMEN.
+- **Write, audit, publish locally**: the Spark engine (D64) uses Iceberg branches exactly as LUMEN does. The local PyIceberg engine holds the result in memory, runs the audit on it (joined with the table's current state where a control needs it), and commits only when the audit passes, so the outcome is the same; it moves to real branches once it can write them.
 - **A workflow** runs locally in topological order on the chosen engine, one node at a time (as run groups do, D91), evaluating conditions and branches with the same expression code that the renderer uses, and writing a `prism-workflow-run/v1` record with one row per node. `wait` nodes check that the input has loaded data for the business date locally and otherwise stop with "waiting for", unless the person ticks "ignore waits". `external_job` nodes are skipped locally with a note.
 - Local runs are the demo and the test bed; in AWS the domain's orchestrator runs the published workflow.
 
 ## Publishing
 
 - **A model** publishes like an object (D86): its spec under `prism/specs/_models/`, a `prism-model/v1` job config, a Glue template, on `prism/<domain>/models/<model>-v<N>`.
-- **A workflow** publishes one pull request on `prism/<domain>/workflows/<workflow>-v<N>` with the workflow spec, the `prism-workflow/v1` job config, the orchestration template from the link's renderer, and every node's spec and job config that is new or changed (as a group's pull request carries its members, D91).
-- **PR checks** (D87) gain: every node's job config exists and its digest matches (`PRISM-WF-01`), the graph is acyclic and the derived dependencies hold (`PRISM-WF-02`), the orchestration template matches the workflow job config (`PRISM-WF-03`), and `lumen.check` runs each model's steps on fixtures.
+- **A workflow** publishes one pull request on `prism/<domain>/workflows/<workflow>-v<N>` with the workflow spec, the `prism-workflow/v1` job config, the Control-M folder and one parameter file per node, and every node's spec and job config that is new or changed (as a group's pull request carries its members, D91).
+- **PR checks** (D87) gain: every node's job config exists and its digest matches (`PRISM-WF-01`), the graph is acyclic and the derived dependencies hold (`PRISM-WF-02`), the Control-M folder and parameter files match the workflow job config and name only jobs the pull request or the repository defines (`PRISM-WF-03`), and `lumen.check` runs each model's steps on fixtures.
 - **IRIS** receives a workflow as a `change.proposed` with item kind `workflow` (D82). Adding, removing or reordering nodes changes when data arrives downstream, so it is reviewed like a spec change.
 
 ## What LUMEN needs
@@ -428,34 +471,36 @@ To add to the LUMEN handoff brief (`lumen-handoff/lumen-brief.md` in the project
 
 | Need | Detail |
 | --- | --- |
-| Model runner | Reads `prism-model/v1`; checks the spec digest; resolves inputs to tables per environment (including other catalogs from `settings`); reads `current`, `history` or `changes`; runs the steps as temporary views in one Spark session; binds parameters; runs tests and controls before the commit |
+| Model runner | Reads `prism-model/v1`; checks the spec digest; resolves inputs to tables per environment (including other catalogs from `settings`); reads `current`, `history` or `changes` (positions from the control tables); runs the steps as temporary views in one Spark session; binds parameters |
+| Write, audit, publish | Branch per run, load into the branch, tests and controls on the branch, fast-forward `main` on pass, keep failed branches for the retention in config and expire them; `publish: at_end` reads upstream branches and a publish job fast-forwards in dependency order |
+| Consumer positions | For `read: changes`, read and advance each consumer's last processed snapshot per input in the control tables, only after its own publish; move it back for a rerun or backfill |
 | Step compiler | The same step types as PRISM, compiled to Spark SQL, with golden tests against PRISM's compiled SQL for the same spec |
-| Load patterns for models | `merge`, `full`, `append`, `scd1` and `scd2`, with record hash change detection, `when_no_rows`, `delete_missing`, create-on-first-run with table properties from `settings` and the spec's `table.options`, one commit with a restore point, legacy `post_actions` |
+| Load patterns for models | `merge`, `full`, `append`, `scd1` and `scd2`, with record hash change detection, `when_no_rows`, `delete_missing`, create-on-first-run with table properties from `settings` and the spec's `table.options`, never a processed flag |
 | Checkpoints | Optional work tables per step, tagged with run id, digest and input snapshots; resume on a rerun of the same run; cleanup |
 | Run record per step | Row counts and timings per step, in the run record and in `iris-evidence/v1` events, so PRISM's preview hints and size classes (D81) can use them |
 | `lumen-result/v1` | A small result file per node run (status, counts, control severity), written where the orchestrator's decision step can read it |
-| `lumen.decide` | An entry point that evaluates a workflow condition against result files and exits with a status, for Control-M branches |
+| `lumen.decide` | An entry point the launcher can run: evaluates a workflow condition against result files (and, for `wait`, input readiness) and exits with a code that Control-M's `If` actions act on |
+| Launcher behaviour | Agreed with the scheduling team: the organisation's launcher waits for the Glue job or Lambda and exits non-zero on failure, or LUMEN ships `lumen.launch` with that behaviour |
 | Catalogue entries | `step_types` in `lumen-release/v1`, each with an options schema, plus capability ids for `load_pattern:<name>` on models and `input_read:changes` (D90) |
 | `lumen.check` for models | Runs a model's steps and tests on fixture files in the PR check (D87) |
 
-LUMEN does not orchestrate workflows: each node is an ordinary LUMEN job, and the domain's orchestrator runs the graph.
+LUMEN does not orchestrate workflows: each node is an ordinary LUMEN job, and Control-M runs the graph.
 
 ## Steps
 
-1. **Multi-step model in PRISM**: `build.mode: steps`, the seven step types, `params`, `read`, `load` and `table`, the Steps tab with preview per step, local run with `merge`. No LUMEN change.
-2. **Import existing job**: the `decompose_legacy_job` skill, mapping physical names to the catalog, the question list, and the side-by-side comparison.
-3. **Model publish**: `prism-model/v1`, its Glue template and PR checks; LUMEN's model runner and step compiler (a LUMEN release).
-4. **Workflows in PRISM**: the workflow spec, the conditions language, the Workflows page and editor, local workflow runs.
-5. **Workflow publish**: `prism-workflow/v1`, the neutral plan and the Step Functions renderer, D92's rule for workflows, the new PR checks; `lumen-result/v1` in LUMEN.
-6. **Restart and checkpoints**: redrive and rerun-from-node in the workflow page; checkpoints in LUMEN.
-7. **Control-M renderer** and `lumen.decide`, with the control service's readiness for `wait` nodes (future state, D83).
+1. **Multi-step model in PRISM**: `build.mode: steps`, the seven step types, `params`, `read`, `load` and `table`, the Steps tab with preview per step, local run with `merge` and local write-audit-publish, `sqlglot` for lineage and the dialect check.
+2. **Import existing job**: the `decompose_legacy_job` skill, mapping physical names to the catalog, the question list (including processed flags and audit tables), and the side-by-side comparison.
+3. **Model publish**: `prism-model/v1`, its Glue template and PR checks; LUMEN's model runner, step compiler and write-audit-publish (a LUMEN release).
+4. **Workflows in PRISM**: the workflow spec, the conditions language, `publish: at_end`, the Workflows page and editor, local workflow runs.
+5. **Workflow publish to Control-M**: `prism-workflow/v1`, the neutral plan, the parameter file template and the Jobs-as-Code folder, D92's rule for workflows, the new PR checks; `lumen-result/v1` and `lumen.decide` in LUMEN.
+6. **Restart, checkpoints and consumer positions**: rerun-from-node on the workflow page; checkpoints in LUMEN; consumer positions in the central control tables once their design is agreed with the architect (until then LUMEN keeps them in its S3 run state, as for load state today).
+7. **Mart**: `layer: mart` on the same model spec, with the same steps, WAP and workflows.
 
 ## Open questions
 
-- Master and workflows are a scope change in CLAUDE.md (master was already allowed by the model spec in D50); confirm before building.
-- The interim orchestrator per domain: Step Functions (with EventBridge Scheduler) as proposed, or wait for Control-M.
-- Whether any downstream consumer still needs the legacy processed flags and audit table, or all can move to readiness and run records.
-- `sqlglot` for column lineage of `sql` steps and the dialect check (a dependency to approve when built).
+- The launcher's parameter file format and whether it already waits for the AWS job and returns its status (to agree with the scheduling team); how the domain pipeline deploys a Control-M folder (Automation API from the pipeline, or a hand-over).
+- The central control tables' design for readiness and consumer snapshot positions (with the solution architect).
+- Retention of failed audit branches, and whether `warn` results should ever hold a publish.
 - Where other-catalog inputs are mapped (the repository link or the domain's configuration), and whether cross-account reads need a role per catalog.
 - Whether a business date in a local time zone is needed for audit or only for calendars.
 - Whether run groups should later become a kind of workflow, once workflows exist.
