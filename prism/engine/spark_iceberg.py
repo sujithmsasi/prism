@@ -45,7 +45,10 @@ from prism.engine.local_iceberg import OP_BEFORE_IMAGE, OP_DELETE, TableSchemas
 CATALOG = "prism"
 LAYERS = ("staging", "datalake", "base")
 ROW_NUMBER = "source_row_number"  # staging only: the row's place in its file, so "last row per key wins" is exact
-DEFAULT_PACKAGES = "org.apache.iceberg:iceberg-spark-runtime-4.1_2.13:1.11.0"
+ICEBERG_VERSION = "1.11.0"  # the Iceberg release; the runtime artifact comes from the Spark PySpark starts (D88)
+TESTED_SPARK = "4.1"  # the Spark line PRISM pins (pyproject extra `spark`) and tests
+PINNED_PYSPARK = "4.1.4"  # fallback when the installed package metadata cannot be read; keep equal to pyproject
+DEFAULT_PACKAGES = f"org.apache.iceberg:iceberg-spark-runtime-{TESTED_SPARK}_2.13:{ICEBERG_VERSION}"
 TABLE_PROPERTIES = {
     "format-version": "2",
     "write.delete.mode": "merge-on-read",
@@ -147,6 +150,142 @@ def parse_java_version(text: str) -> int | None:
     return int(m.group(2) or 0) if major == 1 else major  # "1.8.0" is Java 8
 
 
+# Spark and Iceberg runtime versions (D88) --------------------------------------------------------------
+# The Iceberg Spark runtime jar is compiled against one Spark line (major.minor) and one Scala version. Loaded into
+# another Spark it fails while the session starts, with a Java NoSuchMethodError deep in Spark's SQL parser. So the
+# artifact is derived from the Spark that PySpark will actually start, and a jar built for another Spark is refused
+# with a message before any JVM starts.
+
+_CORE_JAR = re.compile(r"^spark-core_(\d+\.\d+)-(\d+\.\d+\.\d+\S*)\.jar$")
+_RUNTIME = re.compile(r"iceberg-spark-runtime-(\d+\.\d+)_(\d+\.\d+)")
+
+
+def pinned_pyspark() -> str:
+    """The PySpark version the `spark` extra pins, read from the installed prism metadata (pyproject is the source)."""
+    from importlib.metadata import PackageNotFoundError, requires
+
+    try:
+        for req in requires("prism") or []:
+            m = re.match(r"pyspark\s*==\s*([\w.]+)", req)
+            if m:
+                return m.group(1)
+    except PackageNotFoundError:
+        pass
+    return PINNED_PYSPARK
+
+
+def spark_line(version: str) -> str:
+    """'4.1.4' -> '4.1'."""
+    return ".".join(version.split(".")[:2])
+
+
+def _pyspark_package_dir() -> Path | None:
+    spec = importlib.util.find_spec("pyspark")
+    locations = list(getattr(spec, "submodule_search_locations", None) or []) if spec else []
+    return Path(locations[0]) if locations else None
+
+
+def _spark_in(jars_dir: Path) -> tuple[str, str] | None:
+    """(version, scala) of the Spark whose jars are in jars_dir, from its spark-core_<scala>-<version>.jar."""
+    if not jars_dir.is_dir():
+        return None
+    for jar in sorted(jars_dir.iterdir()):
+        m = _CORE_JAR.match(jar.name)
+        if m:
+            return m.group(2), m.group(1)
+    return None
+
+
+def spark_runtime() -> dict[str, Any]:
+    """The Spark that PySpark will start here, without starting it: SPARK_HOME's when it is set (PySpark prefers it),
+    else the one inside the pip package. Keys: version, line, scala, source ('pyspark' or 'SPARK_HOME'), home,
+    pyspark (the Python package's version)."""
+    from importlib.metadata import PackageNotFoundError, version
+
+    try:
+        package_version = version("pyspark")
+    except PackageNotFoundError:
+        package_version = None
+    found, source, home = None, "pyspark", None
+    spark_home = os.environ.get("SPARK_HOME")
+    if spark_home:
+        found = _spark_in(Path(spark_home) / "jars")
+        if found:
+            source, home = "SPARK_HOME", spark_home
+    if not found:
+        pkg = _pyspark_package_dir()
+        found = _spark_in(pkg / "jars") if pkg else None
+        home = str(pkg) if pkg else None
+    if found:
+        spark_version, scala = found
+    else:  # no jars to read: trust the package version; Spark 4 is built for Scala 2.13 only
+        spark_version = package_version or "unknown"
+        scala = "2.13" if spark_version[:1] >= "4" else "2.12"
+    return {"version": spark_version, "line": spark_line(spark_version), "scala": scala, "source": source,
+            "home": home, "pyspark": package_version}
+
+
+def iceberg_runtime_artifact(runtime: dict[str, Any]) -> str:
+    """The Iceberg runtime artifact for this Spark, e.g. iceberg-spark-runtime-4.1_2.13."""
+    return f"iceberg-spark-runtime-{runtime['line']}_{runtime['scala']}"
+
+
+def default_packages(runtime: dict[str, Any] | None = None) -> str:
+    """The Maven coordinate fetched when no jar is configured: the runtime built for the Spark installed here."""
+    runtime = runtime or spark_runtime()
+    if runtime["version"] == "unknown":
+        return DEFAULT_PACKAGES
+    return f"org.apache.iceberg:{iceberg_runtime_artifact(runtime)}:{ICEBERG_VERSION}"
+
+
+def runtime_targets(value: str) -> list[tuple[str, str, str]]:
+    """(name, spark line, scala) for each Iceberg Spark runtime named in a spark.jars or spark.jars.packages value."""
+    out = []
+    for part in re.split(r"[,;]", value or ""):
+        part = part.strip()
+        m = _RUNTIME.search(part)
+        if m:
+            name = Path(part).name if ("/" in part or "\\" in part) else part
+            out.append((name, m.group(1), m.group(2)))
+    return out
+
+
+def configured_runtime(settings: Settings | None) -> tuple[str, str] | None:
+    """(where, value) of the Iceberg runtime set by hand: PRISM_SPARK_JARS (a jar) or config spark.packages."""
+    cfg = (settings.spark if settings is not None else None) or {}
+    env = cfg.get("jars_env") or "PRISM_SPARK_JARS"
+    if os.environ.get(env):
+        return env, os.environ[env]
+    if cfg.get("packages"):
+        return "config.yaml spark.packages", str(cfg["packages"])
+    return None
+
+
+def runtime_problem(settings: Settings | None, runtime: dict[str, Any]) -> str | None:
+    """Why this Spark and the configured Iceberg runtime cannot start together, with the fix; None when they can."""
+    fix = f'Run: pip install "pyspark=={pinned_pyspark()}" (the version PRISM pins), then restart PRISM.'
+    if runtime["source"] == "SPARK_HOME" and runtime["pyspark"] and \
+            spark_line(runtime["pyspark"]) != runtime["line"]:
+        return (f"SPARK_HOME points to Spark {runtime['version']} ({runtime['home']}), but PySpark "
+                f"{runtime['pyspark']} is installed and PySpark starts SPARK_HOME's Spark. Remove SPARK_HOME "
+                f"(Remove-Item Env:SPARK_HOME, and from your user environment variables), then restart PRISM.")
+    configured = configured_runtime(settings)
+    if configured is None or runtime["version"] == "unknown":
+        return None
+    where, value = configured
+    for name, line, scala in runtime_targets(value):
+        if (line, scala) != (runtime["line"], runtime["scala"]):
+            started = (f"SPARK_HOME's Spark {runtime['version']} ({runtime['home']})"
+                       if runtime["source"] == "SPARK_HOME" else f"PySpark {runtime['version']}")
+            hint = (" Or remove SPARK_HOME so PySpark uses its own Spark." if runtime["source"] == "SPARK_HOME"
+                    else "")
+            return (f"The Iceberg runtime in {where} ({name}) is built for Spark {line} (Scala {scala}), but this "
+                    f"environment starts {started} (Scala {runtime['scala']}). {fix}{hint} "
+                    f"If you meant to change Spark, run .\\scripts\\setup-spark.ps1 again to fetch the matching "
+                    f"jar ({iceberg_runtime_artifact(runtime)}-{ICEBERG_VERSION}.jar).")
+    return None
+
+
 def spark_status(settings: Settings | None = None) -> dict[str, Any]:
     """Whether the Spark engine can start here, and if not, exactly what is missing (no JVM is started)."""
     status: dict[str, Any] = {"engine": "spark", "available": False, "reason": "", "pyspark": None, "java": None}
@@ -160,6 +299,14 @@ def spark_status(settings: Settings | None = None) -> dict[str, Any]:
         status["pyspark"] = version("pyspark")
     except PackageNotFoundError:
         status["pyspark"] = "unknown"
+    runtime = spark_runtime()
+    status["spark"] = runtime["version"]
+    status["iceberg_runtime"] = (os.path.basename(configured_runtime(settings)[1]) if configured_runtime(settings)
+                                 else default_packages(runtime))
+    problem = runtime_problem(settings, runtime)
+    if problem:
+        status["reason"] = problem
+        return status
     java = _java_binary()
     if not java:
         status["reason"] = f"Java not found. {JDK_HINT}"
@@ -187,8 +334,63 @@ def spark_status(settings: Settings | None = None) -> dict[str, Any]:
             status["reason"] = ("winutils.exe not found. Run .\\scripts\\setup-spark.ps1, or put winutils.exe and "
                                 "hadoop.dll in %HADOOP_HOME%\\bin and set HADOOP_HOME (docs/spark-local-setup.md)")
             return status
+    for extra in (worker_python(), python_support_note()):
+        if extra:
+            status["note"] = f"{status['note']}; {extra}" if status.get("note") else extra
+    if runtime["line"] != TESTED_SPARK and runtime["version"] != "unknown":
+        tested = (f"PRISM is tested on Spark {TESTED_SPARK} and this is Spark {runtime['version']}; "
+                  f'pip install "pyspark=={pinned_pyspark()}" to match')
+        status["note"] = f"{status['note']}; {tested}" if status.get("note") else tested
     status["available"] = True
     return status
+
+
+# Python for Spark's workers (D88) ---------------------------------------------------------------------
+# Spark starts Python worker processes for Python code (Arrow conversion, UDFs) with PYSPARK_PYTHON, and they refuse
+# to run when their Python minor version differs from the driver's (PYTHON_VERSION_MISMATCH). A PYSPARK_PYTHON left
+# in the user's environment by another tool, or "python3" on PATH when it is unset, is often another Python. The
+# workers always run the Python that runs PRISM, unless the variable already names a Python of the same minor version.
+
+PYSPARK_PYTHON_VARS = ("PYSPARK_PYTHON", "PYSPARK_DRIVER_PYTHON")
+SUPPORTED_PYTHON = ((3, 10), (3, 14))  # what the pinned PySpark declares (its PyPI classifiers)
+
+
+def _python_minor(executable: str) -> str | None:
+    """'3.12' for a python executable, None when it cannot be run."""
+    try:
+        out = subprocess.run([executable, "-c", "import sys; print('%d.%d' % sys.version_info[:2])"],
+                             capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    m = re.match(r"^(\d+\.\d+)\s*$", out.stdout or "")
+    return m.group(1) if out.returncode == 0 and m else None
+
+
+def worker_python(apply: bool = False) -> str | None:
+    """Make Spark's Python workers run this Python. Returns a note naming each variable that pointed elsewhere;
+    with apply=True the variables are set to sys.executable for this process (the user's environment is untouched)."""
+    here = "%d.%d" % sys.version_info[:2]
+    notes = []
+    for var in PYSPARK_PYTHON_VARS:
+        current = os.environ.get(var)
+        if current and os.path.normcase(os.path.abspath(current)) != os.path.normcase(os.path.abspath(sys.executable)):
+            minor = _python_minor(current)
+            if minor == here:
+                continue  # the person's choice, and the same minor version: keep it
+            notes.append(f"{var} pointed to {'Python ' + minor if minor else 'a Python that does not run'} "
+                         f"({current}); Spark uses this Python {here} instead")
+        if apply:
+            os.environ[var] = sys.executable
+    return "; ".join(notes) or None
+
+
+def python_support_note() -> str | None:
+    low, high = SUPPORTED_PYTHON
+    if not (low <= sys.version_info[:2] <= high):
+        return (f"PySpark {pinned_pyspark()} supports Python {low[0]}.{low[1]} to {high[0]}.{high[1]}, and PRISM runs "
+                f"on Python {sys.version_info[0]}.{sys.version_info[1]}; make the venv with Python "
+                f"{low[0]}.{low[1]} to {high[0]}.{high[1]}")
+    return None
 
 
 # Session -------------------------------------------------------------------------------------------
@@ -225,7 +427,7 @@ def session_conf(settings: Settings) -> dict[str, str]:
     if jars:
         conf["spark.jars"] = jars
     else:
-        conf["spark.jars.packages"] = str(cfg.get("packages") or DEFAULT_PACKAGES)
+        conf["spark.jars.packages"] = str(cfg.get("packages") or default_packages())
     for key, value in (cfg.get("conf") or {}).items():
         conf[str(key)] = str(value)
     return conf
@@ -278,8 +480,9 @@ def get_session(settings: Settings):
         status = spark_status(settings)
         if not status["available"]:
             raise SparkUnavailable(status["reason"])
-        os.environ.setdefault("PYSPARK_PYTHON", sys.executable)
-        os.environ.setdefault("PYSPARK_DRIVER_PYTHON", sys.executable)
+        moved = worker_python(apply=True)  # workers on another Python fail with PYTHON_VERSION_MISMATCH
+        if moved:
+            log(f"Note: {moved}")
         use_java_home_first()
         from pyspark.sql import SparkSession
 
@@ -295,7 +498,22 @@ def get_session(settings: Settings):
             os.environ.get("PRISM_SPARK_MASTER") or str(settings.spark.get("master") or "local[*]"))
         for key, value in conf.items():
             builder = builder.config(key, value)
-        _session = builder.getOrCreate()
+        try:
+            session = builder.getOrCreate()
+            session.conf.get("spark.sql.session.timeZone")  # builds the session state, which loads Iceberg's parser
+            _session = session
+        except Exception as exc:  # noqa: BLE001 - py4j errors carry the Java exception as text
+            _stop_failed_context()
+            text = str(exc)
+            if any(k in text for k in ("NoSuchMethodError", "NoClassDefFoundError", "ClassNotFoundException",
+                                       "AbstractMethodError", "IncompatibleClassChangeError")):
+                first = next((ln.strip(" :") for ln in text.splitlines() if "Error" in ln or "Exception" in ln), "")
+                raise SparkUnavailable(
+                    f"Spark could not load the Iceberg runtime ({source}) into Spark {spark_runtime()['version']}: "
+                    f"the jar is built for another Spark or Scala version. Run: pip install "
+                    f'"pyspark=={pinned_pyspark()}", check that SPARK_HOME is not set, run '
+                    f"python -m prism engines, then restart PRISM. Java said: {first[:300]}") from exc
+            raise
         log(f"Spark {_session.version} ready in {time.time() - started:.0f}s; Iceberg catalog on "
             f"{spark_warehouse(settings)}")
         return _session
@@ -352,6 +570,18 @@ class SparkMonitor:
                 if line.strip():
                     level = "error" if " ERROR " in line else "warn" if " WARN " in line else "spark"
                     log(re.sub(r"^\d\d:\d\d:\d\d ", "", line.strip()), level)  # the log line keeps its own time
+
+
+def _stop_failed_context() -> None:
+    """A session that failed to start leaves its SparkContext (and the jars it loaded) alive in this process; stop
+    it, so the next attempt starts clean instead of reusing the broken one."""
+    try:
+        from pyspark import SparkContext
+
+        if SparkContext._active_spark_context is not None:
+            SparkContext._active_spark_context.stop()
+    except Exception:  # noqa: BLE001 - best effort
+        pass
 
 
 def stop_session() -> None:

@@ -13,7 +13,7 @@ The prototype covers one object end to end: the Adyen Settlement details report 
 - `docs/decisions.md`: decisions and open questions
 
 ## Quick start: the Week 1 demo
-Needs Python 3.11 or newer. No Java, Docker or database needed for the demo.
+Needs Python 3.11 to 3.14 (D88). No Java, Docker or database needed for the demo.
 
 macOS or Linux:
 ```bash
@@ -119,7 +119,7 @@ Everything below runs on one machine with synthetic data. Start the app as in "T
    - Open `card_transaction` (APS transactions with their card details, built in SQL). Verify, then Run locally (one row per transaction: 20 from the synthetic sample, or the loaded rows if `onetimetransaction` has run).
    - Click "New model", name it `card_by_scheme`, Next, search and add `onetimetransaction` and `paninfo`, Next, click "Suggest joins and columns" (it joins on `pan_id`), Next to Verify, Next to "Review and publish". Save draft, Publish, then Run locally. With an LLM connection, "Ask the agent" on the Build step lets you pick a skill and describe the table instead.
 
-12. **Run it on Spark (D64, optional).** With the Spark set-up done once (`.\scripts\setup-spark.ps1`, no admin rights; see `docs/spark-local-setup.md`), open `payment_in_transit`, pick "Engine: Spark" next to Run now, and run Qlik file 1 and then Qlik file 2: the counts match step 9 ("+2 new · 6 changed · 5 unchanged · 1 removed"), loaded with PySpark and Iceberg `MERGE INTO`. The Runs tab shows "Spark" in the Engine column, and the Data tab > "Spark tables" shows the datalake Spark wrote. In a terminal, `python -m prism runs` prints the run control: business date, run type, attempt, engine, per-layer counts and snapshot ids. Without Java the Engine menu shows Spark greyed out with what is missing, and Local keeps working.
+12. **Run it on Spark (D64, optional).** With the Spark set-up done once (`.\scripts\setup-spark.ps1`, no admin rights; see `docs/spark-local-setup.md`), open `payment_in_transit`, pick "Engine: Spark" next to Run now, and run Qlik file 1 and then Qlik file 2: the counts match step 9 ("+2 new · 6 changed · 5 unchanged · 1 removed"), loaded with PySpark and Iceberg `MERGE INTO`. The Runs tab shows "Spark" in the Engine column, and the Data tab > "Spark tables" shows the datalake Spark wrote. In a terminal, `python -m prism runs` prints the run control: business date, run type, attempt, engine, per-layer counts and snapshot ids. Without Java the Engine menu shows Spark greyed out with what is missing, and Local keeps working. The same happens when PySpark in the venv no longer matches the Iceberg jar (for example after another `pip install` changed it): the menu names the `pip install` that fixes it (D88).
 
 13. **Activity log.** Click "Activity log" in the sidebar: sign-ins, the new domain, spec drafts and pipeline runs, newest first.
 
