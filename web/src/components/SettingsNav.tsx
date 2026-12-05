@@ -1,17 +1,19 @@
-// The Settings sections: how PRISM reaches Claude (D40) and where each domain's jobs are published (D86).
-import { GitBranch, Sparkles } from "lucide-react";
+// The Settings sections: how PRISM reaches Claude (D40), where each domain's jobs are published (D86) and the app
+// log's level (D89).
+import { GitBranch, ScrollText, Sparkles } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { href } from "@/router";
 
 const SECTIONS = [
   { id: "llm", label: "LLM connection", icon: Sparkles },
   { id: "domain-repos", label: "Domain repositories", icon: GitBranch },
+  { id: "logging", label: "Logging", icon: ScrollText },
 ];
 
 export function SettingsNav({ section }: { section: string }) {
   const current = SECTIONS.some((s) => s.id === section) ? section : "llm";
   return (
-    <nav aria-label="Settings sections" className={cn("mx-auto mb-6 flex gap-1 border-b", current === "llm" ? "max-w-4xl" : "max-w-5xl")}>
+    <nav aria-label="Settings sections" className={cn("mx-auto mb-6 flex gap-1 border-b", current === "domain-repos" ? "max-w-5xl" : "max-w-4xl")}>
       {SECTIONS.map(({ id, label, icon: Icon }) => (
         <a
           key={id}

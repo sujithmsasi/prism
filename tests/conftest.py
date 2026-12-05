@@ -9,6 +9,17 @@ REPO = Path(__file__).resolve().parents[1]
 SPEC_PATH = REPO / "specs" / "finance_accounting" / "adyen_settlement_detail.yaml"
 
 
+@pytest.fixture(autouse=True)
+def _app_log_in_tmp(tmp_path, monkeypatch):
+    """CLI commands set up the app log (D89): keep its files in the test's folder and its handlers per test."""
+    from prism.core import app_log
+
+    monkeypatch.setenv(app_log.DIR_ENV, str(tmp_path / "logs"))
+    monkeypatch.delenv(app_log.LEVEL_ENV, raising=False)
+    yield
+    app_log.teardown()
+
+
 @pytest.fixture
 def spec():
     return load_object_spec(SPEC_PATH)

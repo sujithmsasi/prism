@@ -23,17 +23,42 @@ REPO = {"repo": "example-org/finance-accounting-aws", "lumen_version": "0.3.1"}
 class FakeGitHub:
     """In-memory stand-in for GitHubClient: one repository with branches, commits, trees and pull requests."""
 
-    def __init__(self, files=None, branches=("main",)):
-        self.commits = {"c0": dict(files or {"README.md": "# domain repo\n"})}
-        self.branches = {b: "c0" for b in branches}
+    def __init__(self, files=None, branches=("main",), empty=False, writable=True, scopes=None):
+        self.scopes = scopes
+        self.commits = {} if empty else {"c0": dict(files or {"README.md": "# domain repo\n"})}
+        self.branches = {} if empty else {b: "c0" for b in branches}
         self.pulls = []
         self.checks = {}
         self.calls = []
+        self.writable = writable
+
+    def lacks_workflow_scope(self):
+        return self.scopes is not None and "workflow" not in self.scopes
+
+    def _empty(self):
+        if not self.commits:
+            raise GitHubError("GitHub returned 409: Git Repository is empty.", 409, "Git Repository is empty.")
+
+    def list_branches(self, repo, limit=1):
+        return list(self.branches)[:limit]
+
+    def probe_write(self, repo):
+        self._empty()
+        if not self.writable:
+            raise GitHubError("GitHub refused to write to o/r (404 on POST /repos/o/r/git/blobs)", 404)
+        self.calls.append(("probe",))
+
+    def create_first_commit(self, repo, branch, path, content, message):
+        self.commits["c0"] = {path: content}
+        self.branches[branch] = "c0"
+        self.calls.append(("first", branch, path, message))
+        return "c0"
 
     def get_repo(self, repo):
         return {"full_name": repo, "default_branch": "main", "permissions": {"push": True}}
 
     def branch_sha(self, repo, branch):
+        self._empty()
         if branch not in self.branches:
             raise GitHubError("Not found on GitHub (404)", 404)
         return self.branches[branch]
@@ -175,11 +200,52 @@ def test_token_is_write_only(settings, monkeypatch):
 
 def test_connection_steps(settings, fake):
     result = domain_repos.test_connection(settings, REPO)
-    assert result["ok"] and [s["name"] for s in result["steps"]] == ["token", "repository", "branch"]
+    assert result["ok"] and [s["name"] for s in result["steps"]] == ["token", "repository", "branch", "write"]
+    assert ("probe",) in fake.calls
     missing = domain_repos.test_connection(settings, {**REPO, "base_branch": "develop"})
     assert not missing["ok"] and "develop not found" in missing["message"]
     bad = domain_repos.test_connection(settings, {"repo": "nope"})
     assert not bad["ok"] and bad["steps"][0]["name"] == "config"
+
+
+def test_connection_checks_the_token_can_write(settings, monkeypatch):
+    # The repository's permissions say push (the person's role) yet the token is refused a write (D89).
+    gh = FakeGitHub(writable=False)
+    monkeypatch.setattr(domain_repos, "client", lambda settings: gh)
+    result = domain_repos.test_connection(settings, REPO)
+    assert not result["ok"] and result["steps"][-1]["name"] == "write" and "refused to write" in result["message"]
+
+
+def test_connection_says_an_empty_repository_is_empty(settings, monkeypatch):
+    gh = FakeGitHub(empty=True)
+    monkeypatch.setattr(domain_repos, "client", lambda settings: gh)
+    result = domain_repos.test_connection(settings, REPO)
+    assert not result["ok"] and result["steps"][-1]["name"] == "branch" and "is empty" in result["message"]
+
+
+def test_connection_names_the_missing_workflow_scope(settings, monkeypatch):
+    # The person's case: a classic token with repo but not workflow, and Publish adds the checks workflow (D89).
+    gh = FakeGitHub(scopes={"repo", "admin:org"})
+    monkeypatch.setattr(domain_repos, "client", lambda settings: gh)
+    result = domain_repos.test_connection(settings, REPO)
+    assert not result["ok"] and result["steps"][-1]["name"] == "workflow"
+    assert "lacks the workflow scope" in result["message"] and "admin:org, repo" in result["message"]
+    assert "prism-checks.yml" in result["message"]
+    # No warning once the repository has the workflow, or with the scope, or for a fine-grained token.
+    gh.commits["c0"][".github/workflows/prism-checks.yml"] = "name: x\n"
+    assert domain_repos.test_connection(settings, REPO)["ok"]
+    assert domain_repos.test_connection(settings, {**REPO, "include_checks": False})["ok"]
+    gh.scopes = None
+    assert domain_repos.test_connection(settings, REPO)["ok"]
+
+
+def test_preview_warns_when_the_commit_needs_the_workflow_scope(registered, monkeypatch):
+    gh = FakeGitHub(scopes={"repo"})
+    monkeypatch.setattr(domain_repos, "client", lambda settings: gh)
+    preview = domain_publish.preview(registered, DOMAIN, OBJ)
+    assert "lacks the workflow scope" in preview["token_warning"]
+    gh.scopes = {"repo", "workflow"}
+    assert domain_publish.preview(registered, DOMAIN, OBJ)["token_warning"] is None
 
 
 def test_connection_without_token(settings, monkeypatch):
@@ -433,6 +499,108 @@ def test_github_client_errors_never_echo_the_token(monkeypatch):
         gh.get_repo("o/r")
     assert exc.value.status == 403 and "Workflows permission" in str(exc.value)
     assert "secret-token" not in str(exc.value)
+
+
+def _refuse_with(status, body, headers=None):
+    def refuse(req, timeout):
+        raise urllib.error.HTTPError(req.full_url, status, "x", headers or {}, io.BytesIO(json.dumps(body).encode()))
+    return refuse
+
+
+def test_write_refused_with_404_says_the_token_cannot_write(monkeypatch):
+    # The case from the Publish dialog: reads work, POST git/trees answers 404 (D89).
+    monkeypatch.setattr("urllib.request.urlopen", _refuse_with(
+        404, {"message": "Not Found"}, {"X-Accepted-GitHub-Permissions": "contents=write"}))
+    gh = GitHubClient("secret-token")
+    with pytest.raises(GitHubError) as exc:
+        gh.commit_files("o/fin", "base", {"a.txt": "a"}, "msg")  # the first GET is refused too, so call POST directly
+    assert "Not found on GitHub (404)" in str(exc.value)  # a refused read keeps the read message
+    with pytest.raises(GitHubError) as exc:
+        gh.create_branch("o/fin", "b", "sha")
+    text = str(exc.value)
+    assert "cannot write to it" in text and "Contents and Pull requests" in text and "contents=write" in text
+
+
+def test_tree_404_with_a_workflow_file_names_the_workflow_scope(monkeypatch):
+    class Headers(dict):
+        def get(self, k, d=None):
+            return super().get(k, d)
+
+    def fake_urlopen(req, timeout):
+        if req.get_method() == "GET":
+            resp = _Resp(json.dumps({"tree": {"sha": "t0"}}).encode())
+            resp.headers = Headers({"X-OAuth-Scopes": "repo, write:packages"})
+            return resp
+        raise urllib.error.HTTPError(req.full_url, 404, "Not Found", Headers({"X-OAuth-Scopes": "repo, write:packages"}),
+                                     io.BytesIO(b'{"message": "Not Found"}'))
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    gh = GitHubClient("secret-token")
+    with pytest.raises(GitHubError) as exc:
+        gh.commit_files("o/fin", "base", {"prism/x.yaml": "a", ".github/workflows/prism-checks.yml": "b"}, "msg")
+    text = str(exc.value)
+    assert gh.scopes == {"repo", "write:packages"} and gh.lacks_workflow_scope()
+    assert "lacks the workflow scope (its scopes: repo, write:packages)" in text and "prism-checks.yml" in text
+
+
+def test_empty_repository_409_is_recognised(monkeypatch):
+    monkeypatch.setattr("urllib.request.urlopen", _refuse_with(409, {"message": "Git Repository is empty."}))
+    gh = GitHubClient("secret-token")
+    with pytest.raises(GitHubError) as exc:
+        gh.branch_sha("o/fin", "main")
+    assert exc.value.empty_repo and "o/fin is empty" in str(exc.value)
+
+
+def test_first_commit_goes_through_the_contents_api(monkeypatch):
+    seen = []
+
+    def fake_urlopen(req, timeout):
+        seen.append((req.get_method(), req.full_url, json.loads(req.data) if req.data else None))
+        if req.get_method() == "GET":
+            return _Resp(json.dumps({"default_branch": "main"}).encode())
+        if req.get_method() == "PUT":
+            return _Resp(json.dumps({"commit": {"sha": "c1"}}).encode())
+        return _Resp(b"{}")
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    gh = GitHubClient("secret-token")
+    assert gh.create_first_commit("o/fin", "develop", "README.md", "# fin\n", "Start") == "c1"
+    assert seen[1][0] == "PUT" and seen[1][1].endswith("/repos/o/fin/contents/README.md")
+    assert seen[1][2]["message"] == "Start" and "branch" not in seen[1][2]
+    assert seen[2][0] == "POST" and seen[2][2] == {"ref": "refs/heads/develop", "sha": "c1"}  # base differs
+
+
+def test_empty_repository_preview_initialize_then_publish(registered, monkeypatch):
+    gh = FakeGitHub(empty=True)
+    monkeypatch.setattr(domain_repos, "client", lambda settings: gh)
+    preview = domain_publish.preview(registered, DOMAIN, OBJ)
+    assert preview["repo_empty"] and "is empty" in preview["repo_error"] and "Create first commit" in preview["repo_error"]
+    with pytest.raises(domain_publish.PublishError, match="is empty"):
+        domain_publish.open_pull_request(registered, DOMAIN, OBJ)
+    out = domain_publish.initialize_repo(registered, DOMAIN, OBJ)
+    assert out == {"commit": "c0", "repo": REPO["repo"], "branch": "main"}
+    assert "PRISM publishes jobs here" in gh.commits["c0"]["README.md"]
+    assert not domain_publish.preview(registered, DOMAIN, OBJ)["repo_empty"]
+    with pytest.raises(domain_publish.PublishError, match="already has commits"):
+        domain_publish.initialize_repo(registered, DOMAIN, OBJ)
+    assert domain_publish.open_pull_request(registered, DOMAIN, OBJ)["publish"]["number"] == 1
+
+
+def test_missing_base_branch_names_the_branches(registered, monkeypatch):
+    gh = FakeGitHub(branches=("trunk",))
+    monkeypatch.setattr(domain_repos, "client", lambda settings: gh)
+    preview = domain_publish.preview(registered, DOMAIN, OBJ)
+    assert not preview["repo_empty"] and "Branch main not found" in preview["repo_error"] and "trunk" in preview["repo_error"]
+
+
+def test_initialize_endpoint(registered, monkeypatch, tmp_path):
+    gh = FakeGitHub(empty=True)
+    monkeypatch.setattr(domain_repos, "client", lambda settings: gh)
+    client = TestClient(create_app(registered, web_dist=tmp_path / "no-dist"))
+    res = client.post(f"/api/objects/{DOMAIN}/{OBJ}/domain-repo/initialize", json={})
+    assert res.status_code == 200 and res.json()["branch"] == "main"
+    again = client.post(f"/api/objects/{DOMAIN}/{OBJ}/domain-repo/initialize", json={})
+    assert again.status_code == 409 and again.json()["request_id"] == again.headers["X-Request-ID"]
 
 
 def test_blob_sha_matches_git():
