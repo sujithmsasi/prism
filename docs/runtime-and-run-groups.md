@@ -162,6 +162,8 @@ cancel(execution id)
 
 The Spark adapters share one entry point and one implementation of each load pattern. The person's examples map directly: small CDC files on Lambda with PyIceberg, Salesforce AppFlow through CloudFormation, the Bulk API on Lambda, the Pub/Sub API on Spark, and JDBC or large loads on Glue or EMR Serverless.
 
+**Capabilities in PRISM (D90).** `capabilities()` is also published, per LUMEN release, as the static manifest `lumen-release.json`; PRISM reads it instead of hard-coding the adapter list, filters routing rules with it and checks specs against it at Publish (`docs/lumen-capability-catalogue.md`).
+
 **Versioning.** Adapters follow semantic versions. A runtime release is a manifest (`runtime-release.yaml`) listing each adapter's version and image or bundle digest; each environment pins one runtime release. Changing it is a LUMEN code release governed in IRIS (D82), with its own checks: the conformance suite plus a bounded run of each changed adapter. Every run records the runtime release, adapter and version (the `runner_version` column of D63 today).
 
 **Conformance suite.** In the runtime repository: the synthetic fixtures PRISM uses (Adyen settlement, APS full extracts, FIN Qlik CDC), each run through every adapter that claims the source type, comparing the final tables and the events (ignoring times and ids). Same idea as the D64 test that compares the two local engines.
@@ -264,6 +266,8 @@ runtime:
     - {match: {connector: jdbc},                        adapter: glue_spark}   # JDBC needs the network path and drivers
   default: glue_spark
 ```
+
+Rules whose adapter the pinned LUMEN release lacks, or that does not support the spec's source type and load pattern, are skipped and the reason records it; each runner's `limits` in the release manifest are ceilings for the size class limits (D90, `docs/lumen-capability-catalogue.md`).
 
 2. **Unit**, the most specific match on domain, source system, adapter and size: a source system's own unit wins over the domain's, and `large` and `isolated` specs go to the large unit.
 
