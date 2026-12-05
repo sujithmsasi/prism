@@ -23,6 +23,7 @@ from prism.core import (
     modelling,
     navigation,
     onboard,
+    run_groups,
     settings_store,
     source_types,
     system_renames,
@@ -171,6 +172,19 @@ class ModelBody(BaseModel):
     spec: dict[str, Any]
     engine: str | None = None  # Verify on local (DuckDB, default) or spark (D66)
     log_id: str | None = None  # live log id, polled at /api/run-logs/{log_id}
+
+
+class RunGroupBody(BaseModel):
+    spec: dict[str, Any]  # the group as the form holds it: name, trigger, members, settings
+
+
+class RunGroupRun(BaseModel):
+    engine: str | None = None  # local (default) or spark
+    business_date: date | None = None
+    force: bool = False  # reprocess files already loaded
+    inputs: dict[str, str] = Field(default_factory=dict)  # member -> Run now option; default landed or extract
+    only: list[str] | None = None  # rerun just these members (Rerun failed members)
+    log_id: str | None = None
 
 
 class SqlText(BaseModel):
@@ -516,7 +530,7 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
 
     @app.get("/api/objects/{domain}/{name}/runs")
     def runs(domain: str, name: str) -> list[dict[str, Any]]:
-        return catalog.runs_for(settings, obj(domain, name))
+        return catalog.runs_with_groups(settings, obj(domain, name))
 
     @app.post("/api/objects/{domain}/{name}/runs")
     def run_now(domain: str, name: str, req: RunRequest) -> dict[str, Any]:
@@ -743,6 +757,86 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
     @app.get("/api/domains/{domain}/models/{model}/data")
     def model_data(domain: str, model: str, engine: str | None = None) -> dict[str, Any]:
         return model_call(modelling.model_data, settings, domain, model, engine=engine)
+
+    # Run groups (D80, D91) ------------------------------------------------------------------------------------
+
+    def group_call(fn, *args, **kwargs) -> Any:
+        try:
+            return fn(settings, *args, **kwargs)
+        except catalog.NotFound as exc:
+            raise _not_found(exc) from exc
+        except ValidationError as exc:
+            raise HTTPException(status_code=422, detail=modelling.validation_errors(exc)) from exc
+        except (run_groups.RunGroupError, domain_publish.PublishError) as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except catalog.EngineUnavailable as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except ValueError as exc:  # an unknown engine name
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.get("/api/domains/{domain}/run-groups")
+    def run_group_list(domain: str) -> list[dict[str, Any]]:
+        return group_call(run_groups.list_groups, domain)
+
+    @app.get("/api/domains/{domain}/run-groups-candidates")
+    def run_group_candidates(domain: str, group: str | None = None) -> list[dict[str, Any]]:
+        return group_call(run_groups.candidates, domain, group)
+
+    @app.post("/api/domains/{domain}/run-groups-preview")
+    def run_group_preview(domain: str, req: RunGroupBody) -> dict[str, Any]:
+        return group_call(run_groups.preview, domain, req.spec)
+
+    @app.get("/api/domains/{domain}/run-groups/{group}")
+    def run_group_detail(domain: str, group: str) -> dict[str, Any]:
+        return group_call(run_groups.group_detail, domain, group)
+
+    @app.put("/api/domains/{domain}/run-groups/{group}")
+    def run_group_save(domain: str, group: str, req: RunGroupBody) -> dict[str, Any]:
+        return group_call(run_groups.save_draft, domain, group, req.spec)
+
+    @app.post("/api/domains/{domain}/run-groups/{group}/publish")
+    def run_group_publish(domain: str, group: str) -> dict[str, Any]:
+        return group_call(run_groups.publish, domain, group)
+
+    @app.delete("/api/domains/{domain}/run-groups/{group}/draft")
+    def run_group_discard(domain: str, group: str) -> dict[str, Any]:
+        return {"detail": group_call(run_groups.discard_draft, domain, group)}
+
+    @app.delete("/api/domains/{domain}/run-groups/{group}")
+    def run_group_delete(domain: str, group: str) -> dict[str, Any]:
+        return group_call(run_groups.delete_group, domain, group)
+
+    @app.get("/api/domains/{domain}/run-groups/{group}/run-options")
+    def run_group_run_options(domain: str, group: str) -> list[dict[str, Any]]:
+        return group_call(run_groups.run_options, domain, group)
+
+    @app.post("/api/domains/{domain}/run-groups/{group}/runs")
+    def run_group_run(domain: str, group: str, req: RunGroupRun) -> dict[str, Any]:
+        try:
+            run = group_call(run_groups.run_group, domain, group, engine=req.engine,
+                             business_date=req.business_date, force=req.force, inputs=req.inputs, only=req.only,
+                             log_id=req.log_id)
+        except HTTPException:
+            raise
+        except Exception as exc:  # noqa: BLE001 - show the reason in the UI instead of a bare 500
+            raise HTTPException(status_code=500, detail=f"Run failed: {type(exc).__name__}: {exc}") from exc
+        return {"run": run, "group": group_call(run_groups.group_detail, domain, group)}
+
+    @app.get("/api/domains/{domain}/run-groups/{group}/runs/{group_run_id}")
+    def run_group_run_detail(domain: str, group: str, group_run_id: str) -> dict[str, Any]:
+        return group_call(run_groups.group_run, domain, group, group_run_id)
+
+    @app.get("/api/domains/{domain}/run-groups/{group}/domain-repo/preview")
+    def run_group_repo_preview(domain: str, group: str, link: str | None = None) -> dict[str, Any]:
+        return group_call(domain_publish.group_preview, domain, group, link)
+
+    @app.post("/api/domains/{domain}/run-groups/{group}/domain-repo/publish")
+    def run_group_repo_publish(domain: str, group: str, req: DomainPublish) -> dict[str, Any]:
+        return group_call(domain_publish.open_group_pull_request, domain, group, req.link)
+
+    @app.get("/api/domains/{domain}/run-groups/{group}/domain-repo/status")
+    def run_group_repo_status(domain: str, group: str) -> dict[str, Any]:
+        return group_call(domain_publish.group_status, domain, group)
 
     @app.post("/api/local/reset")
     def reset() -> dict[str, Any]:

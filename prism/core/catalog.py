@@ -150,8 +150,8 @@ def baseline_paths(settings: Settings, domain: str, strict: bool = False) -> dic
     folder = settings.specs / domain
     paths: dict[str, Path] = {}
     for p in sorted(folder.glob("*.yaml")) + sorted(folder.glob("*/*.yaml")):
-        if p.name.startswith("_") or p.parent.name.startswith("_") or p.parent.name == "models":
-            continue  # models/ holds model specs (D50), not source objects
+        if p.name.startswith("_") or p.parent.name.startswith("_") or p.parent.name in ("models", "run_groups"):
+            continue  # models/ holds model specs (D50) and run_groups/ run group specs (D91), not source objects
         if p.stem in paths:  # one bad copy must not take every page down (D72): keep the first, say so
             if strict:
                 raise ValueError(f"object {domain}.{p.stem} is defined twice: {paths[p.stem]} and {p}")
@@ -211,6 +211,15 @@ def runs_for(settings: Settings, spec: ObjectSpec, all_runs: list[dict[str, Any]
     source = Ledger(settings.warehouse).runs() if all_runs is None else all_runs
     runs = [r for r in source if r.get("table") == spec.table_name]
     return sorted(runs, key=lambda r: r.get("started", ""), reverse=True)
+
+
+def runs_with_groups(settings: Settings, spec: ObjectSpec) -> list[dict[str, Any]]:
+    """An object's runs, each marked with the run group run it belonged to, if any (D91)."""
+    from prism.core import run_groups
+
+    groups = run_groups.batch_groups(settings, spec.domain)
+    return [{**r, **({"run_group": groups[r["batch_id"]]} if r.get("batch_id") in groups else {})}
+            for r in runs_for(settings, spec)]
 
 
 def schema_events_for(settings: Settings, spec: ObjectSpec, all_events: list[dict[str, Any]] | None = None
@@ -364,6 +373,7 @@ def object_detail(settings: Settings, domain: str, obj: str) -> dict[str, Any]:
         "yaml": object_yaml(settings, domain, obj),
         "versions": object_versions(settings, domain, obj),
         "open_draft": lifecycle.open_draft(settings, domain, obj),
+        "run_group": _run_group_of(settings, domain, obj),
     }
 
 
@@ -773,7 +783,19 @@ def rename_check(settings: Settings, domain: str, obj: str) -> dict[str, Any]:
         return {"allowed": False,
                 "reason": "This object is defined by a spec file in the repo (specs/). Rename it there in a "
                           "pull request, so the file name, the spec and its history stay together."}
+    group = _run_group_of(settings, domain, obj)
+    if group:
+        return {"allowed": False, "reason": f"This object is in run group {group}. Remove it from the group first."}
     return {"allowed": True, "reason": None}
+
+
+def _run_group_of(settings: Settings, domain: str, obj: str) -> str | None:
+    from prism.core import run_groups
+
+    try:
+        return run_groups.group_of(settings, domain, obj)
+    except Exception:  # noqa: BLE001 - an unreadable group must not block the object page
+        return None
 
 
 def rename_object(settings: Settings, domain: str, old: str, new: str) -> dict[str, Any]:
@@ -817,6 +839,9 @@ def delete_check(settings: Settings, domain: str, obj: str) -> dict[str, Any]:
     users = modelling.models_using(settings, domain, obj)
     if users:
         return {"allowed": False, "reason": f"Models use this object: {', '.join(users)}. Remove it from them first."}
+    group = _run_group_of(settings, domain, obj)
+    if group:
+        return {"allowed": False, "reason": f"This object is in run group {group}. Remove it from the group first."}
     return {"allowed": True, "reason": None, "seeded": obj in baseline_paths(settings, domain)}
 
 
