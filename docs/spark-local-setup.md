@@ -18,8 +18,8 @@ python -m prism serve                       # any new window works from now on
 
 - **Java 17 JDK**: Azul Zulu 17 by default (the same vendor as a Zulu 11 already installed), or `-Vendor temurin`. It asks the vendor's own API for the latest .zip (api.azul.com or api.adoptium.net), downloads it from the vendor's site (cdn.azul.com, or Adoptium's GitHub releases) and checks its SHA-256 against the checksum the vendor publishes. Both are free, TCK-certified OpenJDK builds. Oracle's own JDK 17 is not used: its licence changed in 2024 and it has no zip API; any JDK 17 zip works with `-JdkZip`.
 - **winutils.exe and hadoop.dll**: copied from the repo's `tools/hadoop/bin` (Hadoop 3.3.6, committed unchanged from the community winutils repository at a pinned commit; source, licence and SHA-256 in `tools/hadoop/README.md`) and checked against those SHA-256 values. `-DownloadHadoop` downloads the same files from that commit instead; `-WinutilsDir` takes your own copies. They are community builds, not Apache releases: if a policy blocks them, keep the local engine for the demo.
-- **Iceberg Spark runtime jar** from Maven Central (or your mirror with `-MavenRepo`), checked against Maven's published SHA-1.
-- **PySpark**: `pip install -e ".[spark]"` in the active venv (`-SkipPip` to leave it out; pip uses `-Proxy` too).
+- **PySpark** at the exact version PRISM pins (`pyspark==4.1.4`, the `spark` extra in `pyproject.toml`): `pip install -e ".[spark]"` in the active venv, which also puts a downgraded or upgraded PySpark back (`-SkipPip` to leave it out; pip uses `-Proxy` too).
+- **Iceberg Spark runtime jar** built for that Spark (D88): the script asks the installed PySpark for its Spark line and Scala version (`iceberg-spark-runtime-4.1_2.13` for PySpark 4.1) and fetches that artifact from Maven Central (or your mirror with `-MavenRepo`), checked against Maven's published SHA-1. Keep the jar's Maven file name: prism reads the Spark version from it.
 - **.env**: writes `JAVA_HOME`, `HADOOP_HOME` and `PRISM_SPARK_JARS`, which prism reads at start, so neither `spark-env.ps1` nor a system-wide variable is needed. A `JAVA_HOME` set in the terminal wins, unless it points to Java older than 17 (for example a system-wide Java 11).
 
 Proxy: the script uses the Windows proxy with your Windows sign-in by default; `-Proxy` and `-ProxyCredential (Get-Credential)` override it. When downloads are blocked, fetch the files in a browser and pass them: `-JdkZip <zip>`, `-JarPath <jar>` (winutils comes from the repo, so it needs no download).
@@ -37,7 +37,7 @@ Notes:
 
 - Use folders without spaces (`%USERPROFILE%\tools` is fine when the user name has no spaces; otherwise use something like `D:\tools`).
 - `winutils.exe` and `hadoop.dll` are what Hadoop's local file system needs on Windows to write files; without them Spark fails with "HADOOP_HOME and hadoop.home.dir are unset" or an `UnsatisfiedLinkError`. If a security policy blocks community binaries, keep the local engine for the demo and run Spark in Glue or EMR (the production path, D47).
-- PySpark 4.1 needs Python 3.10 or later and Java 17 or later. A system Java 11 (`java -version` says 11) can stay installed: the portable JDK 17 is used through `JAVA_HOME`, put first on `PATH` for the window, and `prism engines` shows both.
+- Python 3.11 to 3.14 (PySpark 4.1 supports 3.10 to 3.14); Spark's Python workers always run the same Python as prism (D88). Java 17 or later. A system Java 11 (`java -version` says 11) can stay installed: the portable JDK 17 is used through `JAVA_HOME`, put first on `PATH` for the window, and `prism engines` shows both.
 
 ## Every new terminal (only without setup-spark.ps1)
 
@@ -81,7 +81,12 @@ Then start the app from the same window (`python -m prism serve`), so the server
 | `Note: java on PATH is Java 11` (Spark still ok) | harmless: Spark uses `JAVA_HOME`, and `spark-env.ps1` and the server put `JAVA_HOME\bin` first on `PATH` |
 | The first run hangs, then fails on `iceberg-spark-runtime` | Maven Central is blocked: download the jar and set `PRISM_SPARK_JARS` |
 | `Failed to delete ... spark-...` warnings when the server stops | harmless on Windows (temp files still open); delete `%TEMP%\spark-*` later |
-| `Python worker failed to connect back` | `PYSPARK_PYTHON` points elsewhere: run `spark-env.ps1` with the venv active |
+| `The Iceberg runtime in PRISM_SPARK_JARS (iceberg-spark-runtime-4.1_2.13-...) is built for Spark 4.1 ..., but this environment starts PySpark 4.0.1` (before D88: `NoSuchMethodError ... ParserInterface.$init$` at `IcebergSparkSqlExtensionsParser`) | another `pip install` changed PySpark in the venv. Run `pip show pyspark` (Required-by names what pulled it in), then `pip install "pyspark==4.1.4"` (or `pip install -e ".[spark]"`), `python -m prism engines`, and restart `python -m prism serve`. The jar can stay. Keep other Spark tools in their own venv |
+| `SPARK_HOME points to Spark ...` | a Spark installed elsewhere set `SPARK_HOME`, and PySpark starts that Spark instead of its own: `Remove-Item Env:SPARK_HOME` for this window, remove it from your user environment variables, and restart prism |
+| `Note: PRISM is tested on Spark 4.1 and this is Spark ...` (Spark still ok) | no jar is configured, so prism fetches the runtime for that Spark; `pip install "pyspark==4.1.4"` to get back to the tested version |
+| `[PYTHON_VERSION_MISMATCH] Python in worker has different version: 3.12 than that in driver: 3.14` | a `PYSPARK_PYTHON` in your environment names another Python. Since D88 prism starts Spark's workers with the Python that runs prism (`prism engines` and the Engine menu note the variable it overrode); restart `python -m prism serve`. To clear it for good, remove `PYSPARK_PYTHON` from your user environment variables |
+| `Python worker failed to connect back` | `PYSPARK_PYTHON` points elsewhere: restart prism (D88), or run `spark-env.ps1` with the venv active |
+| `PySpark ... supports Python 3.10 to 3.14, and PRISM runs on Python 3.15` | make the venv again with a supported Python: `deactivate`, `Rename-Item .venv .venv-old`, `py -3.14 -m venv .venv`, `.venv\Scripts\Activate.ps1`, `python -m pip install -e ".[dev,spark]"` (add `ai-bedrock` or `ai` as before), then `.\scripts\setup-spark.ps1` (its downloads are skipped) |
 
 ## How this maps to Glue or EMR
 

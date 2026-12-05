@@ -198,11 +198,20 @@ def cmd_engines(args, settings: Settings) -> int:
         print(f"{mark} {e['value']:6} {e['label']}{'  (default)' if e['default'] else ''}")
         if extra:
             print(f"       {extra}")
+    import importlib.util
     import shutil
+    import sys
 
-    for var in ("JAVA_HOME", "HADOOP_HOME", "PRISM_SPARK_JARS"):
+    for var in ("JAVA_HOME", "HADOOP_HOME", "PRISM_SPARK_JARS", "SPARK_HOME"):
         print(f"   {var} = {os.environ.get(var) or '(not set)'}")
     print(f"   java on PATH = {shutil.which('java') or '(none)'}")
+    print(f"   Python {sys.version_info[0]}.{sys.version_info[1]} ({sys.executable}); Spark workers use it too")
+    if importlib.util.find_spec("pyspark") is not None:
+        from prism.engine.spark_iceberg import iceberg_runtime_artifact, pinned_pyspark, spark_runtime
+
+        rt = spark_runtime()
+        print(f"   Spark {rt['version']} (Scala {rt['scala']}, from {rt['source']}); PySpark package "
+              f"{rt['pyspark']}, pinned {pinned_pyspark()}; matching jar {iceberg_runtime_artifact(rt)}")
     if args.start:
         from prism.engine.spark_iceberg import get_session
 

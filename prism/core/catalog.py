@@ -95,7 +95,7 @@ def engine_options(settings: Settings) -> list[dict[str, Any]]:
          "default": default == "local"},
         {"value": "spark", "label": "Spark (PySpark + Iceberg MERGE)", "available": spark["available"],
          "reason": spark["reason"], "default": default == "spark",
-         "detail": (f"PySpark {spark['pyspark']}, Java {spark['java']}"
+         "detail": (f"PySpark {spark['pyspark']}, Java {spark['java']}, Iceberg runtime {spark.get('iceberg_runtime')}"
                     + (f". Note: {spark['note']}" if spark.get("note") else "")) if spark["available"] else ""},
     ]
 
