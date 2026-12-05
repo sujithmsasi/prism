@@ -398,6 +398,17 @@ A member's spec file is shared in the domain repository: its own job config (whe
 Why: the person's test domain repository failed the PR check on the second version of a grouped object, with no note to say why.
 Revisit if: groups span repositories, or LUMEN reads member specs by version rather than by digest.
 
+## D93. The landing archive location is an optional ArchiveUri stack parameter, passed to Glue jobs as --archive_uri only when set
+LUMEN's landing archive plan (LUMEN 0.1.1, decision L26 there) moves each landing file that loaded, or was skipped as already loaded, to `<archive_uri>/<path under landing>/<etl_business_date>/<file>`, only when the Glue job gets `--archive_uri`. PRISM's side (`docs/domain-repo-publish.md`, "Landing archive"):
+- Every template takes a new optional parameter `ArchiveUri` (empty default, an `s3://` pattern). Glue templates, for objects and run groups, pass `--archive_uri` through a `HasArchiveUri` condition (`Fn::If` with `AWS::NoValue`), so an empty value leaves the job exactly as before. Lambda templates take the parameter and do not use it, because LUMEN archives from Glue only so far.
+- The location never goes in the job config: it differs per domain and environment, like `WarehouseUri`, and LUMEN 0.1.0's job config model refuses unknown fields. LUMEN 0.1.0 ignores unknown Glue arguments, so templates can carry it before a domain moves to 0.1.1.
+- A repository link may name an archive location (`archive_uri`, **Landing archive** in the link editor, CodePipeline links only). It fills `ArchiveUri` in a new `parameters.json`, and is added to an existing file that lacks `ArchiveUri`, riding along with a publish that writes something else. A value already in the file is never changed. GitHub Actions links use the repository variable `ARCHIVE_URI`.
+- The buildspec now always passes `ArchiveUri`, empty too, so clearing it turns archiving off (it skips other empty values, which would otherwise keep a stack's previous value). The workflow always passes `ARCHIVE_URI`. Unedited earlier copies are brought up to date in the next pull request.
+- The publish preview notes when the location will not move files yet (LUMEN before 0.1.1, a Lambda job, a GitHub Actions link). The PR check gains `PRISM-DEPLOY-01`: `ArchiveUri`, when set, is an `s3://` location outside `WarehouseUri`.
+- Moving a domain's pin to LUMEN 0.1.1 is a separate change on the link once that release exists; the LUMEN release field is free text, so nothing here pins it.
+Why: the person wants landing to hold only files still waiting to load, with each domain choosing its archive location, and LUMEN asked PRISM to deliver it as a stack parameter.
+Revisit if: LUMEN archives from Lambda too (pass it as an environment variable), the organisation wants the location in the job config once every domain is on a LUMEN release that accepts it, or a domain needs a different archive per source system.
+
 ## Open
 - Where Spark runs: locally in-process (D64); Glue or EMR Serverless for AWS (D47). CLAUDE.md's engine line still names SDP; D63 and D64 chose our own runner on MERGE
 - LLM provider: config chooses (D29); `anthropic` on the personal machine, `bedrock` on the organisation laptop

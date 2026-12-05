@@ -116,6 +116,30 @@ def branch_name(repo: DomainRepo, bundle: job_bundle.Bundle) -> str:
     return f"{repo.branch_prefix}{bundle.domain}/{bundle.system}/{bundle.object}-v{bundle.version}"
 
 
+def add_archive_parameter(gh, repo: DomainRepo, tree: dict[str, str], bundle) -> None:
+    """The repository's own parameter file gains ArchiveUri (D93) when the link sets an archive location and the
+    file has no ArchiveUri yet. Every other value, and an ArchiveUri the domain team already set (even an empty
+    one), is left as it is: per environment values belong to the repository. It rides along with a publish that
+    writes something else, so it never opens a pull request on its own."""
+    f = next((f for f in bundle.files if f.kind == "parameters"), None)
+    if f is None or f.path not in tree or not repo.archive_uri:
+        return
+    data = _read_json(gh, repo, tree, f.path)
+    params = (data or {}).get("Parameters")
+    if not isinstance(params, dict):
+        return
+    if "ArchiveUri" in params:
+        if params["ArchiveUri"] != repo.archive_uri:
+            f.note = (f"keeps ArchiveUri = {params['ArchiveUri'] or '(empty)'} from the repository; the link's "
+                      f"archive location only fills a parameter file that lacks it")
+        return
+    params["ArchiveUri"] = repo.archive_uri
+    f.content = json.dumps(data, indent=2) + "\n"
+    f.bootstrap, f.rides_along = False, True
+    f.note = (f"adds ArchiveUri = {repo.archive_uri} from the domain's repository link (D93); every other value "
+              "stays as the repository has it")
+
+
 def _compare(bundle, tree: dict[str, str] | None) -> list[dict[str, Any]]:
     """Each file with its status against the base branch: new, changed, unchanged, or unknown (no repo read).
     A bootstrap file the repository already has is kept, unless it is an unedited earlier PRISM copy, which is
@@ -129,16 +153,23 @@ def _compare(bundle, tree: dict[str, str] | None) -> list[dict[str, Any]]:
             status = "new"
         elif f.bootstrap:
             if tree[f.path] != blob_sha(f.content) and tree[f.path] in {blob_sha(old) for old in f.legacy}:
-                status, note = "changed", "PRISM's earlier copy, unedited: updated so it deploys run groups too"
+                status, note = "changed", ("PRISM's earlier copy, unedited: brought up to date (it deploys run "
+                                           "groups and passes ArchiveUri)")
             else:
                 status = "kept"  # the repository already has its own copy; PRISM leaves it alone
                 if tree[f.path] != blob_sha(f.content) and f.legacy:
                     note = "edited in the repository, so PRISM leaves it alone"
+                note = note or f.note
         else:
             status = "unchanged" if tree[f.path] == blob_sha(f.content) else "changed"
         if note is None and status in ("new", "changed"):
             note = f.note
         out.append({**f.as_dict(), "status": status, "note": note})
+    riders = [f for f, o in zip(bundle.files, out) if f.rides_along and o["status"] == "changed"]
+    if riders and not any(o["status"] in ("new", "changed") for f, o in zip(bundle.files, out) if not f.rides_along):
+        for f, o in zip(bundle.files, out):  # nothing else to publish: it waits for the next publish
+            if f in riders:
+                o["status"], o["note"] = "kept", f"{o['note']}; written with the next publish"
     return out
 
 
@@ -151,6 +182,7 @@ def preview(settings: Settings, domain: str, obj: str, adapter: str | None = Non
         gh = domain_repos.client(settings)
         tree = gh.tree(repo.repo, _base_sha(gh, repo))
         bundle.files.extend(refreshed_groups(gh, repo, tree, bundle, spec))
+        add_archive_parameter(gh, repo, tree, bundle)
     except GitHubError as exc:
         repo_error, repo_empty = str(exc), isinstance(exc, RepoEmpty)
         _log.warning("Publish preview for %s.%s could not read %s: %s", domain, obj, repo.repo, exc,
@@ -166,7 +198,7 @@ def preview(settings: Settings, domain: str, obj: str, adapter: str | None = Non
         "lumen_version": bundle.lumen_version, "repo": repo.model_dump(), "branch": branch_name(repo, bundle),
         "links": [{"name": r.name, "repo": r.repo, "default": r.default, "systems": r.systems}
                   for r in catalog.load_domain(settings, domain).repositories],
-        "files": files, "warnings": bundle.warnings, "repo_error": repo_error, "repo_empty": repo_empty,
+        "files": files, "warnings": bundle.warnings + job_bundle.archive_notes(repo, bundle.adapter), "repo_error": repo_error, "repo_empty": repo_empty,
         "token_warning": token_warning,
         "publishable": bundle.publishable and not repo_empty and (tree is None or bool(writes)),
         "up_to_date": tree is not None and not writes,
@@ -193,7 +225,7 @@ def pr_body(bundle: job_bundle.Bundle, repo: DomainRepo, files: list[dict[str, A
 | File | Kind | Status |
 | --- | --- | --- |
 {rows}
-{_also_updated(files)}
+{_also_updated(files)}{_deploy_file_notes(files)}
 {_deploy_text(bundle, repo)}
 
 LUMEN checks the spec digest before it runs, so the spec that runs is the one approved here.
@@ -210,6 +242,13 @@ def _also_updated(files: list[dict[str, Any]]) -> str:
         return ""
     return ("\nAlso updated, because the spec file is shared and LUMEN checks every job's spec digest before it runs:\n\n"
             + "\n".join(notes) + "\n")
+
+
+def _deploy_file_notes(files: list[dict[str, Any]]) -> str:
+    """The repository's own deploy files this pull request changes, with why (D91, D93)."""
+    notes = [f"- `{f['path']}`: {f['note']}" for f in files
+             if f.get("note") and f["status"] in ("new", "changed") and f["kind"] in ("parameters", "buildspec", "workflow")]
+    return ("\nDeploy files brought up to date:\n\n" + "\n".join(notes) + "\n") if notes else ""
 
 
 def _deploy_text(bundle: job_bundle.Bundle, repo: DomainRepo) -> str:
@@ -246,6 +285,7 @@ def open_pull_request(settings: Settings, domain: str, obj: str, adapter: str | 
         base_sha = _base_sha(gh, repo)
         tree = gh.tree(repo.repo, base_sha)
         bundle.files.extend(refreshed_groups(gh, repo, tree, bundle, spec))
+        add_archive_parameter(gh, repo, tree, bundle)
         files = _compare(bundle, tree)
         writes = {f["path"]: f["content"] for f in files if f["status"] in ("new", "changed")}
         if not writes:
@@ -537,6 +577,7 @@ def group_preview(settings: Settings, domain: str, group: str, repo_name: str | 
         gh = domain_repos.client(settings)
         tree = gh.tree(repo.repo, _base_sha(gh, repo))
         bundle.files.extend(refreshed_member_jobs(settings, gh, repo, tree, bundle, bundle.member_specs))
+        add_archive_parameter(gh, repo, tree, bundle)
     except GitHubError as exc:
         repo_error, repo_empty = str(exc), isinstance(exc, RepoEmpty)
         _log.warning("Publish preview for run group %s.%s could not read %s: %s", domain, group, repo.repo, exc,
@@ -555,7 +596,8 @@ def group_preview(settings: Settings, domain: str, group: str, repo_name: str | 
                   for r in catalog.load_domain(settings, domain).repositories],
         "members": [{"object": m["object"], "system": m["system"], "version": m["spec"]["version"]}
                     for m in bundle.job["members"]],
-        "files": files, "warnings": _group_warnings(files, tree, bundle), "repo_error": repo_error,
+        "files": files, "warnings": _group_warnings(files, tree, bundle) + job_bundle.archive_notes(repo, bundle.adapter),
+        "repo_error": repo_error,
         "repo_empty": repo_empty, "token_warning": token_warning,
         "publishable": not repo_empty and (tree is None or bool(writes)), "up_to_date": tree is not None and not writes,
         "last": latest[-1] if latest else None,
@@ -593,7 +635,7 @@ def group_pr_body(bundle: job_bundle.GroupBundle, repo: DomainRepo, files: list[
 | File | Kind | Status |
 | --- | --- | --- |
 {rows}
-{_also_updated(files)}
+{_also_updated(files)}{_deploy_file_notes(files)}
 After merge the repository's deploy creates one Glue job, `<environment>-{stack}`, from \
 `{bundle.job['deploy']['template']}`. LUMEN checks the group's digest and every member's spec digest before it runs, \
 and every member keeps its own run, counts and log.
@@ -612,6 +654,7 @@ def open_group_pull_request(settings: Settings, domain: str, group: str, repo_na
         base_sha = _base_sha(gh, repo)
         tree = gh.tree(repo.repo, base_sha)
         bundle.files.extend(refreshed_member_jobs(settings, gh, repo, tree, bundle, bundle.member_specs))
+        add_archive_parameter(gh, repo, tree, bundle)
         files = _compare(bundle, tree)
         writes = {f["path"]: f["content"] for f in files if f["status"] in ("new", "changed")}
         if not writes:

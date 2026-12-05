@@ -1,6 +1,7 @@
 // The repositories a domain links (D84, D86), edited in New domain and Edit domain. One link is the default; a link
 // that lists source systems takes those systems' objects. PRISM only opens pull requests in them. Each link says how
-// its repository deploys after merge (D87): an AWS CodePipeline on the base branch, or GitHub Actions.
+// its repository deploys after merge (D87): an AWS CodePipeline on the base branch, or GitHub Actions. A link may
+// name where LUMEN archives loaded landing files (D93); the value lands in the repository's parameter file.
 import { useState } from "react";
 import { CheckCircle2, CircleDashed, GitBranch, Loader2, PlugZap, Plus, Trash2, XCircle } from "lucide-react";
 import { api, type DomainRepository, type RepoTestResult } from "@/api";
@@ -27,7 +28,33 @@ export const LINK_DEFAULTS: Omit<DomainRepository, "repo"> = {
   deploy: "codepipeline",
   include_workflow: true,
   include_checks: true,
+  archive_uri: "",
 };
+
+/** The first LUMEN release that moves loaded landing files to the archive location (D93). */
+export const ARCHIVE_SINCE = "0.1.1";
+
+function release(version: string | undefined): number[] {
+  const m = /^(\d+)\.(\d+)\.(\d+)/.exec((version ?? "").trim());
+  return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : [0, 0, 0];
+}
+
+/** True when the link's pinned LUMEN release archives landing files. */
+export function lumenArchives(version: string | undefined): boolean {
+  const [a, b, c] = release(version);
+  const [x, y, z] = release(ARCHIVE_SINCE);
+  return a !== x ? a > x : b !== y ? b > y : c >= z;
+}
+
+/** The hint under the archive location: what the value does, and whether the pinned LUMEN uses it yet. */
+export function archiveHint(link: RepoLink): string {
+  if ((link.deploy ?? "codepipeline") === "github_actions")
+    return "GitHub Actions takes it from the repository variable ARCHIVE_URI; set it there per environment";
+  const base = "Fills ArchiveUri in the repository's parameter file, where each environment keeps its own value. Empty = files stay in landing";
+  return lumenArchives(link.lumen_version)
+    ? base
+    : `${base}. LUMEN moves files from ${ARCHIVE_SINCE}; this link pins ${link.lumen_version || "no release"}`;
+}
 
 export const DEPLOY_MODES: { value: DomainRepository["deploy"]; label: string; hint: string }[] = [
   { value: "codepipeline", label: "AWS CodePipeline", hint: "A pipeline on the base branch runs PRISM's buildspec" },
@@ -191,6 +218,19 @@ export function RepoLinksEditor({
                     );
                   })}
                 </div>
+              </Field>
+              <Field label="Landing archive" hint={archiveHint(l)} className="md:col-span-2">
+                {(l.deploy ?? "codepipeline") === "codepipeline" ? (
+                  <Input
+                    aria-label={`Repository ${i + 1} landing archive`}
+                    className="font-mono"
+                    placeholder="s3://bucket/archive (optional)"
+                    value={l.archive_uri ?? ""}
+                    onChange={(e) => set(i, { archive_uri: e.target.value })}
+                  />
+                ) : (
+                  <Input value="Repository variable ARCHIVE_URI" disabled aria-label={`Repository ${i + 1} landing archive`} />
+                )}
               </Field>
               <Field label="Source systems" hint={l.default ? "The default also takes every system no other link lists" : "Objects of these systems publish here"} className="md:col-span-4">
                 <div className="flex flex-wrap gap-1.5 pt-1">

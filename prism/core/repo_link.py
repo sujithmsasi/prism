@@ -19,6 +19,15 @@ NAME = re.compile(r"^[a-z][a-z0-9_-]{0,39}$")
 PLACEHOLDERS = {"domain", "system", "object"}
 IAC_TARGETS = ("cloudformation",)  # one renderer per target in job_bundle; Terraform can join later (D86)
 DEPLOY_MODES = ("codepipeline", "github_actions")  # how the domain repository deploys after merge (D87)
+# An s3:// location: a bucket name (3 to 63 characters) and an optional prefix, no spaces or wildcards.
+S3_URI = re.compile(r"^s3://[a-z0-9][a-z0-9.-]{1,61}[a-z0-9](/[A-Za-z0-9!_.*'()/=+-]*)?$")
+ARCHIVE_SINCE = (0, 1, 1)  # the first LUMEN release that archives landing files (D93)
+
+
+def lumen_release(version: str) -> tuple[int, int, int]:
+    """The release number of a LUMEN version, for comparisons: 0.1.1-rc1 is (0, 1, 1)."""
+    m = re.match(r"^(\d+)\.(\d+)\.(\d+)", version or "")
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3))) if m else (0, 0, 0)
 
 
 class DomainRepo(BaseModel):
@@ -46,6 +55,18 @@ class DomainRepo(BaseModel):
     include_checks: bool = Field(
         default=True, description="Add the pull request checks (GitHub Actions, no AWS access) when the repository "
                                   "lacks them (D87)")
+    archive_uri: str = Field(
+        default="", description="Where LUMEN moves each landing file once it is loaded (D93): written as ArchiveUri "
+                                "into the repository's stack parameter file, where the domain team owns it per "
+                                "environment. Empty = files stay in landing")
+
+    @field_validator("archive_uri")
+    @classmethod
+    def _archive(cls, v: str) -> str:
+        v = v.strip().rstrip("/")
+        if v and (not S3_URI.match(v) or "*" in v or ".." in v.split("/")):
+            raise ValueError("the archive location is an s3:// location such as s3://bucket/archive")
+        return v
 
     @field_validator("repo")
     @classmethod
@@ -104,6 +125,10 @@ class DomainRepo(BaseModel):
         if v.startswith("/") or ".." in bare.split("/") or not re.fullmatch(r"[A-Za-z0-9._/-]+", bare):
             raise ValueError("paths are relative, without .. or spaces")
         return v
+
+    def archives(self) -> bool:
+        """True when the pinned LUMEN release moves landing files to the archive location (D93)."""
+        return lumen_release(self.lumen_version) >= ARCHIVE_SINCE
 
     def path(self, template: str, domain: str, system: str, obj: str) -> str:
         rel = template.format(domain=domain, system=system, object=obj)
