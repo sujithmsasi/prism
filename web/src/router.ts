@@ -12,6 +12,7 @@ export type Route =
   | { page: "settings"; section: string }
   | { page: "new-domain" }
   | { page: "activity"; kind: string | null }
+  | { page: "logs"; level: string | null; request: string | null; q: string | null }
   | { page: "models"; domain: string }
   | { page: "model"; domain: string; model: string }
   | { page: "run-groups"; domain: string }
@@ -24,6 +25,9 @@ export function parseRoute(hash: string): Route {
   const params = new URLSearchParams(query);
   if (parts[0] === "new-domain") return { page: "new-domain" };
   if (parts[0] === "activity") return { page: "activity", kind: params.get("kind") };
+  if (parts[0] === "logs") {
+    return { page: "logs", level: params.get("level"), request: params.get("request"), q: params.get("q") };
+  }
   if (parts[0] === "settings") return { page: "settings", section: parts[1] ?? "llm" };
   if (parts[0] === "domains" && parts[1] && parts[2] === "sources" && parts[3]) {
     return { page: "system", domain: parts[1], system: parts[3], tab: parts[4] ?? "objects", query: params };
@@ -56,6 +60,10 @@ export const href = {
   home: () => "#/",
   newDomain: () => "#/new-domain",
   activity: (kind?: string) => `#/activity${kind ? `?kind=${kind}` : ""}`,
+  logs: (params?: { level?: string | null; request?: string | null; q?: string | null }) => {
+    const q = new URLSearchParams(Object.entries(params ?? {}).filter(([, v]) => v) as [string, string][]).toString();
+    return `#/logs${q ? `?${q}` : ""}`;
+  },
   domain: (d: string) => `#/domains/${d}`,
   system: (d: string, s: string, tab = "objects", params?: Record<string, string>) => {
     const q = new URLSearchParams(Object.entries(params ?? {}).filter(([, v]) => v)).toString();

@@ -276,9 +276,14 @@ def cmd_serve(args, settings: Settings) -> int:
 
     from prism.api.app import create_app
 
+    from prism.core import app_log
+
     args.host, args.port = serve_address(args, settings)
     dist = settings.root / "web" / "dist" / "index.html"
+    log_cfg = app_log.setup(settings, console=True)
     print(f"PRISM UI and API on http://{args.host}:{args.port}")
+    print(f"App log: {log_cfg['dir'] / 'prism.log'} at {log_cfg['level']} ({log_cfg['source']}); "
+          f"live in the UI under App logs")
     if not dist.exists():
         print("web/dist not built: the API runs, the UI does not. Build it with: cd web; npm install; npm run build")
     uvicorn.run(create_app(settings), host=args.host, port=args.port, log_level="warning")
@@ -358,6 +363,10 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     settings = load_settings(config_file=args.config)
+    if args.func is not cmd_serve:  # serve sets up its own app log, with the console (D89)
+        from prism.core import app_log
+
+        app_log.setup(settings, console=False, file_name="prism-cli.log")
     system_renames.migrate(settings)  # once: local data of the renamed seeded systems (D57)
     root = str(settings.root)
     if root not in sys.path:

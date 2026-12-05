@@ -331,6 +331,23 @@ def test_group_publish_opens_one_pull_request(settings, fake):
     assert again["up_to_date"] and not again["publishable"]
 
 
+def test_group_publish_into_an_empty_repository(settings, monkeypatch, tmp_path):
+    from prism.core import domain_repos
+
+    gh = FakeGitHub(empty=True)
+    monkeypatch.setattr(domain_repos, "client", lambda s: gh)
+    _published_group(settings)
+    preview = domain_publish.group_preview(settings, DOMAIN, "daily_small")
+    assert preview["repo_empty"] and not preview["publishable"] and "is empty" in preview["repo_error"]
+    with pytest.raises(domain_publish.PublishError, match="is empty"):
+        domain_publish.open_group_pull_request(settings, DOMAIN, "daily_small")
+    client = TestClient(create_app(settings, web_dist=tmp_path / "no-dist"))
+    res = client.post(f"/api/domains/{DOMAIN}/run-groups/daily_small/domain-repo/initialize", json={})
+    assert res.status_code == 200 and res.json()["branch"] == "main"
+    assert domain_publish.group_preview(settings, DOMAIN, "daily_small")["publishable"]
+    assert domain_publish.open_group_pull_request(settings, DOMAIN, "daily_small")["publish"]["number"] == 1
+
+
 def test_group_needs_a_published_version_and_one_repository(settings, fake):
     link(settings, {**REPO, "name": "main", "default": True},
          {"repo": "example-org/aps-aws", "name": "aps", "systems": ["aps"]})

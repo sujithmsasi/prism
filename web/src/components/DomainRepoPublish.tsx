@@ -8,6 +8,7 @@ import {
   CloudUpload,
   ExternalLink,
   FileCode2,
+  GitCommitHorizontal,
   GitPullRequest,
   GitPullRequestArrow,
   Loader2,
@@ -232,7 +233,8 @@ export function PublishDialog({
   const [link, setLink] = useState<string>("");
   const [shown, setShown] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  const [initialized, setInitialized] = useState<string | null>(null);
   const [opened, setOpened] = useState<{ number: number; url: string | null } | null>(null);
   const preview = useQuery({
     queryKey: ["domain-repo-preview", domain, object ?? `group:${group}`, adapter, link],
@@ -260,7 +262,24 @@ export function PublishDialog({
       qc.setQueryData(group ? ["group-domain-repo-status", domain, group] : ["domain-repo-status", domain, object], res.status);
       setOpened({ number: res.publish.number, url: res.publish.url });
     } catch (e) {
-      setError(e instanceof Error ? e.message.replace(/^\d+: /, "") : String(e));
+      setError(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // An empty repository has no base branch to open a pull request into: give it a README.md first (D89).
+  const initialize = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const res = group
+        ? await api.initializeGroupDomainRepo(domain, group, link || null)
+        : await api.initializeDomainRepo(domain, object as string, link || null);
+      setInitialized(`${res.repo} now has a first commit on ${res.branch}.`);
+      await preview.refetch();
+    } catch (e) {
+      setError(e);
     } finally {
       setBusy(false);
     }
@@ -362,9 +381,33 @@ export function PublishDialog({
                   {w}
                 </Callout>
               ))}
-              {p.repo_error && (
+              {p.token_warning && (
+                <Callout tone="warn" icon={<XCircle />} title="GitHub will refuse this commit">
+                  {p.token_warning}.
+                </Callout>
+              )}
+              {p.repo_error && p.repo_empty && (
+                <Callout
+                  tone="warn"
+                  icon={<XCircle />}
+                  title="The repository is empty"
+                  action={
+                    <Button size="sm" onClick={initialize} disabled={busy}>
+                      {busy ? <Loader2 className="animate-spin" /> : <GitCommitHorizontal />} Create first commit
+                    </Button>
+                  }
+                >
+                  {p.repo_error}.
+                </Callout>
+              )}
+              {p.repo_error && !p.repo_empty && (
                 <Callout tone="warn" icon={<XCircle />} title="Could not compare with the repository">
                   {p.repo_error}. The files below are what PRISM would write.
+                </Callout>
+              )}
+              {initialized && !p.repo_empty && (
+                <Callout tone="good" icon={<CheckCircle2 />} title="First commit created">
+                  {initialized} Open the pull request when ready.
                 </Callout>
               )}
               {p.up_to_date && (
@@ -390,7 +433,7 @@ export function PublishDialog({
                   The domain team reviews and merges it; the repository's pipeline then deploys the job. This page follows its state.
                 </Callout>
               )}
-              <ErrorState error={error} />
+              <ErrorState error={error} stripStatus />
 
               <div className="grid min-h-[22rem] grid-cols-1 gap-4 md:grid-cols-[18rem_1fr]">
                 <ul className="space-y-1" aria-label="Files">

@@ -2,17 +2,24 @@
 
 from __future__ import annotations
 
+import json
+import logging
+import time
+from contextlib import asynccontextmanager
 from datetime import date
 from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi.exception_handlers import http_exception_handler
 from fastapi.responses import FileResponse, JSONResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError
 
 from prism.core import (
     activity,
+    app_log,
     auth,
     aws_profiles,
     catalog,
@@ -95,6 +102,17 @@ class TokenSave(BaseModel):
 class DomainPublish(BaseModel):
     adapter: str | None = None  # empty: the routing rules choose (D86)
     link: str | None = None  # empty: the domain's link for the object's source system, else its default
+
+
+class LogLevelSave(BaseModel):
+    level: str | None = None  # empty goes back to config.yaml (D89)
+
+
+class ClientLog(BaseModel):
+    level: str = "ERROR"
+    message: str
+    detail: str | None = None  # a stack trace or the failed call
+    url: str | None = None
 
 
 class SsoLogin(BaseModel):
@@ -206,10 +224,26 @@ def _not_found(exc: catalog.NotFound) -> HTTPException:
     return HTTPException(status_code=404, detail=str(exc))
 
 
+_http_log = logging.getLogger("prism.http")
+# Polled every second or two by open pages: logged at DEBUG so INFO shows what people did, not the polling.
+_QUIET = ("/api/logs", "/api/run-logs/", "/api/health", "/api/settings/llm/status", "/api/settings/llm/sso-login/",
+          "/api/auth/me")
+
+
+def _quiet(path: str) -> bool:
+    return not path.startswith("/api/") or path.startswith(_QUIET) or path.endswith("/domain-repo/status")
+
+
+@asynccontextmanager
+async def _lifespan(app: FastAPI):
+    app_log.attach_server_loggers()  # the web server set up its own loggers after create_app
+    yield
+
+
 def create_app(settings: Settings | None = None, web_dist: Path | None = None) -> FastAPI:
     settings = settings or load_settings()
     system_renames.migrate(settings)  # once: local data of the renamed seeded systems (D57)
-    app = FastAPI(title="PRISM", version="0.1.0")
+    app = FastAPI(title="PRISM", version="0.1.0", lifespan=_lifespan)
 
     def obj(domain: str, name: str):
         try:
@@ -233,6 +267,82 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
             return await call_next(request)
         finally:
             auth.current_user.reset(token)
+
+    # App log (D89): every request gets an id (X-Request-ID), is logged with its status and time, and an error
+    # that escapes a route is logged with its traceback and answered with the id, so it can be found on the Logs page.
+    @app.middleware("http")
+    async def request_log(request: Request, call_next):
+        rid = app_log.new_request_id(request.headers.get("x-request-id"))
+        token = app_log.request_id.set(rid)
+        started = time.perf_counter()
+        method, path = request.method, request.url.path
+        try:
+            try:
+                response = await call_next(request)
+            except Exception as exc:  # noqa: BLE001 - logged with its traceback, answered as a 500
+                _http_log.error("%s %s failed: %s: %s", method, path, type(exc).__name__, exc, exc_info=True)
+                response = JSONResponse({"detail": f"Internal error: {type(exc).__name__}: {exc}", "request_id": rid},
+                                        status_code=500)
+            ms = (time.perf_counter() - started) * 1000
+            status = response.status_code
+            level = logging.ERROR if status >= 500 else logging.WARNING if status >= 400 else logging.INFO
+            if level == logging.INFO and _quiet(path):
+                level = logging.DEBUG
+            _http_log.log(level, "%s %s -> %s in %.0f ms", method, path, status, ms)
+            response.headers["X-Request-ID"] = rid
+            return response
+        finally:
+            app_log.request_id.reset(token)
+
+    @app.exception_handler(StarletteHTTPException)
+    async def logged_http_error(request: Request, exc: StarletteHTTPException):
+        """Log why a request was refused, with the core error's traceback behind it, and give the id back."""
+        cause = exc.__cause__
+        level = logging.ERROR if exc.status_code >= 500 else logging.WARNING
+        if exc.status_code in (401, 404) and cause is None:
+            level = logging.INFO
+        _http_log.log(level, "%s %s refused (%s): %s", request.method, request.url.path, exc.status_code, exc.detail,
+                      exc_info=(type(cause), cause, cause.__traceback__) if cause is not None else None)
+        response = await http_exception_handler(request, exc)
+        rid = app_log.request_id.get()
+        if rid and isinstance(response, JSONResponse) and exc.status_code >= 400:
+            body = json.loads(response.body)
+            if isinstance(body, dict):
+                body["request_id"] = rid
+                response = JSONResponse(body, status_code=exc.status_code, headers=dict(exc.headers or {}))
+        return response
+
+    @app.get("/api/logs")
+    def logs(after: int = 0, level: str = "DEBUG", q: str | None = None, request_id: str | None = None,
+             logger: str | None = None, limit: int = 500) -> dict[str, Any]:
+        return {**app_log.tail(after, level, q, request_id, logger, limit), "server_level":
+                logging.getLevelName(logging.getLogger("prism").level)}
+
+    @app.get("/api/logs/download")
+    def download_log() -> FileResponse:
+        path = app_log.log_file(settings)
+        if path is None:
+            raise HTTPException(status_code=404, detail="No log file yet")
+        return FileResponse(path, media_type="text/plain", filename=path.name)
+
+    @app.post("/api/logs/client")
+    def client_log(req: ClientLog) -> dict[str, Any]:
+        return {"logged": app_log.client_event(req.level, req.message, req.detail, req.url)}
+
+    @app.get("/api/settings/logging")
+    def logging_settings() -> dict[str, Any]:
+        return app_log.view(settings)
+
+    @app.put("/api/settings/logging")
+    def save_logging_settings(request: Request, req: LogLevelSave) -> dict[str, Any]:
+        if not settings_store.is_local_client(request.client.host if request.client else None):
+            raise HTTPException(status_code=403, detail="Settings can only be changed from this machine")
+        if not settings_store.ui_editable(settings):
+            raise HTTPException(status_code=403, detail="Settings are read-only here (settings.ui_editable: false)")
+        try:
+            return app_log.set_level(settings, req.level)
+        except app_log.LoggingSettingsError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     @app.get("/api/auth/config")
     def auth_config() -> dict[str, Any]:
@@ -516,6 +626,10 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
     @app.post("/api/objects/{domain}/{name}/domain-repo/publish")
     def domain_repo_publish(domain: str, name: str, req: DomainPublish) -> dict[str, Any]:
         return publish_call(domain_publish.open_pull_request, domain, name, req.adapter, req.link)
+
+    @app.post("/api/objects/{domain}/{name}/domain-repo/initialize")
+    def domain_repo_initialize(domain: str, name: str, req: DomainPublish) -> dict[str, Any]:
+        return publish_call(domain_publish.initialize_repo, domain, name, req.link)
 
     @app.get("/api/objects/{domain}/{name}/domain-repo/status")
     def domain_repo_status(domain: str, name: str) -> dict[str, Any]:
@@ -833,6 +947,10 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
     @app.post("/api/domains/{domain}/run-groups/{group}/domain-repo/publish")
     def run_group_repo_publish(domain: str, group: str, req: DomainPublish) -> dict[str, Any]:
         return group_call(domain_publish.open_group_pull_request, domain, group, req.link)
+
+    @app.post("/api/domains/{domain}/run-groups/{group}/domain-repo/initialize")
+    def run_group_repo_initialize(domain: str, group: str, req: DomainPublish) -> dict[str, Any]:
+        return group_call(domain_publish.initialize_group_repo, domain, group, req.link)
 
     @app.get("/api/domains/{domain}/run-groups/{group}/domain-repo/status")
     def run_group_repo_status(domain: str, group: str) -> dict[str, Any]:

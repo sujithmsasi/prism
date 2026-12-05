@@ -160,6 +160,49 @@ describe("Publish to domain repo", () => {
     expect(posted[0]).toContain("/api/objects/finance_accounting/adyen_settlement_detail/domain-repo/publish");
   });
 
+  it("offers Create first commit for an empty repository, then refreshes", async () => {
+    let empty = true;
+    const posted: string[] = [];
+    mockFetch((url, init) => {
+      if (init?.method === "POST") {
+        posted.push(url);
+        empty = false;
+        return { commit: "c1", repo: "example-org/fin-aws", branch: "main" };
+      }
+      return empty
+        ? { ...preview, repo_empty: true, publishable: false, repo_error: "example-org/fin-aws is empty: it has no commits yet" }
+        : preview;
+    });
+    wrap(<PublishDialog domain="finance_accounting" object="adyen_settlement_detail" onClose={() => {}} />);
+    expect(await screen.findByText("The repository is empty")).toBeTruthy();
+    expect((screen.getByRole("button", { name: /Open pull request/ }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: /Create first commit/ }));
+    expect(await screen.findByText("First commit created")).toBeTruthy();
+    expect(posted[0]).toContain("/domain-repo/initialize");
+    expect((screen.getByRole("button", { name: /Open pull request/ }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("warns before publishing when the token lacks the workflow scope", async () => {
+    mockFetch(() => ({ ...preview, token_warning: "the classic token lacks the workflow scope (its scopes: repo)" }));
+    wrap(<PublishDialog domain="finance_accounting" object="adyen_settlement_detail" onClose={() => {}} />);
+    expect(await screen.findByText("GitHub will refuse this commit")).toBeTruthy();
+    expect(screen.getByText(/lacks the workflow scope/)).toBeTruthy();
+  });
+
+  it("links a refused publish to its request in App logs", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, init) =>
+      init?.method === "POST"
+        ? new Response(JSON.stringify({ detail: "GitHub refused to write to example-org/fin-aws", request_id: "r123" }), { status: 409 })
+        : new Response(JSON.stringify(preview), { status: 200 }),
+    );
+    wrap(<PublishDialog domain="finance_accounting" object="adyen_settlement_detail" onClose={() => {}} />);
+    expect(await screen.findByText(preview.branch)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /Open pull request/ }));
+    expect(await screen.findByText(/GitHub refused to write to example-org\/fin-aws/)).toBeTruthy();
+    const link = screen.getByText(/Request r123/).closest("a") as HTMLAnchorElement;
+    expect(link.getAttribute("href")).toBe("#/logs?request=r123");
+  });
+
   it("blocks publishing when the engine has no template", async () => {
     mockFetch(() => ({ ...preview, adapter: "emr_serverless_spark", publishable: false, warnings: ["No template yet"] }));
     wrap(<PublishDialog domain="finance_accounting" object="adyen_settlement_detail" onClose={() => {}} />);

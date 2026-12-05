@@ -15,6 +15,7 @@ import {
   Menu,
   Moon,
   Plus,
+  ScrollText,
   Search,
   Settings,
   Sparkles,
@@ -191,6 +192,9 @@ function Sidebar({ route, activeSystem, onNavigate }: { route: Route; activeSyst
           </NavItem>
           <NavItem href={href.activity()} icon={<History />} active={route.page === "activity"}>
             Activity log
+          </NavItem>
+          <NavItem href={href.logs()} icon={<ScrollText />} active={route.page === "logs"}>
+            App logs
           </NavItem>
         </div>
         <div>

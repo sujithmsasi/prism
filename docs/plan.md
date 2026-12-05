@@ -278,6 +278,18 @@ Built for the end-to-end demo. Full design in `docs/domain-repo-publish.md`.
 
 Next: the demo domain repository and AWS dev account, LUMEN's first release, then the GitHub App of D83.
 
+## LUMEN capability catalogue (D90)
+Design only. Full design in `docs/lumen-capability-catalogue.md`.
+
+- **PRISM never calls LUMEN.** Each domain repository link pins a LUMEN release, which goes into `prism.lock` and every job config.
+- **Every LUMEN release publishes a manifest**, `lumen-release.json` (`lumen-release/v1`), next to its wheel in S3 or CodeArtifact: version, release notes, the spec schema versions it reads, and its runners, load patterns and source types, each with a JSON Schema for its options.
+- **PRISM reads the manifest of the pinned release** to fill the engine, adapter, load pattern and source type choices; to render option forms from the schemas, so a new LUMEN adapter appears in the spec editor with no PRISM code change; to list releases on the domain link; to block Publish when a spec needs a capability the pinned release lacks, naming the release that has it; and to show "new in X" upgrade hints.
+- **Spec schema versions**: new spec features bump `prism-spec`'s minor, a spec needs only the highest version among the features it uses, and LUMEN declares the versions it reads.
+- **Fetched and cached**: index on a TTL, manifests cached for good once their digest matches; offline, the cache, then a bundled manifest that the demo and tests use and every screen labels.
+- **Fits the existing design**: routing rules stay in config and skip adapters the pinned release lacks; runner limits are ceilings for size classes; the pull request check compares the job config's needs with the manifest inside the installed LUMEN (`PRISM-BUNDLE-03`); capability checks and upgrades go to IRIS as evidence.
+
+Steps: 1 bundled catalogue replaces the hard-coded lists, no behaviour change; 2 Settings > LUMEN releases and the release list on the link; 3 Publish gate and job config fields; 4 option forms and `options` in the spec (needs `jsonschema`, to approve); 5 upgrade hints and the Upgrade LUMEN pull request; 6 templates published by LUMEN for new runners.
+
 ## Moving to another organisation's repo
 1. Run `make scrub` and fix everything it reports.
 2. Copy only the final code, not the history: `git archive --format=tar HEAD | tar -x -C ../prism-import`
@@ -300,3 +312,4 @@ Next: the demo domain repository and AWS dev account, LUMEN's first release, the
 | Publish to domain repo | Domain links with CloudFormation per job (D86); CodePipeline deploy by default, PR checks in GitHub Actions (D87); PAT for the demo, the GitHub App of D83 later |
 | Runtime and run groups | Design in `docs/runtime-and-run-groups.md` (D79 to D81), partly replaced by D83; run groups built (D91) |
 | AWS integration | `docs/aws-integration.md` (D83): PRISM opens domain PRs, LUMEN is a library, IRIS gates releases; control service and Control-M are future state |
+| LUMEN capabilities | Read from each release's `lumen-release.json`, bundled manifest offline (D90, `docs/lumen-capability-catalogue.md`); store S3 or CodeArtifact to confirm |
