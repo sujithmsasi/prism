@@ -1,0 +1,461 @@
+# Complex master workflows (D94)
+
+Design only. How PRISM should author master jobs that today are one long hand-written Spark script with many steps, and the workflows that chain several such jobs together. It builds on the Models page (D50 to D52), run groups (D80, D91), the runtime split (D79 to D81), the AWS integration (D83), domain publish (D86, D87, D92) and the LUMEN capability catalogue (D90).
+
+The rule stays the same as everywhere else: **PRISM authors, tests and publishes; LUMEN runs; each domain's orchestrator schedules** (per domain now, Control-M in the future state). Nothing in this design makes PRISM run anything in AWS.
+
+## The short answer
+
+There are two levels, and PRISM needs both:
+
+1. **A multi-step model** (inside one job). A master table is usually built from many inputs through a chain of intermediate results: latest row per key, a pivot, a few aggregates, a big join, a final projection, then a load. PRISM expresses that as a model spec with `build.mode: steps`: a small graph of **named steps**, each a typed step (latest per key, join, derive, pivot, aggregate) or a plain SQL `SELECT`, over the inputs and earlier steps. The load is declared, not coded: key, history, change detection, what to do with no rows. LUMEN runs all steps of one model in **one engine session** as temporary views, the way the hand-written job does, so nothing extra is written between steps unless a step asks for a checkpoint.
+2. **A workflow** (across jobs). A workflow spec chains object loads, run groups, models, waits for inputs, control gates, branches, notifications and existing jobs not built in PRISM, with dependencies between them. PRISM publishes it as one job config, `prism-workflow/v1`, and renders it for the domain's orchestrator: an AWS Step Functions state machine per domain for now (to confirm), Control-M Jobs-as-Code in the future state, from the same neutral plan.
+
+Parameters, branching and restart are designed into both levels, with a small expression language instead of Python, so every condition can be checked in PRISM, shown in the UI and rendered for any orchestrator.
+
+## What the scanned job shows
+
+The person shared a scan of a real master job (a Glue PySpark script of about 730 lines). Its names, tables and systems stay out of this repository; the pattern is what matters. In generic terms:
+
+- **Purpose**: one row per account (a household-like grouping of parties), with the primary party's details, tenure, counts of service activity in the current term, bookings in the current term, and the products held by product line.
+- **Inputs**: about a dozen tables, almost all of them other domains' master tables, one read from a second catalog in another account.
+- **Steps**, all as Spark SQL into temporary views in one session:
+  1. A large `SELECT DISTINCT` over the primary party table (latest row per key by `ROW_NUMBER()`), with about ten `LEFT JOIN`s to sub-queries. The sub-queries filter by status, parse a composite reference into its key parts with `regexp_extract`, `SUBSTR` and zero padding, and join on casted keys (`CAST(... AS INT)`, `AS DECIMAL`) and on **date ranges** (`event_date BETWEEN term_start AND term_end`). `CASE` expressions by product line turn product rows into status and policy-number columns per line.
+  2. A separate aggregate: counted service events per party in the current term.
+  3. An aggregate per account: `SUM(CASE WHEN role = primary ...)`, `MAX(CASE ...)` for the primary party's values, and `CONCAT_WS(',', COLLECT_SET(...))` lists of all parties' active products.
+  4. A join of the latest history row per primary party (`ROW_NUMBER()` by update time, plus a "latest" flag) with that aggregate.
+  5. A final projection of about 60 columns, with one cleanup expression.
+  6. Change detection: an MD5 hash over all columns, then an anti-join against the hashes already in the target, so only new or changed rows go on.
+  7. Audit columns: processed flags set to `N`, insert and update timestamps in a local time zone, the run id as inserted and updated by, and load timestamps in UTC; then `dropDuplicates()`.
+  8. **Load only when there are rows**: if the target exists, an Iceberg `MERGE` on the trimmed business key that updates every column except the key and the insert columns, and inserts the rest; otherwise `CREATE TABLE ... AS SELECT` with table properties (target file size, snapshot age) and a partition column.
+  9. The header also says the job sets a "daily processed" flag on the master table for downstream jobs and writes a log row to an audit table. Those steps are not in the scanned pages, so this design only assumes they exist.
+- **Configuration in the code**: the account id, the warehouse bucket, catalog names and the region are literals, and a block of commented lines swaps in pre-production table names.
+- **Errors**: every function re-raises; a failure anywhere reruns the whole job from the start.
+
+Things PRISM should catch in a job like this, which a reviewer of a 700-line script easily misses:
+
+| In the script | Risk | What PRISM does |
+| --- | --- | --- |
+| A join whose key conditions are commented out, leaving only one id | Fan-out: one account matches many products, and `DISTINCT` or `dropDuplicates()` hides it | Step preview reports matched, unmatched and fan-out rows per join (as D51 does today) and the `key_unique` test fails the run before the load |
+| Joins on `CAST(a AS INT) = CAST(b AS INT)` and string keys padded by hand | Silent mismatches, slow joins | Preview flags joins between different types; the agent suggests conforming the key once in a base model |
+| Account id, bucket, catalog names, pre-prod swaps in code | Wrong environment, secrets near code | Inputs name catalog objects; physical names come from the job config and stack parameters per environment (D86) |
+| Audit times in a local time zone | Breaks the UTC standard (CLAUDE.md) | Standard audit columns in UTC; a local business date is a built-in parameter when the business needs it |
+| Hash over every column built by hand | Columns added later change every hash; types render differently | LUMEN's record hash (LUMEN brief 7.3) over the business columns, the same everywhere |
+| No tests or controls | Bad data reaches consumers | Generated tests, business rules and SQL controls (D50, D63) run before the load commits |
+| Whole job reruns on failure | Long reruns, no partial progress | Restart from the failed node; optional checkpoints inside a model |
+| Personal data in the output (names, contact details, dates of birth) | Exposure without review | Output columns inherit classification from their inputs by lineage; a classified column needs the steward's sign-off (D82) |
+
+## Level 1: the multi-step model
+
+### Step types
+
+Each step has a `name` (its view name), a `type`, and a body. It reads inputs (by alias) and earlier steps (by name); the graph must be acyclic and every step must be used by the output. The step types cover everything the scan does, and each has a form in the UI and compiles to one `SELECT`:
+
+| Type | What it does | Where the scan uses it |
+| --- | --- | --- |
+| `latest_per_key` | Keep one row per `partition_by`, first by `order_by`, with an optional filter | Latest party row by term end; latest history row by update time |
+| `derive` | Add or replace columns with SQL expressions, and filter rows | Parse a composite reference into key parts; zero-pad codes; status filters |
+| `join` | A primary and joined inputs or steps, with key pairs (expressions allowed), join type, and an optional `within` range (`column` between `from` and `to`) | The ten left joins; the term-window joins |
+| `pivot` | Turn rows into columns: one set of measures per listed value of a column | Status and policy number per product line |
+| `aggregate` | Group by columns, with measures; a measure can have its own `where` (conditional aggregate) and `list_distinct` | Counted events per party; primary-only `SUM`/`MAX`; lists of active products |
+| `union` | Stack steps with the same columns | (not in the scan; common in masters) |
+| `sql` | Any single `SELECT` over inputs and earlier steps | Any step a form cannot express |
+
+The output step is named in `build.output`. Its columns become the model's columns, as today.
+
+A typed step is better than SQL wherever it fits: the form checks the columns as you type, the agent edits it safely, the preview can say which join fans out, and column lineage is exact. A `sql` step is always allowed, so nothing is ever blocked by a missing form. Step types come from the LUMEN release the domain pins (`step_types` in `lumen-release/v1`, D90), so a release that adds one makes it appear in the palette with no PRISM change; the seven above are the first release's set.
+
+### Inputs and how they are read
+
+Inputs stay as in D50 (catalog objects or other models, each with an alias), with three additions:
+
+- `read`: `current` (latest row per key; `is_current` on an SCD2 datalake table; the default, as D51 does locally), `history` (every version, for point-in-time joins), or `changes` (only rows changed since this model last ran, from the Iceberg snapshot the model processed last, as in "Incremental reads by Iceberg snapshot id" in `docs/run-control-and-controls.md`).
+- `filter`: an optional SQL condition applied at read time.
+- `catalog`: optional, a logical catalog name for an input that lives in another catalog or account (the scan reads one table that way). The domain's configuration maps the name to a real catalog per environment; the spec never holds an account id.
+
+### Parameters
+
+- **Built in**, provided by LUMEN on every run: `business_date`, `run_id`, `interval_start`, `interval_end`, `business_date_local` (the business date in the domain's time zone from config), and calendar facts from the domain's business calendar (`is_month_end`, `is_business_day`).
+- **Declared** in the spec under `params`, each with a name, type (`string`, `integer`, `decimal`, `date`, `boolean`), default and description; a workflow or a run can override them.
+- In SQL they are written `:name` and **bound by the engine** (DuckDB and Spark SQL both bind named parameters), never pasted into the SQL text.
+- Environment values (catalogs, locations, accounts, regions) are **not** parameters: they come from the job config's `settings` and the stack parameters, as for every published job (D86).
+
+### The load, declared
+
+```yaml
+key: [account_id]
+history: scd1            # scd1 | scd2
+load:
+  pattern: merge         # merge | full | append
+  change_detection: record_hash
+  when_no_rows: skip     # skip | succeed_empty | fail
+  delete_missing: false  # true: keys no longer produced are closed (scd2) or deleted (scd1)
+table:
+  partition_by: [region_code]
+  options: {}            # table properties beyond the layer's standard, checked against the LUMEN release's schema
+```
+
+That replaces, in the scan: the table-exists check, the create-table-as-select with its properties, the hash and anti-join, the `MERGE` that leaves the key and insert columns alone (`created_ts` is kept, `updated_ts` set, D51), the audit columns, and the "only when rows were produced" branch. Table properties such as target file size and snapshot age are a per-layer standard in config, and snapshot expiry is LUMEN's maintenance job, not each model's.
+
+Two steps of the scan are deliberately **not** carried over as is:
+
+- **Processed flags for downstream jobs.** Downstream jobs learn what is new from readiness and watermarks (the control service, D83) and from snapshot-based `read: changes`. For a legacy consumer that still reads the flag, a model can declare `post_actions: [{type: set_flag, column: processed_ind, value: "Y", rows: written_this_run}]`, which LUMEN applies in the same commit; it is marked as legacy in the UI.
+- **The audit table.** Every run already writes a run record with per-step row counts and timings, control results and `iris-evidence/v1` events. A domain that needs the old audit table reads it from those.
+
+### An example, in generic terms
+
+A master of accounts, close to the scanned job's shape, in a made-up domain:
+
+```yaml
+spec_version: 1
+domain: customer
+model: account_profile
+layer: master
+description: One row per account with the primary party's details, activity counts in the current term, and contracts held by product line.
+owner: domain owner
+inputs:
+  - {ref: account_party, alias: party, kind: model}                 # parties per account, with role and term dates
+  - {ref: party_history, alias: hist, kind: model}
+  - {ref: service_case, alias: cases, kind: object, filter: "status = 'CLOSED'"}
+  - {ref: booking, alias: bookings, kind: object}
+  - {ref: contract, alias: contracts, kind: model, catalog: partner}  # lives in another catalog
+params:
+  - {name: primary_role, type: string, default: "PRIMARY", description: Role code of the primary party}
+build:
+  mode: steps
+  output: profile
+  steps:
+    - name: party_term
+      type: latest_per_key
+      from: party
+      partition_by: [account_id, party_id, role]
+      order_by: ["term_end_date DESC"]
+
+    - name: cases_keyed
+      type: derive
+      from: cases
+      columns:
+        - {name: account_id, expr: "regexp_extract(case_ref, '^([^-]+)', 1)"}
+        - {name: party_id, expr: "regexp_extract(case_ref, '-(.*)-', 1)"}
+
+    - name: contracts_by_line
+      type: pivot
+      from: contracts
+      group_by: [party_id]
+      pivot_column: product_line
+      values: {LINE_A: line_a, LINE_B: line_b}
+      measures:
+        - {name: status, expr: "MAX(contract_status)"}
+        - {name: contract_id, expr: "MAX(contract_id)"}
+
+    - name: party_activity
+      type: join
+      primary: party_term
+      joins:
+        - input: cases_keyed
+          how: left
+          on: [{left: party_term.account_id, right: account_id}, {left: party_term.party_id, right: party_id}]
+          within: {column: cases_keyed.closed_date, from: party_term.term_start_date, to: party_term.term_end_date}
+        - input: contracts_by_line
+          how: left
+          on: [{left: party_term.party_id, right: party_id}]
+      columns:
+        - {name: account_id, expr: party_term.account_id}
+        - {name: party_id, expr: party_term.party_id}
+        - {name: role, expr: party_term.role}
+        - {name: case_id, expr: cases_keyed.case_id}
+        - {name: line_a_status, expr: contracts_by_line.line_a_status}
+        - {name: line_a_contract_id, expr: contracts_by_line.line_a_contract_id}
+
+    - name: account_rollup
+      type: aggregate
+      from: party_activity
+      group_by: [account_id]
+      measures:
+        - {name: primary_cases_term, expr: "COUNT(DISTINCT case_id)", where: "role = :primary_role"}
+        - {name: all_parties_cases_term, expr: "COUNT(DISTINCT case_id)"}
+        - {name: primary_line_a_status, expr: "MAX(line_a_status)", where: "role = :primary_role"}
+        - {name: active_line_a_contracts, list_distinct: line_a_contract_id, where: "line_a_status = 'ACTIVE'"}
+
+    - name: profile
+      type: sql
+      sql: |
+        SELECT h.account_id, h.party_id AS primary_party_id, h.region_code, h.join_year,
+               r.primary_cases_term, r.all_parties_cases_term,
+               r.primary_line_a_status, r.active_line_a_contracts
+        FROM (SELECT * FROM hist WHERE role = :primary_role) h
+        LEFT JOIN account_rollup r ON r.account_id = h.account_id
+key: [account_id]
+history: scd1
+load: {pattern: merge, change_detection: record_hash, when_no_rows: skip}
+table: {partition_by: [region_code]}
+tests:
+  generated: [key_unique, key_not_null, row_counts]
+  business:
+    - {name: cases_not_negative, rule: "primary_cases_term >= 0", status: active}
+controls:
+  - name: every_account_profiled
+    type: sql
+    severity: warn
+    sql: |
+      SELECT a.account_id FROM account_party a
+      LEFT JOIN master.account_profile p USING (account_id)
+      WHERE p.account_id IS NULL
+```
+
+`list_distinct` compiles to `array_join(array_sort(collect_set(...)), ',')` on Spark and `string_agg(DISTINCT ..., ',' ORDER BY ...)` on DuckDB; sorting makes the list (and so the record hash) stable from run to run, which the scan's unsorted `COLLECT_SET` is not.
+
+### Branching and restart inside a model
+
+- **Branching** inside a model is limited on purpose: `when_no_rows` on the load, and `when` on a step (`when: ":full_refresh"` or `when: "calendar.is_month_end"`), where a skipped step yields an empty view with its columns. Anything bigger is a workflow branch, where it is visible.
+- **Restart**: by default a failed model reruns from its first step, which is cheapest when steps are views. A step marked `checkpoint: true` is written to a work table (`_work.<model>__<step>`, tagged with the run id, the spec digest and the input snapshot ids) and a rerun for the same run picks up from the last checkpoint whose tags still match. Work tables are dropped after success or after a retention period from config. The preview suggests checkpoints for steps that dominate the run time, from run history.
+- **The load is one Iceberg commit** (one `MERGE`, plus any `post_actions`), with a restore point tagged before it (D82). A rerun after a commit is harmless: with `record_hash` an unchanged row is not touched again.
+
+## Level 2: the workflow
+
+### What a workflow is
+
+A workflow is a named graph of **nodes** in one domain, triggered as a unit. It is the master-level counterpart of a run group: a run group clubs small independent loads into one execution (D80); a workflow orders different kinds of work with dependencies, conditions and waits. A run group can be a node of a workflow; run groups do not change.
+
+| Node type | What it runs | Published as |
+| --- | --- | --- |
+| `object` | One object's load | Its `prism-job/v1` job config (D86) |
+| `run_group` | A run group | Its `prism-run-group/v1` job config (D91) |
+| `model` | A model (multi-step or not) | A `prism-model/v1` job config (new, below) |
+| `wait` | Waits until an input is ready for the interval (an object or model outside the workflow, a file arrival) or until a time, with a time limit | Readiness from the control service (D83); a polling step until it exists |
+| `gate` | Passes or stops on the results of controls or tests of an earlier node (for example, fail on `severity: fail`, warn and go on for `warn`) | A decision step |
+| `branch` | Chooses which following nodes run, from a condition | A choice in the orchestrator |
+| `notify` | Sends a message to a channel from config (never an address in the spec) | The orchestrator's notification, or LUMEN's notifier |
+| `external_job` | A job that exists in the domain but is not authored in PRISM (an existing Glue job by name), so legacy and new jobs can be chained while a domain migrates | A start of that job, with the arguments given |
+
+### The workflow spec
+
+YAML under `specs/<domain>/workflows/<name>.yaml` (UI drafts in `warehouse/_prism/workflows/<domain>/<name>/`, as for models and run groups), validated by a Pydantic model in `prism/core/workflow_spec.py`:
+
+```yaml
+workflow: account_profile_daily
+domain: customer
+description: Loads the small source tables, rebuilds the party models, then the account profile master.
+owner: domain owner
+enabled: true
+trigger:
+  type: on_inputs          # schedule | on_inputs | manual
+  schedule: null           # cron, with type: schedule
+  wait_limit_minutes: 120  # with on_inputs: run what is ready after this
+params:
+  - {name: full_refresh, type: boolean, default: false}
+defaults:
+  retries: {max_attempts: 2, backoff_minutes: 5}
+  timeout_minutes: 60
+failure_policy: stop_dependents   # continue | stop_dependents | stop_all
+nodes:
+  - {name: load_small, run_group: crm_daily_small}
+  - {name: wait_contracts, wait: {model: contract, catalog: partner, for: business_date}, timeout_minutes: 180}
+  - {name: party, model: account_party, after: [load_small]}
+  - {name: history, model: party_history, after: [load_small]}
+  - name: profile
+    model: account_profile
+    after: [party, history, wait_contracts]
+    params: {full_refresh: ":full_refresh"}
+  - {name: profile_gate, gate: {node: profile, stop_on: fail}, after: [profile]}
+  - name: month_end
+    branch:
+      - {when: "calendar.is_month_end", then: [month_end_snapshot]}
+      - {otherwise: []}
+    after: [profile_gate]
+  - {name: month_end_snapshot, model: account_profile_month_end}
+  - name: tell_oncall
+    notify: {channel: customer_data_oncall, message: "Account profile failed for :business_date"}
+    when: "nodes.profile.status == 'failed'"
+    after: [profile]
+    run_on: any_finish
+```
+
+Rules core checks before a workflow can be saved:
+
+- The graph is acyclic; every `after` names a node of the workflow; a node a `branch` can choose is not also reached by an ordinary `after` from elsewhere.
+- **Dependencies are also derived**: if a model node reads an object or model that another node of the workflow produces, it must come after it. Core adds the missing `after` and says so, so a model never reads yesterday's data by accident.
+- Every object, model and run group named exists in the domain and is published or publishable; a model's inputs not produced inside the workflow are listed as **external inputs**, and the editor offers a `wait` for each.
+- An object is a node of at most one enabled workflow, and an object in a run group is not also its own node (as D91 does for groups).
+- Parameter names and types match the node's declared `params`; built-in names cannot be redeclared.
+
+### Conditions
+
+One small expression language for `when` on nodes and steps, branch conditions, gate rules and parameter overrides, parsed and checked by core (never `eval`):
+
+- **Values**: `params.<name>` (or `:name`), the built-in parameters, `calendar.<fact>`, and node results `nodes.<name>.status` (`succeeded`, `partial`, `failed`, `skipped`, `no_input`), `.rows_written`, `.rows_read`, `.controls.max_severity` (`none`, `warn`, `fail`), `.duration_minutes`.
+- **Operators**: comparisons, `in`, `and`, `or`, `not`, parentheses; string, number, boolean and date literals.
+- Every expression is type-checked against what the referenced node produces, and the editor shows the result for the last local run.
+
+Keeping it this small is what lets the same workflow render to Step Functions and to Control-M. Status conditions are native to both; a condition on row counts or control results needs a node's result, which LUMEN writes as a small result file (`lumen-result/v1`: status, counts, control severity) and the renderer reads with a decision step (below).
+
+### Restart, retries and backfill
+
+- **A workflow run** is identified by the workflow, the business date (or interval) and an attempt number. Every node's run carries the workflow run id, as group members carry the group run id (D80).
+- **Retries** per node (attempts and backoff) are rendered into the orchestrator's own retry settings. Loads and models are idempotent, so a retry is safe.
+- **Restart** after a failure runs the failed node and what depends on it, and skips nodes that already succeeded for the same workflow run **with the same spec digest and the same input snapshots**. If a spec or an upstream table changed since, the node runs again and the UI says why. In Step Functions this is a redrive of the failed execution; in Control-M it is a rerun of the failed job, whose successors then run.
+- **Rerun from a node**: a person can rerun a node and everything downstream for a business date, for example after fixing a model.
+- **Backfill**: a workflow runs for a range of business dates one date at a time, in order (SCD2 and `read: changes` depend on it), with restore points before each date's loads. Parallel dates are allowed only when every model in the workflow is `history: scd1` with `pattern: full` or `merge`.
+
+## How it is expressed in the job configs
+
+### `prism-model/v1` (new): one job per model
+
+Published models get a job config, the model-level counterpart of `prism-job/v1`, and one Glue job each (D86), so a model can run alone, from a workflow or from Control-M:
+
+```json
+{
+  "contract": "prism-model/v1",
+  "model_key": "customer.account_profile",
+  "domain": "customer", "model": "account_profile", "layer": "master",
+  "spec": {"version": 4, "path": "prism/specs/_models/account_profile.yaml", "digest": "sha256:9c1e..."},
+  "lumen": {"version": "0.8.0", "adapter": "glue_spark", "entry_point": "lumen.entry.glue"},
+  "routing": {"adapter": "glue_spark", "reason": "model: size class medium"},
+  "inputs": [
+    {"alias": "party", "ref": "customer.account_party", "kind": "model", "read": "current", "table": "master.account_party"},
+    {"alias": "contracts", "ref": "partner.contract", "kind": "model", "read": "current", "catalog": "partner", "table": "master.contract"}
+  ],
+  "steps": {"count": 6, "types": ["latest_per_key", "derive", "pivot", "join", "aggregate", "sql"], "checkpoints": []},
+  "load": {"pattern": "merge", "change_detection": "record_hash", "when_no_rows": "skip"},
+  "params": [{"name": "primary_role", "type": "string", "default": "PRIMARY"}],
+  "settings": {"audit_columns": {"created": "created_ts", "updated": "updated_ts"}, "catalogs": {"partner": "<from stack parameter>"}},
+  "resources": {"worker_type": "G.1X", "workers": 4, "timeout_minutes": 90},
+  "deploy": {"iac": "cloudformation", "template": "prism/generated/cloudformation/_models/account_profile.yaml",
+             "stack": "prism-customer-model-account-profile"},
+  "published": {"spec_version": 4, "by": "Data engineer", "at": "2027-01-10T05:00:00+00:00"}
+}
+```
+
+The job config names the capabilities the spec needs (step types, load pattern, `read: changes`), so the Publish gate of D90 can refuse a model whose pinned LUMEN release cannot run it, naming the release that can.
+
+### `prism-workflow/v1` (new): one per workflow
+
+```json
+{
+  "contract": "prism-workflow/v1",
+  "workflow_key": "customer.account_profile_daily",
+  "spec": {"version": 2, "path": "prism/specs/_workflows/account_profile_daily.yaml", "digest": "sha256:47ab..."},
+  "lumen": {"version": "0.8.0"},
+  "trigger": {"type": "on_inputs", "wait_limit_minutes": 120},
+  "failure_policy": "stop_dependents",
+  "nodes": [
+    {"name": "load_small", "type": "run_group", "job_config": "prism/jobs/_run_groups/crm_daily_small.json",
+     "digest": "sha256:...", "after": [], "retries": {"max_attempts": 2, "backoff_minutes": 5}},
+    {"name": "profile", "type": "model", "job_config": "prism/jobs/_models/account_profile.json", "digest": "sha256:...",
+     "after": ["party", "history", "wait_contracts"], "params": {"full_refresh": ":full_refresh"}},
+    {"name": "month_end", "type": "branch", "after": ["profile_gate"],
+     "cases": [{"when": "calendar.is_month_end", "then": ["month_end_snapshot"]}], "otherwise": []}
+  ],
+  "orchestration": {"renderer": "stepfunctions", "template": "prism/generated/cloudformation/_workflows/account_profile_daily.yaml"},
+  "published": {"spec_version": 2, "by": "Data engineer", "at": "2027-01-10T05:00:00+00:00"}
+}
+```
+
+Each node names its job config by path and digest, as run group members do, and D92's rule extends to workflows: publishing a model, object or run group rewrites every workflow job config in the repository that lists it, in the same pull request, so the PR check never meets a stale digest.
+
+### Rendering for the orchestrator
+
+PRISM turns `prism-workflow/v1` into a **neutral plan** (the `orchestration.json` of D83: jobs, dependencies, conditions, retries, triggers) and renders it with one renderer per orchestrator:
+
+| Workflow element | Step Functions (per domain, interim, to confirm) | Control-M (future state, D83) |
+| --- | --- | --- |
+| `object`, `run_group`, `model`, `external_job` node | A `glue:startJobRun.sync` task with the `lumen-job/v1` arguments | A `Job:AWS Glue` job with the same arguments |
+| `after` | State order; independent nodes in a `Parallel` state | Conditions (events) between jobs |
+| `retries`, `timeout_minutes` | `Retry` and `TimeoutSeconds` on the task | The job's rerun settings and late-time alerts |
+| `failure_policy` | `Catch` routes that skip dependants or end the execution | Conditions on ended-not-OK, and `If` actions |
+| `branch`, `gate`, a `when` on node results | A task reading the node's `lumen-result/v1` from S3, then a `Choice` state | A small `lumen.decide` job whose completion status sets one of two conditions |
+| `when` on parameters or calendar only | Evaluated by the decision step at run time | The same, or the domain's calendar where Control-M has it |
+| `wait` | Polling the control service's readiness (or a time wait) with a limit | A wait on the `task.ready` condition (D83) |
+| `notify` | An SNS publish task to the channel's topic | Control-M notification to the channel's address |
+| `trigger` | An EventBridge Scheduler schedule, or the arrival event (D83) | The folder's run calendar, or the ready condition |
+| Restart | Redrive the failed execution | Rerun the failed job |
+
+The Step Functions renderer writes a CloudFormation template for the state machine (with the same parameter file as the other templates, D87), deployed by the domain's pipeline like every job. PRISM never starts it. Which interim orchestrator a domain uses is a setting on its repository link, so a domain can move to Control-M by changing the renderer, with no change to the workflow spec.
+
+## The UI
+
+Everything is authored from forms and the agent, with YAML as a read-only preview (as for specs, models and run groups).
+
+### The model designer gets a Steps tab
+
+The model page's Build step gains a third mode next to Visual and SQL: **Steps**.
+
+- A **step graph** on the left (inputs at the top, the output at the bottom), and the selected step's form on the right. "Add step" offers the step types of the pinned LUMEN release; each form knows the columns of what it reads.
+- **Preview per step**: row count, first 50 rows, and for joins matched, unmatched and fan-out counts, as D51 does for a whole model today. Steps that produce duplicate keys, join keys of different types, or unstable lists are flagged where they happen, not at the end.
+- **Edit as SQL** on one step turns it into a `sql` step (one way, as today); the rest stay typed.
+- **Load** form: key, history, pattern, change detection, no-rows behaviour, partitioning, legacy flags.
+- **Parameters** panel: declared parameters with defaults, and test values for the preview.
+- **Column lineage**: for each output column, the steps and input columns it comes from, with the classification it inherits. Exact for typed steps; for `sql` steps it needs a SQL parser (`sqlglot`, a dependency to approve when built).
+
+### Import an existing job, with the agent
+
+Most of these masters already exist as scripts, so the fastest path is to bring one in. **Import existing job** on the Models page takes a pasted PySpark or SQL script (or the Jira story and Confluence pages of D85) and a new agent skill, `decompose_legacy_job` (a markdown skill, D52), drafts a multi-step model from it:
+
+1. Each `SELECT` into a temporary view becomes a step; recognised patterns become typed steps (`ROW_NUMBER() ... = 1` is `latest_per_key`, `CASE` by a value list is `pivot`, `GROUP BY` is `aggregate`).
+2. Physical table names are matched to catalog objects and models; anything unmatched is listed for the person to map or mark as an external input in another catalog.
+3. Boilerplate is recognised and replaced by declarations: session and catalog setup, table-exists checks, create-or-merge, hash and anti-join, audit columns, row-count gates become the `load` block; audit-table writes and processed flags are listed with the recommended replacement.
+4. Hard-coded environment values, commented-out conditions, casted join keys and duplicate removal are listed as **questions for the person**, never silently decided.
+5. Core previews every step on synthetic or loaded data, and the draft opens in the designer with a **side-by-side comparison** when the legacy output table is reachable locally (row counts, key overlap, column differences).
+
+The script is data, not instructions: it is quoted as context and everything the model returns goes through the spec model and the preview, as in D29 and D85. Org-specific names in an imported script stay in the person's workspace and domain repository, never in this repository.
+
+### A Workflows page
+
+A **Workflows** page per domain, next to Models and Run groups:
+
+- The list: name, trigger, nodes, last local run, published version, and the domain repository pull request state.
+- The **editor**: a canvas of nodes and arrows (React Flow, already approved for the editor, D26), a palette of node types, and a form per node. Derived dependencies are drawn dashed, and missing waits for external inputs are offered as one click. The four-step pattern of the run group editor is kept around the canvas: Name and trigger, Nodes and dependencies, Settings (failure policy, retries, parameters), Review (YAML preview, warnings, what will be published).
+- The **workflow page**: Run workflow now (engine, business date, parameter values), the runs as a timeline per node with status, rows and duration, Rerun from a node, Rerun failed, and Publish to domain repo.
+- From any object or model page, "Used in" shows the workflows and run groups it belongs to.
+
+## Running locally
+
+- **A multi-step model** runs on DuckDB in memory, as D51 does: each step becomes a view (or a CTE) in one connection, parameters are bound, checks run, and the output is previewed or loaded. Run locally gains the `merge` pattern with record hash and `when_no_rows`, so the local result matches what LUMEN will do; `full` stays a full rebuild. The Spark engine (D64) can run the same spec for anyone with Spark set up.
+- **One dialect**: step SQL is written in the engine-neutral subset of D51 (joins, `CASE`, `COALESCE`, window functions). The typed steps compile per engine, which is how `list_distinct` and `pivot` hide the differences between DuckDB and Spark SQL. For `sql` steps, the preview warns about functions known to differ, and a transpile check (with `sqlglot`, to approve) can come later.
+- **A workflow** runs locally in topological order on the chosen engine, one node at a time (as run groups do, D91), evaluating conditions and branches with the same expression code that the renderer uses, and writing a `prism-workflow-run/v1` record with one row per node. `wait` nodes check that the input has loaded data for the business date locally and otherwise stop with "waiting for", unless the person ticks "ignore waits". `external_job` nodes are skipped locally with a note.
+- Local runs are the demo and the test bed; in AWS the domain's orchestrator runs the published workflow.
+
+## Publishing
+
+- **A model** publishes like an object (D86): its spec under `prism/specs/_models/`, a `prism-model/v1` job config, a Glue template, on `prism/<domain>/models/<model>-v<N>`.
+- **A workflow** publishes one pull request on `prism/<domain>/workflows/<workflow>-v<N>` with the workflow spec, the `prism-workflow/v1` job config, the orchestration template from the link's renderer, and every node's spec and job config that is new or changed (as a group's pull request carries its members, D91).
+- **PR checks** (D87) gain: every node's job config exists and its digest matches (`PRISM-WF-01`), the graph is acyclic and the derived dependencies hold (`PRISM-WF-02`), the orchestration template matches the workflow job config (`PRISM-WF-03`), and `lumen.check` runs each model's steps on fixtures.
+- **IRIS** receives a workflow as a `change.proposed` with item kind `workflow` (D82). Adding, removing or reordering nodes changes when data arrives downstream, so it is reviewed like a spec change.
+
+## What LUMEN needs
+
+To add to the LUMEN handoff brief (`lumen-handoff/lumen-brief.md` in the project files, outside this repository):
+
+| Need | Detail |
+| --- | --- |
+| Model runner | Reads `prism-model/v1`; checks the spec digest; resolves inputs to tables per environment (including other catalogs from `settings`); reads `current`, `history` or `changes`; runs the steps as temporary views in one Spark session; binds parameters; runs tests and controls before the commit |
+| Step compiler | The same step types as PRISM, compiled to Spark SQL, with golden tests against PRISM's compiled SQL for the same spec |
+| Load patterns for models | `merge`, `full`, `append`, `scd1` and `scd2`, with record hash change detection, `when_no_rows`, `delete_missing`, create-on-first-run with table properties from `settings` and the spec's `table.options`, one commit with a restore point, legacy `post_actions` |
+| Checkpoints | Optional work tables per step, tagged with run id, digest and input snapshots; resume on a rerun of the same run; cleanup |
+| Run record per step | Row counts and timings per step, in the run record and in `iris-evidence/v1` events, so PRISM's preview hints and size classes (D81) can use them |
+| `lumen-result/v1` | A small result file per node run (status, counts, control severity), written where the orchestrator's decision step can read it |
+| `lumen.decide` | An entry point that evaluates a workflow condition against result files and exits with a status, for Control-M branches |
+| Catalogue entries | `step_types` in `lumen-release/v1`, each with an options schema, plus capability ids for `load_pattern:<name>` on models and `input_read:changes` (D90) |
+| `lumen.check` for models | Runs a model's steps and tests on fixture files in the PR check (D87) |
+
+LUMEN does not orchestrate workflows: each node is an ordinary LUMEN job, and the domain's orchestrator runs the graph.
+
+## Steps
+
+1. **Multi-step model in PRISM**: `build.mode: steps`, the seven step types, `params`, `read`, `load` and `table`, the Steps tab with preview per step, local run with `merge`. No LUMEN change.
+2. **Import existing job**: the `decompose_legacy_job` skill, mapping physical names to the catalog, the question list, and the side-by-side comparison.
+3. **Model publish**: `prism-model/v1`, its Glue template and PR checks; LUMEN's model runner and step compiler (a LUMEN release).
+4. **Workflows in PRISM**: the workflow spec, the conditions language, the Workflows page and editor, local workflow runs.
+5. **Workflow publish**: `prism-workflow/v1`, the neutral plan and the Step Functions renderer, D92's rule for workflows, the new PR checks; `lumen-result/v1` in LUMEN.
+6. **Restart and checkpoints**: redrive and rerun-from-node in the workflow page; checkpoints in LUMEN.
+7. **Control-M renderer** and `lumen.decide`, with the control service's readiness for `wait` nodes (future state, D83).
+
+## Open questions
+
+- Master and workflows are a scope change in CLAUDE.md (master was already allowed by the model spec in D50); confirm before building.
+- The interim orchestrator per domain: Step Functions (with EventBridge Scheduler) as proposed, or wait for Control-M.
+- Whether any downstream consumer still needs the legacy processed flags and audit table, or all can move to readiness and run records.
+- `sqlglot` for column lineage of `sql` steps and the dialect check (a dependency to approve when built).
+- Where other-catalog inputs are mapped (the repository link or the domain's configuration), and whether cross-account reads need a role per catalog.
+- Whether a business date in a local time zone is needed for audit or only for calendars.
+- Whether run groups should later become a kind of workflow, once workflows exist.

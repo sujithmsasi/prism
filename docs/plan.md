@@ -290,6 +290,16 @@ Design only. Full design in `docs/lumen-capability-catalogue.md`.
 
 Steps: 1 bundled catalogue replaces the hard-coded lists, no behaviour change; 2 Settings > LUMEN releases and the release list on the link; 3 Publish gate and job config fields; 4 option forms and `options` in the spec (needs `jsonschema`, to approve); 5 upgrade hints and the Upgrade LUMEN pull request; 6 templates published by LUMEN for new runners.
 
+## Complex master workflows (D94)
+Design only. Full design in `docs/master-workflows.md`, from a scan of a real multi-step master job (its names kept out of the repo).
+
+- **Multi-step model** (one job): a model spec with `build.mode: steps` is a graph of named steps, typed (`latest_per_key`, `derive`, `join` with ranges, `pivot`, `aggregate`, `union`) or one `SELECT`. Inputs say how they are read (`current`, `history`, `changes`); typed `params` and built-ins are bound by the engine; the load is declared (`merge`, `full` or `append`, record hash change detection, `when_no_rows`, partitioning). LUMEN runs the steps as temporary views in one session, with optional checkpoints for restart.
+- **Workflow** (across jobs): nodes for objects, run groups, models, waits for inputs, control gates, branches, notifications and existing jobs, with dependencies (some derived from model inputs), params, retries, a failure policy, and conditions in one small checked expression language. Restart reruns the failed node and its dependants; backfill runs one business date at a time.
+- **Publish**: `prism-model/v1` (one Glue job per model) and `prism-workflow/v1`, rendered for the domain's orchestrator: Step Functions per domain for now (to confirm), Control-M later, from the same neutral plan. PRISM never runs it in AWS.
+- **UI**: a Steps mode in the model designer with preview per step; Import existing job, where an agent skill turns a legacy script into steps and lists its risks as questions; a Workflows page with a canvas editor, local runs and Publish.
+
+Steps: 1 multi-step models and local run; 2 Import existing job; 3 model publish and LUMEN's model runner; 4 workflows in PRISM; 5 workflow publish and the Step Functions renderer; 6 restart and checkpoints; 7 Control-M renderer (future state). Master is a scope change in CLAUDE.md, to confirm before building.
+
 ## Moving to another organisation's repo
 1. Run `make scrub` and fix everything it reports.
 2. Copy only the final code, not the history: `git archive --format=tar HEAD | tar -x -C ../prism-import`
@@ -313,3 +323,4 @@ Steps: 1 bundled catalogue replaces the hard-coded lists, no behaviour change; 2
 | Runtime and run groups | Design in `docs/runtime-and-run-groups.md` (D79 to D81), partly replaced by D83; run groups built (D91) |
 | AWS integration | `docs/aws-integration.md` (D83): PRISM opens domain PRs, LUMEN is a library, IRIS gates releases; control service and Control-M are future state |
 | LUMEN capabilities | Read from each release's `lumen-release.json`, bundled manifest offline (D90, `docs/lumen-capability-catalogue.md`); store S3 or CodeArtifact to confirm |
+| Complex master workflows | Multi-step models and workflows (D94, `docs/master-workflows.md`); Step Functions per domain as the interim orchestrator, Control-M later |
