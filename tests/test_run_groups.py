@@ -366,7 +366,7 @@ def test_older_prism_buildspec_is_updated_and_an_edited_one_is_kept(settings, fa
     path = repo.buildspec_path()
     fake.commits["c0"][path] = job_bundle.render_buildspec(repo, legacy=True)
     files = {f["path"]: f for f in domain_publish.group_preview(settings, DOMAIN, "daily_small")["files"]}
-    assert files[path]["status"] == "changed" and "updated so it deploys run groups" in files[path]["note"]
+    assert files[path]["status"] == "changed" and "deploys run groups" in files[path]["note"]
     fake.commits["c0"][path] = "# the domain team's own buildspec\n"
     preview = domain_publish.group_preview(settings, DOMAIN, "daily_small")
     files = {f["path"]: f for f in preview["files"]}

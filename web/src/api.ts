@@ -790,6 +790,8 @@ export interface DomainRepoConfig {
   include_workflow: boolean;
   /** Add the pull request checks workflow (GitHub Actions, no AWS access). */
   include_checks: boolean;
+  /** Where LUMEN moves loaded landing files (D93): fills ArchiveUri in the repository's parameter file. */
+  archive_uri?: string;
 }
 
 /** A GitHub repository linked on a domain (D86): one is the default, others take the systems they list. */

@@ -12,6 +12,9 @@ Runs in GitHub Actions on every pull request, with no AWS access. For each PRISM
 For each run group job config (prism-run-group/v1) it checks the group spec's digest, every member's spec file
 against the digest the group names, the LUMEN pin and the template, the same way.
 
+For each stack parameter file in <root>/deploy/ it checks that ArchiveUri, when set, is an s3:// location outside
+the Iceberg warehouse (D93). An empty or missing ArchiveUri is fine: files then stay in landing.
+
 Each result is one `iris-evidence/v1` `check.result` event, written one JSON object per line to the evidence file
 and as a table in the job summary. Every failed check carries a note that says what is wrong and how to fix it
 (D92). The exit code is 1 when any check failed. Standard library plus PyYAML.
@@ -24,6 +27,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -289,7 +293,52 @@ def check_data_tests(ev: Evidence, repo: Path, root: str, job_path: Path, job: d
                expected=t.get("expected"), actual=t.get("actual"), started=started, reason=t.get("reason"))
 
 
+S3_URI = re.compile(r"^s3://[a-z0-9][a-z0-9.-]{1,61}[a-z0-9](/[A-Za-z0-9!_.*'()/=+-]*)?$")
+
+
+def parameter_files(repo: Path, root: str) -> list[tuple[Path, dict]]:
+    """The stack parameter files: JSON files in <root>/deploy/ with a Parameters object (one per environment)."""
+    folder = repo / root / "deploy" if root else repo / "deploy"
+    out = []
+    for path in sorted(folder.glob("*.json")) if folder.is_dir() else []:
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (ValueError, OSError):
+            continue
+        if isinstance(data, dict) and isinstance(data.get("Parameters"), dict):
+            out.append((path, data["Parameters"]))
+    return out
+
+
+def check_archive_uri(ev: Evidence, repo: Path, path: Path, params: dict) -> None:
+    """ArchiveUri (D93): where LUMEN moves loaded landing files. Optional; when set it must be an s3:// location,
+    and not inside the warehouse, where files that no table owns would sit among the Iceberg tables."""
+    rel = path.relative_to(repo).as_posix()
+    subject = {"parameters_file": rel}
+    name, criterion = "archive_uri", "ArchiveUri is empty or an s3:// location outside the warehouse"
+    value = params.get("ArchiveUri")
+    if value in (None, ""):
+        ev.add(subject, "PRISM-DEPLOY-01", name, criterion, "not_applicable",
+               reason="no ArchiveUri: loaded files stay in landing")
+        return
+    uri = str(value).rstrip("/")
+    warehouse = str(params.get("WarehouseUri") or "").rstrip("/")
+    reason = None
+    if not isinstance(value, str) or not S3_URI.match(uri) or "*" in uri:
+        reason = (f"ArchiveUri in {rel} is {_short(value)!s}, not an s3:// location. Set it to a location such as "
+                  "s3://<bucket>/archive, or leave it empty to keep files in landing")
+    elif warehouse and (uri == warehouse or uri.startswith(warehouse + "/")):
+        parent = warehouse.rsplit("/", 1)[0] if warehouse.count("/") > 2 else ""
+        reason = (f"ArchiveUri {uri} is inside WarehouseUri {warehouse}. Use a prefix beside the warehouse, such as "
+                  f"{parent}/archive" if parent else
+                  f"ArchiveUri {uri} is inside WarehouseUri {warehouse}, which is a whole bucket. Use another bucket")
+    ev.add(subject, "PRISM-DEPLOY-01", name, criterion, "failed" if reason else "passed",
+           expected="empty, or s3://<bucket>/<prefix> outside WarehouseUri", actual=value, reason=reason)
+
+
 def _subject_label(subject: dict) -> str:
+    if subject.get("parameters_file"):
+        return subject["parameters_file"]
     if subject.get("run_group"):
         return f"run group {subject['run_group']}"
     return f"{subject.get('system')}/{subject.get('object')}"
@@ -336,6 +385,8 @@ def main(argv: list[str] | None = None) -> int:
         check_data_tests(ev, repo, args.root, job_path, job)
     for job_path, job in groups:
         check_group(ev, repo, job_path, job, lock_version)
+    for path, params in parameter_files(repo, args.root):
+        check_archive_uri(ev, repo, path, params)
     Path(args.evidence).write_text("".join(json.dumps(e) + "\n" for e in ev.events), encoding="utf-8")
     write_summary(ev, os.environ.get("GITHUB_STEP_SUMMARY"))
     return 1 if ev.failed else 0

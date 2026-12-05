@@ -4,7 +4,16 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { DomainPublishStatus, DomainReposView, PublishPreview } from "../api";
 import { DomainRepoPanel, fileStatusLabel, prState, PublishDialog } from "../components/DomainRepoPublish";
-import { makeDefault, newLink, removeLink, type RepoLink, RepoLinksEditor, toggleSystem } from "../components/RepoLinksEditor";
+import {
+  archiveHint,
+  lumenArchives,
+  makeDefault,
+  newLink,
+  removeLink,
+  type RepoLink,
+  RepoLinksEditor,
+  toggleSystem,
+} from "../components/RepoLinksEditor";
 import { DomainReposPage, overviewRows } from "./DomainReposPage";
 
 afterEach(() => {
@@ -240,5 +249,38 @@ describe("RepoLinksEditor deploy mode", () => {
     expect(changes[0][0].deploy).toBe("github_actions");
     fireEvent.click(screen.getByLabelText("Repository 1 pull request checks"));
     expect(changes[1][0].include_checks).toBe(false);
+  });
+});
+
+describe("RepoLinksEditor landing archive (D93)", () => {
+  it("archives from LUMEN 0.1.1", () => {
+    expect(lumenArchives("0.1.0")).toBe(false);
+    expect(lumenArchives("0.1.1")).toBe(true);
+    expect(lumenArchives("0.1.1-rc1")).toBe(true);
+    expect(lumenArchives("0.2.0")).toBe(true);
+    expect(lumenArchives("1.0.0")).toBe(true);
+    expect(lumenArchives("")).toBe(false);
+  });
+
+  it("explains where the value goes and when the pinned LUMEN ignores it", () => {
+    expect(archiveHint({ lumen_version: "0.1.0" })).toMatch(/this link pins 0.1.0/);
+    expect(archiveHint({ lumen_version: "0.1.1" })).not.toMatch(/pins/);
+    expect(archiveHint({ deploy: "github_actions" })).toMatch(/ARCHIVE_URI/);
+  });
+
+  it("edits the archive location on a CodePipeline link and points GitHub Actions links to a variable", () => {
+    expect(newLink([]).archive_uri).toBe("");
+    const changes: RepoLink[][] = [];
+    const link = { ...newLink([]), repo: "example-org/fin-aws" };
+    const { rerender } = wrap(<RepoLinksEditor links={[link]} systems={[]} onChange={(n) => changes.push(n)} />);
+    fireEvent.change(screen.getByLabelText("Repository 1 landing archive"), { target: { value: "s3://example-wh/archive" } });
+    expect(changes[0][0].archive_uri).toBe("s3://example-wh/archive");
+    expect(screen.getByText(/LUMEN moves files from 0.1.1; this link pins 0.1.0/)).toBeTruthy();
+    rerender(
+      <QueryClientProvider client={new QueryClient()}>
+        <RepoLinksEditor links={[{ ...link, deploy: "github_actions" }]} systems={[]} onChange={() => {}} />
+      </QueryClientProvider>,
+    );
+    expect((screen.getByLabelText("Repository 1 landing archive") as HTMLInputElement).disabled).toBe(true);
   });
 });

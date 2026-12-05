@@ -79,6 +79,9 @@ class BundleFile:
     # Why PRISM writes a file that is not the object's or group's own, for example a run group's job config that
     # names this spec (D92); shown beside the file in the preview.
     note: str | None = None
+    # Written only alongside the object's or group's own changes, never as the sole reason for a pull request, for
+    # example ArchiveUri added to the repository's parameter file (D93).
+    rides_along: bool = False
 
     def as_dict(self) -> dict[str, Any]:
         return {"path": self.path, "kind": self.kind, "bootstrap": self.bootstrap, "content": self.content}
@@ -225,9 +228,20 @@ COMMON_PARAMETERS = {
                             "Description": "S3 bucket holding LUMEN's Glue releases (Glue jobs)"},
     "LumenImageUri": {"Type": "String", "Default": "",
                       "Description": "ECR repository URI of LUMEN's Lambda image, without a tag (Lambda jobs)"},
+    # D93: where LUMEN moves each landing file once it is loaded or skipped as already loaded. A value per domain
+    # and environment, like WarehouseUri, so it is a stack parameter and never in the job config (LUMEN 0.1.0's
+    # job config model refuses unknown fields). Empty: no --archive_uri argument, and files stay in landing.
+    "ArchiveUri": {"Type": "String", "Default": "",
+                   "AllowedPattern": "^(s3://[a-z0-9][a-z0-9.-]{1,61}[a-z0-9](/.*)?)?$",
+                   "ConstraintDescription": "an s3:// location such as s3://bucket/archive, or empty",
+                   "Description": "Optional s3:// location LUMEN moves loaded landing files to (Glue jobs, "
+                                  "LUMEN 0.1.1 and later); empty = files stay in landing"},
 }
 PARAMETER_NAMES = list(COMMON_PARAMETERS)
 REQUIRED_PARAMETERS = ["JobRoleArn", "DomainArtifactUri", "WarehouseUri"]
+# The Glue job passes --archive_uri only when ArchiveUri is set, so a job without it runs exactly as before (D93).
+ARCHIVE_CONDITIONS = {"HasArchiveUri": {"Fn::Not": [{"Fn::Equals": [{"Ref": "ArchiveUri"}, ""]}]}}
+ARCHIVE_ARGUMENT = {"Fn::If": ["HasArchiveUri", {"Ref": "ArchiveUri"}, {"Ref": "AWS::NoValue"}]}
 
 
 def render_cloudformation(job: dict[str, Any], repo: DomainRepo, job_path: str) -> str:
@@ -259,9 +273,11 @@ def render_cloudformation(job: dict[str, Any], repo: DomainRepo, job_path: str) 
                 "--job_config_uri": job_config_uri,
                 "--environment": _ref("Environment"),
                 "--warehouse_uri": _ref("WarehouseUri"),
+                "--archive_uri": ARCHIVE_ARGUMENT,
             },
             "Tags": tags,
         }}}
+        conditions = ARCHIVE_CONDITIONS
         outputs = {"JobName": {"Value": _ref("Job")}}
     elif adapter == "lambda_pyiceberg":
         resources = {"Function": {"Type": "AWS::Lambda::Function", "Properties": {
@@ -279,6 +295,7 @@ def render_cloudformation(job: dict[str, Any], repo: DomainRepo, job_path: str) 
                                           "LUMEN_WAREHOUSE_URI": _ref("WarehouseUri")}},
             "Tags": [{"Key": k, "Value": v} for k, v in tags.items()],
         }}}
+        conditions = None  # LUMEN archives from Glue jobs only so far (D93)
         outputs = {"FunctionName": {"Value": _ref("Function")}}
     else:
         raise BundleError(f"no CloudFormation template for {adapter} yet")
@@ -289,6 +306,7 @@ def render_cloudformation(job: dict[str, Any], repo: DomainRepo, job_path: str) 
                      # The shared parameter set leaves one LUMEN parameter unused in each template, on purpose.
                      "cfn-lint": {"config": {"ignore_checks": ["W2001"]}}},
         "Parameters": params,
+        **({"Conditions": dict(conditions)} if conditions else {}),
         "Resources": resources,
         "Outputs": outputs,
     }
@@ -308,10 +326,12 @@ def _contract_test(legacy: bool, indent: str) -> str:
             f'{"|".join(DEPLOYED_CONTRACTS)}) ;; *) continue ;; esac')
 
 
-def render_workflow(repo: DomainRepo, legacy: bool = False) -> str:
+def render_workflow(repo: DomainRepo, legacy: bool = False, archive: bool = True) -> str:
     """The domain repository's deploy workflow: GitHub Actions with OIDC into AWS. Every name comes from
     repository variables, so nothing about an account is written here. legacy renders the copy from before run
-    groups, to recognise it in a repository."""
+    groups and archive=False the one from before ArchiveUri (D93), to recognise them in a repository."""
+    archive_var = " ARCHIVE_URI (optional, D93)," if archive and not legacy else ""
+    archive_override = (' \\\n                ArchiveUri="${{ vars.ARCHIVE_URI }}"' if archive and not legacy else "")
     upload = "\n".join(
         f'          aws s3 sync "{d}" "${{DOMAIN_ARTIFACT_URI}}/{d}" --delete --only-show-errors'
         for d in repo.managed_dirs())
@@ -323,7 +343,7 @@ def render_workflow(repo: DomainRepo, legacy: bool = False) -> str:
 # Repository variables (Settings > Secrets and variables > Actions > Variables):
 #   AWS_REGION, AWS_DEPLOY_ROLE_ARN (role trusted for this repository through GitHub OIDC),
 #   PRISM_ENVIRONMENT (dev by default), DOMAIN_ARTIFACT_URI (s3://<bucket>/<prefix>),
-#   JOB_ROLE_ARN, WAREHOUSE_URI, LUMEN_ARTIFACT_BUCKET (Glue jobs), LUMEN_IMAGE_URI (Lambda jobs)
+#   JOB_ROLE_ARN, WAREHOUSE_URI,{archive_var} LUMEN_ARTIFACT_BUCKET (Glue jobs), LUMEN_IMAGE_URI (Lambda jobs)
 name: PRISM deploy
 
 on:
@@ -375,7 +395,7 @@ jobs:
               --stack-name "$stack" --template-file "$template" \\
               --parameter-overrides Environment="$ENVIRONMENT" JobRoleArn="${{{{ vars.JOB_ROLE_ARN }}}}" \\
                 DomainArtifactUri="$DOMAIN_ARTIFACT_URI" WarehouseUri="${{{{ vars.WAREHOUSE_URI }}}}" \\
-                LumenArtifactBucket="${{{{ vars.LUMEN_ARTIFACT_BUCKET }}}}" LumenImageUri="${{{{ vars.LUMEN_IMAGE_URI }}}}" \\
+                LumenArtifactBucket="${{{{ vars.LUMEN_ARTIFACT_BUCKET }}}}" LumenImageUri="${{{{ vars.LUMEN_IMAGE_URI }}}}"{archive_override} \\
               --tags managed-by=prism
           done
       - name: Start one job
@@ -438,11 +458,11 @@ def repo_files(repo: DomainRepo) -> list[BundleFile]:
         files.append(BundleFile(CHECKS_WORKFLOW_PATH, render_checks_workflow(repo), "checks", bootstrap=True))
     if repo.include_workflow and repo.deploy == "github_actions":
         files.append(BundleFile(WORKFLOW_PATH, render_workflow(repo), "workflow", bootstrap=True,
-                                legacy=[render_workflow(repo, legacy=True)]))
+                                legacy=[render_workflow(repo, legacy=True), render_workflow(repo, archive=False)]))
     elif repo.include_workflow:
         files.append(BundleFile(repo.buildspec_path(), render_buildspec(repo), "buildspec", bootstrap=True,
-                                legacy=[render_buildspec(repo, legacy=True)]))
-        files.append(BundleFile(repo.parameters_path(), render_parameters(), "parameters", bootstrap=True))
+                                legacy=[render_buildspec(repo, legacy=True), render_buildspec(repo, archive=False)]))
+        files.append(BundleFile(repo.parameters_path(), render_parameters(repo), "parameters", bootstrap=True))
     return files
 
 
@@ -454,21 +474,41 @@ def render_lock(repo: DomainRepo) -> str:
     return json.dumps(lock, indent=2) + "\n"
 
 
+def archive_notes(repo: DomainRepo, adapter: str) -> list[str]:
+    """Why a link's archive location will not move files yet (D93), shown in the publish preview."""
+    if not repo.archive_uri:
+        return []
+    out = []
+    if repo.deploy == "github_actions":
+        out.append("This link deploys with GitHub Actions, which takes the archive location from the repository "
+                   "variable ARCHIVE_URI, not from the link.")
+    if not repo.archives():
+        out.append(f"The link sets an archive location, but LUMEN {repo.lumen_version} does not archive: files stay "
+                   "in landing until the link pins LUMEN 0.1.1 or later.")
+    if adapter == "lambda_pyiceberg":
+        out.append("LUMEN archives from Glue jobs only, so this Lambda job leaves its files in landing.")
+    return out
+
+
 # CodePipeline (D87) -------------------------------------------------------------------------------------------
 
-def render_parameters() -> str:
+def render_parameters(repo: DomainRepo | None = None) -> str:
     """The parameter file every stack deploys with, in CodePipeline's template configuration format, so the same
     file serves the buildspec and a CloudFormation deploy action. The domain team fills in the empty values once;
-    PRISM writes it only when the repository has none and never changes it after."""
+    PRISM writes it only when the repository has none. ArchiveUri starts as the link's archive location (D93);
+    after that PRISM only adds ArchiveUri to a file that lacks it (domain_publish), and never changes a value."""
     params = {name: ("dev" if name == "Environment" else "") for name in PARAMETER_NAMES}
+    params["ArchiveUri"] = repo.archive_uri if repo else ""
     return json.dumps({"Parameters": params, "Tags": {"managed-by": "prism"}}, indent=2) + "\n"
 
 
+EMPTY_TOO = ("# Empty values keep the template default, except ArchiveUri: it is always passed, so clearing it\n"
+             "# turns archiving off (D93).")
 BUILDSPEC = """# @GENERATED@
 # CodeBuild step for an AWS CodePipeline that sources this repository's @BRANCH@ branch (D87). It uploads the
 # specs and job configs to S3, then deploys one CloudFormation stack per job config, so a new object needs no
 # change to the pipeline. Stack parameters come from @PARAMS@ (fill it in once);
-# for another environment, copy that file and set PRISM_PARAMETERS_FILE on that stage's CodeBuild action.
+# for another environment, copy that file and set PRISM_PARAMETERS_FILE on that stage's CodeBuild action.@EMPTY_TOO@
 # The CodeBuild service role needs: s3 sync to DomainArtifactUri, cloudformation deploy and describe on the
 # *-prism-* stacks, iam:PassRole on JobRoleArn, and create and update of the Glue jobs or Lambda functions.
 version: 0.2
@@ -494,7 +534,7 @@ phases:
         ENVIRONMENT="$(value Environment)"; ENVIRONMENT="${ENVIRONMENT:-dev}"
         DOMAIN_ARTIFACT_URI="$(value DomainArtifactUri)"
 @UPLOAD@
-        mapfile -t overrides < <(jq -r '.Parameters | to_entries[] | select(.value != "") | "\\(.key)=\\(.value)"' "$params")
+        mapfile -t overrides < <(jq -r '.Parameters | to_entries[] @SELECT@| "\\(.key)=\\(.value)"' "$params")
         mapfile -t tags < <(jq -r '(.Tags // {}) | to_entries[] | "\\(.key)=\\(.value)"' "$params")
         tag_args=()
         if [ "${#tags[@]}" -gt 0 ]; then tag_args=(--tags "${tags[@]}"); fi
@@ -510,13 +550,20 @@ phases:
 """
 
 
-def render_buildspec(repo: DomainRepo, legacy: bool = False) -> str:
+def render_buildspec(repo: DomainRepo, legacy: bool = False, archive: bool = True) -> str:
+    """legacy renders the copy from before run groups (D91) and archive=False the one from before D93, which
+    skipped empty parameters: an existing stack then kept the previous value, so a cleared ArchiveUri would have
+    gone on archiving."""
+    current = archive and not legacy
     upload = "\n".join(
         f'        aws s3 sync "{d}" "$DOMAIN_ARTIFACT_URI/{d}" --delete --only-show-errors' for d in repo.managed_dirs())
     return (BUILDSPEC.replace("@GENERATED@", GENERATED).replace("@BRANCH@", repo.base_branch)
             .replace("@PARAMS@", repo.parameters_path()).replace("@REQUIRED@", " ".join(REQUIRED_PARAMETERS))
             .replace("@UPLOAD@", upload).replace("@CONTRACT_TEST@", _contract_test(legacy, "          "))
-            .replace("@JOBS@", repo.jobs_root()))
+            .replace("@JOBS@", repo.jobs_root())
+            .replace("@SELECT@", '| select(.value != "" or .key == "ArchiveUri") ' if current
+                     else '| select(.value != "") ')
+            .replace("@EMPTY_TOO@", "\n" + EMPTY_TOO if current else ""))
 
 
 def codepipeline_action(bundle: Bundle, repo: DomainRepo) -> dict[str, Any]:
@@ -706,6 +753,8 @@ def render_group_cloudformation(job: dict[str, Any], repo: DomainRepo, job_path:
             "--job_config_uri": _sub("${DomainArtifactUri}/" + job_path),
             "--environment": _ref("Environment"),
             "--warehouse_uri": _ref("WarehouseUri"),
+            # Each member archives its own files (D93).
+            "--archive_uri": ARCHIVE_ARGUMENT,
         },
         "Tags": tags,
     }}}
@@ -716,6 +765,7 @@ def render_group_cloudformation(job: dict[str, Any], repo: DomainRepo, job_path:
                                "members": [m["object_key"] for m in job["members"]]},
                      "cfn-lint": {"config": {"ignore_checks": ["W2001"]}}},
         "Parameters": dict(COMMON_PARAMETERS),
+        "Conditions": dict(ARCHIVE_CONDITIONS),
         "Resources": resources,
         "Outputs": {"JobName": {"Value": _ref("Job")}},
     }

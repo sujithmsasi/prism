@@ -111,7 +111,7 @@ Two deliberate differences from the `prism-bundle/v1` sketch in D83:
 
 ### CloudFormation
 
-One template per job. It **creates only the job** (an `AWS::Glue::Job` or an `AWS::Lambda::Function`); buckets, roles, the warehouse and the LUMEN artefact stores are parameters, because shared infrastructure owns them (often Terraform). Every template takes the same six parameters (the one a job does not use has an empty default), so one parameter file deploys every stack in the repository (D87):
+One template per job. It **creates only the job** (an `AWS::Glue::Job` or an `AWS::Lambda::Function`); buckets, roles, the warehouse and the LUMEN artefact stores are parameters, because shared infrastructure owns them (often Terraform). Every template takes the same seven parameters (one a job does not use has an empty default), so one parameter file deploys every stack in the repository (D87):
 
 | Parameter | Used by | What the domain passes |
 | --- | --- | --- |
@@ -121,6 +121,20 @@ One template per job. It **creates only the job** (an `AWS::Glue::Job` or an `AW
 | `WarehouseUri` | both | The Iceberg warehouse location |
 | `LumenArtifactBucket` | Glue | The bucket with LUMEN's Glue releases |
 | `LumenImageUri` | Lambda | The ECR repository of LUMEN's Lambda image, without a tag |
+| `ArchiveUri` | Glue (objects and run groups) | Optional (D93): `s3://<bucket>/<prefix>` where LUMEN moves each landing file once it is loaded; empty = files stay in landing |
+
+### Landing archive (D93)
+
+LUMEN 0.1.1 and later move each landing file that loaded (or was skipped because the same content was already loaded) to `<ArchiveUri>/<path under landing>/<etl_business_date>/<file>`, but only when the Glue job gets `--archive_uri`. A file that failed or stopped stays in landing to be fixed and run again. LUMEN 0.1.0 ignores Glue arguments it does not know, so the templates can carry it before the domain moves to 0.1.1.
+
+- **Templates**: every Glue template (object and run group) has a `HasArchiveUri` condition and passes `--archive_uri` as a default argument only when `ArchiveUri` is set (`Fn::If` with `AWS::NoValue`), so an empty value runs the job exactly as before. Lambda templates take the parameter and do not use it yet.
+- **Not in the job config**: the location differs per domain and environment, like `WarehouseUri`, and LUMEN 0.1.0's job config model refuses unknown fields, so a job config field would stop every job pinned to 0.1.0.
+- **Parameter file**: `parameters.json` has `ArchiveUri`. A domain sets its location on the repository link (**Landing archive** in New domain and Edit domain, CodePipeline links): it fills `ArchiveUri` when PRISM writes the file, and is added to a repository's file that has no `ArchiveUri` yet, in the next pull request that writes anything else (it never opens one on its own). A value already in the file, even an empty one, is never changed: per environment values belong to the domain team (`parameters-prod.json` and so on).
+- **Turning it off**: the buildspec skips empty parameters, so an existing stack keeps its previous value, except `ArchiveUri`, which it always passes: clearing it takes effect. PRISM brings an unedited earlier buildspec up to date in the next pull request. With GitHub Actions, set the repository variable `ARCHIVE_URI`; the workflow always passes it.
+- **Preview notes**: the publish preview says when the link sets a location that will not move files yet: the link pins LUMEN before 0.1.1, the job runs on Lambda, or the link deploys with GitHub Actions (which reads `ARCHIVE_URI`).
+- **Job role**: needs `s3:PutObject` on the archive location and `s3:GetObject` and `s3:DeleteObject` on landing (LUMEN copies, checks size and ETag, then deletes). A warehouse policy already covers both when the archive is a prefix in the warehouse bucket beside the warehouse prefix.
+- **Reprocess**: `--reprocess` reads landing only; copy an archived file back to landing to reprocess it.
+- **Per-object deploy actions**: a CloudFormation deploy action fails on a template configuration that names a parameter the template lacks, so republish (or redeploy) objects whose templates predate D93 before setting `ArchiveUri` in a file that such an action uses. The buildspec ignores parameters a template does not have.
 
 Every resource is tagged `prism:domain`, `prism:system`, `prism:object`, `prism:spec-version`, `lumen:version` and `lumen:adapter`.
 
@@ -200,7 +214,7 @@ To start a job after the deploy, use the console or `aws glue start-job-run --jo
 
 For a link whose `deploy` is `github_actions`. The starter workflow (`.github/workflows/prism-deploy.yml`) runs on every push to the base branch and on demand. It assumes an AWS role through GitHub's OIDC provider, uploads `prism/specs` and `prism/generated` to `DOMAIN_ARTIFACT_URI`, then runs `aws cloudformation deploy` for every job config (no change set is a no-op). Run it by hand with `run_object` set to `<system>/<object>` to start that job after the deploy (`aws glue start-job-run` or an asynchronous `aws lambda invoke`), with an optional business date. Control-M takes over starting jobs later (D83).
 
-Everything about the account comes from repository variables, never from PRISM: `AWS_REGION`, `AWS_DEPLOY_ROLE_ARN`, `PRISM_ENVIRONMENT`, `DOMAIN_ARTIFACT_URI`, `JOB_ROLE_ARN`, `WAREHOUSE_URI`, `LUMEN_ARTIFACT_BUCKET`, `LUMEN_IMAGE_URI`.
+Everything about the account comes from repository variables, never from PRISM: `AWS_REGION`, `AWS_DEPLOY_ROLE_ARN`, `PRISM_ENVIRONMENT`, `DOMAIN_ARTIFACT_URI`, `JOB_ROLE_ARN`, `WAREHOUSE_URI`, `LUMEN_ARTIFACT_BUCKET`, `LUMEN_IMAGE_URI`, and optionally `ARCHIVE_URI` (D93).
 
 One-time AWS setup for the demo account (placeholders in angle brackets):
 
@@ -236,6 +250,12 @@ With `include_checks` on (the default, in either deploy mode), PRISM adds `.gith
 | `template_matches_job` | `PRISM-BUNDLE-03` | The template exists and was rendered for this job config and spec digest |
 | `cfn_lint` | `PRISM-IAC-01` | cfn-lint reports no errors (warnings do not fail) |
 | `data_tests.<test>` | `PRISM-DATA-01` | LUMEN's `lumen.check`, at the pinned release, passes the spec's data tests on `prism/fixtures/<system>/<object>/` |
+
+For each stack parameter file in `prism/deploy/` (`*.json` with a `Parameters` object):
+
+| Check | Control | Passes when |
+| --- | --- | --- |
+| `archive_uri` | `PRISM-DEPLOY-01` | `ArchiveUri` is an `s3://` location outside `WarehouseUri` (D93); empty or missing is `not_applicable` |
 
 The data tests need LUMEN: set the repository secret `LUMEN_PIP_INDEX_URL` (a pip index, with its token, that serves LUMEN and its dependencies, such as CodeArtifact with a PyPI upstream; only that index is used, so a public package with the same name cannot be picked up) and, if the package is not called `lumen`, the variable `LUMEN_PACKAGE`. Without them, or before LUMEN ships `lumen.check`, the data tests are reported as `deferred` to preprod; with no fixture files they are `not_applicable`. Each result is an `iris-evidence/v1` `check.result` event (`docs/release-governance.md`), written to the job summary and to the `iris-evidence` artifact as JSON lines, ready for IRIS to collect; no data rows go into evidence.
 
