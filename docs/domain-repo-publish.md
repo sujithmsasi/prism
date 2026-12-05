@@ -68,6 +68,9 @@ Publish picks the link for the object's source system, else the default; the pub
     deploy/buildspec.yml                              # CodePipeline mode: starter, written once
     deploy/parameters.json                            # CodePipeline mode: stack parameters, written once, filled in by the domain
     fixtures/<system>/<object>/                       # optional sample files for the data tests (the domain's own)
+    specs/_run_groups/<group>.yaml                    # a published run group spec (D91)
+    generated/jobs/_run_groups/<group>.json           # prism-run-group/v1: one job config per run group
+    generated/cloudformation/_run_groups/<group>.yaml # one Glue job per run group
   .github/workflows/prism-checks.yml                  # PR checks: starter, written once
   .github/workflows/prism-deploy.yml                  # GitHub Actions mode: starter, written once
 ```
@@ -120,6 +123,44 @@ One template per job. It **creates only the job** (an `AWS::Glue::Job` or an `AW
 | `LumenImageUri` | Lambda | The ECR repository of LUMEN's Lambda image, without a tag |
 
 Every resource is tagged `prism:domain`, `prism:system`, `prism:object`, `prism:spec-version`, `lumen:version` and `lumen:adapter`.
+
+## Run groups (D91)
+
+"Publish to domain repo" on a run group's page opens one pull request for the whole group, on `prism/<domain>/run-groups/<group>-v<N>`. It carries the group spec, a `prism-run-group/v1` job config, one CloudFormation template and every member's spec (so the pull request holds everything LUMEN reads, even for a member never published alone), plus `prism.lock`, the check script and the starter files as for an object. Every member must resolve to the same repository link; when they do not, the dialog asks for one link. A member whose spec in the repository is another version is named in a warning, because the group's pull request moves it to the version the group was published with.
+
+```json
+{
+  "contract": "prism-run-group/v1",
+  "group_key": "finance_accounting.daily_small",
+  "domain": "finance_accounting", "group": "daily_small",
+  "spec": {"version": 1, "path": "prism/specs/_run_groups/daily_small.yaml", "digest": "sha256:60ba..."},
+  "lumen": {"version": "0.1.0", "adapter": "glue_spark", "entry_point": "lumen.entry.glue"},
+  "routing": {"adapter": "glue_spark", "reason": "run group: one Spark execution for every member (D80)"},
+  "trigger": {"type": "schedule", "schedule": "cron(0 6 * * ? *)", "wait_limit_minutes": null},
+  "execution": {"max_parallel": 4, "failure_policy": "stop_dependents", "job_fails_on": "partial",
+                "member_timeout_minutes": 20, "budget": {"max_members": 40, "max_minutes": 45}},
+  "members": [
+    {"position": 1, "object_key": "finance_accounting.aps.paninfo", "system": "aps", "object": "paninfo",
+     "connector": "jdbc", "after": [],
+     "spec": {"version": 1, "path": "prism/specs/aps/paninfo.yaml", "digest": "sha256:fa75..."},
+     "freshness_tier": "end_of_day"},
+    {"position": 2, "object_key": "finance_accounting.aps.onetimetransaction", "...": "...", "after": ["paninfo"]}
+  ],
+  "settings": {"landing_columns": {"...": "..."}, "scd2": {"...": "..."}},
+  "resources": {"worker_type": "G.1X", "workers": 2, "timeout_minutes": 90},
+  "deploy": {"iac": "cloudformation", "template": "prism/generated/cloudformation/_run_groups/daily_small.yaml",
+             "stack": "prism-finance-accounting-rungroup-daily-small", "resource_name": "prism-finance-accounting-rungroup-daily-small"},
+  "schedule": {"orchestrator": "external", "trigger": "schedule"},
+  "published": {"spec_version": 1, "by": "Data engineer", "at": "2026-12-05T06:00:00+00:00"}
+}
+```
+
+- **Members** are listed in run order (dependencies first, then the order the person chose). `after` names other members by object name; a member starts only when those succeeded. Each member names its spec by path and digest, exactly as an object's job config does, so LUMEN checks every digest before it starts.
+- **Execution**: `max_parallel` members at once; `failure_policy` `continue` (others go on), `stop_dependents` (only members waiting on a failed one are skipped) or `stop_all` (nothing new starts after a failure); `job_fails_on` says whether a `partial` result already fails the Glue run (`partial`) or only an all-failed one does (`failed`); each member has its own timeout, and the budget is the expected size and duration.
+- **The template** creates one `AWS::Glue::Job` named `<env>-prism-<domain>-rungroup-<group>`, with the same six parameters as every other template, `MaxConcurrentRuns: 1` (two executions of the same members must never write at once), two G.1X workers up to four members at once and one more per two after that (at most ten), and a timeout of twice the budget's minutes (30 to 2,880). It is tagged `prism:run-group` and `prism:members` beside the usual tags.
+- **Deploy**: the buildspec and the deploy workflow deploy every job config whose contract is `prism-job/v1` or `prism-run-group/v1`. A repository bootstrapped before run groups has a copy that deploys only `prism-job/v1`: when PRISM's earlier copy is unedited (same content), the group's pull request updates it and says so; when the domain edited it, PRISM leaves it alone and warns that it must deploy `prism-run-group/v1` too.
+- **Checks**: `prism_check.py` checks each group as it checks an object: the group spec's digest (PRISM-BUNDLE-01), every member's spec digest (PRISM-GROUP-01), the LUMEN pin (PRISM-BUNDLE-02), and the template with cfn-lint (PRISM-BUNDLE-03).
+- **Running it**: the group's members leave their own schedules while they are in the group (D80). How LUMEN runs a group, and the group run record it writes, are in the LUMEN handoff brief.
 
 ## What PRISM expects from LUMEN
 
