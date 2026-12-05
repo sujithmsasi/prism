@@ -263,6 +263,8 @@ export interface Check {
 
 export interface Run extends RunBrief {
   checks: Check[];
+  /** The run group run this run belonged to (D91). */
+  run_group?: { group: string; group_run_id: string };
   spec_version?: number | null;
   /** Set when the file was loaded before and this run reprocessed it (D44). */
   reprocessed_from?: string | null;
@@ -412,6 +414,8 @@ export interface ObjectDetail {
   rename?: RenameCheck;
   /** Whether the UI can delete this object, and why not (D72). */
   delete?: RenameCheck;
+  /** The run group this object runs in, if any (D91). */
+  run_group?: string | null;
 }
 
 export interface RenameCheck {
@@ -814,10 +818,23 @@ export type BundleFileStatus = "new" | "changed" | "unchanged" | "kept" | "unkno
 
 export interface BundleFile {
   path: string;
-  kind: "spec" | "job" | "infra" | "lock" | "workflow" | "buildspec" | "parameters" | "checks" | "check_script";
+  kind:
+    | "spec"
+    | "group_spec"
+    | "job"
+    | "group_job"
+    | "infra"
+    | "lock"
+    | "workflow"
+    | "buildspec"
+    | "parameters"
+    | "checks"
+    | "check_script";
   bootstrap: boolean;
   content: string;
   status: BundleFileStatus;
+  /** Why a bootstrap file is updated or left alone (D91). */
+  note?: string | null;
 }
 
 export interface DomainPublishRecord {
@@ -841,8 +858,11 @@ export interface DomainPublishRecord {
 
 export interface PublishPreview {
   domain: string;
-  object: string;
-  system: string;
+  object?: string;
+  /** Set for a run group's preview (D91), which has members instead of one object. */
+  group?: string;
+  members?: { object: string; system: string; version: number }[];
+  system: string | null;
   version: number;
   digest: string;
   adapter: string;
@@ -903,7 +923,152 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return res.json() as Promise<T>;
 }
 
+// Run groups (D80, D91) ------------------------------------------------------------------------------------------
+
+export type RunGroupTrigger = "schedule" | "on_inputs" | "manual";
+export type FailurePolicy = "continue" | "stop_dependents" | "stop_all";
+
+export interface RunGroupSpec {
+  spec_version?: number;
+  name: string;
+  domain?: string;
+  description?: string | null;
+  owner?: string | null;
+  enabled: boolean;
+  trigger: RunGroupTrigger;
+  schedule?: string | null;
+  wait_limit_minutes?: number | null;
+  max_parallel: number;
+  failure_policy: FailurePolicy;
+  job_fails_on: "partial" | "failed";
+  member_timeout_minutes: number;
+  budget: { max_members: number; max_minutes: number };
+  members: { object: string; after: string[] }[];
+}
+
+export interface RunGroupCandidate {
+  object: string;
+  system: string;
+  connector: string;
+  description?: string | null;
+  freshness_tier?: string | null;
+  runnable_locally: boolean;
+  datalake_rows: number;
+  size: { class: "small" | "medium" | "large" | "unknown"; basis: string; rows: number | null };
+  last_run: { status: string; started: string; minutes: number | null } | null;
+  eligible: boolean;
+  reason: string | null;
+  run_group: string | null;
+  missing?: boolean;
+  after?: string[];
+}
+
+export interface RunGroupPlan {
+  order: string[];
+  member_minutes: Record<string, number | null>;
+  sequential_minutes: number | null;
+  parallel_minutes: number | null;
+  budget_minutes: number;
+  over_budget: boolean;
+  unknown: string[];
+  warnings: string[];
+  runs_saved_per_trigger: number;
+}
+
+export type GroupRunStatus = "succeeded" | "partial" | "failed" | "no_input";
+export type MemberRunStatus =
+  | "succeeded"
+  | "skipped"
+  | "no_input"
+  | "failed"
+  | "skipped_dependency"
+  | "not_started"
+  | "not_runnable_locally";
+
+export interface GroupRunMember {
+  object: string;
+  system?: string;
+  position: number;
+  status: MemberRunStatus;
+  reason?: string;
+  message: string;
+  batch_ids: string[];
+  rows: Record<string, number>;
+  files: number;
+  started: string | null;
+  finished: string | null;
+  minutes: number | null;
+  input: string | null;
+}
+
+export interface GroupRun {
+  group_run_id: string;
+  group: string;
+  spec_version: number;
+  spec_status: string;
+  engine: string;
+  etl_business_date: string;
+  run_type: string;
+  failure_policy: FailurePolicy;
+  max_parallel: number;
+  started: string;
+  finished: string | null;
+  started_by: string;
+  status: GroupRunStatus;
+  job_result: "succeeded" | "failed";
+  counts: { total: number; ok: number; failed: number } & Record<string, number>;
+  members: GroupRunMember[];
+}
+
+export interface RunGroupSummary {
+  name: string;
+  description?: string | null;
+  owner?: string | null;
+  status: "draft" | "published" | "baseline";
+  enabled: boolean;
+  version: number;
+  trigger: RunGroupTrigger;
+  schedule?: string | null;
+  wait_limit_minutes?: number | null;
+  max_parallel: number;
+  failure_policy: FailurePolicy;
+  members: string[];
+  last_run: Pick<GroupRun, "group_run_id" | "status" | "started" | "finished" | "engine" | "counts" | "etl_business_date"> | null;
+}
+
+export interface RunGroupDetail extends RunGroupSummary {
+  spec: RunGroupSpec;
+  yaml: string;
+  has_published: boolean;
+  baseline: boolean;
+  live_version: number | null;
+  versions: { version: number; published_by: string; published_at: string; digest: string; members: number }[];
+  member_details: RunGroupCandidate[];
+  problems: string[];
+  plan: RunGroupPlan;
+  runs: GroupRun[];
+}
+
+export interface RunGroupPreview {
+  valid: boolean;
+  errors: { path: string; message: string }[];
+  problems: string[];
+  plan: RunGroupPlan | null;
+  yaml: string | null;
+}
+
+export interface GroupMemberOptions {
+  object: string;
+  system: string | null;
+  connector?: string;
+  runnable: boolean;
+  options: { value: string; label: string; hint?: string }[];
+  default: string | null;
+  reason: string | null;
+}
+
 const obj = (domain: string, name: string) => `/api/objects/${domain}/${name}`;
+const rg = (d: string, g: string) => `/api/domains/${d}/run-groups/${g}`;
 const sys = (d: string, s: string) => `/api/domains/${d}/systems/${s}`;
 
 export const api = {
@@ -1117,4 +1282,31 @@ export const api = {
       body: JSON.stringify({ adapter: adapter || null, link: link || null }),
     }),
   domainRepoStatus: (d: string, o: string) => request<DomainPublishStatus>(`${obj(d, o)}/domain-repo/status`),
+
+  runGroups: (d: string) => request<RunGroupSummary[]>(`/api/domains/${d}/run-groups`),
+  runGroup: (d: string, g: string) => request<RunGroupDetail>(rg(d, g)),
+  runGroupCandidates: (d: string, group?: string | null) =>
+    request<RunGroupCandidate[]>(`/api/domains/${d}/run-groups-candidates${query({ group })}`),
+  previewRunGroup: (d: string, spec: Partial<RunGroupSpec>) =>
+    request<RunGroupPreview>(`/api/domains/${d}/run-groups-preview`, { method: "POST", body: JSON.stringify({ spec }) }),
+  saveRunGroup: (d: string, g: string, spec: Partial<RunGroupSpec>) =>
+    request<RunGroupDetail>(rg(d, g), { method: "PUT", body: JSON.stringify({ spec }) }),
+  publishRunGroup: (d: string, g: string) => request<RunGroupDetail>(`${rg(d, g)}/publish`, { method: "POST" }),
+  discardRunGroupDraft: (d: string, g: string) =>
+    request<{ detail: RunGroupDetail | null }>(`${rg(d, g)}/draft`, { method: "DELETE" }),
+  deleteRunGroup: (d: string, g: string) => request<{ deleted: string }>(rg(d, g), { method: "DELETE" }),
+  runGroupOptions: (d: string, g: string) => request<GroupMemberOptions[]>(`${rg(d, g)}/run-options`),
+  runGroupNow: (
+    d: string,
+    g: string,
+    body: { engine?: string | null; business_date?: string | null; force?: boolean; inputs?: Record<string, string>; only?: string[] | null; log_id?: string | null },
+  ) => request<{ run: GroupRun; group: RunGroupDetail }>(`${rg(d, g)}/runs`, { method: "POST", body: JSON.stringify(body) }),
+  groupPublishPreview: (d: string, g: string, link?: string | null) =>
+    request<PublishPreview>(`${rg(d, g)}/domain-repo/preview${query({ link })}`),
+  groupPublishToDomainRepo: (d: string, g: string, link?: string | null) =>
+    request<{ publish: DomainPublishRecord; status: DomainPublishStatus }>(`${rg(d, g)}/domain-repo/publish`, {
+      method: "POST",
+      body: JSON.stringify({ link: link || null }),
+    }),
+  groupDomainRepoStatus: (d: string, g: string) => request<DomainPublishStatus>(`${rg(d, g)}/domain-repo/status`),
 };

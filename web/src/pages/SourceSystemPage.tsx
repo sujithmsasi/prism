@@ -18,12 +18,12 @@ import { RunStatusBadge } from "@/components/status";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
-import { Input, NativeSelect } from "@/components/ui/input";
+import { Checkbox, Input, NativeSelect } from "@/components/ui/input";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { formatTime, humanize } from "@/format";
 import { cn } from "@/lib/utils";
-import { useSourceSystem } from "@/queries";
+import { useRunGroups, useSourceSystem } from "@/queries";
 import { href } from "@/router";
 import { DatabaseTab } from "./DatabaseSource";
 import { NeedsAttention } from "./DomainHome";
@@ -154,9 +154,51 @@ function columnsFor(connector: string, domain: string): ColumnDef<ObjectSummary>
   return cols;
 }
 
-export function ObjectsGrid({ domain, connector, objects }: { domain: string; connector: string; objects: ObjectSummary[] }) {
+export interface Selection {
+  selected: string[];
+  onChange: (selected: string[]) => void;
+}
+
+export function ObjectsGrid({
+  domain,
+  connector,
+  objects,
+  selection,
+}: {
+  domain: string;
+  connector: string;
+  objects: ObjectSummary[];
+  selection?: Selection;
+}) {
   const [sorting, setSorting] = useState<SortingState>([]);
-  const columns = useMemo(() => columnsFor(connector, domain), [connector, domain]);
+  const columns = useMemo(() => {
+    const cols = columnsFor(connector, domain);
+    if (!selection) return cols;
+    const { selected, onChange } = selection;
+    const names = objects.map((o) => o.object);
+    const all = names.length > 0 && names.every((n) => selected.includes(n));
+    const select: ColumnDef<ObjectSummary> = {
+      id: "select",
+      enableSorting: false,
+      header: () => (
+        <Checkbox
+          aria-label="Select every object shown"
+          checked={all}
+          onChange={() => onChange(all ? selected.filter((n) => !names.includes(n)) : [...new Set([...selected, ...names])])}
+        />
+      ),
+      cell: ({ row }) => (
+        <Checkbox
+          aria-label={`Select ${row.original.object}`}
+          checked={selected.includes(row.original.object)}
+          onChange={(e) =>
+            onChange(e.target.checked ? [...selected, row.original.object] : selected.filter((n) => n !== row.original.object))
+          }
+        />
+      ),
+    };
+    return [select, ...cols];
+  }, [connector, domain, selection, objects]);
   const table = useReactTable({
     data: objects,
     columns,
@@ -177,6 +219,13 @@ export function ObjectsGrid({ domain, connector, objects }: { domain: string; co
               {g.headers.map((h) => {
                 const dir = h.column.getIsSorted();
                 const Icon = dir === "asc" ? ArrowUp : dir === "desc" ? ArrowDown : ArrowUpDown;
+                if (!h.column.getCanSort()) {
+                  return (
+                    <TableHead key={h.id} className="w-10">
+                      {flexRender(h.column.columnDef.header, h.getContext())}
+                    </TableHead>
+                  );
+                }
                 return (
                   <TableHead key={h.id}>
                     <button type="button" className="inline-flex items-center gap-1 hover:text-foreground" onClick={h.column.getToggleSortingHandler()}>
@@ -223,6 +272,8 @@ export function SourceSystemPage({ domain, system, tab, query }: { domain: strin
   const [filters, setFilters] = useState<ObjectFilters>(() => filtersFrom(query));
   const [renaming, setRenaming] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [selected, setSelected] = useState<string[]>([]);
+  const runGroups = useRunGroups(domain);
   const isDb = data?.system.connector === "jdbc";
   const active = (TABS as readonly string[]).includes(tab) && (tab !== "database" || isDb || !data) ? tab : "objects";
 
@@ -368,7 +419,32 @@ export function SourceSystemPage({ domain, system, tab, query }: { domain: strin
                 </EmptyState>
               </div>
             ) : (
-              <ObjectsGrid domain={domain} connector={s.connector} objects={visible} />
+              <>
+                {selected.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-2 border-b bg-info-soft px-5 py-2 text-sm" role="region" aria-label="Selected objects">
+                    <span className="font-medium">{selected.length} selected</span>
+                    <span className="text-muted-foreground">Club them into one execution:</span>
+                    <NativeSelect
+                      aria-label="Add to run group"
+                      className="w-64 bg-card"
+                      value=""
+                      onChange={(e) => e.target.value && (window.location.hash = href.editRunGroup(domain, e.target.value, selected))}
+                    >
+                      <option value="">Add to run group…</option>
+                      <option value="new">New run group</option>
+                      {(runGroups.data ?? []).map((g) => (
+                        <option key={g.name} value={g.name}>
+                          {g.name} ({g.members.length} members)
+                        </option>
+                      ))}
+                    </NativeSelect>
+                    <Button variant="ghost" size="sm" onClick={() => setSelected([])}>
+                      <X /> Clear selection
+                    </Button>
+                  </div>
+                )}
+                <ObjectsGrid domain={domain} connector={s.connector} objects={visible} selection={{ selected, onChange: setSelected }} />
+              </>
             )}
           </Card>
         </TabsContent>

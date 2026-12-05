@@ -67,6 +67,18 @@ export const useModel = (d: string, m: string) =>
 export const useModelData = (d: string, m: string, enabled: boolean, engine = "local") =>
   useQuery({ queryKey: ["models", d, "data", m, engine], queryFn: () => api.modelData(d, m, engine), enabled });
 
+export const useRunGroups = (d: string) => useQuery({ queryKey: ["run-groups", d], queryFn: () => api.runGroups(d) });
+export const useRunGroup = (d: string, g: string) =>
+  useQuery({ queryKey: ["run-groups", d, "detail", g], queryFn: () => api.runGroup(d, g), enabled: !!g && g !== "new", retry: false });
+export const useRunGroupCandidates = (d: string, group?: string | null) =>
+  useQuery({ queryKey: ["run-groups", d, "candidates", group ?? ""], queryFn: () => api.runGroupCandidates(d, group) });
+export const useGroupDomainRepoStatus = (d: string, g: string) =>
+  useQuery({
+    queryKey: ["group-domain-repo-status", d, g],
+    queryFn: () => api.groupDomainRepoStatus(d, g),
+    refetchInterval: (q) => (q.state.data?.latest?.state === "open" ? 30_000 : false),
+  });
+
 function useInvalidateAll() {
   const qc = useQueryClient();
   return () => qc.invalidateQueries({ predicate: (q) => q.queryKey[0] !== "samples" });
