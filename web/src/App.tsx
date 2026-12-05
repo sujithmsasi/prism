@@ -11,6 +11,7 @@ import { ModelsPage } from "@/pages/ModelsPage";
 import { ObjectPage } from "@/pages/ObjectPage";
 import { OnboardWizard } from "@/pages/OnboardWizard";
 import { DomainReposPage } from "@/pages/DomainReposPage";
+import { LoggingSettingsPage, LogsPage } from "@/pages/LogsPage";
 import { SettingsPage } from "@/pages/SettingsPage";
 import { SettingsNav } from "@/components/SettingsNav";
 import { SourceSystemPage } from "@/pages/SourceSystemPage";
@@ -22,8 +23,10 @@ export function crumbsFor(route: Route, objectSystem: string | null): Crumb[] {
   if (route.page === "home") return [{ label: "All domains" }];
   if (route.page === "new-domain") return [{ label: "All domains", href: href.home() }, { label: "New domain" }];
   if (route.page === "activity") return [{ label: "Activity log" }];
+  if (route.page === "logs") return [{ label: "App logs" }];
   if (route.page === "settings") {
-    return [{ label: "Settings", href: href.settings() }, { label: route.section === "domain-repos" ? "Domain repositories" : "LLM connection" }];
+    const label = { "domain-repos": "Domain repositories", logging: "Logging" }[route.section] ?? "LLM connection";
+    return [{ label: "Settings", href: href.settings() }, { label }];
   }
   const domain: Crumb = { label: route.domain, href: href.domain(route.domain) };
   if (route.page === "domain") return [{ label: route.domain }];
@@ -59,6 +62,7 @@ export function App() {
       {route.page === "home" && <DomainsPage />}
       {route.page === "new-domain" && <NewDomainPage />}
       {route.page === "activity" && <ActivityPage kind={route.kind} />}
+      {route.page === "logs" && <LogsPage level={route.level} request={route.request} q={route.q} />}
       {route.page === "domain" && <DomainHome key={route.domain} domain={route.domain} />}
       {route.page === "system" && (
         <SourceSystemPage key={`${route.domain}/${route.system}`} domain={route.domain} system={route.system} tab={route.tab} query={route.query} />
@@ -71,7 +75,13 @@ export function App() {
       {route.page === "settings" && (
         <>
           <SettingsNav section={route.section} />
-          {route.section === "domain-repos" ? <DomainReposPage /> : <SettingsPage />}
+          {route.section === "domain-repos" ? (
+            <DomainReposPage />
+          ) : route.section === "logging" ? (
+            <LoggingSettingsPage />
+          ) : (
+            <SettingsPage />
+          )}
         </>
       )}
       {route.page === "models" && <ModelsPage key={route.domain} domain={route.domain} />}

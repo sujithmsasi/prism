@@ -202,6 +202,14 @@ For the demo, PRISM uses a fine-grained personal access token from the person wh
 
 PRISM keeps a record of every pull request it opened in `warehouse/_prism/domain_publish/<domain>/<object>.json` and reads the state back on the object page: open (with its checks), merged (with the deploy run's check results on the merge commit) or closed. In CodePipeline mode a merged pull request shows "deploys in CodePipeline" instead of a deploy run. The page polls every 30 seconds while a pull request is open or a deploy runs. A newer live spec version than the one in the repository is flagged, with Publish again.
 
+### When GitHub refuses (D89)
+
+- **404 on the commit, with a workflow file in it** (`.github/workflows/prism-checks.yml` or `prism-deploy.yml`, added once per repository): a classic token needs the `workflow` scope as well as `repo`, a fine-grained token Workflows: Read and write. GitHub says only 404. PRISM reads a classic token's scopes from GitHub's `X-OAuth-Scopes` header and names the missing one in the error, warns in the Publish dialog before the commit, and fails Test's `workflow` step. Or turn off the checks and deploy workflow on the link.
+- **404 on a write** (`POST .../git/trees`, `.../git/refs`, `.../pulls`) after the files showed as New or Changed: the token can read the repository but not write to it. Add the repository to the fine-grained token's Repository access with Contents and Pull requests set to Read and write (Workflows too while a starter workflow is added), or use a classic token with `repo`. `/repos/<owner>/<repo>/...` in the message is GitHub's API path, not the repository's name. The repository link's Test tries a write, so it catches this before Publish.
+- **Empty repository**: GitHub's Git Data API refuses a repository with no commits. The Publish dialog says so and offers Create first commit (a `README.md` on the base branch).
+- **Base branch not found**: the message lists the repository's branches; change the base branch with Edit domain.
+- Every GitHub call is in the app log (`prism.github`, DEBUG for each call, WARNING with GitHub's message and the permission it asked for when one fails). Open App logs, or follow "view in App logs" under the error.
+
 ## Demo runbook
 
 1. Create the domain repository on GitHub (private, with a README).
