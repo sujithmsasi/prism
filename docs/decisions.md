@@ -390,6 +390,14 @@ Against D80: the adapter is fixed to `glue_spark` (no `unit` field yet, until pe
 Why: the person asked to build the clubbing of small specs into one run while LUMEN is being built, and LUMEN needs the group contract to run it on Glue.
 Revisit if: LUMEN proposes a different group contract, a domain gets more than one Spark unit (add `unit` to the spec and route by it), or Lambda groups prove worth having.
 
+## D92. A publish that writes a spec also updates every other job config in the domain repository that names that spec, and every failed PR check says why
+A member's spec file is shared in the domain repository: its own job config (when it has one) and every run group job config that lists it name it by digest, and LUMEN refuses to run a job whose digest does not match. Under D91, publishing an object on its own wrote spec version 2 but left the group's job config naming version 1, so the group's `member_specs` check (PRISM-GROUP-01) failed, with an empty note, and the group's Glue job would have been refused at run time. Now:
+- Publishing an object reads every `prism-run-group/v1` job config in the repository's base branch (under `_run_groups/`) and, where one lists the object, writes it again in the same pull request with that member's spec version and digest (and connector and freshness tier) updated. Nothing else in the group changes: its settings stay as the group was published, so an object's publish never carries unpublished group edits. The preview shows the file with a note, and the pull request body lists it under "Also updated".
+- Publishing a run group reads each member's own job config, if the repository has one, and renders that job config and template again for the spec the group writes, on the engine the job already uses (its routing is kept). This replaces D91's warning to "publish the object again too".
+- `prism_check.py` gives every failed check a note: what is wrong and the fix (publish again from PRISM, which file is missing, which LUMEN releases differ, the first cfn-lint error). `member_specs` names the member, the spec version in the file and the version the group names. A check that gives no note gets one built from its expected and actual values, and the summary table escapes `|` and new lines. The script is rewritten on every publish, so domain repositories get it with their next pull request.
+Why: the person's test domain repository failed the PR check on the second version of a grouped object, with no note to say why.
+Revisit if: groups span repositories, or LUMEN reads member specs by version rather than by digest.
+
 ## Open
 - Where Spark runs: locally in-process (D64); Glue or EMR Serverless for AWS (D47). CLAUDE.md's engine line still names SDP; D63 and D64 chose our own runner on MERGE
 - LLM provider: config chooses (D29); `anthropic` on the personal machine, `bedrock` on the organisation laptop

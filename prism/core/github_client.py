@@ -139,6 +139,14 @@ class GitHubClient:
         tree = self._request("GET", f"/repos/{repo}/git/trees/{commit['tree']['sha']}", query={"recursive": "1"})
         return {e["path"]: e["sha"] for e in tree.get("tree", []) if e.get("type") == "blob"}
 
+    def blob_text(self, repo: str, sha: str) -> str:
+        """A file's text by its blob sha (from tree), for job configs PRISM reads back before it updates them."""
+        blob = self._request("GET", f"/repos/{repo}/git/blobs/{sha}")
+        raw = blob.get("content") or ""
+        if blob.get("encoding") == "base64":
+            return base64.b64decode(raw).decode("utf-8")
+        return raw
+
     def find_pull(self, repo: str, head_branch: str, state: str = "open") -> dict[str, Any] | None:
         owner = repo.split("/")[0]
         pulls = self._request("GET", f"/repos/{repo}/pulls", query={"head": f"{owner}:{head_branch}", "state": state})

@@ -249,7 +249,7 @@ Design only. Full design in `docs/runtime-and-run-groups.md`.
 
 Steps: 1 contract and adapters inside PRISM; 2 new runtime repository takes the Spark code; 3 Glue and Lambda adapters, then AppFlow, Bulk API and EMR Serverless; 4 run groups (can start on the local adapters after step 1); 5 decide where the local engine lives.
 
-Run groups are built (D91): a group spec edited from forms (Add to run group from an object list, a four-step editor), Run group now on the Local or Spark engine with a row per member and a roll-up, Rerun failed members, and Publish to domain repo with a `prism-run-group/v1` job config and one Glue job per group pinned to LUMEN.
+Run groups are built (D91): a group spec edited from forms (Add to run group from an object list, a four-step editor), Run group now on the Local or Spark engine with a row per member and a roll-up, Rerun failed members, and Publish to domain repo with a `prism-run-group/v1` job config and one Glue job per group pinned to LUMEN. Publishing an object keeps its groups' job configs in step, and publishing a group keeps its members' own jobs in step; every failed PR check says why (D92).
 
 ## AWS integration: domain repositories, LUMEN library, IRIS (D83)
 Design only. Full plan in `docs/aws-integration.md`.

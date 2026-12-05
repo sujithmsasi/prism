@@ -76,6 +76,9 @@ class BundleFile:
     # Earlier PRISM renderings of a bootstrap file: a repository still holding one of them, unedited, gets the
     # current one (the domain team never changed it), for example the buildspec from before run groups (D91).
     legacy: list[str] = field(default_factory=list)
+    # Why PRISM writes a file that is not the object's or group's own, for example a run group's job config that
+    # names this spec (D92); shown beside the file in the preview.
+    note: str | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return {"path": self.path, "kind": self.kind, "bootstrap": self.bootstrap, "content": self.content}
@@ -398,11 +401,14 @@ jobs:
 
 
 def render(settings: Settings, spec: ObjectSpec, repo: DomainRepo, *, adapter: str | None = None,
-           picked_by: str | None = None) -> Bundle:
+           picked_by: str | None = None, reason: str | None = None) -> Bundle:
+    """An object's files. `reason` keeps the routing reason of a job config PRISM brings up to date with a run
+    group's publish (D92), where the adapter comes from the repository rather than from a person's pick."""
     system = spec.source.system
     spec_text = dump_object_spec(spec)
     digest = spec_digest(spec_text)
-    chosen, reason = route(settings, spec, adapter, picked_by)
+    chosen, why = route(settings, spec, adapter, picked_by)
+    reason = reason or why
     spec_path = repo.path(repo.spec_path, spec.domain, system, spec.object)
     job_path = repo.path(repo.job_path, spec.domain, system, spec.object)
     infra_path = repo.path(repo.infra_path, spec.domain, system, spec.object)
@@ -609,6 +615,7 @@ class GroupBundle:
     files: list[BundleFile] = field(default_factory=list)
     job: dict[str, Any] = field(default_factory=dict)
     warnings: list[str] = field(default_factory=list)
+    member_specs: list[Any] = field(default_factory=list)  # the members' ObjectSpecs, for keeping their jobs in step
 
     @property
     def publishable(self) -> bool:
@@ -728,7 +735,7 @@ def render_group(settings: Settings, group: Any, group_text: str, members: list[
                            digest=digest, published=published or {"by": None, "at": None})
     bundle = GroupBundle(domain=group.domain, group=group.name, version=group.spec_version, digest=digest,
                          adapter=GROUP_ADAPTER, reason=job["routing"]["reason"], lumen_version=repo.lumen_version,
-                         job=job)
+                         job=job, member_specs=list(members))
     bundle.files.append(BundleFile(spec_path, group_text, "group_spec"))
     bundle.files.append(BundleFile(job_path, json.dumps(job, indent=2) + "\n", "group_job"))
     bundle.files.append(BundleFile(infra_path, render_group_cloudformation(job, repo, job_path), "infra"))

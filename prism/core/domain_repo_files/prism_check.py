@@ -13,7 +13,8 @@ For each run group job config (prism-run-group/v1) it checks the group spec's di
 against the digest the group names, the LUMEN pin and the template, the same way.
 
 Each result is one `iris-evidence/v1` `check.result` event, written one JSON object per line to the evidence file
-and as a table in the job summary. The exit code is 1 when any check failed. Standard library plus PyYAML.
+and as a table in the job summary. Every failed check carries a note that says what is wrong and how to fix it
+(D92). The exit code is 1 when any check failed. Standard library plus PyYAML.
 """
 
 from __future__ import annotations
@@ -45,6 +46,19 @@ def digest_of(path: Path) -> str:
     return "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+REPUBLISH = "Change it in PRISM and publish again; do not edit generated files here."
+
+
+def _short(value, limit: int = 160) -> str:
+    text = value if isinstance(value, str) else json.dumps(value, default=str)
+    return text if len(text) <= limit else text[:limit - 3] + "..."
+
+
+def _fallback_reason(expected, actual) -> str:
+    """A note for a failed check that gave none, so the summary never shows a failure without a reason."""
+    return f"expected {_short(expected)}, found {_short(actual)}"
+
+
 class Evidence:
     def __init__(self, environment: str, actor: str):
         self.environment = environment
@@ -56,6 +70,8 @@ class Evidence:
         check = {"control_id": control_id, "name": name, "version": "1", "criterion": criterion, "state": state,
                  "expected": expected, "actual": actual, "started_at": started or _now(), "ended_at": _now(),
                  "attempt": 1}
+        if state == "failed" and not reason:
+            reason = _fallback_reason(expected, actual)
         if reason:
             check["reason"] = reason
         if state == "deferred":
@@ -92,7 +108,8 @@ def check_bundle(ev: Evidence, repo: Path, job_path: Path, job: dict, lock_versi
     spec_file = repo / str(spec.get("path") or "")
     if not spec.get("path") or not spec_file.is_file():
         ev.add(subject, "PRISM-BUNDLE-01", "spec_digest", "The spec file named in the job config exists and matches "
-               "its digest", "failed", expected=spec.get("path"), actual="missing")
+               "its digest", "failed", expected=spec.get("path"), actual="missing",
+               reason=f"spec file {spec.get('path')} is missing. {REPUBLISH}")
     else:
         problems = []
         actual = digest_of(spec_file)
@@ -109,13 +126,23 @@ def check_bundle(ev: Evidence, repo: Path, job_path: Path, job: dict, lock_versi
                 problems.append(f"{key} is {doc.get(key)!r}, the job config says {want!r}")
         ev.add(subject, "PRISM-BUNDLE-01", "spec_digest", "The spec file named in the job config exists and matches "
                "its digest", "failed" if problems else "passed", expected=spec.get("digest"),
-               actual={"digest": actual, "problems": problems})
+               actual={"digest": actual, "problems": problems},
+               reason=f"{'; '.join(problems)}. {REPUBLISH}" if problems else None)
 
-    pinned = (job.get("lumen") or {}).get("version")
-    ev.add(subject, "PRISM-BUNDLE-02", "lumen_pin", "The job runs on the LUMEN release in prism.lock",
-           "passed" if pinned and pinned == lock_version else "failed", expected=lock_version, actual=pinned)
+    check_lumen_pin(ev, subject, job, lock_version)
 
     check_template(ev, repo, subject, job, rel_job)
+
+
+def check_lumen_pin(ev: Evidence, subject: dict, job: dict, lock_version: str | None) -> None:
+    pinned = (job.get("lumen") or {}).get("version")
+    ok = bool(pinned) and pinned == lock_version
+    reason = None if ok else (
+        f"the job config pins LUMEN {pinned}, prism.lock says {lock_version}. Publish again from PRISM so both name "
+        "the domain link's LUMEN release" if lock_version else "prism.lock is missing or names no LUMEN release. "
+        "Publish again from PRISM to write it")
+    ev.add(subject, "PRISM-BUNDLE-02", "lumen_pin", "The job runs on the LUMEN release in prism.lock",
+           "passed" if ok else "failed", expected=lock_version, actual=pinned, reason=reason)
 
 
 def check_template(ev: Evidence, repo: Path, subject: dict, job: dict, rel_job: str) -> None:
@@ -124,7 +151,8 @@ def check_template(ev: Evidence, repo: Path, subject: dict, job: dict, rel_job: 
     template = repo / str(template_rel or "")
     if not template_rel or not template.is_file():
         ev.add(subject, "PRISM-BUNDLE-03", "template_matches_job", "The template exists and was rendered for this "
-               "job config and spec digest", "failed", expected=template_rel, actual="missing")
+               "job config and spec digest", "failed", expected=template_rel, actual="missing",
+               reason=f"template {template_rel} is missing. {REPUBLISH}")
         return
     try:
         meta = ((yaml.load(template.read_text(encoding="utf-8"), Loader=_CfnLoader) or {}).get("Metadata") or {})
@@ -132,9 +160,14 @@ def check_template(ev: Evidence, repo: Path, subject: dict, job: dict, rel_job: 
     except yaml.YAMLError as exc:
         meta = {"error": str(exc)}
     ok = meta.get("job_config") == rel_job and meta.get("spec_digest") == spec.get("digest")
+    reason = None
+    if not ok:
+        what = ("another job config" if meta.get("job_config") != rel_job else
+                "another version of the spec (its spec digest differs)")
+        reason = f"the template {template_rel} was rendered for {what}. {REPUBLISH}"
     ev.add(subject, "PRISM-BUNDLE-03", "template_matches_job", "The template exists and was rendered for this job "
            "config and spec digest", "passed" if ok else "failed",
-           expected={"job_config": rel_job, "spec_digest": spec.get("digest")}, actual=meta)
+           expected={"job_config": rel_job, "spec_digest": spec.get("digest")}, actual=meta, reason=reason)
     check_cfn_lint(ev, subject, template)
 
 
@@ -148,26 +181,48 @@ def check_group(ev: Evidence, repo: Path, job_path: Path, job: dict, lock_versio
     criterion = "The run group spec named in the job config exists and matches its digest"
     if not spec.get("path") or not spec_file.is_file():
         ev.add(subject, "PRISM-BUNDLE-01", "spec_digest", criterion, "failed", expected=spec.get("path"),
-               actual="missing")
+               actual="missing", reason=f"run group spec {spec.get('path')} is missing. {REPUBLISH}")
     else:
         actual = digest_of(spec_file)
-        ev.add(subject, "PRISM-BUNDLE-01", "spec_digest", criterion,
-               "passed" if actual == spec.get("digest") else "failed", expected=spec.get("digest"), actual=actual)
+        ok = actual == spec.get("digest")
+        ev.add(subject, "PRISM-BUNDLE-01", "spec_digest", criterion, "passed" if ok else "failed",
+               expected=spec.get("digest"), actual=actual,
+               reason=None if ok else f"the run group spec was edited outside PRISM. {REPUBLISH}")
+    group = job.get("group")
     problems = []
     for m in job.get("members") or []:
         ms = m.get("spec") or {}
         path = repo / str(ms.get("path") or "")
         if not ms.get("path") or not path.is_file():
-            problems.append(f"{m.get('object')}: spec {ms.get('path')} is missing")
+            problems.append(f"{m.get('object')}: spec {ms.get('path')} is missing; publish run group {group} again "
+                            "from PRISM to write it")
         elif digest_of(path) != ms.get("digest"):
-            problems.append(f"{m.get('object')}: spec differs from the digest the group names")
+            problems.append(_member_drift(m, ms, path, group))
+    if not job.get("members"):
+        problems.append(f"run group {group} lists no members")
     ev.add(subject, "PRISM-GROUP-01", "member_specs", "Every member's spec exists and matches the digest the group "
-           "names", "failed" if problems or not job.get("members") else "passed",
-           expected=len(job.get("members") or []), actual={"problems": problems})
-    pinned = (job.get("lumen") or {}).get("version")
-    ev.add(subject, "PRISM-BUNDLE-02", "lumen_pin", "The job runs on the LUMEN release in prism.lock",
-           "passed" if pinned and pinned == lock_version else "failed", expected=lock_version, actual=pinned)
+           "names", "failed" if problems else "passed",
+           expected=len(job.get("members") or []), actual={"problems": problems},
+           reason="; ".join(problems) or None)
+    check_lumen_pin(ev, subject, job, lock_version)
     check_template(ev, repo, subject, job, rel_job)
+
+
+def _member_drift(member: dict, ms: dict, path: Path, group) -> str:
+    """Why a member's spec file no longer matches the group: usually the object was published on its own, which
+    writes the shared spec file, by a PRISM from before D92 that left the group naming the older version."""
+    try:
+        doc = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        version = doc.get("spec_version") if isinstance(doc, dict) else None
+    except yaml.YAMLError:
+        version = None
+    obj = member.get("object")
+    if version is not None and version != ms.get("version"):
+        return (f"{obj}: the spec file is version {version}, but run group {group} still names version "
+                f"{ms.get('version')}, so LUMEN would refuse to run the group. Publish run group {group} again from "
+                f"PRISM (or publish {obj} again: PRISM now updates its groups in the same pull request)")
+    return (f"{obj}: the spec file differs from the digest run group {group} names (same version "
+            f"{ms.get('version')}, so it was edited outside PRISM). {REPUBLISH}")
 
 
 class _CfnLoader(yaml.SafeLoader):
@@ -188,8 +243,13 @@ def check_cfn_lint(ev: Evidence, subject: dict, template: Path) -> None:
     # cfn-lint exit codes are bit flags: 2 errors, 4 warnings, 8 informational; 1 means cfn-lint itself failed.
     failed = proc.returncode == 1 or bool(proc.returncode & 2)
     lines = [ln for ln in (proc.stdout + proc.stderr).splitlines() if ln.strip()]
+    errors = [ln for ln in lines if ":E" in ln] or lines
+    reason = None
+    if failed:
+        reason = (f"cfn-lint found {len(errors)} problem(s), first: {_short(errors[0], 300)}" if errors
+                  else f"cfn-lint stopped with exit code {proc.returncode}")
     ev.add(subject, "PRISM-IAC-01", name, criterion, "failed" if failed else "passed", expected="no errors",
-           actual={"exit_code": proc.returncode, "findings": lines[:50]}, started=started)
+           actual={"exit_code": proc.returncode, "findings": lines[:50]}, started=started, reason=reason)
 
 
 def check_data_tests(ev: Evidence, repo: Path, root: str, job_path: Path, job: dict) -> None:
@@ -216,14 +276,17 @@ def check_data_tests(ev: Evidence, repo: Path, root: str, job_path: Path, job: d
         report = {}
     tests = report.get("tests") if isinstance(report, dict) else None
     if not tests:
+        output = (proc.stderr or proc.stdout or "").strip()
         ev.add(subject, "PRISM-DATA-01", name, criterion, "failed" if proc.returncode else "not_applicable",
-               actual={"exit_code": proc.returncode, "output": (proc.stderr or proc.stdout)[-2000:]},
-               reason=None if proc.returncode else "LUMEN reported no tests", started=started)
+               actual={"exit_code": proc.returncode, "output": output[-2000:]},
+               reason=(f"lumen.check stopped with exit code {proc.returncode}: "
+                       f"{_short(output.splitlines()[-1] if output else 'no output', 300)}") if proc.returncode
+               else "LUMEN reported no tests", started=started)
         return
     for t in tests:
         state = t.get("state") if t.get("state") in ("passed", "failed", "not_applicable", "deferred") else "failed"
         ev.add(subject, "PRISM-DATA-01", f"data_tests.{t.get('name')}", criterion, state,
-               expected=t.get("expected"), actual=t.get("actual"), started=started)
+               expected=t.get("expected"), actual=t.get("actual"), started=started, reason=t.get("reason"))
 
 
 def _subject_label(subject: dict) -> str:
@@ -232,11 +295,15 @@ def _subject_label(subject: dict) -> str:
     return f"{subject.get('system')}/{subject.get('object')}"
 
 
+def _cell(text: str) -> str:
+    return " ".join(str(text).split()).replace("|", "\\|")
+
+
 def write_summary(ev: Evidence, path: str | None) -> None:
     icon = {"passed": "✅", "failed": "❌", "not_applicable": "➖", "deferred": "⏸️"}
     rows = [f"| {icon.get(e['check']['state'], '')} {e['check']['state']} | "
             f"{_subject_label(e['subject'])} | {e['check']['name']} | "
-            f"{e['check'].get('reason') or ''} |" for e in ev.events]
+            f"{_cell(e['check'].get('reason') or '')} |" for e in ev.events]
     text = "\n".join(["## PRISM checks", "", "| Result | Object | Check | Note |", "| --- | --- | --- | --- |", *rows])
     print(text)
     if path:
