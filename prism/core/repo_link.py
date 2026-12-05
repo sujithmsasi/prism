@@ -130,6 +130,22 @@ class DomainRepo(BaseModel):
             fixed.append(part)
         return self._under_root("/".join(fixed)) if fixed else (self.root or ".")
 
+    def _fixed(self, template: str) -> str:
+        """The fixed folders at the start of a path template, before the first placeholder."""
+        fixed = []
+        for part in template.split("/")[:-1]:
+            if "{" in part:
+                break
+            fixed.append(part)
+        return "/".join(fixed)
+
+    def group_path(self, kind: str, name: str) -> str:
+        """Where a run group's spec, job config or template goes (D91): beside the objects' files, in a
+        `_run_groups` folder (a source system name never starts with `_`, so it cannot clash)."""
+        template, ext = {"spec": (self.spec_path, "yaml"), "job": (self.job_path, "json"),
+                         "infra": (self.infra_path, "yaml")}[kind]
+        return self._under_root("/".join(p for p in (self._fixed(template), "_run_groups", f"{name}.{ext}") if p))
+
     def _under_root(self, rel: str) -> str:
         return f"{self.root}/{rel}".strip("/") if self.root else rel
 

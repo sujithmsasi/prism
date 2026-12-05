@@ -9,6 +9,9 @@ Runs in GitHub Actions on every pull request, with no AWS access. For each PRISM
 - the spec's data tests pass on the object's fixtures (<root>/fixtures/<system>/<object>/), when LUMEN is
   installed at the pinned release and the folder has fixtures.
 
+For each run group job config (prism-run-group/v1) it checks the group spec's digest, every member's spec file
+against the digest the group names, the LUMEN pin and the template, the same way.
+
 Each result is one `iris-evidence/v1` `check.result` event, written one JSON object per line to the evidence file
 and as a table in the job summary. The exit code is 1 when any check failed. Standard library plus PyYAML.
 """
@@ -30,6 +33,7 @@ from pathlib import Path
 import yaml
 
 JOB_CONTRACT = "prism-job/v1"
+GROUP_CONTRACT = "prism-run-group/v1"
 PRODUCER = {"name": "prism-check", "version": "1"}
 
 
@@ -67,14 +71,14 @@ class Evidence:
         return [e for e in self.events if e["check"]["state"] == "failed"]
 
 
-def job_configs(jobs_root: Path) -> list[tuple[Path, dict]]:
+def job_configs(jobs_root: Path, contract: str = JOB_CONTRACT) -> list[tuple[Path, dict]]:
     out = []
     for path in sorted(jobs_root.rglob("*.json")) if jobs_root.exists() else []:
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
         except (ValueError, OSError):
             continue
-        if isinstance(data, dict) and data.get("contract") == JOB_CONTRACT:
+        if isinstance(data, dict) and data.get("contract") == contract:
             out.append((path, data))
     return out
 
@@ -111,6 +115,11 @@ def check_bundle(ev: Evidence, repo: Path, job_path: Path, job: dict, lock_versi
     ev.add(subject, "PRISM-BUNDLE-02", "lumen_pin", "The job runs on the LUMEN release in prism.lock",
            "passed" if pinned and pinned == lock_version else "failed", expected=lock_version, actual=pinned)
 
+    check_template(ev, repo, subject, job, rel_job)
+
+
+def check_template(ev: Evidence, repo: Path, subject: dict, job: dict, rel_job: str) -> None:
+    spec = job.get("spec") or {}
     template_rel = (job.get("deploy") or {}).get("template")
     template = repo / str(template_rel or "")
     if not template_rel or not template.is_file():
@@ -127,6 +136,38 @@ def check_bundle(ev: Evidence, repo: Path, job_path: Path, job: dict, lock_versi
            "config and spec digest", "passed" if ok else "failed",
            expected={"job_config": rel_job, "spec_digest": spec.get("digest")}, actual=meta)
     check_cfn_lint(ev, subject, template)
+
+
+def check_group(ev: Evidence, repo: Path, job_path: Path, job: dict, lock_version: str | None) -> None:
+    """A run group job config: the group spec, every member's spec, the LUMEN pin and the template."""
+    spec = job.get("spec") or {}
+    subject = {"domain": job.get("domain"), "run_group": job.get("group"), "spec_version": spec.get("version"),
+               "digest": spec.get("digest")}
+    rel_job = job_path.relative_to(repo).as_posix()
+    spec_file = repo / str(spec.get("path") or "")
+    criterion = "The run group spec named in the job config exists and matches its digest"
+    if not spec.get("path") or not spec_file.is_file():
+        ev.add(subject, "PRISM-BUNDLE-01", "spec_digest", criterion, "failed", expected=spec.get("path"),
+               actual="missing")
+    else:
+        actual = digest_of(spec_file)
+        ev.add(subject, "PRISM-BUNDLE-01", "spec_digest", criterion,
+               "passed" if actual == spec.get("digest") else "failed", expected=spec.get("digest"), actual=actual)
+    problems = []
+    for m in job.get("members") or []:
+        ms = m.get("spec") or {}
+        path = repo / str(ms.get("path") or "")
+        if not ms.get("path") or not path.is_file():
+            problems.append(f"{m.get('object')}: spec {ms.get('path')} is missing")
+        elif digest_of(path) != ms.get("digest"):
+            problems.append(f"{m.get('object')}: spec differs from the digest the group names")
+    ev.add(subject, "PRISM-GROUP-01", "member_specs", "Every member's spec exists and matches the digest the group "
+           "names", "failed" if problems or not job.get("members") else "passed",
+           expected=len(job.get("members") or []), actual={"problems": problems})
+    pinned = (job.get("lumen") or {}).get("version")
+    ev.add(subject, "PRISM-BUNDLE-02", "lumen_pin", "The job runs on the LUMEN release in prism.lock",
+           "passed" if pinned and pinned == lock_version else "failed", expected=lock_version, actual=pinned)
+    check_template(ev, repo, subject, job, rel_job)
 
 
 class _CfnLoader(yaml.SafeLoader):
@@ -185,10 +226,16 @@ def check_data_tests(ev: Evidence, repo: Path, root: str, job_path: Path, job: d
                expected=t.get("expected"), actual=t.get("actual"), started=started)
 
 
+def _subject_label(subject: dict) -> str:
+    if subject.get("run_group"):
+        return f"run group {subject['run_group']}"
+    return f"{subject.get('system')}/{subject.get('object')}"
+
+
 def write_summary(ev: Evidence, path: str | None) -> None:
     icon = {"passed": "✅", "failed": "❌", "not_applicable": "➖", "deferred": "⏸️"}
     rows = [f"| {icon.get(e['check']['state'], '')} {e['check']['state']} | "
-            f"{e['subject'].get('system')}/{e['subject'].get('object')} | {e['check']['name']} | "
+            f"{_subject_label(e['subject'])} | {e['check']['name']} | "
             f"{e['check'].get('reason') or ''} |" for e in ev.events]
     text = "\n".join(["## PRISM checks", "", "| Result | Object | Check | Note |", "| --- | --- | --- | --- |", *rows])
     print(text)
@@ -214,11 +261,14 @@ def main(argv: list[str] | None = None) -> int:
     except (OSError, ValueError):
         lock_version = None
     jobs = job_configs(repo / args.jobs)
-    if not jobs:
+    groups = job_configs(repo / args.jobs, GROUP_CONTRACT)
+    if not jobs and not groups:
         print(f"No PRISM job configs under {args.jobs}")
     for job_path, job in jobs:
         check_bundle(ev, repo, job_path, job, lock_version)
         check_data_tests(ev, repo, args.root, job_path, job)
+    for job_path, job in groups:
+        check_group(ev, repo, job_path, job, lock_version)
     Path(args.evidence).write_text("".join(json.dumps(e) + "\n" for e in ev.events), encoding="utf-8")
     write_summary(ev, os.environ.get("GITHUB_STEP_SUMMARY"))
     return 1 if ev.failed else 0

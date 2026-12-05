@@ -115,19 +115,27 @@ def branch_name(repo: DomainRepo, bundle: job_bundle.Bundle) -> str:
     return f"{repo.branch_prefix}{bundle.domain}/{bundle.system}/{bundle.object}-v{bundle.version}"
 
 
-def _compare(bundle: job_bundle.Bundle, tree: dict[str, str] | None) -> list[dict[str, Any]]:
-    """Each file with its status against the base branch: new, changed, unchanged, or unknown (no repo read)."""
+def _compare(bundle, tree: dict[str, str] | None) -> list[dict[str, Any]]:
+    """Each file with its status against the base branch: new, changed, unchanged, or unknown (no repo read).
+    A bootstrap file the repository already has is kept, unless it is an unedited earlier PRISM copy, which is
+    brought up to date (the buildspec from before run groups, D91)."""
     out = []
     for f in bundle.files:
+        note = None
         if tree is None:
             status = "unknown"
         elif f.path not in tree:
             status = "new"
         elif f.bootstrap:
-            status = "kept"  # the repository already has its own copy; PRISM leaves it alone
+            if tree[f.path] != blob_sha(f.content) and tree[f.path] in {blob_sha(old) for old in f.legacy}:
+                status, note = "changed", "PRISM's earlier copy, unedited: updated so it deploys run groups too"
+            else:
+                status = "kept"  # the repository already has its own copy; PRISM leaves it alone
+                if tree[f.path] != blob_sha(f.content) and f.legacy:
+                    note = "edited in the repository, so PRISM leaves it alone"
         else:
             status = "unchanged" if tree[f.path] == blob_sha(f.content) else "changed"
-        out.append({**f.as_dict(), "status": status})
+        out.append({**f.as_dict(), "status": status, "note": note})
     return out
 
 
@@ -265,6 +273,16 @@ def initialize_repo(settings: Settings, domain: str, obj: str, repo_name: str | 
     """Give an empty domain repository its first commit (a README.md on the base branch), so Publish can open a
     pull request into it (D89). Refused when the repository already has commits."""
     spec, repo, _ = _bundle(settings, domain, obj, None, repo_name)
+    return _initialize(settings, domain, repo)
+
+
+def initialize_group_repo(settings: Settings, domain: str, group: str, repo_name: str | None = None) -> dict[str, Any]:
+    """The same first commit, from a run group's Publish dialog: the group's repository is the one it publishes to."""
+    _, repo, _, _ = _group_bundle(settings, domain, group, repo_name)
+    return _initialize(settings, domain, repo)
+
+
+def _initialize(settings: Settings, domain: str, repo: DomainRepo) -> dict[str, Any]:
     try:
         gh = domain_repos.client(settings)
         try:
@@ -335,3 +353,250 @@ def status(settings: Settings, domain: str, obj: str) -> dict[str, Any]:
     last["current_version"] = current
     out["latest"] = last
     return out
+
+
+# Run groups (D91) ---------------------------------------------------------------------------------------------
+
+def _group_record_path(settings: Settings, domain: str, group: str) -> Path:
+    return settings.warehouse / "_prism" / "domain_publish" / domain / "_run_groups" / f"{group}.json"
+
+
+def group_records(settings: Settings, domain: str, group: str) -> list[dict[str, Any]]:
+    path = _group_record_path(settings, domain, group)
+    if not path.exists():
+        return []
+    return json.loads(path.read_text(encoding="utf-8")).get("publishes", [])
+
+
+def _group_append(settings: Settings, domain: str, group: str, entry: dict[str, Any]) -> None:
+    with _lock:
+        path = _group_record_path(settings, domain, group)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        items = group_records(settings, domain, group) + [entry]
+        path.write_text(json.dumps({"publishes": items}, indent=2), encoding="utf-8")
+
+
+def _group_repo(settings: Settings, domain: str, members, name: str | None) -> DomainRepository:
+    """The one repository every member goes to (a group runs as one job, so it lives in one repository)."""
+    domain_spec = catalog.load_domain(settings, domain)
+    if not domain_spec.repositories:
+        raise PublishError(f"{domain} links no repository yet: add one with Edit domain on the domain page")
+    if name:
+        repo = domain_spec.repository_for("", name)
+        if repo is None:
+            raise PublishError(f"{domain} has no repository link named {name!r}")
+        return repo
+    links = {}
+    for m in members:
+        repo = domain_spec.repository_for(m.source.system)
+        if repo is not None:
+            links.setdefault(repo.name, (repo, []))[1].append(m.object)
+    if len(links) > 1:
+        detail = "; ".join(f"{r.repo}: {', '.join(objs)}" for r, objs in links.values())
+        raise PublishError(f"The members go to different repositories ({detail}). A run group runs as one job, so "
+                           "pick one repository link for it")
+    if not links:
+        raise PublishError(f"{domain} has no repository link for these members' source systems and no default")
+    return next(iter(links.values()))[0]
+
+
+def _group_bundle(settings: Settings, domain: str, group: str, repo_name: str | None = None):
+    from prism.core import run_groups
+
+    try:
+        spec = run_groups.live_group(settings, domain, group)
+    except catalog.NotFound as exc:
+        raise PublishError(str(exc)) from exc
+    members = []
+    for m in spec.members:
+        try:
+            members.append(catalog.load_object(settings, domain, m.object))
+        except catalog.NotFound as exc:
+            raise PublishError(f"member {m.object} is not an object in {domain} any more: edit the group") from exc
+    repo = _group_repo(settings, domain, members, repo_name)
+    meta = next((v for v in reversed(run_groups._versions(settings, domain, group))
+                 if v.get("version") == spec.spec_version), {})
+    bundle = job_bundle.render_group(settings, spec, run_groups.dump_group(spec), members, repo,
+                                     published={"by": meta.get("published_by"), "at": meta.get("published_at")})
+    return spec, repo, bundle, meta
+
+
+def group_branch_name(repo: DomainRepo, bundle: job_bundle.GroupBundle) -> str:
+    return f"{repo.branch_prefix}{bundle.domain}/run-groups/{bundle.group}-v{bundle.version}"
+
+
+def _group_warnings(files: list[dict[str, Any]], tree: dict[str, str] | None, bundle) -> list[str]:
+    out = []
+    for f in files:
+        if f["kind"] in ("buildspec", "workflow") and (f.get("note") or "").startswith("edited"):
+            out.append(f"{f['path']} was edited in the repository, so PRISM leaves it alone. Check that it deploys "
+                       f"{job_bundle.GROUP_CONTRACT} job configs too, or the group's Glue job is not created.")
+    if tree is not None:
+        for m in bundle.job["members"]:
+            spec_file = next(f for f in files if f["path"] == m["spec"]["path"])
+            if spec_file["status"] == "changed":
+                out.append(f"{m['object']}: the repository has another version of its spec; this pull request "
+                           f"brings it to version {m['spec']['version']}. Publish {m['object']} again too if it "
+                           "also has its own job there.")
+    return out
+
+
+def group_preview(settings: Settings, domain: str, group: str, repo_name: str | None = None) -> dict[str, Any]:
+    spec, repo, bundle, _ = _group_bundle(settings, domain, group, repo_name)
+    tree, repo_error, repo_empty, gh = None, None, False, None
+    try:
+        gh = domain_repos.client(settings)
+        tree = gh.tree(repo.repo, _base_sha(gh, repo))
+    except GitHubError as exc:
+        repo_error, repo_empty = str(exc), isinstance(exc, RepoEmpty)
+        _log.warning("Publish preview for run group %s.%s could not read %s: %s", domain, group, repo.repo, exc,
+                     exc_info=not repo_empty)
+    files = _compare(bundle, tree)
+    writes = [f for f in files if f["status"] in ("new", "changed", "unknown")]
+    token_warning = _workflow_warning(gh, repo.repo, [f["path"] for f in writes])
+    latest = group_records(settings, domain, group)
+    return {
+        "domain": domain, "group": group, "system": None, "version": bundle.version, "digest": bundle.digest,
+        "adapter": bundle.adapter, "reason": bundle.reason,
+        "adapters": [{"value": job_bundle.GROUP_ADAPTER, "label": job_bundle.ADAPTERS[job_bundle.GROUP_ADAPTER]["label"],
+                      "publishable": True}],
+        "lumen_version": bundle.lumen_version, "repo": repo.model_dump(), "branch": group_branch_name(repo, bundle),
+        "links": [{"name": r.name, "repo": r.repo, "default": r.default, "systems": r.systems}
+                  for r in catalog.load_domain(settings, domain).repositories],
+        "members": [{"object": m["object"], "system": m["system"], "version": m["spec"]["version"]}
+                    for m in bundle.job["members"]],
+        "files": files, "warnings": _group_warnings(files, tree, bundle), "repo_error": repo_error,
+        "repo_empty": repo_empty, "token_warning": token_warning,
+        "publishable": not repo_empty and (tree is None or bool(writes)), "up_to_date": tree is not None and not writes,
+        "last": latest[-1] if latest else None,
+    }
+
+
+def group_pr_body(bundle: job_bundle.GroupBundle, repo: DomainRepo, files: list[dict[str, Any]], published_by: str,
+                  approved_by: str | None) -> str:
+    rows = "\n".join(f"| `{f['path']}` | {f['kind']} | {f['status']} |" for f in files if f["status"] != "kept")
+    ex = bundle.job["execution"]
+    trig = bundle.job["trigger"]
+    trigger = trig["type"] + (f" `{trig['schedule']}`" if trig.get("schedule") else "") + (
+        f", wait limit {trig['wait_limit_minutes']} min" if trig.get("wait_limit_minutes") else "")
+    members = "\n".join(f"| {m['position']} | `{m['object_key']}` | {m['spec']['version']} | "
+                        f"{', '.join(m['after']) or '-'} |" for m in bundle.job["members"])
+    stack = bundle.job["deploy"]["stack"]
+    return f"""Published from PRISM: run group **{bundle.domain}.{bundle.group}**, version {bundle.version}, \
+{len(bundle.job['members'])} members in one Glue execution.
+
+| | |
+| --- | --- |
+| Approved in PRISM by | {approved_by or "the repository baseline"} |
+| Published to this repository by | {published_by} |
+| Group spec digest | `{bundle.digest}` |
+| LUMEN release | `{repo.lumen_version}` |
+| Engine | `{bundle.adapter}`: {bundle.reason} |
+| Trigger | {trigger} |
+| Execution | up to {ex['max_parallel']} members at once, failure policy `{ex['failure_policy']}`, member timeout \
+{ex['member_timeout_minutes']} min, job fails on `{ex['job_fails_on']}` |
+
+| # | Member | Spec version | Waits on |
+| --- | --- | --- | --- |
+{members}
+
+| File | Kind | Status |
+| --- | --- | --- |
+{rows}
+
+After merge the repository's deploy creates one Glue job, `<environment>-{stack}`, from \
+`{bundle.job['deploy']['template']}`. LUMEN checks the group's digest and every member's spec digest before it runs, \
+and every member keeps its own run, counts and log.
+
+Generated files: do not edit them in this repository. Change the group in PRISM and publish again.
+"""
+
+
+def open_group_pull_request(settings: Settings, domain: str, group: str, repo_name: str | None = None
+                            ) -> dict[str, Any]:
+    spec, repo, bundle, meta = _group_bundle(settings, domain, group, repo_name)
+    try:
+        gh = domain_repos.client(settings)
+        _log.info("Publishing run group %s.%s v%s to %s (%s)", domain, group, bundle.version, repo.repo,
+                  repo.base_branch)
+        base_sha = _base_sha(gh, repo)
+        files = _compare(bundle, gh.tree(repo.repo, base_sha))
+        writes = {f["path"]: f["content"] for f in files if f["status"] in ("new", "changed")}
+        if not writes:
+            raise PublishError(f"{repo.repo} already has version {bundle.version} of run group {group}; nothing to publish")
+        branch = group_branch_name(repo, bundle)
+        existing = gh.find_pull(repo.repo, branch)
+        if existing:
+            raise PublishError(f"Pull request #{existing['number']} for version {bundle.version} is already open: "
+                               f"{existing.get('html_url')}")
+        if gh.branch_exists(repo.repo, branch):
+            branch = f"{branch}-{datetime.now(timezone.utc):%Y%m%d%H%M%S}"
+        published_by = lifecycle.approver_name()
+        message = (f"Publish run group {bundle.domain}.{bundle.group} v{bundle.version} from PRISM\n\n"
+                   f"Group spec digest: {bundle.digest}\nMembers: {len(bundle.job['members'])}\n"
+                   f"LUMEN: {repo.lumen_version} ({bundle.adapter})\nPublished-by: {published_by}\n")
+        commit = gh.commit_files(repo.repo, base_sha, writes, message)
+        gh.create_branch(repo.repo, branch, commit)
+        pull = gh.create_pull(
+            repo.repo, head=branch, base=repo.base_branch,
+            title=f"PRISM: publish run group {bundle.domain}.{bundle.group} v{bundle.version}",
+            body=group_pr_body(bundle, repo, files, published_by, meta.get("published_by")))
+    except GitHubError as exc:
+        _log.error("Publish of run group %s.%s to %s failed: %s", domain, group, repo.repo, exc, exc_info=True)
+        raise PublishError(str(exc)) from exc
+    _log.info("Opened pull request #%s on %s for run group %s.%s v%s: %s", pull["number"], repo.repo, domain, group,
+              bundle.version, pull.get("html_url"))
+    entry = {
+        "version": bundle.version, "digest": bundle.digest, "link": repo.name, "repo": repo.repo,
+        "base_branch": repo.base_branch, "branch": branch, "commit": commit, "number": pull["number"],
+        "url": pull.get("html_url"), "adapter": bundle.adapter, "reason": bundle.reason,
+        "lumen_version": repo.lumen_version, "files": sorted(writes), "deploy_mode": repo.deploy,
+        "members": [m["object"] for m in bundle.job["members"]], "opened_by": published_by, "opened_at": _now(),
+    }
+    _group_append(settings, domain, group, entry)
+    return {"publish": entry, "status": group_status(settings, domain, group)}
+
+
+def group_status(settings: Settings, domain: str, group: str) -> dict[str, Any]:
+    from prism.core import run_groups
+
+    history = group_records(settings, domain, group)
+    domain_spec = catalog.load_domain(settings, domain)
+    out: dict[str, Any] = {"configured": bool(domain_spec.repositories),
+                           "repo": (history[-1]["repo"] if history else
+                                    next((r.repo for r in domain_spec.repositories if r.default), None)),
+                           "history": list(reversed(history)), "latest": None, "error": None}
+    if not history:
+        return out
+    last = _pull_state(settings, dict(history[-1]), out)
+    try:
+        current = run_groups.live_group(settings, domain, group).spec_version
+    except catalog.NotFound:
+        current = last["version"]
+    last["behind"] = current > last["version"]
+    last["current_version"] = current
+    out["latest"] = last
+    return out
+
+
+def _pull_state(settings: Settings, last: dict[str, Any], out: dict[str, Any]) -> dict[str, Any]:
+    try:
+        gh = domain_repos.client(settings)
+        pull = gh.get_pull(last["repo"], last["number"])
+        merged = bool(pull.get("merged") or pull.get("merged_at"))
+        last.update(state="merged" if merged else str(pull.get("state") or "open"), title=pull.get("title"),
+                    merged_at=pull.get("merged_at"), merged_by=(pull.get("merged_by") or {}).get("login"),
+                    url=pull.get("html_url") or last.get("url"))
+        head = (pull.get("head") or {}).get("sha")
+        last["checks"] = _summarise_checks(gh.check_runs(last["repo"], head)) if head and not merged else None
+        merge_sha = pull.get("merge_commit_sha") if merged else None
+        if not merge_sha:
+            last["deploy"] = None
+        elif last.get("deploy_mode") == "codepipeline":
+            last["deploy"] = {"state": "external", "runs": [], "via": "codepipeline"}
+        else:
+            last["deploy"] = _summarise_checks(gh.check_runs(last["repo"], merge_sha))
+    except GitHubError as exc:
+        out["error"] = str(exc)
+        last.setdefault("state", "unknown")
+    return last

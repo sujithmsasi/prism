@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import {
+  Boxes,
   Check,
   ChevronDown,
   ChevronRight,
@@ -255,6 +256,14 @@ function Sidebar({ route, activeSystem, onNavigate }: { route: Route; activeSyst
               disabled={!domain}
             >
               Models: base and master
+            </NavItem>
+            <NavItem
+              icon={<Boxes />}
+              href={domain ? href.runGroups(domain) : undefined}
+              active={route.page === "run-groups" || route.page === "run-group" || route.page === "run-group-edit"}
+              disabled={!domain}
+            >
+              Run groups
             </NavItem>
             <NavItem icon={<GitBranch />} disabled pill="Soon">
               Lineage

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
+  Boxes,
   Clock,
   Database,
   FileCode2,
@@ -157,6 +158,13 @@ export function ObjectPage({ domain, object, tab }: { domain: string; object: st
             <Meta icon={<Table2 />} label="Table">
               <Mono className="text-xs">{summary.base_enabled === true ? "base" : "datalake"}.{summary.table_name}</Mono>
             </Meta>
+            {detail.data.run_group && (
+              <Meta icon={<Boxes />} label="Run group">
+                <a href={href.runGroup(domain, detail.data.run_group)} className="font-mono text-xs">
+                  {detail.data.run_group}
+                </a>
+              </Meta>
+            )}
           </>
         }
         actions={
@@ -434,6 +442,7 @@ export function ObjectPage({ domain, object, tab }: { domain: string; object: st
         </TabsContent>
         <TabsContent value="runs">
           <RunsTab
+            domain={domain}
             runs={runList}
             onLog={setSavedLog}
             onPick={(id) => {
@@ -653,7 +662,7 @@ function SpecTab({ spec, yaml, versions }: { spec: ObjectSpec; yaml: string; ver
   );
 }
 
-function RunsTab({ runs, onPick, onLog }: { runs: Run[]; onPick: (id: string) => void; onLog?: (id: string) => void }) {
+function RunsTab({ domain, runs, onPick, onLog }: { domain: string; runs: Run[]; onPick: (id: string) => void; onLog?: (id: string) => void }) {
   if (runs.length === 0) {
     return <EmptyState title="No runs yet" icon={<Clock />}>Pick a sample file and press Run now.</EmptyState>;
   }
@@ -684,6 +693,16 @@ function RunsTab({ runs, onPick, onLog }: { runs: Run[]; onPick: (id: string) =>
                 <TableCell className="font-mono text-xs">{r.file}</TableCell>
                 <TableCell>
                   <RunStatusBadge status={r.status} />
+                  {r.run_group && (
+                    <a
+                      href={href.runGroup(domain, r.run_group.group, "runs", r.run_group.group_run_id)}
+                      onClick={(e) => e.stopPropagation()}
+                      className="mt-1 flex items-center gap-1 text-[11px]"
+                      title={`Ran in group run ${r.run_group.group_run_id}`}
+                    >
+                      <Boxes className="size-3" /> {r.run_group.group}
+                    </a>
+                  )}
                 </TableCell>
                 <TableCell>
                   <EngineBadge engine={r.engine} />

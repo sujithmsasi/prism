@@ -35,6 +35,8 @@ from prism.core.spec import ObjectSpec
 from prism.core.spec_io import dump_object_spec
 
 JOB_CONTRACT = "prism-job/v1"
+GROUP_CONTRACT = "prism-run-group/v1"
+DEPLOYED_CONTRACTS = (JOB_CONTRACT, GROUP_CONTRACT)  # job configs the deploy files create a stack for
 LOCK_CONTRACT = "prism-lock/v1"
 WORKFLOW_PATH = ".github/workflows/prism-deploy.yml"
 CHECKS_WORKFLOW_PATH = ".github/workflows/prism-checks.yml"
@@ -69,8 +71,11 @@ class BundleError(ValueError):
 class BundleFile:
     path: str
     content: str
-    kind: str  # spec | job | infra | lock | workflow | buildspec | parameters | checks | check_script
+    kind: str  # spec | group_spec | job | group_job | infra | lock | workflow | buildspec | parameters | checks | check_script
     bootstrap: bool = False  # written only when the repository lacks the file
+    # Earlier PRISM renderings of a bootstrap file: a repository still holding one of them, unedited, gets the
+    # current one (the domain team never changed it), for example the buildspec from before run groups (D91).
+    legacy: list[str] = field(default_factory=list)
 
     def as_dict(self) -> dict[str, Any]:
         return {"path": self.path, "kind": self.kind, "bootstrap": self.bootstrap, "content": self.content}
@@ -292,9 +297,18 @@ IAC_RENDERERS: dict[str, Callable[[dict[str, Any], DomainRepo, str], str]] = {
 }
 
 
-def render_workflow(repo: DomainRepo) -> str:
+def _contract_test(legacy: bool, indent: str) -> str:
+    """The shell line that keeps only PRISM job configs. Before run groups (D91) it named one contract."""
+    if legacy:
+        return f'{indent}[ "$(jq -r \'.contract // empty\' "$job")" = "{JOB_CONTRACT}" ] || continue'
+    return (f'{indent}case "$(jq -r \'.contract // empty\' "$job")" in '
+            f'{"|".join(DEPLOYED_CONTRACTS)}) ;; *) continue ;; esac')
+
+
+def render_workflow(repo: DomainRepo, legacy: bool = False) -> str:
     """The domain repository's deploy workflow: GitHub Actions with OIDC into AWS. Every name comes from
-    repository variables, so nothing about an account is written here."""
+    repository variables, so nothing about an account is written here. legacy renders the copy from before run
+    groups, to recognise it in a repository."""
     upload = "\n".join(
         f'          aws s3 sync "{d}" "${{DOMAIN_ARTIFACT_URI}}/{d}" --delete --only-show-errors'
         for d in repo.managed_dirs())
@@ -349,7 +363,7 @@ jobs:
         run: |
           set -euo pipefail
           find "{jobs_root}" -name '*.json' -print0 | while IFS= read -r -d '' job; do
-            [ "$(jq -r '.contract // empty' "$job")" = "{JOB_CONTRACT}" ] || continue
+{_contract_test(legacy, "            ")}
             template=$(jq -r .deploy.template "$job")
             stack="$ENVIRONMENT-$(jq -r .deploy.stack "$job")"
             adapter=$(jq -r .lumen.adapter "$job")
@@ -405,16 +419,25 @@ def render(settings: Settings, spec: ObjectSpec, repo: DomainRepo, *, adapter: s
     else:
         bundle.warnings.append(f"{ADAPTERS[chosen]['label']} has no {repo.iac} template yet, so this object cannot be "
                                "published to the domain repository. Pick another engine or wait for that adapter.")
-    bundle.files.append(BundleFile(repo.lock_path(), render_lock(repo), "lock"))
-    if repo.include_checks:
-        bundle.files.append(BundleFile(repo.check_script_path(), render_check_script(), "check_script"))
-        bundle.files.append(BundleFile(CHECKS_WORKFLOW_PATH, render_checks_workflow(repo), "checks", bootstrap=True))
-    if repo.include_workflow and repo.deploy == "github_actions":
-        bundle.files.append(BundleFile(WORKFLOW_PATH, render_workflow(repo), "workflow", bootstrap=True))
-    elif repo.include_workflow:
-        bundle.files.append(BundleFile(repo.buildspec_path(), render_buildspec(repo), "buildspec", bootstrap=True))
-        bundle.files.append(BundleFile(repo.parameters_path(), render_parameters(), "parameters", bootstrap=True))
+    bundle.files.extend(repo_files(repo))
     return bundle
+
+
+def repo_files(repo: DomainRepo) -> list[BundleFile]:
+    """The files every publish carries besides the object's or group's own: prism.lock, the PR checks and, once
+    per repository, the deploy files for the link's deploy mode."""
+    files = [BundleFile(repo.lock_path(), render_lock(repo), "lock")]
+    if repo.include_checks:
+        files.append(BundleFile(repo.check_script_path(), render_check_script(), "check_script"))
+        files.append(BundleFile(CHECKS_WORKFLOW_PATH, render_checks_workflow(repo), "checks", bootstrap=True))
+    if repo.include_workflow and repo.deploy == "github_actions":
+        files.append(BundleFile(WORKFLOW_PATH, render_workflow(repo), "workflow", bootstrap=True,
+                                legacy=[render_workflow(repo, legacy=True)]))
+    elif repo.include_workflow:
+        files.append(BundleFile(repo.buildspec_path(), render_buildspec(repo), "buildspec", bootstrap=True,
+                                legacy=[render_buildspec(repo, legacy=True)]))
+        files.append(BundleFile(repo.parameters_path(), render_parameters(), "parameters", bootstrap=True))
+    return files
 
 
 def render_lock(repo: DomainRepo) -> str:
@@ -470,7 +493,7 @@ phases:
         tag_args=()
         if [ "${#tags[@]}" -gt 0 ]; then tag_args=(--tags "${tags[@]}"); fi
         while IFS= read -r -d '' job; do
-          [ "$(jq -r '.contract // empty' "$job")" = "@CONTRACT@" ] || continue
+@CONTRACT_TEST@
           template=$(jq -r .deploy.template "$job")
           stack="$ENVIRONMENT-$(jq -r .deploy.stack "$job")"
           echo "Deploying $stack from $template"
@@ -481,12 +504,13 @@ phases:
 """
 
 
-def render_buildspec(repo: DomainRepo) -> str:
+def render_buildspec(repo: DomainRepo, legacy: bool = False) -> str:
     upload = "\n".join(
         f'        aws s3 sync "{d}" "$DOMAIN_ARTIFACT_URI/{d}" --delete --only-show-errors' for d in repo.managed_dirs())
     return (BUILDSPEC.replace("@GENERATED@", GENERATED).replace("@BRANCH@", repo.base_branch)
             .replace("@PARAMS@", repo.parameters_path()).replace("@REQUIRED@", " ".join(REQUIRED_PARAMETERS))
-            .replace("@UPLOAD@", upload).replace("@CONTRACT@", JOB_CONTRACT).replace("@JOBS@", repo.jobs_root()))
+            .replace("@UPLOAD@", upload).replace("@CONTRACT_TEST@", _contract_test(legacy, "          "))
+            .replace("@JOBS@", repo.jobs_root()))
 
 
 def codepipeline_action(bundle: Bundle, repo: DomainRepo) -> dict[str, Any]:
@@ -566,3 +590,150 @@ def render_checks_workflow(repo: DomainRepo) -> str:
             .replace("@ROOTSLASH@", f"{repo.root}/" if repo.root else "").replace("@PATHS@", paths)
             .replace("@LOCK@", repo.lock_path()).replace("@SCRIPT@", repo.check_script_path())
             .replace("@ROOT@", repo.root).replace("@JOBS@", repo.jobs_root()))
+
+
+# Run groups (D91) ---------------------------------------------------------------------------------------------
+
+GROUP_ADAPTER = "glue_spark"  # a group is one Spark execution: Glue's minimum and start-up time are what it saves
+
+
+@dataclass
+class GroupBundle:
+    domain: str
+    group: str
+    version: int
+    digest: str
+    adapter: str
+    reason: str
+    lumen_version: str
+    files: list[BundleFile] = field(default_factory=list)
+    job: dict[str, Any] = field(default_factory=dict)
+    warnings: list[str] = field(default_factory=list)
+
+    @property
+    def publishable(self) -> bool:
+        return ADAPTERS[self.adapter]["iac"] and not self.warnings
+
+
+def group_resources(group: Any) -> dict[str, Any]:
+    """Glue sizing for a group: two G.1X workers up to four members at once, then one more per two; the job
+    timeout is twice the group's budget so one slow day does not kill it (each member still has its own)."""
+    workers = 2 if group.max_parallel <= 4 else min(10, group.max_parallel // 2 + 1)
+    return {"worker_type": "G.1X", "workers": workers,
+            "timeout_minutes": max(30, min(2880, group.budget.max_minutes * 2))}
+
+
+def group_job_config(settings: Settings, group: Any, members: list[ObjectSpec], repo: DomainRepo, *,
+                     spec_path: str, infra_path: str, digest: str, published: dict[str, Any]) -> dict[str, Any]:
+    from prism.core.run_group_spec import run_order
+
+    stack = resource_name(group.domain, "rungroup", group.name)
+    open_end = settings.scd2_open_end.isoformat() if settings.scd2_open_end else None
+    by_name = {m.object: m for m in members}
+    after = {m.object: m.after for m in group.members}
+    items = []
+    for position, name in enumerate(run_order(group), start=1):
+        spec = by_name[name]
+        text = dump_object_spec(spec)
+        items.append({
+            "position": position,
+            "object_key": f"{spec.domain}.{spec.source.system}.{spec.object}",
+            "system": spec.source.system, "object": spec.object, "connector": spec.source.connector,
+            "after": after[name],
+            "spec": {"version": spec.spec_version,
+                     "path": repo.path(repo.spec_path, spec.domain, spec.source.system, spec.object),
+                     "digest": spec_digest(text)},
+            "freshness_tier": spec.freshness_tier,
+        })
+    return {
+        "contract": GROUP_CONTRACT,
+        "description": GENERATED,
+        "group_key": f"{group.domain}.{group.name}",
+        "domain": group.domain,
+        "group": group.name,
+        "spec": {"version": group.spec_version, "path": spec_path, "digest": digest},
+        "lumen": {"version": repo.lumen_version, "adapter": GROUP_ADAPTER,
+                  "entry_point": ADAPTERS[GROUP_ADAPTER]["entry_point"]},
+        "routing": {"adapter": GROUP_ADAPTER, "reason": "run group: one Spark execution for every member (D80)"},
+        "trigger": {"type": group.trigger, "schedule": group.schedule, "wait_limit_minutes": group.wait_limit_minutes},
+        "execution": {"max_parallel": group.max_parallel, "failure_policy": group.failure_policy,
+                      "job_fails_on": group.job_fails_on, "member_timeout_minutes": group.member_timeout_minutes,
+                      "budget": group.budget.model_dump()},
+        "members": items,
+        "settings": {
+            "landing_columns": dict(settings.landing_columns),
+            "scd2": {"columns": dict(settings.scd2_columns), "flags": dict(settings.scd2_flags), "open_end": open_end},
+        },
+        "resources": group_resources(group),
+        "deploy": {"iac": repo.iac, "template": infra_path, "stack": stack, "resource_name": stack},
+        "schedule": {"orchestrator": "external", "trigger": group.trigger},
+        "published": {"spec_version": group.spec_version, **published},
+    }
+
+
+def render_group_cloudformation(job: dict[str, Any], repo: DomainRepo, job_path: str) -> str:
+    version = repo.lumen_version
+    name = job["deploy"]["resource_name"]
+    res = job["resources"]
+    tags = {"prism:domain": job["domain"], "prism:run-group": job["group"],
+            "prism:spec-version": str(job["spec"]["version"]), "prism:members": str(len(job["members"])),
+            "lumen:version": version, "lumen:adapter": GROUP_ADAPTER}
+    resources = {"Job": {"Type": "AWS::Glue::Job", "Properties": {
+        "Name": _sub("${Environment}-" + name),
+        "Description": (f"Run group {job['group_key']} v{job['spec']['version']} ({len(job['members'])} members) on "
+                        f"LUMEN {version}. {GENERATED}")[:2048],
+        "Role": _ref("JobRoleArn"),
+        "GlueVersion": repo.glue_version,
+        "WorkerType": res["worker_type"],
+        "NumberOfWorkers": res["workers"],
+        "Timeout": res["timeout_minutes"],
+        # One execution of the group at a time: two runs of the same members must never write at once.
+        "ExecutionProperty": {"MaxConcurrentRuns": 1},
+        "Command": {"Name": "glueetl", "PythonVersion": "3",
+                    "ScriptLocation": _sub(f"s3://${{LumenArtifactBucket}}/lumen/{version}/glue/lumen_glue_entry.py")},
+        "DefaultArguments": {
+            "--additional-python-modules": _sub(
+                f"s3://${{LumenArtifactBucket}}/lumen/{version}/glue/lumen-{version}-py3-none-any.whl"),
+            "--datalake-formats": "iceberg",
+            "--enable-continuous-cloudwatch-log": "true",
+            "--job_config_uri": _sub("${DomainArtifactUri}/" + job_path),
+            "--environment": _ref("Environment"),
+            "--warehouse_uri": _ref("WarehouseUri"),
+        },
+        "Tags": tags,
+    }}}
+    template = {
+        "AWSTemplateFormatVersion": "2010-09-09",
+        "Description": f"PRISM run group {job['group_key']} v{job['spec']['version']} ({GROUP_ADAPTER}). {GENERATED}",
+        "Metadata": {"prism": {"contract": GROUP_CONTRACT, "job_config": job_path, "spec_digest": job["spec"]["digest"],
+                               "members": [m["object_key"] for m in job["members"]]},
+                     "cfn-lint": {"config": {"ignore_checks": ["W2001"]}}},
+        "Parameters": dict(COMMON_PARAMETERS),
+        "Resources": resources,
+        "Outputs": {"JobName": {"Value": _ref("Job")}},
+    }
+    return f"# {GENERATED}\n" + yaml.safe_dump(template, sort_keys=False, width=200)
+
+
+def render_group(settings: Settings, group: Any, group_text: str, members: list[ObjectSpec], repo: DomainRepo,
+                 published: dict[str, Any] | None = None) -> GroupBundle:
+    """The files a run group adds to a domain repository: its spec, a prism-run-group/v1 job config naming every
+    member's spec by path and digest, one Glue job template, and each member's spec (so the group's pull request
+    carries everything LUMEN reads), plus prism.lock, the checks and the deploy files as for an object."""
+    digest = spec_digest(group_text)
+    spec_path = repo.group_path("spec", group.name)
+    job_path = repo.group_path("job", group.name)
+    infra_path = repo.group_path("infra", group.name)
+    job = group_job_config(settings, group, members, repo, spec_path=spec_path, infra_path=infra_path,
+                           digest=digest, published=published or {"by": None, "at": None})
+    bundle = GroupBundle(domain=group.domain, group=group.name, version=group.spec_version, digest=digest,
+                         adapter=GROUP_ADAPTER, reason=job["routing"]["reason"], lumen_version=repo.lumen_version,
+                         job=job)
+    bundle.files.append(BundleFile(spec_path, group_text, "group_spec"))
+    bundle.files.append(BundleFile(job_path, json.dumps(job, indent=2) + "\n", "group_job"))
+    bundle.files.append(BundleFile(infra_path, render_group_cloudformation(job, repo, job_path), "infra"))
+    for m in members:
+        bundle.files.append(BundleFile(repo.path(repo.spec_path, m.domain, m.source.system, m.object),
+                                       dump_object_spec(m), "spec"))
+    bundle.files.extend(repo_files(repo))
+    return bundle

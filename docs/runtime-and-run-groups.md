@@ -351,6 +351,16 @@ notifications:
 - **Group run page.** Header: group, business date, adapter, execution link, duration, cost, roll-up status. Body: one row per member with status, counts, controls passed and failed, duration, the error and a log link filtered to that member, and a timeline of members across the execution. Actions: "Rerun failed members", and "Rerun" on a single member.
 - **Object page.** A run that belonged to a group shows a "Group: aps_daily_small" badge that links to the group run. Everything else is unchanged. Run now on a grouped object runs it alone (run type `manual`); "Run group now" is on the group.
 
+### What is built (D91)
+
+Run groups are built in PRISM: the spec and its checks, the UI above (a Run groups page per domain rather than tabs), Run group now on the local engines, and publishing to the domain repository (`docs/domain-repo-publish.md`, section "Run groups"). What differs from the design above:
+
+- **No `unit` field yet.** A group always runs on `glue_spark`; a unit comes with per-domain units (D81).
+- **`failure_policy` adds `stop_all`** (nothing new starts once a member fails), and **`job_fails_on`** (`partial` or `failed`) says when the execution's exit status is a failure.
+- **Locally, members run one at a time** in run order inside one engine session; `max_parallel`, FAIR pools, member timeouts and `group_aborted` are LUMEN's. Each member's run is an ordinary ledger run, and the group run is a `prism-group-run/v1` record: group run id, business date, engine, run type (`manual`, `reprocess`, `rerun_failed`), one entry per member (status `succeeded`, `skipped`, `no_input`, `failed`, `skipped_dependency`, `not_started` or `not_runnable_locally`, with input, counts, minutes, message and batch ids), the roll-up and the job result.
+- **Membership**: batch sources only (not Kafka, the Salesforce Pub/Sub API or AppFlow), not `large` (estimated from datalake rows against `runtime.size_classes` until LUMEN measures), one enabled group per object. Renaming or deleting a member is refused until it leaves the group.
+- **Not built yet**: suggested groups, `split_out`, notifications, cost sharing and the `run_group` and `group_run` tables; they need LUMEN's run events and measurements.
+
 ## Dispatch in AWS
 
 ```text

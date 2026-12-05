@@ -249,6 +249,8 @@ Design only. Full design in `docs/runtime-and-run-groups.md`.
 
 Steps: 1 contract and adapters inside PRISM; 2 new runtime repository takes the Spark code; 3 Glue and Lambda adapters, then AppFlow, Bulk API and EMR Serverless; 4 run groups (can start on the local adapters after step 1); 5 decide where the local engine lives.
 
+Run groups are built (D91): a group spec edited from forms (Add to run group from an object list, a four-step editor), Run group now on the Local or Spark engine with a row per member and a roll-up, Rerun failed members, and Publish to domain repo with a `prism-run-group/v1` job config and one Glue job per group pinned to LUMEN.
+
 ## AWS integration: domain repositories, LUMEN library, IRIS (D83)
 Design only. Full plan in `docs/aws-integration.md`.
 
@@ -308,6 +310,6 @@ Steps: 1 bundled catalogue replaces the hard-coded lists, no behaviour change; 2
 | Approver identity with no logins | Display name from an env var, stored on `spec_version` |
 | Release governance | IRIS product (D82); PRISM publishes `iris-evidence/v1` and keeps its own gates (`docs/release-governance.md`) |
 | Publish to domain repo | Domain links with CloudFormation per job (D86); CodePipeline deploy by default, PR checks in GitHub Actions (D87); PAT for the demo, the GitHub App of D83 later |
-| Runtime and run groups | Design in `docs/runtime-and-run-groups.md` (D79 to D81), partly replaced by D83 |
+| Runtime and run groups | Design in `docs/runtime-and-run-groups.md` (D79 to D81), partly replaced by D83; run groups built (D91) |
 | AWS integration | `docs/aws-integration.md` (D83): PRISM opens domain PRs, LUMEN is a library, IRIS gates releases; control service and Control-M are future state |
 | LUMEN capabilities | Read from each release's `lumen-release.json`, bundled manifest offline (D90, `docs/lumen-capability-catalogue.md`); store S3 or CodeArtifact to confirm |

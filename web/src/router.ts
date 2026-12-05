@@ -14,7 +14,10 @@ export type Route =
   | { page: "activity"; kind: string | null }
   | { page: "logs"; level: string | null; request: string | null; q: string | null }
   | { page: "models"; domain: string }
-  | { page: "model"; domain: string; model: string };
+  | { page: "model"; domain: string; model: string }
+  | { page: "run-groups"; domain: string }
+  | { page: "run-group"; domain: string; group: string; tab: string; run: string | null }
+  | { page: "run-group-edit"; domain: string; group: string; add: string[] };
 
 export function parseRoute(hash: string): Route {
   const [path, query = ""] = hash.replace(/^#/, "").split("?");
@@ -31,6 +34,12 @@ export function parseRoute(hash: string): Route {
   }
   if (parts[0] === "domains" && parts[1]) return { page: "domain", domain: parts[1] };
   if (parts[0] === "onboard" && parts[1]) return { page: "onboard", domain: parts[1], type: params.get("type") };
+  if (parts[0] === "run-groups" && parts[1] && parts[2]) {
+    const add = (params.get("add") ?? "").split(",").filter(Boolean);
+    if (parts[2] === "new" || parts[3] === "edit") return { page: "run-group-edit", domain: parts[1], group: parts[2], add };
+    return { page: "run-group", domain: parts[1], group: parts[2], tab: parts[3] ?? "members", run: params.get("run") };
+  }
+  if (parts[0] === "run-groups" && parts[1]) return { page: "run-groups", domain: parts[1] };
   if (parts[0] === "models" && parts[1] && parts[2]) return { page: "model", domain: parts[1], model: parts[2] };
   if (parts[0] === "models" && parts[1]) return { page: "models", domain: parts[1] };
   if (parts[0] === "objects" && parts[1] && parts[2]) {
@@ -67,6 +76,11 @@ export const href = {
   settings: (section = "llm") => `#/settings/${section}`,
   models: (d: string) => `#/models/${d}`,
   model: (d: string, m: string) => `#/models/${d}/${m}`,
+  runGroups: (d: string) => `#/run-groups/${d}`,
+  runGroup: (d: string, g: string, tab = "members", run?: string) =>
+    `#/run-groups/${d}/${g}${tab !== "members" ? `/${tab}` : ""}${run ? `?run=${encodeURIComponent(run)}` : ""}`,
+  editRunGroup: (d: string, g: string, add: string[] = []) =>
+    `#/run-groups/${d}/${g === "new" ? "new" : `${g}/edit`}${add.length ? `?add=${add.map(encodeURIComponent).join(",")}` : ""}`,
 };
 
 export function useRoute(): Route {

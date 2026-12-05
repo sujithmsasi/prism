@@ -8,6 +8,9 @@ import { DomainsPage } from "@/pages/DomainsPage";
 import { NewDomainPage } from "@/pages/NewDomainPage";
 import { ModelDesigner } from "@/pages/ModelDesigner";
 import { ModelsPage } from "@/pages/ModelsPage";
+import { RunGroupsPage } from "@/pages/RunGroupsPage";
+import { RunGroupPage } from "@/pages/RunGroupPage";
+import { RunGroupEditor } from "@/pages/RunGroupEditor";
 import { ObjectPage } from "@/pages/ObjectPage";
 import { OnboardWizard } from "@/pages/OnboardWizard";
 import { DomainReposPage } from "@/pages/DomainReposPage";
@@ -34,6 +37,15 @@ export function crumbsFor(route: Route, objectSystem: string | null): Crumb[] {
   if (route.page === "models") return [domain, { label: "Models" }];
   if (route.page === "model") {
     return [domain, { label: "Models", href: href.models(route.domain) }, { label: route.model === "new" ? "New model" : route.model }];
+  }
+  if (route.page === "run-groups") return [domain, { label: "Run groups" }];
+  if (route.page === "run-group" || route.page === "run-group-edit") {
+    const groups = { label: "Run groups", href: href.runGroups(route.domain) };
+    if (route.page === "run-group-edit" && route.group === "new") return [domain, groups, { label: "New run group" }];
+    if (route.page === "run-group-edit") {
+      return [domain, groups, { label: route.group, href: href.runGroup(route.domain, route.group) }, { label: "Edit" }];
+    }
+    return [domain, groups, { label: route.group }];
   }
   if (route.page === "system") {
     const sys = { label: route.system, href: href.system(route.domain, route.system) };
@@ -85,6 +97,13 @@ export function App() {
         </>
       )}
       {route.page === "models" && <ModelsPage key={route.domain} domain={route.domain} />}
+      {route.page === "run-groups" && <RunGroupsPage key={route.domain} domain={route.domain} />}
+      {route.page === "run-group" && (
+        <RunGroupPage key={`${route.domain}/${route.group}`} domain={route.domain} group={route.group} tab={route.tab} run={route.run} />
+      )}
+      {route.page === "run-group-edit" && (
+        <RunGroupEditor key={`${route.domain}/${route.group}/${route.add.join(",")}`} domain={route.domain} group={route.group} add={route.add} />
+      )}
       {route.page === "model" && <ModelDesigner key={`${route.domain}/${route.model}`} domain={route.domain} model={route.model} />}
     </AppShell>
   );
