@@ -19,6 +19,7 @@ from prism.core import catalog, domain_repos, job_bundle, lifecycle
 from prism.core.config import Settings
 from prism.core.github_client import GitHubError, blob_sha, workflow_refusal
 from prism.core.repo_link import DomainRepo, DomainRepository
+from prism.core.spec import ObjectSpec
 
 _lock = threading.Lock()
 _log = logging.getLogger("prism.publish")
@@ -135,6 +136,8 @@ def _compare(bundle, tree: dict[str, str] | None) -> list[dict[str, Any]]:
                     note = "edited in the repository, so PRISM leaves it alone"
         else:
             status = "unchanged" if tree[f.path] == blob_sha(f.content) else "changed"
+        if note is None and status in ("new", "changed"):
+            note = f.note
         out.append({**f.as_dict(), "status": status, "note": note})
     return out
 
@@ -147,6 +150,7 @@ def preview(settings: Settings, domain: str, obj: str, adapter: str | None = Non
     try:
         gh = domain_repos.client(settings)
         tree = gh.tree(repo.repo, _base_sha(gh, repo))
+        bundle.files.extend(refreshed_groups(gh, repo, tree, bundle, spec))
     except GitHubError as exc:
         repo_error, repo_empty = str(exc), isinstance(exc, RepoEmpty)
         _log.warning("Publish preview for %s.%s could not read %s: %s", domain, obj, repo.repo, exc,
@@ -189,13 +193,23 @@ def pr_body(bundle: job_bundle.Bundle, repo: DomainRepo, files: list[dict[str, A
 | File | Kind | Status |
 | --- | --- | --- |
 {rows}
-
+{_also_updated(files)}
 {_deploy_text(bundle, repo)}
 
 LUMEN checks the spec digest before it runs, so the spec that runs is the one approved here.
 
 Generated files: do not edit them in this repository. Change the spec in PRISM and publish again.
 """
+
+
+def _also_updated(files: list[dict[str, Any]]) -> str:
+    """Files this pull request writes to keep other jobs consistent with it (D92), with the reason for each."""
+    notes = [f"- `{f['path']}`: {f['note']}" for f in files
+             if f.get("note") and f["status"] in ("new", "changed") and f["kind"] in ("group_job", "job", "infra")]
+    if not notes:
+        return ""
+    return ("\nAlso updated, because the spec file is shared and LUMEN checks every job's spec digest before it runs:\n\n"
+            + "\n".join(notes) + "\n")
 
 
 def _deploy_text(bundle: job_bundle.Bundle, repo: DomainRepo) -> str:
@@ -230,7 +244,9 @@ def open_pull_request(settings: Settings, domain: str, obj: str, adapter: str | 
         _log.info("Publishing %s.%s v%s to %s (%s) with %s", domain, obj, bundle.version, repo.repo,
                   repo.base_branch, bundle.adapter)
         base_sha = _base_sha(gh, repo)
-        files = _compare(bundle, gh.tree(repo.repo, base_sha))
+        tree = gh.tree(repo.repo, base_sha)
+        bundle.files.extend(refreshed_groups(gh, repo, tree, bundle, spec))
+        files = _compare(bundle, tree)
         writes = {f["path"]: f["content"] for f in files if f["status"] in ("new", "changed")}
         if not writes:
             raise PublishError(f"{repo.repo} already has version {bundle.version} of {obj}; nothing to publish")
@@ -355,6 +371,86 @@ def status(settings: Settings, domain: str, obj: str) -> dict[str, Any]:
     return out
 
 
+# Keeping run groups and their members consistent (D92) --------------------------------------------------------
+#
+# A member's spec file is shared: its own job config (when it has one) and every run group job config that lists it
+# name it by digest, and LUMEN refuses to run a job whose digest does not match. So a publish that writes a spec
+# also brings every other job config in the repository that names that spec up to date, in the same pull request.
+
+def _read_json(gh, repo: DomainRepo, tree: dict[str, str], path: str) -> dict[str, Any] | None:
+    sha = tree.get(path)
+    if not sha:
+        return None
+    try:
+        data = json.loads(gh.blob_text(repo.repo, sha))
+    except (GitHubError, ValueError) as exc:
+        _log.warning("Could not read %s in %s: %s", path, repo.repo, exc)
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _group_job_paths(repo: DomainRepo, tree: dict[str, str]) -> list[str]:
+    folder = repo.group_path("job", "_").rsplit("/", 1)[0] + "/"
+    return sorted(p for p in tree if p.startswith(folder) and p.endswith(".json") and "/" not in p[len(folder):])
+
+
+def refreshed_groups(gh, repo: DomainRepo, tree: dict[str, str], bundle: job_bundle.Bundle,
+                     spec: ObjectSpec) -> list[job_bundle.BundleFile]:
+    """The run group job configs in the repository that list this object, updated to name the spec version this
+    publish writes. Everything else in them stays as the group was published."""
+    spec_path = next(f.path for f in bundle.files if f.kind == "spec")
+    out = []
+    for path in _group_job_paths(repo, tree):
+        job = _read_json(gh, repo, tree, path)
+        if not job or job.get("contract") != job_bundle.GROUP_CONTRACT:
+            continue
+        before = None
+        for m in job.get("members") or []:
+            ms = m.get("spec") or {}
+            if ms.get("path") != spec_path or ms.get("digest") == bundle.digest:
+                continue
+            before = ms.get("version")
+            m["spec"] = {**ms, "version": bundle.version, "digest": bundle.digest}
+            m["connector"], m["freshness_tier"] = spec.source.connector, spec.freshness_tier
+        if before is None:
+            continue
+        group = job.get("group") or path.rsplit("/", 1)[-1].removesuffix(".json")
+        out.append(job_bundle.BundleFile(
+            path, json.dumps(job, indent=2) + "\n", "group_job",
+            note=f"run group {group} lists {bundle.object}: updated from spec version {before} to "
+                 f"{bundle.version}, so the group runs the spec this pull request writes"))
+    return out
+
+
+def refreshed_member_jobs(settings: Settings, gh, repo: DomainRepo, tree: dict[str, str],
+                          bundle: job_bundle.GroupBundle, members: list[ObjectSpec]) -> list[job_bundle.BundleFile]:
+    """Members that also have their own job in the repository: their job config and template, rendered again for
+    the spec the group's pull request writes, on the engine their job already uses."""
+    by_name = {m.object: m for m in members}
+    out = []
+    for m in bundle.job["members"]:
+        spec = by_name[m["object"]]
+        job_path = repo.path(repo.job_path, spec.domain, spec.source.system, spec.object)
+        own = _read_json(gh, repo, tree, job_path)
+        if not own or own.get("contract") != job_bundle.JOB_CONTRACT:
+            continue
+        if (own.get("spec") or {}).get("digest") == m["spec"]["digest"]:
+            continue
+        routing = own.get("routing") or {}
+        adapter = routing.get("adapter") if routing.get("adapter") in job_bundle.ADAPTERS else None
+        try:
+            ob = job_bundle.render(settings, spec, repo, adapter=adapter, reason=routing.get("reason"))
+        except job_bundle.BundleError as exc:
+            _log.warning("Could not render %s's own job for run group %s: %s", spec.object, bundle.group, exc)
+            continue
+        note = (f"{spec.object} also has its own job here: updated from spec version "
+                f"{(own.get('spec') or {}).get('version')} to {m['spec']['version']} with the group, so both run "
+                "the same spec")
+        out.extend(job_bundle.BundleFile(f.path, f.content, f.kind, note=note)
+                   for f in ob.files if f.kind in ("job", "infra"))
+    return out
+
+
 # Run groups (D91) ---------------------------------------------------------------------------------------------
 
 def _group_record_path(settings: Settings, domain: str, group: str) -> Path:
@@ -431,13 +527,6 @@ def _group_warnings(files: list[dict[str, Any]], tree: dict[str, str] | None, bu
         if f["kind"] in ("buildspec", "workflow") and (f.get("note") or "").startswith("edited"):
             out.append(f"{f['path']} was edited in the repository, so PRISM leaves it alone. Check that it deploys "
                        f"{job_bundle.GROUP_CONTRACT} job configs too, or the group's Glue job is not created.")
-    if tree is not None:
-        for m in bundle.job["members"]:
-            spec_file = next(f for f in files if f["path"] == m["spec"]["path"])
-            if spec_file["status"] == "changed":
-                out.append(f"{m['object']}: the repository has another version of its spec; this pull request "
-                           f"brings it to version {m['spec']['version']}. Publish {m['object']} again too if it "
-                           "also has its own job there.")
     return out
 
 
@@ -447,6 +536,7 @@ def group_preview(settings: Settings, domain: str, group: str, repo_name: str | 
     try:
         gh = domain_repos.client(settings)
         tree = gh.tree(repo.repo, _base_sha(gh, repo))
+        bundle.files.extend(refreshed_member_jobs(settings, gh, repo, tree, bundle, bundle.member_specs))
     except GitHubError as exc:
         repo_error, repo_empty = str(exc), isinstance(exc, RepoEmpty)
         _log.warning("Publish preview for run group %s.%s could not read %s: %s", domain, group, repo.repo, exc,
@@ -503,7 +593,7 @@ def group_pr_body(bundle: job_bundle.GroupBundle, repo: DomainRepo, files: list[
 | File | Kind | Status |
 | --- | --- | --- |
 {rows}
-
+{_also_updated(files)}
 After merge the repository's deploy creates one Glue job, `<environment>-{stack}`, from \
 `{bundle.job['deploy']['template']}`. LUMEN checks the group's digest and every member's spec digest before it runs, \
 and every member keeps its own run, counts and log.
@@ -520,7 +610,9 @@ def open_group_pull_request(settings: Settings, domain: str, group: str, repo_na
         _log.info("Publishing run group %s.%s v%s to %s (%s)", domain, group, bundle.version, repo.repo,
                   repo.base_branch)
         base_sha = _base_sha(gh, repo)
-        files = _compare(bundle, gh.tree(repo.repo, base_sha))
+        tree = gh.tree(repo.repo, base_sha)
+        bundle.files.extend(refreshed_member_jobs(settings, gh, repo, tree, bundle, bundle.member_specs))
+        files = _compare(bundle, tree)
         writes = {f["path"]: f["content"] for f in files if f["status"] in ("new", "changed")}
         if not writes:
             raise PublishError(f"{repo.repo} already has version {bundle.version} of run group {group}; nothing to publish")

@@ -420,6 +420,147 @@ def test_check_script_checks_a_group_and_its_member_specs(settings, tmp_path):
     assert "paninfo" in events["member_specs"]["check"]["actual"]["problems"][0]
 
 
+# Keeping a group and its members consistent (D92) --------------------------------------------------------------
+
+def _new_version(settings, obj):
+    from prism.core import lifecycle
+
+    spec = catalog.load_object(settings, DOMAIN, obj)
+    data = spec.model_dump(mode="json")
+    data["description"] = (data.get("description") or "") + " (v2)"
+    lifecycle.publish_local(settings, data, spec, {"note": "test"})
+    return catalog.load_object(settings, DOMAIN, obj)
+
+
+def _branch_files(fake, number):
+    return fake.commits[fake.pulls[number - 1]["head"]["sha"]]
+
+
+def _checkout(files, root):
+    for path, content in files.items():
+        target = root / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content)
+
+
+GROUP_JOB = "prism/generated/jobs/_run_groups/daily_small.json"
+
+
+def test_publishing_a_member_updates_its_group_in_the_same_pull_request(settings, fake, tmp_path):
+    _published_group(settings)
+    domain_publish.open_group_pull_request(settings, DOMAIN, "daily_small")
+    fake.merge(1)
+    v2 = _new_version(settings, ADYEN)
+
+    preview = domain_publish.preview(settings, DOMAIN, ADYEN)
+    files = {f["path"]: f for f in preview["files"]}
+    assert files[GROUP_JOB]["status"] == "changed" and files[GROUP_JOB]["kind"] == "group_job"
+    assert "run group daily_small lists adyen_settlement_detail: updated from spec version 1 to 2" in files[GROUP_JOB]["note"]
+    assert preview["publishable"]
+
+    out = domain_publish.open_pull_request(settings, DOMAIN, ADYEN)
+    assert GROUP_JOB in out["publish"]["files"]
+    assert "Also updated" in fake.pulls[1]["body"] and GROUP_JOB in fake.pulls[1]["body"]
+    files = _branch_files(fake, 2)
+    job = json.loads(files[GROUP_JOB])
+    adyen = next(m for m in job["members"] if m["object"] == ADYEN)
+    assert adyen["spec"]["version"] == 2
+    assert adyen["spec"]["digest"] == job_bundle.spec_digest(dump_object_spec(v2))
+    paninfo = next(m for m in job["members"] if m["object"] == "paninfo")
+    assert paninfo["spec"]["version"] == 1  # the rest of the group stays as it was published
+    before = json.loads(fake.commits["m"][GROUP_JOB])
+    assert {k: v for k, v in job.items() if k != "members"} == {k: v for k, v in before.items() if k != "members"}
+
+    repo_dir = tmp_path / "repo"
+    _checkout(files, repo_dir)
+    proc, events = _run_checks(repo_dir, tmp_path)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+def test_publishing_a_member_with_no_group_in_the_repository_writes_no_group_file(settings, fake):
+    _published_group(settings)
+    _new_version(settings, ADYEN)
+    files = {f["path"] for f in domain_publish.preview(settings, DOMAIN, ADYEN)["files"]}
+    assert GROUP_JOB not in files
+
+
+def test_publishing_a_group_updates_a_members_own_job(settings, fake, tmp_path):
+    link(settings, REPO)
+    domain_publish.open_pull_request(settings, DOMAIN, ADYEN)
+    fake.merge(1)
+    _new_version(settings, ADYEN)
+    _published_group(settings)
+
+    preview = domain_publish.group_preview(settings, DOMAIN, "daily_small")
+    files = {f["path"]: f for f in preview["files"]}
+    own_job = "prism/generated/jobs/adyen/adyen_settlement_detail.json"
+    own_template = next(p for p, f in files.items() if f["kind"] == "infra" and "/adyen/" in p)
+    assert files[own_job]["status"] == "changed" and files[own_template]["status"] == "changed"
+    assert "also has its own job here: updated from spec version 1 to 2" in files[own_job]["note"]
+    assert not any("again too" in w for w in preview["warnings"])
+
+    domain_publish.open_group_pull_request(settings, DOMAIN, "daily_small")
+    files = _branch_files(fake, 2)
+    before = json.loads(fake.commits["m"][own_job])
+    after = json.loads(files[own_job])
+    assert after["spec"]["version"] == 2 and after["routing"] == before["routing"]  # same engine as before
+
+    repo_dir = tmp_path / "repo"
+    _checkout(files, repo_dir)
+    proc, events = _run_checks(repo_dir, tmp_path)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+def test_check_explains_a_group_that_names_an_older_member_version(settings, fake, tmp_path):
+    """What a domain repository saw before D92: the object published alone, the group left naming version 1."""
+    _published_group(settings)
+    domain_publish.open_group_pull_request(settings, DOMAIN, "daily_small")
+    fake.merge(1)
+    v2 = _new_version(settings, ADYEN)
+    files = dict(fake.commits["m"])
+    bundle = job_bundle.render(settings, v2, catalog.load_domain(settings, DOMAIN).repository_for("adyen"))
+    files.update({f.path: f.content for f in bundle.files if not f.bootstrap})
+    repo_dir = tmp_path / "repo"
+    _checkout(files, repo_dir)
+    proc, events = _run_checks(repo_dir, tmp_path)
+    assert proc.returncode == 1
+    check = events["member_specs"]["check"]
+    assert check["state"] == "failed"
+    assert "the spec file is version 2, but run group daily_small still names version 1" in check["reason"]
+    assert "Publish run group daily_small again from PRISM" in check["reason"]
+    assert "still names version 1" in proc.stdout  # the job summary's Note column
+
+
+def test_every_failed_check_has_a_note(settings, tmp_path):
+    _published_group(settings)
+    repo_dir = tmp_path / "repo"
+    _write_repo(_group_bundle(settings), repo_dir)
+    (repo_dir / "prism/specs/_run_groups/daily_small.yaml").write_text("name: edited\n")
+    member = repo_dir / "prism/specs/aps/paninfo.yaml"
+    member.write_text(member.read_text() + "# edited by hand\n")
+    (repo_dir / "prism/prism.lock").write_text(json.dumps({"lumen": {"version": "9.9.9"}}))
+    (repo_dir / "prism/generated/cloudformation/_run_groups/daily_small.yaml").unlink()
+    proc, events = _run_checks(repo_dir, tmp_path)
+    failed = [e["check"] for e in events.values() if e["check"]["state"] == "failed"]
+    assert {c["name"] for c in failed} == {"spec_digest", "member_specs", "lumen_pin", "template_matches_job"}
+    assert all(c.get("reason") for c in failed), failed
+    assert "edited outside PRISM" in events["member_specs"]["check"]["reason"]
+    assert "prism.lock says 9.9.9" in events["lumen_pin"]["check"]["reason"]
+    assert "is missing" in events["template_matches_job"]["check"]["reason"]
+
+
+def test_check_never_leaves_a_failure_without_a_note():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("prism_check", job_bundle.CHECK_SCRIPT)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    ev = mod.Evidence("ci", "system")
+    ev.add({"object": "x"}, "X-01", "custom", "criterion", "failed", expected="a", actual={"b": 1})
+    assert ev.events[0]["check"]["reason"] == 'expected a, found {"b": 1}'
+    assert mod._cell("a | b\nc") == "a \\| b c"
+
+
 # API ---------------------------------------------------------------------------------------------------------
 
 def test_api_round_trip(settings, fake):

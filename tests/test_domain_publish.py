@@ -69,6 +69,13 @@ class FakeGitHub:
     def tree(self, repo, sha):
         return {p: blob_sha(c) for p, c in self.commits[sha].items()}
 
+    def blob_text(self, repo, sha):
+        for files in self.commits.values():
+            for content in files.values():
+                if blob_sha(content) == sha:
+                    return content
+        raise GitHubError("Not found on GitHub (404)", 404)
+
     def commit_files(self, repo, base_sha, files, message):
         sha = f"c{len(self.commits)}"
         self.commits[sha] = {**self.commits[base_sha], **files}
@@ -486,6 +493,21 @@ def test_github_client_requests(monkeypatch):
     assert [e["path"] for e in seen[1][3]["tree"]] == ["a.txt", "b.txt"] and seen[1][3]["base_tree"] == "t0"
     assert seen[2][3] == {"message": "msg", "tree": "t1", "parents": ["base"]}
     assert seen[0][2] == "Bearer secret-token"
+
+
+def test_github_client_reads_a_blob(monkeypatch):
+    import base64
+
+    seen = []
+
+    def fake_urlopen(req, timeout):
+        seen.append(req.full_url)
+        body = {"content": base64.b64encode('{"a": "é"}'.encode()).decode(), "encoding": "base64"}
+        return _Resp(json.dumps(body).encode())
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    assert GitHubClient("secret-token").blob_text("o/r", "abc") == '{"a": "é"}'
+    assert seen == ["https://api.github.com/repos/o/r/git/blobs/abc"]
 
 
 def test_github_client_errors_never_echo_the_token(monkeypatch):
