@@ -761,9 +761,9 @@ export interface ModelAgentResult {
 }
 
 /** "?a=1&b=2" from the values that are set, or "" when none is. */
-export function query(params: Record<string, string | null | undefined>): string {
+export function query(params: Record<string, string | number | null | undefined>): string {
   const q = new URLSearchParams();
-  for (const [k, v] of Object.entries(params)) if (v) q.set(k, v);
+  for (const [k, v] of Object.entries(params)) if (v) q.set(k, String(v));
   const s = q.toString();
   return s ? `?${s}` : "";
 }
@@ -855,9 +855,48 @@ export interface PublishPreview {
   files: BundleFile[];
   warnings: string[];
   repo_error: string | null;
+  /** The repository has no commits yet: Create first commit gives it one (D89). */
+  repo_empty?: boolean;
+  /** GitHub will refuse the commit: it adds a workflow file and the classic token lacks the workflow scope (D89). */
+  token_warning?: string | null;
   publishable: boolean;
   up_to_date: boolean;
   last: DomainPublishRecord | null;
+}
+
+export type AppLogLevel = "DEBUG" | "INFO" | "WARNING" | "ERROR";
+
+/** One app log record (D89): masked message and traceback, UTC time, the request it belongs to. */
+export interface AppLogLine {
+  seq: number;
+  time: string;
+  level: AppLogLevel;
+  logger: string;
+  request_id: string | null;
+  message: string;
+  exc: string | null;
+}
+
+export interface AppLogTail {
+  lines: AppLogLine[];
+  next: number;
+  reset: boolean;
+  trimmed?: boolean;
+  active: boolean;
+  server_level: AppLogLevel | string;
+}
+
+export interface LoggingView {
+  level: AppLogLevel;
+  source: string;
+  locked: boolean;
+  env_var: string;
+  levels: AppLogLevel[];
+  file: string;
+  files: string[];
+  max_mb: number;
+  backups: number;
+  active: boolean;
 }
 
 export interface CheckSummary {
@@ -885,6 +924,23 @@ export interface DomainPublishStatus {
   error: string | null;
 }
 
+/** A failed API call. `requestId` finds the server's log lines for it on the App logs page (D89). */
+export class ApiError extends Error {
+  status: number;
+  requestId: string | null;
+  constructor(status: number, detail: string, requestId: string | null) {
+    super(`${status}: ${detail}`);
+    this.name = "ApiError";
+    this.status = status;
+    this.requestId = requestId;
+  }
+}
+
+/** The request id of an error from the API, if it has one. */
+export function requestIdOf(error: unknown): string | null {
+  return error instanceof ApiError ? error.requestId : null;
+}
+
 export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, {
     ...init,
@@ -892,13 +948,15 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   });
   if (!res.ok) {
     let detail = res.statusText;
+    let requestId = res.headers?.get?.("X-Request-ID") ?? null;
     try {
       const body = await res.json();
       detail = typeof body.detail === "string" ? body.detail : JSON.stringify(body.detail);
+      if (typeof body.request_id === "string") requestId = body.request_id;
     } catch {
       /* keep statusText */
     }
-    throw new Error(`${res.status}: ${detail}`);
+    throw new ApiError(res.status, detail, requestId);
   }
   return res.json() as Promise<T>;
 }
@@ -1109,6 +1167,18 @@ export const api = {
     request<DomainReposView>("/api/settings/domain-repos/token", { method: "PUT", body: JSON.stringify({ token }) }),
   testDomainRepo: (values: Partial<DomainRepository>) =>
     request<RepoTestResult>("/api/settings/domain-repos/test", { method: "POST", body: JSON.stringify({ values }) }),
+  initializeDomainRepo: (d: string, o: string, link?: string | null) =>
+    request<{ commit: string; repo: string; branch: string }>(`${obj(d, o)}/domain-repo/initialize`, {
+      method: "POST",
+      body: JSON.stringify({ link: link || null }),
+    }),
+  appLogs: (p: { after?: number; level?: string; q?: string; request_id?: string; logger?: string; limit?: number }) =>
+    request<AppLogTail>(`/api/logs${query(p)}`),
+  loggingSettings: () => request<LoggingView>("/api/settings/logging"),
+  saveLogLevel: (level: string | null) =>
+    request<LoggingView>("/api/settings/logging", { method: "PUT", body: JSON.stringify({ level }) }),
+  clientLog: (entry: { level?: string; message: string; detail?: string | null; url?: string | null }) =>
+    request<{ logged: boolean }>("/api/logs/client", { method: "POST", body: JSON.stringify(entry) }),
   publishPreview: (d: string, o: string, adapter?: string | null, link?: string | null) =>
     request<PublishPreview>(`${obj(d, o)}/domain-repo/preview${query({ adapter, link })}`),
   publishToDomainRepo: (d: string, o: string, adapter?: string | null, link?: string | null) =>
