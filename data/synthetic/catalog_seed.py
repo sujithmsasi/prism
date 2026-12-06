@@ -2,7 +2,8 @@
 
 Writes object specs under specs/finance_accounting/<system>/ so the domain shows several source systems of
 different shapes, each named for the business system and ingested by its own method: aps (payments database,
-full JDBC extract every day), bank_gateway (full-load files) and fin (Qlik Replicate CDC change feed).
+full JDBC extract every day), bank_gateway (full-load files), fin (Qlik Replicate CDC change feed) and treasury
+(AWS DMS full load and change files).
 The specs are generated: change this file and re-run it, never edit the YAML by hand.
 
     python -m data.synthetic.catalog_seed            # rewrite the specs
@@ -159,6 +160,52 @@ def _cdc_spec() -> dict[str, Any]:
     }
 
 
+# treasury: the treasury platform's bank transfers, replicated by an AWS DMS task to S3 (D98). The file layout
+# follows data/synthetic/dms_cdc.py: no header row, Op first (missing from full-load rows), the endpoint's
+# timestamp column, the table's columns, then transact_seq from $AR_H_CHANGE_SEQ. Order matters: PRISM reads a
+# file without a header by the spec's column order.
+DMS_HEADERS = [
+    ("op", "Op", "string", True, "I insert, U update, D delete; PRISM fills I for full-load rows, which have none"),
+    ("dms_commit_ts", "dms_commit_ts", "timestamp", True,
+     "Commit time in the source (UTC); for full-load rows, the time DMS read the row"),
+]
+BANK_TRANSFER = [
+    ("transfer_id", "transfer_id", "bigint", True, None),
+    ("transfer_reference", "transfer_reference", "string", True, None),
+    ("debit_account_id", "debit_account_id", "int", True, None),
+    ("credit_account_id", "credit_account_id", "int", True, None),
+    ("currency_code", "currency_code", "string", True, None),
+    ("amount", "amount", AMOUNT, True, None),
+    ("transfer_status", "transfer_status", "string", True, "requested, approved, executed or rejected"),
+    ("requested_date", "requested_date", "date", True, None),
+    ("executed_at", "executed_at", "timestamp", False, "When the bank executed the transfer (UTC)"),
+    ("transact_seq", "transact_seq", "string", False,
+     "$AR_H_CHANGE_SEQ added by a DMS transformation rule: orders changes; empty for full-load rows"),
+]
+
+
+def _dms_spec() -> dict[str, Any]:
+    return {
+        "domain": DOMAIN, "object": "bank_transfer",
+        "description": "Bank transfers from the treasury platform, replicated by AWS DMS: a full load, then change "
+                       "files with inserts, updates and deletes (synthetic metadata).",
+        "owner": OWNER,
+        "source": {"system": "treasury", "connector": "cdc", "location": f"landing/{DOMAIN}/treasury/bank_transfer/",
+                   "file_pattern": "*.csv", "op_column": "op", "sequence_column": "transact_seq",
+                   "timestamp_column": "dms_commit_ts", "file_format": "csv", "csv_header": False,
+                   "full_load_pattern": "LOAD*",
+                   "description": "AWS DMS files on S3: LOAD files first, then change files in transact_seq order. "
+                                  "No header row, so columns are read in the order listed here."},
+        "group": "treasury", "tags": ["cdc"],
+        "freshness_tier": "intraday", "load_mode": "incremental_file",
+        "columns": [{"name": n, "source": h, "type": t, "required": r, "description": d}
+                    for n, h, t, r, d in DMS_HEADERS + BANK_TRANSFER],
+        "key": ["transfer_id"],
+        "datalake": {"history": "scd2", "effective_date": "column", "effective_date_column": "dms_commit_ts"},
+        "tests": {"generated": ["key_not_null", "required_not_null", "types_parse"]},
+    }
+
+
 def build() -> dict[Path, str]:
     """Canonical YAML per spec file, validated by the same Pydantic models as every spec."""
     out: dict[Path, str] = {}
@@ -173,6 +220,7 @@ def build() -> dict[Path, str]:
     for name, (description, key, columns) in EFT_FILES.items():
         add("bank_gateway", _eft_spec(name, description, key, columns))
     add("fin", _cdc_spec())
+    add("treasury", _dms_spec())
     return out
 
 
