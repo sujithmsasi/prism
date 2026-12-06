@@ -531,13 +531,39 @@ def landed_files(settings: Settings, spec: ObjectSpec) -> list[Path]:
     location = Path(spec.source.location)
     if location.parts and location.parts[0] == "landing":
         location = Path(*location.parts[1:])
-    return sorted((settings.landing / location).rglob(spec.source.file_pattern))
+    from prism.connectors.file_csv.connector import run_order
+
+    return run_order(spec, list((settings.landing / location).rglob(spec.source.file_pattern)))
 
 
 QLIK_SAMPLES = {  # synthetic Qlik Replicate change files for cdc objects (D61)
     "qlik_initial": "Day 1: eight payments inserted",
     "qlik_changes": "Day 2: updates with before-images, one payment settled in two steps, a delete and two inserts",
 }
+
+DMS_SAMPLES = {  # synthetic AWS DMS files for cdc objects of an aws_dms system (D98): label, description
+    "dms_full_load": ("DMS file 1: Full load", "LOAD00000001.csv: six transfers, no header row and no Op column"),
+    "dms_changes": ("DMS file 2: Changes", "Day 2: three updates (one transfer twice), a delete and two inserts"),
+    "dms_full_load_parquet": ("DMS file 1: Full load (Parquet)", "LOAD00000001.parquet: the same six transfers"),
+    "dms_changes_parquet": ("DMS file 2: Changes (Parquet)", "The day 2 changes as Parquet"),
+}
+
+
+def _dms_format(sample: str) -> str:
+    return "parquet" if sample.endswith("_parquet") else "csv"
+
+
+def cdc_tool(settings: Settings, spec: ObjectSpec) -> str | None:
+    """The CDC tool of a cdc object's source system (qlik when the system does not say)."""
+    if spec.source.connector != "cdc":
+        return None
+    try:
+        systems = {s.name: s for s in load_domain(settings, spec.domain).source_systems}
+    except Exception:  # noqa: BLE001 - an object outside a known domain still runs as a Qlik-style feed
+        return "qlik"
+    found = systems.get(spec.source.system)
+    return (found.cdc_tool if found else None) or "qlik"
+
 
 FIXTURE_FILES = {
     "clean": "settlement_detail_report_batch_101.csv",
@@ -560,7 +586,14 @@ def run_options(settings: Settings, spec: ObjectSpec) -> list[dict[str, str]]:
     pattern = spec.source.file_pattern
     out = [{"value": "landed", "label": "Files already in landing",
             "hint": "Every file in landing; loaded files are skipped unless you reprocess"}]
-    if spec.source.connector == "cdc":
+    if spec.source.connector == "cdc" and cdc_tool(settings, spec) == "aws_dms":
+        from data.synthetic.dms_cdc import FILES as DMS_FILES
+
+        for name, (label, description) in DMS_SAMPLES.items():
+            stem, fmt = name.removeprefix("dms_").removesuffix("_parquet"), _dms_format(name)
+            if fnmatch.fnmatch(f"{DMS_FILES[stem]}.{fmt}", pattern):
+                out.append({"value": name, "label": label, "hint": description})
+    elif spec.source.connector == "cdc":
         from data.synthetic.qlik_cdc import FILES as QLIK_FILES
 
         for i, (name, description) in enumerate(QLIK_SAMPLES.items(), start=1):
@@ -568,7 +601,7 @@ def run_options(settings: Settings, spec: ObjectSpec) -> list[dict[str, str]]:
                 out.append({"value": name, "label": f"Qlik file {i}: {name.removeprefix('qlik_').capitalize()}",
                             "hint": description})
     n = 0
-    for name, description in SAMPLES.items():
+    for name, description in SAMPLES.items() if spec.source.connector == "file_csv" else ():
         if fnmatch.fnmatch(FIXTURE_FILES[name], pattern):
             n += 1
             out.append({"value": name, "label": f"Sample {n}: {name.replace('_', ' ').capitalize()}",
@@ -639,12 +672,18 @@ def sample_file(settings: Settings, name: str) -> Path:
             return Path(onboard.get_sample(settings, name.removeprefix("upload:"))["path"])
         except LookupError as exc:
             raise NotFound(str(exc)) from exc
+    if name in DMS_SAMPLES:
+        from data.synthetic.dms_cdc import write_files as write_dms
+
+        fmt = _dms_format(name)
+        out = settings.root / "data" / "synthetic" / "out" / f"dms_cdc_{fmt}"
+        return write_dms(out, fmt)[name.removeprefix("dms_").removesuffix("_parquet")]
     if name in QLIK_SAMPLES:
         from data.synthetic.qlik_cdc import write_files
 
         return write_files(settings.root / "data" / "synthetic" / "out" / "qlik_cdc")[name.removeprefix("qlik_")]
     if name not in SAMPLES:
-        raise NotFound(f"sample {name!r} not found; use one of {list(SAMPLES) + list(QLIK_SAMPLES)}")
+        raise NotFound(f"sample {name!r} not found; use one of {list(SAMPLES) + list(QLIK_SAMPLES) + list(DMS_SAMPLES)}")
     from data.synthetic.generate import write_fixtures
 
     return write_fixtures(settings.root / "data" / "synthetic" / "out")[name]

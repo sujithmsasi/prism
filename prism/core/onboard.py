@@ -36,18 +36,23 @@ def _samples_dir(settings: Settings) -> Path:
 
 def save_sample(settings: Settings, filename: str, content: bytes) -> dict[str, Any]:
     name = Path(filename or "").name
-    if not name.lower().endswith(".csv"):
-        raise SampleError("only .csv files can be uploaded")
+    parquet = name.lower().endswith(".parquet")
+    if not (name.lower().endswith(".csv") or parquet):
+        raise SampleError("only .csv and .parquet files can be uploaded")
     if not re.fullmatch(r"[A-Za-z0-9._ -]+", name):
         raise SampleError("use a file name with letters, digits, dots, dashes, spaces or underscores")
     if not content:
         raise SampleError("the file is empty")
     if len(content) > MAX_SAMPLE_BYTES:
         raise SampleError(f"the file is larger than {MAX_SAMPLE_BYTES // (1024 * 1024)} MB")
-    try:
-        content.decode("utf-8-sig")
-    except UnicodeDecodeError as exc:
-        raise SampleError("the file is not UTF-8 text") from exc
+    if parquet:  # D98: AWS DMS can write Parquet
+        if not (content.startswith(b"PAR1") and content.endswith(b"PAR1")):
+            raise SampleError("the file is not a Parquet file")
+    else:
+        try:
+            content.decode("utf-8-sig")
+        except UnicodeDecodeError as exc:
+            raise SampleError("the file is not UTF-8 text") from exc
     sample_id = uuid.uuid4().hex[:12]
     folder = _samples_dir(settings) / sample_id
     folder.mkdir()
@@ -152,12 +157,21 @@ def candidate_key(headers: list[str], rows: list[list[str]], stats: dict[str, di
 
 def profile_sample(settings: Settings, sample_id: str) -> dict[str, Any]:
     sample = get_sample(settings, sample_id)
-    text = Path(sample["path"]).read_text(encoding="utf-8-sig")
-    reader = csv.reader(io.StringIO(text))
-    try:
-        headers = [h.strip() for h in next(reader)]
-    except StopIteration as exc:
-        raise SampleError("the file has no header row") from exc
+    path = Path(sample["path"])
+    if path.suffix.lower() == ".parquet":
+        from prism.connectors.file_csv.connector import _read_parquet
+
+        try:
+            headers, parquet_rows = _read_parquet(path)
+        except Exception as exc:  # noqa: BLE001 - say what is wrong with the upload instead of failing
+            raise SampleError(f"the Parquet file cannot be read: {exc}") from exc
+        reader = iter(parquet_rows)
+    else:
+        reader = csv.reader(io.StringIO(path.read_text(encoding="utf-8-sig")))
+        try:
+            headers = [h.strip() for h in next(reader)]
+        except StopIteration as exc:
+            raise SampleError("the file has no header row") from exc
     if len(set(headers)) != len(headers) or any(not h for h in headers):
         raise SampleError("every header must be present and unique")
     rows = [r + [""] * (len(headers) - len(r)) for r in reader if any(c.strip() for c in r)][:PROFILE_ROWS]

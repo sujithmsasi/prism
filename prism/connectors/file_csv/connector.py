@@ -1,14 +1,18 @@
-"""file_csv connector: land files as delivered, read them with the spec, add landing columns, detect schema change."""
+"""file_csv connector: land files as delivered, read them with the spec, add landing columns, detect schema change.
+
+It reads every landed file PRISM runs: CSV (also gzip), Parquet, and CDC change files with or without a header row."""
 
 from __future__ import annotations
 
 import csv
 import fnmatch
+import gzip
 import hashlib
 import shutil
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from pathlib import Path
+from typing import Any
 
 from prism.core.config import Settings
 from prism.core.spec import ObjectSpec
@@ -96,6 +100,15 @@ def matches_pattern(spec: ObjectSpec, path: Path) -> bool:
     return fnmatch.fnmatch(path.name, spec.source.file_pattern)
 
 
+def run_order(spec: ObjectSpec, files: list[Path]) -> list[Path]:
+    """Landed files in the order they load: by folder (load date), then a cdc source's full-load files before
+    its change files (AWS DMS names them LOAD00000001.csv and 20261130-080000000.csv, which sort the other way),
+    then by name, which for CDC tools is the time the file was written (D98)."""
+    src = spec.source
+    full = src.is_full_load if src.connector == "cdc" else (lambda _name: False)
+    return sorted(files, key=lambda p: (str(p.parent), not full(p.name), p.name))
+
+
 def land_file(settings: Settings, spec: ObjectSpec, src: str | Path, load_date: date | None = None) -> Path:
     """Copy a delivered file, unchanged, into landing/<location>/load_date=YYYY-MM-DD/."""
     src = Path(src)
@@ -112,6 +125,73 @@ def land_file(settings: Settings, spec: ObjectSpec, src: str | Path, load_date: 
     return target
 
 
+def _text(value: Any) -> str:
+    """A Parquet value as the raw string the CSV path would give: typing happens at staging either way."""
+    if value is None:
+        return ""
+    if isinstance(value, datetime):
+        if value.tzinfo is not None:
+            value = value.astimezone(timezone.utc).replace(tzinfo=None)
+        return value.strftime("%Y-%m-%d %H:%M:%S.%f")
+    if isinstance(value, date):
+        return value.isoformat()
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, bytes):
+        return value.decode("utf-8", errors="replace")
+    return str(value)
+
+
+def _read_parquet(path: Path) -> tuple[list[str], list[list[str]]]:
+    import pyarrow.parquet as pq
+
+    table = pq.read_table(path)
+    header = [str(n).strip() for n in table.column_names]
+    columns = [table.column(i).to_pylist() for i in range(table.num_columns)]
+    rows = [[_text(col[r]) for col in columns] for r in range(table.num_rows)]
+    return header, rows
+
+
+def _read_csv(path: Path) -> list[list[str]]:
+    opener = gzip.open if path.suffix.lower() == ".gz" else open
+    with opener(path, "rt", newline="", encoding="utf-8-sig") as fh:
+        return [r for r in csv.reader(fh)]
+
+
+def _positional_header(spec: ObjectSpec, rows: list[list[str]], full_load: bool) -> list[str]:
+    """Header of a CSV file without one (AWS DMS by default): the spec's column order. A full-load row lacks
+    the operation column when DMS's IncludeOpForFullLoad is off, so one column fewer means the operation
+    column is not there. Any other width shows as added or missing columns."""
+    expected = [c.source for c in spec.columns]
+    width = max((len(r) for r in rows), default=len(expected))
+    if full_load and width == len(expected) - 1:
+        op = next((c.source for c in spec.columns if c.name == spec.source.op_column), None)
+        if op is not None:
+            return [h for h in expected if h != op]
+    if width >= len(expected):
+        return expected + [f"column_{i}" for i in range(len(expected) + 1, width + 1)]
+    return expected[:width]
+
+
+def read_table(spec: ObjectSpec, path: Path) -> tuple[list[str], list[list[str]], bool]:
+    """A landed file's header and data rows as raw strings, and whether it is a full-load file. CSV (also
+    gzip) or Parquet; a cdc source can say its CSV files have no header row (D98)."""
+    src = spec.source
+    cdc = src.connector == "cdc"
+    full_load = cdc and src.is_full_load(path.name)
+    if path.suffix.lower() == ".parquet" or (cdc and src.reads_parquet):
+        header, rows = _read_parquet(path)
+    else:
+        rows = _read_csv(path)
+        if cdc and not src.has_header:
+            rows = [r for r in rows if any(cell.strip() for cell in r)]
+            return _positional_header(spec, rows, full_load), rows, full_load
+        if not rows:
+            return [], [], full_load
+        header, rows = [h.strip() for h in rows[0]], rows[1:]
+    return header, [r for r in rows if any(cell.strip() for cell in r)], full_load
+
+
 def read_file(
     settings: Settings,
     spec: ObjectSpec,
@@ -120,20 +200,20 @@ def read_file(
     load_timestamp: datetime,
     business_date: date | None = None,
 ) -> FileRead:
-    """Read a landed CSV. Values stay raw strings here; typing happens at staging.
+    """Read a landed CSV or Parquet file. Values stay raw strings here; typing happens at staging.
 
     A cdc source maps its operation column onto op_type (I, U, D, B for a before-image), and the CDC tool's
-    header columns are left out of the record hash so the hash describes the business values only."""
+    header columns are left out of the record hash so the hash describes the business values only. A full-load
+    file (cdc full_load_pattern, D98) may lack the operation column: its rows load as inserts, with the insert
+    code written into the operation column."""
     path = Path(path)
-    with path.open("r", newline="", encoding="utf-8-sig") as fh:
-        reader = csv.reader(fh)
-        try:
-            header = [h.strip() for h in next(reader)]
-        except StopIteration:
-            header, raw_rows = [], []
-        else:
-            raw_rows = [r for r in reader if any(cell.strip() for cell in r)]
+    header, raw_rows, full_load = read_table(spec, path)
     change = compare_header(spec, header)
+    op_col = spec.source.op_column if spec.source.connector == "cdc" else None
+    op_source = next((col.source for col in spec.columns if col.name == op_col), None)
+    fill_op = full_load and op_source is not None and op_source in change.missing
+    if fill_op:
+        change.missing.remove(op_source)
     index = {h: i for i, h in enumerate(header)}
     c = settings.col
     business_date = business_date or load_timestamp.date()
@@ -144,11 +224,13 @@ def read_file(
         values = [raw[index[col.source]] if col.source in index and index[col.source] < len(raw) else ""
                   for col in spec.columns]
         row = {col.name: value for col, value in zip(spec.columns, values)}
+        if fill_op:
+            row[op_col] = spec.source.op_values.insert
         row[c("batch_id")] = batch_id
         row[c("load_timestamp")] = load_timestamp
         row[c("record_hash")] = record_hash([v for col, v in zip(spec.columns, values) if col.name in hashed])
         if ops:
-            raw_op = (row.get(spec.source.op_column) or "").strip()
+            raw_op = (row.get(op_col) or "").strip()
             row[c("op_type")] = ops.get(raw_op.upper(), raw_op.upper() or OP_INSERT)
         else:
             row[c("op_type")] = OP_INSERT

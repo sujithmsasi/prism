@@ -495,7 +495,8 @@ export function JdbcOnboarding({ domain }: { domain: string }) {
 
 const CDC_HINT: Record<string, string> = {
   qlik: "header__change_oper (I, U, D) and header__change_seq are added as columns.",
-  aws_dms: "Op (I, U, D) and transact_seq are added as columns.",
+  aws_dms:
+    "Op (I, U, D) goes first, then the timestamp column if the endpoint sets one, then your columns, then transact_seq ($AR_H_CHANGE_SEQ). Files without a header row are read in that order.",
 };
 
 const splitList = (text: string) =>
@@ -600,7 +601,8 @@ export function ConnectorOnboarding({ domain, type, option }: { domain: string; 
       {type.runs ? (
         <Callout tone="info" icon={<Plug />} title="Runs from change files">
           {connectorLabel(type.connector, type.cdc_tool)} change files dropped in the object's landing folder run like files: inserts, updates and
-          deletes apply to the SCD2 datalake in sequence order, and before-images are skipped.
+          deletes apply to the SCD2 datalake in sequence order
+          {type.cdc_tool === "aws_dms" ? ", with the full-load files loaded first as inserts." : ", and before-images are skipped."}
         </Callout>
       ) : (
         <Callout tone="info" icon={<Plug />} title="Run not available yet">
@@ -676,7 +678,19 @@ export function ConnectorOnboarding({ domain, type, option }: { domain: string; 
             {type.connector === "cdc" && (
               <>
                 {text("location", "Landing location", "Leave blank for the system folder plus the object name", "landing/…/")}
-                {text("file_pattern", "File pattern", undefined, "*.csv")}
+                {text("file_pattern", "File pattern", undefined, f("file_format") === "parquet" ? "*.parquet" : "*.csv")}
+                {type.cdc_tool === "aws_dms" && (
+                  <>
+                    {select("file_format", "File format", [["csv", "CSV (DMS default)"], ["parquet", "Parquet"]])}
+                    {f("file_format") !== "parquet" && !sample &&
+                      select("csv_header", "Header row", [
+                        ["false", "No header row (DMS default)"],
+                        ["true", "First row is the header (AddColumnName)"],
+                      ])}
+                    {text("full_load_pattern", "Full-load files", "Rows without Op load as inserts, before the change files", "LOAD*")}
+                    {text("timestamp_column", "Timestamp column", "The endpoint's TimestampColumnName, if it sets one", "dms_commit_ts")}
+                  </>
+                )}
                 <p className="text-xs text-muted-foreground md:col-span-2">{CDC_HINT[type.cdc_tool ?? "qlik"]}</p>
               </>
             )}
@@ -713,7 +727,7 @@ export function ConnectorOnboarding({ domain, type, option }: { domain: string; 
                 <input
                   ref={fileInput}
                   type="file"
-                  accept=".csv,text/csv"
+                  accept={type.cdc_tool === "aws_dms" ? ".csv,.parquet,text/csv" : ".csv,text/csv"}
                   className="hidden"
                   onChange={async (e) => {
                     const file = e.target.files?.[0];

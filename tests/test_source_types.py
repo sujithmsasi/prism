@@ -74,7 +74,9 @@ def test_cdc_dms_object_from_column_names_adds_operation_columns(settings):
     assert draft["valid"], draft["errors"]
     src = draft["spec"]["source"]
     assert src["connector"] == "cdc" and src["op_column"] == "op" and src["sequence_column"] == "transact_seq"
-    assert [c["source"] for c in draft["spec"]["columns"]] == ["Account Id", "Balance", "Op", "transact_seq"]
+    # DMS layout (D98): Op first, the table's columns, then transact_seq; read by position without a header
+    assert [c["source"] for c in draft["spec"]["columns"]] == ["Op", "Account Id", "Balance", "transact_seq"]
+    assert src["csv_header"] is False and src["full_load_pattern"] == "LOAD*"
     spec = publish(settings, draft)
     summary = catalog.object_summary(settings, spec)
     assert summary["runnable"] is True  # cdc files run (D61)

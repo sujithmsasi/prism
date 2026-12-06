@@ -13,7 +13,7 @@ from decimal import Decimal
 
 import pytest
 
-from data.synthetic import qlik_cdc
+from data.synthetic import dms_cdc, qlik_cdc
 from data.synthetic.generate import write_fixtures
 from prism.connectors.file_csv import land_file
 from prism.core import catalog
@@ -127,6 +127,23 @@ def test_qlik_cdc_apply_matches_the_local_engine(spark_ok, settings, tmp_path):
     assert (day2.rows["datalake_inserted"], day2.rows["datalake_updated"], day2.rows["datalake_skipped"]) == (2, 6, 5)
     assert day2.rows["datalake_deleted"] == 1
     assert both["spark"][1][2].status == "skipped_already_loaded"
+    _assert_same(spec, both)
+
+
+@pytest.mark.parametrize("fmt", ["csv", "parquet"])
+def test_dms_full_load_and_changes_match_the_local_engine(spark_ok, settings, tmp_path, fmt):
+    """AWS DMS (D98): headerless CSV or Parquet, a full load without Op, then changes in transact_seq order."""
+    spec = catalog.load_object(settings, D, "bank_transfer")
+    if fmt == "parquet":
+        data = spec.model_dump(mode="json")
+        data["source"].update(file_format="parquet", file_pattern="*.parquet", csv_header=None)
+        spec = type(spec).model_validate(data)
+    files = dms_cdc.write_files(tmp_path / f"dms_{fmt}", fmt)
+    both = _run_both(settings, spec, [files["full_load"], files["changes"]], [date(2026, 11, 29), date(2026, 11, 30)])
+    day1, day2 = both["spark"][1]
+    assert day1.status == "succeeded" and day1.rows["datalake_inserted"] == 6, day1.message
+    assert (day2.rows["datalake_inserted"], day2.rows["datalake_updated"], day2.rows["datalake_skipped"]) == (2, 6, 0)
+    assert day2.rows["datalake_deleted"] == 1
     _assert_same(spec, both)
 
 
