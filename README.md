@@ -93,6 +93,8 @@ Config-file set-up still works: `llm` in `config.yaml` and `PRISM_AWS_PROFILE` /
 
 Assistant (D100, `docs/assistant.md`): "Ask PRISM" in the top bar (Ctrl+I) opens a chat panel on any page. It uses the same LLM connection, knows which page you are on, reads specs, runs, run logs, schema changes, models, run groups, the app log and the docs, and suggests spec changes as a diff that you can save as a draft. It never runs, saves or publishes anything by itself. Without a connection it answers from the docs.
 
+Query data (D102, `docs/query-panel.md`): after a local run, "Query data" in the side bar (or on an object, run or model page) runs read-only SQL in DuckDB over that domain's staging, datalake, base and model tables, with a table browser, row limits, a result grid and saved queries per object or model. Only SELECT runs. The assistant can run queries and check the data against a requirement.
+
 ## Full demo walkthrough (about 20 minutes)
 Everything below runs on one machine with synthetic data. Start the app as in "The UI demo" above and open http://127.0.0.1:8000. For a clean start, open any object, ⋯ menu, "Reset local data" (or restart from a fresh checkout).
 
