@@ -91,6 +91,8 @@ The page lists the profiles in your AWS config (SSO profiles are marked), shows 
 
 Config-file set-up still works: `llm` in `config.yaml` and `PRISM_AWS_PROFILE` / `ANTHROPIC_API_KEY` in `.env`, as before.
 
+Assistant (D100, `docs/assistant.md`): "Ask PRISM" in the top bar (Ctrl+I) opens a chat panel on any page. It uses the same LLM connection, knows which page you are on, reads specs, runs, run logs, schema changes, models, run groups, the app log and the docs, and suggests spec changes as a diff that you can save as a draft. It never runs, saves or publishes anything by itself. Without a connection it answers from the docs.
+
 ## Full demo walkthrough (about 20 minutes)
 Everything below runs on one machine with synthetic data. Start the app as in "The UI demo" above and open http://127.0.0.1:8000. For a clean start, open any object, ⋯ menu, "Reset local data" (or restart from a fresh checkout).
 
