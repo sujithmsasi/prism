@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field, ValidationError
 from prism.core import (
     activity,
     app_log,
+    assistant,
     auth,
     aws_profiles,
     catalog,
@@ -223,6 +224,17 @@ class ModelInputs(BaseModel):
 class ModelAgentRequest(ModelInputs):
     skill: str
     prompt: str = ""
+
+
+class AssistantChat(BaseModel):
+    messages: list[dict[str, Any]]  # the panel's transcript: {role: user|assistant, content: text}, newest last
+    context: dict[str, Any] | None = None  # the page: page, domain, object, system, model, group, tab, section
+
+
+class ProposalDraft(BaseModel):
+    domain: str
+    object: str
+    spec_yaml: str
 
 
 def _not_found(exc: catalog.NotFound) -> HTTPException:
@@ -818,6 +830,22 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
     @app.get("/api/ai/status")
     def ai_status() -> dict[str, Any]:
         return catalog.ai_status(settings)
+
+    # Assistant (D100): read-only chat; a proposal becomes a draft only when the person saves it.
+    @app.get("/api/assistant/suggestions")
+    def assistant_suggestions(page: str | None = None) -> dict[str, Any]:
+        return {"prompts": assistant.suggestions_for({"page": page} if page else None)}
+
+    @app.post("/api/assistant/chat")
+    def assistant_chat(req: AssistantChat) -> dict[str, Any]:
+        try:
+            return assistant.chat(settings, req.messages, req.context)
+        except assistant.AssistantError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.post("/api/assistant/proposals/draft")
+    def assistant_proposal_draft(req: ProposalDraft) -> dict[str, Any]:
+        return lifecycle_call(assistant.save_proposal_as_draft, req.domain, req.object, req.spec_yaml)
 
     @app.get("/api/samples")
     def samples() -> list[dict[str, str]]:
