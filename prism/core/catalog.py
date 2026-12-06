@@ -831,6 +831,9 @@ def rename_object(settings: Settings, domain: str, old: str, new: str) -> dict[s
         from prism.core import lumen_pins
 
         lumen_pins.rename(settings, domain, "objects", old, new)
+        from prism.core import query
+
+        query.rename_scope(settings, domain, "object", old, new)  # saved queries follow the object (D102)
     return {"domain": domain, "old": old, "object": new, "tables_renamed": tables}
 
 
