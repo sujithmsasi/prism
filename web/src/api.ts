@@ -798,6 +798,8 @@ export interface DomainRepoConfig {
   include_checks: boolean;
   /** Where LUMEN moves loaded landing files (D93): fills ArchiveUri in the repository's parameter file. */
   archive_uri?: string;
+  /** Database source system -> the AWS Glue connection its Glue jobs attach (D99); ${Environment} allowed. */
+  glue_connections?: Record<string, string>;
 }
 
 /** A GitHub repository linked on a domain (D86): one is the default, others take the systems they list. */

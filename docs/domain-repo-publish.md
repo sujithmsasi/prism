@@ -180,6 +180,18 @@ The template has `Function` (LUMEN's Lambda image), `DatalakeJob` (Glue, one run
 
 and `deploy.datalake_job_name`. The limits come from `runtime.split` in config, else the small size class (`runtime.size_classes.small`), else the values above. The buildspec always passes `LandingBucket`, empty too, so clearing it removes the rule; with GitHub Actions set the repository variable `LANDING_BUCKET`. The deploy role also needs EventBridge rule and Lambda permission rights (named in the buildspec's header). `JobRoleArn` must trust both `lambda.amazonaws.com` and `glue.amazonaws.com`, and allow `glue:StartJobRun` and `glue:GetJobRuns` on the datalake job.
 
+### Database jobs (D99)
+
+A jdbc object's job needs two things in AWS that a file job does not: a network path to the database and its credentials. Neither is a secret in the repository.
+
+- **Job config**: a jdbc job config has `"connection": {"ref": "PRISM_APS_URL", "glue_connection": "${Environment}-aps"}`. `ref` is the source system's `connection_ref`: locally the name of the `.env` variable holding the URL, in AWS the name of the Secrets Manager secret LUMEN reads. `glue_connection` is the Glue connection the job attaches, or `null`. File and CDC job configs have no `connection` key, so they keep the shape LUMEN 0.1.0 accepts; a run group's jdbc members each carry the same block.
+- **Glue connection on the repository link**: Edit domain (and New domain) shows **Glue connections** on each link, one field per database source system: `glue_connections: {aps: "${Environment}-aps"}` on the link. The connection belongs to the account the link deploys to, so it is on the link, not on the source system. `${Environment}` becomes the stack's `Environment`. Empty = no connection: the job then reaches only a database open to the internet.
+- **Template**: a Glue job (object or run group) with a connection gets `Connections: {Connections: [...]}`, every database member's connection for a run group. It is not a stack parameter, because a CloudFormation deploy action refuses a parameter file naming parameters a template lacks, and one parameter file serves every stack.
+- **What the domain team creates** (shared infrastructure, like buckets and roles): the Glue connection (type Network, or JDBC) in the database's VPC with a security group that has a self-referencing rule, an S3 gateway endpoint and endpoints (or a NAT gateway) for Secrets Manager, Glue and CloudWatch Logs, the secret named by `ref`, and `secretsmanager:GetSecretValue` on it for the job role.
+- **Preview notes**: the publish preview names a missing Glue connection, a system without `connection_ref`, the secret the job role must read, a Lambda engine (no connection is attached to Lambda), and a LUMEN release that does not run JDBC yet (LUMEN's roadmap plans JDBC on Glue for 0.4.0).
+
+Try the jdbc connector against a real database server first: `python -m data.synthetic.sample_db --copy-to PRISM_APS_URL` copies the synthetic APS tables to the PostgreSQL or MySQL database whose URL that variable holds, so the aps objects load from it with **Run now**.
+
 ## Run groups (D91)
 
 "Publish to domain repo" on a run group's page opens one pull request for the whole group, on `prism/<domain>/run-groups/<group>-v<N>`. It carries the group spec, a `prism-run-group/v1` job config, one CloudFormation template and every member's spec (so the pull request holds everything LUMEN reads, even for a member never published alone), plus `prism.lock`, the check script and the starter files as for an object. Every member must resolve to the same repository link; when they do not, the dialog asks for one link. A member whose spec in the repository is another version is named in a warning, because the group's pull request moves it to the version the group was published with.
@@ -226,6 +238,7 @@ To hand to the LUMEN project. These names are the contract; changing one is a ne
 | Artefact | Where | Notes |
 | --- | --- | --- |
 | Glue entry script | `s3://<LumenArtifactBucket>/lumen/<version>/glue/lumen_glue_entry.py` | Reads `--job_config_uri`, `--environment`, `--warehouse_uri`, `--business_date` (optional, default today UTC) |
+| Database credentials (D99) | Secrets Manager secret named by the job config's `connection.ref` | Proposed format: the RDS secret JSON (`engine`, `host`, `port`, `dbname`, `username`, `password`); the network path comes from the Glue connection the template attaches |
 | Glue wheel | `s3://<LumenArtifactBucket>/lumen/<version>/glue/lumen-<version>-py3-none-any.whl` | Installed with `--additional-python-modules`; Iceberg through `--datalake-formats iceberg` |
 | Lambda image | `<LumenImageUri>:<version>` in ECR | Handler `lumen.entry.lambda_handler.handler`; env `PRISM_JOB_CONFIG_URI`, `LUMEN_ENVIRONMENT`, `LUMEN_WAREHOUSE_URI`; event `{"business_date": "YYYY-MM-DD"}` (optional) |
 | Lambda staging (D97) | Same image, `lambda_glue_split` jobs | Also env `LUMEN_LANDING_BUCKET`, `LUMEN_ARCHIVE_URI`, `LUMEN_DATALAKE_JOB_NAME`; events: an S3 "Object Created" event from EventBridge, `{"step": "catch_up"}`, or an orchestrator's `{"business_date": ...}`; reads the job config's `split` section. The Glue job takes `--step datalake` or `--step all` and `--landing_bucket` |

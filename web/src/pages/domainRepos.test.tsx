@@ -12,6 +12,7 @@ import {
   removeLink,
   type RepoLink,
   RepoLinksEditor,
+  setGlueConnection,
   toggleSystem,
 } from "../components/RepoLinksEditor";
 import { DomainReposPage, overviewRows } from "./DomainReposPage";
@@ -282,5 +283,30 @@ describe("RepoLinksEditor landing archive (D93)", () => {
       </QueryClientProvider>,
     );
     expect((screen.getByLabelText("Repository 1 landing archive") as HTMLInputElement).disabled).toBe(true);
+  });
+});
+
+describe("RepoLinksEditor Glue connections (D99)", () => {
+  it("sets and clears one system's connection", () => {
+    const link = setGlueConnection({ glue_connections: { erp: "dev-erp" } }, "aps", "${Environment}-aps");
+    expect(link.glue_connections).toEqual({ erp: "dev-erp", aps: "${Environment}-aps" });
+    expect(setGlueConnection(link, "aps", "  ").glue_connections).toEqual({ erp: "dev-erp" });
+  });
+
+  it("shows a field per database system only", () => {
+    const changes: RepoLink[][] = [];
+    const link = { ...newLink([]), repo: "example-org/fin-aws" };
+    const { rerender } = wrap(
+      <RepoLinksEditor links={[link]} systems={["adyen", "aps"]} databaseSystems={["aps"]} onChange={(n) => changes.push(n)} />,
+    );
+    expect(screen.queryByLabelText("Repository 1 Glue connection for adyen")).toBeNull();
+    fireEvent.change(screen.getByLabelText("Repository 1 Glue connection for aps"), { target: { value: "${Environment}-aps" } });
+    expect(changes[0][0].glue_connections).toEqual({ aps: "${Environment}-aps" });
+    rerender(
+      <QueryClientProvider client={new QueryClient()}>
+        <RepoLinksEditor links={[link]} systems={["adyen"]} onChange={() => {}} />
+      </QueryClientProvider>,
+    );
+    expect(screen.queryByText("Glue connections")).toBeNull();
   });
 });
