@@ -66,6 +66,8 @@ Each step has a `name` (its view name), a `type`, and a body. It reads inputs (b
 
 The output step is named in `build.output`. Its columns become the model's columns, as today.
 
+A step can also run in Athena (`compute: athena`, D103): Athena steps come first and write run-named scratch tables that the Spark steps and the load read (`docs/engine-choice-and-athena-steps.md`).
+
 A typed step is better than SQL wherever it fits: the form checks the columns as you type, the agent edits it safely, the preview can say which join fans out, and column lineage is exact. A `sql` step is always allowed, so nothing is ever blocked by a missing form. Step types come from the LUMEN release the domain pins (`step_types` in `lumen-release/v1`, D90), so a release that adds one makes it appear in the palette with no PRISM change; the seven above are the first release's set.
 
 ### Inputs and how they are read
