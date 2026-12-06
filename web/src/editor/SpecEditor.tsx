@@ -454,6 +454,37 @@ export function SpecEditor({ domain, object, event }: Props) {
                       <Field label="Sequence column" errors={errorsAt(errors, ["source", "cdc", "sequence_column"])}>
                         <Input className="font-mono text-xs" value={draft.source.sequence_column ?? ""} onChange={(e) => setSource({ sequence_column: e.target.value })} />
                       </Field>
+                      <Field label="File format" errors={errorsAt(errors, ["source", "cdc", "file_format"])}>
+                        <NativeSelect
+                          aria-label="File format"
+                          value={draft.source.file_format ?? "csv"}
+                          onChange={(e) => setSource({ file_format: e.target.value as "csv" | "parquet", ...(e.target.value === "parquet" ? { csv_header: null } : {}) })}
+                        >
+                          <option value="csv">CSV</option>
+                          <option value="parquet">Parquet</option>
+                        </NativeSelect>
+                      </Field>
+                      {draft.source.file_format !== "parquet" && (
+                        <Field label="Header row" errors={errorsAt(errors, ["source", "cdc", "csv_header"])}>
+                          <NativeSelect
+                            aria-label="Header row"
+                            value={draft.source.csv_header === false ? "false" : "true"}
+                            onChange={(e) => setSource({ csv_header: e.target.value === "false" ? false : null })}
+                          >
+                            <option value="true">Yes</option>
+                            <option value="false">No: by column order</option>
+                          </NativeSelect>
+                        </Field>
+                      )}
+                      <Field label="Full-load files" errors={errorsAt(errors, ["source", "cdc", "full_load_pattern"])}>
+                        <Input
+                          className="font-mono text-xs"
+                          aria-label="Full-load files"
+                          placeholder="none, e.g. LOAD*"
+                          value={draft.source.full_load_pattern ?? ""}
+                          onChange={(e) => setSource({ full_load_pattern: e.target.value || null })}
+                        />
+                      </Field>
                     </>
                   )}
                 </>

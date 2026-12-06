@@ -1,6 +1,6 @@
 # Engine choice, Athena steps and nested JSON feeds (D103)
 
-Design only. Four questions from the person, answered on top of the runtime split (D79 to D81), the capability catalogue (D90), run groups (D80, D91), master workflows (D94, D95), the Lambda and Glue split for Qlik CDC (D97, its own pull request) and AWS DMS CDC files (D98, its own pull request):
+Design only. Four questions from the person, answered on top of the runtime split (D79 to D81), the capability catalogue (D90), run groups (D80, D91), master workflows (D94, D95), the Lambda and Glue split for Qlik CDC (D97) and AWS DMS CDC files (D98):
 
 1. CDC loads (Qlik and DMS) run only on Lambda, EMR Serverless or Glue, chosen per object or per run group. How is that chosen, and how does it fit D97's size routing?
 2. Must every member of a run group run on the same technology, or can a group mix them?
@@ -11,7 +11,7 @@ The rule stays the same: **PRISM authors, tests and publishes; LUMEN runs; Contr
 
 ## The short answer
 
-1. **An Engine setting on the object and on the run group**, with five choices for CDC: Auto, Lambda, Lambda then Spark when heavy (D97's split, with Glue or EMR Serverless as the Spark side), Glue, and EMR Serverless. It is set in the Runtime panel of the object page, saved and approved with the spec draft, but written to the job config, not to the spec file, so the spec still runs unchanged on a laptop (D90). Auto keeps today's routing: CDC goes to the split once the job's LUMEN release can run it, else Glue. Every choice keeps D81's safety on the day: a batch too big for a Lambda is handed to Spark and the run says so.
+1. **An Engine setting on the object and on the run group**, with these choices for CDC: Auto, Lambda, Lambda then Spark when heavy (D97's split, with Glue or EMR Serverless as the Spark side), Glue, and EMR Serverless. It is set in the Runtime panel of the object page, saved and approved with the spec draft, but written to the job config, not to the spec file, so the spec still runs unchanged on a laptop (D90). Auto keeps today's routing: CDC goes to the split once the job's LUMEN release can run it, else Glue. Every choice keeps D81's safety on the day: a batch too big for a Lambda is handed to Spark and the run says so.
 2. **One engine per run group.** A group publishes as one job and runs in one engine session; that is what saves the start-up and the minimum billing. Members may mix source types (Qlik, DMS, files, JDBC) as long as they all run on the group's engine. A mix of engines is a **workflow** (D94) with one node per engine. The one combination allowed inside a group is fixed by the pattern, not chosen per member: each member's staging on its own Lambda as files arrive, and the group's datalake step on Spark.
 3. **A declared step property, `compute: athena`**, on the steps of a multi-step model (D94). Athena runs those steps as `CREATE TABLE AS SELECT` (or `UNLOAD`) into a scratch table named by the run; Spark runs the rest and does the load (MERGE, overwrite, WAP) as for any model. `lumen-launch` runs the Athena phase from the scheduler host before it starts the Spark job, so no Spark workers sit idle while Athena works. Scratch tables are named by run, reused on a restart, dropped with their files after the publish, and swept by a retention job and a bucket lifecycle rule.
 4. **A JSON source type with a declared flatten.** The feed lands raw (one row per entity with the JSON text, its key and a hash) in staging, unchanged entities are dropped by the hash before anything is parsed, and a `flatten` section declares which attribute paths become columns of the entity table and which nested arrays become child tables, with a rule for multi-valued attributes. LUMEN compiles the same declaration to Spark (one parse with a schema of only the declared paths) or to Athena SQL (the D103 Athena phase), and loads all the tables of one batch together. Attributes nobody declared are reported as drift, kept in the raw payload, and optionally kept in a long attribute table.
@@ -103,7 +103,7 @@ D97 made the split the default for `cdc` and put the size decision inside the ru
 
 What may be mixed inside a group:
 
-- **Source types.** Qlik CDC, DMS CDC, file and JDBC members can share a group, as long as every member's source type is supported by the group's engine in the pinned release. A JDBC member needs the group's job to carry its Glue connection (D99, its own pull request); the group editor shows which members bring one.
+- **Source types.** Qlik CDC, DMS CDC, file and JDBC members can share a group, as long as every member's source type is supported by the group's engine in the pinned release. A JDBC member needs the group's job to carry its Glue connection (D99); the group editor shows which members bring one.
 - **The split pattern.** A group's engine may be `lambda_then_spark` for CDC and file members: each member keeps **its own staging Lambda** (started by its own file arrival, D97), and the **group's Spark job does every member's datalake step together**, on the group's trigger (`schedule` or `on_inputs`). This is one fixed pattern, not a per-member choice: staging is per object because files arrive per object, and the datalake is where grouping saves money. Members' Lambdas never run the datalake step in this mode.
 
 What the group's engine can be:
@@ -226,7 +226,7 @@ and `requires` lists `step_compute:athena`, so the Publish gate (D90) refuses a 
 | **Cleanup after success** | After the publish, LUMEN drops each scratch table and deletes its prefix. Dropping a Parquet table in the catalog does not delete its files, so LUMEN deletes them itself. |
 | **Cleanup after failure** | Scratch tables of a failed run are kept for `retention_days` (config, default 7), for restart and for a person to inspect ("Open scratch table" on the run). |
 | **Backstops** | A LUMEN maintenance command (`lumen scratch sweep`, scheduled per domain) drops catalog entries and prefixes older than the retention whose run is finished; the scratch prefix has an S3 lifecycle expiry a little longer than the retention, so files are never kept forever even if the sweep never runs. |
-| **Access** | Scratch tables hold intermediate results of classified data, so the scratch database gets the strictest classification of the model's inputs (by lineage), and only the domain's job role reads it. |
+| **Access** | Scratch tables hold intermediate results of classified data, so the scratch database gets the strictest classification of the model's inputs (by lineage, D101), and only the domain's job role reads it. |
 
 ### Cost
 
@@ -374,7 +374,7 @@ To add to the LUMEN handoff brief (project files, outside this repository):
 
 ## Steps
 
-1. **Engine setting in PRISM**: `runtime.engine`, `spark_engine` and `lambda_too_big` in the object's runtime settings and the run group editor, the checks above, the run reason, routing precedence; `lambda_emr_split` and `emr_serverless_spark` templates with `EmrApplicationId` and `EmrJobRoleArn`; INI fields for `lumen-launch`. Builds on D97 once it is merged.
+1. **Engine setting in PRISM**: `runtime.engine`, `spark_engine` and `lambda_too_big` in the object's runtime settings and the run group editor, the checks above, the run reason, routing precedence; `lambda_emr_split` and `emr_serverless_spark` templates with `EmrApplicationId` and `EmrJobRoleArn`; INI fields for `lumen-launch`. Builds on D97.
 2. **Run group engines**: the group's engine (`glue`, `emr_serverless`, `lambda_then_spark`, `lambda`), member checks, "Create a workflow" from a mixed selection (needs workflows, D94 step 4).
 3. **Athena steps**: `compute: athena` and `materialize` on model steps, the Athena-first rule, sqlglot Athena dialect check, local DuckDB run, `phases` in `prism-model/v1`, `ScratchDatabase`, `ScratchUri` and `AthenaWorkGroup` parameters, cost and scan per step on the model page. Needs D94's multi-step models first.
 4. **JSON feeds**: `file_json` with profiling and the path picker, the raw layer, `flatten` with entity, child and long tables, multi-table objects in the navigation and the editor, local flatten on DuckDB, drift review.

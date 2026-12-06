@@ -117,10 +117,9 @@ def cmd_run(args, settings: Settings) -> int:
     print(f"engine: {engine.name}")
     files = [Path(f) for f in args.files]
     if not files:
-        location = Path(spec.source.location)
-        if location.parts and location.parts[0] == "landing":
-            location = Path(*location.parts[1:])
-        files = sorted((settings.landing / location).rglob(spec.source.file_pattern))
+        from prism.core.catalog import landed_files
+
+        files = landed_files(settings, spec)
     if not files:
         print("no landed files found")
         return 1

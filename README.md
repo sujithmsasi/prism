@@ -91,6 +91,10 @@ The page lists the profiles in your AWS config (SSO profiles are marked), shows 
 
 Config-file set-up still works: `llm` in `config.yaml` and `PRISM_AWS_PROFILE` / `ANTHROPIC_API_KEY` in `.env`, as before.
 
+Assistant (D100, `docs/assistant.md`): "Ask PRISM" in the top bar (Ctrl+I) opens a chat panel on any page. It uses the same LLM connection, knows which page you are on, reads specs, runs, run logs, schema changes, models, run groups, the app log and the docs, and suggests spec changes as a diff that you can save as a draft. It never runs, saves or publishes anything by itself. Without a connection it answers from the docs.
+
+Query data (D102, `docs/query-panel.md`): after a local run, "Query data" in the side bar (or on an object, run or model page) runs read-only SQL in DuckDB over that domain's staging, datalake, base and model tables, with a table browser, row limits, a result grid and saved queries per object or model. Only SELECT runs. The assistant can run queries and check the data against a requirement.
+
 ## Full demo walkthrough (about 20 minutes)
 Everything below runs on one machine with synthetic data. Start the app as in "The UI demo" above and open http://127.0.0.1:8000. For a clean start, open any object, ⋯ menu, "Reset local data" (or restart from a fresh checkout).
 
@@ -125,7 +129,7 @@ Everything below runs on one machine with synthetic data. Start the app as in "T
 
 Shorter paths for practice: the four Adyen samples (open `adyen_settlement_detail`: Sample 1 loads and reconciles, Sample 2 is skipped as duplicates, Sample 3 stops on a new column that you accept in the spec editor and rerun, Sample 4 stops at staging with failing rows on the Tests tab), and `python -m prism demo` from the command line.
 
-Regenerate the two payout files with `python -m data.synthetic.payouts`, the Qlik change files with `python -m data.synthetic.qlik_cdc`, and the sample database with `python -m data.synthetic.sample_db` (this also undoes "Simulate source changes", so step 8 starts from 40 rows again).
+Regenerate the two payout files with `python -m data.synthetic.payouts`, the Qlik change files with `python -m data.synthetic.qlik_cdc`, and the sample database with `python -m data.synthetic.sample_db` (this also undoes "Simulate source changes", so step 8 starts from 40 rows again). To try the jdbc connector against a real PostgreSQL or MySQL server, `python -m data.synthetic.sample_db --copy-to PRISM_APS_URL` copies the sample tables to the database whose URL that variable holds (D99).
 
 "Reset local data" (the ⋯ menu on an object page) clears `landing/`, `warehouse/`, drafts, versions, domains and source systems created from the UI, so the demo starts again from version 1. It keeps `settings.local.yaml` and `.env` (including the sample database connection). It stops the Spark session first; a file Windows still holds open is left in place and named in the server log, and everything else is reset (D72).
 

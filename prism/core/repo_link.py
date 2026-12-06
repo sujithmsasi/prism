@@ -22,6 +22,10 @@ DEPLOY_MODES = ("codepipeline", "github_actions")  # how the domain repository d
 # An s3:// location: a bucket name (3 to 63 characters) and an optional prefix, no spaces or wildcards.
 S3_URI = re.compile(r"^s3://[a-z0-9][a-z0-9.-]{1,61}[a-z0-9](/[A-Za-z0-9!_.*'()/=+-]*)?$")
 ARCHIVE_SINCE = (0, 1, 1)  # the first LUMEN release that archives landing files (D93)
+JDBC_SINCE = (0, 4, 0)  # the LUMEN release planned to run JDBC extracts on Glue (LUMEN roadmap; D99)
+# An AWS Glue connection name, optionally with ${Environment} where the environment name goes (D99).
+GLUE_CONNECTION = re.compile(r"^(?:[A-Za-z0-9_.-]|\$\{Environment\})+$")
+SYSTEM_NAME = re.compile(r"^[a-z][a-z0-9_]*$")
 
 
 def lumen_release(version: str) -> tuple[int, int, int]:
@@ -59,6 +63,30 @@ class DomainRepo(BaseModel):
         default="", description="Where LUMEN moves each landing file once it is loaded (D93): written as ArchiveUri "
                                 "into the repository's stack parameter file, where the domain team owns it per "
                                 "environment. Empty = files stay in landing")
+
+    glue_connections: dict[str, str] = Field(
+        default_factory=dict,
+        description="Database (jdbc) source system -> the AWS Glue connection its Glue jobs attach in the account "
+                    "this repository deploys to (D99): the network path (VPC, subnet, security groups) to the "
+                    "database. ${Environment} in a name becomes the environment, for example ${Environment}-aps. "
+                    "Credentials never go here: the job reads them from the secret named by the system's "
+                    "connection_ref")
+
+    @field_validator("glue_connections")
+    @classmethod
+    def _glue_connections(cls, v: dict[str, str]) -> dict[str, str]:
+        out = {}
+        for system, name in (v or {}).items():
+            system, name = str(system).strip(), str(name or "").strip()
+            if not name:
+                continue  # an empty field means no connection
+            if not SYSTEM_NAME.match(system):
+                raise ValueError(f"glue connection: {system!r} is not a source system name")
+            if len(name) > 255 or not GLUE_CONNECTION.match(name):
+                raise ValueError(f"glue connection for {system}: use letters, digits, - _ . and ${{Environment}} "
+                                 "only, for example ${Environment}-aps")
+            out[system] = name
+        return dict(sorted(out.items()))
 
     @field_validator("archive_uri")
     @classmethod
@@ -129,6 +157,10 @@ class DomainRepo(BaseModel):
     def archives(self) -> bool:
         """True when the pinned LUMEN release moves landing files to the archive location (D93)."""
         return lumen_release(self.lumen_version) >= ARCHIVE_SINCE
+
+    def runs_jdbc(self, version: str | None = None) -> bool:
+        """True when the LUMEN release (the job's own, else the link's) runs JDBC extracts on Glue (D99)."""
+        return lumen_release(version or self.lumen_version) >= JDBC_SINCE
 
     def path(self, template: str, domain: str, system: str, obj: str) -> str:
         rel = template.format(domain=domain, system=system, object=obj)

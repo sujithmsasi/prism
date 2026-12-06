@@ -114,7 +114,7 @@ Approved specs in Git are the source of truth; publishing loads them into the da
 | Spec editor (shared by the wizard, Edit spec and the schema-change banner) | Sections: Basics (object name, owner, description, tier, load mode); Source (connector, location, file pattern with a match check against the sample); Columns grid (name, source header, type with precision and scale for decimals, required, pattern, key, description, plus read-only profile stats); Key order; Base (history, dedupe); Schema-change policy; Tests (generated toggles, business tests with name, rule and description). Side panel: live YAML preview, diff against the published version, validation errors linked to their fields, change class | Add, remove and reorder columns; Save draft; Discard; Approve (blocked until valid; extra confirmation when breaking) |
 | Object page | Tabs: Spec (read-only YAML, versions, open draft), Lineage, Runs, Tests, Data (first 50 base rows) | Edit spec; Run now; compare versions; accept or reject a flagged schema change |
 
-A schema change shows as a banner on the object page with the new column, its impact and the proposed spec diff. Accept opens the spec editor with the change applied as a draft. "Ask PRISM" chat is a stretch goal.
+A schema change shows as a banner on the object page with the new column, its impact and the proposed spec diff. Accept opens the spec editor with the change applied as a draft. "Ask PRISM" is the assistant panel (D100, `docs/assistant.md`).
 
 Validation lives in core only: the form sends the draft to FastAPI, Pydantic validates it, and errors come back with field paths that the form shows beside the field. TypeScript types for the API come from the FastAPI OpenAPI schema, so the UI does not keep its own copy of the spec rules.
 
@@ -275,6 +275,8 @@ Built for the end-to-end demo. Full design in `docs/domain-repo-publish.md`.
 - **Status on the object page**: open with its checks, merged with the deploy run, closed; a newer live version is flagged.
 - **The domain repository deploys (D87)**: by default an AWS CodePipeline on the base branch runs PRISM's CodeBuild buildspec, which uploads specs and job configs and deploys one stack per job with one shared parameter file; a link can use GitHub Actions with OIDC instead. PRISM never deploys or runs anything in AWS.
 - **Pull request checks (D87)**: a GitHub Actions workflow with no AWS access checks digests, `prism.lock` and templates, runs cfn-lint and LUMEN's data tests on fixtures, and writes `iris-evidence/v1` results.
+
+- **Lambda staging, Glue datalake (D97)**: `lambda_glue_split` for Qlik CDC (and file) objects: a new file starts a Lambda that loads staging; small batches go on to the datalake on the same Lambda, heavy ones to a Glue job. Needs a LUMEN release that runs it (proposed 0.3.0).
 
 Next: the demo domain repository and AWS dev account, LUMEN's first release, then the GitHub App of D83.
 

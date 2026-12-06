@@ -98,7 +98,12 @@ export function EditDomain({ domain, onClose }: { domain: DomainSpec; onClose: (
                 object's source system, else in the default. PRISM never deploys; the repository does after merge.
               </p>
             </div>
-            <RepoLinksEditor links={repos} systems={domain.source_systems.map((x) => x.name)} onChange={setRepos} />
+            <RepoLinksEditor
+              links={repos}
+              systems={domain.source_systems.map((x) => x.name)}
+              databaseSystems={domain.source_systems.filter((x) => x.connector === "jdbc").map((x) => x.name)}
+              onChange={setRepos}
+            />
           </div>
           {error && <p className="text-sm text-danger">{error}</p>}
           {saved && <p className="text-sm text-success">Saved.</p>}

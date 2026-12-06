@@ -119,26 +119,39 @@ def branch_name(repo: DomainRepo, bundle: job_bundle.Bundle) -> str:
 
 def add_archive_parameter(gh, repo: DomainRepo, tree: dict[str, str], bundle) -> None:
     """The repository's own parameter file gains ArchiveUri (D93) when the link sets an archive location and the
-    file has no ArchiveUri yet. Every other value, and an ArchiveUri the domain team already set (even an empty
-    one), is left as it is: per environment values belong to the repository. It rides along with a publish that
-    writes something else, so it never opens a pull request on its own."""
+    file has no ArchiveUri yet, and an empty LandingBucket (D97) when this publish writes a Lambda staging job and
+    the file has none, so the domain team sees where to name the bucket whose new files start the job. Every other
+    value, and a value the domain team already set (even an empty one), is left as it is: per environment values
+    belong to the repository. It rides along with a publish that writes something else, so it never opens a pull
+    request on its own."""
     f = next((f for f in bundle.files if f.kind == "parameters"), None)
-    if f is None or f.path not in tree or not repo.archive_uri:
+    landing = getattr(bundle, "adapter", None) == job_bundle.SPLIT_ADAPTER
+    if f is None or f.path not in tree or not (repo.archive_uri or landing):
         return
     data = _read_json(gh, repo, tree, f.path)
     params = (data or {}).get("Parameters")
     if not isinstance(params, dict):
         return
-    if "ArchiveUri" in params:
-        if params["ArchiveUri"] != repo.archive_uri:
-            f.note = (f"keeps ArchiveUri = {params['ArchiveUri'] or '(empty)'} from the repository; the link's "
-                      f"archive location only fills a parameter file that lacks it")
-        return
-    params["ArchiveUri"] = repo.archive_uri
-    f.content = json.dumps(data, indent=2) + "\n"
-    f.bootstrap, f.rides_along = False, True
-    f.note = (f"adds ArchiveUri = {repo.archive_uri} from the domain's repository link (D93); every other value "
-              "stays as the repository has it")
+    added, notes = False, []
+    if repo.archive_uri:
+        if "ArchiveUri" not in params:
+            params["ArchiveUri"] = repo.archive_uri
+            added = True
+            notes.append(f"adds ArchiveUri = {repo.archive_uri} from the domain's repository link (D93)")
+        elif params["ArchiveUri"] != repo.archive_uri:
+            notes.append(f"keeps ArchiveUri = {params['ArchiveUri'] or '(empty)'} from the repository; the link's "
+                         f"archive location only fills a parameter file that lacks it")
+    if landing and "LandingBucket" not in params:
+        params["LandingBucket"] = ""
+        added = True
+        notes.append("adds an empty LandingBucket for the Lambda staging job (D97): name the bucket the landing "
+                     "files arrive in, and a new file starts the job")
+    if added:
+        f.content = json.dumps(data, indent=2) + "\n"
+        f.bootstrap, f.rides_along = False, True
+        notes.append("every other value stays as the repository has it")
+    if notes:
+        f.note = "; ".join(notes)
 
 
 def _compare(bundle, tree: dict[str, str] | None) -> list[dict[str, Any]]:
@@ -155,7 +168,7 @@ def _compare(bundle, tree: dict[str, str] | None) -> list[dict[str, Any]]:
         elif f.bootstrap:
             if tree[f.path] != blob_sha(f.content) and tree[f.path] in {blob_sha(old) for old in f.legacy}:
                 status, note = "changed", ("PRISM's earlier copy, unedited: brought up to date (it deploys run "
-                                           "groups and passes ArchiveUri)")
+                                           "groups and passes ArchiveUri and LandingBucket)")
             else:
                 status = "kept"  # the repository already has its own copy; PRISM leaves it alone
                 if tree[f.path] != blob_sha(f.content) and f.legacy:
@@ -201,7 +214,10 @@ def preview(settings: Settings, domain: str, obj: str, adapter: str | None = Non
         "links": [{"name": r.name, "repo": r.repo, "default": r.default, "systems": r.systems}
                   for r in catalog.load_domain(settings, domain).repositories],
         "lumen_source": bundle.lumen_source, "lumen_default": repo.lumen_version,
-        "files": files, "warnings": bundle.warnings + job_bundle.archive_notes(repo, bundle.adapter, bundle.lumen_version),
+        "files": files, "warnings": (bundle.warnings + job_bundle.archive_notes(repo, bundle.adapter, bundle.lumen_version)
+                                     + job_bundle.split_notes(repo, bundle.adapter)
+                                     + job_bundle.connection_notes(repo, bundle.adapter, [bundle.job],
+                                                                   bundle.lumen_version)),
         "repo_error": repo_error, "repo_empty": repo_empty,
         "token_warning": token_warning,
         "publishable": bundle.publishable and not repo_empty and (tree is None or bool(writes)),
@@ -229,12 +245,38 @@ def pr_body(bundle: job_bundle.Bundle, repo: DomainRepo, files: list[dict[str, A
 | File | Kind | Status |
 | --- | --- | --- |
 {rows}
-{_also_updated(files)}{_deploy_file_notes(files)}
+{_also_updated(files)}{_deploy_file_notes(files)}{_split_text(bundle, repo)}
 {_deploy_text(bundle, repo)}
 
 LUMEN checks the spec digest before it runs, so the spec that runs is the one approved here.
 
 Generated files: do not edit them in this repository. Change the spec in PRISM and publish again.
+"""
+
+
+def _split_text(bundle, repo: DomainRepo) -> str:
+    """How a Lambda staging job runs (D97), for the pull request description."""
+    split = bundle.job.get("split") if bundle.adapter == job_bundle.SPLIT_ADAPTER else None
+    if not split:
+        return ""
+    deploy = bundle.job["deploy"]
+    on = split["datalake"]["on_lambda_when"]
+    trigger = split["trigger"]
+    key = trigger["file_arrival"]["key"]
+    key_text = f"`{next(iter(key.values()))}` ({next(iter(key))})"
+    source = ("the repository variable `LANDING_BUCKET`" if repo.deploy == "github_actions"
+              else f"`LandingBucket` in `{repo.parameters_path()}`")
+    catch_up = (f"Every {trigger['catch_up_minutes']} minutes a schedule asks the Lambda to pick up anything still "
+                "waiting (a lost event, or a batch left while the Glue job was busy)."
+                if trigger["catch_up_minutes"] else "No catch-up schedule (runtime.split.catch_up_minutes is 0).")
+    return f"""
+How it runs (D97): Lambda `<environment>-{deploy['resource_name']}` loads each landing file into staging. For the
+{" and ".join(split['datalake']['layers'])} it stays on the Lambda when the batches waiting are within {on['max_input_mb']} MB,
+{on['max_rows_in']:,} rows and a target of {on['max_target_rows']:,} rows; bigger batches go to Glue job
+`<environment>-{deploy['datalake_job_name']}` (one run at a time, it applies every waiting batch in order). A file over
+{split['whole_run_on_glue_above_mb']} MB is not staged on the Lambda: the Glue job loads it end to end. With {source} set,
+a new object matching {key_text} starts the Lambda (the bucket must send events to EventBridge); without it, the
+orchestrator invokes the Lambda. {catch_up}
 """
 
 
@@ -715,7 +757,9 @@ def group_preview(settings: Settings, domain: str, group: str, repo_name: str | 
         "members": [{"object": m["object"], "system": m["system"], "version": m["spec"]["version"]}
                     for m in bundle.job["members"]],
         "files": files, "warnings": (_group_warnings(files, tree, bundle) + _member_pin_notes(settings, bundle)
-                                     + job_bundle.archive_notes(repo, bundle.adapter, bundle.lumen_version)),
+                                     + job_bundle.archive_notes(repo, bundle.adapter, bundle.lumen_version)
+                                     + job_bundle.connection_notes(repo, bundle.adapter, bundle.job["members"],
+                                                                   bundle.lumen_version)),
         "repo_error": repo_error,
         "repo_empty": repo_empty, "token_warning": token_warning,
         "publishable": not repo_empty and (tree is None or bool(writes)), "up_to_date": tree is not None and not writes,

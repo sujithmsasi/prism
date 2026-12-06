@@ -122,7 +122,7 @@ Every publish keeps the repository consistent: it writes the lock with the base 
 
 ### CloudFormation
 
-One template per job. It **creates only the job** (an `AWS::Glue::Job` or an `AWS::Lambda::Function`); buckets, roles, the warehouse and the LUMEN artefact stores are parameters, because shared infrastructure owns them (often Terraform). Every template takes the same seven parameters (one a job does not use has an empty default), so one parameter file deploys every stack in the repository (D87):
+One template per job. It **creates only the job** (an `AWS::Glue::Job` or an `AWS::Lambda::Function`, or for `lambda_glue_split` both plus the rules that start the Lambda, D97); buckets, roles, the warehouse and the LUMEN artefact stores are parameters, because shared infrastructure owns them (often Terraform). Every template takes the same eight parameters (one a job does not use has an empty default), so one parameter file deploys every stack in the repository (D87):
 
 | Parameter | Used by | What the domain passes |
 | --- | --- | --- |
@@ -132,7 +132,8 @@ One template per job. It **creates only the job** (an `AWS::Glue::Job` or an `AW
 | `WarehouseUri` | both | The Iceberg warehouse location |
 | `LumenArtifactBucket` | Glue | The bucket with LUMEN's Glue releases |
 | `LumenImageUri` | Lambda | The ECR repository of LUMEN's Lambda image, without a tag |
-| `ArchiveUri` | Glue (objects and run groups) | Optional (D93): `s3://<bucket>/<prefix>` where LUMEN moves each landing file once it is loaded; empty = files stay in landing |
+| `ArchiveUri` | Glue (objects and run groups), Lambda staging | Optional (D93): `s3://<bucket>/<prefix>` where LUMEN moves each landing file once it is loaded; empty = files stay in landing |
+| `LandingBucket` | Lambda staging (D97) | Optional: the bucket landing files arrive in; set, a new file starts the job (the bucket must send events to EventBridge); empty = an orchestrator starts it |
 
 ### Landing archive (D93)
 
@@ -148,6 +149,48 @@ LUMEN 0.1.1 and later move each landing file that loaded (or was skipped because
 - **Per-object deploy actions**: a CloudFormation deploy action fails on a template configuration that names a parameter the template lacks, so republish (or redeploy) objects whose templates predate D93 before setting `ArchiveUri` in a file that such an action uses. The buildspec ignores parameters a template does not have.
 
 Every resource is tagged `prism:domain`, `prism:system`, `prism:object`, `prism:spec-version`, `lumen:version` and `lumen:adapter`.
+
+### Lambda staging, Glue datalake (D97)
+
+The `lambda_glue_split` adapter is for files in landing, Qlik CDC first: a Lambda loads staging, and the datalake runs on the same Lambda for a small batch or on a Glue job for a heavy one. The default routing sends `cdc` objects to it once their job is on a LUMEN release that runs it (`ADAPTER_SINCE`, 0.3.0 as proposed; `runtime.adapter_since` overrides); until then they stay on `glue_spark` and the routing reason says why. A person can pick it at Publish for a file or CDC object.
+
+```text
+file lands in s3://<LandingBucket>/<spec location><file>
+  -> EventBridge "Object Created" rule (only when LandingBucket is set)   or   an orchestrator invokes the Lambda
+  -> Lambda <env>-prism-<domain>-<system>-<object>: loads every waiting file into staging
+       batches waiting within on_lambda_when?  yes -> datalake (and base) on the Lambda
+                                               no  -> glue:StartJobRun <env>-...-datalake --step datalake
+       a file over whole_run_on_glue_above_mb -> glue:StartJobRun --step all (Glue loads it end to end)
+  every catch_up_minutes: the Lambda is invoked with {"step": "catch_up"} for anything still waiting
+```
+
+The template has `Function` (LUMEN's Lambda image), `DatalakeJob` (Glue, one run at a time), `FileArrivalRule` and its `FileArrivalPermission` (with `HasLandingBucket`), and `CatchUpRule` with its permission (unless `runtime.split.catch_up_minutes` is 0). The job config adds:
+
+```json
+"split": {
+  "staging":  {"adapter": "lambda_pyiceberg", "entry_point": "lumen.entry.lambda_handler.handler", "layers": ["staging"]},
+  "datalake": {"adapter": "glue_spark", "entry_point": "lumen.entry.glue", "layers": ["datalake", "base"],
+               "on_lambda_when": {"max_input_mb": 256, "max_rows_in": 2000000, "max_target_rows": 5000000}},
+  "whole_run_on_glue_above_mb": 512,
+  "trigger": {"file_arrival": {"key": {"wildcard": "landing/<domain>/<system>/<object>/<pattern>"},
+                               "bucket_parameter": "LandingBucket"},
+              "catch_up_minutes": 30}
+}
+```
+
+and `deploy.datalake_job_name`. The limits come from `runtime.split` in config, else the small size class (`runtime.size_classes.small`), else the values above. The buildspec always passes `LandingBucket`, empty too, so clearing it removes the rule; with GitHub Actions set the repository variable `LANDING_BUCKET`. The deploy role also needs EventBridge rule and Lambda permission rights (named in the buildspec's header). `JobRoleArn` must trust both `lambda.amazonaws.com` and `glue.amazonaws.com`, and allow `glue:StartJobRun` and `glue:GetJobRuns` on the datalake job.
+
+### Database jobs (D99)
+
+A jdbc object's job needs two things in AWS that a file job does not: a network path to the database and its credentials. Neither is a secret in the repository.
+
+- **Job config**: a jdbc job config has `"connection": {"ref": "PRISM_APS_URL", "glue_connection": "${Environment}-aps"}`. `ref` is the source system's `connection_ref`: locally the name of the `.env` variable holding the URL, in AWS the name of the Secrets Manager secret LUMEN reads. `glue_connection` is the Glue connection the job attaches, or `null`. File and CDC job configs have no `connection` key, so they keep the shape LUMEN 0.1.0 accepts; a run group's jdbc members each carry the same block.
+- **Glue connection on the repository link**: Edit domain (and New domain) shows **Glue connections** on each link, one field per database source system: `glue_connections: {aps: "${Environment}-aps"}` on the link. The connection belongs to the account the link deploys to, so it is on the link, not on the source system. `${Environment}` becomes the stack's `Environment`. Empty = no connection: the job then reaches only a database open to the internet.
+- **Template**: a Glue job (object or run group) with a connection gets `Connections: {Connections: [...]}`, every database member's connection for a run group. It is not a stack parameter, because a CloudFormation deploy action refuses a parameter file naming parameters a template lacks, and one parameter file serves every stack.
+- **What the domain team creates** (shared infrastructure, like buckets and roles): the Glue connection (type Network, or JDBC) in the database's VPC with a security group that has a self-referencing rule, an S3 gateway endpoint and endpoints (or a NAT gateway) for Secrets Manager, Glue and CloudWatch Logs, the secret named by `ref`, and `secretsmanager:GetSecretValue` on it for the job role.
+- **Preview notes**: the publish preview names a missing Glue connection, a system without `connection_ref`, the secret the job role must read, a Lambda engine (no connection is attached to Lambda), and a LUMEN release that does not run JDBC yet (LUMEN's roadmap plans JDBC on Glue for 0.4.0).
+
+Try the jdbc connector against a real database server first: `python -m data.synthetic.sample_db --copy-to PRISM_APS_URL` copies the synthetic APS tables to the PostgreSQL or MySQL database whose URL that variable holds, so the aps objects load from it with **Run now**.
 
 ## Run groups (D91)
 
@@ -195,8 +238,10 @@ To hand to the LUMEN project. These names are the contract; changing one is a ne
 | Artefact | Where | Notes |
 | --- | --- | --- |
 | Glue entry script | `s3://<LumenArtifactBucket>/lumen/<version>/glue/lumen_glue_entry.py` | Reads `--job_config_uri`, `--environment`, `--warehouse_uri`, `--business_date` (optional, default today UTC) |
+| Database credentials (D99) | Secrets Manager secret named by the job config's `connection.ref` | Proposed format: the RDS secret JSON (`engine`, `host`, `port`, `dbname`, `username`, `password`); the network path comes from the Glue connection the template attaches |
 | Glue wheel | `s3://<LumenArtifactBucket>/lumen/<version>/glue/lumen-<version>-py3-none-any.whl` | Installed with `--additional-python-modules`; Iceberg through `--datalake-formats iceberg` |
 | Lambda image | `<LumenImageUri>:<version>` in ECR | Handler `lumen.entry.lambda_handler.handler`; env `PRISM_JOB_CONFIG_URI`, `LUMEN_ENVIRONMENT`, `LUMEN_WAREHOUSE_URI`; event `{"business_date": "YYYY-MM-DD"}` (optional) |
+| Lambda staging (D97) | Same image, `lambda_glue_split` jobs | Also env `LUMEN_LANDING_BUCKET`, `LUMEN_ARCHIVE_URI`, `LUMEN_DATALAKE_JOB_NAME`; events: an S3 "Object Created" event from EventBridge, `{"step": "catch_up"}`, or an orchestrator's `{"business_date": ...}`; reads the job config's `split` section. The Glue job takes `--step datalake` or `--step all` and `--landing_bucket` |
 
 | Capability manifest (D90) | `s3://<LumenArtifactBucket>/lumen/<version>/lumen-release.json`, an index at `lumen/index.json`, and a copy in the wheel at `lumen/_release/lumen-release.json` | `lumen-release/v1`: what the release can run and the options of each runner, source type and load pattern; PRISM checks specs against it at Publish (`docs/lumen-capability-catalogue.md`) |
 | Check module | `python -m lumen.check --job-config <path> --spec <path> --fixtures <dir> --json` in the pinned release | For the pull request checks: validates the spec against LUMEN's spec model, runs its data tests on the fixture files, prints `{"tests": [{"name", "state", "expected", "actual"}]}` (states `passed`, `failed`, `not_applicable`, `deferred`) and exits 1 when a test failed; no AWS access |

@@ -212,21 +212,15 @@ def _aws_problem(exc: BaseException, llm: LLMSettings) -> str | None:
     return None
 
 
-def complete(llm: LLMSettings, system: str, messages: list[dict[str, Any]], max_tokens: int = 16000) -> str:
-    """One Messages API call; returns the text of the reply or raises LLMUnavailable."""
+def _create(llm: LLMSettings, **params: Any):
+    """One Messages API call with PRISM's error mapping; returns the SDK response or raises LLMUnavailable."""
     check = status(llm)
     if not check["available"]:
         raise LLMUnavailable(check["reason"])
     import anthropic
 
     try:
-        response = _client(llm).messages.create(
-            model=llm.model_id,
-            max_tokens=max_tokens,
-            system=system,
-            messages=messages,
-            output_config={"effort": llm.effort},
-        )
+        return _client(llm).messages.create(model=llm.model_id, output_config={"effort": llm.effort}, **params)
     except (anthropic.AuthenticationError, anthropic.PermissionDeniedError) as exc:
         hint = ("Check that your AWS role may call Bedrock for this model, or run "
                 f"aws sso login --profile {llm.aws_profile or '<profile>'}." if llm.provider == "bedrock"
@@ -248,9 +242,23 @@ def complete(llm: LLMSettings, system: str, messages: list[dict[str, Any]], max_
     except Exception as exc:  # AWS credential lookup (SSO) and similar setup errors
         aws = _aws_problem(exc, llm) if llm.provider == "bedrock" else None
         raise LLMUnavailable(aws or f"The AI call failed: {type(exc).__name__}.") from exc
+
+
+def complete(llm: LLMSettings, system: str, messages: list[dict[str, Any]], max_tokens: int = 16000) -> str:
+    """One Messages API call; returns the text of the reply or raises LLMUnavailable."""
+    response = _create(llm, max_tokens=max_tokens, system=system, messages=messages)
     if response.stop_reason == "refusal":
         raise LLMUnavailable("The model declined this request.")
     text = "".join(b.text for b in response.content if getattr(b, "type", None) == "text")
     if not text.strip():
         raise LLMUnavailable("The model returned no text.")
     return text
+
+
+def converse(llm: LLMSettings, system: str | list[dict[str, Any]], messages: list[dict[str, Any]],
+             tools: list[dict[str, Any]], max_tokens: int = 16000):
+    """One turn of a tool-using conversation (the assistant, D100). Returns the SDK response unchanged, so the
+    caller can pass its content blocks (thinking blocks included) back on the next call, as the API expects.
+    Read-only tools run in core; the model never gets a tool that changes anything."""
+    return _create(llm, max_tokens=max_tokens, system=system, messages=messages, tools=tools,
+                   tool_choice={"type": "auto"})

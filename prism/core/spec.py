@@ -143,7 +143,39 @@ class CdcSource(_SourceBase):
     header_prefix: str | None = Field(
         default=None, description="Prefix of the CDC tool's header columns (Qlik: header__); they are left out of "
                                   "the record hash, so an update that changes no business value adds no version")
+    file_format: Literal["csv", "parquet"] | None = Field(
+        default=None, description="Format of the change files (D98). Left out: csv. A file ending in .parquet is "
+                                  "always read as Parquet")
+    csv_header: bool | None = Field(
+        default=None, description="False: the CSV files have no header row (AWS DMS writes none unless "
+                                  "AddColumnName is set), so columns are read by position in the spec's column "
+                                  "order. Left out: the first row is the header")
+    full_load_pattern: str | None = Field(
+        default=None, description="Glob of the full-load files (AWS DMS: LOAD*). Their rows may lack the "
+                                  "operation column and then load as inserts, and they run before the change "
+                                  "files that landed with them")
     description: str | None = None
+
+    @field_validator("full_load_pattern")
+    @classmethod
+    def _full_load_pattern(cls, v: str | None) -> str | None:
+        v = (v or "").strip() or None
+        if v and ("/" in v or "\\" in v):
+            raise ValueError("full_load_pattern matches file names only, without folders")
+        return v
+
+    @property
+    def reads_parquet(self) -> bool:
+        return self.file_format == "parquet"
+
+    @property
+    def has_header(self) -> bool:
+        return self.csv_header is not False and not self.reads_parquet
+
+    def is_full_load(self, file_name: str) -> bool:
+        import fnmatch
+
+        return bool(self.full_load_pattern) and fnmatch.fnmatch(file_name, self.full_load_pattern)
 
 
 class KafkaSource(_SourceBase):

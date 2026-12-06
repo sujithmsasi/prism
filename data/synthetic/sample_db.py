@@ -9,6 +9,13 @@ Builds a small payments database (APS) so the jdbc flow runs on a laptop with no
 
     python -m data.synthetic.sample_db                 # (re)build under data/synthetic/out/sample_db/
     python -m data.synthetic.sample_db --changes       # update, add and remove some rows (next day's extract)
+    python -m data.synthetic.sample_db --copy-to PRISM_APS_URL
+                                                       # copy every table to the PostgreSQL or MySQL database
+                                                       # whose URL that env var (or .env) holds (D99)
+
+--copy-to lets the jdbc connector be tried against a real database server, for example a small cloud database
+for a test. It drops and recreates each sample table there, so run it again after --changes to give the
+server the next day's rows. It writes only synthetic data, and only to the schemas the sample uses.
 """
 
 from __future__ import annotations
@@ -267,11 +274,102 @@ def apply_changes(out_dir: str | Path = DEFAULT_DIR, seed: int | None = None,
     return summary
 
 
+COPY_TYPES = ("postgresql", "mysql")
+
+
+def _copy_value(spec_type: str, value: object) -> object:
+    """A SQLite value as the Python type the server column takes (SQLite keeps booleans as 0/1 and times as text)."""
+    if value is None:
+        return None
+    kind = parse_type(spec_type)[0]
+    if kind == "boolean":
+        return bool(value)
+    if kind == "decimal":
+        return Decimal(str(value))
+    if kind == "date":
+        return date.fromisoformat(str(value)[:10])
+    if kind == "timestamp":
+        return datetime.fromisoformat(str(value))
+    return value
+
+
+def _server_connection(url: str):
+    """A writable DB-API connection for a PostgreSQL or MySQL URL as PRISM keeps it in .env."""
+    from prism.connectors.jdbc.drivers import DbConnectionError
+    from prism.connectors.jdbc.vendors import _import, parse_url
+
+    d = parse_url(url)
+    if d.db_type not in COPY_TYPES:
+        raise DbConnectionError(f"--copy-to supports {' and '.join(COPY_TYPES)} URLs, not {d.db_type}")
+    if d.db_type == "postgresql":
+        psycopg = _import("psycopg", "psycopg[binary]")
+        return d, psycopg.connect(host=d.host, port=d.port or 5432, dbname=d.database, user=d.username,
+                                  password=d.password, sslmode=d.options.get("sslmode", "prefer"),
+                                  connect_timeout=15)
+    pymysql = _import("pymysql", "pymysql")
+    return d, pymysql.connect(host=d.host, port=d.port or 3306, user=d.username, password=d.password,
+                              database=d.database or None, connect_timeout=15)
+
+
+def copy_to_server(url: str, out_dir: str | Path = DEFAULT_DIR) -> dict[str, int]:
+    """Copy every sample table to a PostgreSQL or MySQL server: each schema is created when missing (a MySQL
+    schema is a database), each table dropped and recreated with the sample's column types and primary key, then
+    filled with the local rows. Returns {"schema.table": rows}."""
+    out_dir = Path(ensure_sample_db(out_dir)).parent
+    d, target = _server_connection(url)
+    q = (lambda n: f"`{n}`") if d.db_type == "mysql" else (lambda n: f'"{n}"')
+    source = _open(out_dir)
+    copied: dict[str, int] = {}
+    try:
+        cur = target.cursor()
+        for schema, tables in all_tables().items():
+            cur.execute(f"CREATE {'DATABASE' if d.db_type == 'mysql' else 'SCHEMA'} IF NOT EXISTS {q(schema)}")
+            for table, (_, key, spec_cols) in tables.items():
+                cols = _columns(spec_cols)
+                defs = [f"{q(n)} {_ddl_type(t)}{' NOT NULL' if r else ''}" for n, t, r in cols]
+                defs.append(f"PRIMARY KEY ({', '.join(q(k) for k in key)})")
+                name = f"{q(schema)}.{q(table)}"
+                cur.execute(f"DROP TABLE IF EXISTS {name}")
+                cur.execute(f"CREATE TABLE {name} ({', '.join(defs)})")
+                names = [n for n, _, _ in cols]
+                rows = source.execute(f'SELECT {", ".join(names)} FROM "{schema}"."{table}" '
+                                      f'ORDER BY {", ".join(key)}').fetchall()
+                values = [tuple(_copy_value(t, v) for (_, t, _), v in zip(cols, row)) for row in rows]
+                if values:
+                    cur.executemany(f"INSERT INTO {name} ({', '.join(q(n) for n in names)}) "
+                                    f"VALUES ({', '.join(['%s'] * len(names))})", values)
+                copied[f"{schema}.{table}"] = len(values)
+        target.commit()
+    finally:
+        source.close()
+        target.close()
+    return copied
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--out", default=str(DEFAULT_DIR), help="output folder")
     parser.add_argument("--changes", action="store_true", help="update and add rows in an existing database")
+    parser.add_argument("--copy-to", metavar="ENV_VAR",
+                        help="copy every table to the PostgreSQL or MySQL database whose URL this env var or .env "
+                             "holds (for example PRISM_APS_URL)")
     args = parser.parse_args(argv)
+    if args.copy_to:
+        from prism.core import local_systems
+        from prism.core.config import load_settings
+
+        url = local_systems.env_value(load_settings(), args.copy_to)[0]
+        if not url:
+            print(f"{args.copy_to} is not set in the environment or in .env", file=sys.stderr)
+            return 2
+        try:
+            copied = copy_to_server(url, args.out)
+        except Exception as exc:  # a missing library, a refused sign-in, a host that cannot be reached
+            print(f"could not copy to {args.copy_to}: {exc}", file=sys.stderr)
+            return 2
+        for name, rows in copied.items():
+            print(f"copied {name}: {rows} rows")
+        return 0
     if args.changes:
         summary = apply_changes(args.out)
         print(f"changed {len(summary)} tables: {sum(s['updated'] for s in summary.values())} rows updated, "

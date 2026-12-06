@@ -183,3 +183,39 @@ describe("File onboarding into a new source system", () => {
     expect(JSON.parse(String(call?.[1]?.body))).toEqual({ name: "bank_gateway", connector: "file_csv" });
   });
 });
+
+describe("AWS DMS connection details (D98)", () => {
+  it("offers the DMS file settings and sends what was chosen", async () => {
+    const calls: { url: string; body: unknown }[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      calls.push({ url, body: init?.body ? JSON.parse(String(init.body)) : null });
+      if (url.endsWith("/api/domains/fin")) {
+        return new Response(JSON.stringify({ domain: "fin", owner: "o", objects: [],
+          source_systems: [{ name: "treasury", connector: "cdc", cdc_tool: "aws_dms", landing_location: "landing/fin/treasury/" }] }));
+      }
+      return new Response(JSON.stringify({ id: "d1" }));
+    });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <ConnectorOnboarding domain="fin" type={TYPES[3]} option={null} />
+      </QueryClientProvider>,
+    );
+    await screen.findByText("Runs from change files");
+    expect((screen.getByLabelText("Header row") as HTMLSelectElement).value).toBe("false");
+    fireEvent.change(screen.getByLabelText("File format"), { target: { value: "parquet" } });
+    expect(screen.queryByLabelText("Header row")).toBeNull();
+    expect(screen.getByLabelText("File pattern").getAttribute("placeholder")).toBe("*.parquet");
+    fireEvent.change(screen.getByLabelText("Timestamp column"), { target: { value: "dms_commit_ts" } });
+    fireEvent.change(screen.getByLabelText("Object name"), { target: { value: "bank_transfer" } });
+    fireEvent.change(screen.getByLabelText("Columns"), { target: { value: "transfer_id, amount" } });
+    fireEvent.click(screen.getByRole("button", { name: /Create draft/ }));
+    await waitFor(() => expect(calls.some((c) => c.url.endsWith("/api/onboard/connector"))).toBe(true));
+    expect(calls.find((c) => c.url.endsWith("/api/onboard/connector"))?.body).toEqual({
+      domain: "fin", system: "treasury", object: "bank_transfer",
+      source: { file_format: "parquet", timestamp_column: "dms_commit_ts" },
+      columns: ["transfer_id", "amount"], key: [], sample_id: null,
+    });
+  });
+});

@@ -1,4 +1,4 @@
-import { FilePenLine, FolderPlus, FolderX, History, LogIn, LogOut, Play } from "lucide-react";
+import { FilePenLine, FolderPlus, FolderX, History, LogIn, LogOut, Play, Sparkles } from "lucide-react";
 import { EmptyState, ErrorState, Mono, PageHeader, PageSkeleton } from "@/components/page";
 import { RunStatusBadge } from "@/components/status";
 import { Badge } from "@/components/ui/badge";
@@ -23,6 +23,7 @@ export function activityIcon(kind: string) {
   if (kind === "domain_deleted") return FolderX;
   if (kind === "sign_out") return LogOut;
   if (kind === "sign_in") return LogIn;
+  if (kind === "assistant_draft") return Sparkles;
   return History;
 }
 

@@ -351,6 +351,7 @@ export function NewDomainPage() {
                 <RepoLinksEditor
                   links={d.repositories ?? []}
                   systems={spec.source_systems.map((s) => s.name)}
+                  databaseSystems={spec.source_systems.filter((s) => s.connector === "jdbc").map((s) => s.name)}
                   onChange={(repositories) => set({ repositories })}
                 />
                 {preview?.errors

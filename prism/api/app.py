@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field, ValidationError
 from prism.core import (
     activity,
     app_log,
+    assistant,
     auth,
     aws_profiles,
     catalog,
@@ -36,6 +37,7 @@ from prism.core import (
     source_types,
     system_renames,
 )
+from prism.core import query as query_ops
 from prism.core import domains as domain_ops
 from prism.core.config import Settings, load_settings
 from prism.core.lifecycle import LifecycleError
@@ -223,6 +225,31 @@ class ModelInputs(BaseModel):
 class ModelAgentRequest(ModelInputs):
     skill: str
     prompt: str = ""
+
+
+class AssistantChat(BaseModel):
+    messages: list[dict[str, Any]]  # the panel's transcript: {role: user|assistant, content: text}, newest last
+    context: dict[str, Any] | None = None  # the page: page, domain, object, system, model, group, tab, section
+
+
+class ProposalDraft(BaseModel):
+    domain: str
+    object: str
+    spec_yaml: str
+
+
+class QueryRun(BaseModel):
+    sql: str
+    limit: int = Field(default=200, ge=1, le=5000)
+    engine: str | None = None  # whose tables: local (default) or spark (D64)
+
+
+class SavedQueryBody(BaseModel):
+    name: str
+    sql: str
+    kind: str = "domain"  # object, model or domain
+    ref: str | None = None  # the object or model name
+    description: str | None = None
 
 
 def _not_found(exc: catalog.NotFound) -> HTTPException:
@@ -819,6 +846,22 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
     def ai_status() -> dict[str, Any]:
         return catalog.ai_status(settings)
 
+    # Assistant (D100): read-only chat; a proposal becomes a draft only when the person saves it.
+    @app.get("/api/assistant/suggestions")
+    def assistant_suggestions(page: str | None = None) -> dict[str, Any]:
+        return {"prompts": assistant.suggestions_for({"page": page} if page else None)}
+
+    @app.post("/api/assistant/chat")
+    def assistant_chat(req: AssistantChat) -> dict[str, Any]:
+        try:
+            return assistant.chat(settings, req.messages, req.context)
+        except assistant.AssistantError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.post("/api/assistant/proposals/draft")
+    def assistant_proposal_draft(req: ProposalDraft) -> dict[str, Any]:
+        return lifecycle_call(assistant.save_proposal_as_draft, req.domain, req.object, req.spec_yaml)
+
     @app.get("/api/samples")
     def samples() -> list[dict[str, str]]:
         return [{"name": k, "description": v} for k, v in catalog.SAMPLES.items()]
@@ -900,6 +943,53 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
     @app.get("/api/domains/{domain}/models/{model}/data")
     def model_data(domain: str, model: str, engine: str | None = None) -> dict[str, Any]:
         return model_call(modelling.model_data, settings, domain, model, engine=engine)
+
+    # Query panel (D102): read-only SELECT over the domain's local tables, and saved queries ------------------
+    def query_call(fn, *args, **kwargs) -> Any:
+        try:
+            return fn(*args, **kwargs)
+        except catalog.NotFound as exc:
+            raise _not_found(exc) from exc
+        except (query_ops.QueryError, modelling.ModelError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except ValueError as exc:  # an unknown engine name
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    def _user_name() -> str | None:
+        user = auth.current_user.get()
+        return (user or {}).get("name") or (user or {}).get("username")
+
+    @app.get("/api/domains/{domain}/query/tables")
+    def query_tables(domain: str, engine: str | None = None) -> dict[str, Any]:
+        return query_call(query_ops.list_tables, settings, domain, engine=engine)
+
+    @app.get("/api/domains/{domain}/query/starter")
+    def query_starter(domain: str, object: str | None = None, model: str | None = None,  # noqa: A002
+                      batch_id: str | None = None, layer: str | None = None) -> dict[str, Any]:
+        return query_call(query_ops.starter, settings, domain, object=object, model=model, batch_id=batch_id,
+                          layer=layer)
+
+    @app.post("/api/domains/{domain}/query")
+    def query_run(domain: str, req: QueryRun) -> dict[str, Any]:
+        return query_call(query_ops.run_query, settings, domain, req.sql, limit=req.limit, engine=req.engine)
+
+    @app.get("/api/domains/{domain}/saved-queries")
+    def saved_queries(domain: str, kind: str | None = None, ref: str | None = None) -> list[dict[str, Any]]:
+        return query_call(query_ops.list_saved, settings, domain, kind, ref)
+
+    @app.post("/api/domains/{domain}/saved-queries")
+    def saved_query_create(domain: str, req: SavedQueryBody) -> dict[str, Any]:
+        return query_call(query_ops.save_query, settings, domain, name=req.name, sql=req.sql, kind=req.kind,
+                          ref=req.ref, description=req.description, user=_user_name())
+
+    @app.put("/api/domains/{domain}/saved-queries/{query_id}")
+    def saved_query_update(domain: str, query_id: str, req: SavedQueryBody) -> dict[str, Any]:
+        return query_call(query_ops.save_query, settings, domain, name=req.name, sql=req.sql, kind=req.kind,
+                          ref=req.ref, description=req.description, query_id=query_id, user=_user_name())
+
+    @app.delete("/api/domains/{domain}/saved-queries/{query_id}")
+    def saved_query_delete(domain: str, query_id: str) -> dict[str, Any]:
+        return query_call(query_ops.delete_saved, settings, domain, query_id)
 
     # Run groups (D80, D91) ------------------------------------------------------------------------------------
 

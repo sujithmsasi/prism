@@ -24,6 +24,7 @@ import {
   Workflow,
   X,
   XCircle,
+  SquareTerminal,
 } from "lucide-react";
 import {
   api,
@@ -773,9 +774,18 @@ export function ModelDesigner({ domain, model }: { domain: string; model: string
         }
         description={spec.description || undefined}
         actions={
-          <Button variant="outline" onClick={() => save.mutate(spec)} disabled={save.isPending || !validName || !spec.inputs.length}>
-            <Save /> {save.isPending ? "Saving…" : "Save draft"}
-          </Button>
+          <>
+            {!isNew && (
+              <Button variant="outline" asChild>
+                <a href={href.query(domain, { model: spec.model })} className="hover:no-underline" title="Query this model's table and its inputs (read-only SQL)">
+                  <SquareTerminal /> Query data
+                </a>
+              </Button>
+            )}
+            <Button variant="outline" onClick={() => save.mutate(spec)} disabled={save.isPending || !validName || !spec.inputs.length}>
+              <Save /> {save.isPending ? "Saving…" : "Save draft"}
+            </Button>
+          </>
         }
       />
       <Stepper current={step} reachable={reachable} onGo={setStep} />
@@ -982,7 +992,12 @@ export function ModelDesigner({ domain, model }: { domain: string; model: string
               <div className="flex items-center justify-between">
                 <div className="text-sm font-medium">Runs</div>
                 {data.data && data.data.total > 0 && (
-                  <Button size="sm" variant="outline" onClick={() => setModal("table")}><Database /> View {data.data.table} ({data.data.total} rows)</Button>
+                  <div className="flex gap-2">
+                    <Button size="sm" variant="outline" onClick={() => setModal("table")}><Database /> View {data.data.table} ({data.data.total} rows)</Button>
+                    <Button size="sm" variant="outline" asChild>
+                      <a href={href.query(domain, { model: spec.model })} className="hover:no-underline"><SquareTerminal /> Open in query</a>
+                    </Button>
+                  </div>
                 )}
               </div>
               <ul className="divide-y rounded-lg border text-sm">

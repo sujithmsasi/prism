@@ -62,6 +62,11 @@ github:                                  # Publish to domain repo (D86); reposit
   api_url: https://api.github.com        # GitHub Enterprise Server: https://<host>/api/v3
 # runtime:                               # engine routing for published jobs (D79, D86); first match wins
 #   routing:
+#     - {match: {connector: cdc}, adapter: lambda_glue_split}   # the default: Lambda staging, Glue datalake when heavy (D97)
 #     - {match: {connector: jdbc}, adapter: glue_spark}
-#     - {match: {connector: [file_csv, cdc]}, adapter: lambda_pyiceberg}
 #   default: glue_spark
+#   adapter_since: {lambda_glue_split: "0.3.0"}  # first LUMEN release that runs it; older jobs skip the rule (D97)
+#   split:                               # lambda_glue_split limits (D97); on_lambda_when defaults to size_classes.small
+#     datalake_on_lambda: {max_input_mb: 256, max_rows_in: 2000000, max_target_rows: 5000000}
+#     whole_run_on_glue_above_mb: 512    # a bigger file skips the Lambda: Glue loads both layers
+#     catch_up_minutes: 30               # schedule that picks up anything still waiting; 0 = none

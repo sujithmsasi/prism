@@ -17,7 +17,18 @@ export type Route =
   | { page: "model"; domain: string; model: string }
   | { page: "run-groups"; domain: string }
   | { page: "run-group"; domain: string; group: string; tab: string; run: string | null }
-  | { page: "run-group-edit"; domain: string; group: string; add: string[] };
+  | { page: "run-group-edit"; domain: string; group: string; add: string[] }
+  | { page: "query"; domain: string; params: QueryParams };
+
+/** What the query page opens with (D102): a starter for an object, run or model, a saved query, or SQL. */
+export interface QueryParams {
+  object: string | null;
+  model: string | null;
+  batch: string | null;
+  layer: string | null;
+  saved: string | null;
+  sql: string | null;
+}
 
 export function parseRoute(hash: string): Route {
   const [path, query = ""] = hash.replace(/^#/, "").split("?");
@@ -40,6 +51,14 @@ export function parseRoute(hash: string): Route {
     return { page: "run-group", domain: parts[1], group: parts[2], tab: parts[3] ?? "members", run: params.get("run") };
   }
   if (parts[0] === "run-groups" && parts[1]) return { page: "run-groups", domain: parts[1] };
+  if (parts[0] === "query" && parts[1]) {
+    const get = (k: string) => params.get(k) || null;
+    return {
+      page: "query",
+      domain: parts[1],
+      params: { object: get("object"), model: get("model"), batch: get("batch"), layer: get("layer"), saved: get("saved"), sql: get("sql") },
+    };
+  }
   if (parts[0] === "models" && parts[1] && parts[2]) return { page: "model", domain: parts[1], model: parts[2] };
   if (parts[0] === "models" && parts[1]) return { page: "models", domain: parts[1] };
   if (parts[0] === "objects" && parts[1] && parts[2]) {
@@ -77,6 +96,10 @@ export const href = {
   models: (d: string) => `#/models/${d}`,
   model: (d: string, m: string) => `#/models/${d}/${m}`,
   runGroups: (d: string) => `#/run-groups/${d}`,
+  query: (d: string, params?: Partial<QueryParams>) => {
+    const q = new URLSearchParams(Object.entries(params ?? {}).filter(([, v]) => v) as [string, string][]).toString();
+    return `#/query/${d}${q ? `?${q}` : ""}`;
+  },
   runGroup: (d: string, g: string, tab = "members", run?: string) =>
     `#/run-groups/${d}/${g}${tab !== "members" ? `/${tab}` : ""}${run ? `?run=${encodeURIComponent(run)}` : ""}`,
   editRunGroup: (d: string, g: string, add: string[] = []) =>
