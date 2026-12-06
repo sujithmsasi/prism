@@ -1,7 +1,8 @@
 // The repositories a domain links (D84, D86), edited in New domain and Edit domain. One link is the default; a link
 // that lists source systems takes those systems' objects. PRISM only opens pull requests in them. Each link says how
 // its repository deploys after merge (D87): an AWS CodePipeline on the base branch, or GitHub Actions. A link may
-// name where LUMEN archives loaded landing files (D93); the value lands in the repository's parameter file.
+// name where LUMEN archives loaded landing files (D93); the value lands in the repository's parameter file. For each
+// database (jdbc) source system a link may name the AWS Glue connection its Glue jobs attach (D99).
 import { useState } from "react";
 import { CheckCircle2, CircleDashed, GitBranch, Loader2, PlugZap, Plus, Trash2, XCircle } from "lucide-react";
 import { api, type DomainRepository, type RepoTestResult } from "@/api";
@@ -29,7 +30,16 @@ export const LINK_DEFAULTS: Omit<DomainRepository, "repo"> = {
   include_workflow: true,
   include_checks: true,
   archive_uri: "",
+  glue_connections: {},
 };
+
+/** Set or clear one database system's Glue connection on a link (D99); an empty name removes the entry. */
+export function setGlueConnection(link: RepoLink, system: string, name: string): RepoLink {
+  const next = { ...(link.glue_connections ?? {}) };
+  if (name.trim()) next[system] = name;
+  else delete next[system];
+  return { ...link, glue_connections: next };
+}
 
 /** The first LUMEN release that moves loaded landing files to the archive location (D93). */
 export const ARCHIVE_SINCE = "0.1.1";
@@ -133,10 +143,13 @@ function Field({ label, hint, children, className }: { label: string; hint?: str
 export function RepoLinksEditor({
   links,
   systems,
+  databaseSystems = [],
   onChange,
 }: {
   links: RepoLink[];
   systems: string[];
+  /** The domain's database (jdbc) source systems, which get a Glue connection field each (D99). */
+  databaseSystems?: string[];
   onChange: (links: RepoLink[]) => void;
 }) {
   const [tests, setTests] = useState<Record<number, RepoTestResult | "running">>({});
@@ -232,6 +245,28 @@ export function RepoLinksEditor({
                   <Input value="Repository variable ARCHIVE_URI" disabled aria-label={`Repository ${i + 1} landing archive`} />
                 )}
               </Field>
+              {databaseSystems.length > 0 && (
+                <Field
+                  label="Glue connections"
+                  hint="The AWS Glue connection each database system's Glue jobs attach in this repository's account: the network path into the VPC. ${Environment} becomes the environment name. Credentials stay in the Secrets Manager secret named by the system's connection. Empty = no connection, so only a database open to the internet can be reached"
+                  className="md:col-span-4"
+                >
+                  <div className="grid gap-2 md:grid-cols-2">
+                    {databaseSystems.map((sys) => (
+                      <div key={sys} className="flex items-center gap-2">
+                        <span className="w-32 shrink-0 truncate font-mono text-xs text-muted-foreground">{sys}</span>
+                        <Input
+                          aria-label={`Repository ${i + 1} Glue connection for ${sys}`}
+                          className="font-mono"
+                          placeholder="${Environment}-connection (optional)"
+                          value={l.glue_connections?.[sys] ?? ""}
+                          onChange={(e) => onChange(links.map((x, j) => (j === i ? setGlueConnection(x, sys, e.target.value) : x)))}
+                        />
+                      </div>
+                    ))}
+                  </div>
+                </Field>
+              )}
               <Field label="Source systems" hint={l.default ? "The default also takes every system no other link lists" : "Objects of these systems publish here"} className="md:col-span-4">
                 <div className="flex flex-wrap gap-1.5 pt-1">
                   {systems.length === 0 && <span className="text-xs text-muted-foreground">No source systems yet</span>}

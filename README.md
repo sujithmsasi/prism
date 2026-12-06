@@ -125,7 +125,7 @@ Everything below runs on one machine with synthetic data. Start the app as in "T
 
 Shorter paths for practice: the four Adyen samples (open `adyen_settlement_detail`: Sample 1 loads and reconciles, Sample 2 is skipped as duplicates, Sample 3 stops on a new column that you accept in the spec editor and rerun, Sample 4 stops at staging with failing rows on the Tests tab), and `python -m prism demo` from the command line.
 
-Regenerate the two payout files with `python -m data.synthetic.payouts`, the Qlik change files with `python -m data.synthetic.qlik_cdc`, and the sample database with `python -m data.synthetic.sample_db` (this also undoes "Simulate source changes", so step 8 starts from 40 rows again).
+Regenerate the two payout files with `python -m data.synthetic.payouts`, the Qlik change files with `python -m data.synthetic.qlik_cdc`, and the sample database with `python -m data.synthetic.sample_db` (this also undoes "Simulate source changes", so step 8 starts from 40 rows again). To try the jdbc connector against a real PostgreSQL or MySQL server, `python -m data.synthetic.sample_db --copy-to PRISM_APS_URL` copies the sample tables to the database whose URL that variable holds (D99).
 
 "Reset local data" (the ⋯ menu on an object page) clears `landing/`, `warehouse/`, drafts, versions, domains and source systems created from the UI, so the demo starts again from version 1. It keeps `settings.local.yaml` and `.env` (including the sample database connection). It stops the Spark session first; a file Windows still holds open is left in place and named in the server log, and everything else is reset (D72).
 

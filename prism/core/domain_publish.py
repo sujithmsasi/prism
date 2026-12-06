@@ -201,7 +201,9 @@ def preview(settings: Settings, domain: str, obj: str, adapter: str | None = Non
         "links": [{"name": r.name, "repo": r.repo, "default": r.default, "systems": r.systems}
                   for r in catalog.load_domain(settings, domain).repositories],
         "lumen_source": bundle.lumen_source, "lumen_default": repo.lumen_version,
-        "files": files, "warnings": bundle.warnings + job_bundle.archive_notes(repo, bundle.adapter, bundle.lumen_version),
+        "files": files, "warnings": (bundle.warnings + job_bundle.archive_notes(repo, bundle.adapter, bundle.lumen_version)
+                                     + job_bundle.connection_notes(repo, bundle.adapter, [bundle.job],
+                                                                   bundle.lumen_version)),
         "repo_error": repo_error, "repo_empty": repo_empty,
         "token_warning": token_warning,
         "publishable": bundle.publishable and not repo_empty and (tree is None or bool(writes)),
@@ -715,7 +717,9 @@ def group_preview(settings: Settings, domain: str, group: str, repo_name: str | 
         "members": [{"object": m["object"], "system": m["system"], "version": m["spec"]["version"]}
                     for m in bundle.job["members"]],
         "files": files, "warnings": (_group_warnings(files, tree, bundle) + _member_pin_notes(settings, bundle)
-                                     + job_bundle.archive_notes(repo, bundle.adapter, bundle.lumen_version)),
+                                     + job_bundle.archive_notes(repo, bundle.adapter, bundle.lumen_version)
+                                     + job_bundle.connection_notes(repo, bundle.adapter, bundle.job["members"],
+                                                                   bundle.lumen_version)),
         "repo_error": repo_error,
         "repo_empty": repo_empty, "token_warning": token_warning,
         "publishable": not repo_empty and (tree is None or bool(writes)), "up_to_date": tree is not None and not writes,

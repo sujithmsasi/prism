@@ -30,7 +30,7 @@ import yaml
 from prism.core import lifecycle
 from prism.core.config import Settings
 from prism.core.domain_repos import _config
-from prism.core.repo_link import DomainRepo
+from prism.core.repo_link import JDBC_SINCE, DomainRepo
 from prism.core.spec import ObjectSpec
 from prism.core.spec_io import dump_object_spec
 
@@ -174,6 +174,71 @@ def spec_digest(text: str) -> str:
     return "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+# Database connections (D99) -------------------------------------------------------------------------------------
+
+def connection_refs(settings: Settings, domain: str) -> dict[str, str]:
+    """Each connection system's connection_ref in the domain spec (the secret name in AWS), by system name."""
+    from prism.core import catalog
+
+    try:
+        systems = catalog.load_domain(settings, domain).source_systems
+    except Exception:  # a domain that cannot be read renders without references; the preview says so
+        return {}
+    return {s.name: s.connection_ref for s in systems if s.connection_ref}
+
+
+def connection_block(spec: ObjectSpec, repo: DomainRepo, refs: dict[str, str]) -> dict[str, Any] | None:
+    """What a jdbc job needs to reach its database in AWS (D99): `ref`, the name of the Secrets Manager secret that
+    holds the connection (the system's connection_ref, the same name PRISM reads from .env locally), and
+    `glue_connection`, the Glue connection the job attaches for its network path (None: no connection, so only a
+    database reachable from the internet). Credentials are never in the job config."""
+    if spec.source.connector != "jdbc":
+        return None
+    system = spec.source.system
+    return {"ref": refs.get(system), "glue_connection": repo.glue_connections.get(system)}
+
+
+def _glue_connections(names: list[str | None]) -> dict[str, Any] | None:
+    """The Glue job's Connections property for these connection names (${Environment} filled in), or None."""
+    unique = sorted({n for n in names if n})
+    if not unique:
+        return None
+    return {"Connections": [_sub(n) if "${" in n else n for n in unique]}
+
+
+def connection_notes(repo: DomainRepo, adapter: str, jobs: list[dict[str, Any]], lumen_version: str | None = None
+                     ) -> list[str]:
+    """What the publish preview says about the database jobs in this publish (D99): a missing Glue connection or
+    secret name, and whether the pinned LUMEN runs JDBC yet. `jobs` are (member) job configs with a connection."""
+    db = [j for j in jobs if j.get("connection")]
+    if not db:
+        return []
+    out = []
+    systems = sorted({j["system"] for j in db})
+    no_ref = sorted({j["system"] for j in db if not j["connection"].get("ref")})
+    no_conn = sorted({j["system"] for j in db if not j["connection"].get("glue_connection")})
+    if no_ref:
+        out.append(f"{', '.join(no_ref)} has no connection_ref, so the job cannot name the Secrets Manager secret "
+                   "that holds its database connection.")
+    if adapter == "lambda_pyiceberg":
+        out.append("PRISM attaches Glue connections to Glue jobs only: this Lambda function gets no network path "
+                   "to the database.")
+    elif no_conn:
+        out.append(f"No Glue connection for {', '.join(no_conn)} on this repository link, so the Glue job can "
+                   "reach only a database open to the internet. Set one under Glue connections in Edit domain "
+                   "to reach a database inside a VPC.")
+    refs = sorted({j["connection"]["ref"] for j in db if j["connection"].get("ref")})
+    if refs:
+        out.append(f"In AWS the job reads its database connection from the Secrets Manager secret "
+                   f"{', '.join(refs)}; the job role needs secretsmanager:GetSecretValue on it.")
+    version = lumen_version or repo.lumen_version
+    if not repo.runs_jdbc(version):
+        since = ".".join(str(n) for n in JDBC_SINCE)
+        out.append(f"LUMEN {version} does not run JDBC extracts yet (planned for {since}): the job for "
+                   f"{', '.join(systems)} deploys, but a run fails until it runs on that release.")
+    return out
+
+
 # Rendering -----------------------------------------------------------------------------------------------------
 
 def _version_meta(settings: Settings, spec: ObjectSpec) -> dict[str, Any]:
@@ -184,12 +249,14 @@ def _version_meta(settings: Settings, spec: ObjectSpec) -> dict[str, Any]:
 
 
 def job_config(settings: Settings, spec: ObjectSpec, repo: DomainRepo, *, spec_path: str, infra_path: str,
-               digest: str, adapter: str, reason: str, lumen_version: str | None = None) -> dict[str, Any]:
+               digest: str, adapter: str, reason: str, lumen_version: str | None = None,
+               refs: dict[str, str] | None = None) -> dict[str, Any]:
     system = spec.source.system
     stack = resource_name(spec.domain, system, spec.object)
     name = resource_name(spec.domain, system, spec.object,
                          LAMBDA_NAME_LIMIT if adapter == "lambda_pyiceberg" else None)
     open_end = settings.scd2_open_end.isoformat() if settings.scd2_open_end else None
+    connection = connection_block(spec, repo, refs if refs is not None else connection_refs(settings, spec.domain))
     return {
         "contract": JOB_CONTRACT,
         "description": GENERATED,
@@ -198,6 +265,8 @@ def job_config(settings: Settings, spec: ObjectSpec, repo: DomainRepo, *, spec_p
         "system": system,
         "object": spec.object,
         "connector": spec.source.connector,
+        # Only jdbc jobs carry it (D99), so a file job's config keeps the shape LUMEN 0.1.0 accepts.
+        **({"connection": connection} if connection else {}),
         "spec": {"version": spec.spec_version, "path": spec_path, "digest": digest},
         "lumen": {"version": lumen_version or repo.lumen_version, "adapter": adapter,
                   "entry_point": ADAPTERS[adapter]["entry_point"]},
@@ -283,6 +352,10 @@ def render_cloudformation(job: dict[str, Any], repo: DomainRepo, job_path: str) 
             },
             "Tags": tags,
         }}}
+        # A database job attaches its system's Glue connection: the network path into the VPC (D99).
+        connections = _glue_connections([(job.get("connection") or {}).get("glue_connection")])
+        if connections:
+            resources["Job"]["Properties"]["Connections"] = connections
         conditions = ARCHIVE_CONDITIONS
         outputs = {"JobName": {"Value": _ref("Job")}}
     elif adapter == "lambda_pyiceberg":
@@ -442,7 +515,8 @@ def render(settings: Settings, spec: ObjectSpec, repo: DomainRepo, *, adapter: s
     if len({spec_path, job_path, infra_path}) < 3:
         raise BundleError("the spec, job and infra paths must differ")
     job = job_config(settings, spec, repo, spec_path=spec_path, infra_path=infra_path, digest=digest,
-                     adapter=chosen, reason=reason, lumen_version=lumen_version)
+                     adapter=chosen, reason=reason, lumen_version=lumen_version,
+                     refs=connection_refs(settings, spec.domain) if spec.source.connector == "jdbc" else {})
     bundle = Bundle(domain=spec.domain, system=system, object=spec.object, version=spec.spec_version, digest=digest,
                     adapter=chosen, reason=reason, lumen_version=job["lumen"]["version"], job=job,
                     lumen_source="job" if lumen_version else "domain")
@@ -720,6 +794,7 @@ def group_job_config(settings: Settings, group: Any, members: list[ObjectSpec], 
     open_end = settings.scd2_open_end.isoformat() if settings.scd2_open_end else None
     by_name = {m.object: m for m in members}
     after = {m.object: m.after for m in group.members}
+    refs = connection_refs(settings, group.domain) if any(m.source.connector == "jdbc" for m in members) else {}
     items = []
     for position, name in enumerate(run_order(group), start=1):
         spec = by_name[name]
@@ -728,6 +803,7 @@ def group_job_config(settings: Settings, group: Any, members: list[ObjectSpec], 
             "position": position,
             "object_key": f"{spec.domain}.{spec.source.system}.{spec.object}",
             "system": spec.source.system, "object": spec.object, "connector": spec.source.connector,
+            **({"connection": c} if (c := connection_block(spec, repo, refs)) else {}),
             "after": after[name],
             "spec": {"version": spec.spec_version,
                      "path": repo.path(repo.spec_path, spec.domain, spec.source.system, spec.object),
@@ -793,6 +869,10 @@ def render_group_cloudformation(job: dict[str, Any], repo: DomainRepo, job_path:
         },
         "Tags": tags,
     }}}
+    # The group's one job attaches every database member's Glue connection (D99).
+    connections = _glue_connections([(m.get("connection") or {}).get("glue_connection") for m in job["members"]])
+    if connections:
+        resources["Job"]["Properties"]["Connections"] = connections
     template = {
         "AWSTemplateFormatVersion": "2010-09-09",
         "Description": f"PRISM run group {job['group_key']} v{job['spec']['version']} ({GROUP_ADAPTER}). {GENERATED}",
