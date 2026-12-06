@@ -12,17 +12,18 @@ import {
   GitPullRequest,
   GitPullRequestArrow,
   Loader2,
+  Pin,
   Rocket,
   Settings,
   X,
   XCircle,
 } from "lucide-react";
-import { api, type BundleFile, type BundleFileStatus, type CheckSummary, type DomainPublishStatus } from "@/api";
+import { api, type BundleFile, type BundleFileStatus, type CheckSummary, type DomainPublishStatus, type LumenPin } from "@/api";
 import { Callout, ErrorState, Mono } from "@/components/page";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { NativeSelect } from "@/components/ui/input";
+import { Input, NativeSelect } from "@/components/ui/input";
 import { formatTime } from "@/format";
 import { cn } from "@/lib/utils";
 import { useDomainRepoStatus, useGroupDomainRepoStatus } from "@/queries";
@@ -176,6 +177,11 @@ function RepoPanelView({
             </Button>
           )}
         </CardHeader>
+        {data.configured && (
+          <CardContent className={cn("text-sm", latest ? "pb-0" : "")}>
+            <LumenPinRow domain={domain} object={object} group={group} />
+          </CardContent>
+        )}
         {latest && (
           <CardContent className="space-y-2 text-sm">
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
@@ -342,7 +348,11 @@ export function PublishDialog({
                   version {p.version} · <Mono className="text-xs">{p.digest.slice(0, 19)}…</Mono>
                 </Fact>
                 <Fact label="LUMEN release">
-                  <Mono className="text-xs">{p.lumen_version}</Mono> (pinned on the domain's repository link)
+                  <Mono className="text-xs">{p.lumen_version}</Mono>{" "}
+                  {p.lumen_source === "job"
+                    ? `(this ${group ? "group's" : "job's"} own pin; the domain's default is ${p.lumen_default})`
+                    : "(the domain's default, set on the repository link)"}
+                  {group && <div className="mt-1 text-xs text-muted-foreground">Every member runs on it inside the group's job.</div>}
                 </Fact>
                 {p.members && (
                   <Fact label={`Members (${p.members.length})`}>
@@ -491,6 +501,101 @@ function Fact({ label, children }: { label: string; children: React.ReactNode })
     <div>
       <dt className="text-xs font-medium text-muted-foreground">{label}</dt>
       <dd className="mt-0.5">{children}</dd>
+    </div>
+  );
+}
+
+/** The text beside a job's LUMEN release (D96): where the release comes from. */
+export function lumenPinText(pin: LumenPin, group: boolean): string {
+  if (pin.source === "job") return `pinned for this ${group ? "run group" : "job"}; the domain's default is ${pin.default ?? "not set"}`;
+  return "the domain's default, from the repository link";
+}
+
+/** The release one job runs on, and a picker to pin it to another release or follow the domain's default (D96). */
+export function LumenPinRow({ domain, object, group }: { domain: string; object?: string; group?: string }) {
+  const qc = useQueryClient();
+  const key = ["lumen-pin", domain, object ?? `group:${group}`];
+  const pin = useQuery({
+    queryKey: key,
+    queryFn: () => (group ? api.groupLumenPin(domain, group) : api.objectLumenPin(domain, object as string)),
+  });
+  const [editing, setEditing] = useState(false);
+  const [choice, setChoice] = useState("");
+  const [other, setOther] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  const p = pin.data;
+  if (!p) return null;
+
+  const start = () => {
+    setChoice(p.override ?? "");
+    setOther("");
+    setError(null);
+    setEditing(true);
+  };
+  const save = async () => {
+    const version = choice === "other" ? other.trim() : choice || null;
+    setBusy(true);
+    setError(null);
+    try {
+      const res = group ? await api.saveGroupLumenPin(domain, group, version) : await api.saveObjectLumenPin(domain, object as string, version);
+      qc.setQueryData(key, res);
+      await qc.invalidateQueries({ queryKey: ["domain-repo-preview", domain] });
+      setEditing(false);
+    } catch (e) {
+      setError(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="space-y-2 rounded-md border bg-muted/30 px-3 py-2" aria-label="LUMEN release">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <Pin className="size-3.5 text-muted-foreground" />
+          <span className="font-medium">LUMEN release</span>
+          <Mono className="text-xs">{p.effective ?? "not set"}</Mono>
+          <Badge tone={p.source === "job" ? "info" : "muted"}>{p.source === "job" ? "Own pin" : "Domain default"}</Badge>
+          <span className="text-xs text-muted-foreground">{lumenPinText(p, !!group)}</span>
+        </div>
+        {!editing && (
+          <Button size="sm" variant="outline" onClick={start}>
+            Change
+          </Button>
+        )}
+      </div>
+      {editing && (
+        <div className="flex flex-wrap items-end gap-2">
+          <NativeSelect aria-label="LUMEN release for this job" className="w-72" value={choice} onChange={(e) => setChoice(e.target.value)} disabled={busy}>
+            <option value="">Follow the domain's default ({p.default ?? "not set"})</option>
+            {(p.known ?? []).map((v) => (
+              <option key={v} value={v}>
+                Pin to {v}
+              </option>
+            ))}
+            <option value="other">Pin to another release…</option>
+          </NativeSelect>
+          {choice === "other" && (
+            <Input aria-label="Other LUMEN release" className="w-32 font-mono" placeholder="0.2.0" value={other} onChange={(e) => setOther(e.target.value)} disabled={busy} />
+          )}
+          <Button size="sm" onClick={save} disabled={busy || (choice === "other" && !other.trim())}>
+            {busy ? <Loader2 className="animate-spin" /> : null} Save
+          </Button>
+          <Button size="sm" variant="ghost" onClick={() => setEditing(false)} disabled={busy}>
+            Cancel
+          </Button>
+        </div>
+      )}
+      {editing && (
+        <div className="text-xs text-muted-foreground">
+          {group
+            ? "Every member runs on the group's release inside the group's job; a member's own job keeps its own. "
+            : "A job pinned to its own release stays on it when the domain's default moves. "}
+          The change reaches the domain repository with the next publish, which records it in prism.lock.
+        </div>
+      )}
+      <ErrorState error={error} stripStatus />
     </div>
   );
 }
