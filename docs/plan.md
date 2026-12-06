@@ -276,6 +276,8 @@ Built for the end-to-end demo. Full design in `docs/domain-repo-publish.md`.
 - **The domain repository deploys (D87)**: by default an AWS CodePipeline on the base branch runs PRISM's CodeBuild buildspec, which uploads specs and job configs and deploys one stack per job with one shared parameter file; a link can use GitHub Actions with OIDC instead. PRISM never deploys or runs anything in AWS.
 - **Pull request checks (D87)**: a GitHub Actions workflow with no AWS access checks digests, `prism.lock` and templates, runs cfn-lint and LUMEN's data tests on fixtures, and writes `iris-evidence/v1` results.
 
+- **Lambda staging, Glue datalake (D97)**: `lambda_glue_split` for Qlik CDC (and file) objects: a new file starts a Lambda that loads staging; small batches go on to the datalake on the same Lambda, heavy ones to a Glue job. Needs a LUMEN release that runs it (proposed 0.3.0).
+
 Next: the demo domain repository and AWS dev account, LUMEN's first release, then the GitHub App of D83.
 
 ## LUMEN capability catalogue (D90)
