@@ -23,6 +23,7 @@ import {
   Timer,
   Trash2,
   Upload,
+  SquareTerminal,
 } from "lucide-react";
 import { api, type ObjectSpec, type Run, type SchemaEvent, type SpecVersion } from "@/api";
 import { ChecksTable } from "@/components/ChecksTable";
@@ -238,6 +239,11 @@ export function ObjectPage({ domain, object, tab }: { domain: string; object: st
                 <Pencil /> {openDraft ? "Continue draft" : "Edit spec"}
               </a>
             </Button>
+            <Button variant="outline" asChild>
+              <a href={href.query(domain, { object })} className="hover:no-underline" title="Query this object's local test data (read-only SQL)">
+                <SquareTerminal /> Query data
+              </a>
+            </Button>
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <Button variant="outline" size="icon" aria-label="More actions" className="h-9 w-9">
@@ -443,6 +449,7 @@ export function ObjectPage({ domain, object, tab }: { domain: string; object: st
         <TabsContent value="runs">
           <RunsTab
             domain={domain}
+            objectName={object}
             runs={runList}
             onLog={setSavedLog}
             onPick={(id) => {
@@ -662,7 +669,19 @@ function SpecTab({ spec, yaml, versions }: { spec: ObjectSpec; yaml: string; ver
   );
 }
 
-function RunsTab({ domain, runs, onPick, onLog }: { domain: string; runs: Run[]; onPick: (id: string) => void; onLog?: (id: string) => void }) {
+function RunsTab({
+  domain,
+  objectName,
+  runs,
+  onPick,
+  onLog,
+}: {
+  domain: string;
+  objectName: string;
+  runs: Run[];
+  onPick: (id: string) => void;
+  onLog?: (id: string) => void;
+}) {
   if (runs.length === 0) {
     return <EmptyState title="No runs yet" icon={<Clock />}>Pick a sample file and press Run now.</EmptyState>;
   }
@@ -722,7 +741,19 @@ function RunsTab({ domain, runs, onPick, onLog }: { domain: string; runs: Run[];
                     <Badge tone="good">{r.checks.length} passed</Badge>
                   )}
                 </TableCell>
-                <TableCell>
+                <TableCell className="whitespace-nowrap">
+                  {r.rows.staging != null && (
+                    <Button variant="ghost" size="icon" asChild title="Query this run's rows in staging" className="size-8">
+                      <a
+                        href={href.query(domain, { object: objectName, batch: r.batch_id, layer: "staging" })}
+                        onClick={(e) => e.stopPropagation()}
+                        aria-label="Query this run's rows"
+                        className="hover:no-underline"
+                      >
+                        <SquareTerminal />
+                      </a>
+                    </Button>
+                  )}
                   {onLog && (
                     <Button
                       variant="ghost"
@@ -886,6 +917,11 @@ export function DataTab({ domain, object }: { domain: string; object: string }) 
             {data.data.total.toLocaleString()} rows
           </span>
         )}
+        <Button variant="outline" size="sm" asChild className="ml-auto">
+          <a href={href.query(domain, { object, layer })} className="hover:no-underline">
+            <SquareTerminal /> Open in query
+          </a>
+        </Button>
       </CardHeader>
       <CardContent>
         <ErrorState error={data.error} />

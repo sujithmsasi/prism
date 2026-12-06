@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import {
   assistantApi,
+  type AssistantCheck,
   type AssistantContext,
   type AssistantMessage,
   type AssistantProposal,
@@ -28,7 +29,7 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { queryClient, useLlmStatus } from "@/queries";
 import { href } from "@/router";
-import { contextLabel } from "./context";
+import { contextLabel, withEditorSql } from "./context";
 import { Markdown } from "./markdown";
 
 export interface ChatEntry {
@@ -161,6 +162,56 @@ export function ProposalCard({ proposal }: { proposal: AssistantProposal }) {
   );
 }
 
+const EXPECT_LABEL: Record<AssistantCheck["expect"], string> = {
+  no_rows: "expects no rows",
+  some_rows: "expects at least one row",
+  row_count: "expects an exact count",
+};
+
+/** A requirement the assistant checked with a read-only query (D102): the verdict, the numbers and the SQL. */
+export function CheckCard({ check }: { check: AssistantCheck }) {
+  const passed = check.status === "passed";
+  return (
+    <div className="rounded-lg border bg-card shadow-xs" data-testid="check">
+      <div className="flex items-start gap-2 border-b px-3 py-2.5">
+        {passed ? (
+          <ShieldCheck className="mt-0.5 size-4 shrink-0 text-success" />
+        ) : (
+          <CircleAlert className="mt-0.5 size-4 shrink-0 text-danger" />
+        )}
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[13px] font-medium">{check.requirement ?? "Requirement check"}</span>
+            <span
+              className={cn(
+                "rounded-full px-1.5 py-px text-[11px] font-semibold",
+                passed ? "bg-success-soft text-success" : "bg-danger-soft text-danger",
+              )}
+            >
+              {passed ? "Passed" : "Failed"}
+            </span>
+          </div>
+          <div className="mt-0.5 text-[11px] text-muted-foreground">
+            {check.detail} · {EXPECT_LABEL[check.expect]}
+            {check.expect === "row_count" && check.count != null ? ` (${check.count})` : ""} · local test data
+          </div>
+        </div>
+      </div>
+      <div className="space-y-2 px-3 py-2.5">
+        <pre className="max-h-40 overflow-auto rounded-md bg-muted px-2 py-1.5 font-mono text-[11px] whitespace-pre-wrap">{check.sql}</pre>
+        {check.href && (
+          <a
+            href={check.href}
+            className="inline-flex items-center gap-1 rounded-md border bg-card px-2 py-1 text-xs font-medium shadow-xs hover:bg-accent hover:no-underline"
+          >
+            Open in query <ExternalLink className="size-3" />
+          </a>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function Steps({ reply }: { reply: AssistantReply }) {
   if (!reply.steps.length) return null;
   return (
@@ -209,6 +260,7 @@ function AssistantTurn({ entry }: { entry: ChatEntry }) {
             {reply?.notice && reply.mode === "ai" && (
               <div className="rounded-md bg-warning-soft px-2.5 py-1.5 text-xs text-warning">{reply.notice}</div>
             )}
+            {reply?.checks?.map((c) => <CheckCard key={c.id} check={c} />)}
             {reply?.proposals.map((p) => <ProposalCard key={p.id} proposal={p} />)}
             {reply && reply.links.length > 0 && (
               <div className="flex flex-wrap gap-1.5">
@@ -304,7 +356,7 @@ export function AssistantPanel({
     setDraft("");
     setBusy(true);
     try {
-      const reply = await assistantApi.chat(transcript(next), useContext ? context : { page: "home" });
+      const reply = await assistantApi.chat(transcript(next), useContext ? withEditorSql(context) : { page: "home" });
       setEntries((e) => [...e, { role: "assistant", content: reply.reply, reply }]);
     } catch (err) {
       setEntries((e) => [...e, { role: "assistant", content: `The assistant could not answer: ${(err as Error).message}`, error: true }]);

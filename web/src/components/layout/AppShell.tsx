@@ -22,6 +22,7 @@ import {
   Sun,
   Upload,
   X,
+  SquareTerminal,
 } from "lucide-react";
 import type { ConnectionStatus } from "@/api";
 import { CommandPalette } from "@/components/CommandPalette";
@@ -289,6 +290,14 @@ function Sidebar({ route, activeSystem, onNavigate }: { route: Route; activeSyst
               disabled={!domain}
             >
               Run groups
+            </NavItem>
+            <NavItem
+              icon={<SquareTerminal />}
+              href={domain ? href.query(domain) : undefined}
+              active={route.page === "query"}
+              disabled={!domain}
+            >
+              Query data
             </NavItem>
             <NavItem icon={<GitBranch />} disabled pill="Soon">
               Lineage

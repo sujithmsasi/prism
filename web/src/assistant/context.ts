@@ -19,6 +19,12 @@ export function routeContext(route: Route): AssistantContext {
       return { page: "run-group", domain: route.domain, group: route.group };
     case "settings":
       return { page: "settings", section: route.section };
+    case "query": {
+      const ctx: AssistantContext = { page: "query", domain: route.domain };
+      if (route.params.object) ctx.object = route.params.object;
+      if (route.params.model) ctx.model = route.params.model;
+      return ctx;
+    }
     case "domain":
     case "onboard":
     case "models":
@@ -38,12 +44,23 @@ const PAGE_NAMES: Record<string, string> = {
   onboard: "Onboarding",
   models: "Models",
   "run-groups": "Run groups",
+  query: "Query data",
 };
+
+// The query page's editor SQL, read when a question is sent so the assistant sees the query being worked on.
+let editorSql: string | null = null;
+export function setQueryEditorSql(sql: string | null) {
+  editorSql = sql;
+}
+export function withEditorSql(ctx: AssistantContext): AssistantContext {
+  return ctx.page === "query" && editorSql?.trim() ? { ...ctx, sql: editorSql.slice(0, 4000) } : ctx;
+}
 
 /** A short label for the context chip, such as "adyen_settlement_detail · Runs". */
 export function contextLabel(ctx: AssistantContext): string {
   const name = ctx.object ?? ctx.model ?? ctx.group ?? ctx.system;
   if (name) {
+    if (ctx.page === "query") return `${name} · Query data`;
     const tab = ctx.page === "edit" ? "Edit spec" : ctx.tab && ctx.tab !== "objects" && ctx.tab !== "members" ? humanize(ctx.tab) : null;
     return tab ? `${name} · ${tab}` : name;
   }
