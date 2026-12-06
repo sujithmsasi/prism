@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from prism.core import catalog, domain_repos, job_bundle, lifecycle
+from prism.core import catalog, domain_repos, job_bundle, lifecycle, lumen_pins
 from prism.core.config import Settings
 from prism.core.github_client import GitHubError, blob_sha, workflow_refusal
 from prism.core.repo_link import DomainRepo, DomainRepository
@@ -67,7 +67,8 @@ def _bundle(settings: Settings, domain: str, obj: str, adapter: str | None, repo
     repo = _repo_for(settings, domain, spec.source.system, repo_name)
     try:
         bundle = job_bundle.render(settings, spec, repo, adapter=adapter or None,
-                                   picked_by=lifecycle.approver_name())
+                                   picked_by=lifecycle.approver_name(),
+                                   lumen_version=lumen_pins.override(settings, domain, "objects", obj))
     except job_bundle.BundleError as exc:
         raise PublishError(str(exc)) from exc
     return spec, repo, bundle
@@ -182,6 +183,7 @@ def preview(settings: Settings, domain: str, obj: str, adapter: str | None = Non
         gh = domain_repos.client(settings)
         tree = gh.tree(repo.repo, _base_sha(gh, repo))
         bundle.files.extend(refreshed_groups(gh, repo, tree, bundle, spec))
+        keep_lumen_consistent(gh, repo, tree, bundle, {bundle.job_path: _pin(bundle)})
         add_archive_parameter(gh, repo, tree, bundle)
     except GitHubError as exc:
         repo_error, repo_empty = str(exc), isinstance(exc, RepoEmpty)
@@ -198,7 +200,9 @@ def preview(settings: Settings, domain: str, obj: str, adapter: str | None = Non
         "lumen_version": bundle.lumen_version, "repo": repo.model_dump(), "branch": branch_name(repo, bundle),
         "links": [{"name": r.name, "repo": r.repo, "default": r.default, "systems": r.systems}
                   for r in catalog.load_domain(settings, domain).repositories],
-        "files": files, "warnings": bundle.warnings + job_bundle.archive_notes(repo, bundle.adapter), "repo_error": repo_error, "repo_empty": repo_empty,
+        "lumen_source": bundle.lumen_source, "lumen_default": repo.lumen_version,
+        "files": files, "warnings": bundle.warnings + job_bundle.archive_notes(repo, bundle.adapter, bundle.lumen_version),
+        "repo_error": repo_error, "repo_empty": repo_empty,
         "token_warning": token_warning,
         "publishable": bundle.publishable and not repo_empty and (tree is None or bool(writes)),
         "up_to_date": tree is not None and not writes,
@@ -218,7 +222,7 @@ def pr_body(bundle: job_bundle.Bundle, repo: DomainRepo, files: list[dict[str, A
 | Approved in PRISM by | {approved_by or "the repository baseline"} |
 | Published to this repository by | {published_by} |
 | Spec digest | `{bundle.digest}` |
-| LUMEN release | `{repo.lumen_version}` |
+| LUMEN release | {_lumen_text(bundle, repo)} |
 | Engine | `{bundle.adapter}`: {bundle.reason} |
 | Infrastructure | {repo.iac} |
 
@@ -235,13 +239,24 @@ Generated files: do not edit them in this repository. Change the spec in PRISM a
 
 
 def _also_updated(files: list[dict[str, Any]]) -> str:
-    """Files this pull request writes to keep other jobs consistent with it (D92), with the reason for each."""
+    """Files this pull request writes to keep other jobs consistent with it (D92, D96), with the reason for each."""
     notes = [f"- `{f['path']}`: {f['note']}" for f in files
              if f.get("note") and f["status"] in ("new", "changed") and f["kind"] in ("group_job", "job", "infra")]
     if not notes:
         return ""
-    return ("\nAlso updated, because the spec file is shared and LUMEN checks every job's spec digest before it runs:\n\n"
-            + "\n".join(notes) + "\n")
+    return ("\nAlso updated, so every job in the repository names the spec it runs (LUMEN checks each spec digest "
+            "before it runs) and the LUMEN release prism.lock gives it:\n\n" + "\n".join(notes) + "\n")
+
+
+def _lumen_text(bundle, repo: DomainRepo) -> str:
+    if bundle.lumen_source == "job":
+        return (f"`{bundle.lumen_version}`, this job's own pin (the domain's default is `{repo.lumen_version}`)")
+    return f"`{bundle.lumen_version}`, the domain's default"
+
+
+def _pin(bundle) -> str | None:
+    """The job's own LUMEN pin as prism.lock records it, or None when it follows the default (D96)."""
+    return bundle.lumen_version if bundle.lumen_source == "job" else None
 
 
 def _deploy_file_notes(files: list[dict[str, Any]]) -> str:
@@ -285,6 +300,7 @@ def open_pull_request(settings: Settings, domain: str, obj: str, adapter: str | 
         base_sha = _base_sha(gh, repo)
         tree = gh.tree(repo.repo, base_sha)
         bundle.files.extend(refreshed_groups(gh, repo, tree, bundle, spec))
+        keep_lumen_consistent(gh, repo, tree, bundle, {bundle.job_path: _pin(bundle)})
         add_archive_parameter(gh, repo, tree, bundle)
         files = _compare(bundle, tree)
         writes = {f["path"]: f["content"] for f in files if f["status"] in ("new", "changed")}
@@ -302,7 +318,7 @@ def open_pull_request(settings: Settings, domain: str, obj: str, adapter: str | 
         draft = next((d for d in lifecycle.list_drafts(settings, domain, obj)
                       if d.get("published_version") == bundle.version), None)
         message = (f"Publish {bundle.domain}.{bundle.system}.{bundle.object} v{bundle.version} from PRISM\n\n"
-                   f"Spec digest: {bundle.digest}\nLUMEN: {repo.lumen_version} ({bundle.adapter})\n"
+                   f"Spec digest: {bundle.digest}\nLUMEN: {bundle.lumen_version} ({bundle.adapter})\n"
                    f"Published-by: {published_by}\n")
         commit = gh.commit_files(repo.repo, base_sha, writes, message)
         gh.create_branch(repo.repo, branch, commit)
@@ -318,8 +334,8 @@ def open_pull_request(settings: Settings, domain: str, obj: str, adapter: str | 
     entry = {
         "version": bundle.version, "digest": bundle.digest, "link": repo.name, "repo": repo.repo, "base_branch": repo.base_branch,
         "branch": branch, "commit": commit, "number": pull["number"], "url": pull.get("html_url"),
-        "adapter": bundle.adapter, "reason": bundle.reason, "lumen_version": repo.lumen_version,
-        "files": sorted(writes), "deploy_mode": repo.deploy, "opened_by": published_by, "opened_at": _now(),
+        "adapter": bundle.adapter, "reason": bundle.reason, "lumen_version": bundle.lumen_version,
+        "lumen_source": bundle.lumen_source, "files": sorted(writes), "deploy_mode": repo.deploy, "opened_by": published_by, "opened_at": _now(),
     }
     _append(settings, domain, obj, entry)
     return {"publish": entry, "status": status(settings, domain, obj)}
@@ -463,9 +479,12 @@ def refreshed_groups(gh, repo: DomainRepo, tree: dict[str, str], bundle: job_bun
 
 
 def refreshed_member_jobs(settings: Settings, gh, repo: DomainRepo, tree: dict[str, str],
-                          bundle: job_bundle.GroupBundle, members: list[ObjectSpec]) -> list[job_bundle.BundleFile]:
+                          bundle: job_bundle.GroupBundle, members: list[ObjectSpec],
+                          pins: dict[str, str | None] | None = None) -> list[job_bundle.BundleFile]:
     """Members that also have their own job in the repository: their job config and template, rendered again for
-    the spec the group's pull request writes, on the engine their job already uses."""
+    the spec the group's pull request writes, on the engine their job already uses and on the member's own LUMEN
+    release (D96). `pins` gains every member's own job path with its own pin (None: it follows the default), so
+    keep_lumen_consistent checks those jobs too."""
     by_name = {m.object: m for m in members}
     out = []
     for m in bundle.job["members"]:
@@ -474,12 +493,16 @@ def refreshed_member_jobs(settings: Settings, gh, repo: DomainRepo, tree: dict[s
         own = _read_json(gh, repo, tree, job_path)
         if not own or own.get("contract") != job_bundle.JOB_CONTRACT:
             continue
+        pinned = lumen_pins.override(settings, spec.domain, "objects", spec.object)
+        if pins is not None:
+            pins[job_path] = pinned
         if (own.get("spec") or {}).get("digest") == m["spec"]["digest"]:
             continue
         routing = own.get("routing") or {}
         adapter = routing.get("adapter") if routing.get("adapter") in job_bundle.ADAPTERS else None
         try:
-            ob = job_bundle.render(settings, spec, repo, adapter=adapter, reason=routing.get("reason"))
+            ob = job_bundle.render(settings, spec, repo, adapter=adapter, reason=routing.get("reason"),
+                                   lumen_version=pinned)
         except job_bundle.BundleError as exc:
             _log.warning("Could not render %s's own job for run group %s: %s", spec.object, bundle.group, exc)
             continue
@@ -488,6 +511,97 @@ def refreshed_member_jobs(settings: Settings, gh, repo: DomainRepo, tree: dict[s
                 "the same spec")
         out.extend(job_bundle.BundleFile(f.path, f.content, f.kind, note=note)
                    for f in ob.files if f.kind in ("job", "infra"))
+    return out
+
+
+# Keeping every job on the LUMEN release prism.lock gives it (D96) -----------------------------------------------
+#
+# prism.lock names the domain's default release and the jobs pinned to a release of their own. The check on every
+# pull request compares each job config with its pin, so a publish that changes the default (the link moved to
+# another release) also moves every job that follows the default, in the same pull request. A job pinned to its own
+# release stays where it is.
+
+def _job_config_paths(repo: DomainRepo, tree: dict[str, str]) -> list[str]:
+    root = repo.jobs_root().rstrip("/") + "/"
+    return sorted(p for p in tree if p.startswith(root) and p.endswith(".json"))
+
+
+def _put(bundle, path: str, content: str, kind: str, note: str) -> None:
+    """Write a file with the pull request: replace the bundle's copy when it has one, else add it."""
+    for f in bundle.files:
+        if f.path == path:
+            if f.content != content:
+                f.content = content
+                f.note = f"{f.note}; {note}" if f.note and note not in f.note else (f.note or note)
+            return
+    bundle.files.append(job_bundle.BundleFile(path, content, kind, note=note))
+
+
+def keep_lumen_consistent(gh, repo: DomainRepo, tree: dict[str, str], bundle,
+                          own_pins: dict[str, str | None]) -> None:
+    """Bring prism.lock and the job configs this pull request touches into line (D96).
+
+    `own_pins` are the jobs this publish renders, each with its own pin or None (it follows the default). The lock
+    keeps the base branch's other pins, so a job's pin only changes when that job is published. Every job config
+    the bundle writes is checked, and, when the default differs from the base branch's lock, every PRISM job config
+    in the repository too: a job that follows the default moves with it (job config and template)."""
+    lock = next((f for f in bundle.files if f.kind == "lock"), None)
+    if lock is None:
+        return
+    base_text = None
+    if lock.path in tree:
+        try:
+            base_text = gh.blob_text(repo.repo, tree[lock.path])
+        except GitHubError as exc:
+            _log.warning("Could not read %s in %s: %s", lock.path, repo.repo, exc)
+    base_default, pins = job_bundle.lock_pins(base_text)
+    for path, version in own_pins.items():
+        if version:
+            pins[path] = version
+        else:
+            pins.pop(path, None)
+    default = repo.lumen_version
+    in_bundle = {f.path: f for f in bundle.files if f.kind in ("job", "group_job")}
+    candidates = set(in_bundle) | set(own_pins)
+    if base_default != default:
+        candidates |= set(_job_config_paths(repo, tree))
+    for path in sorted(candidates):
+        f = in_bundle.get(path)
+        try:
+            job = json.loads(f.content) if f is not None else _read_json(gh, repo, tree, path)
+        except ValueError:
+            job = None
+        if not isinstance(job, dict) or job.get("contract") not in job_bundle.DEPLOYED_CONTRACTS:
+            continue
+        want = pins.get(path, default)
+        have = (job.get("lumen") or {}).get("version")
+        if have == want:
+            continue
+        group = job.get("contract") == job_bundle.GROUP_CONTRACT
+        job["lumen"] = {**(job.get("lumen") or {}), "version": want}
+        try:
+            template_path = job["deploy"]["template"]
+            template = job_bundle.render_job_template(job, repo, path)
+        except (KeyError, TypeError, job_bundle.BundleError) as exc:
+            _log.warning("Could not move %s in %s to LUMEN %s: %s", path, repo.repo, want, exc)
+            continue
+        who = f"run group {job.get('group')}" if group else f"{job.get('system')}/{job.get('object')}"
+        why = (f"prism.lock pins {who} to LUMEN {want}" if path in pins
+               else f"{who} follows the domain's default LUMEN release")
+        note = f"{why}: moved from {have} to {want} with this pull request"
+        _put(bundle, path, json.dumps(job, indent=2) + "\n", "group_job" if group else "job", note)
+        _put(bundle, template_path, template, "infra", note)
+    lock.content = job_bundle.render_lock(repo, pins)
+
+
+def _member_pin_notes(settings: Settings, bundle: job_bundle.GroupBundle) -> list[str]:
+    """Members whose own job is pinned to another release: inside the group they run on the group's (D96)."""
+    out = []
+    for spec in bundle.member_specs:
+        own = lumen_pins.override(settings, spec.domain, "objects", spec.object)
+        if own and own != bundle.lumen_version:
+            out.append(f"{spec.object}'s own job is pinned to LUMEN {own}; in this run group it runs on "
+                       f"{bundle.lumen_version}, the group's release. Pin the group to {own} if it must stay there.")
     return out
 
 
@@ -553,7 +667,8 @@ def _group_bundle(settings: Settings, domain: str, group: str, repo_name: str | 
     meta = next((v for v in reversed(run_groups._versions(settings, domain, group))
                  if v.get("version") == spec.spec_version), {})
     bundle = job_bundle.render_group(settings, spec, run_groups.dump_group(spec), members, repo,
-                                     published={"by": meta.get("published_by"), "at": meta.get("published_at")})
+                                     published={"by": meta.get("published_by"), "at": meta.get("published_at")},
+                                     lumen_version=lumen_pins.override(settings, domain, "run_groups", group))
     return spec, repo, bundle, meta
 
 
@@ -576,7 +691,9 @@ def group_preview(settings: Settings, domain: str, group: str, repo_name: str | 
     try:
         gh = domain_repos.client(settings)
         tree = gh.tree(repo.repo, _base_sha(gh, repo))
-        bundle.files.extend(refreshed_member_jobs(settings, gh, repo, tree, bundle, bundle.member_specs))
+        pins = {bundle.job_path: _pin(bundle)}
+        bundle.files.extend(refreshed_member_jobs(settings, gh, repo, tree, bundle, bundle.member_specs, pins))
+        keep_lumen_consistent(gh, repo, tree, bundle, pins)
         add_archive_parameter(gh, repo, tree, bundle)
     except GitHubError as exc:
         repo_error, repo_empty = str(exc), isinstance(exc, RepoEmpty)
@@ -591,12 +708,14 @@ def group_preview(settings: Settings, domain: str, group: str, repo_name: str | 
         "adapter": bundle.adapter, "reason": bundle.reason,
         "adapters": [{"value": job_bundle.GROUP_ADAPTER, "label": job_bundle.ADAPTERS[job_bundle.GROUP_ADAPTER]["label"],
                       "publishable": True}],
-        "lumen_version": bundle.lumen_version, "repo": repo.model_dump(), "branch": group_branch_name(repo, bundle),
+        "lumen_version": bundle.lumen_version, "lumen_source": bundle.lumen_source, "lumen_default": repo.lumen_version,
+        "repo": repo.model_dump(), "branch": group_branch_name(repo, bundle),
         "links": [{"name": r.name, "repo": r.repo, "default": r.default, "systems": r.systems}
                   for r in catalog.load_domain(settings, domain).repositories],
         "members": [{"object": m["object"], "system": m["system"], "version": m["spec"]["version"]}
                     for m in bundle.job["members"]],
-        "files": files, "warnings": _group_warnings(files, tree, bundle) + job_bundle.archive_notes(repo, bundle.adapter),
+        "files": files, "warnings": (_group_warnings(files, tree, bundle) + _member_pin_notes(settings, bundle)
+                                     + job_bundle.archive_notes(repo, bundle.adapter, bundle.lumen_version)),
         "repo_error": repo_error,
         "repo_empty": repo_empty, "token_warning": token_warning,
         "publishable": not repo_empty and (tree is None or bool(writes)), "up_to_date": tree is not None and not writes,
@@ -622,7 +741,7 @@ def group_pr_body(bundle: job_bundle.GroupBundle, repo: DomainRepo, files: list[
 | Approved in PRISM by | {approved_by or "the repository baseline"} |
 | Published to this repository by | {published_by} |
 | Group spec digest | `{bundle.digest}` |
-| LUMEN release | `{repo.lumen_version}` |
+| LUMEN release | {_lumen_text(bundle, repo)}; every member runs on it in this job |
 | Engine | `{bundle.adapter}`: {bundle.reason} |
 | Trigger | {trigger} |
 | Execution | up to {ex['max_parallel']} members at once, failure policy `{ex['failure_policy']}`, member timeout \
@@ -653,7 +772,9 @@ def open_group_pull_request(settings: Settings, domain: str, group: str, repo_na
                   repo.base_branch)
         base_sha = _base_sha(gh, repo)
         tree = gh.tree(repo.repo, base_sha)
-        bundle.files.extend(refreshed_member_jobs(settings, gh, repo, tree, bundle, bundle.member_specs))
+        pins = {bundle.job_path: _pin(bundle)}
+        bundle.files.extend(refreshed_member_jobs(settings, gh, repo, tree, bundle, bundle.member_specs, pins))
+        keep_lumen_consistent(gh, repo, tree, bundle, pins)
         add_archive_parameter(gh, repo, tree, bundle)
         files = _compare(bundle, tree)
         writes = {f["path"]: f["content"] for f in files if f["status"] in ("new", "changed")}
@@ -669,7 +790,7 @@ def open_group_pull_request(settings: Settings, domain: str, group: str, repo_na
         published_by = lifecycle.approver_name()
         message = (f"Publish run group {bundle.domain}.{bundle.group} v{bundle.version} from PRISM\n\n"
                    f"Group spec digest: {bundle.digest}\nMembers: {len(bundle.job['members'])}\n"
-                   f"LUMEN: {repo.lumen_version} ({bundle.adapter})\nPublished-by: {published_by}\n")
+                   f"LUMEN: {bundle.lumen_version} ({bundle.adapter})\nPublished-by: {published_by}\n")
         commit = gh.commit_files(repo.repo, base_sha, writes, message)
         gh.create_branch(repo.repo, branch, commit)
         pull = gh.create_pull(
@@ -685,8 +806,8 @@ def open_group_pull_request(settings: Settings, domain: str, group: str, repo_na
         "version": bundle.version, "digest": bundle.digest, "link": repo.name, "repo": repo.repo,
         "base_branch": repo.base_branch, "branch": branch, "commit": commit, "number": pull["number"],
         "url": pull.get("html_url"), "adapter": bundle.adapter, "reason": bundle.reason,
-        "lumen_version": repo.lumen_version, "files": sorted(writes), "deploy_mode": repo.deploy,
-        "members": [m["object"] for m in bundle.job["members"]], "opened_by": published_by, "opened_at": _now(),
+        "lumen_version": bundle.lumen_version, "lumen_source": bundle.lumen_source, "files": sorted(writes),
+        "deploy_mode": repo.deploy, "members": [m["object"] for m in bundle.job["members"]], "opened_by": published_by, "opened_at": _now(),
     }
     _group_append(settings, domain, group, entry)
     return {"publish": entry, "status": group_status(settings, domain, group)}

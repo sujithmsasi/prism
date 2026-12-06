@@ -828,6 +828,9 @@ def rename_object(settings: Settings, domain: str, old: str, new: str) -> dict[s
                     tables = engine.rename_tables(spec.table_name, renamed.table_name)
             Ledger(settings.warehouse).rename_object(old, new, spec.table_name, renamed.table_name)
         lifecycle.rename_store(settings, domain, old, new)
+        from prism.core import lumen_pins
+
+        lumen_pins.rename(settings, domain, "objects", old, new)
     return {"domain": domain, "old": old, "object": new, "tables_renamed": tables}
 
 
@@ -880,6 +883,9 @@ def delete_object(settings: Settings, domain: str, obj: str) -> dict[str, Any]:
             RunControl(settings.warehouse).forget_object(object_key(spec))
             jdbc_source.forget_watermark(settings, spec.table_name)
         drafts = lifecycle.delete_store(settings, domain, obj)
+        from prism.core import lumen_pins
+
+        lumen_pins.forget(settings, domain, "objects", obj)
         seeded = obj in baseline_paths(settings, domain)
         if seeded:  # the repo file stays; this workspace stops loading it (D76)
             from prism.core import local_overrides
