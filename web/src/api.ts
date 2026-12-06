@@ -852,6 +852,7 @@ export interface DomainPublishRecord {
   adapter: string;
   reason: string;
   lumen_version: string;
+  lumen_source?: "job" | "domain";
   files: string[];
   deploy_mode?: "codepipeline" | "github_actions";
   opened_by: string;
@@ -871,6 +872,9 @@ export interface PublishPreview {
   reason: string;
   adapters: { value: string; label: string; publishable: boolean }[];
   lumen_version: string;
+  /** "job": the job's own LUMEN pin; "domain": the repository link's default (D96). */
+  lumen_source?: "job" | "domain";
+  lumen_default?: string;
   repo: DomainRepository;
   links: { name: string; repo: string; default: boolean; systems: string[] }[];
   branch: string;
@@ -884,6 +888,19 @@ export interface PublishPreview {
   publishable: boolean;
   up_to_date: boolean;
   last: DomainPublishRecord | null;
+}
+
+/** The LUMEN release one job runs on (D96): the link's default, or the job's own pin. */
+export interface LumenPin {
+  default: string | null;
+  override: string | null;
+  effective: string | null;
+  source: "job" | "domain";
+  set_by: string | null;
+  set_at: string | null;
+  repo: string | null;
+  /** Releases already in use in this domain, to pick from. */
+  known: string[];
 }
 
 export type AppLogLevel = "DEBUG" | "INFO" | "WARNING" | "ERROR";
@@ -1359,6 +1376,12 @@ export const api = {
       body: JSON.stringify({ adapter: adapter || null, link: link || null }),
     }),
   domainRepoStatus: (d: string, o: string) => request<DomainPublishStatus>(`${obj(d, o)}/domain-repo/status`),
+  objectLumenPin: (d: string, o: string) => request<LumenPin>(`${obj(d, o)}/lumen-pin`),
+  saveObjectLumenPin: (d: string, o: string, version: string | null) =>
+    request<LumenPin>(`${obj(d, o)}/lumen-pin`, { method: "PUT", body: JSON.stringify({ version }) }),
+  groupLumenPin: (d: string, g: string) => request<LumenPin>(`${rg(d, g)}/lumen-pin`),
+  saveGroupLumenPin: (d: string, g: string, version: string | null) =>
+    request<LumenPin>(`${rg(d, g)}/lumen-pin`, { method: "PUT", body: JSON.stringify({ version }) }),
 
   runGroups: (d: string) => request<RunGroupSummary[]>(`/api/domains/${d}/run-groups`),
   runGroup: (d: string, g: string) => request<RunGroupDetail>(rg(d, g)),

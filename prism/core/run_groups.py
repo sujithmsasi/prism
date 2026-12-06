@@ -356,6 +356,9 @@ def delete_group(settings: Settings, domain: str, name: str) -> dict[str, Any]:
                             "remove it there")
     with _lock:
         shutil.rmtree(_local_dir(settings, domain, name), ignore_errors=True)
+    from prism.core import lumen_pins
+
+    lumen_pins.forget(settings, domain, "run_groups", name)
     return {"deleted": name}
 
 

@@ -26,6 +26,7 @@ from prism.core import (
     domain_publish,
     domain_repos,
     jdbc_source,
+    lumen_pins,
     model_agent,
     modelling,
     navigation,
@@ -102,6 +103,10 @@ class TokenSave(BaseModel):
 class DomainPublish(BaseModel):
     adapter: str | None = None  # empty: the routing rules choose (D86)
     link: str | None = None  # empty: the domain's link for the object's source system, else its default
+
+
+class LumenPinSave(BaseModel):
+    version: str | None = None  # empty or None: the job follows the domain's default LUMEN release (D96)
 
 
 class LogLevelSave(BaseModel):
@@ -634,6 +639,30 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
     @app.get("/api/objects/{domain}/{name}/domain-repo/status")
     def domain_repo_status(domain: str, name: str) -> dict[str, Any]:
         return publish_call(domain_publish.status, domain, name)
+
+    def pin_call(fn, *args) -> dict[str, Any]:
+        try:
+            return fn(settings, *args)
+        except catalog.NotFound as exc:
+            raise _not_found(exc) from exc
+        except lumen_pins.PinError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.get("/api/objects/{domain}/{name}/lumen-pin")
+    def object_lumen_pin(domain: str, name: str) -> dict[str, Any]:
+        return pin_call(lumen_pins.object_pin, domain, name)
+
+    @app.put("/api/objects/{domain}/{name}/lumen-pin")
+    def save_object_lumen_pin(domain: str, name: str, req: LumenPinSave) -> dict[str, Any]:
+        return pin_call(lumen_pins.set_object_pin, domain, name, req.version)
+
+    @app.get("/api/domains/{domain}/run-groups/{group}/lumen-pin")
+    def group_lumen_pin(domain: str, group: str) -> dict[str, Any]:
+        return pin_call(lumen_pins.group_pin, domain, group)
+
+    @app.put("/api/domains/{domain}/run-groups/{group}/lumen-pin")
+    def save_group_lumen_pin(domain: str, group: str, req: LumenPinSave) -> dict[str, Any]:
+        return pin_call(lumen_pins.set_group_pin, domain, group, req.version)
 
     @app.get("/api/objects/{domain}/{name}")
     def object_detail(domain: str, name: str) -> dict[str, Any]:

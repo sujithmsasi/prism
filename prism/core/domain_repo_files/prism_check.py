@@ -3,7 +3,8 @@
 Runs in GitHub Actions on every pull request, with no AWS access. For each PRISM job config it checks that:
 
 - the spec file matches the digest in the job config (the digest LUMEN checks before it runs);
-- the job config's LUMEN release matches prism.lock;
+- the job config's LUMEN release is the one prism.lock gives it (the job's own pin, else the domain's default),
+  and its template deploys that release;
 - the template belongs to this job config and spec digest;
 - the template passes cfn-lint, when cfn-lint is installed;
 - the spec's data tests pass on the object's fixtures (<root>/fixtures/<system>/<object>/), when LUMEN is
@@ -103,7 +104,7 @@ def job_configs(jobs_root: Path, contract: str = JOB_CONTRACT) -> list[tuple[Pat
     return out
 
 
-def check_bundle(ev: Evidence, repo: Path, job_path: Path, job: dict, lock_version: str | None) -> None:
+def check_bundle(ev: Evidence, repo: Path, job_path: Path, job: dict, lock: Lock) -> None:
     spec = job.get("spec") or {}
     subject = {"domain": job.get("domain"), "system": job.get("system"), "object": job.get("object"),
                "spec_version": spec.get("version"), "digest": spec.get("digest")}
@@ -133,20 +134,66 @@ def check_bundle(ev: Evidence, repo: Path, job_path: Path, job: dict, lock_versi
                actual={"digest": actual, "problems": problems},
                reason=f"{'; '.join(problems)}. {REPUBLISH}" if problems else None)
 
-    check_lumen_pin(ev, subject, job, lock_version)
+    check_lumen_pin(ev, repo, subject, job, rel_job, lock)
 
     check_template(ev, repo, subject, job, rel_job)
 
 
-def check_lumen_pin(ev: Evidence, subject: dict, job: dict, lock_version: str | None) -> None:
+class Lock:
+    """prism.lock: the domain's default LUMEN release and the jobs pinned to a release of their own (D96)."""
+
+    def __init__(self, data: dict | None):
+        data = data if isinstance(data, dict) else {}
+        self.default = (data.get("lumen") or {}).get("version")
+        jobs = data.get("jobs") if isinstance(data.get("jobs"), dict) else {}
+        self.jobs = {p: v.get("version") for p, v in jobs.items() if isinstance(v, dict) and v.get("version")}
+
+    def pin(self, rel_job: str) -> tuple[str | None, bool]:
+        """The release this job must run on, and whether it is the job's own pin."""
+        return (self.jobs[rel_job], True) if rel_job in self.jobs else (self.default, False)
+
+
+def _template_lumen(repo: Path, job: dict) -> str | None:
+    """The LUMEN release the job's template deploys, from its lumen:version tag (None when it cannot be read)."""
+    template = repo / str((job.get("deploy") or {}).get("template") or "")
+    if not template.is_file():
+        return None
+    try:
+        doc = yaml.load(template.read_text(encoding="utf-8"), Loader=_CfnLoader) or {}
+    except yaml.YAMLError:
+        return None
+    for res in (doc.get("Resources") or {}).values():
+        tags = ((res or {}).get("Properties") or {}).get("Tags")
+        if isinstance(tags, dict) and tags.get("lumen:version"):
+            return str(tags["lumen:version"])
+        if isinstance(tags, list):
+            for t in tags:
+                if isinstance(t, dict) and t.get("Key") == "lumen:version":
+                    return str(t.get("Value"))
+    return None
+
+
+def check_lumen_pin(ev: Evidence, repo: Path, subject: dict, job: dict, rel_job: str, lock: Lock) -> None:
     pinned = (job.get("lumen") or {}).get("version")
-    ok = bool(pinned) and pinned == lock_version
-    reason = None if ok else (
-        f"the job config pins LUMEN {pinned}, prism.lock says {lock_version}. Publish again from PRISM so both name "
-        "the domain link's LUMEN release" if lock_version else "prism.lock is missing or names no LUMEN release. "
-        "Publish again from PRISM to write it")
-    ev.add(subject, "PRISM-BUNDLE-02", "lumen_pin", "The job runs on the LUMEN release in prism.lock",
-           "passed" if ok else "failed", expected=lock_version, actual=pinned, reason=reason)
+    want, own = lock.pin(rel_job)
+    deployed = _template_lumen(repo, job)
+    label = _subject_label(subject)
+    reason = None
+    if not want:
+        reason = "prism.lock is missing or names no LUMEN release. Publish again from PRISM to write it"
+    elif pinned != want and own:
+        reason = (f"the job config runs on LUMEN {pinned}, but prism.lock pins {label} to {want}. Publish {label} "
+                  "again from PRISM so both name the job's own release")
+    elif pinned != want:
+        reason = (f"the job config pins LUMEN {pinned}, prism.lock says {want} (the domain's default; {label} has "
+                  f"no pin of its own). Publish {label} again from PRISM: it moves every job that follows the default in the "
+                  f"same pull request (or pin {label} to {pinned} in PRISM if it must stay there)")
+    elif deployed is not None and deployed != pinned:
+        reason = (f"the job config runs on LUMEN {pinned}, but its template deploys {deployed}. {REPUBLISH}")
+    ev.add(subject, "PRISM-BUNDLE-02", "lumen_pin", "The job runs on the LUMEN release prism.lock gives it (its "
+           "own pin, else the domain's default), and its template deploys that release",
+           "failed" if reason else "passed", expected={"version": want, "own_pin": own},
+           actual={"job_config": pinned, "template": deployed}, reason=reason)
 
 
 def check_template(ev: Evidence, repo: Path, subject: dict, job: dict, rel_job: str) -> None:
@@ -175,7 +222,7 @@ def check_template(ev: Evidence, repo: Path, subject: dict, job: dict, rel_job: 
     check_cfn_lint(ev, subject, template)
 
 
-def check_group(ev: Evidence, repo: Path, job_path: Path, job: dict, lock_version: str | None) -> None:
+def check_group(ev: Evidence, repo: Path, job_path: Path, job: dict, lock: Lock) -> None:
     """A run group job config: the group spec, every member's spec, the LUMEN pin and the template."""
     spec = job.get("spec") or {}
     subject = {"domain": job.get("domain"), "run_group": job.get("group"), "spec_version": spec.get("version"),
@@ -208,7 +255,7 @@ def check_group(ev: Evidence, repo: Path, job_path: Path, job: dict, lock_versio
            "names", "failed" if problems else "passed",
            expected=len(job.get("members") or []), actual={"problems": problems},
            reason="; ".join(problems) or None)
-    check_lumen_pin(ev, subject, job, lock_version)
+    check_lumen_pin(ev, repo, subject, job, rel_job, lock)
     check_template(ev, repo, subject, job, rel_job)
 
 
@@ -266,9 +313,16 @@ def check_data_tests(ev: Evidence, repo: Path, root: str, job_path: Path, job: d
         ev.add(subject, "PRISM-DATA-01", name, criterion, "not_applicable",
                reason=f"no fixtures in {fixtures.relative_to(repo).as_posix()}")
         return
+    pinned = (job.get("lumen") or {}).get("version")
     if importlib.util.find_spec("lumen") is None or importlib.util.find_spec("lumen.check") is None:
         ev.add(subject, "PRISM-DATA-01", name, criterion, "deferred",
-               reason=f"LUMEN {(job.get('lumen') or {}).get('version')} with lumen.check is not installed")
+               reason=f"LUMEN {pinned} with lumen.check is not installed")
+        return
+    installed = _installed_lumen()
+    if installed and pinned and installed != pinned:
+        # The workflow installs the domain's default release; a job pinned to another one waits for its own (D96).
+        ev.add(subject, "PRISM-DATA-01", name, criterion, "deferred",
+               reason=f"this job runs on LUMEN {pinned}, the workflow installed {installed} (the domain's default)")
         return
     started = _now()
     proc = subprocess.run([sys.executable, "-m", "lumen.check", "--job-config", str(job_path),
@@ -291,6 +345,15 @@ def check_data_tests(ev: Evidence, repo: Path, root: str, job_path: Path, job: d
         state = t.get("state") if t.get("state") in ("passed", "failed", "not_applicable", "deferred") else "failed"
         ev.add(subject, "PRISM-DATA-01", f"data_tests.{t.get('name')}", criterion, state,
                expected=t.get("expected"), actual=t.get("actual"), started=started, reason=t.get("reason"))
+
+
+def _installed_lumen() -> str | None:
+    from importlib import metadata
+
+    try:
+        return metadata.version(os.environ.get("LUMEN_PACKAGE") or "lumen")
+    except metadata.PackageNotFoundError:
+        return None
 
 
 S3_URI = re.compile(r"^s3://[a-z0-9][a-z0-9.-]{1,61}[a-z0-9](/[A-Za-z0-9!_.*'()/=+-]*)?$")
@@ -373,18 +436,18 @@ def main(argv: list[str] | None = None) -> int:
     repo = Path(args.repo).resolve()
     ev = Evidence(args.environment, os.environ.get("GITHUB_ACTOR") or "system")
     try:
-        lock_version = (json.loads((repo / args.lock).read_text(encoding="utf-8")).get("lumen") or {}).get("version")
+        lock = Lock(json.loads((repo / args.lock).read_text(encoding="utf-8")))
     except (OSError, ValueError):
-        lock_version = None
+        lock = Lock(None)
     jobs = job_configs(repo / args.jobs)
     groups = job_configs(repo / args.jobs, GROUP_CONTRACT)
     if not jobs and not groups:
         print(f"No PRISM job configs under {args.jobs}")
     for job_path, job in jobs:
-        check_bundle(ev, repo, job_path, job, lock_version)
+        check_bundle(ev, repo, job_path, job, lock)
         check_data_tests(ev, repo, args.root, job_path, job)
     for job_path, job in groups:
-        check_group(ev, repo, job_path, job, lock_version)
+        check_group(ev, repo, job_path, job, lock)
     for path, params in parameter_files(repo, args.root):
         check_archive_uri(ev, repo, path, params)
     Path(args.evidence).write_text("".join(json.dumps(e) + "\n" for e in ev.events), encoding="utf-8")

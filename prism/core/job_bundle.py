@@ -100,10 +100,15 @@ class Bundle:
     files: list[BundleFile] = field(default_factory=list)
     job: dict[str, Any] = field(default_factory=dict)
     warnings: list[str] = field(default_factory=list)
+    lumen_source: str = "domain"  # "job": this job's own LUMEN pin; "domain": the link's default (D96)
 
     @property
     def publishable(self) -> bool:
         return ADAPTERS[self.adapter]["iac"]
+
+    @property
+    def job_path(self) -> str:
+        return next(f.path for f in self.files if f.kind == "job")
 
 
 # Routing -------------------------------------------------------------------------------------------------------
@@ -179,7 +184,7 @@ def _version_meta(settings: Settings, spec: ObjectSpec) -> dict[str, Any]:
 
 
 def job_config(settings: Settings, spec: ObjectSpec, repo: DomainRepo, *, spec_path: str, infra_path: str,
-               digest: str, adapter: str, reason: str) -> dict[str, Any]:
+               digest: str, adapter: str, reason: str, lumen_version: str | None = None) -> dict[str, Any]:
     system = spec.source.system
     stack = resource_name(spec.domain, system, spec.object)
     name = resource_name(spec.domain, system, spec.object,
@@ -194,7 +199,8 @@ def job_config(settings: Settings, spec: ObjectSpec, repo: DomainRepo, *, spec_p
         "object": spec.object,
         "connector": spec.source.connector,
         "spec": {"version": spec.spec_version, "path": spec_path, "digest": digest},
-        "lumen": {"version": repo.lumen_version, "adapter": adapter, "entry_point": ADAPTERS[adapter]["entry_point"]},
+        "lumen": {"version": lumen_version or repo.lumen_version, "adapter": adapter,
+                  "entry_point": ADAPTERS[adapter]["entry_point"]},
         "routing": {"adapter": adapter, "reason": reason},
         "settings": {
             "landing_columns": dict(settings.landing_columns),
@@ -246,7 +252,7 @@ ARCHIVE_ARGUMENT = {"Fn::If": ["HasArchiveUri", {"Ref": "ArchiveUri"}, {"Ref": "
 
 def render_cloudformation(job: dict[str, Any], repo: DomainRepo, job_path: str) -> str:
     adapter = job["lumen"]["adapter"]
-    version = repo.lumen_version
+    version = job["lumen"]["version"]  # the job's own release (D96), which may differ from the link's default
     name = job["deploy"]["resource_name"]
     res = job["resources"]
     tags = {"prism:domain": job["domain"], "prism:system": job["system"], "prism:object": job["object"],
@@ -421,9 +427,10 @@ jobs:
 
 
 def render(settings: Settings, spec: ObjectSpec, repo: DomainRepo, *, adapter: str | None = None,
-           picked_by: str | None = None, reason: str | None = None) -> Bundle:
+           picked_by: str | None = None, reason: str | None = None, lumen_version: str | None = None) -> Bundle:
     """An object's files. `reason` keeps the routing reason of a job config PRISM brings up to date with a run
-    group's publish (D92), where the adapter comes from the repository rather than from a person's pick."""
+    group's publish (D92), where the adapter comes from the repository rather than from a person's pick.
+    `lumen_version` is the job's own LUMEN pin (D96); without one the job runs on the link's default."""
     system = spec.source.system
     spec_text = dump_object_spec(spec)
     digest = spec_digest(spec_text)
@@ -435,9 +442,10 @@ def render(settings: Settings, spec: ObjectSpec, repo: DomainRepo, *, adapter: s
     if len({spec_path, job_path, infra_path}) < 3:
         raise BundleError("the spec, job and infra paths must differ")
     job = job_config(settings, spec, repo, spec_path=spec_path, infra_path=infra_path, digest=digest,
-                     adapter=chosen, reason=reason)
+                     adapter=chosen, reason=reason, lumen_version=lumen_version)
     bundle = Bundle(domain=spec.domain, system=system, object=spec.object, version=spec.spec_version, digest=digest,
-                    adapter=chosen, reason=reason, lumen_version=repo.lumen_version, job=job)
+                    adapter=chosen, reason=reason, lumen_version=job["lumen"]["version"], job=job,
+                    lumen_source="job" if lumen_version else "domain")
     bundle.files.append(BundleFile(spec_path, spec_text, "spec"))
     bundle.files.append(BundleFile(job_path, json.dumps(job, indent=2) + "\n", "job"))
     if ADAPTERS[chosen]["iac"]:
@@ -445,14 +453,14 @@ def render(settings: Settings, spec: ObjectSpec, repo: DomainRepo, *, adapter: s
     else:
         bundle.warnings.append(f"{ADAPTERS[chosen]['label']} has no {repo.iac} template yet, so this object cannot be "
                                "published to the domain repository. Pick another engine or wait for that adapter.")
-    bundle.files.extend(repo_files(repo))
+    bundle.files.extend(repo_files(repo, {job_path: lumen_version}))
     return bundle
 
 
-def repo_files(repo: DomainRepo) -> list[BundleFile]:
+def repo_files(repo: DomainRepo, pins: dict[str, str | None] | None = None) -> list[BundleFile]:
     """The files every publish carries besides the object's or group's own: prism.lock, the PR checks and, once
     per repository, the deploy files for the link's deploy mode."""
-    files = [BundleFile(repo.lock_path(), render_lock(repo), "lock")]
+    files = [BundleFile(repo.lock_path(), render_lock(repo, pins), "lock")]
     if repo.include_checks:
         files.append(BundleFile(repo.check_script_path(), render_check_script(), "check_script"))
         files.append(BundleFile(CHECKS_WORKFLOW_PATH, render_checks_workflow(repo), "checks", bootstrap=True))
@@ -466,16 +474,37 @@ def repo_files(repo: DomainRepo) -> list[BundleFile]:
     return files
 
 
-def render_lock(repo: DomainRepo) -> str:
-    """prism.lock: the LUMEN release every job in this repository runs on (D83). Spec digests live in each job
-    config rather than here, so two open pull requests for different objects never conflict on this file; it
-    changes only when the domain moves to another LUMEN release."""
-    lock = {"contract": LOCK_CONTRACT, "description": GENERATED, "lumen": {"version": repo.lumen_version}}
+def render_lock(repo: DomainRepo, pins: dict[str, str | None] | None = None) -> str:
+    """prism.lock: the LUMEN release the jobs in this repository run on (D83). `lumen.version` is the domain's
+    default; `jobs` lists the jobs pinned to a release of their own, by job config path (D96). Only PRISM's
+    checks and the checks workflow read it, never LUMEN at run time, so the job config keeps its LUMEN 0.1.0 shape.
+    Spec digests live in each job config rather than here, so two open pull requests for different objects never
+    conflict on this file; it changes only when the default or a job's own pin changes."""
+    lock: dict[str, Any] = {"contract": LOCK_CONTRACT, "description": GENERATED, "lumen": {"version": repo.lumen_version}}
+    jobs = {path: {"version": v} for path, v in sorted((pins or {}).items()) if v}
+    if jobs:
+        lock["jobs"] = jobs
     return json.dumps(lock, indent=2) + "\n"
 
 
-def archive_notes(repo: DomainRepo, adapter: str) -> list[str]:
-    """Why a link's archive location will not move files yet (D93), shown in the publish preview."""
+def lock_pins(text: str | None) -> tuple[str | None, dict[str, str]]:
+    """The default and the per-job pins of a prism.lock, as written by render_lock (an older lock has no jobs)."""
+    try:
+        data = json.loads(text or "")
+    except ValueError:
+        return None, {}
+    if not isinstance(data, dict):
+        return None, {}
+    jobs = data.get("jobs") if isinstance(data.get("jobs"), dict) else {}
+    return ((data.get("lumen") or {}).get("version"),
+            {str(p): str(v.get("version")) for p, v in jobs.items() if isinstance(v, dict) and v.get("version")})
+
+
+def archive_notes(repo: DomainRepo, adapter: str, lumen_version: str | None = None) -> list[str]:
+    """Why a link's archive location will not move files yet (D93), shown in the publish preview. `lumen_version`
+    is the job's own release when it has one (D96)."""
+    if lumen_version:
+        repo = repo.model_copy(update={"lumen_version": lumen_version})
     if not repo.archive_uri:
         return []
     out = []
@@ -484,7 +513,7 @@ def archive_notes(repo: DomainRepo, adapter: str) -> list[str]:
                    "variable ARCHIVE_URI, not from the link.")
     if not repo.archives():
         out.append(f"The link sets an archive location, but LUMEN {repo.lumen_version} does not archive: files stay "
-                   "in landing until the link pins LUMEN 0.1.1 or later.")
+                   "in landing until the job runs on LUMEN 0.1.1 or later.")
     if adapter == "lambda_pyiceberg":
         out.append("LUMEN archives from Glue jobs only, so this Lambda job leaves its files in landing.")
     return out
@@ -663,6 +692,11 @@ class GroupBundle:
     job: dict[str, Any] = field(default_factory=dict)
     warnings: list[str] = field(default_factory=list)
     member_specs: list[Any] = field(default_factory=list)  # the members' ObjectSpecs, for keeping their jobs in step
+    lumen_source: str = "domain"  # "job": the group's own LUMEN pin; "domain": the link's default (D96)
+
+    @property
+    def job_path(self) -> str:
+        return next(f.path for f in self.files if f.kind == "group_job")
 
     @property
     def publishable(self) -> bool:
@@ -678,7 +712,8 @@ def group_resources(group: Any) -> dict[str, Any]:
 
 
 def group_job_config(settings: Settings, group: Any, members: list[ObjectSpec], repo: DomainRepo, *,
-                     spec_path: str, infra_path: str, digest: str, published: dict[str, Any]) -> dict[str, Any]:
+                     spec_path: str, infra_path: str, digest: str, published: dict[str, Any],
+                     lumen_version: str | None = None) -> dict[str, Any]:
     from prism.core.run_group_spec import run_order
 
     stack = resource_name(group.domain, "rungroup", group.name)
@@ -706,7 +741,7 @@ def group_job_config(settings: Settings, group: Any, members: list[ObjectSpec], 
         "domain": group.domain,
         "group": group.name,
         "spec": {"version": group.spec_version, "path": spec_path, "digest": digest},
-        "lumen": {"version": repo.lumen_version, "adapter": GROUP_ADAPTER,
+        "lumen": {"version": lumen_version or repo.lumen_version, "adapter": GROUP_ADAPTER,
                   "entry_point": ADAPTERS[GROUP_ADAPTER]["entry_point"]},
         "routing": {"adapter": GROUP_ADAPTER, "reason": "run group: one Spark execution for every member (D80)"},
         "trigger": {"type": group.trigger, "schedule": group.schedule, "wait_limit_minutes": group.wait_limit_minutes},
@@ -726,7 +761,7 @@ def group_job_config(settings: Settings, group: Any, members: list[ObjectSpec], 
 
 
 def render_group_cloudformation(job: dict[str, Any], repo: DomainRepo, job_path: str) -> str:
-    version = repo.lumen_version
+    version = job["lumen"]["version"]  # every member runs on the group's release inside the group's job (D96)
     name = job["deploy"]["resource_name"]
     res = job["resources"]
     tags = {"prism:domain": job["domain"], "prism:run-group": job["group"],
@@ -773,7 +808,7 @@ def render_group_cloudformation(job: dict[str, Any], repo: DomainRepo, job_path:
 
 
 def render_group(settings: Settings, group: Any, group_text: str, members: list[ObjectSpec], repo: DomainRepo,
-                 published: dict[str, Any] | None = None) -> GroupBundle:
+                 published: dict[str, Any] | None = None, lumen_version: str | None = None) -> GroupBundle:
     """The files a run group adds to a domain repository: its spec, a prism-run-group/v1 job config naming every
     member's spec by path and digest, one Glue job template, and each member's spec (so the group's pull request
     carries everything LUMEN reads), plus prism.lock, the checks and the deploy files as for an object."""
@@ -782,15 +817,24 @@ def render_group(settings: Settings, group: Any, group_text: str, members: list[
     job_path = repo.group_path("job", group.name)
     infra_path = repo.group_path("infra", group.name)
     job = group_job_config(settings, group, members, repo, spec_path=spec_path, infra_path=infra_path,
-                           digest=digest, published=published or {"by": None, "at": None})
+                           digest=digest, published=published or {"by": None, "at": None},
+                           lumen_version=lumen_version)
     bundle = GroupBundle(domain=group.domain, group=group.name, version=group.spec_version, digest=digest,
-                         adapter=GROUP_ADAPTER, reason=job["routing"]["reason"], lumen_version=repo.lumen_version,
-                         job=job, member_specs=list(members))
+                         adapter=GROUP_ADAPTER, reason=job["routing"]["reason"], lumen_version=job["lumen"]["version"],
+                         job=job, member_specs=list(members), lumen_source="job" if lumen_version else "domain")
     bundle.files.append(BundleFile(spec_path, group_text, "group_spec"))
     bundle.files.append(BundleFile(job_path, json.dumps(job, indent=2) + "\n", "group_job"))
     bundle.files.append(BundleFile(infra_path, render_group_cloudformation(job, repo, job_path), "infra"))
     for m in members:
         bundle.files.append(BundleFile(repo.path(repo.spec_path, m.domain, m.source.system, m.object),
                                        dump_object_spec(m), "spec"))
-    bundle.files.extend(repo_files(repo))
+    bundle.files.extend(repo_files(repo, {job_path: lumen_version}))
     return bundle
+
+
+def render_job_template(job: dict[str, Any], repo: DomainRepo, job_path: str) -> str:
+    """A job config's template, for either contract: what PRISM re-renders when it moves a job already in the
+    repository to another LUMEN release (D96)."""
+    if job.get("contract") == GROUP_CONTRACT:
+        return render_group_cloudformation(job, repo, job_path)
+    return IAC_RENDERERS[repo.iac](job, repo, job_path)
