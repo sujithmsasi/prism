@@ -31,7 +31,8 @@ SOURCE_TYPES: list[dict[str, Any]] = [
     {"id": "cdc_qlik", "label": "CDC (Qlik)", "connector": "cdc", "cdc_tool": "qlik", "runs": True,
      "hint": "Change files written by Qlik Replicate: one row per insert, update or delete."},
     {"id": "cdc_aws_dms", "label": "CDC (AWS DMS)", "connector": "cdc", "cdc_tool": "aws_dms", "runs": True,
-     "hint": "Change files written by AWS Database Migration Service, with the Op column."},
+     "hint": "Full-load and change files written by AWS Database Migration Service (CSV or Parquet), with the "
+             "Op column."},
     {"id": "kafka", "label": "Kafka", "connector": "kafka", "runs": False,
      "hint": "Messages read from a Kafka topic."},
     {"id": "salesforce", "label": "Salesforce", "connector": "salesforce", "runs": False,
@@ -116,6 +117,49 @@ def _ensure(columns: list[dict[str, Any]], name: str, header: str, type_: str, d
                         "time_zone_from": None, "description": description})
 
 
+DMS_TIMESTAMP_DESC = "DMS TimestampColumnName: commit time in the source (UTC); for full-load rows, when DMS read the row"
+
+
+def _dms_layout(src: dict[str, Any], cols: list[dict[str, Any]], *, sample: bool) -> None:
+    """AWS DMS defaults (D98): CSV without a header row, LOAD* full-load files without the Op column. A file
+    without a header is read by column order, so the columns are put in the order DMS writes them: Op, the
+    endpoint's timestamp column when it has one, the table's columns, then transact_seq ($AR_H_CHANGE_SEQ from a
+    transformation rule, empty during the full load, so not required)."""
+    (op, op_src, op_desc), (seq, seq_src, seq_desc) = CDC_COLUMNS["aws_dms"]
+    fmt = src.setdefault("file_format", "csv")
+    if fmt not in ("csv", "parquet"):
+        raise SourceTypeError("file format must be csv or parquet")
+    if src.get("file_pattern") in (None, "*.csv") and fmt == "parquet":
+        src["file_pattern"] = "*.parquet"
+    if fmt == "csv":
+        header = src.get("csv_header")
+        src["csv_header"] = header in (True, "true", "yes") or (header is None and sample)
+    else:
+        src.pop("csv_header", None)
+    src.setdefault("full_load_pattern", "LOAD*")
+    ts = src.get("timestamp_column")
+    if ts:
+        src["timestamp_column"] = ts = onboard.snake_case(ts) or ts
+    lead = []
+    for name, header, type_, desc, required in ((src["op_column"], op_src if src["op_column"] == op else src["op_column"],
+                                                 "string", op_desc, True),
+                                                (ts, ts, "timestamp", DMS_TIMESTAMP_DESC, True)):
+        if not name:
+            continue
+        found = next((c for c in cols if c["name"] == name or c["source"] == header), None)
+        if found is None:
+            found = {"name": name, "source": header, "type": type_, "required": required, "pattern": None,
+                     "time_zone_from": None, "description": desc}
+        else:
+            cols.remove(found)
+        lead.append(found)
+    cols[:0] = lead
+    if src["sequence_column"] == seq and not any(c["name"] == seq or c["source"] == seq_src for c in cols):
+        cols.append({"name": seq, "source": seq_src, "type": "string", "required": False, "pattern": None,
+                     "time_zone_from": None,
+                     "description": "$AR_H_CHANGE_SEQ from a DMS transformation rule; orders changes, empty in the full load"})
+
+
 def draft_object(settings: Settings, domain: str, system: str, obj: str, source: dict[str, Any], *,
                  columns: list[str] | None = None, key: list[str] | None = None,
                  sample_id: str | None = None) -> dict[str, Any]:
@@ -173,10 +217,12 @@ def draft_object(settings: Settings, domain: str, system: str, obj: str, source:
         if tool == "qlik":  # Qlik writes before-images (B) and header__ columns (D61)
             src.setdefault("op_values", {"insert": "I", "update": "U", "delete": "D", "before_image": "B"})
             src.setdefault("header_prefix", "header__")
-        if src["op_column"] == op:
-            _ensure(cols, op, op_src, "string", op_desc)
-        if src["sequence_column"] == seq:
-            _ensure(cols, seq, seq_src, "string", seq_desc)
+            if src["op_column"] == op:
+                _ensure(cols, op, op_src, "string", op_desc)
+            if src["sequence_column"] == seq:
+                _ensure(cols, seq, seq_src, "string", seq_desc)
+        else:
+            _dms_layout(src, cols, sample=bool(sample_id))
     elif sys.connector == "salesforce":
         api = src.setdefault("api", "bulk_api")
         sobject = src.get("sobject") or ""
