@@ -274,6 +274,7 @@ Rules whose adapter the pinned LUMEN release lacks, or that does not support the
 - **Overrides.** An operator can pin an object to a unit in the object registry (an operational setting per environment, not a spec field). The spec may carry hints that do not name a technology: `runtime.size_class` (an owner pin, see above) and `runtime.isolated: true`.
 - **Recorded reason.** Each run stores the adapter, the unit and why, for example `cdc, small (p90 12 MB, 40k target rows) -> lambda_pyiceberg -> finance-accounting-lambda`. The UI shows it on the run.
 - **Fallback.** An item that fails on `lambda_pyiceberg` with a timeout or out-of-memory is retried once on the domain's small Spark unit (attempt 2) and counts towards a promotion suggestion. Any other failure is not retried automatically.
+- **Engine per object or run group (D103).** CDC objects and run groups can choose Lambda, the Lambda and Spark split, Glue or EMR Serverless as a runtime setting written to the job config; a run group has one engine, and a mix of engines is a workflow (`docs/engine-choice-and-athena-steps.md`).
 - **Run now** keeps an Engine choice: "Auto (routing)" by default, or any adapter available in this environment. Locally that is `local_pyiceberg` and `local_spark`, as today; units are an AWS concern.
 
 ## Run groups

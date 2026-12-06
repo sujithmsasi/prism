@@ -304,6 +304,17 @@ Design only. Full design in `docs/master-workflows.md`, from a scan of a real mu
 
 Steps: 1 multi-step models, local run and local WAP; 2 Import existing job; 3 model publish and LUMEN's model runner with WAP; 4 workflows in PRISM; 5 workflow publish to Control-M with `lumen-launch`; 6 restart, checkpoints and consumer positions; 7 mart.
 
+## Engine choice, Athena steps and nested JSON feeds (D103)
+
+Design only. Full design in `docs/engine-choice-and-athena-steps.md`.
+
+- **Engine per object and per run group**: CDC objects (Qlik and DMS) choose Auto, Lambda, Lambda then Spark when heavy (Glue or EMR Serverless as the Spark side), Glue or EMR Serverless, in the Runtime panel. It is approved with the draft but written to the job config, so the spec stays engine-free (D90). Auto keeps D97's routing; every Lambda choice hands a batch over its limits to Spark.
+- **One engine per run group**: a group is one job and one engine session; members may mix source types, not engines. A mixed set becomes a workflow with one node per engine (D94). The split pattern is the one exception: staging on each member's own Lambda, the datalake grouped on Spark.
+- **Athena steps**: a model step can say `compute: athena`; Athena steps run first, as CTAS or UNLOAD into run-named scratch tables, from `lumen-launch` so no Spark workers wait; Spark runs the rest and the load. Scratch tables are reused on restart, dropped after publish and swept by retention and a lifecycle rule; bytes scanned and cost are recorded per step.
+- **Nested JSON feeds (MDM)**: a `file_json` source lands raw JSON with a hash, drops unchanged entities, and a declared `flatten` makes an entity table, child tables (synchronised per parent) and an optional long attribute table, compiled to Spark or to Athena. Undeclared attributes are reported as drift.
+
+Steps: 1 engine setting and EMR templates; 2 run group engines; 3 Athena steps on models; 4 JSON feeds; 5 the matching LUMEN releases.
+
 ## Moving to another organisation's repo
 1. Run `make scrub` and fix everything it reports.
 2. Copy only the final code, not the history: `git archive --format=tar HEAD | tar -x -C ../prism-import`
@@ -328,3 +339,4 @@ Steps: 1 multi-step models, local run and local WAP; 2 Import existing job; 3 mo
 | AWS integration | `docs/aws-integration.md` (D83): PRISM opens domain PRs, LUMEN is a library, IRIS gates releases; control service and Control-M are future state |
 | LUMEN capabilities | Read from each release's `lumen-release.json`, bundled manifest offline (D90, `docs/lumen-capability-catalogue.md`); store S3 or CodeArtifact to confirm |
 | Complex master workflows | Multi-step models with write-audit-publish, workflows rendered for Control-M, launcher moved into LUMEN as `lumen-launch` (D94, D95, `docs/master-workflows.md`) |
+| Engine choice and Athena steps | Engine per object or run group as a runtime setting, one engine per run group, `compute: athena` steps with run-named scratch tables, declared JSON flatten (D103, `docs/engine-choice-and-athena-steps.md`) |
