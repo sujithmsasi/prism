@@ -341,8 +341,14 @@ export interface SpecSource {
   extract?: string;
   watermark_column?: string | null;
   op_column?: string;
-  op_values?: { insert: string; update: string; delete: string };
+  op_values?: { insert: string; update: string; delete: string; before_image?: string | null };
   sequence_column?: string;
+  timestamp_column?: string | null;
+  header_prefix?: string | null;
+  // AWS DMS files (D98): Parquet or CSV, CSV without a header row, LOAD* full-load files without Op
+  file_format?: "csv" | "parquet" | null;
+  csv_header?: boolean | null;
+  full_load_pattern?: string | null;
   topic?: string;
   value_format?: string;
   start_from?: string;
