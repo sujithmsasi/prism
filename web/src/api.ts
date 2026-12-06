@@ -1423,6 +1423,8 @@ export interface AssistantContext {
   group?: string;
   tab?: string;
   section?: string;
+  /** On the query page: the SQL in the editor (D102). */
+  sql?: string;
 }
 
 export interface AssistantMessage {
@@ -1461,6 +1463,22 @@ export interface AssistantReply {
   steps: AssistantStep[];
   proposals: AssistantProposal[];
   links: AssistantLink[];
+  /** Requirement checks the assistant ran with read-only queries (D102). */
+  checks?: AssistantCheck[];
+}
+
+export interface AssistantCheck {
+  id: string;
+  domain: string;
+  requirement: string | null;
+  sql: string;
+  expect: "no_rows" | "some_rows" | "row_count";
+  count: number | null;
+  status: "passed" | "failed";
+  rows: number;
+  detail: string;
+  sample: Record<string, unknown>[];
+  href: string | null;
 }
 
 export const assistantApi = {
@@ -1473,4 +1491,87 @@ export const assistantApi = {
       method: "POST",
       body: JSON.stringify({ domain: p.domain, object: p.object, spec_yaml: p.yaml }),
     }),
+};
+
+// Query panel (D102) -----------------------------------------------------------------------------------------------
+
+export interface QueryTable {
+  name: string;
+  layer: string;
+  table: string;
+  kind: "object" | "model";
+  ref: string;
+  system: string;
+  exists: boolean;
+  rows: number | null;
+  columns: { name: string; type: string }[];
+  snapshot_id: number | null;
+  updated: string | null;
+}
+
+export interface QueryTables {
+  domain: string;
+  engine: string;
+  tables: QueryTable[];
+  limits: number[];
+  default_limit: number;
+  max_limit: number;
+  timeout_s: number;
+}
+
+export interface QueryResult {
+  sql: string;
+  engine: string;
+  limit: number;
+  columns: { name: string; type: string }[];
+  rows: Record<string, unknown>[];
+  row_count: number;
+  truncated: boolean;
+  total: number | null;
+  elapsed_ms: number;
+  tables: { name: string; rows: number; snapshot_id: number | null }[];
+}
+
+export type QueryScopeKind = "object" | "model" | "domain";
+
+export interface SavedQuery {
+  id: string;
+  name: string;
+  sql: string;
+  description: string | null;
+  scope: { kind: QueryScopeKind; ref: string };
+  created: string;
+  updated: string;
+  created_by?: string | null;
+  updated_by?: string | null;
+}
+
+export interface SavedQueryBody {
+  name: string;
+  sql: string;
+  kind: QueryScopeKind;
+  ref?: string | null;
+  description?: string | null;
+}
+
+const qd = (d: string) => `/api/domains/${encodeURIComponent(d)}`;
+const qs = (params: Record<string, string | null | undefined>) => {
+  const q = new URLSearchParams(Object.entries(params).filter(([, v]) => v) as [string, string][]).toString();
+  return q ? `?${q}` : "";
+};
+
+export const queryApi = {
+  tables: (d: string, engine?: string) => request<QueryTables>(`${qd(d)}/query/tables${qs({ engine })}`),
+  starter: (d: string, p: { object?: string | null; model?: string | null; batch_id?: string | null; layer?: string | null }) =>
+    request<{ sql: string; table: string | null; scope: { kind: QueryScopeKind; ref: string } }>(`${qd(d)}/query/starter${qs(p)}`),
+  run: (d: string, sql: string, limit: number, engine?: string) =>
+    request<QueryResult>(`${qd(d)}/query`, { method: "POST", body: JSON.stringify({ sql, limit, engine }) }),
+  saved: (d: string, kind?: QueryScopeKind, ref?: string) =>
+    request<SavedQuery[]>(`${qd(d)}/saved-queries${qs({ kind, ref })}`),
+  save: (d: string, body: SavedQueryBody) =>
+    request<SavedQuery>(`${qd(d)}/saved-queries`, { method: "POST", body: JSON.stringify(body) }),
+  update: (d: string, id: string, body: SavedQueryBody) =>
+    request<SavedQuery>(`${qd(d)}/saved-queries/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify(body) }),
+  remove: (d: string, id: string) =>
+    request<{ deleted: string }>(`${qd(d)}/saved-queries/${encodeURIComponent(id)}`, { method: "DELETE" }),
 };
