@@ -80,7 +80,18 @@ Each file in the publish dialog shows its status against the base branch: **New*
 Two deliberate differences from the `prism-bundle/v1` sketch in D83:
 
 - **One job config per object, not one `jobs.json`.** Two open pull requests for different objects then never touch the same file, so they never conflict.
-- **`prism.lock` holds the LUMEN release only.** Spec digests are in each job config for the same reason; the lock changes only when the domain moves to another LUMEN release (an upgrade is then a pull request that changes the lock and every job config together).
+- **`prism.lock` holds LUMEN releases only.** Spec digests are in each job config for the same reason. The lock names the domain's default release (`lumen.version`) and, under `jobs`, each job pinned to a release of its own (D96); it changes only when the default or a pin changes.
+
+### LUMEN release per job (D96)
+
+The repository link's LUMEN release is the domain's default. **LUMEN release** on the object page and on the run group page shows the release the job runs on and lets the person pin that job to another release (or follow the default again). Inside a run group every member runs on the group's release; a member's own job keeps its own.
+
+```json
+{"contract": "prism-lock/v1", "lumen": {"version": "0.1.1"},
+ "jobs": {"prism/generated/jobs/adyen/adyen_payouts.json": {"version": "0.1.0"}}}
+```
+
+Every publish keeps the repository consistent: it writes the lock with the base branch's other pins plus the pins of the jobs it renders, and writes again, with its template, any job config it touches whose release is not the one the lock gives it. When the default changed since the base branch, that includes every PRISM job config in the repository, so the first publish after a default change moves every job that follows the default, in one pull request. The job config keeps LUMEN 0.1.0's shape (`lumen.version`, `adapter`, `entry_point`); the pin lives in the lock because LUMEN never reads the lock at run time.
 
 ### `prism-job/v1`
 
@@ -246,7 +257,7 @@ With `include_checks` on (the default, in either deploy mode), PRISM adds `.gith
 | Check | Control | Passes when |
 | --- | --- | --- |
 | `spec_digest` | `PRISM-BUNDLE-01` | The spec file exists, matches the job config's digest (nobody edited it outside PRISM) and names the same domain, object and version |
-| `lumen_pin` | `PRISM-BUNDLE-02` | The job config's LUMEN release is the one in `prism.lock` |
+| `lumen_pin` | `PRISM-BUNDLE-02` | The job config's LUMEN release is the one `prism.lock` gives it (its own pin under `jobs`, else the default), and its template deploys that release (D96) |
 | `template_matches_job` | `PRISM-BUNDLE-03` | The template exists and was rendered for this job config and spec digest |
 | `cfn_lint` | `PRISM-IAC-01` | cfn-lint reports no errors (warnings do not fail) |
 | `data_tests.<test>` | `PRISM-DATA-01` | LUMEN's `lumen.check`, at the pinned release, passes the spec's data tests on `prism/fixtures/<system>/<object>/` |
@@ -257,7 +268,7 @@ For each stack parameter file in `prism/deploy/` (`*.json` with a `Parameters` o
 | --- | --- | --- |
 | `archive_uri` | `PRISM-DEPLOY-01` | `ArchiveUri` is an `s3://` location outside `WarehouseUri` (D93); empty or missing is `not_applicable` |
 
-The data tests need LUMEN: set the repository secret `LUMEN_PIP_INDEX_URL` (a pip index, with its token, that serves LUMEN and its dependencies, such as CodeArtifact with a PyPI upstream; only that index is used, so a public package with the same name cannot be picked up) and, if the package is not called `lumen`, the variable `LUMEN_PACKAGE`. Without them, or before LUMEN ships `lumen.check`, the data tests are reported as `deferred` to preprod; with no fixture files they are `not_applicable`. Each result is an `iris-evidence/v1` `check.result` event (`docs/release-governance.md`), written to the job summary and to the `iris-evidence` artifact as JSON lines, ready for IRIS to collect; no data rows go into evidence.
+The data tests need LUMEN: set the repository secret `LUMEN_PIP_INDEX_URL` (a pip index, with its token, that serves LUMEN and its dependencies, such as CodeArtifact with a PyPI upstream; only that index is used, so a public package with the same name cannot be picked up) and, if the package is not called `lumen`, the variable `LUMEN_PACKAGE`. Without them, or before LUMEN ships `lumen.check`, the data tests are reported as `deferred` to preprod, and so are a pinned job's tests when the workflow installed another release (it installs the default); with no fixture files they are `not_applicable`. Each result is an `iris-evidence/v1` `check.result` event (`docs/release-governance.md`), written to the job summary and to the `iris-evidence` artifact as JSON lines, ready for IRIS to collect; no data rows go into evidence.
 
 ## GitHub access
 

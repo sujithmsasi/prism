@@ -175,7 +175,7 @@ Dependency: `jsonschema` (4.26.0 is installed in the environment today only as a
 
 ### 3. Releases on the domain link
 
-The `lumen_version` field on a repository link (New domain, Edit domain) becomes a list of releases from the index: version, status, date and the release note summary, newest first, yanked releases left out. Picking a lower release, or a higher one, checks every published spec on that link against the new manifest first; a spec that would lose a capability blocks the change and is listed. Changing the pin of a linked repository is the "Upgrade LUMEN" pull request of D83 (`prism.lock` and every job config of the domain together), never part of an object's pull request, so IRIS can class it on its own.
+The `lumen_version` field on a repository link (New domain, Edit domain) becomes a list of releases from the index: version, status, date and the release note summary, newest first, yanked releases left out. Picking a lower release, or a higher one, checks every published spec on that link against the new manifest first; a spec that would lose a capability blocks the change and is listed. Changing the pin of a linked repository is the "Upgrade LUMEN" pull request of D83 (`prism.lock` and every job config of the domain together), never part of an object's pull request, so IRIS can class it on its own. (As built in D96, a default change rides with the next publish, which moves every job that follows the default; jobs can also be pinned to their own release. The picker for those pins uses the same list and gate.)
 
 ### 4. The Publish gate
 

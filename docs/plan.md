@@ -282,6 +282,7 @@ Next: the demo domain repository and AWS dev account, LUMEN's first release, the
 Design only. Full design in `docs/lumen-capability-catalogue.md`.
 
 - **PRISM never calls LUMEN.** Each domain repository link pins a LUMEN release, which goes into `prism.lock` and every job config.
+- **Per-job release (D96, built)**: the link's release is the domain's default; an object's own job or a run group can be pinned to another release from its page. `prism.lock` lists the pins, and every publish moves the jobs that follow the default, so the check never sees a job left on an old release.
 - **Every LUMEN release publishes a manifest**, `lumen-release.json` (`lumen-release/v1`), next to its wheel in S3 or CodeArtifact: version, release notes, the spec schema versions it reads, and its runners, load patterns and source types, each with a JSON Schema for its options.
 - **PRISM reads the manifest of the pinned release** to fill the engine, adapter, load pattern and source type choices; to render option forms from the schemas, so a new LUMEN adapter appears in the spec editor with no PRISM code change; to list releases on the domain link; to block Publish when a spec needs a capability the pinned release lacks, naming the release that has it; and to show "new in X" upgrade hints.
 - **Spec schema versions**: new spec features bump `prism-spec`'s minor, a spec needs only the highest version among the features it uses, and LUMEN declares the versions it reads.
