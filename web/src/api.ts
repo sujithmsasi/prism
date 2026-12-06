@@ -1418,3 +1418,67 @@ export const api = {
     }),
   groupDomainRepoStatus: (d: string, g: string) => request<DomainPublishStatus>(`${rg(d, g)}/domain-repo/status`),
 };
+
+// Assistant (D100) ------------------------------------------------------------------------------------------------
+
+/** The page the person is on, sent with each question so the assistant knows what "this" means. */
+export interface AssistantContext {
+  page: string;
+  domain?: string;
+  object?: string;
+  system?: string;
+  model?: string;
+  group?: string;
+  tab?: string;
+  section?: string;
+}
+
+export interface AssistantMessage {
+  role: "user" | "assistant";
+  content: string;
+}
+
+export interface AssistantStep {
+  tool: string;
+  label: string;
+  target: string | null;
+  ok: boolean;
+}
+
+export interface AssistantProposal {
+  id: string;
+  domain: string;
+  object: string;
+  title: string;
+  reason: string | null;
+  yaml: string;
+  diff: string;
+  change: { kind: "none" | "compatible" | "breaking"; breaking: string[]; compatible: string[] };
+}
+
+export interface AssistantLink {
+  label: string;
+  href: string;
+}
+
+export interface AssistantReply {
+  reply: string;
+  mode: "ai" | "offline";
+  notice: string | null;
+  model: { provider: string; model: string };
+  steps: AssistantStep[];
+  proposals: AssistantProposal[];
+  links: AssistantLink[];
+}
+
+export const assistantApi = {
+  suggestions: (page: string) =>
+    request<{ prompts: string[] }>(`/api/assistant/suggestions?page=${encodeURIComponent(page)}`),
+  chat: (messages: AssistantMessage[], context: AssistantContext) =>
+    request<AssistantReply>("/api/assistant/chat", { method: "POST", body: JSON.stringify({ messages, context }) }),
+  saveProposal: (p: Pick<AssistantProposal, "domain" | "object" | "yaml">) =>
+    request<Draft>("/api/assistant/proposals/draft", {
+      method: "POST",
+      body: JSON.stringify({ domain: p.domain, object: p.object, spec_yaml: p.yaml }),
+    }),
+};
