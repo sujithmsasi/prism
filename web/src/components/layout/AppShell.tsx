@@ -41,6 +41,31 @@ import { useDomains, useHealth, useLlmStatus, useSidebar } from "@/queries";
 import { href, routeDomain, type Route } from "@/router";
 import { useTheme, type Theme } from "@/theme";
 import { PrismLogo } from "@/components/Logo";
+import { AssistantPanel } from "@/assistant/AssistantPanel";
+import { routeContext } from "@/assistant/context";
+
+const ASSISTANT_OPEN_KEY = "prism.assistant.open";
+
+function AskButton({ open, onToggle }: { open: boolean; onToggle: () => void }) {
+  const mac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
+  return (
+    <button
+      type="button"
+      onClick={onToggle}
+      aria-pressed={open}
+      aria-label="Ask PRISM (Ctrl+I)"
+      title="Ask PRISM"
+      className={cn(
+        "inline-flex h-8 items-center gap-1.5 rounded-md border px-2.5 text-sm font-medium shadow-xs transition-colors",
+        open ? "border-primary/40 bg-primary/10 text-primary" : "bg-card hover:bg-accent",
+      )}
+    >
+      <Sparkles className="size-4 text-primary" />
+      <span className={cn("hidden", !open && "sm:inline")}>Ask PRISM</span>
+      <kbd className={cn("hidden rounded border px-1 text-[10px] font-normal text-muted-foreground", !open && "lg:inline")}>{mac ? "⌘" : "Ctrl"} I</kbd>
+    </button>
+  );
+}
 
 export type Crumb = { label: ReactNode; href?: string };
 
@@ -290,17 +315,20 @@ function Sidebar({ route, activeSystem, onNavigate }: { route: Route; activeSyst
   );
 }
 
-function SearchButton({ onOpen }: { onOpen: () => void }) {
+function SearchButton({ onOpen, compact = false }: { onOpen: () => void; compact?: boolean }) {
   const mac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
   return (
     <button
       type="button"
       onClick={onOpen}
-      className="hidden h-8 w-64 items-center gap-2 rounded-md border bg-card px-2.5 text-sm text-muted-foreground shadow-xs hover:bg-accent md:flex"
+      className={cn(
+        "hidden h-8 items-center gap-2 rounded-md border bg-card px-2.5 text-sm text-muted-foreground shadow-xs hover:bg-accent md:flex",
+        compact ? "w-44" : "w-64",
+      )}
       aria-label="Search (Ctrl+K)"
     >
       <Search className="size-4" />
-      <span className="flex-1 text-left">Search catalog…</span>
+      <span className="flex-1 truncate whitespace-nowrap text-left">{compact ? "Search…" : "Search catalog…"}</span>
       <kbd className="rounded border px-1.5 text-[10px]">{mac ? "⌘" : "Ctrl"} K</kbd>
     </button>
   );
@@ -346,6 +374,13 @@ export function AppShell({
 }) {
   const [open, setOpen] = useState(false);
   const [palette, setPalette] = useState(false);
+  const [assistant, setAssistant] = useState(() => {
+    try {
+      return localStorage.getItem(ASSISTANT_OPEN_KEY) === "1";
+    } catch {
+      return false;
+    }
+  });
   const domains = useDomains();
   const domain = routeDomain(route) ?? domains.data?.[0]?.domain ?? null;
 
@@ -355,10 +390,22 @@ export function AppShell({
         e.preventDefault();
         setPalette((p) => !p);
       }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "i") {
+        e.preventDefault();
+        setAssistant((a) => !a);
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(ASSISTANT_OPEN_KEY, assistant ? "1" : "0");
+    } catch {
+      /* storage blocked */
+    }
+  }, [assistant]);
 
   return (
     <div className="min-h-screen bg-background">
@@ -377,7 +424,8 @@ export function AppShell({
         </div>
       )}
       <CommandPalette open={palette} onClose={() => setPalette(false)} domain={domain} />
-      <div className="lg:pl-64">
+      <AssistantPanel open={assistant} onClose={() => setAssistant(false)} context={routeContext(route)} />
+      <div className={cn("lg:pl-64 transition-[padding] duration-200", assistant && "xl:pr-[420px]")}>
         <header className="sticky top-0 z-20 flex h-14 items-center gap-3 border-b bg-background/85 px-4 backdrop-blur sm:px-6">
           <Button variant="ghost" size="icon" className="lg:hidden" onClick={() => setOpen(true)} aria-label="Open menu">
             <Menu />
@@ -396,11 +444,12 @@ export function AppShell({
               </span>
             ))}
           </nav>
-          <SearchButton onOpen={() => setPalette(true)} />
+          <SearchButton onOpen={() => setPalette(true)} compact={assistant} />
           <Button variant="ghost" size="icon" className="md:hidden" onClick={() => setPalette(true)} aria-label="Search">
             <Search />
           </Button>
-          <AiStatusPill className="hidden sm:inline-flex" />
+          <AskButton open={assistant} onToggle={() => setAssistant((a) => !a)} />
+          {!assistant && <AiStatusPill className="hidden md:inline-flex" />}
           <ThemeMenu />
           <UserMenu />
         </header>
