@@ -95,6 +95,17 @@ def test_crlf_checkout_of_an_lf_file_fails_line_endings():
     status, details = verify.line_endings_from(listing)
     assert status == verify.FAIL
     assert "checked out with CRLF" in details[0]
+    assert "`git checkout -- scripts/scrub_check.py`" in details[0]
+
+
+def test_several_crlf_checkouts_give_one_fix_command():
+    listing = (
+        "i/lf    w/crlf  attr/text eol=lf      \tdocker-compose.yml\n"
+        "i/lf    w/crlf  attr/text eol=lf      \tskills/a/SKILL.md\n"
+    )
+    status, details = verify.line_endings_from(listing)
+    assert status == verify.FAIL and len(details) == 1
+    assert "`git checkout -- docker-compose.yml skills/a/SKILL.md`" in details[0]
 
 
 def test_crlf_checkout_is_fine_where_attributes_ask_for_it():

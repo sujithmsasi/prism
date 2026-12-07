@@ -85,7 +85,7 @@ def vitest_counts(output: str) -> dict[str, int]:
 def line_endings_from(listing: str) -> tuple[str, list[str]]:
     """Read `git ls-files --eol`: nothing may be stored with CRLF, and a file whose attributes say eol=lf must not
     be checked out with CRLF (that is what broke shell scripts on Windows)."""
-    problems = []
+    problems, stale = [], []
     for line in listing.splitlines():
         if "\t" not in line:
             continue
@@ -96,8 +96,13 @@ def line_endings_from(listing: str) -> tuple[str, list[str]]:
         if index in ("i/crlf", "i/mixed"):
             problems.append(f"{path} is stored with CRLF (index {index})")
         elif work in ("w/crlf", "w/mixed") and "eol=lf" in attrs:
-            problems.append(f"{path} is checked out with CRLF though .gitattributes asks for LF: "
-                            "run `git add --renormalize .` or check the file out again")
+            stale.append(path)
+    if stale:
+        # The repo is fine (stored as LF); this clone wrote these files before .gitattributes asked for LF.
+        # git only rewrites a file it thinks changed, so delete them and check them out again.
+        names = " ".join(stale)
+        problems.append(f"checked out with CRLF though .gitattributes asks for LF: {names}. Fix this clone: "
+                        f"delete them, then run `git checkout -- {names}`")
     return (FAIL if problems else PASS), problems
 
 
