@@ -9,7 +9,7 @@ import { cn } from "@/lib/utils";
 import { initials, ROLE_LABEL, useAuthConfig, workspaceApi, type User } from "@/workspace";
 
 const FEATURES = [
-  { icon: Workflow, title: "One spec per source object", text: "Ingestion, tests and loading from landing to base, all from one reviewed YAML spec." },
+  { icon: Workflow, title: "One spec per source object", text: "Ingestion, tests and loading from landing to the datalake, then base and master as models, all from reviewed YAML specs." },
   { icon: ShieldCheck, title: "Checked before the lake", text: "Schema changes and failed tests stop a batch at staging, with a clear decision to make." },
   { icon: Sparkles, title: "AI drafts, people approve", text: "An agent drafts specs and rules from a sample; nothing runs until a person publishes it." },
 ];
@@ -93,7 +93,7 @@ export function LoginPage() {
           </ul>
         </div>
         <div className="relative mt-12 flex items-center gap-2 text-xs text-white/60">
-          <Boxes className="size-3.5" /> Landing → staging → datalake → base, on Iceberg
+          <Boxes className="size-3.5" /> {BRAND.flow}
         </div>
       </aside>
 
