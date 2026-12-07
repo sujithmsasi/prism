@@ -30,7 +30,7 @@ RESULT: PASS (3 not observed)
 ```
 
 ## make verify on Windows
-The person's Windows clone, `python scripts/verify.py` (exit code 0). The header says "uncommitted changes": that clone had a local change outside this branch's files.
+The person's Windows clone, `python scripts/verify.py` (exit code 0). The header says "uncommitted changes": that clone had local changes, not looked at here.
 ```
 PRISM verify summary: commit fc5f241 + uncommitted changes, Windows 11, Python 3.12.3, Node v22.16.0
 ========================================================================
@@ -57,7 +57,7 @@ RESULT: PASS (2 not observed)
 | A3 | PASS | `tests/test_scrub_check.py::test_committed_env_anywhere_fails` passes in the run above |
 | A4 | PASS | `tests/test_verify.py::test_a_required_check_not_observed_is_never_a_pass`; also seen: `--skip-web` with a deliberately broken test gave `RESULT: FAIL`, exit 1, with both web checks NOT OBSERVED |
 | A5 | PASS | `tests/test_sdlc_kit.py::test_repo_map_names_every_module` passes; its failure message names the missing module |
-| A6 | PASS | Third Windows run, commit `fc5f241`: `RESULT: PASS (2 not observed)`, summary below. Earlier runs: `f6744c6` FAIL (13 tests, 4 CRLF files in that clone), `43f847f` FAIL (16 UI tests past the 5 s timeout on a slow machine); fixes in `f11b1b3` to `977bbb5` |
+| A6 | PASS | Third Windows run, commit `fc5f241`: `RESULT: PASS (2 not observed)`, summary above. Earlier runs: `f6744c6` FAIL (13 tests, 4 CRLF files in that clone), `43f847f` FAIL (16 UI tests past the 5 s timeout on a slow machine); fixes in `f11b1b3` to `977bbb5` |
 
 ## Also seen
 - `make scrub` without `.scrub-patterns` exits non-zero with "Scrub check FAILED: personal patterns".
