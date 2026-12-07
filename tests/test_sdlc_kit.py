@@ -121,3 +121,16 @@ def test_makefile_has_verify():
     text = (REPO / "Makefile").read_text(encoding="utf-8")
     assert re.search(r"^verify:", text, re.M)
     assert "scripts/verify.py" in text
+
+
+def test_vitest_timeouts_allow_slow_windows_machines():
+    """A Windows laptop ran the UI tests about 30 times slower than Linux: 16 flows passed but went past
+    Vitest's 5 s default (the slowest took 21 s). The limits must leave room for that."""
+    config = (REPO / "web" / "vite.config.ts").read_text(encoding="utf-8")
+    match = re.search(r"testTimeout:\s*([\d_]+)", config)
+    assert match and int(match.group(1).replace("_", "")) >= 30_000
+    assert re.search(r"hookTimeout:\s*([\d_]+)", config)
+    setup = (REPO / "web" / "src" / "test-setup.ts").read_text(encoding="utf-8")
+    match = re.search(r"asyncUtilTimeout:\s*([\d_]+)", setup)
+    assert match and int(match.group(1).replace("_", "")) >= 5_000
+    assert "src/test-setup.ts" in config
