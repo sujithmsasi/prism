@@ -42,6 +42,8 @@ class RunResult:
     etl_business_date: str | None = None  # the business date this run loaded (run control, D58)
     engine: str = ""  # the engine that loaded it: local_iceberg or spark_iceberg (D64)
     run_type: str = ""  # manual, reprocess or backfill (run control, D64)
+    layout_version: int | None = None  # the earlier published spec version whose columns the file has (D106)
+    blank_columns: list[str] = field(default_factory=list)  # spec columns the file lacked, loaded blank (D106)
 
     @property
     def ok(self) -> bool:
@@ -67,14 +69,48 @@ def make_batch_id(spec: ObjectSpec, file_hash: str, now: datetime) -> str:
     return f"{spec.table_name}_{now.strftime('%Y%m%dT%H%M%S%fZ')}_{file_hash[:8]}"
 
 
+def blank_problem(spec: ObjectSpec, missing: list[str]) -> str | None:
+    """Why the columns a file lacks cannot load blank: a required or key column (D106). None when they can."""
+    by_source = {c.source: c for c in spec.columns}
+    cols = [by_source[m] for m in missing if m in by_source]
+    key = [c.name for c in cols if c.name in spec.key]
+    required = [c.name for c in cols if c.required and c.name not in spec.key]
+    parts = []
+    if key:
+        parts.append(f"key column{'s' if len(key) > 1 else ''} {', '.join(key)}")
+    if required:
+        parts.append(f"required column{'s' if len(required) > 1 else ''} {', '.join(required)}")
+    if not parts:
+        return None
+    return (f"the file lacks the {' and the '.join(parts)}, which cannot be blank; ask the source for the "
+            "column, or change the spec so it no longer expects it")
+
+
+def earlier_layout(settings: Settings, spec: ObjectSpec, header: list[str]) -> int | None:
+    """The newest earlier published version of the spec whose source columns are exactly the file's (D106)."""
+    try:
+        from prism.core.catalog import earlier_layouts
+
+        layouts = earlier_layouts(settings, spec)
+    except Exception:  # noqa: BLE001 - an object outside the catalog (tests, ad hoc specs) has no history
+        return None
+    columns = set(header)
+    return next((v for v, sources in sorted(layouts, reverse=True) if sources == columns), None)
+
+
 def run_file(settings: Settings, spec: ObjectSpec, path: str | Path, engine, *, force: bool = False,
              now: datetime | None = None, business_date: date | None = None,
-             part: tuple[int, int] | None = None, keys_seen: set[str] | None = None) -> RunResult:
+             part: tuple[int, int] | None = None, keys_seen: set[str] | None = None,
+             accept_missing: bool = False) -> RunResult:
     """Load one landed file. business_date is the run's etl_business_date (default: today in UTC); it is
     written on every row and can drive record_effective_date (datalake.effective_date business_date).
 
     part (n, total) marks one part of a chunked extract (D69): checks that read the whole base table run only on
-    the last part. keys_seen, when given, collects the key hash of every row loaded."""
+    the last part. keys_seen, when given, collects the key hash of every row loaded.
+
+    A file whose columns are those of an earlier published version loads with the later columns blank, when
+    none of them is required or in the key (D106). accept_missing loads any file that only lacks such columns:
+    the person chose Load with blanks on its schema change flag."""
     last_part = part is None or part[0] >= part[1]
     path = Path(path)
     now = now or datetime.now(timezone.utc)
@@ -126,12 +162,22 @@ def run_file(settings: Settings, spec: ObjectSpec, path: str | Path, engine, *, 
 
     # Schema-change check, before anything reaches the lake
     change = read.schema_change
-    if change.breaking:
+    blanks_ok = bool(change.missing) and not change.added and blank_problem(spec, change.missing) is None
+    layout = earlier_layout(settings, spec, read.header) if blanks_ok else None
+    if blanks_ok and (layout is not None or accept_missing):
+        # Not drift: a layout the spec had before, or a file the person accepted with blanks (D106)
+        by_source = {c.source: c.name for c in spec.columns}
+        result.layout_version = layout
+        result.blank_columns = [by_source[m] for m in change.missing]
+        why = f"the file has the columns of spec version {layout}" if layout is not None else \
+            "Load with blanks was chosen for this file"
+        log(f"Landing: {why}; {', '.join(result.blank_columns)} load blank")
+    elif change.breaking:
         result.schema_change = asdict(change)
         ledger.record_schema_event({
             "object": spec.object, "file": path.name, "batch_id": batch_id, "time": now.isoformat(),
             "added": change.added, "missing": change.missing, "decision": "pending",
-            "policy": spec.schema_change,
+            "policy": spec.schema_change, "engine": result.engine,
         })
         if spec.schema_change == "stop_and_flag" or change.missing:
             return finish(SCHEMA_CHANGE, f"schema change: {change.summary()}; load stopped before staging")
@@ -214,14 +260,30 @@ def run_file(settings: Settings, spec: ObjectSpec, path: str | Path, engine, *, 
             return finish(FAILED, "loaded, but base tests or reconciliation failed")
         ledger.mark_loaded(ledger_table, file_hash, {"batch_id": batch_id, "file": path.name, "time": now.isoformat(),
                                                         "spec_version": spec.spec_version})
+        blanks = _resolve_blank_load(ledger, spec, result)
         if result.reprocessed_from:
             return finish(SUCCEEDED, f"reprocessed with spec version {spec.spec_version} and reconciled "
-                                     f"(first loaded in batch {result.reprocessed_from})")
-        return finish(SUCCEEDED, "loaded and reconciled")
+                                     f"(first loaded in batch {result.reprocessed_from}){blanks}")
+        return finish(SUCCEEDED, f"loaded and reconciled{blanks}")
     except Exception as exc:  # noqa: BLE001 - recorded in the ledger and shown in the UI
         kind = "not supported yet" if isinstance(exc, NotImplementedError) else "failed"
         log(f"{type(exc).__name__}: {exc}", "error")
         return finish(FAILED, f"load {kind}: {exc}")
+
+
+def _resolve_blank_load(ledger: Ledger, spec: ObjectSpec, result: RunResult) -> str:
+    """After a load with blank columns: close the file's pending flags and say what loaded blank (D106)."""
+    if not result.blank_columns:
+        return ""
+    for e in ledger.schema_events():
+        if e.get("object") == spec.object and e.get("file") == result.file and e.get("decision") == "pending" \
+                and not e.get("added"):
+            ledger.update_schema_event(e["batch_id"], decision="loaded_with_blanks",
+                                       resolved_in_batch=result.batch_id)
+    cols = ", ".join(result.blank_columns)
+    if result.layout_version is not None:
+        return f"; the file is in the layout of spec version {result.layout_version}, so {cols} loaded blank"
+    return f"; loaded with {cols} blank (Load with blanks)"
 
 
 def _log_checks(title: str, checks: list[CheckResult]) -> None:

@@ -285,6 +285,10 @@ export interface Run extends RunBrief {
   /** Set when the file was loaded before and this run reprocessed it (D44). */
   reprocessed_from?: string | null;
   schema_change: { added: string[]; missing: string[]; reordered: boolean } | null;
+  /** The earlier published spec version whose columns the file had (D106). */
+  layout_version?: number | null;
+  /** Spec columns the file lacked, loaded blank (D106). */
+  blank_columns?: string[];
 }
 
 export interface Column {
@@ -465,6 +469,11 @@ export interface SchemaEvent {
   missing: string[];
   decision: string;
   policy: string;
+  /** What the flag offers while pending (D106): a draft for new columns, Load with blanks, Dismiss. */
+  actions?: { review: boolean; load_with_blanks: boolean; dismiss: boolean };
+  /** Why Load with blanks is not offered (a key or required column, the file left landing). */
+  actions_note?: string;
+  resolved_in_batch?: string;
 }
 
 export interface DataPreview {
@@ -1261,6 +1270,10 @@ export const api = {
       body: JSON.stringify({ new_name: newName }),
     }),
   schemaEvents: (domain: string, name: string) => request<SchemaEvent[]>(`${obj(domain, name)}/schema-events`),
+  loadWithBlanks: (domain: string, name: string, batchId: string) =>
+    request<Run>(`${obj(domain, name)}/schema-events/${batchId}/load-with-blanks`, { method: "POST" }),
+  dismissSchemaEvent: (domain: string, name: string, batchId: string) =>
+    request<SchemaEvent>(`${obj(domain, name)}/schema-events/${batchId}/dismiss`, { method: "POST" }),
   schemaEventDraft: (domain: string, name: string, batchId: string) =>
     request<{ spec: ObjectSpec; event: SchemaEvent }>(`${obj(domain, name)}/schema-events/${batchId}/draft`),
   data: (domain: string, name: string, layer: string, engine = "local") =>

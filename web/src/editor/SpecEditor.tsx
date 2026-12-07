@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { AlertTriangle, ArrowDown, ArrowUp, Check, CheckCircle2, FileCode2, GitCompare, KeyRound, Pencil, Play, Plus, Rocket, Save, ShieldCheck, Sparkles, Trash2, XCircle } from "lucide-react";
+import { AlertTriangle, ArrowDown, ArrowUp, Check, CheckCircle2, FileCode2, GitCompare, Info, KeyRound, Pencil, Play, Plus, Rocket, Save, ShieldCheck, Sparkles, Trash2, XCircle } from "lucide-react";
 import { api, type AiDraftInfo, type Draft, type DraftStatus, type FieldError, type ObjectSpec, type RenameCheck, type SchemaEvent, type SpecPreview } from "@/api";
 import { Callout, ErrorState, Mono, PageHeader, PageSkeleton } from "@/components/page";
 import { RenameObject } from "@/components/RenameObject";
@@ -285,7 +285,17 @@ export function SpecEditor({ domain, object, event }: Props) {
         </Callout>
       )}
 
-      {fromEvent && !isPublished && (
+      {record.status === "draft" && !dirty && !isNewObject && changeKind === "none" && preview && (
+        <NoChangeNotice
+          version={record.base_version}
+          event={fromEvent}
+          busy={busy !== null}
+          onDiscard={discard}
+          eventsHref={href.object(domain, object, "alerts")}
+        />
+      )}
+
+      {fromEvent && fromEvent.added.length > 0 && !isPublished && (
         <Callout tone="warn" icon={<AlertTriangle />} title={`Draft started from the schema change in ${fromEvent.file}`}>
           The new column{fromEvent.added.length > 1 ? "s were" : " was"} added as optional text (highlighted below). Adjust the
           name, type and description, then save, approve and publish.
@@ -967,5 +977,42 @@ function Field({ label, errors, className, children }: { label: string; errors: 
         <span key={e.msg} className="text-xs text-danger">{e.msg}</span>
       ))}
     </label>
+  );
+}
+
+/** A draft equal to the live spec has nothing to approve: say why and offer to discard it (D106). */
+export function NoChangeNotice({
+  version,
+  event,
+  busy,
+  onDiscard,
+  eventsHref,
+}: {
+  version: number | null;
+  event: SchemaEvent | null;
+  busy: boolean;
+  onDiscard: () => void;
+  eventsHref: string;
+}) {
+  const missingOnly = event !== null && event.added.length === 0;
+  const action = (
+    <Button variant="outline" onClick={onDiscard} disabled={busy}>
+      <Trash2 /> Discard draft
+    </Button>
+  );
+  if (missingOnly) {
+    return (
+      <Callout tone="info" icon={<Info />} title={`Nothing to change for ${event.file}`} action={action}>
+        The file is missing {event.missing.map((m) => `"${m}"`).join(", ")} rather than adding columns, so the spec has
+        nothing to approve. Discard this draft, then use Load with blanks or Dismiss on the object's{" "}
+        <a href={eventsHref}>Schema changes</a> tab.
+      </Callout>
+    );
+  }
+  return (
+    <Callout tone="info" icon={<Info />} title={`No changes from version ${version ?? "live"}`} action={action}>
+      This draft is the same as the live spec, so there is nothing to approve. Change a field to edit the spec, or
+      discard the draft.
+    </Callout>
   );
 }
