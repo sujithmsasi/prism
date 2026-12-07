@@ -698,7 +698,7 @@ def test_buildspec_runs_against_a_fake_aws(settings, tmp_path):
     for f in bundle.files:
         target = tmp_path / "repo" / f.path
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(f.content)
+        target.write_text(f.content, encoding="utf-8", newline="\n")  # as GitHub stores it, on Windows too
     params = tmp_path / "repo" / "prism/deploy/parameters.json"
     values = json.loads(params.read_text())
     values["Parameters"].update(Environment="preprod", JobRoleArn="role", DomainArtifactUri="uri", WarehouseUri="wh")
@@ -758,7 +758,7 @@ def _write_repo(bundle, root):
     for f in bundle.files:
         target = root / f.path
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(f.content)
+        target.write_text(f.content, encoding="utf-8", newline="\n")  # as GitHub stores it, on Windows too
 
 
 def _run_checks(repo_dir, tmp_path, extra_path=None):
@@ -774,6 +774,19 @@ def _run_checks(repo_dir, tmp_path, extra_path=None):
                           cwd=repo_dir, env=env, capture_output=True, text=True)
     events = [json.loads(line) for line in evidence.read_text().splitlines()]
     return proc, {e["check"]["name"]: e for e in events}
+
+
+def test_check_script_says_when_only_line_endings_differ(settings, tmp_path):
+    """A Windows checkout with CRLF line endings changes the spec's bytes; the digest still fails (LUMEN checks
+    the same bytes), but the reason says it is the line endings, not an edit."""
+    repo_dir = tmp_path / "repo"
+    _write_repo(_bundle(settings), repo_dir)
+    spec = repo_dir / "prism/specs/adyen/adyen_settlement_detail.yaml"
+    spec.write_bytes(spec.read_bytes().replace(b"\n", b"\r\n"))
+    proc, events = _run_checks(repo_dir, tmp_path)
+    assert proc.returncode == 1
+    reason = events["spec_digest"]["check"]["reason"]
+    assert "CRLF" in reason and "edited outside PRISM" not in reason
 
 
 def test_check_script_passes_on_a_published_bundle_and_writes_iris_evidence(settings, tmp_path):

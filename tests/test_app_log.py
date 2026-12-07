@@ -47,6 +47,14 @@ def test_redact_masks_secret_shapes(text, hidden):
     assert hidden not in out and "***" in out
 
 
+def test_redact_masks_key_value_secrets_when_an_env_secret_is_a_common_word(monkeypatch):
+    """Seen on a Windows laptop: an env var such as X_PASSWORD=password was masked first, which hid the key
+    `password=` and left its value in the log."""
+    monkeypatch.setenv("PRISM_TEST_PASSWORD", "password")
+    out = app_log.redact("jdbc url ...;password=hunter22;encrypt=true")
+    assert "hunter22" not in out and "***" in out
+
+
 def test_redact_masks_registered_and_env_secrets(monkeypatch):
     app_log.register_secret("plain-looking-value-123")
     monkeypatch.setenv("SOME_SERVICE_PASSWORD", "correct-horse-battery")

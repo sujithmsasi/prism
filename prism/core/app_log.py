@@ -79,13 +79,15 @@ def _env_secrets() -> list[str]:
 def redact(text: str) -> str:
     if not text:
         return text
+    # Shapes first: an exact value that is also a common word (an env var X_PASSWORD=password) would otherwise
+    # mask the key in `password=...` and leave the value behind.
+    for pattern, repl in _PATTERNS:
+        text = pattern.sub(repl, text)
     with _secrets_lock:
         known = set(_secrets)
     for value in sorted(known.union(_env_secrets()), key=len, reverse=True):
         if value in text:
             text = text.replace(value, "***")
-    for pattern, repl in _PATTERNS:
-        text = pattern.sub(repl, text)
     return text
 
 

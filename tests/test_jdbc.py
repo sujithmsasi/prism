@@ -39,7 +39,7 @@ def test_url_parsing_and_safe_label(tmp_path):
     driver, target = split_url("sqlite:///data/x.db")
     assert driver.path(target, tmp_path) == tmp_path / "data" / "x.db"
     driver, target = split_url("sqlite:////abs/x.db")
-    assert driver.path(target, tmp_path) == Path("/abs/x.db")
+    assert driver.path(target, tmp_path) == tmp_path / "/abs/x.db"  # /abs/x.db; on Windows, on tmp_path's drive
     with pytest.raises(DbConnectionError, match="no driver"):
         split_url("informix://host")
     with pytest.raises(DbConnectionError, match="starts with a driver"):

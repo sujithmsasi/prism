@@ -1,0 +1,105 @@
+# PRISM repo map
+
+Checked against `feature/prism-demo` at `7f2c967` (2026-12-07). Refresh with the comprehend skill before each cycle.
+
+PRISM is a pipeline studio: people onboard source objects and design models from a React UI; one YAML spec per
+object drives landing -> staging -> datalake (SCD2), model specs build base and master, and PRISM publishes specs
+to domain repositories as pull requests. It runs locally on PyIceberg (default), Spark or DuckDB (models). LUMEN
+runs the jobs in AWS and IRIS gates releases; both are separate repositories.
+
+## Layout
+| Path | What is there |
+|---|---|
+| `prism/core/` | All logic: specs, lifecycle, catalog, pipeline, models, publish, assistant, settings |
+| `prism/engine/` | Engines behind one interface: local PyIceberg, Spark |
+| `prism/connectors/` | `file_csv` (land, read, hash, schema change) and `jdbc` (drivers, vendors, extract) |
+| `prism/api/app.py` | FastAPI routes (thin, ~1,100 lines); serves `web/dist` |
+| `prism/cli.py` | `python -m prism ...`: validate, fmt, schema, generate, land, run, show, demo, engines, runs, serve |
+| `prism/mcp/`, `prism/agents/onboard/` | Placeholders for the MCP server and agent; empty today |
+| `web/src/` | React app: `pages/` (one file per screen), `editor/` (spec editor), `assistant/`, `components/`, `api.ts` |
+| `specs/finance_accounting/` | `_domain.yaml`, objects per system (`adyen`, `aps`, `bank_gateway`, `fin`, `treasury`), `models/` |
+| `data/synthetic/` | Generators: `catalog_seed` (seeded specs), `generate` (Adyen), `qlik_cdc`, `dms_cdc`, `sample_db`, `payouts` |
+| `skills/` | Runtime skills the AI drafter and assistant read (Adyen report, file CSV, platform standards) |
+| `prism/core/model_skills/` | Modelling agent skills (latest record, conform and join, reconcile, golden record) |
+| `.claude/skills/`, `.claude/agents/` | Development standards, reviewer and verifier (D105) |
+| `design/`, `analysis/` | Change folders and templates; this map |
+| `docs/` | Plan, decisions, design pages per topic |
+| `scripts/` | `verify.py` (make verify), `scrub_check.py` (make scrub), Spark setup for Windows |
+| `tools/hadoop/bin/` | winutils.exe and hadoop.dll for Spark on Windows (D68) |
+| `tests/` | pytest, one file per area; Spark tests marked `spark` and skipped without Java |
+
+Local state, all gitignored: `landing/`, `warehouse/` (Iceberg tables, SQLite catalog, `_prism/` local stores),
+`logs/`, `config.yaml`, `.env`, `settings.local.yaml`.
+
+## Main flows
+1. **Onboard an object** (D28, D29, D53, D71). `OnboardWizard.tsx` -> source type first (`source_types`) ->
+   sample upload and profile (`onboard`) -> rule draft, optionally improved by AI (`ai_draft`, `llm`) -> draft in
+   the local store (`lifecycle`) -> spec editor (`SpecEditor.tsx`) -> approve and publish (`catalog`,
+   `lifecycle`). Ends at the datalake; `base.enabled` is false for new objects.
+2. **Run a file** (D19, D21, D56, D58). Run now -> `catalog.run_object` -> `file_csv.connector.land_file` ->
+   `pipeline.run_file`: header compare (schema event and stop), `staging` types rows and computes the null-safe
+   key, `checks` and `rules` run, the engine merges the datalake as SCD2, optional base, reconciliation ->
+   `ledger`, `run_control`, `run_log`, `activity`.
+3. **Database source** (D49, D55, D69). `DatabaseSource.tsx` -> `jdbc_source` lists and imports tables as drafts
+   -> `connectors/jdbc/extract` streams a table to landing CSV parts -> flow 2. Connection URLs come from env vars
+   (`local_systems`), never specs.
+4. **CDC files** (D61, D97, D98). Qlik and AWS DMS change files are file objects with an op column and a CDC tool
+   on the system method (`system_methods`, `catalog.cdc_tool`); flow 2 applies inserts, updates and deletes.
+5. **Models** (D50 to D54, D94). `ModelsPage.tsx`, `ModelDesigner.tsx` -> `model_spec`, `modelling` (preview and
+   run on DuckDB, or Spark), `model_agent` with `model_skills/`; `sample_data` seeds rows when an input has none.
+6. **Publish to domain repo** (D86, D87, D90, D96). Object page -> `domain_publish.preview` and
+   `open_pull_request` -> `job_bundle` renders spec, job config pinned to LUMEN (`lumen_pins`), CloudFormation,
+   CodePipeline files and the PR check (`domain_repo_files/prism_check.py`) -> `github_client` writes a branch and
+   PR. Repo links live on the domain (`repo_link`, `domain_repos`). PRISM never deploys; IRIS gates releases.
+7. **Run groups** (D80, D91, D92). `RunGroupEditor.tsx` -> `run_group_spec`, `run_groups.run_group` runs members
+   locally; publish writes one group job config.
+8. **Assistant and query** (D100, D102). `AssistantPanel.tsx` -> `assistant` (read-only tools, proposals become
+   drafts on click); `QueryPage.tsx` -> `query` (one SELECT in DuckDB over copied tables).
+9. **Domains, systems, navigation** (D42, D46, D57, D76, D104). `domains`, `domain_store`, `local_systems`,
+   `system_methods`, `local_overrides` (workspace-only changes to seeded content), `navigation` (sidebar, search).
+10. **Settings and sign-in** (D40, D47, D89). `settings_store` (LLM connection, writes `settings.local.yaml` and
+    `.env`), `aws_profiles` (reads AWS SSO profiles), `auth` (demo sign-in only), `app_log` (masked log + page).
+
+## Modules
+Core (`prism/core/`):
+- Specs: `spec` (Pydantic object and domain specs, method-word check), `spec_io` (YAML load, canonical writer),
+  `types` (parse and Arrow types), `config` (settings, landing and SCD2 names from config).
+- Lifecycle and catalog: `lifecycle` (draft, approve, publish), `catalog` (the facade front ends call: domains,
+  objects, runs, drafts, rename, delete, reset), `navigation`, `activity`.
+- Domains and systems: `domains`, `domain_store`, `local_systems`, `system_methods`, `system_renames` (one-time
+  local migration, D57), `local_overrides`.
+- Onboarding: `onboard`, `source_types`, `ai_draft`, `llm`, `jdbc_source`.
+- Running: `pipeline`, `staging`, `checks`, `rules`, `ledger`, `run_control`, `run_log`, `run_groups`,
+  `run_group_spec`.
+- Models: `model_spec`, `modelling`, `model_agent`, `sample_data`.
+- Publish: `domain_publish`, `job_bundle`, `github_client`, `domain_repos`, `repo_link`, `lumen_pins`,
+  `domain_repo_files/prism_check.py` (copied into domain repos).
+- Assistant and data: `assistant`, `query`.
+- Platform: `settings_store`, `aws_profiles`, `auth`, `app_log`.
+
+Engines (`prism/engine/`): `base` (interface), `local_iceberg` (PyIceberg + SQLite catalog, default),
+`spark_iceberg` (PySpark 4.1 MERGE INTO, run control tables).
+
+Connectors (`prism/connectors/`): `file_csv/connector`; `jdbc/drivers`, `jdbc/vendors` (SQL Server, Oracle,
+PostgreSQL, MySQL, Teradata, SQLite), `jdbc/extract`.
+
+## Risky areas
+- **`catalog.py` (~1,000 lines) and `api/app.py` (~1,100 lines).** Every front end goes through them. Keep routes
+  thin; new behaviour goes in a focused core module with its own tests.
+- **`engine/spark_iceberg.py` (~1,400 lines).** Its tests are skipped without PySpark and Java, so in the cloud and
+  on most laptops they are NOT OBSERVED. SCD2 changes must land in both engines and be run on Spark once.
+- **SCD2 and reconciliation** (`local_iceberg`, `spark_iceberg`, `pipeline`). Silent data errors: duplicate
+  current rows, unclosed keys on full extracts, reprocessing that adds versions.
+- **Writes outside the warehouse.** `github_client`/`domain_publish` write to real repositories with a token;
+  `settings_store` writes keys into `.env`; `local_overrides`, `system_renames` and rename/delete in `catalog`
+  move local data. Test with `tmp_path` and fakes only.
+- **Safety guards.** `query` (must stay one read-only SELECT), `rules` (expression language, no eval), `app_log`
+  (secret masking), `auth` (demo only, not a security boundary).
+- **Contracts with other repos.** `job_bundle` output, `prism_check.py` and the LUMEN capability manifest are read
+  by domain repos and LUMEN; a change there needs a decision and a LUMEN note.
+- **Standards drift.** `skills/platform-standards/SKILL.md` still names `effective_from`, `effective_to`,
+  `is_current` (replaced by D58), and CLAUDE.md's engine line still names Spark Declarative Pipelines while D63
+  and D64 chose PRISM's own MERGE runner. Both feed people or the AI drafter; fix in their own slice.
+- **Windows.** Development laptops run Windows, some without admin rights and on Python 3.14 (D67, D88). Shell scripts and
+  `make` may be missing there; use `python scripts/verify.py`. Line endings are LF by `.gitattributes`, except
+  `.ps1` and `.bat`.
