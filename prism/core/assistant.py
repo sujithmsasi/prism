@@ -30,6 +30,7 @@ from prism.core import activity, app_log, auth, catalog, lifecycle, modelling, n
 from prism.core import llm as llm_mod
 from prism.core.config import Settings
 from prism.core.spec_io import dump_object_spec
+from prism.core.system_methods import method_key
 
 _log = logging.getLogger("prism.assistant")
 
@@ -479,7 +480,8 @@ class _Session:
 
     def t_list_domains(self) -> Any:
         return [{"domain": d["domain"], "owner": d.get("owner"), "description": d.get("description"),
-                 "systems": [{"name": s["name"], "connector": s["connector"], "cdc_tool": s.get("cdc_tool")}
+                 "systems": [{"name": s["name"], "methods": [method_key(m["connector"], m.get("cdc_tool"))
+                                                             for m in s["methods"]]}
                              for s in d["source_systems"]],
                  "objects": d.get("objects", [])}
                 for d in catalog.list_domains(self.settings)]

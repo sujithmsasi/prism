@@ -15,7 +15,7 @@ import {
 } from "lucide-react";
 import type { AttentionItem, DomainPage } from "@/api";
 import { hitToItem } from "@/components/CommandPalette";
-import { ConnectorIcon, HEALTH, HealthDot, RUNNABLE_CONNECTORS, connectorLabel } from "@/components/health";
+import { HEALTH, HealthDot, SystemIcon, anyRunnable, methodLabel } from "@/components/health";
 import { ErrorState, Meta, Mono, PageHeader, PageSkeleton, StatCard } from "@/components/page";
 import { RunStatusBadge } from "@/components/status";
 import { Badge } from "@/components/ui/badge";
@@ -35,7 +35,7 @@ export function SystemsTable({ domain, systems }: { domain: string; systems: Dom
       <TableHeader>
         <TableRow className="hover:bg-transparent">
           <TableHead>Source system</TableHead>
-          <TableHead>Connector</TableHead>
+          <TableHead>Methods</TableHead>
           <TableHead className="text-right">Objects</TableHead>
           <TableHead>Last run</TableHead>
           <TableHead>Health</TableHead>
@@ -47,13 +47,17 @@ export function SystemsTable({ domain, systems }: { domain: string; systems: Dom
           <TableRow key={s.name} className="cursor-pointer" onClick={() => (window.location.hash = href.system(domain, s.name))}>
             <TableCell className="max-w-64">
               <a href={href.system(domain, s.name)} className="flex items-center gap-2 font-mono text-[13px] font-medium text-foreground hover:text-primary">
-                <ConnectorIcon connector={s.connector} className="text-muted-foreground" />
+                <SystemIcon methods={s.methods} className="text-muted-foreground" />
                 {s.name}
               </a>
               {s.description && <div className="mt-0.5 line-clamp-1 text-xs text-muted-foreground">{s.description}</div>}
             </TableCell>
             <TableCell>
-              <Badge tone="info">{connectorLabel(s.connector, s.cdc_tool)}</Badge>
+              <div className="flex flex-wrap gap-1">
+                {s.methods.map((m) => (
+                  <Badge key={m.method} tone={m.configured ? "info" : "warn"}>{methodLabel(m)}</Badge>
+                ))}
+              </div>
             </TableCell>
             <TableCell className="text-right tabular-nums">{s.object_count}</TableCell>
             <TableCell>
@@ -63,7 +67,7 @@ export function SystemsTable({ domain, systems }: { domain: string; systems: Dom
                   <div className="mt-1 text-xs text-muted-foreground">{formatTime(s.last_run.finished)}</div>
                 </>
               ) : (
-                <span className="whitespace-nowrap text-xs text-muted-foreground">{RUNNABLE_CONNECTORS.includes(s.connector) ? "Never" : "Run not available yet"}</span>
+                <span className="whitespace-nowrap text-xs text-muted-foreground">{anyRunnable(s.methods) ? "Never" : "Run not available yet"}</span>
               )}
             </TableCell>
             <TableCell>

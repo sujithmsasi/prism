@@ -81,12 +81,14 @@ describe("DomainHome", () => {
       kpis: { objects: 35, healthy: 1, failed: 0, never_run: 34, schema_changes: 1, open_drafts: 0, base_rows: 40, datalake_rows: 1234 },
       systems: [
         {
-          name: "adyen", connector: "file_csv", landing_location: "landing/x/", description: "PSP reports", object_count: 1,
+          name: "adyen", description: "PSP reports", object_count: 1,
+          methods: [{ connector: "file_csv", landing_location: "landing/x/", method: "file_csv", object_count: 1, configured: true }],
           health: "schema_change", last_run: { batch_id: "b", file: "f.csv", status: "succeeded", message: "", started: "", finished: "", rows: {} },
           failed: 0, schema_changes: 1, open_drafts: 0, groups: [], freshness_tiers: ["end_of_day"],
         },
         {
-          name: "erp_core", connector: "jdbc", connection_ref: "PRISM_JDBC", description: null, object_count: 25,
+          name: "erp_core", description: null, object_count: 25,
+          methods: [{ connector: "jdbc", connection_ref: "PRISM_JDBC", method: "jdbc", object_count: 25, configured: true }],
           health: "never_run", last_run: null, failed: 0, schema_changes: 0, open_drafts: 0, groups: ["gl"], freshness_tiers: ["end_of_day"],
         },
       ],
@@ -136,7 +138,7 @@ describe("Onboarding stepper", () => {
     const { Stepper } = await import("../pages/OnboardWizard");
     const { container } = render(<Stepper at={1} />);
     expect(container.querySelectorAll("li")).toHaveLength(6);
-    expect(container.querySelector(".text-success")?.textContent).toContain("Source type");
+    expect(container.querySelector(".text-success")?.textContent).toContain("Ingestion method");
     expect(container.querySelector(".text-primary")?.textContent).toContain("Source details");
   });
 });

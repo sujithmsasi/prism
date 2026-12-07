@@ -82,7 +82,7 @@ describe("Connection details form", () => {
     await waitFor(() => expect(calls.some((c) => c.url.endsWith("/api/onboard/connector"))).toBe(true));
     expect(calls.find((c) => c.url.endsWith("/source-systems"))?.body).toEqual({ name: "payment_events", connector: "kafka", cdc_tool: null });
     expect(calls.find((c) => c.url.endsWith("/api/onboard/connector"))?.body).toEqual({
-      domain: "fin", system: "payment_events", object: "payment_event", source: { topic: "payments.v1" },
+      domain: "fin", system: "payment_events", object: "payment_event", source: { topic: "payments.v1", connector: "kafka" },
       columns: ["event_id", "amount"], key: [], sample_id: null,
     });
   });
@@ -94,7 +94,7 @@ describe("Connection details form", () => {
       calls.push({ url, body: init?.body ? JSON.parse(String(init.body)) : null });
       if (url.endsWith("/api/domains/fin")) {
         return new Response(JSON.stringify({ domain: "fin", owner: "o", objects: [],
-          source_systems: [{ name: "crm", connector: "salesforce", connection_ref: "PRISM_CRM_URL" }] }));
+          source_systems: [{ name: "crm", methods: [{ connector: "salesforce", connection_ref: "PRISM_CRM_URL" }] }] }));
       }
       return new Response(JSON.stringify({ id: "d1" }));
     });
@@ -115,7 +115,7 @@ describe("Connection details form", () => {
     await waitFor(() => expect(calls.some((c) => c.url.endsWith("/api/onboard/connector"))).toBe(true));
     expect(calls.some((c) => c.url.endsWith("/source-systems"))).toBe(false);
     expect((calls.find((c) => c.url.endsWith("/api/onboard/connector"))?.body as { source: unknown }).source).toEqual({
-      sobject: "Account", flow_name: "sf-account", api: "appflow",
+      sobject: "Account", flow_name: "sf-account", connector: "salesforce", api: "appflow",
     });
   });
 });
@@ -144,7 +144,7 @@ describe("JDBC on the source type step", () => {
   });
 
   it("links existing databases to their tables and offers the form on request", async () => {
-    mount([{ name: "erp_db", connector: "jdbc", connection_ref: "PRISM_ERP_DB_URL" }]);
+    mount([{ name: "erp_db", methods: [{ connector: "jdbc", connection_ref: "PRISM_ERP_DB_URL" }] }]);
     const link = (await screen.findByText("erp_db")).closest("a");
     expect(link?.getAttribute("href")).toBe("#/domains/fin/sources/erp_db/database");
     expect(screen.queryByText("Add a database source")).toBeNull();
@@ -160,7 +160,7 @@ describe("File onboarding into a new source system", () => {
       const url = String(input);
       if (url.endsWith("/source-systems")) {
         const body = JSON.parse(String(init?.body));
-        systems = [{ name: body.name, connector: body.connector, landing_location: `landing/fin/${body.name}/` }];
+        systems = [{ name: body.name, methods: [{ connector: body.connector, landing_location: `landing/fin/${body.name}/` }] }];
         return new Response(JSON.stringify(systems[0]));
       }
       if (url.endsWith("/api/domains/fin")) {
@@ -192,7 +192,7 @@ describe("AWS DMS connection details (D98)", () => {
       calls.push({ url, body: init?.body ? JSON.parse(String(init.body)) : null });
       if (url.endsWith("/api/domains/fin")) {
         return new Response(JSON.stringify({ domain: "fin", owner: "o", objects: [],
-          source_systems: [{ name: "treasury", connector: "cdc", cdc_tool: "aws_dms", landing_location: "landing/fin/treasury/" }] }));
+          source_systems: [{ name: "treasury", methods: [{ connector: "cdc", cdc_tool: "aws_dms", landing_location: "landing/fin/treasury/" }] }] }));
       }
       return new Response(JSON.stringify({ id: "d1" }));
     });
@@ -214,7 +214,7 @@ describe("AWS DMS connection details (D98)", () => {
     await waitFor(() => expect(calls.some((c) => c.url.endsWith("/api/onboard/connector"))).toBe(true));
     expect(calls.find((c) => c.url.endsWith("/api/onboard/connector"))?.body).toEqual({
       domain: "fin", system: "treasury", object: "bank_transfer",
-      source: { file_format: "parquet", timestamp_column: "dms_commit_ts" },
+      source: { file_format: "parquet", timestamp_column: "dms_commit_ts", connector: "cdc" },
       columns: ["transfer_id", "amount"], key: [], sample_id: null,
     });
   });

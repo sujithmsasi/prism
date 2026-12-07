@@ -46,7 +46,7 @@ def test_seeded_systems_are_renamed_in_this_workspace_only(settings, client):
     dom = catalog.load_domain(settings, D)
     renamed = next(s for s in dom.source_systems if s.name == "payments_gateway")
     assert "adyen" not in {s.name for s in dom.source_systems}
-    assert renamed.landing_location == f"landing/{D}/payments_gateway/"
+    assert renamed.method("file_csv").landing_location == f"landing/{D}/payments_gateway/"
     moved = catalog.load_object(settings, D, "adyen_settlement_detail")
     assert moved.source.system == "payments_gateway" and moved.spec_version == spec.spec_version + 1
     assert moved.table_name != spec.table_name

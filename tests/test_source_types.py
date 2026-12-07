@@ -29,13 +29,13 @@ def test_source_type_list_matches_the_onboarding_choices():
 
 
 def test_system_rules_per_connector():
-    assert SourceSystem(name="crm", connector="salesforce", connection_ref="PRISM_CRM_URL").connector == "salesforce"
+    assert SourceSystem(name="crm", connector="salesforce", connection_ref="PRISM_CRM_URL").connectors == ["salesforce"]
     with pytest.raises(ValueError, match="needs a connection_ref"):
         SourceSystem(name="events", connector="kafka")
     with pytest.raises(ValueError, match="only for cdc"):
         SourceSystem(name="crm", connector="salesforce", connection_ref="PRISM_CRM_URL", cdc_tool="qlik")
     dms = SourceSystem(name="dms", connector="cdc", landing_location="landing/x/dms/", cdc_tool="aws_dms")
-    assert dms.cdc_tool == "aws_dms"
+    assert dms.method("cdc").cdc_tool == "aws_dms"
 
 
 def test_salesforce_source_needs_the_fields_of_its_api():
@@ -51,7 +51,7 @@ def test_salesforce_source_needs_the_fields_of_its_api():
 
 def test_existing_cdc_specs_still_load(settings):
     dom = catalog.load_domain(settings, D)
-    assert {s.name: s.cdc_tool for s in dom.source_systems}["fin"] == "qlik"
+    assert {s.name: s.method("cdc").cdc_tool for s in dom.source_systems if s.method("cdc")}["fin"] == "qlik"
 
 
 def test_domain_wizard_fills_connector_defaults():
@@ -61,7 +61,7 @@ def test_domain_wizard_fills_connector_defaults():
         {"name": "crm", "connector": "salesforce", "cdc_tool": "qlik"},
     ]})
     dom = DomainSpec.model_validate(spec)
-    by = {s.name: s for s in dom.source_systems}
+    by = {s.name: s.methods[0] for s in dom.source_systems}
     assert by["treasury_platform"].landing_location == "landing/ops/treasury_platform/" and by["treasury_platform"].cdc_tool == "aws_dms"
     assert by["events"].connection_ref == "PRISM_EVENTS_URL"
     assert by["crm"].connection_ref == "PRISM_CRM_URL" and by["crm"].cdc_tool is None
@@ -132,7 +132,7 @@ def test_draft_refusals(settings):
 def test_api_source_types_add_system_and_onboard(client, settings):
     assert len(client.get("/api/source-types").json()) == 6
     r = client.post(f"/api/domains/{D}/source-systems", json={"name": "events", "connector": "kafka"})
-    assert r.status_code == 200 and r.json()["connection_ref"] == "PRISM_EVENTS_URL"
+    assert r.status_code == 200 and r.json()["methods"][0]["connection_ref"] == "PRISM_EVENTS_URL"
     r = client.post("/api/onboard/connector", json={"domain": D, "system": "events", "object": "events_payment",
                                                     "source": {"topic": "payments"}, "columns": ["id", "amount"]})
     assert r.status_code == 200 and r.json()["spec"]["source"]["connector"] == "kafka"

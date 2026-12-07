@@ -1,7 +1,7 @@
 // Sign-in (D47), domain onboarding (D46) and the activity log (D48): types, calls and query hooks.
 // Kept apart from api.ts so the catalog calls stay in one place and this slice stays easy to review.
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { request, type FieldError, type Health, type SourceSystem, type DomainRepository } from "./api";
+import { request, type FieldError, type Health, type SystemMethod, type DomainRepository } from "./api";
 
 export type Role = "admin" | "engineer" | "steward" | "viewer";
 
@@ -22,6 +22,14 @@ export interface AuthConfig {
 
 export type Classification = "public" | "internal" | "confidential" | "restricted";
 
+/** A source system row of the New domain wizard: its first method in the flat form the API accepts. More methods
+ * are added from the source system page (D104). */
+export interface SystemDraft extends SystemMethod {
+  name: string;
+  owner?: string | null;
+  description?: string | null;
+}
+
 export interface NewDomain {
   domain: string;
   owner: string;
@@ -29,7 +37,7 @@ export interface NewDomain {
   steward?: string;
   classification?: Classification | "";
   tags: string[];
-  source_systems: SourceSystem[];
+  source_systems: SystemDraft[];
   repositories?: Partial<DomainRepository>[];
 }
 
@@ -49,7 +57,7 @@ export interface DomainCard {
   origin: "repo" | "local";
   health: Health;
   kpis: { objects: number; healthy: number; failed: number; never_run: number; schema_changes: number; open_drafts: number; base_rows: number; datalake_rows?: number };
-  systems: { name: string; connector: string; cdc_tool?: string | null; object_count: number }[];
+  systems: { name: string; methods: SystemMethod[]; object_count: number }[];
   needs_attention: number;
 }
 

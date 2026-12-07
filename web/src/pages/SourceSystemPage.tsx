@@ -8,9 +8,19 @@ import {
   type ColumnDef,
   type SortingState,
 } from "@tanstack/react-table";
-import { ArrowDown, ArrowUp, ArrowUpDown, Boxes, FolderTree, KeyRound, MapPin, PencilLine, Search, Trash2, User, X } from "lucide-react";
-import type { Health, ObjectSummary } from "@/api";
-import { ConnectorIcon, HEALTH, HealthDot, RUNNABLE_CONNECTORS, connectorLabel } from "@/components/health";
+import { ArrowDown, ArrowUp, ArrowUpDown, Boxes, FolderTree, KeyRound, MapPin, PencilLine, Plus, Search, Trash2, User, X } from "lucide-react";
+import { api, type Health, type ObjectSummary, type SystemMethodView } from "@/api";
+import {
+  ConnectorIcon,
+  HEALTH,
+  HealthDot,
+  RUNNABLE_CONNECTORS,
+  SystemIcon,
+  methodKey,
+  methodKeyLabel,
+  methodLabel,
+  methodsLabel,
+} from "@/components/health";
 import { EmptyState, ErrorState, Meta, Mono, PageHeader, PageSkeleton } from "@/components/page";
 import { DeleteSystem } from "@/components/DeleteSystem";
 import { RenameSystem } from "@/components/RenameSystem";
@@ -23,7 +33,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { formatTime, humanize } from "@/format";
 import { cn } from "@/lib/utils";
-import { useRunGroups, useSourceSystem } from "@/queries";
+import { queryClient, useRunGroups, useSourceSystem } from "@/queries";
 import { href } from "@/router";
 import { DatabaseTab } from "./DatabaseSource";
 import { NeedsAttention } from "./DomainHome";
@@ -36,6 +46,7 @@ export interface ObjectFilters {
   status: Health | "";
   mode: string;
   group: string;
+  method?: string; // file_csv, jdbc, cdc_qlik, cdc_aws_dms... (D104)
 }
 
 export function filtersFrom(query: URLSearchParams): ObjectFilters {
@@ -44,6 +55,7 @@ export function filtersFrom(query: URLSearchParams): ObjectFilters {
     status: (query.get("status") as Health | null) ?? "",
     mode: query.get("mode") ?? "",
     group: query.get("group") ?? "",
+    method: query.get("method") ?? "",
   };
 }
 
@@ -54,6 +66,7 @@ export function filterObjects(objects: ObjectSummary[], f: ObjectFilters): Objec
     if (f.status && (o.health ?? "never_run") !== f.status) return false;
     if (f.mode && o.load_mode !== f.mode) return false;
     if (f.group && (o.group ?? "") !== f.group) return false;
+    if (f.method && objectMethod(o) !== f.method) return false;
     if (needle) {
       const hay = [o.object, o.description ?? "", o.group ?? "", ...(o.tags ?? []), o.source?.source_table ?? ""].join(" ").toLowerCase();
       if (!hay.includes(needle)) return false;
@@ -61,6 +74,9 @@ export function filterObjects(objects: ObjectSummary[], f: ObjectFilters): Objec
     return true;
   });
 }
+
+/** The object's method key; summaries without one (older API) fall back to the connector. */
+export const objectMethod = (o: ObjectSummary) => o.method ?? methodKey({ connector: o.connector });
 
 function TestsCell({ t }: { t: ObjectSummary["tests"] }) {
   if (t.total === 0) return <span className="text-muted-foreground">—</span>;
@@ -71,7 +87,7 @@ function TestsCell({ t }: { t: ObjectSummary["tests"] }) {
   );
 }
 
-function columnsFor(connector: string, domain: string): ColumnDef<ObjectSummary>[] {
+function columnsFor(connectors: string[], domain: string): ColumnDef<ObjectSummary>[] {
   const cols: ColumnDef<ObjectSummary>[] = [
     {
       id: "object",
@@ -87,12 +103,25 @@ function columnsFor(connector: string, domain: string): ColumnDef<ObjectSummary>
       ),
     },
   ];
-  if (connector === "jdbc") {
+  {
+    cols.push({
+      id: "method",
+      header: "Method",
+      accessorFn: (o) => methodKeyLabel(objectMethod(o)),
+      cell: ({ row }) => (
+        <span className="inline-flex items-center gap-1.5 whitespace-nowrap text-xs">
+          <ConnectorIcon connector={row.original.connector} className="size-3.5 text-muted-foreground" />
+          {methodKeyLabel(objectMethod(row.original))}
+        </span>
+      ),
+    });
+  }
+  if (connectors.includes("jdbc")) {
     cols.push({
       id: "source_table",
       header: "Source table",
-      accessorFn: (o) => `${o.source?.source_schema ?? ""}.${o.source?.source_table ?? ""}`,
-      cell: (info) => <Mono className="text-xs text-muted-foreground">{info.getValue() as string}</Mono>,
+      accessorFn: (o) => (o.connector === "jdbc" ? `${o.source?.source_schema ?? ""}.${o.source?.source_table ?? ""}` : ""),
+      cell: (info) => <Mono className="text-xs text-muted-foreground">{(info.getValue() as string) || "—"}</Mono>,
     });
   }
   cols.push(
@@ -100,7 +129,7 @@ function columnsFor(connector: string, domain: string): ColumnDef<ObjectSummary>
     {
       id: "load_mode",
       header: "Load",
-      accessorFn: (o) => (connector === "jdbc" ? (o.source?.extract ?? o.load_mode) : o.load_mode),
+      accessorFn: (o) => (o.connector === "jdbc" ? (o.source?.extract ?? o.load_mode) : o.load_mode),
       cell: (i) => <Badge tone="outline">{humanize(i.getValue() as string)}</Badge>,
     },
     {
@@ -120,7 +149,7 @@ function columnsFor(connector: string, domain: string): ColumnDef<ObjectSummary>
       accessorFn: (o) => o.last_run?.started ?? "",
       cell: ({ row }) =>
         row.original.runnable === false ? (
-          <span className="text-xs text-muted-foreground" title="Run is not available yet for this connector">—</span>
+          <span className="text-xs text-muted-foreground" title="Run is not available yet for this method">—</span>
         ) : (
           <div>
             <RunStatusBadge status={row.original.last_run?.status} />
@@ -161,18 +190,19 @@ export interface Selection {
 
 export function ObjectsGrid({
   domain,
-  connector,
+  connectors,
   objects,
   selection,
 }: {
   domain: string;
-  connector: string;
+  /** The methods of the objects in this table; jdbc adds the Source table column (D104). */
+  connectors: string[];
   objects: ObjectSummary[];
   selection?: Selection;
 }) {
   const [sorting, setSorting] = useState<SortingState>([]);
   const columns = useMemo(() => {
-    const cols = columnsFor(connector, domain);
+    const cols = columnsFor(connectors, domain);
     if (!selection) return cols;
     const { selected, onChange } = selection;
     const names = objects.map((o) => o.object);
@@ -198,7 +228,7 @@ export function ObjectsGrid({
       ),
     };
     return [select, ...cols];
-  }, [connector, domain, selection, objects]);
+  }, [connectors, domain, selection, objects]);
   const table = useReactTable({
     data: objects,
     columns,
@@ -267,6 +297,82 @@ export function ObjectsGrid({
   );
 }
 
+/** Add-method choices, as onboarding names them (D53): CDC is one method per system, with its tool. */
+export const METHOD_CHOICES: { id: string; connector: string; cdc_tool?: "qlik" | "aws_dms"; label: string }[] = [
+  { id: "file", connector: "file_csv", label: "CSV files" },
+  { id: "jdbc", connector: "jdbc", label: "JDBC" },
+  { id: "cdc_qlik", connector: "cdc", cdc_tool: "qlik", label: "CDC (Qlik)" },
+  { id: "cdc_aws_dms", connector: "cdc", cdc_tool: "aws_dms", label: "CDC (AWS DMS)" },
+  { id: "kafka", connector: "kafka", label: "Kafka" },
+  { id: "salesforce", connector: "salesforce", label: "Salesforce" },
+];
+
+/** The ways this system delivers data (D104): each method's settings and how many objects use it. */
+export function MethodsStrip({ domain, system, methods }: { domain: string; system: string; methods: SystemMethodView[] }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const have = new Set(methods.filter((m) => m.configured).map((m) => m.connector));
+  const choices = METHOD_CHOICES.filter((c) => !have.has(c.connector));
+  const add = async (id: string) => {
+    const c = METHOD_CHOICES.find((x) => x.id === id);
+    if (!c) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await api.addSystemMethod(domain, system, { connector: c.connector, cdc_tool: c.cdc_tool ?? null });
+      await queryClient.invalidateQueries();
+    } catch (e) {
+      setError(e instanceof Error ? e.message.replace(/^\d+: /, "") : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Card>
+      <div className="flex flex-wrap items-center gap-2 border-b px-5 py-3">
+        <span className="text-sm font-semibold">Ingestion methods</span>
+        <span className="text-xs text-muted-foreground">How {system} delivers data. Each object uses one method; settings are per method.</span>
+        {choices.length > 0 && (
+          <NativeSelect aria-label="Add method" className="ml-auto w-48" value="" disabled={busy} onChange={(e) => e.target.value && add(e.target.value)}>
+            <option value="">{busy ? "Adding…" : "Add method…"}</option>
+            {choices.map((c) => (
+              <option key={c.id} value={c.id}>{c.label}</option>
+            ))}
+          </NativeSelect>
+        )}
+      </div>
+      {error && <p className="px-5 pt-3 text-sm text-danger">{error}</p>}
+      <ul className="grid gap-3 p-4 sm:grid-cols-2 xl:grid-cols-3" aria-label="Methods">
+        {methods.map((m) => (
+          <li key={m.method} className={cn("rounded-lg border px-3 py-2.5", !m.configured && "border-warning/50 bg-warning-soft")}>
+            <div className="flex items-center gap-2">
+              <ConnectorIcon connector={m.connector} className="text-primary" />
+              <span className="text-sm font-medium">{methodLabel(m)}</span>
+              <Badge tone="muted" className="ml-auto">
+                {m.object_count} {m.object_count === 1 ? "object" : "objects"}
+              </Badge>
+            </div>
+            <div className="mt-1.5 space-y-0.5 text-xs text-muted-foreground">
+              {m.landing_location && (
+                <div className="flex items-center gap-1.5 [&_svg]:size-3.5 [&_svg]:shrink-0">
+                  <MapPin /> Landing <Mono className="text-xs text-foreground">{m.landing_location}</Mono>
+                </div>
+              )}
+              {m.connection_ref && (
+                <div className="flex items-center gap-1.5 [&_svg]:size-3.5 [&_svg]:shrink-0">
+                  <KeyRound /> Connection <Mono className="text-xs text-foreground">{m.connection_ref}</Mono>
+                </div>
+              )}
+              {!m.configured && <div>Objects use this method, but the system does not list it. Add it to give it settings.</div>}
+              {m.configured && !RUNNABLE_CONNECTORS.includes(m.connector) && <div>Specified and published here; Run now is not available yet.</div>}
+            </div>
+          </li>
+        ))}
+      </ul>
+    </Card>
+  );
+}
+
 export function SourceSystemPage({ domain, system, tab, query }: { domain: string; system: string; tab: string; query: URLSearchParams }) {
   const { data, error, isLoading } = useSourceSystem(domain, system);
   const [filters, setFilters] = useState<ObjectFilters>(() => filtersFrom(query));
@@ -274,12 +380,18 @@ export function SourceSystemPage({ domain, system, tab, query }: { domain: strin
   const [deleting, setDeleting] = useState(false);
   const [selected, setSelected] = useState<string[]>([]);
   const runGroups = useRunGroups(domain);
-  const isDb = data?.system.connector === "jdbc";
+  const isDb = !!data?.system.methods.some((m) => m.connector === "jdbc" && m.configured);
   const active = (TABS as readonly string[]).includes(tab) && (tab !== "database" || isDb || !data) ? tab : "objects";
 
   // Keep the filters in the URL (replace, so typing does not fill the history).
   useEffect(() => {
-    const params: Record<string, string> = { q: filters.q, status: filters.status, mode: filters.mode, group: filters.group };
+    const params: Record<string, string> = {
+      q: filters.q,
+      status: filters.status,
+      mode: filters.mode,
+      group: filters.group,
+      method: filters.method ?? "",
+    };
     const next = href.system(domain, system, active, params);
     if (window.location.hash !== next) window.history.replaceState(null, "", next);
   }, [filters, domain, system, active]);
@@ -290,16 +402,19 @@ export function SourceSystemPage({ domain, system, tab, query }: { domain: strin
   const s = data.system;
   const groups = s.groups;
   const modes = [...new Set(data.objects.map((o) => o.load_mode))].sort();
-  const filtered = filters.q || filters.status || filters.mode || filters.group;
+  const filtered = filters.q || filters.status || filters.mode || filters.group || filters.method;
+  const methods = s.methods;
+  const connectors = [...new Set(data.objects.map((o) => o.connector))];
+  const onlyJdbc = methods.length === 1 && methods[0].connector === "jdbc";
   const set = (patch: Partial<ObjectFilters>) => setFilters((f) => ({ ...f, ...patch }));
 
   return (
     <div className="space-y-6">
       <PageHeader
-        eyebrow={<>Source system · {connectorLabel(s.connector, s.cdc_tool)}</>}
+        eyebrow={<>Source system · {methodsLabel(methods)}</>}
         title={
           <>
-            <ConnectorIcon connector={s.connector} className="size-6 text-primary" />
+            <SystemIcon methods={methods} className="size-6 text-primary" />
             <Mono className="text-2xl">{s.name}</Mono>
             <Badge tone={HEALTH[s.health].tone}>
               <HealthDot health={s.health} /> {HEALTH[s.health].label}
@@ -310,18 +425,18 @@ export function SourceSystemPage({ domain, system, tab, query }: { domain: strin
         meta={
           <>
             <Meta icon={<Boxes />} label="Objects">{s.object_count}</Meta>
-            {s.landing_location && (
-              <Meta icon={<MapPin />} label="Landing"><Mono className="text-xs">{s.landing_location}</Mono></Meta>
-            )}
-            {s.connection_ref && (
-              <Meta icon={<KeyRound />} label="Connection"><Mono className="text-xs">{s.connection_ref}</Mono></Meta>
-            )}
+            <Meta label={methods.length === 1 ? "Method" : "Methods"}>{methods.length}</Meta>
             <Meta icon={<User />} label="Owner">{s.owner ?? data.domain_owner}</Meta>
             {groups.length > 0 && <Meta icon={<FolderTree />} label="Groups">{groups.length}</Meta>}
           </>
         }
         actions={
           <div className="flex gap-2">
+            <Button asChild>
+              <a href={href.onboard(domain, null, s.name)} className="hover:no-underline">
+                <Plus /> New object
+              </a>
+            </Button>
             <Button variant="outline" onClick={() => { setDeleting(false); setRenaming(true); }}>
               <PencilLine /> Rename system
             </Button>
@@ -357,12 +472,7 @@ export function SourceSystemPage({ domain, system, tab, query }: { domain: strin
         />
       )}
 
-      {!RUNNABLE_CONNECTORS.includes(s.connector) && (
-        <div className="rounded-lg border border-primary/25 bg-info-soft px-4 py-2.5 text-sm">
-          {connectorLabel(s.connector, s.cdc_tool)} objects can be specified, reviewed and published here. Running them needs engine support that the
-          prototype does not have yet, so Run now is offered for CSV file and JDBC objects only.
-        </div>
-      )}
+      <MethodsStrip domain={domain} system={s.name} methods={methods} />
 
       <Tabs value={active} onValueChange={(t) => window.location.replace(href.system(domain, system, t))}>
         <TabsList>
@@ -391,16 +501,24 @@ export function SourceSystemPage({ domain, system, tab, query }: { domain: strin
                   <option key={m} value={m}>{humanize(m)}</option>
                 ))}
               </NativeSelect>
+              {methods.length > 1 && (
+                <NativeSelect className="w-44" value={filters.method ?? ""} onChange={(e) => set({ method: e.target.value })} aria-label="Method">
+                  <option value="">Any method</option>
+                  {methods.map((m) => (
+                    <option key={m.method} value={m.method}>{methodLabel(m)}</option>
+                  ))}
+                </NativeSelect>
+              )}
               {groups.length > 0 && (
-                <NativeSelect className="w-40" value={filters.group} onChange={(e) => set({ group: e.target.value })} aria-label={s.connector === "jdbc" ? "Source schema" : "Group"}>
-                  <option value="">{s.connector === "jdbc" ? "Any schema" : "Any group"}</option>
+                <NativeSelect className="w-40" value={filters.group} onChange={(e) => set({ group: e.target.value })} aria-label={onlyJdbc ? "Source schema" : "Group"}>
+                  <option value="">{onlyJdbc ? "Any schema" : "Any group"}</option>
                   {groups.map((g) => (
                     <option key={g} value={g}>{g}</option>
                   ))}
                 </NativeSelect>
               )}
               {filtered && (
-                <Button variant="ghost" size="sm" onClick={() => setFilters({ q: "", status: "", mode: "", group: "" })}>
+                <Button variant="ghost" size="sm" onClick={() => setFilters({ q: "", status: "", mode: "", group: "", method: "" })}>
                   <X /> Clear
                 </Button>
               )}
@@ -414,8 +532,8 @@ export function SourceSystemPage({ domain, system, tab, query }: { domain: strin
                   {data.objects.length
                     ? "Clear the filters to see every object."
                     : isDb
-                      ? "Open Connection and tables to import tables from the database."
-                      : "Onboard a source object for this system."}
+                      ? "Open Connection and tables to import tables from the database, or use New object."
+                      : "Use New object to onboard the first object of this system."}
                 </EmptyState>
               </div>
             ) : (
@@ -443,7 +561,7 @@ export function SourceSystemPage({ domain, system, tab, query }: { domain: strin
                     </Button>
                   </div>
                 )}
-                <ObjectsGrid domain={domain} connector={s.connector} objects={visible} selection={{ selected, onChange: setSelected }} />
+                <ObjectsGrid domain={domain} connectors={connectors} objects={visible} selection={{ selected, onChange: setSelected }} />
               </>
             )}
           </Card>

@@ -38,7 +38,7 @@ describe("routes", () => {
     expect(r.page).toBe("system");
     if (r.page !== "system") return;
     expect([r.domain, r.system, r.tab]).toEqual(["fin", "erp_core", "objects"]);
-    expect(filtersFrom(r.query)).toEqual({ q: "", status: "failed", mode: "", group: "gl" });
+    expect(filtersFrom(r.query)).toEqual({ q: "", status: "failed", mode: "", group: "gl", method: "" });
     expect(parseRoute("#/domains/fin/sources/x/runs")).toMatchObject({ page: "system", tab: "runs" });
     expect(parseRoute("#/settings/llm")).toEqual({ page: "settings", section: "llm" });
     expect(parseRoute("#/objects/fin/o/tests")).toEqual({ page: "object", domain: "fin", object: "o", tab: "tests" });

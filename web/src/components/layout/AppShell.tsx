@@ -27,7 +27,7 @@ import {
 import type { ConnectionStatus } from "@/api";
 import { CommandPalette } from "@/components/CommandPalette";
 import { UserMenu } from "@/components/UserMenu";
-import { ConnectorIcon, HealthDot } from "@/components/health";
+import { HealthDot, SystemIcon } from "@/components/health";
 import { cn } from "@/lib/utils";
 import { useRecent } from "@/lib/recent";
 import { Button } from "@/components/ui/button";
@@ -235,7 +235,7 @@ function Sidebar({ route, activeSystem, onNavigate }: { route: Route; activeSyst
               <NavItem
                 key={s.name}
                 href={href.system(domain as string, s.name)}
-                icon={<ConnectorIcon connector={s.connector} />}
+                icon={<SystemIcon methods={s.methods} />}
                 active={activeSystem === s.name && (route.page === "system" || !!activeObject)}
                 trailing={
                   <span className="flex items-center gap-2">

@@ -217,8 +217,11 @@ def suggest_object_name(system: str, filename: str) -> str:
 
 
 def draft_from_profile(profile: dict[str, Any], *, domain: str, system: str, obj: str,
-                       owner: str) -> dict[str, Any]:
-    """Rule-based drafter: names from headers, types from the profile, required from nulls, key from candidates."""
+                       owner: str, landing: str | None = None) -> dict[str, Any]:
+    """Rule-based drafter: names from headers, types from the profile, required from nulls, key from candidates.
+
+    The object's files land in a folder under `landing`, the landing location of the system's File based method
+    (D104); left out, landing/<domain>/<system>/."""
     key_headers = profile["candidate_key"]
     columns = []
     used: set[str] = set()
@@ -242,7 +245,7 @@ def draft_from_profile(profile: dict[str, Any], *, domain: str, system: str, obj
         "owner": owner,
         "source": {
             "system": system, "connector": "file_csv",
-            "location": f"landing/{domain}/{system}/{obj.removeprefix(system + '_')}/",
+            "location": f"{(landing or f'landing/{domain}/{system}/').rstrip('/')}/{obj.removeprefix(system + '_')}/",
             "file_pattern": suggest_file_pattern(filename), "description": None,
         },
         "freshness_tier": "end_of_day",

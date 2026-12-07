@@ -26,7 +26,7 @@ from prism.core import catalog, lifecycle, local_systems, onboard
 from prism.core.config import Settings
 from prism.core.ledger import Ledger
 from prism.core.run_log import log
-from prism.core.spec import ENV_VAR, ObjectSpec, SourceSystem, method_only_name
+from prism.core.spec import ENV_VAR, ObjectSpec, SourceSystem, SystemMethod, method_only_name
 
 SAMPLE_DIR = Path("data") / "synthetic" / "out" / "sample_db"
 PROFILE_ROWS = 1000
@@ -46,9 +46,14 @@ def jdbc_system(settings: Settings, domain: str, system: str) -> SourceSystem:
     match = next((s for s in spec.source_systems if s.name == system), None)
     if match is None:
         raise catalog.NotFound(f"source system {domain}.{system} not found")
-    if match.connector != "jdbc":
-        raise SourceError(f"{system} is a {match.connector} system; tables can be listed for jdbc systems only")
+    if not match.method("jdbc"):
+        raise SourceError(f"{system} has no JDBC method; add JDBC to the system to list its tables")
     return match
+
+
+def _ref(system: SourceSystem) -> str | None:
+    """The env var or secret holding the system's database connection: its JDBC method's connection_ref (D104)."""
+    return system.connection_ref_for("jdbc")
 
 
 def sample_url() -> str:
@@ -64,14 +69,14 @@ def ensure_sample(settings: Settings) -> Path:
 
 
 def connection_url(settings: Settings, system: SourceSystem) -> str | None:
-    return local_systems.env_value(settings, system.connection_ref or "")[0] if system.connection_ref else None
+    return local_systems.env_value(settings, _ref(system) or "")[0] if _ref(system) else None
 
 
 def _require_url(settings: Settings, system: SourceSystem) -> str:
     url = connection_url(settings, system)
     if not url:
         raise SourceError(f"the connection for {system.name} is not set: add it on the source system's Connection "
-                          f"tab, or set {system.connection_ref} in .env")
+                          f"tab, or set {_ref(system)} in .env")
     if url == sample_url():
         ensure_sample(settings)
     return url
@@ -89,10 +94,10 @@ def _details_view(url: str | None) -> dict[str, Any] | None:
 
 def connection_view(settings: Settings, domain: str, system: str) -> dict[str, Any]:
     sys = jdbc_system(settings, domain, system)
-    url, source = local_systems.env_value(settings, sys.connection_ref or "")
+    url, source = local_systems.env_value(settings, _ref(sys) or "")
     return {
         "system": sys.name,
-        "connection_ref": sys.connection_ref,
+        "connection_ref": _ref(sys),
         "configured": bool(url),
         "source": source,
         "label": safe_label(url) if url else None,
@@ -156,7 +161,7 @@ def save_connection(settings: Settings, domain: str, system: str, url: str | Non
     Nothing given clears it."""
     sys = jdbc_system(settings, domain, system)
     target = resolve_url(settings, sys, url, details)
-    local_systems.write_env(settings, sys.connection_ref or "", target or None)
+    local_systems.write_env(settings, _ref(sys) or "", target or None)
     return connection_view(settings, domain, system)
 
 
@@ -220,7 +225,7 @@ def add_system(settings: Settings, domain: str, name: str, description: str | No
     db_label = ""
     if details and details.get("db_type") in {t["name"]: t for t in db_types()}:
         db_label = next(t["label"] for t in db_types() if t["name"] == details["db_type"])
-    system = SourceSystem(name=name, connector="jdbc", connection_ref=ref,
+    system = SourceSystem(name=name, methods=[SystemMethod(connector="jdbc", connection_ref=ref)],
                           description=(description or "").strip()
                           or (f"{db_label} database added from the UI." if db_label else "Database source added from the UI."))
     local_systems.add(settings, domain, system)

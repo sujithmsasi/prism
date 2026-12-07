@@ -74,7 +74,7 @@ describe("helpers", () => {
   it("filters domain cards and picks activity icons", () => {
     const card = {
       domain: "treasury", owner: "Cash owner", description: "Bank balances", steward: null, tags: ["liquidity"],
-      systems: [{ name: "bank_statements", connector: "file_csv", object_count: 0 }],
+      systems: [{ name: "bank_statements", methods: [{ connector: "file_csv" }], object_count: 0 }],
     } as unknown as DomainCard;
     expect(matchesDomain(card, "")).toBe(true);
     expect(matchesDomain(card, "LIQUID")).toBe(true);

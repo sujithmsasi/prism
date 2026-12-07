@@ -38,6 +38,7 @@ from prism.core import (
     system_renames,
 )
 from prism.core import query as query_ops
+from prism.core import system_methods
 from prism.core import domains as domain_ops
 from prism.core.config import Settings, load_settings
 from prism.core.lifecycle import LifecycleError
@@ -170,6 +171,11 @@ class SourceSystemCreate(BaseModel):
     connector: str
     cdc_tool: str | None = None
     description: str | None = None
+
+
+class SystemMethodCreate(BaseModel):
+    connector: str
+    cdc_tool: str | None = None
 
 
 class ConnectorOnboard(BaseModel):
@@ -515,7 +521,8 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
             return fn(settings, *args, **kwargs)
         except catalog.NotFound as exc:
             raise _not_found(exc) from exc
-        except (source_types.SourceTypeError, LifecycleError, onboard.SampleError) as exc:
+        except (source_types.SourceTypeError, LifecycleError, onboard.SampleError,
+                system_methods.MethodError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     @app.get("/api/source-types")
@@ -526,6 +533,11 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
     def add_source_system(domain: str, req: SourceSystemCreate) -> dict[str, Any]:
         return source_type_call(source_types.add_system, domain, req.name, req.connector, req.cdc_tool,
                                 req.description)
+
+    @app.post("/api/domains/{domain}/source-systems/{system}/methods")
+    def add_system_method(domain: str, system: str, req: SystemMethodCreate) -> dict[str, Any]:
+        """Add an ingestion method (files, JDBC, CDC, ...) to a source system, with default settings (D104)."""
+        return source_type_call(system_methods.add_method, domain, system, req.connector, req.cdc_tool)
 
     @app.post("/api/onboard/connector")
     def onboard_connector(req: ConnectorOnboard) -> dict[str, Any]:

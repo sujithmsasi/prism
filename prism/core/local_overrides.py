@@ -4,7 +4,8 @@ Objects and source systems defined in specs/ can be deleted and source systems r
 are never touched: the change is recorded beside the other local UI state,
 
     _prism/overrides/<domain>.json   {"hidden_objects": [...], "hidden_systems": [...], "system_names": {old: new},
-                                      "details": {owner, description, steward, classification, tags}}
+                                      "details": {owner, description, steward, classification, tags},
+                                      "added_methods": {repo system name: [method, ...]}}  (D104)
 
 and applied when the domain and its specs are loaded. "Reset local data" removes it, which brings the seeded
 content back; making a change permanent is a pull request on specs/.
@@ -29,7 +30,8 @@ def load(settings: Settings, domain: str) -> dict[str, Any]:
     return {"hidden_objects": list(data.get("hidden_objects") or []),
             "hidden_systems": list(data.get("hidden_systems") or []),
             "system_names": dict(data.get("system_names") or {}),
-            "details": dict(data.get("details") or {})}
+            "details": dict(data.get("details") or {}),
+            "added_methods": {k: list(v or []) for k, v in (data.get("added_methods") or {}).items()}}
 
 
 def save(settings: Settings, domain: str, data: dict[str, Any]) -> None:
@@ -67,10 +69,21 @@ def set_details(settings: Settings, domain: str, details: dict[str, Any]) -> Non
     save(settings, domain, data)
 
 
+def add_method(settings: Settings, domain: str, system: str, method: dict[str, Any]) -> None:
+    """Record a method added to a repo system (D104), keyed by the system's repo name so a rename keeps it."""
+    data = load(settings, domain)
+    original = next((k for k, v in data["system_names"].items() if v == system), system)
+    methods = [m for m in data["added_methods"].get(original, []) if m.get("connector") != method["connector"]]
+    data["added_methods"][original] = [*methods, method]
+    save(settings, domain, data)
+
+
 def apply_to_systems(settings: Settings, domain: str, systems: list) -> list:
     """Repo source systems with this workspace's deletions and renames applied."""
+    from prism.core.spec import SystemMethod
+
     data = load(settings, domain)
-    if not (data["hidden_systems"] or data["system_names"]):
+    if not (data["hidden_systems"] or data["system_names"] or data["added_methods"]):
         return systems
     names = data["system_names"]
     out = []
@@ -78,11 +91,14 @@ def apply_to_systems(settings: Settings, domain: str, systems: list) -> list:
         name = names.get(s.name, s.name)
         if name in data["hidden_systems"] or s.name in data["hidden_systems"]:
             continue
+        added = [SystemMethod.model_validate(m) for m in data["added_methods"].get(s.name, [])
+                 if not s.method(m.get("connector"))]
+        methods = [*s.methods, *added]
         if name != s.name:
-            update: dict[str, Any] = {"name": name}
-            if s.landing_location:
-                update["landing_location"] = s.landing_location.replace(
-                    f"landing/{domain}/{s.name}/", f"landing/{domain}/{name}/")
-            s = s.model_copy(update=update)
+            methods = [m.model_copy(update={"landing_location": m.landing_location.replace(
+                f"landing/{domain}/{s.name}/", f"landing/{domain}/{name}/")}) if m.landing_location else m
+                for m in methods]
+        if name != s.name or added:
+            s = s.model_copy(update={"name": name, "methods": methods})
         out.append(s)
     return out

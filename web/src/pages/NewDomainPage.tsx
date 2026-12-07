@@ -1,7 +1,6 @@
 import { useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, ArrowRight, Check, CheckCircle2, FileCode2, FolderPlus, GitBranch, Loader2, Plug, Plus, Trash2, Upload, Users } from "lucide-react";
-import type { SourceSystem } from "@/api";
 import { ConnectorIcon, connectorLabel } from "@/components/health";
 import { RepoLinksEditor } from "@/components/RepoLinksEditor";
 import { Callout, ErrorState, Mono, PageHeader } from "@/components/page";
@@ -19,6 +18,7 @@ import {
   workspaceApi,
   type DomainPreview,
   type NewDomain,
+  type SystemDraft,
 } from "@/workspace";
 
 const STEPS = [
@@ -39,7 +39,7 @@ const CONNECTORS: { value: string; connector: string; cdc_tool?: "qlik" | "aws_d
   { value: "salesforce", connector: "salesforce", hint: "Objects read through the Bulk API, AppFlow or the Pub/Sub API" },
 ];
 
-const kindOf = (s: SourceSystem) => (s.connector === "cdc" ? `cdc_${s.cdc_tool ?? "qlik"}` : s.connector);
+const kindOf = (s: SystemDraft) => (s.connector === "cdc" ? `cdc_${s.cdc_tool ?? "qlik"}` : s.connector);
 const NEEDS_CONNECTION = ["jdbc", "kafka", "salesforce"];
 
 function Steps({ at, onPick }: { at: number; onPick: (i: number) => void }) {
@@ -80,7 +80,7 @@ function Field({ label, error, hint, children, htmlFor }: { label: string; error
   );
 }
 
-const emptySystem = (): SourceSystem => ({ name: "", connector: "file_csv", description: "" });
+const emptySystem = (): SystemDraft => ({ name: "", connector: "file_csv", description: "" });
 
 export function NewDomainPage() {
   const qc = useQueryClient();
@@ -126,7 +126,7 @@ export function NewDomainPage() {
   }, [specKey]);
 
   const set = (patch: Partial<NewDomain>) => setD((cur) => ({ ...cur, ...patch }));
-  const setSystem = (i: number, patch: Partial<SourceSystem>) =>
+  const setSystem = (i: number, patch: Partial<SystemDraft>) =>
     setD((cur) => ({ ...cur, source_systems: cur.source_systems.map((s, j) => (j === i ? { ...s, ...patch } : s)) }));
   const serverError = (loc: string) => preview?.errors.find((e) => e.loc[0] === loc)?.msg;
 
