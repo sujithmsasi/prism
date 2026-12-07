@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { ArrowLeft, Check, ExternalLink, FileSpreadsheet, KeyRound, Plug, Rocket, ScanSearch, Shapes, ShieldCheck, Sparkles, Upload, Wand2 } from "lucide-react";
 import { api, type AiStatus, type Profile, type SourceSystem, type SourceType } from "@/api";
 import { METHOD_NAME_HINT, methodOnlyName } from "@/workspace";
-import { ConnectorIcon, connectorLabel } from "@/components/health";
+import { ConnectorIcon, connectorLabel, methodLabel, methodsLabel } from "@/components/health";
 import { AddDatabaseSource } from "./DatabaseSource";
 import { Callout, ErrorState, Mono, PageHeader, PageSkeleton, StatCard } from "@/components/page";
 import { Badge } from "@/components/ui/badge";
@@ -51,9 +51,18 @@ export function Stepper({ at }: { at: number }) {
 
 const SNAKE = /^[a-z][a-z0-9_]*$/;
 
-export function FileOnboarding({ domain }: { domain: string }) {
+/** The system's method for a connector, if it has one (D104). */
+const methodOf = (s: SourceSystem | undefined, connector: string) => s?.methods.find((m) => m.connector === connector);
+
+/** Add the method to the system when it does not have it yet, so the object can use it (D104). */
+async function ensureMethod(domain: string, s: SourceSystem | undefined, connector: string, cdcTool?: string | null) {
+  if (!s || methodOf(s, connector)) return;
+  await api.addSystemMethod(domain, s.name, { connector, cdc_tool: cdcTool ?? null });
+}
+
+export function FileOnboarding({ domain, system: initialSystem = null }: { domain: string; system?: string | null }) {
   const dom = useDomain(domain);
-  const [system, setSystem] = useState<string | null>(null);
+  const [system, setSystem] = useState<string | null>(initialSystem);
   const [newSystem, setNewSystem] = useState("");
   const [profile, setProfile] = useState<Profile | null>(null);
   const [objectName, setObjectName] = useState("");
@@ -66,9 +75,14 @@ export function FileOnboarding({ domain }: { domain: string }) {
 
   if (dom.error) return <ErrorState error={dom.error} />;
   if (!dom.data) return <PageSkeleton />;
-  // Onboarding from a sample file fits file systems; the other source types have their own steps (D53).
-  const systems = dom.data.source_systems.filter((s) => s.connector === "file_csv");
+  // Any source system can take files: one without a CSV files method gets it when the draft is created (D104).
+  // Systems that already have it come first.
+  const systems = [...dom.data.source_systems].sort(
+    (a, b) => Number(!methodOf(a, "file_csv")) - Number(!methodOf(b, "file_csv")) || a.name.localeCompare(b.name),
+  );
   const sys = system ?? systems[0]?.name ?? "__new";
+  const chosen = systems.find((s) => s.name === sys);
+  const fileMethod = methodOf(chosen, "file_csv");
   const newOk = SNAKE.test(newSystem) && !methodOnlyName(newSystem);
   const createSystem = async () => {
     setBusy("system");
@@ -111,6 +125,7 @@ export function FileOnboarding({ domain }: { domain: string }) {
     setBusy(useAi ? "ai" : "draft");
     setError(null);
     try {
+      await ensureMethod(domain, chosen, "file_csv");
       await api.onboard({ domain, system: sys, object: objectName, sample_id: profile.sample.id, use_ai: useAi });
       await queryClient.invalidateQueries();
       window.location.hash = href.edit(domain, objectName);
@@ -126,12 +141,12 @@ export function FileOnboarding({ domain }: { domain: string }) {
   return (
     <div className="space-y-6">
       <PageHeader
-        eyebrow={<>Onboard a source object · {domain}</>}
+        eyebrow={<>Onboard a source object · {domain}{initialSystem ? ` · ${initialSystem}` : ""}</>}
         title="Onboard a source object"
         description="Upload a sample file. PRISM profiles it and drafts a spec with AI (or by rules); you review it in the spec editor, approve and publish, then run it."
       />
       <Stepper at={profile ? 2 : 1} />
-      <ChangeType domain={domain} label="File based" />
+      <ChangeType domain={domain} label="File based" system={initialSystem} />
       <ErrorState error={error} />
 
       <Card>
@@ -147,7 +162,7 @@ export function FileOnboarding({ domain }: { domain: string }) {
             <NativeSelect aria-label="Source system" value={sys} onChange={(e) => setSystem(e.target.value)} disabled={!!profile}>
               {systems.map((s) => (
                 <option key={s.name} value={s.name}>
-                  {s.name} · {s.connector}
+                  {s.name} · {methodsLabel(s.methods)}
                 </option>
               ))}
               <option value="__new">New source system…</option>
@@ -170,7 +185,11 @@ export function FileOnboarding({ domain }: { domain: string }) {
                 </Button>
               </div>
             ) : (
-              <span className="text-xs text-muted-foreground">{systems.find((s) => s.name === sys)?.landing_location}</span>
+              <span className="text-xs text-muted-foreground">
+                {fileMethod
+                  ? fileMethod.landing_location
+                  : `${sys} has no CSV files method yet. It is added when the draft is created, with its own landing folder.`}
+              </span>
             )}
           </div>
           <div>
@@ -349,47 +368,74 @@ export function AiDraftChoice({ status }: { status: AiStatus | undefined }) {
 
 const errText = (e: unknown) => (e instanceof Error ? e.message.replace(/^\d+: /, "") : String(e));
 
-/** The wizard asks for the source type first; file and JDBC go to the flows that run, the rest to a form. */
-export function OnboardWizard({ domain, type = null }: { domain: string; type?: string | null }) {
+/** The wizard asks for the source type (the ingestion method) first; file and JDBC go to the flows that run, the rest
+ * to a form. Opened from a source system page, the system is filled in (D104). */
+export function OnboardWizard({ domain, type = null, system = null }: { domain: string; type?: string | null; system?: string | null }) {
   const types = useQuery({ queryKey: ["source-types"], queryFn: api.sourceTypes });
-  if (!type) return <SourceTypeStep domain={domain} types={types.data} error={types.error} />;
-  if (type === "file") return <FileOnboarding domain={domain} />;
+  const dom = useDomain(domain);
+  const sys = system ? dom.data?.source_systems.find((s) => s.name === system) : undefined;
+  if (!type) return <SourceTypeStep domain={domain} types={types.data} error={types.error} system={system} sourceSystem={sys} />;
+  if (type === "file") return <FileOnboarding domain={domain} system={system} />;
   if (types.error) return <ErrorState error={types.error} />;
   if (!types.data) return <PageSkeleton />;
-  if (type === "jdbc") return <JdbcOnboarding domain={domain} />;
+  if (type === "jdbc") return <JdbcOnboarding domain={domain} system={system} />;
   const [id, option] = type.split(":");
   const t = types.data.find((x) => x.id === id);
-  if (!t) return <SourceTypeStep domain={domain} types={types.data} error={new Error(`unknown source type ${type}`)} />;
-  return <ConnectorOnboarding domain={domain} type={t} option={option ?? t.options?.[0]?.id ?? null} />;
+  if (!t) {
+    return <SourceTypeStep domain={domain} types={types.data} system={system} sourceSystem={sys} error={new Error(`unknown source type ${type}`)} />;
+  }
+  return <ConnectorOnboarding domain={domain} type={t} option={option ?? t.options?.[0]?.id ?? null} system={system} />;
 }
 
-function ChangeType({ domain, label }: { domain: string; label: string }) {
+function ChangeType({ domain, label, system = null }: { domain: string; label: string; system?: string | null }) {
   return (
     <div className="flex items-center gap-2 text-sm text-muted-foreground">
-      Source type: <span className="font-medium text-foreground">{label}</span>
-      <a href={href.onboard(domain)} className="inline-flex items-center gap-1 font-medium">
+      Ingestion method: <span className="font-medium text-foreground">{label}</span>
+      <a href={href.onboard(domain, null, system)} className="inline-flex items-center gap-1 font-medium">
         <ArrowLeft className="size-3.5" /> Change
       </a>
     </div>
   );
 }
 
-export function SourceTypeStep({ domain, types, error }: { domain: string; types: SourceType[] | undefined; error?: unknown }) {
+export function SourceTypeStep({
+  domain,
+  types,
+  error,
+  system = null,
+  sourceSystem: sys,
+}: {
+  domain: string;
+  types: SourceType[] | undefined;
+  error?: unknown;
+  system?: string | null;
+  /** The system the object is for, to mark the methods it already has (D104). */
+  sourceSystem?: SourceSystem;
+}) {
   const [salesforce, setSalesforce] = useState(false);
+  // Methods the system already has; a CDC system has one tool, so the other CDC tool is not offered.
+  const has = (t: SourceType) => !!sys?.methods.some((m) => m.connector === t.connector && (t.connector !== "cdc" || (m.cdc_tool ?? "qlik") === t.cdc_tool));
+  const blocked = (t: SourceType) => !!sys && t.connector === "cdc" && !has(t) && sys.methods.some((m) => m.connector === "cdc");
   return (
     <div className="space-y-6">
       <PageHeader
-        eyebrow={<>Onboard a source object · {domain}</>}
-        title="Onboard a source object"
-        description="Pick how the data arrives. Files and database tables run end to end today; the other types are specified, reviewed and published now, and run when their engine support lands."
+        eyebrow={<>Onboard a source object · {domain}{system ? ` · ${system}` : ""}</>}
+        title={system ? <>New object in <Mono className="text-2xl">{system}</Mono></> : "Onboard a source object"}
+        description={
+          system
+            ? `Pick how this object's data arrives. A method ${system} does not have yet is added to it with its own settings; files and database tables run end to end today.`
+            : "Pick how the data arrives. Files and database tables run end to end today; the other types are specified, reviewed and published now, and run when their engine support lands."
+        }
       />
       <Stepper at={0} />
       <ErrorState error={error ?? null} />
       <Card>
         <CardHeader>
           <div>
-            <CardTitle>1. Source type</CardTitle>
-            <CardDescription>What kind of source is the new object read from?</CardDescription>
+            <CardTitle>1. Ingestion method</CardTitle>
+            <CardDescription>
+              {sys ? `${system} delivers data by ${methodsLabel(sys.methods)}. Which method does the new object use?` : "What kind of source is the new object read from?"}
+            </CardDescription>
           </div>
         </CardHeader>
         <CardContent>
@@ -404,11 +450,14 @@ export function SourceTypeStep({ domain, types, error }: { domain: string; types
                     <div className="flex items-center gap-2">
                       <ConnectorIcon connector={t.connector} className="text-primary" />
                       <span className="font-medium">{t.label}</span>
+                      {sys && has(t) && <Badge tone="info">On {system}</Badge>}
                       <Badge tone={t.runs ? "good" : "muted"} className="ml-auto">
                         {t.runs ? "Runs" : "Spec only"}
                       </Badge>
                     </div>
-                    <p className="mt-1.5 text-left text-xs text-muted-foreground">{t.hint}</p>
+                    <p className="mt-1.5 text-left text-xs text-muted-foreground">
+                      {blocked(t) ? `${system} already has CDC by another tool; a system has one CDC tool.` : t.hint}
+                    </p>
                   </>
                 );
                 return (
@@ -421,7 +470,7 @@ export function SourceTypeStep({ domain, types, error }: { domain: string; types
                         {open && (
                           <div className="mt-3 grid gap-2">
                             {t.options.map((o) => (
-                              <a key={o.id} href={href.onboard(domain, `${t.id}:${o.id}`)} className="rounded-md border bg-card px-3 py-2 text-sm hover:border-primary/50">
+                              <a key={o.id} href={href.onboard(domain, `${t.id}:${o.id}`, system)} className="rounded-md border bg-card px-3 py-2 text-sm hover:border-primary/50">
                                 <span className="font-medium text-foreground">{o.label}</span>
                                 <span className="block text-xs text-muted-foreground">{o.hint}</span>
                               </a>
@@ -429,8 +478,12 @@ export function SourceTypeStep({ domain, types, error }: { domain: string; types
                           </div>
                         )}
                       </>
+                    ) : blocked(t) ? (
+                      <div className="cursor-not-allowed opacity-60" aria-disabled="true">
+                        {body}
+                      </div>
                     ) : (
-                      <a href={href.onboard(domain, t.id)} className="block text-foreground no-underline">
+                      <a href={href.onboard(domain, t.id, system)} className="block text-foreground no-underline">
                         {body}
                       </a>
                     )}
@@ -445,13 +498,59 @@ export function SourceTypeStep({ domain, types, error }: { domain: string; types
   );
 }
 
-export function JdbcOnboarding({ domain }: { domain: string }) {
+export function JdbcOnboarding({ domain, system = null }: { domain: string; system?: string | null }) {
   const dom = useDomain(domain);
   const [adding, setAdding] = useState<boolean | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   if (dom.error) return <ErrorState error={dom.error} />;
   if (!dom.data) return <PageSkeleton />;
-  const systems = dom.data.source_systems.filter((s) => s.connector === "jdbc");
-  const showForm = adding ?? systems.length === 0;
+  const target = system ? dom.data.source_systems.find((s) => s.name === system) : undefined;
+  // From a system page: that system only. A system without JDBC gets the method, then its Connection tab (D104).
+  if (target && !methodOf(target, "jdbc")) {
+    const addJdbc = async () => {
+      setBusy(true);
+      setError(null);
+      try {
+        await ensureMethod(domain, target, "jdbc");
+        await queryClient.invalidateQueries();
+        window.location.hash = href.system(domain, target.name, "database");
+      } catch (e) {
+        setError(errText(e));
+        setBusy(false);
+      }
+    };
+    return (
+      <div className="space-y-6">
+        <PageHeader
+          eyebrow={<>Onboard a source object · {domain} · {target.name}</>}
+          title="Onboard database tables"
+          description="Database tables are imported from their source system: connect it (database type, server and sign-in), list its tables, pick the ones you want, and PRISM drafts a spec for each."
+        />
+        <Stepper at={1} />
+        <ChangeType domain={domain} label="JDBC" system={system} />
+        <ErrorState error={error} />
+        <Card>
+          <CardHeader>
+            <div>
+              <CardTitle>2. Add JDBC to {target.name}</CardTitle>
+              <CardDescription>
+                {target.name} delivers data by {methodsLabel(target.methods)} today. Adding JDBC gives it a connection of its own, kept
+                in .env under its own secret name, beside its other methods.
+              </CardDescription>
+            </div>
+          </CardHeader>
+          <CardContent>
+            <Button onClick={addJdbc} disabled={busy}>
+              <Plug /> {busy ? "Adding…" : `Add JDBC to ${target.name} and connect`}
+            </Button>
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
+  const systems = dom.data.source_systems.filter((s) => methodOf(s, "jdbc") && (!target || s.name === target.name));
+  const showForm = !target && (adding ?? systems.length === 0);
   return (
     <div className="space-y-6">
       <PageHeader
@@ -460,7 +559,7 @@ export function JdbcOnboarding({ domain }: { domain: string }) {
         description="Database tables are imported from their source system: connect it (database type, server and sign-in), list its tables, pick the ones you want, and PRISM drafts a spec for each."
       />
       <Stepper at={1} />
-      <ChangeType domain={domain} label="JDBC" />
+      <ChangeType domain={domain} label="JDBC" system={system} />
       <Card>
         <CardHeader>
           <div>
@@ -480,7 +579,7 @@ export function JdbcOnboarding({ domain }: { domain: string }) {
             </a>
           ))}
           {systems.length === 0 && <p className="text-sm text-muted-foreground">This domain has no database source yet.</p>}
-          {!showForm && (
+          {!showForm && !target && (
             <Button variant="outline" size="sm" onClick={() => setAdding(true)}>
               <Plug /> Add a new database source
             </Button>
@@ -506,9 +605,19 @@ const splitList = (text: string) =>
     .filter(Boolean);
 
 /** Connection details for CDC, Kafka and Salesforce objects: saved in the spec; Run is not available yet. */
-export function ConnectorOnboarding({ domain, type, option }: { domain: string; type: SourceType; option: string | null }) {
+export function ConnectorOnboarding({
+  domain,
+  type,
+  option,
+  system: initialSystem = null,
+}: {
+  domain: string;
+  type: SourceType;
+  option: string | null;
+  system?: string | null;
+}) {
   const dom = useDomain(domain);
-  const [system, setSystem] = useState<string | null>(null);
+  const [system, setSystem] = useState<string | null>(initialSystem);
   const [newSystem, setNewSystem] = useState("");
   const [objectName, setObjectName] = useState("");
   const [fields, setFields] = useState<Record<string, string>>({});
@@ -521,11 +630,16 @@ export function ConnectorOnboarding({ domain, type, option }: { domain: string; 
 
   if (dom.error) return <ErrorState error={dom.error} />;
   if (!dom.data) return <PageSkeleton />;
-  const matches = (s: SourceSystem) =>
-    s.connector === type.connector && (type.connector !== "cdc" || (s.cdc_tool ?? "qlik") === type.cdc_tool);
-  const systems = dom.data.source_systems.filter(matches);
-  const sys = system ?? systems[0]?.name ?? "__new";
+  // Any system can take this method (D104); systems that already have it come first. A system with CDC by the other
+  // tool cannot: a system has one CDC tool.
+  const method = (s: SourceSystem | undefined) => methodOf(s, type.connector);
+  const conflict = (s: SourceSystem | undefined) => type.connector === "cdc" && !!method(s) && (method(s)?.cdc_tool ?? "qlik") !== type.cdc_tool;
+  const systems = [...dom.data.source_systems].sort(
+    (a, b) => Number(!method(a)) - Number(!method(b)) || a.name.localeCompare(b.name),
+  );
+  const sys = system ?? systems.find((s) => method(s) && !conflict(s))?.name ?? "__new";
   const chosen = systems.find((s) => s.name === sys);
+  const chosenMethod = method(chosen);
   const label = option ? `${type.label} · ${type.options?.find((o) => o.id === option)?.label ?? option}` : type.label;
   const set = (k: string, v: string) => setFields((f) => ({ ...f, [k]: v }));
   const f = (k: string) => fields[k] ?? "";
@@ -538,7 +652,7 @@ export function ConnectorOnboarding({ domain, type, option }: { domain: string; 
   };
   const missing = (required[type.connector] ?? []).filter((k) => !f(k).trim());
   const nameOk = SNAKE.test(objectName) && !dom.data.objects.some((o) => o.object === objectName);
-  const systemOk = sys !== "__new" || (SNAKE.test(newSystem) && !methodOnlyName(newSystem));
+  const systemOk = sys !== "__new" ? !conflict(chosen) : SNAKE.test(newSystem) && !methodOnlyName(newSystem);
   const columnsOk = !!sample || splitList(columns).length > 0;
   const ready = nameOk && systemOk && columnsOk && missing.length === 0;
 
@@ -550,8 +664,11 @@ export function ConnectorOnboarding({ domain, type, option }: { domain: string; 
       if (sys === "__new") {
         await api.addSourceSystem(domain, { name: newSystem, connector: type.connector, cdc_tool: type.cdc_tool ?? null });
         target = newSystem;
+      } else {
+        await ensureMethod(domain, chosen, type.connector, type.cdc_tool);
       }
       const source: Record<string, string> = Object.fromEntries(Object.entries(fields).filter(([, v]) => v.trim()));
+      source.connector = type.connector;
       if (type.connector === "salesforce" && option) source.api = option;
       await api.onboardConnector({
         domain,
@@ -591,12 +708,12 @@ export function ConnectorOnboarding({ domain, type, option }: { domain: string; 
   return (
     <div className="space-y-6">
       <PageHeader
-        eyebrow={<>Onboard a source object · {domain}</>}
+        eyebrow={<>Onboard a source object · {domain}{initialSystem ? ` · ${initialSystem}` : ""}</>}
         title={`Onboard a ${label} source`}
         description="Give the connection details and the columns. PRISM saves them in a draft spec that you review, approve and publish like any other."
       />
       <Stepper at={1} />
-      <ChangeType domain={domain} label={label} />
+      <ChangeType domain={domain} label={label} system={initialSystem} />
       <ErrorState error={error} />
       {type.runs ? (
         <Callout tone="info" icon={<Plug />} title="Runs from change files">
@@ -625,17 +742,21 @@ export function ConnectorOnboarding({ domain, type, option }: { domain: string; 
               <NativeSelect aria-label="Source system" value={sys} onChange={(e) => setSystem(e.target.value)}>
                 {systems.map((s) => (
                   <option key={s.name} value={s.name}>
-                    {s.name} · {connectorLabel(s.connector, s.cdc_tool)}
+                    {s.name} · {methodsLabel(s.methods)}
                   </option>
                 ))}
                 <option value="__new">New source system…</option>
               </NativeSelect>
-              <span className="text-xs text-muted-foreground">
-                {chosen?.connection_ref
-                  ? `Connection secret: ${chosen.connection_ref} (set it in .env)`
-                  : chosen?.landing_location
-                    ? `Change files land in ${chosen.landing_location}`
-                    : "Created in this domain's local store, like other UI changes."}
+              <span className={cn("text-xs", conflict(chosen) ? "text-danger" : "text-muted-foreground")}>
+                {conflict(chosen)
+                  ? `${sys} has ${methodLabel(chosenMethod!)}; a system has one CDC tool. Pick another system.`
+                  : chosenMethod?.connection_ref
+                    ? `Connection secret: ${chosenMethod.connection_ref} (set it in .env)`
+                    : chosenMethod?.landing_location
+                      ? `Change files land in ${chosenMethod.landing_location}`
+                      : chosen
+                        ? `${sys} has no ${label} method yet. It is added when the draft is created, with its own settings.`
+                        : "Created in this domain's local store, like other UI changes."}
               </span>
             </label>
             {sys === "__new" ? (
@@ -677,7 +798,7 @@ export function ConnectorOnboarding({ domain, type, option }: { domain: string; 
             )}
             {type.connector === "cdc" && (
               <>
-                {text("location", "Landing location", "Leave blank for the system folder plus the object name", "landing/…/")}
+                {text("location", "Landing location", "Leave blank for the method's landing folder plus the object name", "landing/…/")}
                 {text("file_pattern", "File pattern", undefined, f("file_format") === "parquet" ? "*.parquet" : "*.csv")}
                 {type.cdc_tool === "aws_dms" && (
                   <>

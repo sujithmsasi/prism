@@ -1,13 +1,27 @@
 // Types and calls for the PRISM API. The API (and core behind it) owns every rule; the UI only shows results.
 
-export interface SourceSystem {
-  name: string;
+/** One way a source system delivers data, with the settings that depend on it (D104). */
+export interface SystemMethod {
   connector: string;
+  cdc_tool?: "qlik" | "aws_dms" | null;
   landing_location?: string | null;
   connection_ref?: string | null;
-  cdc_tool?: "qlik" | "aws_dms" | null;
+}
+
+/** A business system (D57) and the methods it delivers data by (D104). */
+export interface SourceSystem {
+  name: string;
+  methods: SystemMethod[];
   owner?: string | null;
   description?: string | null;
+}
+
+/** A method on the system page: its key (file_csv, jdbc, cdc_qlik, cdc_aws_dms...), objects using it, and whether
+ * the system lists it (a hand-written spec can use a method the system does not list). */
+export interface SystemMethodView extends SystemMethod {
+  method: string;
+  object_count: number;
+  configured: boolean;
 }
 
 export interface DomainSpec {
@@ -77,6 +91,7 @@ export interface ObjectSummary {
   owner: string;
   system: string;
   connector: string;
+  method?: string; // connector, with the CDC tool for cdc objects: cdc_qlik, cdc_aws_dms (D104)
   freshness_tier: string;
   load_mode: string;
   history: string;
@@ -101,7 +116,8 @@ export interface ObjectSummary {
 /** Worst first; drives the health dots (D42). */
 export type Health = "failed" | "schema_change" | "draft" | "healthy" | "never_run";
 
-export interface SystemCard extends SourceSystem {
+export interface SystemCard extends Omit<SourceSystem, "methods"> {
+  methods: SystemMethodView[];
   object_count: number;
   health: Health;
   last_run: RunBrief | null;
@@ -140,7 +156,7 @@ export interface DomainPage extends DomainSpec {
 
 export interface SidebarData {
   domain: string;
-  systems: Pick<SystemCard, "name" | "connector" | "object_count" | "health">[];
+  systems: Pick<SystemCard, "name" | "methods" | "object_count" | "health">[];
 }
 
 export interface SourceSystemPage {
@@ -1281,6 +1297,11 @@ export const api = {
   sourceTypes: () => request<SourceType[]>("/api/source-types"),
   addSourceSystem: (d: string, body: { name: string; connector: string; cdc_tool?: string | null; description?: string }) =>
     request<SourceSystem>(`/api/domains/${encodeURIComponent(d)}/source-systems`, { method: "POST", body: JSON.stringify(body) }),
+  addSystemMethod: (d: string, system: string, body: { connector: string; cdc_tool?: string | null }) =>
+    request<SourceSystem>(`/api/domains/${encodeURIComponent(d)}/source-systems/${encodeURIComponent(system)}/methods`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
   onboardConnector: (body: {
     domain: string;
     system: string;

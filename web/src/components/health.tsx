@@ -1,4 +1,4 @@
-import { Cloud, Database, FileSpreadsheet, GitCommitHorizontal, Layers, RadioTower } from "lucide-react";
+import { Cloud, Database, FileSpreadsheet, GitCommitHorizontal, Layers, RadioTower, Server } from "lucide-react";
 import type { Health } from "@/api";
 import { cn } from "@/lib/utils";
 
@@ -53,4 +53,35 @@ const CONNECTOR_ICON: Record<string, typeof Database> = {
 export function ConnectorIcon({ connector, className }: { connector: string; className?: string }) {
   const Icon = CONNECTOR_ICON[connector] ?? FileSpreadsheet;
   return <Icon className={cn("size-4 shrink-0", className)} aria-label={CONNECTOR_LABEL[connector] ?? connector} />;
+}
+
+// Ingestion methods of a source system (D104) -----------------------------------------------------------
+
+export interface MethodLike {
+  connector: string;
+  cdc_tool?: string | null;
+}
+
+/** One word per method, as the system page filters on it: file_csv, jdbc, cdc_qlik, cdc_aws_dms, kafka... */
+export const methodKey = (m: MethodLike) => (m.connector === "cdc" ? `cdc_${m.cdc_tool ?? "qlik"}` : m.connector);
+
+export function methodKeyLabel(key: string): string {
+  if (key.startsWith("cdc_")) return connectorLabel("cdc", key.slice(4));
+  return connectorLabel(key);
+}
+
+export const methodLabel = (m: MethodLike) => connectorLabel(m.connector, m.cdc_tool);
+
+/** "CSV files · CDC (Qlik)" for a system's methods. */
+export function methodsLabel(methods: MethodLike[]): string {
+  return methods.length ? methods.map(methodLabel).join(" · ") : "No method yet";
+}
+
+/** Whether Run now works for at least one of the methods. */
+export const anyRunnable = (methods: MethodLike[]) => methods.some((m) => RUNNABLE_CONNECTORS.includes(m.connector));
+
+/** The method's icon when a system has one method, a server when it has several. */
+export function SystemIcon({ methods, className }: { methods: MethodLike[]; className?: string }) {
+  if (methods.length === 1) return <ConnectorIcon connector={methods[0].connector} className={className} />;
+  return <Server className={cn("size-4 shrink-0", className)} aria-label={methodsLabel(methods)} />;
 }

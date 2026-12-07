@@ -82,7 +82,9 @@ export function App() {
         <SourceSystemPage key={`${route.domain}/${route.system}`} domain={route.domain} system={route.system} tab={route.tab} query={route.query} />
       )}
       {route.page === "object" && <ObjectPage key={`${route.domain}/${route.object}`} domain={route.domain} object={route.object} tab={route.tab} />}
-      {route.page === "onboard" && <OnboardWizard key={`${route.domain}/${route.type ?? ""}`} domain={route.domain} type={route.type} />}
+      {route.page === "onboard" && (
+        <OnboardWizard key={`${route.domain}/${route.type ?? ""}/${route.system ?? ""}`} domain={route.domain} type={route.type} system={route.system} />
+      )}
       {route.page === "edit" && (
         <SpecEditor key={`${route.domain}/${route.object}/${route.event}`} domain={route.domain} object={route.object} event={route.event} />
       )}
