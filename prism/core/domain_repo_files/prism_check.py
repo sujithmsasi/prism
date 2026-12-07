@@ -51,6 +51,12 @@ def digest_of(path: Path) -> str:
     return "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def crlf_only(path: Path, digest: str | None) -> bool:
+    """True when the file matches the digest once CRLF is read as LF (a Windows checkout, not an edit)."""
+    data = path.read_bytes()
+    return b"\r\n" in data and "sha256:" + hashlib.sha256(data.replace(b"\r\n", b"\n")).hexdigest() == digest
+
+
 REPUBLISH = "Change it in PRISM and publish again; do not edit generated files here."
 
 
@@ -119,7 +125,11 @@ def check_bundle(ev: Evidence, repo: Path, job_path: Path, job: dict, lock: Lock
         problems = []
         actual = digest_of(spec_file)
         if actual != spec.get("digest"):
-            problems.append("digest differs: the spec was edited outside PRISM")
+            if crlf_only(spec_file, spec.get("digest")):
+                problems.append("digest differs only by line endings: this checkout has CRLF; check the file out "
+                                "with LF (a .gitattributes line `prism/** text eol=lf` keeps it so)")
+            else:
+                problems.append("digest differs: the spec was edited outside PRISM")
         try:
             doc = yaml.safe_load(spec_file.read_text(encoding="utf-8")) or {}
         except yaml.YAMLError as exc:
