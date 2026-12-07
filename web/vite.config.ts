@@ -17,5 +17,10 @@ export default defineConfig({
   test: {
     environment: "jsdom",
     include: ["src/**/*.test.{ts,tsx}"],
+    setupFiles: ["src/test-setup.ts"],
+    // The default 5 s is too short on slow Windows laptops: the longest UI flow takes about 0.6 s on Linux and
+    // took 21 s there (D105). A real hang still fails, after 30 s.
+    testTimeout: 30_000,
+    hookTimeout: 30_000,
   },
 });
