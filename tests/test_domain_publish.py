@@ -698,7 +698,7 @@ def test_buildspec_runs_against_a_fake_aws(settings, tmp_path):
     for f in bundle.files:
         target = tmp_path / "repo" / f.path
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(f.content)
+        target.write_text(f.content, encoding="utf-8", newline="\n")  # as GitHub stores it, on Windows too
     params = tmp_path / "repo" / "prism/deploy/parameters.json"
     values = json.loads(params.read_text())
     values["Parameters"].update(Environment="preprod", JobRoleArn="role", DomainArtifactUri="uri", WarehouseUri="wh")
@@ -758,7 +758,7 @@ def _write_repo(bundle, root):
     for f in bundle.files:
         target = root / f.path
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(f.content)
+        target.write_text(f.content, encoding="utf-8", newline="\n")  # as GitHub stores it, on Windows too
 
 
 def _run_checks(repo_dir, tmp_path, extra_path=None):

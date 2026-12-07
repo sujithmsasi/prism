@@ -440,7 +440,7 @@ def _checkout(files, root):
     for path, content in files.items():
         target = root / path
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(content)
+        target.write_text(content, encoding="utf-8", newline="\n")  # as GitHub stores it, on Windows too
 
 
 GROUP_JOB = "prism/generated/jobs/_run_groups/daily_small.json"
