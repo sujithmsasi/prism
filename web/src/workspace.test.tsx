@@ -108,6 +108,8 @@ describe("sign-in gate", () => {
     );
     expect(await screen.findByRole("heading", { name: "Sign in" })).toBeTruthy();
     expect(screen.getAllByText(BRAND.expansion).length).toBeGreaterThan(0);
+    expect(screen.getByText(BRAND.flow)).toBeTruthy();
+    expect(BRAND.flow).toContain("base → master");
     expect(await screen.findByText("Demo password:")).toBeTruthy();
     expect((screen.getByRole("button", { name: /Single sign-on/ }) as HTMLButtonElement).disabled).toBe(true);
 

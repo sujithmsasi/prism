@@ -1,6 +1,6 @@
 # PRISM prototype
 
-PRISM is a declarative, config-driven data platform prototype. One YAML spec per source object drives ingestion, testing and loading from landing to base, and an AI agent drafts those specs for a person to approve.
+PRISM is a declarative, config-driven data platform prototype. One YAML spec per source object drives ingestion, testing and loading from landing to the datalake, model specs build base and master on top, and an AI agent drafts those specs for a person to approve.
 
 Before starting any milestone, read `docs/plan.md`. Kickoff prompts are in `docs/kickoff-prompts.md`. Record every design decision in `docs/decisions.md`.
 
