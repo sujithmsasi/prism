@@ -63,6 +63,16 @@ def pytest_counts(output: str) -> dict[str, int]:
     return counts
 
 
+def skip_reasons(output: str) -> dict[str, int]:
+    """Group pytest -rs lines ('SKIPPED [3] tests/x.py:12: why') by their reason, most common first."""
+    reasons: dict[str, int] = {}
+    for match in re.finditer(r"^SKIPPED (?:\[(\d+)\] )?\S+?:\d+: (.+)$", output, re.M):
+        reason = match.group(2).strip()
+        reason = reason.split(". Run:")[0].split(": No module named")[0][:70]
+        reasons[reason] = reasons.get(reason, 0) + int(match.group(1) or 1)
+    return dict(sorted(reasons.items(), key=lambda kv: -kv[1]))
+
+
 def vitest_counts(output: str) -> dict[str, int]:
     """Counts from Vitest's 'Tests  3 failed | 140 passed (143)' line (colour codes removed)."""
     plain = re.sub(r"\x1b\[[0-9;]*m", "", output)
@@ -135,9 +145,10 @@ def python_steps() -> list[Step]:
         step.detail = ", ".join(f"{n} {w}" for w, n in counts.items()) + (f"; {step.detail}" if step.detail else "")
     steps = [step]
     if counts.get("skipped"):
+        reasons = skip_reasons(output)
+        why = "; ".join(f"{n} x {reason}" for reason, n in reasons.items()) or "reasons in the pytest output above"
         steps.append(Step("skipped python tests", NOT_OBSERVED, required=False,
-                          detail=f"{counts['skipped']} skipped (reasons listed above under 'short test summary'; "
-                                 "Spark tests need PySpark, Java 17+ and the Iceberg runtime)"))
+                          detail=f"{counts['skipped']} skipped: {why}"))
     return steps
 
 

@@ -58,6 +58,20 @@ def test_pytest_summary_counts():
     assert verify.pytest_counts("no summary") == {}
 
 
+def test_skip_reasons_are_grouped():
+    out = (
+        "SKIPPED [3] tests/test_spark_engine.py:108: Spark engine not available: PySpark is not installed. Run: pip\n"
+        "SKIPPED [1] tests/test_ai_draft.py:216: could not import 'boto3': No module named 'boto3'\n"
+        "SKIPPED [1] tests/test_ai_draft.py:226: could not import 'boto3': No module named 'boto3'\n"
+        "SKIPPED tests/test_x.py:1: cfn-lint is not installed\n"
+    )
+    assert verify.skip_reasons(out) == {
+        "Spark engine not available: PySpark is not installed": 3,
+        "could not import 'boto3'": 2,
+        "cfn-lint is not installed": 1,
+    }
+
+
 def test_vitest_summary_counts():
     out = " Test Files  12 passed (12)\n      Tests  \x1b[1m\x1b[32m140 passed\x1b[39m\x1b[22m (140)\n"
     assert verify.vitest_counts(out) == {"passed": 140}
