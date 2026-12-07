@@ -37,13 +37,13 @@ RESULT: PASS (3 not observed)
 | A3 | PASS | `tests/test_scrub_check.py::test_committed_env_anywhere_fails` passes in the run above |
 | A4 | PASS | `tests/test_verify.py::test_a_required_check_not_observed_is_never_a_pass`; also seen: `--skip-web` with a deliberately broken test gave `RESULT: FAIL`, exit 1, with both web checks NOT OBSERVED |
 | A5 | PASS | `tests/test_sdlc_kit.py::test_repo_map_names_every_module` passes; its failure message names the missing module |
-| A6 | FAIL, fixed, re-run NOT OBSERVED | Windows 11, Python 3.12, Node 22, commit `f6744c6`: `RESULT: FAIL`. 13 tests failed from three causes: repo-checkout test helpers wrote CRLF so spec digests failed (11), log masking ran exact env secrets before key=value patterns (1, a real bug), a sqlite path test assumed POSIX (1). Line endings failed on 4 files that clone checked out before `.gitattributes`. Fixed in `f11b1b3` (failing tests) to `3073a33`; Linux re-run at `3073a33` is PASS. Windows re-run not yet seen |
+| A6 | FAIL, fixed, re-run NOT OBSERVED | Windows 11, Python 3.12, Node 22, commit `f6744c6`: `RESULT: FAIL`. 13 tests failed from three causes: repo-checkout test helpers wrote CRLF so spec digests failed (11), log masking ran exact env secrets before key=value patterns (1, a real bug), a sqlite path test assumed POSIX (1). Line endings failed on 4 files that clone checked out before `.gitattributes`. Fixed in `f11b1b3` (failing tests) to `3073a33`; Second Windows run at `43f847f`: Python tests and line endings PASS; 16 Vitest flows failed with "Test timed out in 5000ms" after finishing in 5 to 21 s (130 to 573 ms on Linux), so slow, not hung. Timeouts raised in `977bbb5`; Linux re-run PASS. Third Windows run not yet seen |
 
 ## Also seen
 - `make scrub` without `.scrub-patterns` exits non-zero with "Scrub check FAILED: personal patterns".
 - The 21 skipped tests are not only Spark: 3 need `boto3`, 3 need `anthropic`, 2 need `cfn-lint`.
 
 ## Not observed, and who checks it
-- A6, Windows re-run at `3073a33` or later -> platform owner, on the Windows clone before merge
+- A6, Windows re-run at `977bbb5` or later -> platform owner, on the Windows clone before merge
 - Spark tests (13), AI SDK tests (6), cfn-lint tests (2) -> platform owner, on a machine with those extras
 - Secrets scan (gitleaks) and personal patterns (`.scrub-patterns`) -> platform owner, with `make scrub` before copying out
