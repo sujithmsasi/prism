@@ -776,6 +776,19 @@ def _run_checks(repo_dir, tmp_path, extra_path=None):
     return proc, {e["check"]["name"]: e for e in events}
 
 
+def test_check_script_says_when_only_line_endings_differ(settings, tmp_path):
+    """A Windows checkout with CRLF line endings changes the spec's bytes; the digest still fails (LUMEN checks
+    the same bytes), but the reason says it is the line endings, not an edit."""
+    repo_dir = tmp_path / "repo"
+    _write_repo(_bundle(settings), repo_dir)
+    spec = repo_dir / "prism/specs/adyen/adyen_settlement_detail.yaml"
+    spec.write_bytes(spec.read_bytes().replace(b"\n", b"\r\n"))
+    proc, events = _run_checks(repo_dir, tmp_path)
+    assert proc.returncode == 1
+    reason = events["spec_digest"]["check"]["reason"]
+    assert "CRLF" in reason and "edited outside PRISM" not in reason
+
+
 def test_check_script_passes_on_a_published_bundle_and_writes_iris_evidence(settings, tmp_path):
     repo_dir = tmp_path / "repo"
     _write_repo(_bundle(settings), repo_dir)
