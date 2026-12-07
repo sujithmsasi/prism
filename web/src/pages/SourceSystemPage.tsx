@@ -354,12 +354,12 @@ export function MethodsStrip({ domain, system, methods }: { domain: string; syst
             </div>
             <div className="mt-1.5 space-y-0.5 text-xs text-muted-foreground">
               {m.landing_location && (
-                <div className="flex items-center gap-1.5 [&_svg]:size-3.5">
+                <div className="flex items-center gap-1.5 [&_svg]:size-3.5 [&_svg]:shrink-0">
                   <MapPin /> Landing <Mono className="text-xs text-foreground">{m.landing_location}</Mono>
                 </div>
               )}
               {m.connection_ref && (
-                <div className="flex items-center gap-1.5 [&_svg]:size-3.5">
+                <div className="flex items-center gap-1.5 [&_svg]:size-3.5 [&_svg]:shrink-0">
                   <KeyRound /> Connection <Mono className="text-xs text-foreground">{m.connection_ref}</Mono>
                 </div>
               )}

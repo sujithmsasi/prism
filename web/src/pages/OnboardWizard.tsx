@@ -16,7 +16,7 @@ import { queryClient, useDomain } from "@/queries";
 import { href } from "@/router";
 
 const STEPS = [
-  { label: "Source type", icon: Shapes },
+  { label: "Ingestion method", icon: Shapes },
   { label: "Source details", icon: Upload },
   { label: "Profile", icon: ScanSearch },
   { label: "Draft and review", icon: Wand2 },

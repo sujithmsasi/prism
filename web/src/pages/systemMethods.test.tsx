@@ -109,7 +109,7 @@ describe("onboarding opened for a source system", () => {
   it("asks for the method first and marks the methods the system has", () => {
     const sys: SourceSystem = { name: "fin_ledger", methods: [{ connector: "cdc", cdc_tool: "qlik", landing_location: "l/" }] };
     render(<SourceTypeStep domain="fin" types={TYPES} system="fin_ledger" sourceSystem={sys} />);
-    expect(screen.getByText("1. Ingestion method")).toBeTruthy();
+    expect(screen.getByText(/fin_ledger delivers data by CDC \(Qlik\)\. Which method does the new object use\?/)).toBeTruthy();
     expect(screen.getByText("On fin_ledger")).toBeTruthy();
     const links = screen.getAllByRole("link").map((a) => a.getAttribute("href"));
     expect(links).toEqual(["#/onboard/fin?type=file&system=fin_ledger", "#/onboard/fin?type=jdbc&system=fin_ledger",
