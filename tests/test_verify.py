@@ -58,6 +58,13 @@ def test_pytest_summary_counts():
     assert verify.pytest_counts("no summary") == {}
 
 
+def test_vitest_summary_counts():
+    out = " Test Files  12 passed (12)\n      Tests  \x1b[1m\x1b[32m140 passed\x1b[39m\x1b[22m (140)\n"
+    assert verify.vitest_counts(out) == {"passed": 140}
+    assert verify.vitest_counts("      Tests  2 failed | 138 passed (140)") == {"failed": 2, "passed": 138}
+    assert verify.vitest_counts("nothing") == {}
+
+
 def test_crlf_in_the_index_fails_line_endings():
     listing = (
         "i/lf    w/lf    attr/text eol=lf      \tMakefile\n"

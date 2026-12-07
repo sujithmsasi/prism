@@ -63,6 +63,15 @@ def pytest_counts(output: str) -> dict[str, int]:
     return counts
 
 
+def vitest_counts(output: str) -> dict[str, int]:
+    """Counts from Vitest's 'Tests  3 failed | 140 passed (143)' line (colour codes removed)."""
+    plain = re.sub(r"\x1b\[[0-9;]*m", "", output)
+    lines = [line for line in plain.splitlines() if re.match(r"\s*Tests\s+\d+", line)]
+    if not lines:
+        return {}
+    return {word: int(n) for n, word in re.findall(r"(\d+) (passed|failed|skipped|todo)", lines[-1])}
+
+
 def line_endings_from(listing: str) -> tuple[str, list[str]]:
     """Read `git ls-files --eol`: nothing may be stored with CRLF, and a file whose attributes say eol=lf must not
     be checked out with CRLF (that is what broke shell scripts on Windows)."""
@@ -151,7 +160,11 @@ def web_steps(skip: bool, install: bool) -> list[Step]:
         if step.status == FAIL:
             return steps + [Step(n, NOT_OBSERVED, detail="npm ci failed") for n in names]
     for name, script in zip(names, (["run", "build"], ["test"])):
-        step, _ = run(name, [npm, *script], web)
+        step, output = run(name, [npm, *script], web)
+        if script == ["test"]:
+            counts = vitest_counts(output)
+            if counts:
+                step.detail = ", ".join(f"{n} {w}" for w, n in counts.items()) + (f"; {step.detail}" if step.detail else "")
         steps.append(step)
     return steps
 
