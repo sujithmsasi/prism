@@ -153,6 +153,20 @@ make db-up                           # Postgres in Docker
 make test
 ```
 
+## Before calling a change done: make verify
+`make verify` runs every check and prints one summary to paste into the pull request (D105): Python tests, web dependencies (installed with `npm ci` when missing or stale), the UI build and tests, line endings and the scrub check. Each check ends PASS, FAIL or NOT OBSERVED; a check that did not run is never counted as a pass.
+
+```bash
+make verify                 # macOS or Linux, virtual environment active
+```
+```powershell
+python scripts/verify.py    # Windows, no make needed
+```
+
+Exit code 0 is `RESULT: PASS`, 1 is `FAIL`, 2 is `INCOMPLETE` (a required check did not run, e.g. with `--skip-web`). It needs Python with `pip install -e ".[dev]"` and Node.js 20 or newer.
+
+How changes are planned, built and checked (intent, spec, plan, test record, reviewer and verifier agents) is in `design/README.md`; the standards are in `.claude/skills/` and the map of the code in `analysis/repo-map.md`.
+
 ## Layout
 ```text
 prism/core/             spec models, compiler, metadata repo, test generator
@@ -164,10 +178,14 @@ prism/agents/onboard/   onboard agent and skill loader
 web/                    React app
 specs/                  one YAML per object; specs/<domain>/models/ holds base and master model specs
 skills/                 playbooks the agent loads by rule
+.claude/skills/         development standards, one skill each; .claude/agents/ reviewer and verifier
+analysis/               repo map, refreshed before each cycle
+design/                 change folders (intent, spec, plan, test record) and their templates
+scripts/                verify.py (make verify), scrub_check.py (make scrub), Spark setup for Windows
 db/migrations/          Alembic
 data/synthetic/         generator and fixtures
 tests/                  pytest
 ```
 
 ## Before copying this code anywhere
-Run `make scrub`. See "Moving to another organisation's repo" in `docs/plan.md`.
+Run `make scrub` (Windows: `python scripts/scrub_check.py --strict`). It needs a `.scrub-patterns` file (gitignored) listing your personal details, one per line. See "Moving to another organisation's repo" in `docs/plan.md`.

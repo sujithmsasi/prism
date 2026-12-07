@@ -28,11 +28,19 @@ This code will be copied into another organisation's repo later. Never add:
 - personal emails, usernames, home-folder paths or AWS profile names (use env vars)
 - LICENSE files or copyright headers
 
-Configuration lives in `.env` and `config.yaml` (both gitignored); commit only the `.example` versions. Run `make scrub` before copying anything out of this repo.
+Configuration lives in `.env` and `config.yaml` (both gitignored); commit only the `.example` versions. Personal patterns to scan for (your email, name, username, profile names) go only in `.scrub-patterns`, which is gitignored. Run `make scrub` before copying anything out of this repo; it fails when `.scrub-patterns` is missing.
+
+## Delivery loop (D105)
+Each change moves through plan, design, build, test, deploy and maintain, and each stage ends in a reviewed file.
+- Standards are skills in `.claude/skills/` (one per standard); follow every one that applies.
+- Before a cycle, refresh `analysis/repo-map.md` (comprehend skill).
+- New work starts as `design/changes/<YYYY-MM-DD>-<slug>/intent.md`, then `spec.md` with acceptance lines, then `plan.md` (templates in `design/templates/`).
+- Before a pull request, the `reviewer` agent checks the diff against the skills and the `verifier` agent runs `make verify`, walks the acceptance lines in the running app and writes `test-record.md`.
 
 ## Working rules
 - Plan first for anything bigger than a small fix, and wait for approval before large changes.
-- Tests first. Every change ships with pytest tests (Vitest for `web/`). Run `make test` before saying a task is done.
+- Tests first. Every change ships with pytest tests (Vitest for `web/`). For bugs, commit the failing test first, then the fix.
+- Before saying done, run `make verify` (without make, e.g. on Windows: `python scripts/verify.py`) and paste the output: the summary block from `PRISM verify summary` to `RESULT:`. Only `RESULT: PASS` is done. A check nobody saw run is "not observed", never a pass; say so plainly.
 - Ask before adding a dependency, and say why it is needed.
-- Small commits with clear messages; one pull request per slice.
+- Small commits with clear messages; one pull request per slice, on a `feature/` branch.
 - Never commit secrets, `.env`, `config.yaml`, or anything under `warehouse/` or `landing/`.
