@@ -6,7 +6,6 @@ Repo domains stay read-only here: they change through a pull request on specs/.
 
 from __future__ import annotations
 
-import re
 from typing import Any
 
 import yaml
@@ -14,12 +13,8 @@ from pydantic import ValidationError
 
 from prism.core import activity, catalog, domain_store, lifecycle, navigation
 from prism.core.config import Settings
-from prism.core.spec import (
-    CONNECTION_CONNECTORS,
-    LANDING_CONNECTORS,
-    DomainSpec,
-    method_only_name,
-)
+from prism.core.spec import METHOD_FIELDS, DomainSpec, default_method, method_only_name
+from prism.core.system_methods import CONNECTORS
 
 
 class DomainError(ValueError):
@@ -38,14 +33,21 @@ def _clean(data: dict[str, Any]) -> dict[str, Any]:
     for raw in out.get("source_systems") or []:
         s = {k: (v.strip() if isinstance(v, str) else v) for k, v in raw.items() if v not in ("", None)}
         name = s.get("name", "")
-        if s.get("connector") in LANDING_CONNECTORS and not s.get("landing_location"):
-            s["landing_location"] = f"landing/{out.get('domain', '')}/{name}/"
-        if s.get("connector") in CONNECTION_CONNECTORS and not s.get("connection_ref"):
-            s["connection_ref"] = "PRISM_" + re.sub(r"[^A-Z0-9]+", "_", name.upper()).strip("_") + "_URL"
-        if s.get("connector") == "cdc":
-            s.setdefault("cdc_tool", "qlik")
-        else:
-            s.pop("cdc_tool", None)
+        # One method in the flat form (connector, landing_location, ...), or a list of methods (D104)
+        flat = {k: s.pop(k) for k in METHOD_FIELDS if k in s}
+        methods = ([flat] if flat else []) + [
+            {k: (v.strip() if isinstance(v, str) else v) for k, v in m.items() if v not in ("", None)}
+            for m in s.pop("methods", None) or [] if isinstance(m, dict)]
+        for i, m in enumerate(methods):
+            connector = m.get("connector")
+            if connector not in CONNECTORS:
+                continue  # validation names the bad value
+            defaults = default_method(out.get("domain", "") or "domain", name or "system", connector,
+                                      m.get("cdc_tool"), others=methods[:i]).model_dump(exclude_none=True)
+            if connector != "cdc":
+                m.pop("cdc_tool", None)
+            methods[i] = {**defaults, **m}
+        s["methods"] = methods
         systems.append(s)
     out["source_systems"] = systems
     repos = []
@@ -165,7 +167,7 @@ def portfolio(settings: Settings) -> list[dict[str, Any]]:
             "origin": d["origin"], "kpis": page["kpis"],
             "health": navigation.system_health([{"health": s["health"]} for s in page["systems"]
                                                 if s["object_count"]]),
-            "systems": [{"name": s["name"], "connector": s["connector"], "cdc_tool": s.get("cdc_tool"), "object_count": s["object_count"]}
+            "systems": [{"name": s["name"], "methods": s["methods"], "object_count": s["object_count"]}
                         for s in page["systems"]],
             "needs_attention": len(page["needs_attention"]),
         })

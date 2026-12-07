@@ -56,7 +56,7 @@ def test_add_a_source_system_of_any_type_to_an_existing_domain(settings, client,
                     json={"name": "treasury_bank", "connector": connector, "cdc_tool": cdc_tool})
     assert r.status_code == 200, r.text
     system = next(s for s in catalog.load_domain(settings, D).source_systems if s.name == "treasury_bank")
-    assert system.connector == connector and getattr(system, where)
+    assert system.connectors == [connector] and getattr(system.method(connector), where)
     assert client.get(f"/api/domains/{D}/systems/treasury_bank").status_code == 200
 
 

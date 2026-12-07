@@ -86,8 +86,9 @@ def test_domain_page_groups_by_source_system_without_creating_tables(settings):
     assert all(s["health"] == "never_run" for s in systems.values())
     assert page["kpis"]["objects"] == 13 and page["needs_attention"] == []
     side = navigation.sidebar(settings, D)
-    assert side["systems"][1] == {"name": "aps", "connector": "jdbc", "object_count": 2,
-                                  "health": "never_run"}
+    assert side["systems"][1] == {"name": "aps", "object_count": 2, "health": "never_run", "methods": [
+        {"connector": "jdbc", "cdc_tool": None, "landing_location": None, "connection_ref": "PRISM_APS_URL",
+         "method": "jdbc", "object_count": 2, "configured": True}]}
 
 
 def test_health_and_needs_attention_after_runs(settings):
@@ -144,7 +145,7 @@ def test_onboarding_needs_a_file_system(settings):
     from prism.core.lifecycle import LifecycleError
 
     sample = onboard.synthetic_sample(settings, next(iter(onboard.SYNTHETIC_SAMPLES)))
-    with pytest.raises(LifecycleError, match="file_csv systems only"):
+    with pytest.raises(LifecycleError, match="no File based method"):
         catalog.onboard_draft(settings, D, "aps", "new_table", sample["id"])
 
 

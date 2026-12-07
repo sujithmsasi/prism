@@ -245,14 +245,15 @@ def spec_digest(text: str) -> str:
 # Database connections (D99) -------------------------------------------------------------------------------------
 
 def connection_refs(settings: Settings, domain: str) -> dict[str, str]:
-    """Each connection system's connection_ref in the domain spec (the secret name in AWS), by system name."""
+    """Each system's database connection_ref in the domain spec (the secret name in AWS), by system name: the
+    connection_ref of its JDBC method (D104)."""
     from prism.core import catalog
 
     try:
         systems = catalog.load_domain(settings, domain).source_systems
     except Exception:  # a domain that cannot be read renders without references; the preview says so
         return {}
-    return {s.name: s.connection_ref for s in systems if s.connection_ref}
+    return {s.name: ref for s in systems if (ref := s.connection_ref_for("jdbc"))}
 
 
 def connection_block(spec: ObjectSpec, repo: DomainRepo, refs: dict[str, str]) -> dict[str, Any] | None:

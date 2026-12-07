@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from typing import Annotated, Literal, Union
+from typing import Annotated, Any, Literal, Union
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -386,17 +386,58 @@ def method_only_name(name: str) -> str | None:
     return None
 
 
-class SourceSystem(_Model):
-    name: str
+METHOD_FIELDS = ("connector", "cdc_tool", "landing_location", "connection_ref")
+
+
+class SystemMethod(_Model):
+    """One way a source system delivers data (D104): files, a JDBC extract, CDC change files, Kafka or Salesforce.
+
+    The settings that depend on the method live here, not on the system: where its files land, or the name of the
+    secret holding its connection, and for CDC the tool writing the change files."""
+
     connector: Connector
+    cdc_tool: CdcTool | None = Field(default=None, description="cdc: the tool writing the change files (D53)")
     landing_location: str | None = Field(default=None, description="Where files arrive (file_csv and cdc)")
     connection_ref: str | None = Field(
         default=None,
         description="jdbc, kafka, salesforce: name of the env var or secret holding the connection, never a URL",
     )
-    cdc_tool: CdcTool | None = Field(default=None, description="cdc: the tool writing the change files (D53)")
+
+    @model_validator(mode="after")
+    def _by_connector(self) -> "SystemMethod":
+        if self.connector in LANDING_CONNECTORS and not self.landing_location:
+            raise ValueError(f"a {self.connector} method needs a landing_location")
+        if self.cdc_tool is not None and self.connector != "cdc":
+            raise ValueError("cdc_tool is only for cdc methods")
+        if self.connector in CONNECTION_CONNECTORS:
+            if not self.connection_ref:
+                raise ValueError(f"a {self.connector} method needs a connection_ref")
+            if not ENV_VAR.match(self.connection_ref):
+                raise ValueError("connection_ref must be an env var or secret name (UPPER_SNAKE_CASE), never a "
+                                 "connection URL")
+        return self
+
+
+class SourceSystem(_Model):
+    """A business system (an ERP, a payments platform) and the methods it delivers data by (D57, D104).
+
+    Each object of the system names its own method as source.connector. The flat form of earlier specs (one
+    connector, landing_location, connection_ref and cdc_tool on the system) is still read, as a system with one
+    method."""
+
+    name: str
+    methods: list[SystemMethod] = Field(min_length=1, description="How the system delivers data, one per connector")
     owner: str | None = None
     description: str | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _flat_form(cls, data: Any) -> Any:
+        if isinstance(data, dict) and any(k in data for k in METHOD_FIELDS):
+            data = dict(data)
+            flat = {k: data.pop(k) for k in METHOD_FIELDS if k in data}
+            data["methods"] = [flat, *(data.get("methods") or [])]
+        return data
 
     @field_validator("name")
     @classmethod
@@ -404,18 +445,49 @@ class SourceSystem(_Model):
         return _check_snake(v, "source system name")
 
     @model_validator(mode="after")
-    def _by_connector(self) -> "SourceSystem":
-        if self.connector in LANDING_CONNECTORS and not self.landing_location:
-            raise ValueError(f"source system {self.name}: a {self.connector} system needs a landing_location")
-        if self.cdc_tool is not None and self.connector != "cdc":
-            raise ValueError(f"source system {self.name}: cdc_tool is only for cdc systems")
-        if self.connector in CONNECTION_CONNECTORS:
-            if not self.connection_ref:
-                raise ValueError(f"source system {self.name}: a {self.connector} system needs a connection_ref")
-            if not ENV_VAR.match(self.connection_ref):
-                raise ValueError(f"source system {self.name}: connection_ref must be an env var or secret name "
-                                 "(UPPER_SNAKE_CASE), never a connection URL")
+    def _one_per_connector(self) -> "SourceSystem":
+        seen = [m.connector for m in self.methods]
+        dupes = sorted({c for c in seen if seen.count(c) > 1})
+        if dupes:
+            raise ValueError(f"source system {self.name}: {', '.join(dupes)} is listed twice; a system has one "
+                             "method per connector")
         return self
+
+    @property
+    def connectors(self) -> list[str]:
+        return [m.connector for m in self.methods]
+
+    def method(self, connector: str) -> SystemMethod | None:
+        return next((m for m in self.methods if m.connector == connector), None)
+
+    def connection_ref_for(self, connector: str) -> str | None:
+        m = self.method(connector)
+        return m.connection_ref if m else None
+
+
+def default_method(domain: str, system: SourceSystem | str, connector: str,
+                   cdc_tool: str | None = None, others: list[dict[str, Any]] | None = None) -> SystemMethod:
+    """The settings a new method gets when it is added to a system (D104). The first method keeps the system's own
+    landing folder (landing/<domain>/<system>/) and secret (PRISM_<SYSTEM>_URL); a later one that would clash with
+    another method's gets the method in the name (landing/<domain>/<system>/cdc/, PRISM_<SYSTEM>_KAFKA_URL)."""
+    name = system if isinstance(system, str) else system.name
+    if others is None:
+        others = [] if isinstance(system, str) else [m.model_dump() for m in system.methods]
+    data: dict[str, Any] = {"connector": connector}
+    if connector in LANDING_CONNECTORS:
+        loc = f"landing/{domain}/{name}/"
+        if any(m.get("landing_location") == loc for m in others):
+            loc = f"{loc}{'files' if connector == 'file_csv' else connector}/"
+        data["landing_location"] = loc
+    if connector in CONNECTION_CONNECTORS:
+        stem = "PRISM_" + re.sub(r"[^A-Z0-9]+", "_", name.upper()).strip("_")
+        ref = stem + "_URL"
+        if any(m.get("connection_ref") == ref for m in others):
+            ref = f"{stem}_{connector.upper()}_URL"
+        data["connection_ref"] = ref
+    if connector == "cdc":
+        data["cdc_tool"] = cdc_tool or "qlik"
+    return SystemMethod.model_validate(data)
 
 
 class DomainSpec(_Model):

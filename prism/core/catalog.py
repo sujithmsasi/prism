@@ -348,6 +348,14 @@ def object_summaries(settings: Settings, domain: str) -> list[dict[str, Any]]:
                 _log.warning("object %s.%s: summary without table counts: %s", s.domain, s.object, exc)
                 out.append(object_summary(settings, s, _NoTables(), all_runs=all_runs, all_events=all_events,
                                           drafts=drafts))
+    from prism.core.system_methods import object_method
+
+    try:
+        systems = {s.name: s for s in load_domain(settings, domain).source_systems}
+    except NotFound:
+        systems = {}
+    for o in out:  # the method as the system page filters on it: file_csv, jdbc, cdc_qlik, cdc_aws_dms... (D104)
+        o["method"] = object_method(systems.get(o["system"]), o["connector"])
     return out
 
 
@@ -561,8 +569,8 @@ def cdc_tool(settings: Settings, spec: ObjectSpec) -> str | None:
         systems = {s.name: s for s in load_domain(settings, spec.domain).source_systems}
     except Exception:  # noqa: BLE001 - an object outside a known domain still runs as a Qlik-style feed
         return "qlik"
-    found = systems.get(spec.source.system)
-    return (found.cdc_tool if found else None) or "qlik"
+    method = systems[spec.source.system].method("cdc") if spec.source.system in systems else None
+    return (method.cdc_tool if method else None) or "qlik"
 
 
 FIXTURE_FILES = {
@@ -969,9 +977,9 @@ def onboard_draft(settings: Settings, domain: str, system: str, obj: str, sample
     systems = {s.name: s for s in dom.source_systems}
     if system not in systems:
         raise lifecycle.LifecycleError(f"{system!r} is not a source system of {domain}")
-    if systems[system].connector != "file_csv":
-        raise lifecycle.LifecycleError(f"{system!r} is a {systems[system].connector} system; onboarding from a "
-                                       "sample file works for file_csv systems only")
+    if not systems[system].method("file_csv"):  # the method is added first (D104)
+        raise lifecycle.LifecycleError(f"{system!r} has no File based method; add it to the system, then onboard "
+                                       "from a sample file")
     if not _safe_name(obj):
         raise lifecycle.LifecycleError("object name must be snake_case (lowercase letters, digits, underscores)")
     if obj in _object_paths(settings, domain):
@@ -980,7 +988,8 @@ def onboard_draft(settings: Settings, domain: str, system: str, obj: str, sample
     if existing:
         return existing
     profile = profile_sample(settings, sample_id)
-    data = onboard.draft_from_profile(profile, domain=domain, system=system, obj=obj, owner=dom.owner)
+    data = onboard.draft_from_profile(profile, domain=domain, system=system, obj=obj, owner=dom.owner,
+                                      landing=systems[system].method("file_csv").landing_location)
     extra: dict[str, Any] = {"sample_id": sample_id, "drafter": "rules", "ai": None}
     if use_ai:
         from prism.core import ai_draft, llm

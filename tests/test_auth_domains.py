@@ -113,8 +113,8 @@ def test_preview_fills_defaults_and_validates(settings):
     assert result["valid"], result["errors"]
     spec = yaml.safe_load(result["yaml"])
     assert spec["tags"] == ["cash", "liquidity"]
-    assert spec["source_systems"][0]["landing_location"] == "landing/treasury/bank_statements/"
-    assert spec["source_systems"][1]["connection_ref"] == "PRISM_TREASURY_DB_URL"
+    assert spec["source_systems"][0]["methods"][0]["landing_location"] == "landing/treasury/bank_statements/"
+    assert spec["source_systems"][1]["methods"][0]["connection_ref"] == "PRISM_TREASURY_DB_URL"
 
     bad = domains.preview(settings, {**NEW_DOMAIN, "domain": "Treasury Ops", "owner": ""})
     assert not bad["valid"] and bad["errors"][0]["loc"] == ["domain"]

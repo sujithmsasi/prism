@@ -127,7 +127,7 @@ def test_connection_is_saved_to_env_file_not_the_spec(settings):
 
 
 def test_non_jdbc_system_is_refused(settings):
-    with pytest.raises(jdbc_source.SourceError, match="file_csv"):
+    with pytest.raises(jdbc_source.SourceError, match="no JDBC method"):
         jdbc_source.connection_view(settings, DOMAIN, "adyen")
 
 

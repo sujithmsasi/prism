@@ -15,13 +15,7 @@ from typing import Any
 from prism.core import catalog, lifecycle, local_systems, onboard
 from prism.core.config import Settings
 from prism.core.onboard import GENERATED_TESTS
-from prism.core.spec import (
-    CONNECTION_CONNECTORS,
-    LANDING_CONNECTORS,
-    ObjectSpec,
-    SourceSystem,
-    method_only_name,
-)
+from prism.core.spec import ObjectSpec, SourceSystem, default_method, method_only_name
 
 SOURCE_TYPES: list[dict[str, Any]] = [
     {"id": "file", "label": "File based", "connector": "file_csv", "runs": True,
@@ -80,16 +74,9 @@ def add_system(settings: Settings, domain: str, name: str, connector: str, cdc_t
         raise SourceTypeError(method_only_name(name))
     if connector == "jdbc":
         raise SourceTypeError("add jdbc systems with their connection (Add database source)")
-    data: dict[str, Any] = {"name": name, "connector": connector,
-                            "description": (description or "").strip() or f"{connector} source added from the UI."}
-    if connector in LANDING_CONNECTORS:
-        data["landing_location"] = f"landing/{domain}/{name}/"
-    if connector in CONNECTION_CONNECTORS:
-        data["connection_ref"] = "PRISM_" + name.upper() + "_URL"
-    if connector == "cdc":
-        data["cdc_tool"] = cdc_tool or "qlik"
     try:
-        system = SourceSystem.model_validate(data)
+        system = SourceSystem(name=name, methods=[default_method(domain, name, connector, cdc_tool)],
+                              description=(description or "").strip() or f"{connector} source added from the UI.")
     except ValueError as exc:
         raise SourceTypeError(str(exc)) from exc
     local_systems.add(settings, domain, system)
@@ -163,7 +150,10 @@ def _dms_layout(src: dict[str, Any], cols: list[dict[str, Any]], *, sample: bool
 def draft_object(settings: Settings, domain: str, system: str, obj: str, source: dict[str, Any], *,
                  columns: list[str] | None = None, key: list[str] | None = None,
                  sample_id: str | None = None) -> dict[str, Any]:
-    """Draft a new object for a cdc, kafka or salesforce system from its connection details.
+    """Draft a new object for a cdc, kafka or salesforce method of a system from its connection details.
+
+    The method is source["connector"] (D104); left out, the system's only cdc, kafka or salesforce method. The
+    system must have the method: the UI adds it first (system_methods.add_method).
 
     Columns come from a sample file (profiled like any upload) or from a list of names (typed as string, to be
     refined in the spec editor). Columns the connector needs (CDC operation and sequence, the Salesforce
@@ -174,9 +164,20 @@ def draft_object(settings: Settings, domain: str, system: str, obj: str, source:
     if system not in systems:
         raise SourceTypeError(f"{system!r} is not a source system of {domain}")
     sys = systems[system]
-    if sys.connector in ("file_csv", "jdbc"):
-        raise SourceTypeError(f"{system!r} is a {sys.connector} system: onboard it from a sample file or by "
-                              "importing tables")
+    connector = source.get("connector") or None
+    if connector is None:
+        options = [c for c in sys.connectors if c not in ("file_csv", "jdbc")]
+        if not options:
+            raise SourceTypeError(f"{system!r} has no CDC, Kafka or Salesforce method: add one to the system first; "
+                                  "file and jdbc objects are onboarded from a sample file or by importing tables")
+        if len(options) != 1:
+            raise SourceTypeError(f"say which method of {system!r} the object uses (source.connector)")
+        connector = options[0]
+    if connector in ("file_csv", "jdbc"):
+        raise SourceTypeError(f"{connector} objects are onboarded from a sample file or by importing tables")
+    method = sys.method(connector)
+    if method is None:
+        raise SourceTypeError(f"{system!r} has no {connector} method; add it to the system first")
     obj = _snake(obj, "object name")
     if obj in catalog._object_paths(settings, domain):
         raise SourceTypeError(f"{domain}.{obj} already exists; edit its spec instead")
@@ -206,11 +207,11 @@ def draft_object(settings: Settings, domain: str, system: str, obj: str, source:
 
     src: dict[str, Any] = {k: (v.strip() if isinstance(v, str) else v) for k, v in source.items()
                            if v not in (None, "")}
-    src.update(system=system, connector=sys.connector)
-    if sys.connector == "cdc":
-        tool = sys.cdc_tool or "qlik"
+    src.update(system=system, connector=connector)
+    if connector == "cdc":
+        tool = method.cdc_tool or "qlik"
         (op, op_src, op_desc), (seq, seq_src, seq_desc) = CDC_COLUMNS[tool]
-        src.setdefault("location", f"{(sys.landing_location or f'landing/{domain}/{system}/').rstrip('/')}/{obj}/")
+        src.setdefault("location", f"{(method.landing_location or f'landing/{domain}/{system}/').rstrip('/')}/{obj}/")
         src.setdefault("file_pattern", "*.csv")
         src.setdefault("op_column", op)
         src.setdefault("sequence_column", seq)
@@ -223,7 +224,7 @@ def draft_object(settings: Settings, domain: str, system: str, obj: str, source:
                 _ensure(cols, seq, seq_src, "string", seq_desc)
         else:
             _dms_layout(src, cols, sample=bool(sample_id))
-    elif sys.connector == "salesforce":
+    elif connector == "salesforce":
         api = src.setdefault("api", "bulk_api")
         sobject = src.get("sobject") or ""
         if api == "pubsub_api" and sobject:
@@ -231,15 +232,15 @@ def draft_object(settings: Settings, domain: str, system: str, obj: str, source:
         if src.get("extract") == "incremental" and not src.get("watermark_column"):
             src["watermark_column"] = SALESFORCE_WATERMARK[0]
             _ensure(cols, *SALESFORCE_WATERMARK, "timestamp", "Last modified time, orders incremental extracts")
-    load_full = sys.connector == "salesforce" and src.get("extract", "full") == "full"
+    load_full = connector == "salesforce" and src.get("extract", "full") == "full"
     data = {
         "spec_version": 1,
         "domain": domain,
         "object": obj,
-        "description": f"Onboarded as a {sys.connector} source from {origin}.",
+        "description": f"Onboarded as a {connector} source from {origin}.",
         "owner": dom.owner,
         "source": src,
-        "freshness_tier": "near_real_time" if sys.connector in ("kafka", "cdc") or
+        "freshness_tier": "near_real_time" if connector in ("kafka", "cdc") or
                           src.get("api") == "pubsub_api" else "end_of_day",
         "load_mode": "full_file" if load_full else "incremental_file",
         "columns": cols,
