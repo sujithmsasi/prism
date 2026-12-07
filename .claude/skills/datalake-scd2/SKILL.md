@@ -1,0 +1,29 @@
+---
+name: datalake-scd2
+description: Use when changing loads, engines, specs or tests that touch the datalake layer. The datalake keeps SCD2 history by standard with configurable column names and etl_business_date on every row.
+---
+# The datalake is SCD2-managed by standard
+
+Decisions: D56, D58, D59, D60. Code: `prism/engine/local_iceberg.py`, `prism/engine/spark_iceberg.py`, `prism/core/config.py`.
+
+## Rule
+- `datalake.history` is `scd2` by default (`append` only when a spec says so).
+- SCD2 columns: `record_effective_date`, `record_expiration_date`, `latest_row_indicator` (`Y`/`N`).
+  The open end is `9999-12-31`. Names, flag values and open end come from `scd2:` in config, never hard-coded.
+- Every staging, datalake and base row carries `etl_business_date`, the run's business day (default: today, UTC).
+- Merge on the null-safe business key (`key_hash`):
+  - new key or changed `record_hash` -> new current version, the old one is closed (`N`);
+  - row equal to the current version -> skipped, so reprocessing adds nothing;
+  - delete (`op_type` D) -> current version closed;
+  - full extract (`load_mode: full_file`) -> keys missing from the file are closed.
+- The effective date comes from arrival time, the business date, a column or the file name (`datalake.effective_date`).
+
+## Do
+- Read column names through `settings.scd2("<logical name>")` and `settings.scd2_flags`, in both engines.
+- Test with at least: one new key, one change, one unchanged repeat, one delete, one full-extract removal.
+- Check exactly one current row per key and no overlapping date ranges.
+
+## Do not
+- Use the old names `effective_from`, `effective_to`, `is_current` in new code (old tables are migrated once).
+- Hard-code `Y`, `N` or `9999-12-31` outside config defaults.
+- Change SCD2 behaviour in one engine only: local and Spark must agree.
