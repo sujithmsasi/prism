@@ -281,10 +281,12 @@ A short list for LUMEN's own project:
 1. A `salesforce` connector: OAuth from the secret named by `connection.ref`, describe, REST `COUNT()` and `Id IN` queries, Bulk API 2.0 query jobs (`query` and `queryAll`), result paging by locator into gzip CSV parts with a manifest.
 2. The `salesforce_bulk` adapter: the `submit`, `poll_download` and `load` steps in the Lambda image, the window rules, sliced initial loads, `key_compare` with its guard, and the control table rows with conditional writes.
 3. A `cdc/salesforce` reader and the partial-image apply (changed and nulled fields onto the current version, gap refetch, overflow reconcile, ordering by commit time and sequence).
-4. A subscriber image for ECS Fargate (Pub/Sub API gRPC client, Avro decoding, file flush, replay checkpoint, keepalive checkpoint, lease, metrics), and the nightly reconcile.
+4. A subscriber image for ECS Fargate (Pub/Sub API gRPC client, Avro decoding, file flush, replay checkpoint, keepalive checkpoint, lease, metrics), and the nightly reconcile. The subscriber needs new LUMEN dependencies (a gRPC client, an Avro library, and an HTTP client for OAuth and REST); they are pending approval in LUMEN.
 5. Metrics for the alerts (files written, last commit time applied, checkpoint age, window age, step durations, reconcile corrections), with names PRISM can render alarms on.
 6. `lumen-launch`: exit code 42 for "not ready yet", `target = step_functions` as above, and `step` passed to the Lambda.
-7. Capabilities in the release manifest (D90): `source_type:salesforce/bulk_api`, `source_type:salesforce/pubsub_api`, `adapter:salesforce_bulk`, `adapter:salesforce_subscriber`, `orchestration:step_functions`. Publish checks them as D90 says: once the manifest exists, Publish is blocked when the pinned release lacks a capability, and names the first release that has it. Until then, PRISM's `ADAPTER_SINCE` table warns, as D97 does for the split.
+7. Capabilities in the release manifest (D90), using its existing prefixes: `source_type:salesforce/bulk_api`, `source_type:salesforce/pubsub_api`, `runner:salesforce_bulk` and `runner:salesforce_subscriber` (an adapter id appears in the manifest as `runner:<adapter id>`, like `runner:lambda_pyiceberg`), plus the `spec_schema` minor with the new fields. Step Functions gets no capability id: the state machine calls the same Lambda steps, and `target = step_functions` belongs to `lumen-launch`, which has its own version. Publish checks them as D90 says: once the manifest exists, Publish is blocked when the pinned release lacks a capability, and names the first release that has it. Until then, PRISM's `ADAPTER_SINCE` table warns, as D97 does for the split.
+
+**Timing (LUMEN's proposal, 2026-12-08).** Bulk API in LUMEN 0.4.0, Pub/Sub API in 0.5.0. `lumen-launch` is not built yet, so the Control-M jobs above (and the `lumen-launch` way of monitoring Step Functions) wait on it. Until it exists, a Bulk object can run on Step Functions monitored by BMC's plug-in where licensed, or on scheduled Lambda invocations as in the existing three-Lambda design.
 
 ## Steps
 
@@ -292,7 +294,7 @@ A short list for LUMEN's own project:
 2. Publish: the `salesforce` job config section, the Control-M fragments and folder jobs with the poll's `If` on 42, alarms from `alerts`.
 3. The subscriber's stack resources and shared parameters.
 4. Step Functions as the optional orchestration, and the plug-in job type behind config.
-5. The matching LUMEN releases (above), then a test against a Salesforce Developer Edition org with synthetic records only.
+5. The matching LUMEN releases (0.4.0 for Bulk, 0.5.0 for Pub/Sub, and `lumen-launch` for Control-M), then a test against a Salesforce Developer Edition org with synthetic records only.
 
 ## Open questions
 

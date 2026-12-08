@@ -326,7 +326,7 @@ Design only. Full design in `docs/salesforce-ingestion.md`.
 - **Pub/Sub API CDC**: an always-on Fargate subscriber per object writes files every few minutes and checkpoints the replay id. An hourly load applies partial updates, a Bulk initial load runs once, and an optional nightly Bulk reconcile catches misses. Alerts are declared per object.
 - **Orchestration**: Control-M by default (submit, cyclic poll, load through `lumen-launch`); Step Functions optional per object or run group, monitored from Control-M by BMC's plug-in or by `lumen-launch target = step_functions`.
 
-Steps: 1 spec fields, describe-driven onboarding, synthetic files and local runs; 2 publish (job config, Control-M jobs, alarms); 3 subscriber stack; 4 Step Functions option; 5 the matching LUMEN releases.
+Steps: 1 spec fields, describe-driven onboarding, synthetic files and local runs; 2 publish (job config, Control-M jobs, alarms); 3 subscriber stack; 4 Step Functions option; 5 the matching LUMEN releases (proposed: 0.4.0 Bulk, 0.5.0 Pub/Sub; Control-M jobs wait on `lumen-launch`).
 
 ## Moving to another organisation's repo
 1. Run `make scrub` and fix everything it reports.
