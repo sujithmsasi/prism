@@ -128,6 +128,11 @@ def test_qlik_cdc_apply_matches_the_local_engine(spark_ok, settings, tmp_path):
     assert day2.rows["datalake_deleted"] == 1
     assert both["spark"][1][2].status == "skipped_already_loaded"
     _assert_same(spec, both)
+    # key_unique on change files (D109): key + sequence on staging, one current row per key in the datalake
+    for engine in ("local", "spark"):
+        checks = {(c.layer, c.name): c.status for c in both[engine][1][1].checks}
+        assert checks[("staging", "key_unique")] == checks[("datalake", "key_unique")] == "pass", engine
+    assert both["spark"][0].duplicate_current_keys(spec, "datalake") == []
 
 
 @pytest.mark.parametrize("fmt", ["csv", "parquet"])

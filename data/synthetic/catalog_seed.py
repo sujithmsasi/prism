@@ -156,7 +156,7 @@ def _cdc_spec() -> dict[str, Any]:
                     for n, h, t, r, d in QLIK_HEADERS + PAYMENT_IN_TRANSIT],
         "key": ["payment_id"],
         "datalake": {"history": "scd2", "effective_date": "column", "effective_date_column": "header__timestamp"},
-        "tests": {"generated": ["key_not_null", "required_not_null", "types_parse"]},
+        "tests": {"generated": ["key_unique", "key_not_null", "required_not_null", "types_parse"]},
     }
 
 
@@ -202,7 +202,7 @@ def _dms_spec() -> dict[str, Any]:
                     for n, h, t, r, d in DMS_HEADERS + BANK_TRANSFER],
         "key": ["transfer_id"],
         "datalake": {"history": "scd2", "effective_date": "column", "effective_date_column": "dms_commit_ts"},
-        "tests": {"generated": ["key_not_null", "required_not_null", "types_parse"]},
+        "tests": {"generated": ["key_unique", "key_not_null", "required_not_null", "types_parse"]},
     }
 
 

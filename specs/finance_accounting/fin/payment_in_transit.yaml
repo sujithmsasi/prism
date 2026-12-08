@@ -51,4 +51,4 @@ base:
   dedupe: exact_duplicates
 schema_change: stop_and_flag
 tests:
-  generated: [key_not_null, required_not_null, types_parse]
+  generated: [key_unique, key_not_null, required_not_null, types_parse]

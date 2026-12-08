@@ -6,6 +6,7 @@ import {
   blankToNull,
   describeLoc,
   errorsAt,
+  keyUniqueNote,
   moveKey,
   removeBusinessTest,
   removeColumn,
@@ -96,5 +97,22 @@ describe("business tests", () => {
     s = updateBusinessTest(s, 0, { name: "net_is_gross_minus_fees", rule: "net = gross - fees" });
     expect(s.tests.business[0]).toMatchObject({ name: "net_is_gross_minus_fees", rule: "net = gross - fees", status: "active" });
     expect(spec.tests.business).toHaveLength(0);
+  });
+});
+
+describe("key_unique on change files (D109)", () => {
+  const cdc = {
+    ...spec,
+    source: { ...spec.source, connector: "cdc", op_column: "op", sequence_column: "header__change_seq" },
+  } as ObjectSpec;
+
+  it("explains the CDC form of key_unique", () => {
+    expect(keyUniqueNote(cdc)).toContain("key plus header__change_seq");
+    expect(keyUniqueNote(cdc)).toContain("one current row per key");
+  });
+
+  it("says nothing for other sources or when the test is off", () => {
+    expect(keyUniqueNote(spec)).toBeNull();
+    expect(keyUniqueNote({ ...cdc, tests: { generated: ["row_counts"], business: [] } })).toBeNull();
   });
 });
