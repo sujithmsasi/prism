@@ -391,7 +391,7 @@ What changes in existing decisions: D64 (engines write run control directly) bec
 
 - Event transport in AWS: an event bus with a queue, a queue alone, or an HTTPS callback to the API (shared with the IRIS transport question in D82).
 - Step Functions or the existing Airflow for dispatch (open since D47).
-- Salesforce Pub/Sub API: a Spark streaming job on EMR Serverless (as proposed) or a small always-on container subscriber that writes micro-batches to landing; the always-on cost of a streaming Spark job decides it.
+- Salesforce Pub/Sub API: a Spark streaming job on EMR Serverless (as proposed) or a small always-on container subscriber that writes micro-batches to landing; the always-on cost of a streaming Spark job decides it. Decided in D107: a container subscriber on ECS Fargate (`docs/salesforce-ingestion.md`).
 - The size class limits: set them from measurements on the synthetic fixtures scaled up, then from the first weeks of real runs.
 - Whether the organisation already has one AWS account per domain; if so, a domain's units go in its account and the IAM boundary is the account.
 - Design-time source operations (test connection, list JDBC tables, profile a sample) run in PRISM today. In an organisation where the control plane cannot reach source databases, they become runtime request kinds (`discover`, `profile`). Decide when the network layout is known.

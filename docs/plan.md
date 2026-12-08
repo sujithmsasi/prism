@@ -317,6 +317,17 @@ Design only. Full design in `docs/engine-choice-and-athena-steps.md`.
 
 Steps: 1 engine setting and EMR templates; 2 run group engines; 3 Athena steps on models; 4 JSON feeds; 5 the matching LUMEN releases.
 
+## Salesforce ingestion (D107)
+
+Design only. Full design in `docs/salesforce-ingestion.md`.
+
+- **Bulk API 2.0**: three LUMEN steps (submit, poll and download, load) on a `SystemModstamp` window with a small overlap, recorded in the control table at each status. Results are paged by locator into landing, the load is D97's split, and the window advances only after the load succeeds. First loads and catch-ups run as date slices.
+- **Deletes per object**: `query_all` (`IsDeleted`, 15-day Recycle Bin), `key_compare` (Id-only extract against current keys, with a guard) or `none`, offered from the object's describe.
+- **Pub/Sub API CDC**: an always-on Fargate subscriber per object writes files every few minutes and checkpoints the replay id. An hourly load applies partial updates, a Bulk initial load runs once, and an optional nightly Bulk reconcile catches misses. Alerts are declared per object.
+- **Orchestration**: Control-M by default (submit, cyclic poll, load through `lumen-launch`); Step Functions optional per object or run group, monitored from Control-M by BMC's plug-in or by `lumen-launch target = step_functions`.
+
+Steps: 1 spec fields, describe-driven onboarding, synthetic files and local runs; 2 publish (job config, Control-M jobs, alarms); 3 subscriber stack; 4 Step Functions option; 5 the matching LUMEN releases.
+
 ## Moving to another organisation's repo
 1. Run `make scrub` and fix everything it reports.
 2. Copy only the final code, not the history: `git archive --format=tar HEAD | tar -x -C ../prism-import`
@@ -342,3 +353,4 @@ Steps: 1 engine setting and EMR templates; 2 run group engines; 3 Athena steps o
 | LUMEN capabilities | Read from each release's `lumen-release.json`, bundled manifest offline (D90, `docs/lumen-capability-catalogue.md`); store S3 or CodeArtifact to confirm |
 | Complex master workflows | Multi-step models with write-audit-publish, workflows rendered for Control-M, launcher moved into LUMEN as `lumen-launch` (D94, D95, `docs/master-workflows.md`) |
 | Engine choice and Athena steps | Engine per object or run group as a runtime setting, one engine per run group, `compute: athena` steps with run-named scratch tables, declared JSON flatten (D103, `docs/engine-choice-and-athena-steps.md`) |
+| Salesforce ingestion | Bulk API windows in three steps with per-object deletes, Pub/Sub CDC on a Fargate subscriber with optional nightly reconcile, Control-M by default and Step Functions optional (D107, `docs/salesforce-ingestion.md`) |
