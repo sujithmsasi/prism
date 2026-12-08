@@ -154,3 +154,57 @@ def test_system_names_must_name_the_business_system_not_the_method(settings):
     check = domains.preview(settings, {"domain": "ops", "owner": "o",
                                        "source_systems": [{"name": "csv_files", "connector": "file_csv"}]})
     assert not check["valid"] and check["errors"][0]["loc"] == ["source_systems", "0", "name"]
+
+
+def _qlik_sample(settings, tmp_path, which="changes"):
+    from data.synthetic import qlik_cdc
+    from prism.core import onboard
+
+    path = qlik_cdc.write_files(tmp_path / "qlik")[which]
+    return path, onboard.save_sample(settings, path.name, path.read_bytes())
+
+
+def test_a_qlik_change_file_profiles_into_a_valid_draft(settings, tmp_path):
+    """Profiling a Qlik __ct sample used to fail: header__change_oper became header_change_oper, so
+    source.op_column named an unknown column."""
+    _, sample = _qlik_sample(settings, tmp_path)
+    draft = source_types.draft_object(settings, D, "fin", "payment_changes", {}, sample_id=sample["id"])
+    assert draft["valid"], draft["errors"]
+    spec = draft["spec"]
+    cols = {c["name"]: c for c in spec["columns"]}
+    headers = [c for c in spec["columns"] if c["source"].startswith("header__")]
+    assert headers and all(c["name"] == c["source"] for c in headers)  # Qlik's names, as the seeded spec keeps them
+    src = spec["source"]
+    assert (src["op_column"], src["sequence_column"]) == ("header__change_oper", "header__change_seq")
+    assert src["timestamp_column"] == "header__timestamp" and src["header_prefix"] == "header__"
+    # A 35-digit change sequence is text, not bigint; header columns other than op and sequence are optional
+    assert cols["header__change_seq"]["type"] == "string" and cols["header__change_seq"]["required"]
+    assert cols["header__change_mask"]["required"] is False
+    # The key is the table's own column, not the per-change sequence and operation
+    assert spec["key"] == ["payment_id"] and cols["payment_id"]["required"]
+
+
+def test_a_drafted_qlik_object_loads_its_change_files(settings, tmp_path):
+    from prism.connectors.file_csv import land_file
+    from prism.connectors.file_csv.connector import hashed_columns
+
+    path, sample = _qlik_sample(settings, tmp_path, "initial")
+    draft = source_types.draft_object(settings, D, "fin", "payment_changes", {}, sample_id=sample["id"])
+    spec = publish(settings, draft)
+    assert not any(n.startswith("header__") for n in hashed_columns(spec))
+    land_file(settings, spec, path)
+    run = catalog.run_object(settings, spec)[0]
+    assert run["status"] == "succeeded", run["message"]
+
+
+def test_header_columns_stay_out_of_the_hash_even_when_renamed(settings):
+    from prism.connectors.file_csv.connector import hashed_columns
+
+    spec = catalog.load_object(settings, D, "payment_in_transit")
+    data = spec.model_dump(mode="json")
+    for c in data["columns"]:
+        if c["name"] == "header__change_mask":
+            c["name"] = "change_mask"
+    from prism.core.spec import ObjectSpec
+
+    assert "change_mask" not in hashed_columns(ObjectSpec.model_validate(data))

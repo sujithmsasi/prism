@@ -171,3 +171,21 @@ def test_an_old_empty_draft_from_a_missing_columns_flag_still_opens(settings):
     stuck = lifecycle.create_draft(settings, D, O, live.model_dump(mode="json"), live, source="schema_change",
                                    source_event="old_flag")
     assert catalog.start_draft(settings, D, O, source_event="old_flag")["id"] == stuck["id"]
+
+
+def test_load_with_blanks_loads_a_file_whose_content_loaded_under_an_older_spec(settings):
+    """A flag raised by reprocessing a file under version 2, while its content had loaded under version 1. Load
+    with blanks used to skip it as already loaded ("Reprocess to run it again") and leave the flag open."""
+    live = _publish_v2(settings)
+    Ledger(settings.warehouse).record_schema_event({
+        "object": O, "file": file_name(101), "batch_id": "old_flag", "time": "2026-12-07T23:00:00+00:00",
+        "added": [], "missing": ["Acquirer Reference"], "decision": "pending", "policy": "stop_and_flag"})
+    event = next(e for e in _pending(settings, live) if e["batch_id"] == "old_flag")
+    assert event["actions"]["load_with_blanks"] is True
+
+    run = catalog.load_with_blanks(settings, D, O, "old_flag")
+    assert run["status"] == "succeeded", run["message"]
+    assert run["reprocessed_from"] and run["spec_version"] == 2
+    done = next(e for e in catalog.schema_events_for(settings, live) if e["batch_id"] == "old_flag")
+    assert done["decision"] == "loaded_with_blanks" and done["resolved_in_batch"] == run["batch_id"]
+    assert catalog.object_summary(settings, live)["open_alerts"] == 0
