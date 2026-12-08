@@ -159,3 +159,15 @@ def test_layout_check_reads_published_versions_only(settings):
     with open(catalog.sample_file(settings, "clean"), newline="", encoding="utf-8") as fh:
         header = next(csv.reader(fh))
     assert set(header) == layouts[0][1]
+
+
+def test_an_old_empty_draft_from_a_missing_columns_flag_still_opens(settings):
+    """The person's state after D106 shipped: the editor URL still names the flag that made the empty draft.
+    Reopening it must return that draft (which offers Discard), not a 409 that leaves the page blank."""
+    live = _publish_v2(settings)
+    Ledger(settings.warehouse).record_schema_event({
+        "object": O, "file": file_name(101), "batch_id": "old_flag", "time": "2026-12-07T23:00:00+00:00",
+        "added": [], "missing": ["Acquirer Reference"], "decision": "pending", "policy": "stop_and_flag"})
+    stuck = lifecycle.create_draft(settings, D, O, live.model_dump(mode="json"), live, source="schema_change",
+                                   source_event="old_flag")
+    assert catalog.start_draft(settings, D, O, source_event="old_flag")["id"] == stuck["id"]
