@@ -787,6 +787,17 @@ export function ConnectorOnboarding({
                 {select("start_from", "Start from", [["earliest", "Earliest offset"], ["latest", "Latest offset"]])}
               </>
             )}
+            {type.connector === "salesforce" && option !== "appflow" && chosenMethod && (
+              <div className="md:col-span-2">
+                <Callout tone="info" icon={<Plug />} title={`Import from the org instead of typing the object`}>
+                  Save {chosen?.name}'s Salesforce connection once, then pick objects from the list: each one is drafted from its describe, with typed
+                  columns, key and watermark.{" "}
+                  <a href={href.system(domain, sys, "salesforce")} className="font-medium">
+                    Open Connection and objects
+                  </a>
+                </Callout>
+              </div>
+            )}
             {type.connector === "salesforce" && (
               <>
                 {text("sobject", "Salesforce object", "API name, for example Account or Invoice__c", "Account")}

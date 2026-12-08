@@ -36,9 +36,10 @@ import { cn } from "@/lib/utils";
 import { queryClient, useRunGroups, useSourceSystem } from "@/queries";
 import { href } from "@/router";
 import { DatabaseTab } from "./DatabaseSource";
+import { SalesforceTab } from "./SalesforceSource";
 import { NeedsAttention } from "./DomainHome";
 
-const TABS = ["objects", "runs", "drafts", "database"] as const;
+const TABS = ["objects", "runs", "drafts", "database", "salesforce"] as const;
 const PAGE_SIZE = 25;
 
 export interface ObjectFilters {
@@ -381,7 +382,9 @@ export function SourceSystemPage({ domain, system, tab, query }: { domain: strin
   const [selected, setSelected] = useState<string[]>([]);
   const runGroups = useRunGroups(domain);
   const isDb = !!data?.system.methods.some((m) => m.connector === "jdbc" && m.configured);
-  const active = (TABS as readonly string[]).includes(tab) && (tab !== "database" || isDb || !data) ? tab : "objects";
+  const isSf = !!data?.system.methods.some((m) => m.connector === "salesforce" && m.configured);
+  const active =
+    (TABS as readonly string[]).includes(tab) && (tab !== "database" || isDb || !data) && (tab !== "salesforce" || isSf || !data) ? tab : "objects";
 
   // Keep the filters in the URL (replace, so typing does not fill the history).
   useEffect(() => {
@@ -480,6 +483,7 @@ export function SourceSystemPage({ domain, system, tab, query }: { domain: strin
           <TabsTrigger value="runs">Runs <Badge tone="muted">{data.runs.length}</Badge></TabsTrigger>
           <TabsTrigger value="drafts">Drafts <Badge tone={data.drafts.length ? "warn" : "muted"}>{data.drafts.length}</Badge></TabsTrigger>
           {isDb && <TabsTrigger value="database">Connection and tables</TabsTrigger>}
+          {isSf && <TabsTrigger value="salesforce">Connection and objects</TabsTrigger>}
         </TabsList>
 
         <TabsContent value="objects" className="pt-4">
@@ -533,6 +537,8 @@ export function SourceSystemPage({ domain, system, tab, query }: { domain: strin
                     ? "Clear the filters to see every object."
                     : isDb
                       ? "Open Connection and tables to import tables from the database, or use New object."
+                      : isSf
+                        ? "Open Connection and objects to import objects from the Salesforce org, or use New object."
                       : "Use New object to onboard the first object of this system."}
                 </EmptyState>
               </div>
@@ -609,6 +615,11 @@ export function SourceSystemPage({ domain, system, tab, query }: { domain: strin
         {isDb && (
           <TabsContent value="database" className="pt-4">
             <DatabaseTab domain={domain} system={system} />
+          </TabsContent>
+        )}
+        {isSf && (
+          <TabsContent value="salesforce" className="pt-4">
+            <SalesforceTab domain={domain} system={system} />
           </TabsContent>
         )}
       </Tabs>
