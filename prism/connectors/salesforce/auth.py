@@ -205,13 +205,14 @@ def private_key_pem(creds: Credentials) -> bytes:
 def jwt_assertion(creds: Credentials, now: float | None = None) -> str:
     """A signed RS256 assertion: iss = consumer key, sub = username, aud = login or test URL, exp = now + 3 min.
 
-    Signing needs the optional `cryptography` package (imported only here, so other flows need nothing extra)."""
+    Signing needs the optional `cryptography` package, the `salesforce-jwt` extra (imported only here, so other
+    flows need nothing extra)."""
     try:
         from cryptography.hazmat.primitives import hashes, serialization
         from cryptography.hazmat.primitives.asymmetric import padding
     except ImportError as exc:
-        raise SalesforceAuthError("the JWT bearer flow needs the cryptography package: pip install cryptography, "
-                                  "or use client credentials") from exc
+        raise SalesforceAuthError("the JWT bearer flow needs the optional cryptography package: "
+                                  "pip install -e \".[salesforce-jwt]\", or use client credentials") from exc
     audience = creds.audience or (SANDBOX_AUDIENCE if creds.sandbox else PRODUCTION_AUDIENCE)
     issued = int(now or time.time())
     header = {"alg": "RS256", "typ": "JWT"}

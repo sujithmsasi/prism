@@ -11,7 +11,7 @@
 5. `make verify`, test record, pull request
 
 ## Dependencies
-None. JWT signing imports `cryptography` only when that flow is used; it stays optional.
+`cryptography` as an optional extra, `salesforce-jwt`: JWT bearer sign-in signs an RS256 assertion with it. Decided 2026-12-08 to keep JWT optional, so the other flows need nothing new.
 
 ## Done when
 - `make verify` ends `RESULT: PASS` on the branch head, summary pasted in the PR

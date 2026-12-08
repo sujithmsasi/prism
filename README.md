@@ -93,6 +93,11 @@ Config-file set-up still works: `llm` in `config.yaml` and `PRISM_AWS_PROFILE` /
 
 Assistant (D100, `docs/assistant.md`): "Ask PRISM" in the top bar (Ctrl+I) opens a chat panel on any page. It uses the same LLM connection, knows which page you are on, reads specs, runs, run logs, schema changes, models, run groups, the app log and the docs, and suggests spec changes as a diff that you can save as a draft. It never runs, saves or publishes anything by itself. Without a connection it answers from the docs.
 
+Salesforce sources (D110, `docs/salesforce-ingestion.md`): on a source system with the Salesforce method, open Connection and objects, enter the org's My Domain URL and the external client app's consumer key and secret (client credentials), or click "Use the demo org" to try it without an org. PRISM signs in, lists the org's objects and imports the ones you pick as drafted specs. The connection is saved to `.env` as one JSON value. JWT bearer sign-in is optional and needs one extra package:
+```powershell
+python -m pip install -e ".[dev,salesforce-jwt]"   # adds cryptography, used only to sign JWT assertions
+```
+
 Query data (D102, `docs/query-panel.md`): after a local run, "Query data" in the side bar (or on an object, run or model page) runs read-only SQL in DuckDB over that domain's staging, datalake, base and model tables, with a table browser, row limits, a result grid and saved queries per object or model. Only SELECT runs. The assistant can run queries and check the data against a requirement.
 
 ## Full demo walkthrough (about 20 minutes)

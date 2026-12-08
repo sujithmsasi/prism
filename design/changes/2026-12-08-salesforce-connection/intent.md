@@ -24,7 +24,7 @@ Account (Bulk API) and Invoice__c (Pub/Sub API). The Account draft is valid with
 
 ## Constraints
 - source-system-and-method (D57, D104), Salesforce design (D107), JDBC secret pattern (D99), app log masking (D89).
-- No new dependencies; HTTP through the standard library. Synthetic data only; no real org in tests.
+- No new core dependencies; HTTP through the standard library; JWT signing through the optional `salesforce-jwt` extra. Synthetic data only; no real org in tests.
 
 ## Not in this intent
 - As a domain engineer, LUMEN signs in with the same secret and runs Bulk API extracts (LUMEN 0.4.0).

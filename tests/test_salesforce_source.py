@@ -105,6 +105,26 @@ def test_jwt_assertion_is_signed_for_the_right_audience(tmp_path):
     assert session.describe_global()
 
 
+def test_jwt_without_the_optional_extra_says_how_to_install_it(monkeypatch):
+    import sys
+
+    for name in [m for m in sys.modules if m == "cryptography" or m.startswith("cryptography.")] + ["cryptography"]:
+        monkeypatch.setitem(sys.modules, name, None)  # import fails as if the extra were not installed
+    creds = Credentials(flow="jwt_bearer", instance_url="mock://demo-org", client_id="c", username="u",
+                        private_key="pem")
+    with pytest.raises(SalesforceAuthError, match=r'pip install -e "\.\[salesforce-jwt\]"'):
+        sf_auth.jwt_assertion(creds)
+
+
+def test_the_extra_is_declared_in_pyproject():
+    import tomllib
+    from pathlib import Path
+
+    data = tomllib.loads((Path(__file__).resolve().parents[1] / "pyproject.toml").read_text(encoding="utf-8"))
+    assert data["project"]["optional-dependencies"]["salesforce-jwt"] == ["cryptography>=42"]
+    assert not any(d.startswith("cryptography") for d in data["project"]["dependencies"])
+
+
 # Sign-in, refresh and errors ---------------------------------------------------------------------------------------
 
 def test_a_refused_token_is_renewed_once_and_the_call_repeated():

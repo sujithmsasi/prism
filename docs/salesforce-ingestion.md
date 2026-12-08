@@ -302,7 +302,7 @@ Other flows use `username`, `private_key` (PEM, newlines as `\n`), `refresh_toke
 
 **Without an org.** "Use the demo org" points the connection at a built-in stand-in (`mock://demo-org`) with standard, custom, history and share objects, so the flow works and is tested with no network. A Salesforce Developer Edition org can be used on a laptop the same way as a real one.
 
-**What LUMEN mirrors (0.4.0).** Read the secret named by `salesforce.connection.ref` (the JSON above) with `secretsmanager:GetSecretValue`; implement `client_credentials` and `jwt_bearer` at least (`refresh_token` and `password` for parity); treat a 401 `INVALID_SESSION_ID` as "sign in again and repeat once", including in the middle of a Bulk result download, where a long download can outlive the session; keep tokens in memory only and mask the secret in logs; use the job config's `api_version` for every call of a query job. JWT signing needs an RSA library (PRISM imports `cryptography` only for that flow).
+**What LUMEN mirrors (0.4.0).** Read the secret named by `salesforce.connection.ref` (the JSON above) with `secretsmanager:GetSecretValue`; implement `client_credentials` and `jwt_bearer` at least (`refresh_token` and `password` for parity); treat a 401 `INVALID_SESSION_ID` as "sign in again and repeat once", including in the middle of a Bulk result download, where a long download can outlive the session; keep tokens in memory only and mask the secret in logs; use the job config's `api_version` for every call of a query job. JWT signing needs an RSA library (PRISM uses `cryptography`, the optional `salesforce-jwt` extra, only for that flow).
 
 ## What LUMEN needs
 
