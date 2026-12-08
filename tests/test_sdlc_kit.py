@@ -134,3 +134,33 @@ def test_vitest_timeouts_allow_slow_windows_machines():
     match = re.search(r"asyncUtilTimeout:\s*([\d_]+)", setup)
     assert match and int(match.group(1).replace("_", "")) >= 5_000
     assert "src/test-setup.ts" in config
+
+
+# Rationale is stated in neutral terms (decisions-log skill): never who asked, chose or approved, or where an idea
+# was seen. Product text about the user ("the person reviews the diff") is fine, so only narration is matched.
+_NARRATION = re.compile(
+    r"\bthe person (?:asked|wants|wanted|said|shared|confirmed|adopted|described|approved|needed|saw)\b"
+    r"|\bthe person's (?:choice|order|team|organisation|case|examples|test domain|fin repository|windows clone)\b"
+    r"|\b(?:approved by|per) the person\b"
+    r"|\bvendor session\b",
+    re.I,
+)
+_NARRATION_ROOTS = [".claude", "analysis", "design", "docs", "prism", "scripts", "tests", "web/src"]
+_NARRATION_SKIP = {
+    REPO / ".claude" / "skills" / "decisions-log" / "SKILL.md",  # quotes the phrases it forbids
+    Path(__file__).resolve(),
+}
+
+
+def test_no_narrated_rationale():
+    files = [REPO / "README.md", REPO / "CLAUDE.md"]
+    for root in _NARRATION_ROOTS:
+        files += [p for p in (REPO / root).rglob("*") if p.suffix in {".md", ".py", ".ts", ".tsx", ".ps1"}]
+    hits = []
+    for path in files:
+        if path.resolve() in _NARRATION_SKIP or "node_modules" in path.parts or not path.is_file():
+            continue
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            if _NARRATION.search(line):
+                hits.append(f"{path.relative_to(REPO)}:{number}")
+    assert not hits, "rationale narrates who asked or where an idea came from (decisions-log skill): " + ", ".join(hits)

@@ -60,7 +60,7 @@ Some files carry rows a domain does not want: other entities, test merchants, jo
 
 **Publish.** The filter rides in the spec. LUMEN needs a capability `ingest.row_filter` in its release manifest (D90); the Publish gate blocks a spec with a filter on a pinned release that lacks it. A LUMEN addendum would ask for: apply the filter between staging and datalake on Glue and Lambda, count filtered rows into the run record, and the CDC `on_unmatch` rule.
 
-**Size.** About one slice in PRISM (spec field and check, local and Spark engines, run counts, reconciliation, editor field and preview, publish gate) plus the LUMEN work. Recommended as the next slice after this one, once the person confirms that staging should keep every row.
+**Size.** About one slice in PRISM (spec field and check, local and Spark engines, run counts, reconciliation, editor field and preview, publish gate) plus the LUMEN work. Recommended as the next slice after this one, once it is confirmed that staging should keep every row.
 
 ## 3. Requirement to patch (plan)
 

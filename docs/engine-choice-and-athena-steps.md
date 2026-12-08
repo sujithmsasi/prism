@@ -1,6 +1,6 @@
 # Engine choice, Athena steps and nested JSON feeds (D103)
 
-Design only. Four questions from the person, answered on top of the runtime split (D79 to D81), the capability catalogue (D90), run groups (D80, D91), master workflows (D94, D95), the Lambda and Glue split for Qlik CDC (D97) and AWS DMS CDC files (D98):
+Design only. Four questions, answered on top of the runtime split (D79 to D81), the capability catalogue (D90), run groups (D80, D91), master workflows (D94, D95), the Lambda and Glue split for Qlik CDC (D97) and AWS DMS CDC files (D98):
 
 1. CDC loads (Qlik and DMS) run only on Lambda, EMR Serverless or Glue, chosen per object or per run group. How is that chosen, and how does it fit D97's size routing?
 2. Must every member of a run group run on the same technology, or can a group mix them?
@@ -45,7 +45,7 @@ So Glue is the default for the Spark side. EMR Serverless is for a domain that w
 
 ### Where the setting lives
 
-The person asked for the choice "in the spec or the run group". In the UI it is exactly there: an **Engine** field in the Runtime panel of the object page (D90) and in step 3 of the run group editor (D91). Underneath, it is a runtime setting, not a spec field:
+In the UI the choice sits on the object or the run group: an **Engine** field in the Runtime panel of the object page (D90) and in step 3 of the run group editor (D91). Underneath, it is a runtime setting, not a spec field:
 
 - **Saved with the draft, approved with it** (D82), shown in the spec's review diff, so it is reviewed like the spec.
 - **Written to the job config**, not the spec YAML. The spec stays engine-free, so the same spec runs on the local engines and in the PR check, and changing only the engine publishes a new job config without a new spec version (D90).

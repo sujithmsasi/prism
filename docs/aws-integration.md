@@ -32,7 +32,7 @@ PRISM's local demo (local engine, Run now, local run control) stays as it is thr
 
 ## What changes from the earlier design
 
-D79 to D82 (PRs 26 and 27) assumed PRISM was a control plane that deployed and ran things: PRISM triggered runs and sent run requests to LUMEN, LUMEN was a central runtime deployed as units, events came back to PRISM, which kept run control and watermarks, and Publish activated a spec in an environment after asking IRIS. The person described the real setup on 2026-12-04, and D83 replaces those parts:
+D79 to D82 (PRs 26 and 27) assumed PRISM was a control plane that deployed and ran things: PRISM triggered runs and sent run requests to LUMEN, LUMEN was a central runtime deployed as units, events came back to PRISM, which kept run control and watermarks, and Publish activated a spec in an environment after asking IRIS. The target organisation's setup (2026-12-04) works differently, and D83 replaces those parts:
 
 | Earlier | Now (D83) |
 | --- | --- |
