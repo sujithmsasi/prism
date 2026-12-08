@@ -2,7 +2,7 @@
 
 - Date: 2026-12-08
 - Owner: data engineer in a domain team that reads Salesforce
-- Status: approved 2026-12-08 (the owner asked for the write-up, with Step Functions as an optional orchestration)
+- Status: approved 2026-12-08 (write-up with Step Functions as an optional orchestration)
 - Ticket: none
 
 ## Problem
