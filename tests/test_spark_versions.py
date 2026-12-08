@@ -169,7 +169,7 @@ def test_spark_workers_run_this_python_not_another_on_the_machine(tmp_path, monk
     assert si.worker_python(apply=True) == note
     assert os.environ["PYSPARK_PYTHON"] == os.environ["PYSPARK_DRIVER_PYTHON"] == sys.executable
     assert si.worker_python() is None
-    other.write_text(f"#!/bin/sh\necho {here}\n", encoding="utf-8")  # same minor version: the person's choice stays
+    other.write_text(f"#!/bin/sh\necho {here}\n", encoding="utf-8")  # same minor version: the user's choice stays
     monkeypatch.setenv("PYSPARK_PYTHON", str(other))
     assert si.worker_python(apply=True) is None and os.environ["PYSPARK_PYTHON"] == str(other)
     monkeypatch.setenv("PYSPARK_PYTHON", str(tmp_path / "gone" / "python.exe"))

@@ -31,7 +31,7 @@ def _template_version(text):
 
 
 def _repo_with_object_and_group(settings, fake):
-    """The person's fin repository: an object with its own job and a run group that lists it, both merged."""
+    """A fin domain repository: an object with its own job and a run group that lists it, both merged."""
     link(settings, REPO)
     domain_publish.open_pull_request(settings, DOMAIN, ADYEN)
     fake.merge(1)
@@ -191,7 +191,7 @@ def _check_module():
 
 
 def test_check_explains_a_job_that_missed_the_default_move(settings, fake, tmp_path):
-    """What the person's fin repository showed: prism.lock and the group on the new default, the member's own job
+    """What a fin domain repository showed: prism.lock and the group on the new default, the member's own job
     still on the old release."""
     _repo_with_object_and_group(settings, fake)
     files = dict(fake.commits["m"])

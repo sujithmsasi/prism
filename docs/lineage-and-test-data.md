@@ -6,7 +6,7 @@ A plan, not built yet. Three pieces that share one idea: PRISM already knows, fr
 2. **Test data for the datalake**: synthetic source files, written from a short scenario per object, that cover every CDC operation and every SCD2 edge case, together with the datalake state the load must end in.
 3. **Expected target data for base and master**: examples written from the stated business logic ("given these input rows, expect these output rows"), kept on the model spec and run in the pull request check, so a model that passes its generic tests but gets the logic wrong is caught.
 
-Ingestion comes first (the person's order, 2026-12-06): pieces 1 and 2 can be built now; piece 3 waits until base and master build resumes, and its format is fixed here so that the agent, the UI and LUMEN can plan for it.
+Ingestion comes first (decided 2026-12-06): pieces 1 and 2 can be built now; piece 3 waits until base and master build resumes, and its format is fixed here so that the agent, the UI and LUMEN can plan for it.
 
 ## The short answer
 
@@ -63,7 +63,7 @@ The pinned range in `pyproject.toml` is `sqlglot>=25`; lineage needs only the `s
 
 ### Imported Glue scripts
 
-The person confirmed that importing an existing Glue script must be supported, for master and sometimes for complex base tables. Lineage follows the import, it does not try to read PySpark directly:
+Importing an existing Glue script must be supported, for master and sometimes for complex base tables. Lineage follows the import, it does not try to read PySpark directly:
 
 - The **Import existing job** agent (D94) turns the script into steps first. `spark.sql("...")` strings become `sql` steps (parsed with `dialect="spark"`, then transpiled as D94 describes); DataFrame calls (`join`, `withColumn`, `groupBy`) become typed steps or `sql` steps the agent writes.
 - Lineage is then computed from the steps like any model. The Lineage page marks the model "imported: check the lineage" until a person approves the import, because the agent's translation is what is being traced.
@@ -160,13 +160,13 @@ The scenario says what happens; a writer turns it into files in the source's own
 
 - **Files** (`file_csv`): headers from each column's `source` name, the spec's delimiter and quoting, one file per batch named to match `file_pattern`. `data/synthetic/generate.py` (the Adyen fixtures) becomes the first generated object, with its four fixtures as scenario batches.
 - **CDC, Qlik Replicate**: the change-table layout of `data/synthetic/qlik_cdc.py`, generalised: `header__` columns, `header__change_seq` as commit time plus a 19-digit change number, a before-image ahead of each update with the same change number, `__ct` file names.
-- **CDC, AWS DMS** (needed, per the person, and the next CDC tool to build): DMS writes an `Op` column (`I`, `U`, `D`) as the first column of change files, and full-load files (`LOAD00000001.csv`, ...) carry no `Op` unless the endpoint sets `IncludeOpForFullLoad`. The writer follows the endpoint settings that matter, read from the source system's settings: header row or not (`AddColumnName`), `Op` on full load, a commit timestamp column (`TimestampColumnName`), and a change sequence column added by a transformation rule (`AR_H_CHANGE_SEQ`). Without a sequence column, two changes to one key in the same second cannot be ordered from the data, which is why the scenario includes that case and the DMS onboarding form should recommend adding the sequence column. Full load then CDC is the standard DMS scenario: a `LOAD` file, then timestamped change files.
+- **CDC, AWS DMS** (needed, and the next CDC tool to build): DMS writes an `Op` column (`I`, `U`, `D`) as the first column of change files, and full-load files (`LOAD00000001.csv`, ...) carry no `Op` unless the endpoint sets `IncludeOpForFullLoad`. The writer follows the endpoint settings that matter, read from the source system's settings: header row or not (`AddColumnName`), `Op` on full load, a commit timestamp column (`TimestampColumnName`), and a change sequence column added by a transformation rule (`AR_H_CHANGE_SEQ`). Without a sequence column, two changes to one key in the same second cannot be ordered from the data, which is why the scenario includes that case and the DMS onboarding form should recommend adding the sequence column. Full load then CDC is the standard DMS scenario: a `LOAD` file, then timestamped change files.
 - **JDBC**: the scenario writes table states into the sample database (`data/synthetic/sample_db.py`): one state per batch for a full extract, rows with a moving watermark for an incremental extract, so the real extract code reads them.
 - **Kafka and Salesforce**: later, when their engines exist (D53, D79).
 
 ### Size routing: Lambda for staging, Spark for the datalake
 
-The person wants to try a split for Qlik CDC files: Lambda lands and stages a file, and Spark loads heavy files into the datalake. The scenario has a `rows` setting per batch, so the same scenario produces a small file and a heavy one. The expected datalake is the same whichever route a file takes, so one fixture tests both routes and the threshold between them; a route that gives a different answer is a bug in that route. The routing itself belongs to the ingestion thread and to LUMEN (D81's size classes); this plan only makes sure the test data can exercise it.
+Qlik CDC files can use a split: Lambda lands and stages a file, and Spark loads heavy files into the datalake. The scenario has a `rows` setting per batch, so the same scenario produces a small file and a heavy one. The expected datalake is the same whichever route a file takes, so one fixture tests both routes and the threshold between them; a route that gives a different answer is a bug in that route. The routing itself belongs to the ingestion thread and to LUMEN (D81's size classes); this plan only makes sure the test data can exercise it.
 
 ### What is produced
 

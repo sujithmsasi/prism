@@ -30,7 +30,7 @@ RESULT: PASS (3 not observed)
 ```
 
 ## make verify on Windows
-The person's Windows clone, `python scripts/verify.py` (exit code 0). The header says "uncommitted changes": that clone had local changes, not looked at here.
+A Windows clone, `python scripts/verify.py` (exit code 0). The header says "uncommitted changes": that clone had local changes, not looked at here.
 ```
 PRISM verify summary: commit fc5f241 + uncommitted changes, Windows 11, Python 3.12.3, Node v22.16.0
 ========================================================================

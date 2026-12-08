@@ -376,7 +376,7 @@ def worker_python(apply: bool = False) -> str | None:
         if current and os.path.normcase(os.path.abspath(current)) != os.path.normcase(os.path.abspath(sys.executable)):
             minor = _python_minor(current)
             if minor == here:
-                continue  # the person's choice, and the same minor version: keep it
+                continue  # the user's choice, and the same minor version: keep it
             notes.append(f"{var} pointed to {'Python ' + minor if minor else 'a Python that does not run'} "
                          f"({current}); Spark uses this Python {here} instead")
         if apply:

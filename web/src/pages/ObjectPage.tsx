@@ -403,15 +403,10 @@ export function ObjectPage({ domain, object, tab }: { domain: string; object: st
           tone="warn"
           icon={<AlertTriangle />}
           title="Schema change flagged"
-          action={
-            <Button size="sm" variant="outline" asChild>
-              <a href={href.edit(domain, object, pending[0].batch_id)} className="hover:no-underline">
-                <GitCompare /> Review in spec editor
-              </a>
-            </Button>
-          }
+          action={<EventActions event={pending[0]} domain={domain} object={object} reviewLabel="Review in spec editor" />}
         >
           {describeEvent(pending[0])} The load stopped before staging.
+          {pending[0].actions_note ? ` Load with blanks is not offered: ${pending[0].actions_note}.` : ""}
           {pending.length > 1 && <span className="text-muted-foreground"> {pending.length} files flagged in total.</span>}
         </Callout>
       )}
@@ -836,7 +831,10 @@ function AlertsTab({ events, domain, object }: { events: SchemaEvent[]; domain: 
           {events.map((e) => (
             <TableRow key={e.batch_id}>
               <TableCell className="whitespace-nowrap text-muted-foreground">{formatTime(e.time)}</TableCell>
-              <TableCell className="font-mono text-xs">{e.file}</TableCell>
+              <TableCell className="font-mono text-xs">
+                {e.file}
+                {e.actions_note && <div className="mt-1 max-w-xs font-sans text-muted-foreground">{e.actions_note}</div>}
+              </TableCell>
               <TableCell>
                 {e.added.length ? e.added.map((a) => <Badge key={a} tone="good" className="mr-1">+ {a}</Badge>) : "—"}
               </TableCell>
@@ -850,17 +848,79 @@ function AlertsTab({ events, domain, object }: { events: SchemaEvent[]; domain: 
                 </Badge>
               </TableCell>
               <TableCell className="text-right">
-                <Button size="sm" variant="outline" asChild>
-                  <a href={href.edit(domain, object, e.batch_id)} className="hover:no-underline">
-                    <GitCompare /> Review
-                  </a>
-                </Button>
+                <EventActions event={e} domain={domain} object={object} />
               </TableCell>
             </TableRow>
           ))}
         </TableBody>
       </Table>
     </Card>
+  );
+}
+
+/** The choices a pending schema change flag offers (D106): Review (new columns go in a draft), Load with blanks
+ * (the file only lacks optional columns; loads that file once) and Dismiss (close it, load nothing). */
+export function EventActions({
+  event,
+  domain,
+  object,
+  reviewLabel = "Review",
+}: {
+  event: SchemaEvent;
+  domain: string;
+  object: string;
+  reviewLabel?: string;
+}) {
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const pending = event.decision === "pending";
+  const actions = event.actions ?? { review: pending && event.added.length > 0, load_with_blanks: false, dismiss: pending };
+  const act = async (name: string, fn: () => Promise<unknown>) => {
+    setBusy(name);
+    setError(null);
+    try {
+      const out = (await fn()) as { status?: string; message?: string };
+      if (out.status && out.status !== "succeeded") setError(out.message || humanize(out.status));
+      await queryClient.invalidateQueries();
+    } catch (e) {
+      setError(e instanceof Error ? e.message.replace(/^\d+: /, "") : String(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+  return (
+    <div className="inline-flex flex-wrap items-center justify-end gap-2">
+      {actions.review && (
+        <Button size="sm" variant="outline" asChild>
+          <a href={href.edit(domain, object, event.batch_id)} className="hover:no-underline">
+            <GitCompare /> {reviewLabel}
+          </a>
+        </Button>
+      )}
+      {actions.load_with_blanks && (
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={busy !== null}
+          title={`Load ${event.file} with ${event.missing.join(", ")} blank. Only this file; the spec does not change.`}
+          onClick={() => act("load", () => api.loadWithBlanks(domain, object, event.batch_id))}
+        >
+          <Play /> {busy === "load" ? "Loading…" : "Load with blanks"}
+        </Button>
+      )}
+      {actions.dismiss && (
+        <Button
+          size="sm"
+          variant="ghost"
+          disabled={busy !== null}
+          title="Close this flag without loading the file or changing the spec"
+          onClick={() => act("dismiss", () => api.dismissSchemaEvent(domain, object, event.batch_id))}
+        >
+          {busy === "dismiss" ? "Dismissing…" : "Dismiss"}
+        </Button>
+      )}
+      {error && <span role="alert" className="text-xs text-danger">{error}</span>}
+    </div>
   );
 }
 

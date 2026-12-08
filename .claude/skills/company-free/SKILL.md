@@ -23,3 +23,5 @@ description: Use when writing any file, sample, test, doc or commit. The repo wi
 ## Do not
 - Paste a log, screenshot or error message without checking it for paths and names.
 - Put a person's guide or notes for their own accounts in the repo (keep them outside it).
+- Narrate who asked for, chose or approved something, or where an idea was seen; state the reason instead
+  (decisions-log skill).
