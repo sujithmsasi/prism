@@ -1,6 +1,6 @@
 # Salesforce ingestion: Bulk API 2.0 and Pub/Sub API CDC (D107)
 
-Design only; nothing here is built yet. It answers the person's questions of 2026-12-08:
+Design only; nothing here is built yet. It answers four questions (2026-12-08):
 
 1. How is the Bulk API load planned? Today's design is three Lambdas: one submits a SOQL query for the window since the last processed time, a second checks later whether the result is ready, downloads it and records the query id, window and status in a control table, and a third loads the data on Lambda or Glue by size.
 2. The first big pull needs a cap on the window size, and deleted rows need handling (`queryAll` or `IsDeleted`). Is that supported on every Salesforce object?
@@ -11,7 +11,7 @@ The rule stays the same: **PRISM authors, tests and publishes; LUMEN runs; Contr
 
 ## The short answer
 
-1. **Bulk API 2.0 keeps the person's three steps**, as three LUMEN steps behind one adapter, `salesforce_bulk`:
+1. **Bulk API 2.0 keeps today's three steps**, as three LUMEN steps behind one adapter, `salesforce_bulk`:
    - **Submit**: write the window to the control table first, then submit one query job for `SystemModstamp` in `[window_start - overlap, window_end)`, then record the job id as `SUBMITTED`.
    - **Poll and download**: when the job is `JobComplete`, page through every result set with the `locator` until it is `null`, write each set to landing in S3, check the record count, and mark the window `DOWNLOADED`.
    - **Load**: D97's split, unchanged: staging on a Lambda, the datalake on that Lambda when the batch is within the small limits, else on Glue. The window advances **only when the load succeeds**.
@@ -41,7 +41,7 @@ Sources are listed at the end.
 
 ### The three steps
 
-The person's design maps one-to-one. `salesforce_bulk` is its own adapter: the extract steps are new, and its load step reuses D97's split, with the same code and limits, so D107 widens the split from CDC files to Salesforce Bulk results. The steps are LUMEN's, in one Lambda image with a `step` argument, so each one can run from Control-M or from Step Functions alike:
+Today's three-Lambda design maps one-to-one. `salesforce_bulk` is its own adapter: the extract steps are new, and its load step reuses D97's split, with the same code and limits, so D107 widens the split from CDC files to Salesforce Bulk results. The steps are LUMEN's, in one Lambda image with a `step` argument, so each one can run from Control-M or from Step Functions alike:
 
 | Step | What it does | Control table after it |
 | --- | --- | --- |
@@ -104,7 +104,7 @@ Bulk API objects can join a run group (D91 already allows them). The group's `su
 
 ### The control table
 
-One row per object and window, in the run control tables (D63; in AWS, the central DynamoDB control tables of D83 once their API exists, LUMEN's S3 run state until then). It extends the person's current table with the fields the restart rules need:
+One row per object and window, in the run control tables (D63; in AWS, the central DynamoDB control tables of D83 once their API exists, LUMEN's S3 run state until then). It extends today's control table with the fields the restart rules need:
 
 | Field | Notes |
 | --- | --- |
@@ -299,7 +299,7 @@ A short list for LUMEN's own project:
 - Is the organisation's CDC add-on licensed, and how many entities are already selected? That decides how many objects can use Pub/Sub. (Owner: domain owner.)
 - Does the Control-M team license the AWS Step Functions plug-in, or should `lumen-launch` be the only way? (Owner: platform owner.)
 - Which OAuth flow does the organisation allow for integration users (client credentials or JWT bearer), and is there one integration user per domain? (Owner: platform owner.)
-- Does the person's current control table already live in the architect's central DynamoDB tables, and can the window rows go there? (Owner: platform owner, with the architect.)
+- Does today's control table already live in the central DynamoDB control tables, and can the window rows go there? (Owner: platform owner, with the architect.)
 - Should field history objects (`<Object>History`) be onboarded as append-only objects of their own? (Owner: data steward.)
 - Is hourly the right load interval for CDC objects, or do some need the file-arrival trigger of D97? (Owner: domain owner.)
 
