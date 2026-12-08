@@ -50,6 +50,7 @@ export function SpecEditor({ domain, object, event }: Props) {
   const [deleteCheck, setDeleteCheck] = useState<RenameCheck | undefined>(undefined);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [renaming, setRenaming] = useState(false);
+  const [refused, setRefused] = useState<string | null>(null);
 
   const adopt = (d: Draft) => {
     setRecord(d);
@@ -81,7 +82,11 @@ export function SpecEditor({ domain, object, event }: Props) {
         if (ev) setSide("diff");
         void queryClient.invalidateQueries({ queryKey: ["object", domain, object] });
       } catch (e) {
-        if (!cancelled) setError(e instanceof Error ? e.message : String(e));
+        if (cancelled) return;
+        const message = e instanceof Error ? e.message : String(e);
+        // A flag with no new columns opens no draft (D106): say why and point to its choices, not a bare error.
+        if (event && message.startsWith("409")) setRefused(message.replace(/^\d+: /, ""));
+        else setError(message);
       }
     })();
     return () => {
@@ -114,6 +119,7 @@ export function SpecEditor({ domain, object, event }: Props) {
     if (pre && first) pre.scrollTop = Math.max(0, first.offsetTop - pre.clientHeight / 3);
   }, [diff, side]);
 
+  if (refused) return <EventRefused domain={domain} object={object} reason={refused} />;
   if (error) return <ErrorState error={error} />;
   if (!draft || !published || !record) return <PageSkeleton />;
 
@@ -1014,5 +1020,35 @@ export function NoChangeNotice({
       This draft is the same as the live spec, so there is nothing to approve. Change a field to edit the spec, or
       discard the draft.
     </Callout>
+  );
+}
+
+/** The editor was opened for a schema change flag that opens no draft (D106): explain and link to its choices. */
+function EventRefused({ domain, object, reason }: { domain: string; object: string; reason: string }) {
+  return (
+    <div className="space-y-6">
+      <PageHeader eyebrow={<>Spec editor</>} title={<Mono className="text-2xl">{object}</Mono>} />
+      <Callout
+        tone="info"
+        icon={<Info />}
+        title="No draft for this schema change"
+        action={
+          <div className="flex flex-wrap gap-2">
+            <Button asChild>
+              <a href={href.object(domain, object, "alerts")} className="hover:no-underline">
+                <AlertTriangle /> Go to Schema changes
+              </a>
+            </Button>
+            <Button variant="outline" asChild>
+              <a href={href.edit(domain, object)} className="hover:no-underline">
+                <Pencil /> Edit the spec
+              </a>
+            </Button>
+          </div>
+        }
+      >
+        {reason}
+      </Callout>
+    </div>
   );
 }
