@@ -12,7 +12,7 @@ import re
 import shutil
 import threading
 from contextlib import contextmanager, nullcontext
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, Iterator
@@ -224,9 +224,79 @@ def runs_with_groups(settings: Settings, spec: ObjectSpec) -> list[dict[str, Any
 
 def schema_events_for(settings: Settings, spec: ObjectSpec, all_events: list[dict[str, Any]] | None = None
                       ) -> list[dict[str, Any]]:
+    """The object's schema change flags, newest first, each with the actions it offers (D106)."""
     source = Ledger(settings.warehouse).schema_events() if all_events is None else all_events
-    events = [e for e in source if e.get("object") == spec.object]
+    events = [dict(e) for e in source if e.get("object") == spec.object]
+    landed: set[str] | None = None
+    for e in events:
+        pending = e.get("decision") == "pending"
+        missing_only = bool(e.get("missing")) and not e.get("added")
+        problem = _blank_problem(spec, e.get("missing") or []) if pending and missing_only else None
+        if pending and missing_only and problem is None:
+            landed = {f.name for f in landed_files(settings, spec)} if landed is None else landed
+            if e.get("file") not in landed:
+                problem = f"{e.get('file')} is no longer in landing; land it again to load it"
+        e["actions"] = {"load_with_blanks": pending and missing_only and problem is None,
+                        "review": pending and bool(e.get("added")), "dismiss": pending}
+        e["actions_note"] = problem or ""
     return sorted(events, key=lambda e: e.get("time", ""), reverse=True)
+
+
+def _blank_problem(spec: ObjectSpec, missing: list[str]) -> str | None:
+    from prism.core.pipeline import blank_problem
+
+    return blank_problem(spec, missing)
+
+
+def earlier_layouts(settings: Settings, spec: ObjectSpec) -> list[tuple[int, set[str]]]:
+    """Source columns of every published version older than the live spec: the repo baseline and the versions
+    published from the UI, oldest first (D106)."""
+    out: dict[int, set[str]] = {}
+    baseline = baseline_paths(settings, spec.domain).get(spec.object)
+    if baseline is not None:
+        old = load_object_spec(baseline)
+        out[old.spec_version] = {c.source for c in old.columns}
+    for v in lifecycle.published_versions(settings, spec.domain, spec.object):
+        if v["version"] < spec.spec_version:
+            out[v["version"]] = {c.source for c in lifecycle.load_published(v["path"]).columns}
+    return sorted((v, cols) for v, cols in out.items() if v < spec.spec_version)
+
+
+def _pending_event(settings: Settings, spec: ObjectSpec, batch_id: str) -> dict[str, Any]:
+    event = next((e for e in schema_events_for(settings, spec) if e.get("batch_id") == batch_id), None)
+    if event is None:
+        raise NotFound(f"schema event {batch_id!r} not found")
+    if event.get("decision") != "pending":
+        raise lifecycle.LifecycleError(f"this schema change was already decided: {event.get('decision')}")
+    return event
+
+
+def load_with_blanks(settings: Settings, domain: str, obj: str, batch_id: str) -> dict[str, Any]:
+    """Load the file a flag stopped, with the columns it lacks left blank (D106). Only that file: the same
+    layout arriving again is flagged again. Refused when a missing column is required or in the key."""
+    from prism.core import run_log
+    from prism.core.pipeline import run_file
+
+    spec = load_object(settings, domain, obj)
+    event = _pending_event(settings, spec, batch_id)
+    if event.get("added"):
+        raise lifecycle.LifecycleError(f"{event['file']} has new columns; review it in the spec editor instead")
+    if not event["actions"]["load_with_blanks"]:
+        raise lifecycle.LifecycleError(f"cannot load {event['file']} with blanks: {event['actions_note']}")
+    path = [f for f in landed_files(settings, spec) if f.name == event["file"]][-1]
+    with run_log.capture(None), _run_lock:
+        run_log.log(f"Load with blanks: {spec.domain}.{spec.object} {path.name}")
+        with engine_session(settings, event.get("engine") or None) as eng:
+            return run_file(settings, spec, path, eng, accept_missing=True).to_dict()
+
+
+def dismiss_schema_event(settings: Settings, domain: str, obj: str, batch_id: str) -> dict[str, Any]:
+    """Close a flag without loading its file or changing the spec (D106)."""
+    spec = load_object(settings, domain, obj)
+    _pending_event(settings, spec, batch_id)
+    Ledger(settings.warehouse).update_schema_event(batch_id, decision="dismissed",
+                                                   dismissed_at=datetime.now(timezone.utc).isoformat())
+    return next(e for e in schema_events_for(settings, spec) if e.get("batch_id") == batch_id)
 
 
 def test_summary(run: dict[str, Any] | None) -> dict[str, int]:
@@ -402,6 +472,15 @@ def object_versions(settings: Settings, domain: str, obj: str) -> list[dict[str,
 
 def start_draft(settings: Settings, domain: str, obj: str, source_event: str | None = None) -> dict[str, Any]:
     load_domain(settings, domain)
+    if source_event:
+        event = next((e for e in schema_events_for(settings, load_object(settings, domain, obj))
+                      if e.get("batch_id") == source_event), None)
+        if event is not None and not event.get("added"):  # nothing to add: never open an empty draft (D106)
+            raise lifecycle.LifecycleError(
+                f"{event.get('file')} has no new columns, only missing ones "
+                f"({', '.join(event.get('missing') or [])}), so there is nothing to add to the spec. Use Load "
+                "with blanks or Dismiss on the Schema changes tab, or edit the spec if it should stop expecting "
+                "those columns.")
     existing = lifecycle.open_draft(settings, domain, obj) if _safe_name(obj) else None
     if existing and source_event and _untouched(existing) and existing.get("source_event") != source_event:
         # The editor was opened and left without edits; reviewing a schema change replaces that draft.

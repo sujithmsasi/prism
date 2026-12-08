@@ -742,6 +742,26 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
             raise HTTPException(status_code=404, detail=f"schema event {batch_id!r} not found")
         return {"spec": catalog.draft_from_schema_event(settings, spec, event), "event": event}
 
+    @app.post("/api/objects/{domain}/{name}/schema-events/{batch_id}/load-with-blanks")
+    def schema_event_load_with_blanks(domain: str, name: str, batch_id: str) -> dict[str, Any]:
+        obj(domain, name)
+        try:
+            return catalog.load_with_blanks(settings, domain, name, batch_id)
+        except catalog.NotFound as exc:
+            raise _not_found(exc) from exc
+        except (LifecycleError, catalog.EngineUnavailable) as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @app.post("/api/objects/{domain}/{name}/schema-events/{batch_id}/dismiss")
+    def schema_event_dismiss(domain: str, name: str, batch_id: str) -> dict[str, Any]:
+        obj(domain, name)
+        try:
+            return catalog.dismiss_schema_event(settings, domain, name, batch_id)
+        except catalog.NotFound as exc:
+            raise _not_found(exc) from exc
+        except LifecycleError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
     @app.get("/api/objects/{domain}/{name}/data")
     def data(domain: str, name: str, layer: str = "base", limit: int = catalog.PREVIEW_LIMIT,
              engine: str | None = None) -> dict[str, Any]:
