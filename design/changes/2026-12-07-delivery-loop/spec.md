@@ -21,7 +21,7 @@
 | A3 | test | a `.env` committed under `web/` | the scrub check runs | it fails and names `web/.env` |
 | A4 | test | `--skip-web` | verdict is computed | `RESULT: INCOMPLETE`, exit 2 |
 | A5 | test | a Python module in `prism/core` missing from the repo map | `tests/test_sdlc_kit.py` runs | the test fails and names the module |
-| A6 | cli | the person's Windows clone | `python scripts/verify.py` | `RESULT: PASS` with Windows in the header |
+| A6 | cli | a Windows clone | `python scripts/verify.py` | `RESULT: PASS` with Windows in the header |
 
 ## Tests to write first
 - A2, A3: `tests/test_scrub_check.py`

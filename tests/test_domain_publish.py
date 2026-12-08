@@ -231,7 +231,7 @@ def test_connection_says_an_empty_repository_is_empty(settings, monkeypatch):
 
 
 def test_connection_names_the_missing_workflow_scope(settings, monkeypatch):
-    # The person's case: a classic token with repo but not workflow, and Publish adds the checks workflow (D89).
+    # A classic token with repo but not workflow, and Publish adds the checks workflow (D89).
     gh = FakeGitHub(scopes={"repo", "admin:org"})
     monkeypatch.setattr(domain_repos, "client", lambda settings: gh)
     result = domain_repos.test_connection(settings, REPO)

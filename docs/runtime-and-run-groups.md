@@ -160,7 +160,7 @@ cancel(execution id)
 | `emr_serverless_spark` | EMR Serverless application, same entry point | Salesforce Pub/Sub API and Kafka (streaming), very large or long runs, a newer Spark | A streaming item is a long-running execution that emits `item.layer_completed` per micro-batch. |
 | `appflow` | Amazon AppFlow flow, defined as `AWS::AppFlow::Flow` in CloudFormation | Salesforce through AppFlow | The adapter deploys or updates the flow from the spec (a CloudFormation change set, reviewed as a release in IRIS, D82), starts it, waits for its files in landing, then hands the load from landing onward to `lambda_pyiceberg` or `glue_spark` as a follow-on item in the same request. |
 
-The Spark adapters share one entry point and one implementation of each load pattern. The person's examples map directly: small CDC files on Lambda with PyIceberg, Salesforce AppFlow through CloudFormation, the Bulk API on Lambda, the Pub/Sub API on Spark, and JDBC or large loads on Glue or EMR Serverless.
+The Spark adapters share one entry point and one implementation of each load pattern. The target technologies map directly: small CDC files on Lambda with PyIceberg, Salesforce AppFlow through CloudFormation, the Bulk API on Lambda, the Pub/Sub API on Spark, and JDBC or large loads on Glue or EMR Serverless.
 
 **Capabilities in PRISM (D90).** `capabilities()` is also published, per LUMEN release, as the static manifest `lumen-release.json`; PRISM reads it instead of hard-coding the adapter list, filters routing rules with it and checks specs against it at Publish (`docs/lumen-capability-catalogue.md`).
 

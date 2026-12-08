@@ -16,7 +16,7 @@ Downstream jobs find new rows by Iceberg incremental reads, with each consumer's
 
 ## What the scanned job shows
 
-The person shared a scan of a real master job (a long, multi-step Glue PySpark script). Its names, tables and systems stay out of this repository; the pattern is what matters. In generic terms:
+A real master job (a long, multi-step Glue PySpark script) served as the reference. Its names, tables and systems stay out of this repository; the pattern is what matters. In generic terms:
 
 - **Purpose**: one row per account (a household-like grouping of parties), with the primary party's details, tenure, counts of service activity in the current term, bookings in the current term, and the products held by product line.
 - **Inputs**: about a dozen tables, almost all of them other domains' master tables, one read from a second catalog in another account.
@@ -226,7 +226,7 @@ controls:
 
 ## Write, audit, publish on an Iceberg branch
 
-The validation step for every model, from a write-audit-publish (WAP) design already worked out in the person's team. Nothing a run writes reaches `main`, the branch every consumer reads, until it has passed its audit:
+The validation step for every model, from an existing write-audit-publish (WAP) design. Nothing a run writes reaches `main`, the branch every consumer reads, until it has passed its audit:
 
 1. **Write.** LUMEN creates a branch for the run, `wap_<run_id>`, from `main`'s current snapshot, and runs the load into it (Spark's `spark.wap.branch` setting, or writing to `<table>.branch_wap_<run_id>`). The `MERGE`, full rebuild or append goes to the branch; `main` and its readers do not change.
 2. **Audit.** The model's generated tests, business rules and SQL controls (D50, D63) run against the branch, together with the load checks: rows read against rows written, key uniqueness, and the fan-out the preview warned about. Each result is recorded with the run.
@@ -418,7 +418,7 @@ PRISM never orders, starts or reruns anything in Control-M. The folder and the I
 
 ## The launcher becomes part of LUMEN (D95)
 
-The person shared the launcher Control-M runs today: a shell wrapper that checks its inputs and maps exit codes to messages, a Python executor that reads the job's section, removes the infrastructure keys, starts the Glue job with the rest as arguments and polls every 30 seconds, and an INI parser that merges `[global]` under the job's section and replaces a value with an environment variable's value when the value is the name of a set variable. It works, and its contract (INI section per `%%JOBNAME`, exit code to Control-M) is worth keeping. They asked whether it belongs to LUMEN and invited improvements.
+The launcher Control-M runs today has a shell wrapper that checks its inputs and maps exit codes to messages, a Python executor that reads the job's section, removes the infrastructure keys, starts the Glue job with the rest as arguments and polls every 30 seconds, and an INI parser that merges `[global]` under the job's section and replaces a value with an environment variable's value when the value is the name of a set variable. It works, and its contract (INI section per `%%JOBNAME`, exit code to Control-M) is worth keeping. The question is whether it belongs in LUMEN and what to improve.
 
 **Yes: it should be LUMEN's.** It is the runtime side of every job, it must know LUMEN's contracts (job configs, run state, results), it has to be versioned and tested with the jobs it starts, and every domain needs the same one. LUMEN ships it as **`lumen-launch`**, a command in the same versioned release (installed on the scheduler hosts from the organisation's package index into its own virtual environment, needing only `boto3`), and PRISM generates its parameter sections. The current shell wrapper can stay as a two-line shim that calls `lumen-launch run`, so Control-M jobs do not change on day one.
 
@@ -501,7 +501,7 @@ The model page's Build step gains a third mode next to Visual and SQL: **Steps**
 - **Edit as SQL** on one step turns it into a `sql` step (one way, as today); the rest stay typed.
 - **Load** form: key, history, pattern, change detection, no-rows behaviour, write-audit-publish, partitioning.
 - **Parameters** panel: declared parameters with defaults, and test values for the preview.
-- **Column lineage**: for each output column, the steps and input columns it comes from, with the classification it inherits. Exact for typed steps; for `sql` steps it comes from parsing the SQL with `sqlglot` (approved by the person, 2026-12-05; added to the dependencies with the first slice that uses it).
+- **Column lineage**: for each output column, the steps and input columns it comes from, with the classification it inherits. Exact for typed steps; for `sql` steps it comes from parsing the SQL with `sqlglot` (approved 2026-12-05; added to the dependencies with the first slice that uses it).
 
 ### Import an existing job, with the agent
 
