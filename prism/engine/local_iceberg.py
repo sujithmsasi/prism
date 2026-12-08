@@ -19,6 +19,7 @@ from pyiceberg.catalog.sql import SqlCatalog
 from pyiceberg.exceptions import NamespaceAlreadyExistsError, NoSuchTableError
 from pyiceberg.expressions import And, EqualTo, In, IsNull, Or
 
+from prism.connectors.file_csv.connector import OP_BEFORE_IMAGE
 from prism.core.config import Settings
 from prism.core.spec import ObjectSpec
 from prism.core.staging import key_hash
@@ -35,7 +36,6 @@ TABLE_PROPERTIES = {
 }
 UTC_TS = pa.timestamp("us", tz="UTC")
 OP_DELETE = "D"
-OP_BEFORE_IMAGE = "B"
 LEGACY_SCD2 = {"effective_from": "effective_from", "effective_to": "effective_to", "is_current": "is_current"}
 
 # PyIceberg warns that it falls back to copy-on-write and when an overwrite deletes nothing; both are expected here.

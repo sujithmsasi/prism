@@ -170,3 +170,18 @@ def test_drafting_checks_a_cdc_sample_by_key_and_sequence(settings):
     clash = [dict(feeds[0]), {**feeds[0], "amount": "9.99"}]
     clash[0]["header__operation"] = clash[1]["header__operation"] = "UPDATE"
     assert any("change sequence" in p for p in check_against_sample(spec, clash))
+
+
+def test_drafting_ignores_header_differences_in_an_exact_repeat(settings):
+    spec = _qlik(settings)
+    row = qlik_cdc.feeds()["changes"][0]
+    repeat = [dict(row), {**row, "header__stream_position": "elsewhere", "header__transaction_id": "other"}]
+    assert not any("change sequence" in p for p in check_against_sample(spec, repeat))
+
+
+def test_passing_messages_read_as_passes(settings):
+    spec = _qlik(settings)
+    rows = _rows(spec, ("001", "I", "a"), ("002", "U", "b"))
+    assert _by_name(staging_checks(spec, rows, []))[("staging", "key_unique")].detail.startswith("every change")
+    capped = current_key_unique(["k"] * 3, "datalake", "latest_row_indicator", limit=3)
+    assert capped.detail.startswith("3+ keys")

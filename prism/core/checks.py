@@ -10,9 +10,8 @@ from typing import Any, Callable
 
 from prism.core.rules import NAMED_TESTS, RuleError, compile_rule, failing_rows
 from prism.core.spec import ObjectSpec
+from prism.connectors.file_csv.connector import OP_BEFORE_IMAGE
 from prism.core.staging import ParseIssue, key_hash
-
-OP_BEFORE_IMAGE = "B"  # op_type of a CDC before-image row (see the file connector's op_codes)
 
 SAMPLE = 5
 
@@ -116,17 +115,21 @@ def _change_key_unique(spec: ObjectSpec, rows: list[dict[str, Any]], record_hash
         seen[k].add((r.get(record_hash_col), r.get(op_type_col)))
     dupes = [k for k, v in seen.items() if len(v) > 1]
     seq = spec.source.sequence_column
-    return CheckResult("key_unique", "staging", not dupes,
-                       f"{len(dupes)} changes share a key and {seq} but differ (several changes to one key "
-                       f"are expected; each needs its own {seq})",
+    detail = (f"every change has its own key and {seq} (several changes to one key are expected)" if not dupes
+              else f"{len(dupes)} changes share a key and {seq} but differ (several changes to one key are "
+                   f"expected; each needs its own {seq})")
+    return CheckResult("key_unique", "staging", not dupes, detail,
                        [f"{k[:12]} at {seq}={o}" for k, o in dupes[:SAMPLE]])
 
 
-def current_key_unique(duplicate_keys: list[str], layer: str, current_flag: str) -> CheckResult:
-    """key_unique on a CDC object's SCD2 datalake after the changes apply (D109): one current row per key."""
+def current_key_unique(duplicate_keys: list[str], layer: str, current_flag: str,
+                       limit: int | None = None) -> CheckResult:
+    """key_unique on a CDC object's SCD2 datalake after the changes apply (D109): one current row per key.
+    `limit`: the most keys the engine returns, so a list that long reads as "N+"."""
+    count = f"{len(duplicate_keys)}+" if limit and len(duplicate_keys) >= limit else str(len(duplicate_keys))
     return CheckResult("key_unique", layer, not duplicate_keys,
                        f"every key has at most one current row ({current_flag})" if not duplicate_keys
-                       else f"{len(duplicate_keys)} keys with more than one current row ({current_flag})",
+                       else f"{count} keys with more than one current row ({current_flag})",
                        [k[:12] for k in duplicate_keys[:SAMPLE]])
 
 

@@ -213,7 +213,7 @@ def run_file(settings: Settings, spec: ObjectSpec, path: str | Path, engine, *, 
         # CDC key_unique after the changes apply (D109): one current row per key, else stop before base
         if scd2 and spec.source.connector == "cdc" and "key_unique" in spec.tests.generated:
             found = [current_key_unique(_duplicate_current_keys(engine, spec), "datalake",
-                                        settings.scd2("is_current"))]
+                                        settings.scd2("is_current"), getattr(engine, "duplicate_key_limit", None))]
             result.checks += found
             _log_checks("Datalake tests", found)
             if not found[0].passed:

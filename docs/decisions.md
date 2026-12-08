@@ -563,6 +563,7 @@ Revisit if: counts must be exact for the Spark engine's tables too (it has no ca
 - **Defaults.** Nothing to edit by hand: specs that already list `key_unique` (every drafted object) get the CDC form at run time, and the seeded Qlik and DMS objects now list it. Drafting checks a CDC sample by key and change sequence too, and the spec editor says how the test runs on change files. Non-CDC objects are unchanged.
 - **LUMEN** mirrors both checks in its CDC readers: staging uniqueness on key + sequence without before-images, and one current row per key after the datalake MERGE, stopping before base. The job config does not change.
 Why: a CDC change file legitimately repeats keys, so the plain staging check failed every Qlik load; what can go wrong is a duplicate change event (same key and sequence, different values) and a merge that leaves two current versions of a key, and these two checks catch exactly those.
+Recovery: like a datalake control (D64), the check runs after the datalake commit, so a failure leaves the batch's versions in the datalake and every later file fails the same check until the extra current rows are closed; roll the datalake back to the snapshot before the batch, fix the cause and reprocess the file.
 Revisit if: a CDC tool emits two different changes at one sequence by design (then the sequence plus the operation or stream position identifies a change), or a change file without a sequence column must hold two changes to a key at the same timestamp.
 
 ## Open

@@ -45,6 +45,7 @@ from prism.engine.local_iceberg import OP_BEFORE_IMAGE, OP_DELETE, TableSchemas
 CATALOG = "prism"
 LAYERS = ("staging", "datalake", "base")
 ROW_NUMBER = "source_row_number"  # staging only: the row's place in its file, so "last row per key wins" is exact
+DUPLICATE_KEY_LIMIT = 1000  # duplicate_current_keys returns at most this many keys (D109)
 ICEBERG_VERSION = "1.11.0"  # the Iceberg release; the runtime artifact comes from the Spark PySpark starts (D88)
 TESTED_SPARK = "4.1"  # the Spark line PRISM pins (pyproject extra `spark`) and tests
 PINNED_PYSPARK = "4.1.4"  # fallback when the installed package metadata cannot be read; keep equal to pyproject
@@ -671,6 +672,7 @@ def _local_to_utc(value: Any) -> Any:
 
 class SparkIcebergEngine(TableSchemas):
     name = "spark_iceberg"
+    duplicate_key_limit = DUPLICATE_KEY_LIMIT
     ledger_scope = "spark/"  # its own record of loaded files: a file loaded by the local engine still runs here
 
     def __init__(self, settings: Settings, spark=None):
@@ -1217,14 +1219,15 @@ class SparkIcebergEngine(TableSchemas):
                                    f"latest datalake rows {dl} = base rows {base}", blocking=False))
         return out
 
-    def duplicate_current_keys(self, spec: ObjectSpec, layer: str = "datalake", limit: int = 1000) -> list[str]:
-        """key_hash values with more than one latest row (D109), at most `limit` of them."""
+    def duplicate_current_keys(self, spec: ObjectSpec, layer: str = "datalake",
+                               limit: int = DUPLICATE_KEY_LIMIT) -> list[str]:
+        """key_hash values with more than one latest row (D109), at most `limit` of them. A row without the flag
+        counts as current, as on the local engine."""
         ident = self.ident(spec, layer)
         if not self._exists(ident):
             return []
-        rows = self.spark.sql(
-            f"SELECT key_hash FROM {ident} WHERE {_q(self._cur)} = '{self._flag['current']}' "
-            "GROUP BY key_hash HAVING COUNT(*) > 1 ORDER BY key_hash").limit(limit).collect()
+        rows = (self.spark.table(ident).where(self._is_current_col()).groupBy("key_hash").count()
+                .where("count > 1").select("key_hash").orderBy("key_hash").limit(limit).collect())
         return [r["key_hash"] for r in rows]
 
     def audit(self, spec: ObjectSpec) -> dict[str, dict[str, Any]]:

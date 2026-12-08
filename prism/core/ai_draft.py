@@ -184,18 +184,24 @@ def check_against_sample(spec: ObjectSpec, rows: list[dict[str, str]]) -> list[s
 def _cdc_key_problems(spec: ObjectSpec, rows: list[dict[str, str]]) -> list[str]:
     """CDC sample (D109): several changes per key are expected; two different changes at one key and change
     sequence are not. Before-images share their update's sequence and are left out."""
+    from prism.connectors.file_csv.connector import OP_BEFORE_IMAGE, hashed_columns, op_codes
+
     src = spec.source
     names = {c.name: c.source for c in spec.columns}
     op_src = names.get(src.op_column, src.op_column)
-    image = (src.op_values.before_image or "").upper()
+    ops = op_codes(spec)
     order = [names.get(c, c) for c in (src.sequence_column, src.timestamp_column) if c]
     keys = [names[k] for k in spec.key]
+    business = sorted(names[c] for c in hashed_columns(spec))  # what the record hash covers, as staging compares
     seen: dict[tuple, set] = {}
     for r in rows:
-        if image and (r.get(op_src) or "").strip().upper() == image:
+        raw_op = (r.get(op_src) or "").strip().upper()
+        op = ops.get(raw_op, raw_op)
+        if op == OP_BEFORE_IMAGE:
             continue
         at = next((r.get(c) for c in order if (r.get(c) or "").strip()), "")
-        seen.setdefault((tuple(r.get(k, "") for k in keys), at), set()).add(tuple(sorted(r.items())))
+        seen.setdefault((tuple(r.get(k, "") for k in keys), at), set()).add(
+            (op, tuple((r.get(c) or "").strip() for c in business)))
     if any(len(v) > 1 for v in seen.values()):
         return [f"key {spec.key} with change sequence {src.sequence_column} is not unique in the sample"]
     return []
