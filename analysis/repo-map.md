@@ -12,7 +12,7 @@ runs the jobs in AWS and IRIS gates releases; both are separate repositories.
 |---|---|
 | `prism/core/` | All logic: specs, lifecycle, catalog, pipeline, models, publish, assistant, settings |
 | `prism/engine/` | Engines behind one interface: local PyIceberg, Spark |
-| `prism/connectors/` | `file_csv` (land, read, hash, schema change) and `jdbc` (drivers, vendors, extract) |
+| `prism/connectors/` | `file_csv` (land, read, hash, schema change), `jdbc` (drivers, vendors, extract) and `salesforce` (OAuth sign-in, REST metadata, demo org) |
 | `prism/api/app.py` | FastAPI routes (thin, ~1,100 lines); serves `web/dist` |
 | `prism/cli.py` | `python -m prism ...`: validate, fmt, schema, generate, land, run, show, demo, engines, runs, serve |
 | `prism/mcp/`, `prism/agents/onboard/` | Placeholders for the MCP server and agent; empty today |
@@ -42,7 +42,9 @@ Local state, all gitignored: `landing/`, `warehouse/` (Iceberg tables, SQLite ca
    `ledger`, `run_control`, `run_log`, `activity`.
 3. **Database source** (D49, D55, D69). `DatabaseSource.tsx` -> `jdbc_source` lists and imports tables as drafts
    -> `connectors/jdbc/extract` streams a table to landing CSV parts -> flow 2. Connection URLs come from env vars
-   (`local_systems`), never specs.
+   (`local_systems`), never specs. Salesforce (D110) mirrors it: `SalesforceSource.tsx` -> `salesforce_source`
+   signs in through `connectors/salesforce` (connection JSON in `.env`, the same JSON in Secrets Manager), lists
+   objects and drafts specs from each describe; extracts run in LUMEN, not locally.
 4. **CDC files** (D61, D97, D98). Qlik and AWS DMS change files are file objects with an op column and a CDC tool
    on the system method (`system_methods`, `catalog.cdc_tool`); flow 2 applies inserts, updates and deletes.
 5. **Models** (D50 to D54, D94). `ModelsPage.tsx`, `ModelDesigner.tsx` -> `model_spec`, `modelling` (preview and
@@ -68,7 +70,7 @@ Core (`prism/core/`):
   objects, runs, drafts, rename, delete, reset), `navigation`, `activity`.
 - Domains and systems: `domains`, `domain_store`, `local_systems`, `system_methods`, `system_renames` (one-time
   local migration, D57), `local_overrides`.
-- Onboarding: `onboard`, `source_types`, `ai_draft`, `llm`, `jdbc_source`.
+- Onboarding: `onboard`, `source_types`, `ai_draft`, `llm`, `jdbc_source`, `salesforce_source`.
 - Running: `pipeline`, `staging`, `checks`, `rules`, `ledger`, `run_control`, `run_log`, `run_groups`,
   `run_group_spec`.
 - Models: `model_spec`, `modelling`, `model_agent`, `sample_data`.
@@ -81,7 +83,8 @@ Engines (`prism/engine/`): `base` (interface), `local_iceberg` (PyIceberg + SQLi
 `spark_iceberg` (PySpark 4.1 MERGE INTO, run control tables).
 
 Connectors (`prism/connectors/`): `file_csv/connector`; `jdbc/drivers`, `jdbc/vendors` (SQL Server, Oracle,
-PostgreSQL, MySQL, Teradata, SQLite), `jdbc/extract`.
+PostgreSQL, MySQL, Teradata, SQLite), `jdbc/extract`; `salesforce/auth` (OAuth flows, connection JSON),
+`salesforce/client` (REST session with token refresh), `salesforce/mock_org` (demo org for the UI and tests).
 
 ## Risky areas
 - **`catalog.py` (~1,000 lines) and `api/app.py` (~1,100 lines).** Every front end goes through them. Keep routes
