@@ -116,6 +116,25 @@ class TableSchemas:
         )
 
 
+# Row counts by table version (the metadata file a commit writes). Pages that list objects show their row counts;
+# scanning every table on every page load reads each data and delete file again, which grows with every run. A
+# commit writes a new metadata file, so a count is reused only while the table has not changed (D108).
+_COUNTS: dict[tuple[str, str], int] = {}
+_COUNTS_MAX = 2048
+
+
+def _cached_count(tbl, kind: str, scan) -> int:
+    where = getattr(tbl, "metadata_location", None)
+    if not where:
+        return scan()
+    key = (where, kind)
+    if key not in _COUNTS:
+        if len(_COUNTS) >= _COUNTS_MAX:
+            _COUNTS.pop(next(iter(_COUNTS)))
+        _COUNTS[key] = scan()
+    return _COUNTS[key]
+
+
 class LocalIcebergEngine(TableSchemas):
     name = "local_iceberg"
 
@@ -501,7 +520,9 @@ class LocalIcebergEngine(TableSchemas):
         return self.table(spec, layer).scan(limit=limit).to_arrow().to_pylist()
 
     def count(self, spec: ObjectSpec, layer: str) -> int:
-        return self.table(spec, layer).scan(selected_fields=(self.settings.col("batch_id"),)).to_arrow().num_rows
+        tbl = self.table(spec, layer)
+        return _cached_count(tbl, "all", lambda: tbl.scan(
+            selected_fields=(self.settings.col("batch_id"),)).to_arrow().num_rows)
 
     def count_current(self, spec: ObjectSpec, layer: str = "datalake") -> int:
         """Current versions only (SCD2 latest rows); a table without the flag counts every row."""
@@ -509,8 +530,13 @@ class LocalIcebergEngine(TableSchemas):
         cur = self.settings.scd2("is_current")
         if cur not in {f.name for f in tbl.schema().fields}:
             return self.count(spec, layer)
-        values = tbl.scan(selected_fields=(cur,)).to_arrow().column(cur).to_pylist()
-        return sum(1 for v in values if v is None or v == self._flag["current"])
+        flag = self._flag["current"]
+
+        def scan() -> int:
+            values = tbl.scan(selected_fields=(cur,)).to_arrow().column(cur).to_pylist()
+            return sum(1 for v in values if v is None or v == flag)
+
+        return _cached_count(tbl, f"current:{cur}={flag}", scan)
 
     # Model tables (D51) -------------------------------------------------------------------------
     def load_arrow(self, layer: str, name: str) -> pa.Table | None:

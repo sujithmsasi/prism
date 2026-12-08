@@ -98,6 +98,57 @@ def _columns_from_names(names: list[str]) -> list[dict[str, Any]]:
     return out
 
 
+QLIK_HEADER_DESC = {
+    "header__change_seq": "Qlik change sequence: commit time and a change number, increases monotonically",
+    "header__change_oper": "I, U, D or B (before-image)",
+    "header__timestamp": "Original change time in UTC",
+    "header__change_mask": "Bit mask of the changed columns (hex)",
+    "header__stream_position": "Position in the source log",
+    "header__operation": "INSERT, UPDATE, DELETE or BEFOREIMAGE",
+    "header__transaction_id": "Source transaction id",
+}
+_ID_LIKE = re.compile(r"(id|reference|ref|number|key|code)$", re.I)
+
+
+def _qlik_sample_columns(cols: list[dict[str, Any]], key_cols: list[str], profile: dict[str, Any],
+                         src: dict[str, Any]) -> list[str]:
+    """Columns of a profiled Qlik change file keep their header__ names, as Qlik writes them, so op_column,
+    sequence_column and header_prefix name real columns and the header columns stay out of the record hash.
+    Profiling would turn header__change_oper into header_change_oper and type header__change_seq (a 35-digit
+    number) as bigint; header columns are read as text, except header__timestamp. The profile's candidate key is
+    unique per change row (sequence and operation), not per business row, so the key is taken from the table's
+    own columns instead (D108). Returns the key."""
+    prefix = (src.get("header_prefix") or "").lower()
+    if not prefix:
+        return key_cols
+    renamed: dict[str, str] = {}
+    for c in cols:
+        header = c["source"].strip().lower()
+        if not header.startswith(prefix) or not re.fullmatch(r"[a-z][a-z0-9_]*", header):
+            continue
+        renamed[c["name"]] = header
+        c["name"] = header
+        c["type"] = "timestamp" if c["type"] == "timestamp" else "string"
+        c["pattern"] = None
+        c["required"] = header in (src.get("op_column"), src.get("sequence_column"))
+        c["description"] = c.get("description") or QLIK_HEADER_DESC.get(header)
+    header_names = set(renamed.values())
+    if "header__timestamp" in header_names and next(c for c in cols if c["name"] == "header__timestamp")["type"] \
+            == "timestamp":
+        src.setdefault("timestamp_column", "header__timestamp")
+    key = [renamed.get(k, k) for k in key_cols]
+    if key and not header_names.intersection(key):
+        return key
+    filled = {p["header"] for p in profile.get("columns", []) if p.get("nulls") == 0}
+    business = [c for c in cols if c["name"] not in header_names]
+    pick = (next((c for c in business if c["source"] in filled and _ID_LIKE.search(c["name"])), None)
+            or next((c for c in business if c["source"] in filled), None) or next(iter(business), None))
+    if pick is None:
+        return key
+    pick["required"] = True
+    return [pick["name"]]
+
+
 def _ensure(columns: list[dict[str, Any]], name: str, header: str, type_: str, description: str) -> None:
     if not any(c["name"] == name or c["source"] == header for c in columns):
         columns.append({"name": name, "source": header, "type": type_, "required": True, "pattern": None,
@@ -218,6 +269,8 @@ def draft_object(settings: Settings, domain: str, system: str, obj: str, source:
         if tool == "qlik":  # Qlik writes before-images (B) and header__ columns (D61)
             src.setdefault("op_values", {"insert": "I", "update": "U", "delete": "D", "before_image": "B"})
             src.setdefault("header_prefix", "header__")
+            if sample_id:
+                key_cols = _qlik_sample_columns(cols, key_cols, profile, src)
             if src["op_column"] == op:
                 _ensure(cols, op, op_src, "string", op_desc)
             if src["sequence_column"] == seq:

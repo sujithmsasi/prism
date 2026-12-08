@@ -82,7 +82,9 @@ def hashed_columns(spec: ObjectSpec) -> set[str]:
         return names
     skip = {src.op_column, src.sequence_column, src.timestamp_column}
     prefix = (src.header_prefix or "").lower()
-    return {n for n in names if n not in skip and not (prefix and n.startswith(prefix))}
+    if prefix:  # by name or by source header: a renamed header column is still a header column
+        skip |= {c.name for c in spec.columns if c.name.startswith(prefix) or c.source.lower().startswith(prefix)}
+    return names - skip
 
 
 def op_codes(spec: ObjectSpec) -> dict[str, str]:

@@ -42,8 +42,17 @@ _CanonicalDumper.add_representer(dict, _represent_dict)
 _CanonicalDumper.add_representer(str, _represent_str)
 
 
+# The libyaml parser reads the same YAML several times faster than the pure Python one; pages read every spec of
+# a domain. PyYAML wheels ship it; without it the pure Python loader is used.
+_SafeLoader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+
+
+def safe_load(text: str) -> Any:
+    return yaml.load(text, Loader=_SafeLoader)  # noqa: S506 - a safe loader
+
+
 def _load_yaml(text: str) -> dict[str, Any]:
-    data = yaml.safe_load(text)
+    data = safe_load(text)
     if not isinstance(data, dict):
         raise ValueError("spec YAML must be a mapping at the top level")
     return data

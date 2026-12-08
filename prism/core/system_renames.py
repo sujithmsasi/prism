@@ -262,19 +262,21 @@ def _publish_seeded(settings: Settings, domain: str, names: dict[str, str], spec
 
 # Deleting a source system from the UI (D76) ------------------------------------------------------------
 
-def delete_system_check(settings: Settings, domain: str, system: str) -> dict[str, Any]:
-    """Whether the UI can delete this source system: not while a model reads one of its objects."""
+def delete_system_check(settings: Settings, domain: str, system: str, *,
+                        objects: list[str] | None = None) -> dict[str, Any]:
+    """Whether the UI can delete this source system: not while a model reads one of its objects. objects: the
+    system's objects when the caller has read them already (the system page), so the specs are not read again."""
     from prism.core import modelling
 
     rename_check(settings, domain, system)  # raises NotFound
-    used = {o: modelling.models_using(settings, domain, o) for o in _objects_of(settings, domain, system)}
-    used = {o: m for o, m in used.items() if m}
+    objects = _objects_of(settings, domain, system) if objects is None else objects
+    readers = modelling.models_by_input(settings, domain)  # every model read once, not once per object
+    used = {o: readers[o] for o in objects if readers.get(o)}
     if used:
         detail = "; ".join(f"{o} (used by {', '.join(m)})" for o, m in used.items())
         return {"allowed": False, "reason": f"Models read objects of this system: {detail}. Change or delete "
                                             "those models first.", "seeded": _seeded(settings, domain, system)}
-    return {"allowed": True, "reason": None, "seeded": _seeded(settings, domain, system),
-            "objects": _objects_of(settings, domain, system)}
+    return {"allowed": True, "reason": None, "seeded": _seeded(settings, domain, system), "objects": objects}
 
 
 def delete_system(settings: Settings, domain: str, system: str) -> dict[str, Any]:

@@ -41,6 +41,19 @@ describe("EventActions (D106)", () => {
     await waitFor(() => expect(screen.getByRole("alert").textContent).toBe("staging tests failed"));
   });
 
+  it("wraps a long message on its own line instead of widening the row", async () => {
+    const long = "same file content already loaded in batch fin_adyen_settlement_detail_20261205T004938120181Z_5291c986";
+    vi.spyOn(api, "loadWithBlanks").mockRejectedValue(new Error(`409: ${long}`));
+    const { container } = render(<EventActions event={event()} domain="d" object="o" />);
+    fireEvent.click(screen.getByRole("button", { name: /Load with blanks/ }));
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toBe(long);
+    expect(alert.className).toContain("max-w-60");
+    expect(alert.className).toContain("whitespace-normal");
+    expect(alert.className).toContain("[overflow-wrap:anywhere]");
+    expect(alert.parentElement).toBe(container.firstChild); // below the buttons, not beside them
+  });
+
   it("keeps Review for new columns", () => {
     render(
       <EventActions

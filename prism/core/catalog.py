@@ -273,7 +273,8 @@ def _pending_event(settings: Settings, spec: ObjectSpec, batch_id: str) -> dict[
 
 def load_with_blanks(settings: Settings, domain: str, obj: str, batch_id: str) -> dict[str, Any]:
     """Load the file a flag stopped, with the columns it lacks left blank (D106). Only that file: the same
-    layout arriving again is flagged again. Refused when a missing column is required or in the key."""
+    layout arriving again is flagged again. Refused when a missing column is required or in the key. A file whose
+    content already loaded under an older spec version is loaded again (a reprocess), not skipped."""
     from prism.core import run_log
     from prism.core.pipeline import run_file
 
@@ -287,7 +288,10 @@ def load_with_blanks(settings: Settings, domain: str, obj: str, batch_id: str) -
     with run_log.capture(None), _run_lock:
         run_log.log(f"Load with blanks: {spec.domain}.{spec.object} {path.name}")
         with engine_session(settings, event.get("engine") or None) as eng:
-            return run_file(settings, spec, path, eng, accept_missing=True).to_dict()
+            # force: the flag means the file never loaded with the live spec, even when the same content loaded
+            # before with an older one (a reprocess raised the flag); skipping it as already loaded would leave
+            # the flag open with no way to act on it (D108).
+            return run_file(settings, spec, path, eng, accept_missing=True, force=True).to_dict()
 
 
 def dismiss_schema_event(settings: Settings, domain: str, obj: str, batch_id: str) -> dict[str, Any]:
@@ -402,22 +406,36 @@ def _run_brief(run: dict[str, Any] | None) -> dict[str, Any] | None:
     return {k: run.get(k) for k in ("batch_id", "file", "status", "message", "started", "finished", "rows")}
 
 
-def object_summaries(settings: Settings, domain: str) -> list[dict[str, Any]]:
-    """Summaries of every object in a domain, reading the ledger and drafts once."""
+def object_summaries(settings: Settings, domain: str, *, system: str | None = None,
+                     counts: bool = True) -> list[dict[str, Any]]:
+    """Summaries of every object in a domain (or of one source system), reading the ledger and drafts once.
+
+    counts=False leaves the row counts at 0 and opens no tables: for callers that only need health (sidebar)."""
     ledger = Ledger(settings.warehouse)
-    all_runs, all_events = ledger.runs(), ledger.schema_events()
+    specs = [s for s in live_specs(settings, domain) if system is None or s.source.system == system]
+    runs_by_table: dict[str, list[dict[str, Any]]] = {}
+    for r in ledger.runs():
+        runs_by_table.setdefault(r.get("table"), []).append(r)
+    events_by_object: dict[str, list[dict[str, Any]]] = {}
+    for e in ledger.schema_events():
+        events_by_object.setdefault(e.get("object"), []).append(e)
     drafts = {d["object"] for d in lifecycle.list_drafts(settings, domain, open_only=True)}
-    specs = live_specs(settings, domain)
     out = []
-    with engine_session(settings) as engine:
-        for s in specs:
-            try:
-                out.append(object_summary(settings, s, engine, all_runs=all_runs, all_events=all_events,
-                                          drafts=drafts))
-            except Exception as exc:  # noqa: BLE001 - a broken table of one object must not fail the page (D72)
-                _log.warning("object %s.%s: summary without table counts: %s", s.domain, s.object, exc)
-                out.append(object_summary(settings, s, _NoTables(), all_runs=all_runs, all_events=all_events,
-                                          drafts=drafts))
+
+    def summary(s: ObjectSpec, engine) -> dict[str, Any]:
+        return object_summary(settings, s, engine, all_runs=runs_by_table.get(s.table_name, []),
+                              all_events=events_by_object.get(s.object, []), drafts=drafts)
+
+    if not counts or not specs:
+        out = [summary(s, _NoTables()) for s in specs]
+    else:
+        with engine_session(settings) as engine:
+            for s in specs:
+                try:
+                    out.append(summary(s, engine))
+                except Exception as exc:  # noqa: BLE001 - a broken table of one object must not fail the page (D72)
+                    _log.warning("object %s.%s: summary without table counts: %s", s.domain, s.object, exc)
+                    out.append(summary(s, _NoTables()))
     from prism.core.system_methods import object_method
 
     try:
@@ -433,6 +451,9 @@ class _NoTables:
     """Stands in for an engine whose tables of one object cannot be read: counts are 0."""
 
     def count(self, spec: ObjectSpec, layer: str) -> int:
+        return 0
+
+    def count_current(self, spec: ObjectSpec, layer: str = "datalake") -> int:
         return 0
 
 
