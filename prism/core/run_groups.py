@@ -33,6 +33,7 @@ from pydantic import ValidationError
 from prism.core import catalog, lifecycle
 from prism.core.config import Settings
 from prism.core.run_group_spec import RunGroupSpec, run_order, waits_on
+from prism.core.spec_io import safe_load
 
 _log = logging.getLogger("prism")
 _lock = threading.Lock()
@@ -82,7 +83,7 @@ def dump_group(spec: RunGroupSpec) -> str:
 
 
 def _read(path: Path) -> RunGroupSpec:
-    return RunGroupSpec.model_validate(yaml.safe_load(path.read_text(encoding="utf-8")))
+    return RunGroupSpec.model_validate(safe_load(path.read_text(encoding="utf-8")))
 
 
 def group_names(settings: Settings, domain: str) -> list[str]:

@@ -37,6 +37,7 @@ from prism.core.model_spec import (
 from prism.core.run_log import log
 from prism.core.sample_data import sample_table
 from prism.core.spec import ObjectSpec
+from prism.core.spec_io import safe_load
 
 PREVIEW_ROWS = 50
 FAIL_SAMPLES = 5
@@ -79,7 +80,7 @@ def dump_model(spec: ModelSpec) -> str:
 
 
 def _read(path: Path) -> ModelSpec:
-    return ModelSpec.model_validate(yaml.safe_load(path.read_text(encoding="utf-8")))
+    return ModelSpec.model_validate(safe_load(path.read_text(encoding="utf-8")))
 
 
 def _paths(settings: Settings, domain: str, model: str) -> dict[str, Path]:
@@ -126,6 +127,19 @@ def models_using(settings: Settings, domain: str, obj: str) -> list[str]:
             continue
         if any(i.kind == "object" and i.ref == obj for i in spec.inputs):
             out.append(name)
+    return out
+
+
+def models_by_input(settings: Settings, domain: str) -> dict[str, list[str]]:
+    """Object -> the models (draft, published or baseline) that read it, reading each model once."""
+    out: dict[str, list[str]] = {}
+    for name in model_names(settings, domain):
+        try:
+            spec, _ = load_model(settings, domain, name)
+        except Exception:  # noqa: BLE001 - an unreadable model uses nothing we can tell
+            continue
+        for ref in dict.fromkeys(i.ref for i in spec.inputs if i.kind == "object"):
+            out.setdefault(ref, []).append(name)
     return out
 
 

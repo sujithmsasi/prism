@@ -113,10 +113,15 @@ def domain_page(settings: Settings, domain: str) -> dict[str, Any]:
 
 
 def sidebar(settings: Settings, domain: str) -> dict[str, Any]:
-    """The sidebar's source systems with health dots; cheaper than the domain page (no needs-attention list)."""
-    page = domain_page(settings, domain)
+    """The sidebar's source systems with health dots. Every page loads it, so it opens no tables (row counts are
+    not shown there) and builds no needs-attention list (D108)."""
+    spec = catalog.load_domain(settings, domain)
+    by_system: dict[str, list[dict[str, Any]]] = {}
+    for o in catalog.object_summaries(settings, domain, counts=False):
+        by_system.setdefault(o["system"], []).append(o)
     keep = ("name", "methods", "object_count", "health")
-    return {"domain": domain, "systems": [{k: s[k] for k in keep} for s in page["systems"]]}
+    systems = [_system_card(s, by_system.get(s.name, [])) for s in spec.source_systems]
+    return {"domain": domain, "systems": [{k: s[k] for k in keep} for s in systems]}
 
 
 def source_system_page(settings: Settings, domain: str, system: str) -> dict[str, Any]:
@@ -124,7 +129,7 @@ def source_system_page(settings: Settings, domain: str, system: str) -> dict[str
     match = next((s for s in spec.source_systems if s.name == system), None)
     if match is None:
         raise catalog.NotFound(f"source system {domain}.{system} not found")
-    objects = [o for o in catalog.object_summaries(settings, domain) if o["system"] == system]
+    objects = catalog.object_summaries(settings, domain, system=system)
     drafts = [d for d in needs_attention(settings, domain, objects) if d["kind"] == "draft"]
     tables = {o["table_name"]: o["object"] for o in objects}
     runs = sorted(
@@ -140,7 +145,8 @@ def source_system_page(settings: Settings, domain: str, system: str) -> dict[str
         "drafts": drafts,
         "runs": runs,
         "rename": system_renames.rename_check(settings, domain, system),
-        "delete": system_renames.delete_system_check(settings, domain, system),
+        "delete": system_renames.delete_system_check(settings, domain, system,
+                                                     objects=[o["object"] for o in objects]),
     }
 
 
