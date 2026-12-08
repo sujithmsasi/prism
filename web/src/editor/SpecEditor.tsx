@@ -421,7 +421,10 @@ export function SpecEditor({ domain, object, event }: Props) {
               ) : draft.source.connector === "salesforce" ? (
                 <>
                   <Field label="API" errors={errorsAt(errors, ["source", "salesforce", "api"])}>
-                    <NativeSelect value={draft.source.api ?? "bulk_api"} onChange={(e) => setSource({ api: e.target.value })}>
+                    <NativeSelect
+                      value={draft.source.api ?? "bulk_api"}
+                      onChange={(e) => setSource(e.target.value === "bulk_api" ? { api: e.target.value } : { api: e.target.value, deletes: null })}
+                    >
                       <option value="bulk_api">Bulk API</option>
                       <option value="appflow">AppFlow</option>
                       <option value="pubsub_api">Pub/Sub API</option>
@@ -444,6 +447,16 @@ export function SpecEditor({ domain, object, event }: Props) {
                       ))}
                     </NativeSelect>
                   </Field>
+                  {(draft.source.api ?? "bulk_api") === "bulk_api" && (
+                    <Field label="Deleted records" errors={errorsAt(errors, ["source", "salesforce", "deletes"])}>
+                      <NativeSelect value={draft.source.deletes ?? ""} onChange={(e) => setSource({ deletes: (e.target.value || null) as ObjectSpec["source"]["deletes"] })}>
+                        <option value="">Not set</option>
+                        <option value="query_all">queryAll with IsDeleted</option>
+                        <option value="key_compare">Compare Ids with current keys</option>
+                        <option value="none">Not tracked (append-only)</option>
+                      </NativeSelect>
+                    </Field>
+                  )}
                   {draft.source.api === "appflow" && (
                     <Field label="AppFlow flow name" errors={errorsAt(errors, ["source", "salesforce", "flow_name"])}>
                       <Input className="font-mono text-xs" value={draft.source.flow_name ?? ""} onChange={(e) => setSource({ flow_name: e.target.value || null })} />

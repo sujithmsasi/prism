@@ -376,6 +376,7 @@ export interface SpecSource {
   sobject?: string;
   flow_name?: string | null;
   channel?: string | null;
+  deletes?: "query_all" | "key_compare" | "none" | null; // bulk_api (D107, D110)
 }
 
 export interface SpecVersion {
@@ -587,6 +588,79 @@ export interface TableImportResult {
   object?: string;
   draft_id?: string;
   run?: Run | null;
+}
+
+/** A Salesforce sign-in flow the connection form offers (D110). */
+export interface SalesforceFlow {
+  id: "client_credentials" | "jwt_bearer" | "refresh_token" | "password";
+  label: string;
+  recommended: boolean;
+  needs: string[];
+  hint: string;
+  retires?: string;
+}
+
+/** A Salesforce method's connection, without any secret: only whether each one is set (D110). */
+export interface SalesforceConnection {
+  system: string;
+  connection_ref: string;
+  configured: boolean;
+  source: ".env" | "env" | null;
+  error: string | null;
+  is_demo: boolean;
+  details: {
+    flow: SalesforceFlow["id"];
+    instance_url: string;
+    client_id: string;
+    username: string;
+    audience: string;
+    api_version: string;
+    private_key_file: string;
+    set: Record<string, boolean>;
+  } | null;
+  flow_label: string | null;
+  warning: string | null;
+  flows: SalesforceFlow[];
+  api_version: string;
+  demo_url: string;
+}
+
+/** What the Salesforce connection form sends; a blank secret keeps the saved one. */
+export type SalesforceDetails = Partial<Record<
+  "flow" | "instance_url" | "client_id" | "client_secret" | "username" | "password" | "security_token" | "private_key"
+  | "private_key_file" | "refresh_token" | "audience" | "api_version",
+  string
+>>;
+
+export interface SalesforceTest {
+  ok: boolean;
+  message: string;
+  objects: number;
+  instance_url?: string;
+  api_version?: string;
+  warning: string | null;
+}
+
+export interface SalesforceObject {
+  name: string;
+  label: string;
+  custom: boolean;
+  category: "standard" | "custom" | "history" | "share" | "feed";
+  replicateable: boolean;
+  cdc: boolean;
+  rows: number | null;
+  object: string | null;
+  draft_id: string | null;
+  draft_object: string | null;
+}
+
+export interface SalesforceImportResult {
+  name: string;
+  api: string;
+  status: "drafted" | "published" | "exists" | "error";
+  message: string;
+  object?: string;
+  draft_id?: string;
 }
 
 export interface SampleFile {
@@ -1385,6 +1459,22 @@ export const api = {
     request<{ results: TableImportResult[] }>(`${sys(d, s)}/import`, {
       method: "POST",
       body: JSON.stringify({ tables, publish: !!opts.publish, run: !!opts.run }),
+    }),
+  salesforceConnection: (d: string, s: string) => request<SalesforceConnection>(`${sys(d, s)}/salesforce/connection`),
+  saveSalesforceConnection: (d: string, s: string, details: SalesforceDetails | null) =>
+    request<SalesforceConnection>(`${sys(d, s)}/salesforce/connection`, { method: "PUT", body: JSON.stringify({ details }) }),
+  useSalesforceDemo: (d: string, s: string) =>
+    request<SalesforceConnection>(`${sys(d, s)}/salesforce/connection/demo`, { method: "POST" }),
+  testSalesforceConnection: (d: string, s: string, details?: SalesforceDetails | null) =>
+    request<SalesforceTest>(`${sys(d, s)}/salesforce/connection/test`, { method: "POST", body: JSON.stringify({ details: details ?? null }) }),
+  salesforceObjects: (d: string, s: string) =>
+    request<{ system: string; instance_url: string; api_version: string; is_demo: boolean; objects: SalesforceObject[] }>(
+      `${sys(d, s)}/salesforce/objects`,
+    ),
+  importSalesforceObjects: (d: string, s: string, objects: { name: string; api: string }[], opts: { publish?: boolean }) =>
+    request<{ results: SalesforceImportResult[] }>(`${sys(d, s)}/salesforce/import`, {
+      method: "POST",
+      body: JSON.stringify({ objects, publish: !!opts.publish }),
     }),
   addSystem: (d: string, body: { name: string; description?: string } & ConnectionPayload) =>
     request<DbConnection>(`/api/domains/${d}/systems`, { method: "POST", body: JSON.stringify(body) }),

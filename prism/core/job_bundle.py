@@ -244,16 +244,16 @@ def spec_digest(text: str) -> str:
 
 # Database connections (D99) -------------------------------------------------------------------------------------
 
-def connection_refs(settings: Settings, domain: str) -> dict[str, str]:
-    """Each system's database connection_ref in the domain spec (the secret name in AWS), by system name: the
-    connection_ref of its JDBC method (D104)."""
+def connection_refs(settings: Settings, domain: str, connector: str = "jdbc") -> dict[str, str]:
+    """Each system's connection_ref in the domain spec (the secret name in AWS), by system name: the
+    connection_ref of its JDBC method (D104), or of its Salesforce method (D110)."""
     from prism.core import catalog
 
     try:
         systems = catalog.load_domain(settings, domain).source_systems
     except Exception:  # a domain that cannot be read renders without references; the preview says so
         return {}
-    return {s.name: ref for s in systems if (ref := s.connection_ref_for("jdbc"))}
+    return {s.name: ref for s in systems if (ref := s.connection_ref_for(connector))}
 
 
 def connection_block(spec: ObjectSpec, repo: DomainRepo, refs: dict[str, str]) -> dict[str, Any] | None:
@@ -265,6 +265,35 @@ def connection_block(spec: ObjectSpec, repo: DomainRepo, refs: dict[str, str]) -
         return None
     system = spec.source.system
     return {"ref": refs.get(system), "glue_connection": repo.glue_connections.get(system)}
+
+
+def salesforce_block(settings: Settings, spec: ObjectSpec, refs: dict[str, str]) -> dict[str, Any] | None:
+    """What a Salesforce job needs to sign in (D110): `connection.ref`, the Secrets Manager secret holding the
+    connection JSON (the method's connection_ref, the same name PRISM reads from .env locally), and the REST
+    `api_version` the job's queries use (D107). Credentials are never in the job config."""
+    if spec.source.connector != "salesforce":
+        return None
+    from prism.core.salesforce_source import api_version
+
+    return {"connection": {"ref": refs.get(spec.source.system)}, "api_version": api_version(settings)}
+
+
+def salesforce_notes(jobs: list[dict[str, Any]]) -> list[str]:
+    """What the publish preview says about Salesforce jobs (D110): the secret they read, or that none is named."""
+    sf = [j for j in jobs if j.get("salesforce")]
+    if not sf:
+        return []
+    out = []
+    no_ref = sorted({j["system"] for j in sf if not j["salesforce"]["connection"].get("ref")})
+    if no_ref:
+        out.append(f"{', '.join(no_ref)} has no Salesforce connection_ref, so the job cannot name the Secrets "
+                   "Manager secret that holds its sign-in.")
+    refs = sorted({j["salesforce"]["connection"]["ref"] for j in sf if j["salesforce"]["connection"].get("ref")})
+    if refs:
+        out.append(f"In AWS the job signs in to Salesforce with the Secrets Manager secret {', '.join(refs)}: the "
+                   "same JSON as the local connection (flow, instance_url, client_id and the flow's secret). The job "
+                   "role needs secretsmanager:GetSecretValue on it.")
+    return out
 
 
 def _glue_connections(names: list[str | None]) -> dict[str, Any] | None:
@@ -332,6 +361,7 @@ def job_config(settings: Settings, spec: ObjectSpec, repo: DomainRepo, *, spec_p
         extra["split"] = split_block(settings, spec)
     resources = RESOURCES.get(adapter, {})
     connection = connection_block(spec, repo, refs if refs is not None else connection_refs(settings, spec.domain))
+    salesforce = salesforce_block(settings, spec, connection_refs(settings, spec.domain, "salesforce"))
     return {
         "contract": JOB_CONTRACT,
         "description": GENERATED,
@@ -342,6 +372,8 @@ def job_config(settings: Settings, spec: ObjectSpec, repo: DomainRepo, *, spec_p
         "connector": spec.source.connector,
         # Only jdbc jobs carry it (D99), so a file job's config keeps the shape LUMEN 0.1.0 accepts.
         **({"connection": connection} if connection else {}),
+        # Only Salesforce jobs carry it (D110), for the same reason.
+        **({"salesforce": salesforce} if salesforce else {}),
         "spec": {"version": spec.spec_version, "path": spec_path, "digest": digest},
         "lumen": {"version": lumen_version or repo.lumen_version, "adapter": adapter,
                   "entry_point": ADAPTERS[adapter]["entry_point"]},
@@ -1042,6 +1074,8 @@ def group_job_config(settings: Settings, group: Any, members: list[ObjectSpec], 
     by_name = {m.object: m for m in members}
     after = {m.object: m.after for m in group.members}
     refs = connection_refs(settings, group.domain) if any(m.source.connector == "jdbc" for m in members) else {}
+    sf_refs = (connection_refs(settings, group.domain, "salesforce")
+               if any(m.source.connector == "salesforce" for m in members) else {})
     items = []
     for position, name in enumerate(run_order(group), start=1):
         spec = by_name[name]
@@ -1051,6 +1085,7 @@ def group_job_config(settings: Settings, group: Any, members: list[ObjectSpec], 
             "object_key": f"{spec.domain}.{spec.source.system}.{spec.object}",
             "system": spec.source.system, "object": spec.object, "connector": spec.source.connector,
             **({"connection": c} if (c := connection_block(spec, repo, refs)) else {}),
+            **({"salesforce": b} if (b := salesforce_block(settings, spec, sf_refs)) else {}),
             "after": after[name],
             "spec": {"version": spec.spec_version,
                      "path": repo.path(repo.spec_path, spec.domain, spec.source.system, spec.object),
