@@ -21,7 +21,7 @@ def client(settings, tmp_path):
 
 
 def _publish_v2(settings):
-    """The demo path: batch 101 loads, batch 102 brings Acquirer Reference, the person publishes version 2."""
+    """The demo path: batch 101 loads, batch 102 brings Acquirer Reference, version 2 is published."""
     spec = catalog.load_object(settings, D, O)
     assert catalog.run_object(settings, spec, sample="clean")[0]["status"] == "succeeded"
     assert catalog.run_object(settings, spec, sample="extra_column")[0]["status"] == "stopped_schema_change"
@@ -66,7 +66,7 @@ def test_a_new_file_in_an_earlier_layout_loads_without_force(settings):
 
 
 def test_loading_the_file_resolves_its_earlier_flag(settings):
-    """The person's state: batch 101 was already flagged before this fix. Loading it clears that flag."""
+    """A workspace from before this fix: batch 101 was already flagged. Loading it clears that flag."""
     live = _publish_v2(settings)
     Ledger(settings.warehouse).record_schema_event({
         "object": O, "file": file_name(101), "batch_id": "old_flag", "time": "2026-12-07T23:00:00+00:00",
