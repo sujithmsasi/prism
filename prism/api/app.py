@@ -33,6 +33,7 @@ from prism.core import (
     navigation,
     onboard,
     run_groups,
+    salesforce_source,
     settings_store,
     source_types,
     system_renames,
@@ -197,6 +198,20 @@ class TableImport(BaseModel):
     tables: list[TableRef]
     publish: bool = False  # approve and publish each draft
     run: bool = False      # and run it (needs publish)
+
+
+class SalesforceConnection(BaseModel):
+    details: dict[str, Any] | None = None  # flow, instance_url, client_id, secrets...; empty clears; never returned
+
+
+class SalesforceObjectRef(BaseModel):
+    name: str
+    api: str = "bulk_api"  # bulk_api | pubsub_api
+
+
+class SalesforceImport(BaseModel):
+    objects: list[SalesforceObjectRef]
+    publish: bool = False  # approve and publish each draft
 
 
 class ModelBody(BaseModel):
@@ -586,6 +601,50 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
         tables = [{"schema": t.schema_, "table": t.table} for t in req.tables]
         return source_call(jdbc_source.import_tables, domain, system, tables, publish=req.publish or req.run,
                            run=req.run)
+
+    # Salesforce sources (D110) ---------------------------------------------------------------------
+
+    def salesforce_call(fn, *args, request: Request | None = None, **kwargs) -> dict[str, Any]:
+        if request is not None and not settings_store.is_local_client(request.client.host if request.client else None):
+            raise HTTPException(status_code=403, detail="Connections can only be changed from this machine")
+        try:
+            return fn(settings, *args, **kwargs)
+        except catalog.NotFound as exc:
+            raise _not_found(exc) from exc
+        except (salesforce_source.SalesforceSourceError, LifecycleError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    sf = "/api/domains/{domain}/systems/{system}/salesforce"
+
+    @app.get(f"{sf}/connection")
+    def salesforce_connection(domain: str, system: str) -> dict[str, Any]:
+        return salesforce_call(salesforce_source.connection_view, domain, system)
+
+    @app.put(f"{sf}/connection")
+    def save_salesforce_connection(request: Request, domain: str, system: str,
+                                   req: SalesforceConnection) -> dict[str, Any]:
+        return salesforce_call(salesforce_source.save_connection, domain, system, req.details, request=request)
+
+    @app.post(f"{sf}/connection/demo")
+    def use_salesforce_demo(request: Request, domain: str, system: str) -> dict[str, Any]:
+        return salesforce_call(salesforce_source.use_demo_org, domain, system, request=request)
+
+    @app.post(f"{sf}/connection/test")
+    def test_salesforce_connection(domain: str, system: str, req: SalesforceConnection) -> dict[str, Any]:
+        return salesforce_call(salesforce_source.test_connection, domain, system, req.details)
+
+    @app.get(f"{sf}/objects")
+    def salesforce_objects(domain: str, system: str) -> dict[str, Any]:
+        return salesforce_call(salesforce_source.list_objects, domain, system)
+
+    @app.get(f"{sf}/objects/{{sobject}}")
+    def salesforce_object(domain: str, system: str, sobject: str) -> dict[str, Any]:
+        return salesforce_call(salesforce_source.describe_object, domain, system, sobject)
+
+    @app.post(f"{sf}/import")
+    def import_salesforce_objects(domain: str, system: str, req: SalesforceImport) -> dict[str, Any]:
+        return salesforce_call(salesforce_source.import_objects, domain, system,
+                               [o.model_dump() for o in req.objects], publish=req.publish)
 
     def settings_call(request: Request, fn, *args, write: bool = True) -> dict[str, Any]:
         if write and not settings_store.is_local_client(request.client.host if request.client else None):

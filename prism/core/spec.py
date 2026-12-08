@@ -200,6 +200,10 @@ class SalesforceSource(_SourceBase):
     watermark_column: str | None = Field(default=None, description="Column that orders incremental extracts")
     flow_name: str | None = Field(default=None, description="appflow: the AppFlow flow that writes this object")
     channel: str | None = Field(default=None, description="pubsub_api: the event channel, e.g. /data/AccountChangeEvent")
+    deletes: Literal["query_all", "key_compare", "none"] | None = Field(
+        default=None,
+        description="bulk_api: how deleted records are found (D107): query_all (queryAll with IsDeleted), "
+                    "key_compare (an Id-only extract compared with current keys) or none")
     description: str | None = None
 
     @model_validator(mode="after")
@@ -212,6 +216,9 @@ class SalesforceSource(_SourceBase):
             raise ValueError("a pubsub_api source needs a channel, for example /data/AccountChangeEvent")
         if self.extract == "incremental" and not self.watermark_column:
             raise ValueError("an incremental salesforce extract needs a watermark_column")
+        if self.deletes is not None and self.api != "bulk_api":
+            raise ValueError("deletes applies to bulk_api objects; Pub/Sub change events carry deletes and an "
+                             "AppFlow flow decides its own")
         return self
 
 
