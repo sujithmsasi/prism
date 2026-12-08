@@ -18,6 +18,7 @@ from prism.core.config import Settings
 from prism.core.spec import ObjectSpec
 
 OP_INSERT = "I"
+OP_BEFORE_IMAGE = "B"  # op_type of a CDC before-image row; staging checks and the apply leave it out
 
 
 @dataclass
@@ -94,7 +95,7 @@ def op_codes(spec: ObjectSpec) -> dict[str, str]:
     v = spec.source.op_values
     out = {v.insert.upper(): "I", v.update.upper(): "U", v.delete.upper(): "D"}
     if v.before_image:
-        out[v.before_image.upper()] = "B"
+        out[v.before_image.upper()] = OP_BEFORE_IMAGE
     return out
 
 

@@ -8,8 +8,8 @@ from pathlib import Path
 from typing import Any
 
 from prism.connectors.file_csv import file_sha256, read_file
-from prism.core.checks import (CheckResult, Reconciliation, base_checks, business_checks, rule_checks,
-                               staging_checks)
+from prism.core.checks import (CheckResult, Reconciliation, base_checks, business_checks, current_key_unique,
+                               rule_checks, staging_checks)
 from prism.core.config import Settings
 from prism.core.ledger import Ledger
 from prism.core.run_log import lines_since, log, mark, save
@@ -188,7 +188,8 @@ def run_file(settings: Settings, spec: ObjectSpec, path: str | Path, engine, *, 
         typed = type_rows(spec, read.rows)
         log(f"Staging: typed {len(typed.rows)} rows with spec version {spec.spec_version}; writing staging.{spec.table_name}")
         result.rows["staging"] = engine.write_staging(spec, typed.rows)
-        result.checks += staging_checks(spec, typed.rows, typed.issues)
+        result.checks += staging_checks(spec, typed.rows, typed.issues, record_hash_col=settings.col("record_hash"),
+                                        op_type_col=settings.col("op_type"))
         result.checks += rule_checks(spec, typed.rows)
         _log_checks("Staging tests", result.checks)
         if any(not c.passed and c.blocking for c in result.checks):
@@ -208,6 +209,15 @@ def run_file(settings: Settings, spec: ObjectSpec, path: str | Path, engine, *, 
                                datalake_skipped=lake.skipped)
             if lake.deleted:
                 result.rows["datalake_deleted"] = lake.deleted
+
+        # CDC key_unique after the changes apply (D109): one current row per key, else stop before base
+        if scd2 and spec.source.connector == "cdc" and "key_unique" in spec.tests.generated:
+            found = [current_key_unique(_duplicate_current_keys(engine, spec), "datalake",
+                                        settings.scd2("is_current"), getattr(engine, "duplicate_key_limit", None))]
+            result.checks += found
+            _log_checks("Datalake tests", found)
+            if not found[0].passed:
+                return finish(FAILED, "datalake tests failed (key_unique); base not loaded")
 
         # Datalake controls (engines that have them, D64): a fail control stops the run before base
         controls = getattr(engine, "layer_controls", None)
@@ -284,6 +294,18 @@ def _resolve_blank_load(ledger: Ledger, spec: ObjectSpec, result: RunResult) -> 
     if result.layout_version is not None:
         return f"; the file is in the layout of spec version {result.layout_version}, so {cols} loaded blank"
     return f"; loaded with {cols} blank (Load with blanks)"
+
+
+def _duplicate_current_keys(engine, spec: ObjectSpec) -> list[str]:
+    """key_hash values with more than one current datalake row; engines without the query read the table."""
+    query = getattr(engine, "duplicate_current_keys", None)
+    if query is not None:
+        return query(spec, "datalake")
+    counts: dict[str, int] = {}
+    for r in engine.read_table(spec, "datalake"):
+        if engine.is_current(r):
+            counts[r["key_hash"]] = counts.get(r["key_hash"], 0) + 1
+    return [k for k, n in counts.items() if n > 1]
 
 
 def _log_checks(title: str, checks: list[CheckResult]) -> None:

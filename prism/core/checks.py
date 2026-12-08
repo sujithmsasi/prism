@@ -10,6 +10,7 @@ from typing import Any, Callable
 
 from prism.core.rules import NAMED_TESTS, RuleError, compile_rule, failing_rows
 from prism.core.spec import ObjectSpec
+from prism.connectors.file_csv.connector import OP_BEFORE_IMAGE
 from prism.core.staging import ParseIssue, key_hash
 
 SAMPLE = 5
@@ -31,7 +32,9 @@ class CheckResult:
         return "FAIL" if self.blocking else "warn"
 
 
-def staging_checks(spec: ObjectSpec, rows: list[dict[str, Any]], issues: list[ParseIssue]) -> list[CheckResult]:
+def staging_checks(spec: ObjectSpec, rows: list[dict[str, Any]], issues: list[ParseIssue],
+                   record_hash_col: str = "record_hash", op_type_col: str = "op_type") -> list[CheckResult]:
+    """Generated tests on a batch's typed rows. Landing column names come from config (pass settings.col(...))."""
     wanted = set(spec.tests.generated)
     results: list[CheckResult] = []
     if "types_parse" in wanted:
@@ -60,7 +63,11 @@ def staging_checks(spec: ObjectSpec, rows: list[dict[str, Any]], issues: list[Pa
     if "key_not_null" in wanted:
         results.append(_key_not_null(spec, rows, "staging"))
     if "key_unique" in wanted:
-        results.append(_key_unique(spec, rows, "staging", ignore_exact_duplicates=True))
+        if spec.source.connector == "cdc":
+            results.append(_change_key_unique(spec, rows, record_hash_col, op_type_col))
+        else:
+            results.append(_key_unique(spec, rows, "staging", ignore_exact_duplicates=True,
+                                       record_hash_col=record_hash_col))
     return results
 
 
@@ -83,6 +90,47 @@ def _key_unique(spec: ObjectSpec, rows: list[dict[str, Any]], layer: str,
     dupes = [k for k, v in seen.items() if len(v) > 1]
     return CheckResult("key_unique", layer, not dupes, f"{len(dupes)} keys with more than one distinct row",
                        [k[:12] for k in dupes[:SAMPLE]])
+
+
+def change_order(spec: ObjectSpec, row: dict[str, Any]) -> Any:
+    """A CDC row's place in the change order: the sequence column, or the change time where the sequence is blank
+    (an AWS DMS full load has no transact_seq)."""
+    src = spec.source
+    value = row.get(src.sequence_column)
+    if value in (None, "") and src.timestamp_column:
+        value = row.get(src.timestamp_column)
+    return value
+
+
+def _change_key_unique(spec: ObjectSpec, rows: list[dict[str, Any]], record_hash_col: str,
+                       op_type_col: str) -> CheckResult:
+    """key_unique on a CDC object (D109). One batch may hold several changes to a key (an insert, then updates),
+    so a change is identified by the key plus its place in the change order. Before-images carry their update's
+    sequence and are left out; an exact repeat of a change is not a duplicate (the apply skips it)."""
+    seen: dict[tuple, set] = defaultdict(set)
+    for r in rows:
+        if r.get(op_type_col) == OP_BEFORE_IMAGE:
+            continue
+        k = (r.get("key_hash") or key_hash(spec, r), change_order(spec, r))
+        seen[k].add((r.get(record_hash_col), r.get(op_type_col)))
+    dupes = [k for k, v in seen.items() if len(v) > 1]
+    seq = spec.source.sequence_column
+    detail = (f"every change has its own key and {seq} (several changes to one key are expected)" if not dupes
+              else f"{len(dupes)} changes share a key and {seq} but differ (several changes to one key are "
+                   f"expected; each needs its own {seq})")
+    return CheckResult("key_unique", "staging", not dupes, detail,
+                       [f"{k[:12]} at {seq}={o}" for k, o in dupes[:SAMPLE]])
+
+
+def current_key_unique(duplicate_keys: list[str], layer: str, current_flag: str,
+                       limit: int | None = None) -> CheckResult:
+    """key_unique on a CDC object's SCD2 datalake after the changes apply (D109): one current row per key.
+    `limit`: the most keys the engine returns, so a list that long reads as "N+"."""
+    count = f"{len(duplicate_keys)}+" if limit and len(duplicate_keys) >= limit else str(len(duplicate_keys))
+    return CheckResult("key_unique", layer, not duplicate_keys,
+                       f"every key has at most one current row ({current_flag})" if not duplicate_keys
+                       else f"{count} keys with more than one current row ({current_flag})",
+                       [k[:12] for k in duplicate_keys[:SAMPLE]])
 
 
 def base_checks(spec: ObjectSpec, base_rows: list[dict[str, Any]]) -> list[CheckResult]:

@@ -55,6 +55,13 @@ export function toggleGenerated(spec: ObjectSpec, test: string): ObjectSpec {
   return { ...spec, tests: { ...spec.tests, generated } };
 }
 
+/** How key_unique runs on this object: a CDC batch may hold several changes to one key (D109). */
+export function keyUniqueNote(spec: ObjectSpec): string | null {
+  if (spec.source.connector !== "cdc" || !spec.tests.generated.includes("key_unique")) return null;
+  const seq = spec.source.sequence_column || "the sequence column";
+  return `On change files, key_unique checks the key plus ${seq} in staging (before-images left out), then one current row per key in the datalake after the changes apply.`;
+}
+
 /** A new, empty business test with a free snake_case name (rule_1, rule_2, ...); the rule is filled in by hand. */
 export function addBusinessTest(spec: ObjectSpec): ObjectSpec {
   const taken = new Set(spec.tests.business.map((b) => b.name));

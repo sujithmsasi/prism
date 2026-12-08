@@ -19,6 +19,7 @@ from pyiceberg.catalog.sql import SqlCatalog
 from pyiceberg.exceptions import NamespaceAlreadyExistsError, NoSuchTableError
 from pyiceberg.expressions import And, EqualTo, In, IsNull, Or
 
+from prism.connectors.file_csv.connector import OP_BEFORE_IMAGE
 from prism.core.config import Settings
 from prism.core.spec import ObjectSpec
 from prism.core.staging import key_hash
@@ -35,7 +36,6 @@ TABLE_PROPERTIES = {
 }
 UTC_TS = pa.timestamp("us", tz="UTC")
 OP_DELETE = "D"
-OP_BEFORE_IMAGE = "B"
 LEGACY_SCD2 = {"effective_from": "effective_from", "effective_to": "effective_to", "is_current": "is_current"}
 
 # PyIceberg warns that it falls back to copy-on-write and when an overwrite deletes nothing; both are expected here.
@@ -537,6 +537,15 @@ class LocalIcebergEngine(TableSchemas):
             return sum(1 for v in values if v is None or v == flag)
 
         return _cached_count(tbl, f"current:{cur}={flag}", scan)
+
+    def duplicate_current_keys(self, spec: ObjectSpec, layer: str = "datalake") -> list[str]:
+        """key_hash values with more than one current version (D109); a correct SCD2 apply leaves none."""
+        tbl = self.table(spec, layer)
+        found = tbl.scan(row_filter=self._current_filter(), selected_fields=("key_hash",)).to_arrow()
+        counts: dict[str, int] = defaultdict(int)
+        for k in found.column("key_hash").to_pylist():
+            counts[k] += 1
+        return sorted(k for k, n in counts.items() if n > 1)
 
     # Model tables (D51) -------------------------------------------------------------------------
     def load_arrow(self, layer: str, name: str) -> pa.Table | None:
