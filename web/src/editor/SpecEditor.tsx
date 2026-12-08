@@ -13,6 +13,7 @@ import { queryClient } from "@/queries";
 import { href } from "@/router";
 import {
   GENERATED_TESTS,
+  keyUniqueNote,
   TYPES,
   addBusinessTest,
   addColumn,
@@ -733,6 +734,7 @@ export function SpecEditor({ domain, object, event }: Props) {
                 );
               })}
             </div>
+            {keyUniqueNote(draft) && <p className="mt-2 text-xs text-muted-foreground">{keyUniqueNote(draft)}</p>}
             {draft.tests.business.map((b, i) => (
               <div key={i} className="mt-4 space-y-2 rounded-lg border bg-muted/30 p-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">

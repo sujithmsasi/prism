@@ -538,6 +538,15 @@ class LocalIcebergEngine(TableSchemas):
 
         return _cached_count(tbl, f"current:{cur}={flag}", scan)
 
+    def duplicate_current_keys(self, spec: ObjectSpec, layer: str = "datalake") -> list[str]:
+        """key_hash values with more than one current version (D109); a correct SCD2 apply leaves none."""
+        tbl = self.table(spec, layer)
+        found = tbl.scan(row_filter=self._current_filter(), selected_fields=("key_hash",)).to_arrow()
+        counts: dict[str, int] = defaultdict(int)
+        for k in found.column("key_hash").to_pylist():
+            counts[k] += 1
+        return sorted(k for k, n in counts.items() if n > 1)
+
     # Model tables (D51) -------------------------------------------------------------------------
     def load_arrow(self, layer: str, name: str) -> pa.Table | None:
         """The whole table as Arrow, or None when it does not exist yet (never creates it)."""

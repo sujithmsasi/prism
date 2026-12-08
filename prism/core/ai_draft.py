@@ -171,12 +171,34 @@ def check_against_sample(spec: ObjectSpec, rows: list[dict[str, str]]) -> list[s
             bad = failing_rows(compile_rule(test.rule, {c.name for c in spec.columns}), typed)
             if bad:
                 problems.append(f"business test {test.name} fails on {len(bad)} sample rows (first: row {bad[0]})")
-    if rows:
+    if rows and spec.source.connector == "cdc":
+        problems += _cdc_key_problems(spec, rows)
+    elif rows:
         sources = [spec.column(k).source for k in spec.key]
         keys = [tuple(r.get(s, "") for s in sources) for r in rows]
         if len(set(keys)) != len(keys):
             problems.append(f"key {spec.key} is not unique in the sample")
     return problems
+
+
+def _cdc_key_problems(spec: ObjectSpec, rows: list[dict[str, str]]) -> list[str]:
+    """CDC sample (D109): several changes per key are expected; two different changes at one key and change
+    sequence are not. Before-images share their update's sequence and are left out."""
+    src = spec.source
+    names = {c.name: c.source for c in spec.columns}
+    op_src = names.get(src.op_column, src.op_column)
+    image = (src.op_values.before_image or "").upper()
+    order = [names.get(c, c) for c in (src.sequence_column, src.timestamp_column) if c]
+    keys = [names[k] for k in spec.key]
+    seen: dict[tuple, set] = {}
+    for r in rows:
+        if image and (r.get(op_src) or "").strip().upper() == image:
+            continue
+        at = next((r.get(c) for c in order if (r.get(c) or "").strip()), "")
+        seen.setdefault((tuple(r.get(k, "") for k in keys), at), set()).add(tuple(sorted(r.items())))
+    if any(len(v) > 1 for v in seen.values()):
+        return [f"key {spec.key} with change sequence {src.sequence_column} is not unique in the sample"]
+    return []
 
 
 def _typed(value: str | None, type_name: str) -> Any:

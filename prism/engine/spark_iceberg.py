@@ -1194,13 +1194,11 @@ class SparkIcebergEngine(TableSchemas):
             return out
         cur, eff, exp = self._cur, self.settings.scd2("effective_from"), self.settings.scd2("effective_to")
         if scd2:
-            dup = self.spark.sql(
-                f"SELECT key_hash, COUNT(*) AS n FROM {ident} WHERE {_q(cur)} = '{self._flag['current']}' "
-                "GROUP BY key_hash HAVING COUNT(*) > 1").limit(5).collect()
+            dup = self.duplicate_current_keys(spec, layer, limit=5)
             out.append(CheckResult("one_latest_row_per_key", layer, not dup,
                                    "every key has at most one latest row" if not dup
                                    else f"{len(dup)}+ keys have more than one latest row",
-                                   [r["key_hash"][:12] for r in dup]))
+                                   [k[:12] for k in dup]))
             overlap = self.spark.sql(f"""
                 SELECT key_hash FROM (
                   SELECT key_hash, {_q(exp)} AS until,
@@ -1218,6 +1216,16 @@ class SparkIcebergEngine(TableSchemas):
             out.append(CheckResult("datalake_matches_base", "base", dl == base,
                                    f"latest datalake rows {dl} = base rows {base}", blocking=False))
         return out
+
+    def duplicate_current_keys(self, spec: ObjectSpec, layer: str = "datalake", limit: int = 1000) -> list[str]:
+        """key_hash values with more than one latest row (D109), at most `limit` of them."""
+        ident = self.ident(spec, layer)
+        if not self._exists(ident):
+            return []
+        rows = self.spark.sql(
+            f"SELECT key_hash FROM {ident} WHERE {_q(self._cur)} = '{self._flag['current']}' "
+            "GROUP BY key_hash HAVING COUNT(*) > 1 ORDER BY key_hash").limit(limit).collect()
+        return [r["key_hash"] for r in rows]
 
     def audit(self, spec: ObjectSpec) -> dict[str, dict[str, Any]]:
         """Totals and the snapshot id each layer committed, for table_audit."""
