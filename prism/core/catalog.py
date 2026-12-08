@@ -273,7 +273,8 @@ def _pending_event(settings: Settings, spec: ObjectSpec, batch_id: str) -> dict[
 
 def load_with_blanks(settings: Settings, domain: str, obj: str, batch_id: str) -> dict[str, Any]:
     """Load the file a flag stopped, with the columns it lacks left blank (D106). Only that file: the same
-    layout arriving again is flagged again. Refused when a missing column is required or in the key."""
+    layout arriving again is flagged again. Refused when a missing column is required or in the key. A file whose
+    content already loaded under an older spec version is loaded again (a reprocess), not skipped."""
     from prism.core import run_log
     from prism.core.pipeline import run_file
 
@@ -287,7 +288,10 @@ def load_with_blanks(settings: Settings, domain: str, obj: str, batch_id: str) -
     with run_log.capture(None), _run_lock:
         run_log.log(f"Load with blanks: {spec.domain}.{spec.object} {path.name}")
         with engine_session(settings, event.get("engine") or None) as eng:
-            return run_file(settings, spec, path, eng, accept_missing=True).to_dict()
+            # force: the flag means the file never loaded with the live spec, even when the same content loaded
+            # before with an older one (a reprocess raised the flag); skipping it as already loaded would leave
+            # the flag open with no way to act on it (D108).
+            return run_file(settings, spec, path, eng, accept_missing=True, force=True).to_dict()
 
 
 def dismiss_schema_event(settings: Settings, domain: str, obj: str, batch_id: str) -> dict[str, Any]:

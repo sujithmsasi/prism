@@ -831,7 +831,7 @@ function AlertsTab({ events, domain, object }: { events: SchemaEvent[]; domain: 
           {events.map((e) => (
             <TableRow key={e.batch_id}>
               <TableCell className="whitespace-nowrap text-muted-foreground">{formatTime(e.time)}</TableCell>
-              <TableCell className="font-mono text-xs">
+              <TableCell className="font-mono text-xs [overflow-wrap:anywhere]">
                 {e.file}
                 {e.actions_note && <div className="mt-1 max-w-xs font-sans text-muted-foreground">{e.actions_note}</div>}
               </TableCell>
@@ -889,37 +889,44 @@ export function EventActions({
     }
   };
   return (
-    <div className="inline-flex flex-wrap items-center justify-end gap-2">
-      {actions.review && (
-        <Button size="sm" variant="outline" asChild>
-          <a href={href.edit(domain, object, event.batch_id)} className="hover:no-underline">
-            <GitCompare /> {reviewLabel}
-          </a>
-        </Button>
+    <div className="inline-flex flex-col items-end gap-1">
+      <div className="inline-flex flex-wrap items-center justify-end gap-2">
+        {actions.review && (
+          <Button size="sm" variant="outline" asChild>
+            <a href={href.edit(domain, object, event.batch_id)} className="hover:no-underline">
+              <GitCompare /> {reviewLabel}
+            </a>
+          </Button>
+        )}
+        {actions.load_with_blanks && (
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={busy !== null}
+            title={`Load ${event.file} with ${event.missing.join(", ")} blank. Only this file; the spec does not change.`}
+            onClick={() => act("load", () => api.loadWithBlanks(domain, object, event.batch_id))}
+          >
+            <Play /> {busy === "load" ? "Loading…" : "Load with blanks"}
+          </Button>
+        )}
+        {actions.dismiss && (
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={busy !== null}
+            title="Close this flag without loading the file or changing the spec"
+            onClick={() => act("dismiss", () => api.dismissSchemaEvent(domain, object, event.batch_id))}
+          >
+            {busy === "dismiss" ? "Dismissing…" : "Dismiss"}
+          </Button>
+        )}
+      </div>
+      {/* Its own line, wrapped: a long message (batch ids, file names) must not widen the table or the banner. */}
+      {error && (
+        <p role="alert" className="max-w-60 whitespace-normal text-left text-xs text-danger [overflow-wrap:anywhere]">
+          {error}
+        </p>
       )}
-      {actions.load_with_blanks && (
-        <Button
-          size="sm"
-          variant="outline"
-          disabled={busy !== null}
-          title={`Load ${event.file} with ${event.missing.join(", ")} blank. Only this file; the spec does not change.`}
-          onClick={() => act("load", () => api.loadWithBlanks(domain, object, event.batch_id))}
-        >
-          <Play /> {busy === "load" ? "Loading…" : "Load with blanks"}
-        </Button>
-      )}
-      {actions.dismiss && (
-        <Button
-          size="sm"
-          variant="ghost"
-          disabled={busy !== null}
-          title="Close this flag without loading the file or changing the spec"
-          onClick={() => act("dismiss", () => api.dismissSchemaEvent(domain, object, event.batch_id))}
-        >
-          {busy === "dismiss" ? "Dismissing…" : "Dismiss"}
-        </Button>
-      )}
-      {error && <span role="alert" className="text-xs text-danger">{error}</span>}
     </div>
   );
 }
