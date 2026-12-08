@@ -472,6 +472,9 @@ def object_versions(settings: Settings, domain: str, obj: str) -> list[dict[str,
 
 def start_draft(settings: Settings, domain: str, obj: str, source_event: str | None = None) -> dict[str, Any]:
     load_domain(settings, domain)
+    existing = lifecycle.open_draft(settings, domain, obj) if _safe_name(obj) else None
+    if existing and source_event and existing.get("source_event") == source_event:
+        return existing  # reopening the draft this flag made, even an empty one from before D106 (it offers Discard)
     if source_event:
         event = next((e for e in schema_events_for(settings, load_object(settings, domain, obj))
                       if e.get("batch_id") == source_event), None)
@@ -481,7 +484,6 @@ def start_draft(settings: Settings, domain: str, obj: str, source_event: str | N
                 f"({', '.join(event.get('missing') or [])}), so there is nothing to add to the spec. Use Load "
                 "with blanks or Dismiss on the Schema changes tab, or edit the spec if it should stop expecting "
                 "those columns.")
-    existing = lifecycle.open_draft(settings, domain, obj) if _safe_name(obj) else None
     if existing and source_event and _untouched(existing) and existing.get("source_event") != source_event:
         # The editor was opened and left without edits; reviewing a schema change replaces that draft.
         lifecycle.discard_draft(settings, existing["id"])

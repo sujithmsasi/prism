@@ -33,3 +33,10 @@ RESULT: PASS (3 not observed)
 | 9 | PASS | editor screenshot above; Vitest `NoChangeNotice` |
 
 Not observed: Spark engine (PySpark not installed here); the Windows run.
+
+## Follow-up 2026-12-08: editor page blank after the refusal
+Reported from the demo branch: reloading the editor URL of the old empty draft (`?event=` names a missing-columns
+flag) showed only "409: ... has no new columns" and no page. Fixed: that URL reopens the draft the flag made (with
+Discard), and when there is none the editor shows "No draft for this schema change" with Go to Schema changes and
+Edit the spec. Tests: `test_an_old_empty_draft_from_a_missing_columns_flag_still_opens`,
+`web/src/editor/editor-refused.test.tsx` (both failed first, commit 5bc1540).
