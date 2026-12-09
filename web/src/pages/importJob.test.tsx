@@ -66,4 +66,56 @@ describe("Import existing job", () => {
     const call = fetchMock.mock.calls.find(([u]) => String(u).includes("/import/draft"));
     expect(JSON.parse(String(call?.[1]?.body))).toMatchObject({ mapping: { "card_db.card_master": "paninfo" }, key: ["merchant_account"], model: "merchant_master" });
   });
+
+  it("loads a script from an AWS Glue job, with its arguments, and sends both to the analysis", async () => {
+    const fetchMock = mockFetch({
+      "GET /api/settings/llm/aws-profiles": { profiles: [{ name: "personal", kind: "sso", region: "us-east-2" }], aws_cli: true, install_url: "" },
+      "GET /api/domains/d/models/import/glue-jobs": {
+        region: "us-east-2", profile: "personal", truncated: false,
+        jobs: [{ name: "legacy-test-customer-profile-master", description: "", kind: "glueetl", script_location: "s3://b/scripts/job.py", glue_version: "5.0", worker_type: "G.1X", workers: 2, last_modified: null }],
+      },
+      "POST /api/domains/d/models/import/glue-job": {
+        script: "spark.sql('SELECT 1')", filename: "job.py",
+        source: { kind: "glue_job", name: "legacy-test-customer-profile-master", region: "us-east-2", profile: "personal", script_location: "s3://b/scripts/job.py", glue_version: "5.0", worker_type: "G.1X", workers: 2, last_modified: null },
+        arguments: [{ name: "warehouse_uri", value: "s3://b/warehouse/", masked: false }],
+      },
+      "GET /api/domains/d/model-inputs": { objects: [], models: [] },
+      "POST /api/domains/d/models/import/analyse": ANALYSIS,
+    });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(<QueryClientProvider client={client}><ImportJobPage domain="d" /></QueryClientProvider>);
+    fireEvent.click(screen.getByText("From AWS Glue"));
+    await waitFor(() => expect(screen.getByLabelText("Region")).toHaveProperty("value", "us-east-2"));
+    fireEvent.click(screen.getByText("Find jobs"));
+    fireEvent.click(await screen.findByText("Use this job"));
+    expect(await screen.findByText(/Glue job legacy-test-customer-profile-master/)).toBeTruthy();
+    expect(screen.getByLabelText("Script")).toHaveProperty("value", "spark.sql('SELECT 1')");
+    expect(screen.getByText("--warehouse_uri")).toBeTruthy();
+    fireEvent.click(screen.getByText("Analyse script"));
+    await screen.findByText("latest_txn");
+    const call = fetchMock.mock.calls.find(([u]) => String(u).includes("/import/analyse"));
+    const sent = JSON.parse(String(call?.[1]?.body));
+    expect(sent.source.kind).toBe("glue_job");
+    expect(sent.arguments[0].name).toBe("warehouse_uri");
+    const list = fetchMock.mock.calls.find(([u]) => String(u).includes("/import/glue-jobs"));
+    expect(String(list?.[0])).toContain("profile=personal");
+  });
+
+  it("loads a script from the domain's linked repository", async () => {
+    mockFetch({
+      "GET /api/domains/d/models/import/repo-files": { repo: "org/aws", branch: "main", commit: "abc", files: ["glue/job.py", "sql/daily.sql"], truncated: false },
+      "POST /api/domains/d/models/import/repo-file": {
+        script: "SELECT 1 AS x", filename: "daily.sql", arguments: [],
+        source: { kind: "repo_file", repo: "org/aws", branch: "main", path: "sql/daily.sql", commit: "abc" },
+      },
+      "GET /api/domains/d/model-inputs": { objects: [], models: [] },
+      "GET /api/domains/d": { domain: "d", owner: "o", source_systems: [], objects: [], repositories: [{ repo: "org/aws", base_branch: "main", default: true }] },
+    });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(<QueryClientProvider client={client}><ImportJobPage domain="d" /></QueryClientProvider>);
+    fireEvent.click(screen.getByText("From domain repository"));
+    fireEvent.click(await screen.findByText("sql/daily.sql"));
+    expect(await screen.findByText("org/aws:sql/daily.sql")).toBeTruthy();
+    expect(screen.getByLabelText("Script")).toHaveProperty("value", "SELECT 1 AS x");
+  });
 });

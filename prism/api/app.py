@@ -26,6 +26,7 @@ from prism.core import (
     catalog,
     domain_publish,
     domain_repos,
+    import_sources,
     jdbc_source,
     job_start,
     legacy_import,
@@ -241,6 +242,19 @@ class LegacyImportBody(BaseModel):
     layer: str = "master"
     mapping: dict[str, str] | None = None  # physical table -> object or model name
     key: list[str] | None = None
+    source: dict[str, Any] | None = None  # where the script was read from (D118)
+    arguments: list[dict[str, Any]] | None = None  # a Glue job's own default arguments
+
+
+class GlueJobPick(BaseModel):
+    profile: str | None = None
+    region: str | None = None
+    name: str
+
+
+class RepoFilePick(BaseModel):
+    repo: str
+    path: str
 
 
 class WorkflowBody(BaseModel):
@@ -1160,12 +1174,38 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
 
     @app.post("/api/domains/{domain}/models/import/analyse")
     def model_import_analyse(domain: str, req: LegacyImportBody) -> dict[str, Any]:
-        return import_call(legacy_import.analyse, settings, domain, req.script, req.model, req.layer, req.mapping)
+        return import_call(legacy_import.analyse, settings, domain, req.script, req.model, req.layer, req.mapping,
+                           req.source, req.arguments)
+
+    def import_source_call(fn, *args, **kwargs) -> Any:
+        try:
+            return fn(*args, **kwargs)
+        except import_sources.SourceError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.get("/api/domains/{domain}/models/import/glue-jobs")
+    def model_import_glue_jobs(domain: str, profile: str | None = None, region: str | None = None,
+                               search: str = "") -> dict[str, Any]:
+        catalog.load_domain(settings, domain)
+        return import_source_call(import_sources.list_glue_jobs, profile, region, search)
+
+    @app.post("/api/domains/{domain}/models/import/glue-job")
+    def model_import_glue_job(domain: str, req: GlueJobPick) -> dict[str, Any]:
+        catalog.load_domain(settings, domain)
+        return import_source_call(import_sources.fetch_glue_job, req.profile, req.region, req.name)
+
+    @app.get("/api/domains/{domain}/models/import/repo-files")
+    def model_import_repo_files(domain: str, repo: str, search: str = "") -> dict[str, Any]:
+        return import_source_call(import_sources.repo_files, settings, domain, repo, search)
+
+    @app.post("/api/domains/{domain}/models/import/repo-file")
+    def model_import_repo_file(domain: str, req: RepoFilePick) -> dict[str, Any]:
+        return import_source_call(import_sources.fetch_repo_file, settings, domain, req.repo, req.path)
 
     @app.post("/api/domains/{domain}/models/import/draft")
     def model_import_draft(domain: str, req: LegacyImportBody) -> dict[str, Any]:
         return import_call(legacy_import.create_draft, settings, domain, req.script, req.model, req.layer,
-                           req.mapping, req.key)
+                           req.mapping, req.key, req.source, req.arguments)
 
     @app.get("/api/domains/{domain}/models/{model}")
     def model_detail(domain: str, model: str) -> dict[str, Any]:

@@ -350,8 +350,12 @@ def _scan_python(script: str) -> tuple[list[dict], list[dict], dict[str, Any]]:
 
 
 def analyse(settings: Settings, domain: str, script: str, model: str | None = None, layer: str = "master",
-            mapping: dict[str, str] | None = None) -> dict[str, Any]:
-    """Read a legacy script and draft a multi-step model. mapping: physical table -> object or model name."""
+            mapping: dict[str, str] | None = None, source: dict[str, Any] | None = None,
+            arguments: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    """Read a legacy script and draft a multi-step model. mapping: physical table -> object or model name.
+
+    source and arguments come from where the script was read (D118): a Glue job's name and its own default
+    arguments, or a repository file. Arguments that hold locations become stack parameters; the rest are asked."""
     catalog.load_domain(settings, domain)
     if not script.strip():
         raise ImportError_("paste or upload a script first")
@@ -595,6 +599,20 @@ def analyse(settings: Settings, domain: str, script: str, model: str | None = No
                 questions.append({"kind": "unhandled", "line": st["line"], "found": node.sql("spark")[:120],
                                   "question": "This statement is not a SELECT, a view, a merge or a create; add it by hand."})
 
+    for a in arguments or []:
+        shown = f"--{a['name']} = {a.get('value', '')}"
+        if re.match(r"^s3a?://", str(a.get("value", ""))):
+            replaced.append({"kind": "job_argument", "line": None, "found": shown,
+                             "replaced_by": "a stack parameter per environment in the domain repository; the job "
+                                            "config names it, the spec does not"})
+        elif a.get("masked"):
+            questions.append({"kind": "job_argument", "line": None, "found": f"--{a['name']}",
+                              "question": f"The job takes a secret-looking argument --{a['name']}. Secrets come from "
+                                          "the connection's secret reference; which connection is it?"})
+        else:
+            questions.append({"kind": "job_argument", "line": None, "found": shown,
+                              "question": f"The job takes --{a['name']}. Is it a model parameter (:{_snake(a['name'])}) "
+                                          "or a setting of the job config?"})
     found_in_sql = {r["kind"] for r in replaced if "source" not in r}
     if "audit_column" in found_in_sql:  # a hash column found in the SQL covers the hash found in the text
         found_in_sql.add("hash")
@@ -635,7 +653,8 @@ def analyse(settings: Settings, domain: str, script: str, model: str | None = No
         "tests": {"generated": ["key_unique", "key_not_null", "row_counts"], "business": []},
         "agent": {"skill": "import_existing_job", "prompt": None,
                   "requirements": [q["question"] for q in questions][:50],
-                  "rationale": [f"{r['found']} -> {r['replaced_by']}" for r in replaced][:50]},
+                  "rationale": ([origin] if (origin := _origin(source)) else [])
+                               + [f"{r['found']} -> {r['replaced_by']}" for r in replaced][:50]},
     }
     errors: list[dict[str, str]] = []
     if not unmapped and key:
@@ -643,16 +662,31 @@ def analyse(settings: Settings, domain: str, script: str, model: str | None = No
             ModelSpec.model_validate(spec)
         except ValidationError as exc:
             errors = modelling.validation_errors(exc)
-    return {"script_kind": kind, "statements": len(statements), "spec": spec, "steps": steps, "output": output,
+    return {"script_kind": kind, "statements": len(statements), "spec": spec, "source": source, "steps": steps, "output": output,
             "tables": list(tables.values()), "unmapped": unmapped, "replaced": replaced,
             "questions": questions, "errors": errors, "load": load, "key": key,
             "ready": not unmapped and bool(key) and not errors}
 
 
+def _origin(source: dict[str, Any] | None) -> str | None:
+    """One line naming where the script came from, kept on the draft for the reviewer."""
+    if not source:
+        return None
+    if source.get("kind") == "glue_job":
+        workers = f", {source.get('workers')} x {source.get('worker_type')}" if source.get("workers") else ""
+        return (f"Imported from AWS Glue job {source.get('name')} ({source.get('region')}, Glue "
+                f"{source.get('glue_version') or '?'}{workers}), script {source.get('script_location')}")
+    if source.get("kind") == "repo_file":
+        return (f"Imported from {source.get('repo')}:{source.get('path')} on {source.get('branch')} "
+                f"(commit {str(source.get('commit') or '')[:12]})")
+    return None
+
+
 def create_draft(settings: Settings, domain: str, script: str, model: str | None = None, layer: str = "master",
-                 mapping: dict[str, str] | None = None, key: list[str] | None = None) -> dict[str, Any]:
+                 mapping: dict[str, str] | None = None, key: list[str] | None = None,
+                 source: dict[str, Any] | None = None, arguments: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     """Analyse with the person's table mapping and key, and save the result as the model's draft."""
-    result = analyse(settings, domain, script, model, layer, mapping)
+    result = analyse(settings, domain, script, model, layer, mapping, source, arguments)
     spec = result["spec"]
     if key:
         spec["key"] = [_snake(k) for k in key]

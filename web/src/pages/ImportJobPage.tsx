@@ -4,7 +4,7 @@
 import { useMemo, useState, type ChangeEvent } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { CheckCircle2, CircleHelp, FileCode2, FileInput, ListChecks, Replace, Upload, Wand2, XCircle } from "lucide-react";
-import { api, type ImportAnalysis, type ImportRequest } from "@/api";
+import { api, type FetchedScript, type ImportAnalysis, type ImportRequest, type ImportSource, type JobArgument } from "@/api";
 import { Callout, ErrorState, Mono, PageHeader } from "@/components/page";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -12,6 +12,7 @@ import { Card } from "@/components/ui/card";
 import { Input, Label, NativeSelect, Textarea } from "@/components/ui/input";
 import { useModelInputs } from "@/queries";
 import { href } from "@/router";
+import { GlueSource, JobArguments, RepoSource, SourceBadge, SourceTabs, type SourceTab } from "./ImportSources";
 import { splitList, stepLabel } from "./modelEdit";
 
 const KIND_LABEL: Record<string, string> = {
@@ -21,7 +22,7 @@ const KIND_LABEL: Record<string, string> = {
   local_time: "Local time zone", environment_value: "Environment value", duplicates: "Duplicate removal",
   commented_out: "Commented-out condition", cast_join_key: "Casted join key", trimmed_key: "Trimmed key",
   placeholder: "Placeholder in SQL", key: "Key", no_write: "No write", unparsed: "Does not parse", unhandled: "Not handled",
-  update: "Update in place", dialect: "Dialect",
+  update: "Update in place", dialect: "Dialect", job_argument: "Job argument",
 };
 
 function Stat({ label, value, tone }: { label: string; value: number | string; tone?: "good" | "warn" | "bad" }) {
@@ -43,9 +44,22 @@ export function ImportJobPage({ domain }: { domain: string }) {
   const [mapping, setMapping] = useState<Record<string, string>>({});
   const [keyText, setKeyText] = useState("");
   const [result, setResult] = useState<ImportAnalysis | null>(null);
+  const [tab, setTab] = useState<SourceTab>("paste");
+  const [source, setSource] = useState<ImportSource | null>(null);
+  const [jobArgs, setJobArgs] = useState<JobArgument[]>([]);
   const picks = useMemo(() => [...(inputs.data?.objects ?? []), ...(inputs.data?.models ?? [])], [inputs.data]);
 
-  const body = (): ImportRequest => ({ script, model: model || null, layer, mapping, key: keyText ? splitList(keyText) : undefined });
+  const body = (): ImportRequest => ({
+    script, model: model || null, layer, mapping, key: keyText ? splitList(keyText) : undefined, source, arguments: jobArgs,
+  });
+  const loaded = (s: FetchedScript) => {
+    setScript(s.script);
+    setFileName(s.filename);
+    setSource(s.source);
+    setJobArgs(s.arguments);
+    setResult(null);
+    setTab("paste");
+  };
   const analyse = useMutation({
     mutationFn: () => api.analyseImport(domain, body()),
     onSuccess: (r) => {
@@ -63,6 +77,8 @@ export function ImportJobPage({ domain }: { domain: string }) {
     if (!file) return;
     setScript(await file.text());
     setFileName(file.name);
+    setSource(null);
+    setJobArgs([]);
     setResult(null);
   };
   const unmapped = result ? result.tables.filter((t) => !t.ref && !mapping[t.table]) : [];
@@ -78,10 +94,17 @@ export function ImportJobPage({ domain }: { domain: string }) {
       />
 
       <Card className="space-y-4 p-5">
+        <SourceTabs value={tab} onChange={setTab} />
+        {tab === "glue" && <GlueSource domain={domain} onLoaded={loaded} />}
+        {tab === "repo" && <RepoSource domain={domain} onLoaded={loaded} />}
+      </Card>
+
+      <Card className="space-y-4 p-5">
         <div className="flex flex-wrap items-center gap-3">
           <FileCode2 className="size-5 text-muted-foreground" />
           <div className="font-medium">Script</div>
           {fileName && <Badge tone="info">{fileName}</Badge>}
+          {source && <SourceBadge source={source} />}
           <label className="ml-auto inline-flex cursor-pointer items-center gap-2 rounded-md border px-3 py-1.5 text-sm hover:bg-accent">
             <Upload className="size-4" /> Upload .py or .sql
             <input type="file" accept=".py,.sql,.txt" className="hidden" onChange={onFile} aria-label="Upload script" />
@@ -89,12 +112,13 @@ export function ImportJobPage({ domain }: { domain: string }) {
         </div>
         <Textarea
           value={script}
-          onChange={(e) => { setScript(e.target.value); setResult(null); }}
+          onChange={(e) => { setScript(e.target.value); setSource(null); setJobArgs([]); setResult(null); }}
           placeholder={'latest = spark.sql("""SELECT ... FROM db.table""")\nlatest.createOrReplaceTempView("latest")\n...'}
           className="min-h-64 font-mono text-xs leading-5"
           spellCheck={false}
           aria-label="Script"
         />
+        <JobArguments args={jobArgs} />
         <div className="grid gap-3 md:grid-cols-[1fr_10rem_auto] md:items-end">
           <div>
             <Label>Model name</Label>

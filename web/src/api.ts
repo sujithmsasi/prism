@@ -1031,6 +1031,7 @@ export interface ImportAnalysis {
   load: ModelLoad;
   key: string[];
   ready: boolean;
+  source?: ImportSource | null;
 }
 
 export interface ImportRequest {
@@ -1039,6 +1040,38 @@ export interface ImportRequest {
   layer: string;
   mapping?: Record<string, string>;
   key?: string[];
+  source?: ImportSource | null;
+  arguments?: JobArgument[];
+}
+
+// Where Import existing job reads a script from (D118)
+export type ImportSource =
+  | { kind: "glue_job"; name: string; region: string; profile: string | null; script_location: string; glue_version: string | null;
+      worker_type: string | null; workers: number | null; last_modified: string | null }
+  | { kind: "repo_file"; repo: string; branch: string; path: string; commit: string };
+
+export interface JobArgument {
+  name: string;
+  value: string;
+  masked: boolean;
+}
+
+export interface GlueJobSummary {
+  name: string;
+  description: string;
+  kind: string;
+  script_location: string;
+  glue_version: string | null;
+  worker_type: string | null;
+  workers: number | null;
+  last_modified: string | null;
+}
+
+export interface FetchedScript {
+  script: string;
+  filename: string;
+  source: ImportSource;
+  arguments: JobArgument[];
 }
 
 export interface ModelRun {
@@ -1590,6 +1623,18 @@ export const api = {
     request<WorkflowDetail>(`/api/domains/${domain}/workflows/${name}/publish`, { method: "POST" }),
   runWorkflow: (domain: string, name: string, body: { engine?: string; business_date?: string | null; ignore_waits?: boolean; start_at?: string | null; log_id?: string }) =>
     request<WorkflowRun>(`/api/domains/${domain}/workflows/${name}/run`, { method: "POST", body: JSON.stringify(body) }),
+  glueJobs: (domain: string, profile: string, region: string, search = "") =>
+    request<{ region: string; profile: string | null; jobs: GlueJobSummary[]; truncated: boolean }>(
+      `/api/domains/${domain}/models/import/glue-jobs?${new URLSearchParams({ ...(profile ? { profile } : {}), ...(region ? { region } : {}), search })}`,
+    ),
+  glueJob: (domain: string, body: { profile: string | null; region: string | null; name: string }) =>
+    request<FetchedScript>(`/api/domains/${domain}/models/import/glue-job`, { method: "POST", body: JSON.stringify(body) }),
+  repoScripts: (domain: string, repo: string, search = "") =>
+    request<{ repo: string; branch: string; commit: string; files: string[]; truncated: boolean }>(
+      `/api/domains/${domain}/models/import/repo-files?${new URLSearchParams({ repo, search })}`,
+    ),
+  repoScript: (domain: string, body: { repo: string; path: string }) =>
+    request<FetchedScript>(`/api/domains/${domain}/models/import/repo-file`, { method: "POST", body: JSON.stringify(body) }),
   analyseImport: (domain: string, body: ImportRequest) =>
     request<ImportAnalysis>(`/api/domains/${domain}/models/import/analyse`, { method: "POST", body: JSON.stringify(body) }),
   importDraft: (domain: string, body: ImportRequest) =>
