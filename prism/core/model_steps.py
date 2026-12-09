@@ -1,0 +1,274 @@
+"""Compile a multi-step model (build.mode: steps, D94/D115) into SQL.
+
+Every step compiles to one SELECT over the model's inputs (by alias) and earlier steps (by name). The model's SQL
+is the chain of steps as common table expressions, ending with the output step, so the same text runs in
+DuckDB locally and, through sqlglot, in Spark SQL (D66). Typed steps need the columns of what they read (a
+derive replaces columns in place, a union lines columns up); the caller passes a lookup that answers from the
+engine, so the compiler itself never runs anything.
+
+Parameters are written `:name` in step SQL and bound by the engine, never pasted into the text: DuckDB binds
+`$name`, so `:name` is rewritten outside string literals and quoted names (a `::` cast is left alone).
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Callable
+from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal, InvalidOperation
+from typing import Any
+
+from prism.core.model_spec import (
+    BUILTIN_PARAMS,
+    AggregateStep,
+    DeriveStep,
+    JoinStep,
+    LatestPerKeyStep,
+    Measure,
+    ModelSpec,
+    PivotStep,
+    SqlStep,
+    UnionStep,
+)
+
+ColumnsOf = Callable[[str], list[str]]
+_PARAM = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+class StepError(ValueError):
+    """A step that cannot be compiled: an unknown column, a bad parameter value."""
+
+
+def q(name: str) -> str:
+    return '"' + name.replace('"', '""') + '"'
+
+
+# Parameters --------------------------------------------------------------------------------------
+
+def _scan_params(sql: str) -> list[tuple[int, int, str]]:
+    """(start, end, name) of every `:name` outside quotes; `::type` casts are not parameters."""
+    out = []
+    i, n = 0, len(sql)
+    while i < n:
+        ch = sql[i]
+        if ch in ("'", '"'):
+            j = i + 1
+            while j < n:
+                if sql[j] == ch:
+                    if j + 1 < n and sql[j + 1] == ch:
+                        j += 2
+                        continue
+                    break
+                j += 1
+            i = j + 1
+            continue
+        if ch == "-" and sql.startswith("--", i):
+            j = sql.find("\n", i)
+            i = n if j == -1 else j
+            continue
+        if ch == ":" and (i == 0 or sql[i - 1] != ":") and not sql.startswith("::", i):
+            m = _PARAM.match(sql, i + 1)
+            if m:
+                out.append((i, m.end(), m.group(0)))
+                i = m.end()
+                continue
+        i += 1
+    return out
+
+
+def params_used(sql: str) -> list[str]:
+    return list(dict.fromkeys(name for _, _, name in _scan_params(sql)))
+
+
+def to_duckdb_params(sql: str) -> str:
+    """`:name` -> `$name` (DuckDB's named parameter syntax)."""
+    out, last = [], 0
+    for start, end, name in _scan_params(sql):
+        out.append(sql[last:start] + "$" + name)
+        last = end
+    return "".join(out) + sql[last:]
+
+
+def _coerce(name: str, kind: str, value: Any) -> Any:
+    if value is None:
+        return None
+    try:
+        if kind == "date":
+            return value if isinstance(value, date) else date.fromisoformat(str(value))
+        if kind == "integer":
+            if isinstance(value, bool):
+                raise ValueError
+            return int(str(value))
+        if kind == "decimal":
+            return Decimal(str(value))
+        if kind == "boolean":
+            if isinstance(value, bool):
+                return value
+            text = str(value).strip().lower()
+            if text in ("true", "1", "yes", "y"):
+                return True
+            if text in ("false", "0", "no", "n"):
+                return False
+            raise ValueError
+        return str(value)
+    except (ValueError, InvalidOperation) as exc:
+        raise StepError(f"parameter {name!r} must be a {kind}, got {value!r}") from exc
+
+
+def resolve_params(spec: ModelSpec, values: dict[str, Any] | None = None, *, run_id: str = "preview",
+                   business_date: Any = None) -> dict[str, Any]:
+    """Built-in and declared parameters with their values: given values win over defaults."""
+    values = dict(values or {})
+    bd = _coerce("business_date", "date", business_date or values.pop("business_date", None)
+                 or datetime.now(timezone.utc).date())
+    out: dict[str, Any] = {"business_date": bd, "run_id": run_id,
+                           "is_month_end": (bd + timedelta(days=1)).month != bd.month}
+    for p in spec.params:
+        out[p.name] = _coerce(p.name, p.type, values.get(p.name, p.default))
+    unknown = [k for k in values if k not in out]
+    if unknown:
+        raise StepError(f"unknown parameters: {', '.join(sorted(unknown))}")
+    return out
+
+
+def check_params(spec: ModelSpec, sql: str) -> None:
+    declared = set(BUILTIN_PARAMS) | {p.name for p in spec.params}
+    missing = [p for p in params_used(sql) if p not in declared]
+    if missing:
+        raise StepError(f"the SQL uses parameters that are not declared: {', '.join(':' + m for m in missing)}")
+
+
+def bind(sql: str, params: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    """DuckDB SQL and only the parameters it uses (DuckDB refuses extra ones)."""
+    used = params_used(sql)
+    return to_duckdb_params(sql), {k: params[k] for k in used if k in params}
+
+
+# Steps -------------------------------------------------------------------------------------------
+
+def _measure(m: Measure, extra_where: str | None = None) -> str:
+    conds = [c for c in (m.where, extra_where) if c]
+    if m.list_distinct:
+        col = m.list_distinct
+        agg = f"string_agg(DISTINCT CAST({col} AS VARCHAR), ',' ORDER BY CAST({col} AS VARCHAR))"
+    else:
+        agg = (m.expr or "").strip()
+    if conds:
+        agg += " FILTER (WHERE " + " AND ".join(f"({c})" for c in conds) + ")"
+    return agg
+
+
+def _sql_literal(value: str) -> str:
+    return "'" + value.replace("'", "''") + "'"
+
+
+def _where(conds: list[str]) -> str:
+    conds = [c for c in conds if c and c.strip()]
+    return ("\nWHERE " + "\n  AND ".join(f"({c})" for c in conds)) if conds else ""
+
+
+def compile_step(step: Any, columns_of: ColumnsOf) -> str:
+    """One step's SELECT. columns_of(name) gives the columns of an input alias or an earlier step."""
+    if isinstance(step, SqlStep):
+        sql = step.sql.strip().rstrip(";").strip()
+    elif isinstance(step, LatestPerKeyStep):
+        cols = ", ".join(q(c) for c in columns_of(step.source))
+        part = ", ".join(step.partition_by)
+        order = ", ".join(step.order_by)
+        sql = (f"SELECT {cols}\nFROM (\n  SELECT *, ROW_NUMBER() OVER (PARTITION BY {part} ORDER BY {order}) AS __rn"
+               f"\n  FROM {step.source}{_where([step.filter or ''])}\n) AS __latest\nWHERE __rn = 1")
+    elif isinstance(step, DeriveStep):
+        new = {c.name: c for c in step.columns}
+        out = []
+        for c in columns_of(step.source):
+            if c in step.drop:
+                continue
+            out.append(f"{new.pop(c).expr} AS {q(c)}" if c in new else q(c))
+        out += [f"{c.expr} AS {q(c.name)}" for c in new.values()]
+        if not out:
+            raise StepError(f"step {step.name!r} drops every column")
+        sql = "SELECT " + ",\n  ".join(out) + f"\nFROM {step.source}{_where(step.filters)}"
+    elif isinstance(step, JoinStep):
+        if step.columns:
+            cols = [f"{c.expr} AS {q(c.name)}" for c in step.columns]
+        else:
+            seen = set(columns_of(step.primary))
+            cols = [f"{step.primary}.{q(c)}" for c in columns_of(step.primary)]
+            for j in step.joins:
+                for c in columns_of(j.input):
+                    if c not in seen:
+                        cols.append(f"{j.input}.{q(c)}")
+                        seen.add(c)
+        sql = "SELECT " + ",\n  ".join(cols) + f"\nFROM {step.primary}"
+        for j in step.joins:
+            sql += f"\n{'LEFT JOIN' if j.how == 'left' else 'JOIN'} {j.input} ON {join_condition(j)}"
+        sql += _where(step.filters)
+    elif isinstance(step, PivotStep):
+        cols = list(step.group_by)
+        for value, prefix in step.values.items():
+            cond = f"{step.pivot_column} = {_sql_literal(value)}"
+            cols += [f"{_measure(m, cond)} AS {q(prefix + '_' + m.name)}" for m in step.measures]
+        sql = "SELECT " + ",\n  ".join(cols) + f"\nFROM {step.source}\nGROUP BY " + ", ".join(step.group_by)
+    elif isinstance(step, AggregateStep):
+        cols = list(step.group_by) + [f"{_measure(m)} AS {q(m.name)}" for m in step.measures]
+        sql = "SELECT " + ",\n  ".join(cols) + f"\nFROM {step.source}{_where([step.filter or ''])}"
+        if step.group_by:
+            sql += "\nGROUP BY " + ", ".join(step.group_by)
+    elif isinstance(step, UnionStep):
+        first = columns_of(step.inputs[0])
+        for other in step.inputs[1:]:
+            if sorted(columns_of(other)) != sorted(first):
+                raise StepError(f"step {step.name!r}: {other} does not have the same columns as {step.inputs[0]}")
+        cols = ", ".join(q(c) for c in first)
+        glue = "\nUNION\n" if step.distinct else "\nUNION ALL\n"
+        sql = glue.join(f"SELECT {cols} FROM {name}" for name in step.inputs)
+    else:  # pragma: no cover - the discriminated union allows nothing else
+        raise StepError(f"unknown step type {getattr(step, 'type', '?')}")
+    if step.when:
+        sql = f"SELECT * FROM (\n{sql}\n) AS __when\nWHERE ({step.when})"
+    return sql
+
+
+def join_condition(j: Any) -> str:
+    conds = []
+    for k in j.on:
+        right = k.right if not re.fullmatch(r"[a-z][a-z0-9_]*", k.right) else f"{j.input}.{k.right}"
+        conds.append(f"{k.left} = {right}")
+    if j.within:
+        conds.append(f"{j.within.column} BETWEEN {j.within.start} AND {j.within.end}")
+    return " AND ".join(conds)
+
+
+def used_steps(spec: ModelSpec) -> list[str]:
+    """Steps the output depends on, in spec order. A sql step's reads are found by name in its text."""
+    steps = {st.name: st for st in spec.build.steps}
+    need: set[str] = set()
+
+    def reads(st: Any) -> list[str]:
+        if isinstance(st, SqlStep):
+            return [n for n in steps if n != st.name and re.search(rf"\b{re.escape(n)}\b", st.sql)]
+        return [r for r in st.reads() if r in steps]
+
+    todo = [spec.build.output]
+    while todo:
+        name = todo.pop()
+        if name in need or name not in steps:
+            continue
+        need.add(name)
+        todo += reads(steps[name])
+    return [st.name for st in spec.build.steps if st.name in need]
+
+
+def chain_sql(compiled: dict[str, str], upto: str, only: list[str] | None = None) -> str:
+    """WITH step AS (...), ... SELECT * FROM <upto>, with the steps compiled so far (in order)."""
+    names = [n for n in compiled if only is None or n in only]
+    if upto in names:
+        names = names[: names.index(upto) + 1]
+    if not names:
+        return f"SELECT * FROM {upto}"
+    ctes = ",\n".join(f"{n} AS (\n{_indent(compiled[n])}\n)" for n in names)
+    return f"WITH {ctes}\nSELECT * FROM {upto}"
+
+
+def _indent(sql: str) -> str:
+    return "\n".join("  " + line if line else line for line in sql.splitlines())

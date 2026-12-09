@@ -763,6 +763,85 @@ export interface ModelInput {
   ref: string;
   alias: string;
   kind: "object" | "model";
+  read?: "current" | "history" | "changes";
+  filter?: string | null;
+}
+
+// Multi-step models (D94, D115) ------------------------------------------------------------------
+
+export type StepType = "latest_per_key" | "derive" | "join" | "pivot" | "aggregate" | "union" | "sql";
+
+export interface ColumnExpr {
+  name: string;
+  expr: string;
+  description?: string | null;
+}
+
+export interface StepMeasure {
+  name: string;
+  expr?: string | null;
+  list_distinct?: string | null;
+  where?: string | null;
+  description?: string | null;
+}
+
+export interface StepJoin {
+  input: string;
+  how: "left" | "inner";
+  on: { left: string; right: string }[];
+  within?: { column: string; from: string; to: string } | null;
+}
+
+/** One step of a multi-step model; which fields apply depends on its type. */
+export interface ModelStep {
+  name: string;
+  type: StepType;
+  description?: string | null;
+  when?: string | null;
+  checkpoint?: boolean;
+  compute?: "spark" | "athena";
+  from?: string;
+  partition_by?: string[];
+  order_by?: string[];
+  filter?: string | null;
+  filters?: string[];
+  columns?: ColumnExpr[];
+  drop?: string[];
+  primary?: string;
+  joins?: StepJoin[];
+  group_by?: string[];
+  pivot_column?: string;
+  values?: Record<string, string>;
+  measures?: StepMeasure[];
+  inputs?: string[];
+  distinct?: boolean;
+  sql?: string;
+}
+
+export interface ModelParam {
+  name: string;
+  type: "string" | "integer" | "decimal" | "date" | "boolean";
+  default?: string | number | boolean | null;
+  description?: string | null;
+}
+
+export interface ModelLoad {
+  pattern: "merge" | "full" | "append";
+  change_detection: "record_hash" | "none";
+  when_no_rows: "skip" | "succeed_empty" | "fail";
+  delete_missing: boolean;
+  publish: "wap" | "direct";
+}
+
+export interface StepPreview {
+  name: string;
+  type: StepType;
+  rows: number | null;
+  columns: string[];
+  sample: Record<string, unknown>[];
+  warnings: { kind: string; input?: string; message: string }[];
+  error?: string;
+  unused?: boolean;
 }
 
 export interface JoinKey {
@@ -810,9 +889,18 @@ export interface ModelSpec {
   description?: string | null;
   owner: string;
   inputs: ModelInput[];
-  build: { mode: "mapping" | "sql"; mapping?: ModelMapping | null; sql?: string | null };
+  build: {
+    mode: "mapping" | "sql" | "steps";
+    mapping?: ModelMapping | null;
+    sql?: string | null;
+    steps?: ModelStep[];
+    output?: string | null;
+  };
   key: string[];
   history?: string;
+  params?: ModelParam[];
+  load?: ModelLoad | null;
+  table?: { partition_by: string[]; options: Record<string, string> } | null;
   tests: { generated: string[]; business: ModelRule[] };
   columns?: OutputColumn[];
   agent?: { skill?: string | null; prompt?: string | null; requirements: string[]; rationale: string[] } | null;
@@ -822,11 +910,15 @@ export interface ModelRun {
   run_id: string;
   started: string;
   finished: string;
-  status: "passed" | "failed";
+  status: "passed" | "failed" | "skipped";
   message: string;
   table: string;
   rows_out: number;
   spec_status: string;
+  counts?: { inserted: number; updated: number; unchanged: number; deleted: number };
+  audit?: { status: "passed" | "failed"; checks: number; failed: string[] };
+  steps?: { name: string; type: StepType; rows: number | null }[];
+  params?: Record<string, unknown>;
   inputs: { alias: string; ref: string; rows: number; source: string }[];
   tests: { name: string; status: string; message: string }[];
   engine?: string;
@@ -892,11 +984,13 @@ export interface ModelPreview {
   target_columns?: OutputColumn[];
   rows?: Record<string, unknown>[];
   row_count?: number;
-  warnings?: { kind: string; input: string; message: string }[];
+  warnings?: { kind: string; input?: string; message: string; step?: string }[];
   tests?: ModelTestResult[];
   yaml?: string;
   engine?: string;
   engine_sql?: string | null;
+  steps?: StepPreview[];
+  params?: Record<string, unknown>;
 }
 
 export interface ModelSkill {
@@ -1330,9 +1424,9 @@ export const api = {
     request<ModelDetail>(`/api/domains/${domain}/models/${model}/publish`, { method: "POST" }),
   discardModelDraft: (domain: string, model: string) =>
     request<{ detail: ModelDetail | null }>(`/api/domains/${domain}/models/${model}/draft`, { method: "DELETE" }),
-  runModel: (domain: string, model: string, engine?: string, logId?: string) =>
+  runModel: (domain: string, model: string, engine?: string, logId?: string, businessDate?: string) =>
     request<ModelRun>(
-      `/api/domains/${domain}/models/${model}/run${query({ engine, log_id: logId })}`,
+      `/api/domains/${domain}/models/${model}/run${query({ engine, log_id: logId, business_date: businessDate || undefined })}`,
       { method: "POST" },
     ),
   modelData: (domain: string, model: string, engine?: string) =>
@@ -1341,10 +1435,10 @@ export const api = {
     ),
   formatSql: (sql: string) =>
     request<{ sql: string }>("/api/models/format-sql", { method: "POST", body: JSON.stringify({ sql }) }),
-  previewModel: (domain: string, spec: ModelSpec, engine?: string, logId?: string) =>
+  previewModel: (domain: string, spec: ModelSpec, engine?: string, logId?: string, params?: Record<string, string>) =>
     request<ModelPreview>(`/api/domains/${domain}/models/preview`, {
       method: "POST",
-      body: JSON.stringify({ spec, engine: engine ?? null, log_id: logId ?? null }),
+      body: JSON.stringify({ spec, engine: engine ?? null, log_id: logId ?? null, params: params ?? null }),
     }),
   suggestModel: (domain: string, body: { model: string; layer: string; inputs: Partial<ModelInput>[] }) =>
     request<{ spec: ModelSpec; notes: string[] }>(`/api/domains/${domain}/models/suggest`, {

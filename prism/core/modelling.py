@@ -26,6 +26,7 @@ from pydantic import ValidationError
 
 from prism.core import catalog
 from prism.core.config import Settings
+from prism.core import model_steps
 from prism.core.ledger import Ledger
 from prism.core.model_spec import (
     ModelInput,
@@ -35,7 +36,7 @@ from prism.core.model_spec import (
     model_sql,
 )
 from prism.core.run_log import log
-from prism.core.sample_data import sample_table
+from prism.core.sample_data import arrow_type, sample_table
 from prism.core.spec import ObjectSpec
 from prism.core.spec_io import safe_load
 
@@ -72,8 +73,33 @@ def _str(dumper: yaml.SafeDumper, data: str) -> yaml.Node:
 _Dumper.add_representer(str, _str)
 
 
+_STEP_DEFAULTS = {"checkpoint": False, "compute": "spark"}
+
+
+def _tidy(data: dict[str, Any]) -> dict[str, Any]:
+    """Leave defaults of the newer fields out of the YAML, so older specs read as before and steps stay short."""
+    for inp in data.get("inputs", []):
+        if inp.get("read") == "current":
+            inp.pop("read")
+    build = data.get("build", {})
+    if build.get("mode") != "steps":
+        build.pop("steps", None)
+        build.pop("output", None)
+    steps = []
+    for st in build.get("steps", []):
+        st = {k: v for k, v in st.items() if _STEP_DEFAULTS.get(k, object()) != v and v != []}
+        head = {k: st.pop(k) for k in ("name", "type") if k in st}
+        steps.append({**head, **st})
+    if "steps" in build:
+        build["steps"] = steps
+    for key in ("params",):
+        if not data.get(key):
+            data.pop(key, None)
+    return data
+
+
 def dump_model(spec: ModelSpec) -> str:
-    data = spec.model_dump(mode="json", exclude_none=True)
+    data = _tidy(spec.model_dump(mode="json", exclude_none=True))
     if not (data.get("agent") or {}).get("skill") and not (data.get("agent") or {}).get("requirements"):
         data.pop("agent", None)
     return yaml.dump(data, Dumper=_Dumper, sort_keys=False, allow_unicode=True, width=120)
@@ -169,7 +195,7 @@ def model_detail(settings: Settings, domain: str, model: str) -> dict[str, Any]:
             build_error = str(exc)
     p = _paths(settings, domain, model)
     return {"spec": spec.model_dump(mode="json"), "status": status, "yaml": dump_model(spec),
-            "sql": format_sql(model_sql(spec)), "runs": _runs(settings, domain, model),
+            "sql": _display_sql(planned_sql(settings, spec)), "runs": _runs(settings, domain, model),
             "target_columns": columns, "build_error": build_error,
             "has_published": p["published"].exists() or p["baseline"].exists()}
 
@@ -322,12 +348,31 @@ def _as_table(result: Any) -> pa.Table:
     return result.read_all() if hasattr(result, "read_all") else result
 
 
-def _input_table(settings: Settings, engine, con, domain: str, inp: ModelInput, depth: int
-                 ) -> tuple[pa.Table, str]:
+def _input_table(settings: Settings, engine, con, domain: str, inp: ModelInput, depth: int,
+                 params: dict[str, Any] | None = None) -> tuple[pa.Table, str]:
+    table, source = _raw_input(settings, engine, con, domain, inp, depth)
+    if inp.read == "changes":
+        log(f"Input {inp.alias}: read changes locally reads its current rows; LUMEN reads only the rows changed "
+            "since this model last ran (Iceberg snapshot ids, D94)")
+    if inp.filter and inp.filter.strip():
+        sql, bound = model_steps.bind(f"SELECT * FROM __flt WHERE ({inp.filter})", params or {})
+        con.register("__flt", table)
+        try:
+            table = _utc(_as_table(con.sql(sql, params=bound or None).to_arrow_table()))
+        except _duckdb().Error as exc:
+            raise ModelError(f"input {inp.alias}: filter does not run: {_clean(exc)}") from exc
+        finally:
+            con.unregister("__flt")
+    return table, source
+
+
+def _raw_input(settings: Settings, engine, con, domain: str, inp: ModelInput, depth: int) -> tuple[pa.Table, str]:
     if inp.kind == "object":
         spec = catalog.load_object(settings, domain, inp.ref)
         dl = engine.load_arrow("datalake", spec.table_name)
         if dl is not None and dl.num_rows:
+            if inp.read == "history":
+                return _utc(dl), "datalake history"
             return _current_state(con, spec, dl, settings), "datalake"
         return sample_table(spec), "synthetic"
     mspec, _ = load_model(settings, domain, inp.ref)
@@ -337,6 +382,146 @@ def _input_table(settings: Settings, engine, con, domain: str, inp: ModelInput, 
     if built is not None and built.num_rows:
         return built, f"{mspec.layer} table"
     return _build(settings, engine, mspec, depth + 1)["output"], "computed"
+
+
+def _input_schema(settings: Settings, domain: str, inp: ModelInput) -> pa.Schema:
+    """The columns an input will have, without reading data: for planning a multi-step model's SQL."""
+    if inp.kind == "object":
+        spec = catalog.load_object(settings, domain, inp.ref)
+        ts = pa.timestamp("us", tz="UTC")
+        return pa.schema([pa.field(c.name, arrow_type(c.type)) for c in spec.columns]
+                         + [pa.field(settings.col("batch_id"), pa.string()),
+                            pa.field(settings.col("load_timestamp"), ts)])
+    mspec, _ = load_model(settings, domain, inp.ref)
+    if mspec.columns:
+        fields = []
+        for c in mspec.columns:
+            try:
+                fields.append(pa.field(c.name, arrow_type(c.type)))
+            except Exception:  # noqa: BLE001 - an unusual type plans as text
+                fields.append(pa.field(c.name, pa.string()))
+        return pa.schema(fields)
+    with catalog.engine_session(settings) as engine:
+        return _build(settings, engine, mspec)["output"].schema
+
+
+def _display_sql(sql: str) -> str:
+    """Readable SQL with parameters written as in the spec (:name); the formatter writes DuckDB's $name."""
+    return re.sub(r"\$([A-Za-z_][A-Za-z0-9_]*)", r":\1", format_sql(model_steps.to_duckdb_params(sql)))
+
+
+def planned_sql(settings: Settings, spec: ModelSpec) -> str:
+    """The model's SQL as it will run. A multi-step model is compiled over empty inputs with the right columns."""
+    if spec.build.mode != "steps":
+        return model_sql(spec)
+    con = _connect()
+    try:
+        for inp in spec.inputs:
+            con.register(inp.alias, _input_schema(settings, spec.domain, inp).empty_table())
+        return _compile_steps(con, spec, model_steps.resolve_params(spec))["sql"]
+    except (ModelError, catalog.NotFound, model_steps.StepError) as exc:
+        logging.getLogger("prism").info("model %s.%s does not plan: %s", spec.domain, spec.model, exc)
+        return ""
+    finally:
+        con.close()
+
+
+def _compile_steps(con, spec: ModelSpec, params: dict[str, Any]) -> dict[str, Any]:
+    """Compile the steps one by one; each step's columns come from DuckDB (LIMIT 0) over what it reads."""
+    duckdb = _duckdb()
+    used = model_steps.used_steps(spec)
+    compiled: dict[str, str] = {}
+    cols: dict[str, list[str]] = {}
+
+    def columns_of(name: str) -> list[str]:
+        if name in cols:
+            return cols[name]
+        try:
+            return list(con.sql(f"SELECT * FROM {_q(name)} LIMIT 0").columns)
+        except duckdb.Error as exc:
+            raise ModelError(f"unknown input or step {name!r}") from exc
+
+    for st in spec.build.steps:
+        if st.name not in used:
+            continue
+        try:
+            compiled[st.name] = model_steps.compile_step(st, columns_of)
+        except model_steps.StepError as exc:
+            raise ModelError(str(exc)) from exc
+        sql = model_steps.chain_sql(compiled, st.name)
+        try:
+            model_steps.check_params(spec, sql)
+            check_select(model_steps.to_duckdb_params(sql))
+            duck, bound = model_steps.bind(sql + " LIMIT 0", params)
+            cols[st.name] = list(con.sql(duck, params=bound or None).columns)
+        except model_steps.StepError as exc:
+            raise ModelError(f"step {st.name}: {exc}") from exc
+        except (duckdb.Error, ModelError) as exc:
+            raise ModelError(f"step {st.name} ({st.type}) does not build: {_clean(exc)}") from exc
+    unused = [st.name for st in spec.build.steps if st.name not in used]
+    return {"sql": model_steps.chain_sql(compiled, spec.build.output or ""), "compiled": compiled,
+            "columns": cols, "unused": unused}
+
+
+def _step_stats(con, spec: ModelSpec, plan: dict[str, Any], params: dict[str, Any], limit: int
+                ) -> list[dict[str, Any]]:
+    """Rows, a sample and join checks for every step (preview per step, D94)."""
+    duckdb = _duckdb()
+    by_name = {st.name: st for st in spec.build.steps}
+    compiled = plan["compiled"]
+    out = []
+
+    def count(sql: str) -> int:
+        duck, bound = model_steps.bind(sql, params)
+        return con.execute(duck, bound or None).fetchall()[0][0]
+
+    for name in compiled:
+        st = by_name[name]
+        chain = model_steps.chain_sql(compiled, name)
+        item: dict[str, Any] = {"name": name, "type": st.type, "columns": plan["columns"].get(name, []),
+                                "warnings": [], "compute": st.compute, "checkpoint": st.checkpoint}
+        try:
+            item["rows"] = count(f"SELECT count(*) FROM ({chain}) AS __c")
+            duck, bound = model_steps.bind(chain + f" LIMIT {int(limit)}", params)
+            item["sample"] = _rows(_utc(_as_table(con.sql(duck, params=bound or None).to_arrow_table())))
+            if st.type == "join":
+                item["warnings"] = _step_join_warnings(con, compiled, st, params, count)
+        except (duckdb.Error, ModelError) as exc:
+            item.update(rows=None, sample=[], error=_clean(exc))
+        out.append(item)
+    for name in plan["unused"]:
+        st = by_name[name]
+        out.append({"name": name, "type": st.type, "columns": [], "rows": None, "sample": [], "unused": True,
+                    "warnings": [{"kind": "unused", "message": f"{name} is not used by the output step."}]})
+    return out
+
+
+def _step_join_warnings(con, compiled: dict[str, str], st: Any, params: dict[str, Any], count) -> list[dict]:
+    """Unmatched and fan-out rows per join of a join step, as the visual mapping reports them (D51)."""
+    out = []
+    # earlier steps as CTEs, so the join's inputs resolve; the step itself is left out
+    names = list(compiled)
+    prior = {n: compiled[n] for n in names[: names.index(st.name)]}
+    with_ = ("WITH " + ",\n".join(f"{n} AS ({sql})" for n, sql in prior.items()) + "\n") if prior else ""
+    frm = f"FROM {st.primary}"
+    before = count(f"{with_}SELECT count(*) {frm}")
+    for j in st.joins:
+        cond = model_steps.join_condition(j)
+        unmatched = count(f"{with_}SELECT count(*) {frm} LEFT JOIN (SELECT *, 1 AS __m FROM {j.input}) AS {j.input} "
+                          f"ON {cond} WHERE {j.input}.__m IS NULL")
+        frm += f" {'LEFT JOIN' if j.how == 'left' else 'JOIN'} {j.input} ON {cond}"
+        after = count(f"{with_}SELECT count(*) {frm}")
+        if unmatched:
+            what = "kept with empty columns" if j.how == "left" else "dropped"
+            out.append({"kind": "unmatched", "input": j.input,
+                        "message": f"{unmatched} of {before} rows find no match in {j.input} ({what})."})
+        expected = before if j.how == "left" else before - unmatched
+        if after > expected:
+            out.append({"kind": "fan_out", "input": j.input,
+                        "message": f"Joining {j.input} multiplies rows: {before} before, {after} after. "
+                                   "Its join keys are not unique."})
+        before = after
+    return out
 
 
 # DuckDB ------------------------------------------------------------------------------------------
@@ -440,23 +625,45 @@ def _spark_inputs(settings: Settings, engine, spec: ModelSpec, depth: int) -> tu
     return views, info
 
 
-def _build(settings: Settings, engine, spec: ModelSpec, depth: int = 0) -> dict[str, Any]:
+def _build(settings: Settings, engine, spec: ModelSpec, depth: int = 0, params: dict[str, Any] | None = None,
+           step_limit: int | None = None) -> dict[str, Any]:
     """Run the model SQL over its inputs; returns output and inputs (Arrow) plus join warnings. On the Spark
-    engine the SQL runs in Spark SQL over the Spark tables; tests and join checks then run on the result."""
+    engine the SQL runs in Spark SQL over the Spark tables; tests and join checks then run on the result.
+    A multi-step model compiles its steps over the inputs first (D115); step_limit adds a preview per step."""
     duckdb = _duckdb()
-    sql = model_sql(spec)
-    check_select(sql)
+    if params is None:
+        try:
+            params = model_steps.resolve_params(spec)
+        except model_steps.StepError as exc:
+            raise ModelError(str(exc)) from exc
+    steps_mode = spec.build.mode == "steps"
+    sql = "" if steps_mode else model_sql(spec)
+    if not steps_mode:
+        try:
+            model_steps.check_params(spec, sql)
+        except model_steps.StepError as exc:
+            raise ModelError(str(exc)) from exc
+        check_select(model_steps.to_duckdb_params(sql))
     con = _connect()
+    plan: dict[str, Any] | None = None
     try:
         inputs: dict[str, pa.Table] = {}
         info = []
         engine_sql = None
         if is_spark(engine):
             views, info = _spark_inputs(settings, engine, spec, depth)
-            engine_sql = spark_sql(sql)
+            if steps_mode:
+                for alias, df in views.items():  # plan the steps over empty inputs with Spark's columns
+                    con.register(alias, _utc(engine.to_arrow(df.limit(0))))
+                plan = _compile_steps(con, spec, params)
+                sql = plan["sql"]
+                for alias in views:
+                    con.unregister(alias)
+            engine_sql = spark_sql(model_steps.to_duckdb_params(sql))
+            used = {k: params[k] for k in model_steps.params_used(sql) if k in params}
             log(f"Running the model SQL in Spark SQL:\n{engine_sql}")
             try:
-                output = _utc(engine.run_sql(engine_sql, views))
+                output = _utc(engine.run_sql(engine_sql, views, used) if used else engine.run_sql(engine_sql, views))
             except Exception as exc:  # noqa: BLE001 - Spark analysis errors come back as the model's error
                 raise ModelError(f"Spark SQL failed: {_clean(exc).splitlines()[0]}") from exc
             log(f"Spark SQL returned {output.num_rows} rows")
@@ -465,22 +672,32 @@ def _build(settings: Settings, engine, spec: ModelSpec, depth: int = 0) -> dict[
                 i["rows"] = inputs[i["alias"]].num_rows
         else:
             for inp in spec.inputs:
-                table, source = _input_table(settings, engine, con, spec.domain, inp, depth)
+                table, source = _input_table(settings, engine, con, spec.domain, inp, depth, params)
                 inputs[inp.alias] = table
                 info.append({"alias": inp.alias, "ref": inp.ref, "kind": inp.kind, "rows": table.num_rows,
-                             "source": source, "columns": table.schema.names})
+                             "source": source, "columns": table.schema.names, "read": inp.read})
         for alias, table in inputs.items():
             con.register(alias, table)
         _lock(con)
+        if steps_mode and plan is None:
+            plan = _compile_steps(con, spec, params)
+            sql = plan["sql"]
         if not is_spark(engine):
+            duck, bound = model_steps.bind(sql, params)
             try:
-                output = _utc(_as_table(con.sql(sql).to_arrow_table()))
+                output = _utc(_as_table(con.sql(duck, params=bound or None).to_arrow_table()))
             except duckdb.Error as exc:
                 raise ModelError(f"SQL failed: {_clean(exc)}") from exc
         missing = [k for k in spec.key if k not in output.schema.names]
         if missing:
             raise ModelError(f"key columns {missing} are not in the output (columns: {output.schema.names})")
         warnings = _join_warnings(con, spec) if spec.build.mode == "mapping" else []
+        steps = []
+        if plan is not None:
+            steps = _step_stats(con, spec, plan, params, step_limit if step_limit is not None else 0)
+            for st in steps:
+                warnings += [{**w, "step": st["name"]} for w in st["warnings"]]
+                log(f"Step {st['name']} ({st['type']}): {st['rows'] if st['rows'] is not None else '?'} rows")
         con.register("__out", output)
         tests = _tests(con, spec, output, info)
     finally:
@@ -489,7 +706,7 @@ def _build(settings: Settings, engine, spec: ModelSpec, depth: int = 0) -> dict[
         log(f"Test {t['name']}: {t['status']}: {t['message']}",
             "error" if t["status"] in ("failed", "error") else "warn" if t["status"] == "warned" else "info")
     return {"sql": sql, "engine_sql": engine_sql, "output": output, "inputs": info, "warnings": warnings,
-            "tests": tests}
+            "tests": tests, "steps": steps, "params": {k: catalog._json_value(v) for k, v in params.items()}}
 
 
 def _join_warnings(con, spec: ModelSpec) -> list[dict[str, Any]]:
@@ -561,39 +778,48 @@ def _tests(con, spec: ModelSpec, output: pa.Table, inputs: list[dict[str, Any]])
     return results
 
 
+STEP_SAMPLE_ROWS = 20
+
+
 def preview(settings: Settings, domain: str, data: dict[str, Any], limit: int = PREVIEW_ROWS,
-            engine: str | None = None, log_id: str | None = None) -> dict[str, Any]:
+            engine: str | None = None, log_id: str | None = None, params: dict[str, Any] | None = None
+            ) -> dict[str, Any]:
     """Validate and build without writing. Never raises for a bad model: errors come back in the result.
-    engine: local (DuckDB, default) or spark (Spark SQL over the Spark tables, D66)."""
+    engine: local (DuckDB, default) or spark (Spark SQL over the Spark tables, D66). params: test values for
+    the model's parameters (business_date included); defaults otherwise."""
     from prism.core import run_log
 
     with run_log.capture(log_id):
-        return _preview(settings, domain, data, limit, engine)
+        return _preview(settings, domain, data, limit, engine, params)
 
 
-def _preview(settings: Settings, domain: str, data: dict[str, Any], limit: int, engine: str | None
-             ) -> dict[str, Any]:
+def _preview(settings: Settings, domain: str, data: dict[str, Any], limit: int, engine: str | None,
+             values: dict[str, Any] | None = None) -> dict[str, Any]:
     catalog.load_domain(settings, domain)
     try:
         spec = ModelSpec.model_validate({**data, "domain": domain})
     except ValidationError as exc:
         return {"ok": False, "errors": validation_errors(exc), "error": None}
-    sql = model_sql(spec)
+    sql = planned_sql(settings, spec) if spec.build.mode == "steps" else model_sql(spec)
     name = catalog.resolve_engine(settings, engine)
     log(f"Verify {spec.layer}.{spec.model} on the {name} engine")
     try:
+        params = model_steps.resolve_params(spec, {k: v for k, v in (values or {}).items() if v not in ("", None)})
         with _model_session(settings, name) as eng:
-            built = _build(settings, eng, spec)
+            built = _build(settings, eng, spec, params=params, step_limit=STEP_SAMPLE_ROWS)
+    except model_steps.StepError as exc:
+        log(str(exc), "error")
+        return {"ok": False, "errors": [], "error": str(exc), "sql": _display_sql(sql), "engine": name}
     except (ModelError, catalog.NotFound, catalog.EngineUnavailable) as exc:
         log(str(exc), "error")
-        return {"ok": False, "errors": [], "error": str(exc), "sql": format_sql(sql), "engine": name}
+        return {"ok": False, "errors": [], "error": str(exc), "sql": _display_sql(sql), "engine": name}
     out = built["output"]
     targets = [c.model_dump() for c in target_columns(settings, spec, out)]
-    return {"ok": True, "errors": [], "error": None, "sql": format_sql(built["sql"]), "inputs": built["inputs"],
+    return {"ok": True, "errors": [], "error": None, "sql": _display_sql(built["sql"]), "inputs": built["inputs"],
             "columns": [{"name": f.name, "type": str(f.type)} for f in out.schema], "target_columns": targets,
             "rows": _rows(out.slice(0, limit)), "row_count": out.num_rows,
             "warnings": built["warnings"], "tests": built["tests"], "yaml": dump_model(spec), "engine": name,
-            "engine_sql": built["engine_sql"]}
+            "engine_sql": built["engine_sql"], "steps": built["steps"], "params": built["params"]}
 
 
 @contextmanager
@@ -613,51 +839,72 @@ def _key_hash(row: dict[str, Any], key: list[str]) -> str:
 
 
 def run_model(settings: Settings, domain: str, model: str, engine: str | None = None,
-              log_id: str | None = None) -> dict[str, Any]:
-    """Build the saved model and rebuild <layer>.<model>; failing active tests stop the write. On the Spark
-    engine the table is written to the Spark catalog (D66)."""
+              log_id: str | None = None, params: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Build the saved model and write <layer>.<model>; failing active tests stop the write. On the Spark
+    engine the table is written to the Spark catalog (D66). A model with a load block merges, appends or
+    rebuilds as declared, and audits before it publishes (D94, D115)."""
     from prism.core import run_log
 
     with run_log.capture(log_id or f"model-{uuid.uuid4().hex[:12]}"):  # always captured: the run keeps its log
-        return _run_model(settings, domain, model, catalog.resolve_engine(settings, engine))
+        return _run_model(settings, domain, model, catalog.resolve_engine(settings, engine), params)
 
 
-def _run_model(settings: Settings, domain: str, model: str, name: str) -> dict[str, Any]:
+def record_hash(row: dict[str, Any], columns: list[str]) -> str:
+    """A stable hash of the business columns (sorted by name), so a column order change does not change it."""
+    parts = [f"{c}={'' if row.get(c) is None else catalog._json_value(row[c])}" for c in sorted(columns)]
+    return hashlib.sha256("\x1f".join(parts).encode()).hexdigest()
+
+
+def _run_model(settings: Settings, domain: str, model: str, name: str,
+               values: dict[str, Any] | None = None) -> dict[str, Any]:
     from prism.core import run_log
 
     spec, status = load_model(settings, domain, model)
     started = datetime.now(timezone.utc)
-    record: dict[str, Any] = {"run_id": uuid.uuid4().hex[:12], "started": started.isoformat(), "spec_status": status,
-                              "table": f"{spec.layer}.{spec.model}", "engine": name}
+    run_id = uuid.uuid4().hex[:12]
+    record: dict[str, Any] = {"run_id": run_id, "started": started.isoformat(), "spec_status": status,
+                              "table": f"{spec.layer}.{spec.model}", "engine": name, "mode": spec.build.mode}
+    load = spec.load
+    if load is not None:
+        record["load"] = load.model_dump()
     log(f"Run {spec.layer}.{spec.model} on the {name} engine")
     try:
+        params = model_steps.resolve_params(spec, values, run_id=run_id)
+        record["params"] = {k: catalog._json_value(v) for k, v in params.items()}
         with _model_session(settings, name) as engine:
-            built = _build(settings, engine, spec)
+            built = _build(settings, engine, spec, params=params)
             failed = [t["name"] for t in built["tests"] if t["status"] in ("failed", "error")]
             record.update(inputs=[{k: i[k] for k in ("alias", "ref", "rows", "source")} for i in built["inputs"]],
                           tests=[{k: t[k] for k in ("name", "status", "message")} for t in built["tests"]],
                           rows_out=built["output"].num_rows)
-            if failed:
-                record.update(status="failed", message=f"Stopped before writing: {', '.join(failed)} failed.")
+            if built["steps"]:
+                record["steps"] = [{k: st.get(k) for k in ("name", "type", "rows")} for st in built["steps"]
+                                   if not st.get("unused")]
+            wap = load is not None and load.publish == "wap"
+            if load is not None and built["output"].num_rows == 0 and load.when_no_rows != "succeed_empty":
+                if load.when_no_rows == "skip":
+                    record.update(status="skipped", message="The model produced no rows; nothing written "
+                                                            "(when_no_rows: skip).")
+                else:
+                    record.update(status="failed", message="The model produced no rows (when_no_rows: fail).")
+            elif failed:
+                prefix = "Audit failed, nothing published" if wap else "Stopped before writing"
+                record.update(status="failed", message=f"{prefix}: {', '.join(failed)} failed.")
+                if wap:
+                    record["audit"] = {"status": "failed", "checks": len(built["tests"]), "failed": failed}
+            elif load is None:
+                record.update(_write_full_rebuild(engine, spec, built["output"], started))
             else:
-                rows = built["output"].to_pylist()
-                old = engine.load_arrow(spec.layer, spec.model)
-                created = {}
-                if old is not None and "key_hash" in old.schema.names:
-                    created = dict(zip(old.column("key_hash").to_pylist(), old.column("created_ts").to_pylist()))
-                now = started.replace(microsecond=(started.microsecond // 1000) * 1000)
-                hashes = [_key_hash(r, spec.key) for r in rows]
-                ts = pa.timestamp("us", tz="UTC")
-                out = built["output"].append_column(pa.field("key_hash", pa.string()), pa.array(hashes, pa.string()))
-                out = out.append_column(pa.field("created_ts", ts), pa.array([created.get(h, now) for h in hashes], ts))
-                out = out.append_column(pa.field("updated_ts", ts), pa.array([now] * len(rows), ts))
-                engine.replace_table(spec.layer, spec.model, out)
-                kept = sum(1 for h in hashes if h in created)
-                record.update(status="passed", message=f"Wrote {len(rows)} rows to {spec.layer}.{spec.model} "
-                                                       f"({len(rows) - kept} new keys, {kept} kept).")
+                record.update(_write_declared(engine, spec, load, built["output"], started))
+                if wap:
+                    record["audit"] = {"status": "passed", "checks": len(built["tests"]), "failed": []}
+                    record["message"] = (f"Audited {len(built['tests'])} checks on the staged result, then "
+                                         f"published. " + record["message"])
+    except model_steps.StepError as exc:
+        record.update(status="failed", message=str(exc), tests=[], inputs=[], rows_out=0)
     except (ModelError, catalog.NotFound, catalog.EngineUnavailable) as exc:
         record.update(status="failed", message=str(exc), tests=[], inputs=[], rows_out=0)
-    log(record["message"], "info" if record["status"] == "passed" else "error")
+    log(record["message"], "info" if record["status"] in ("passed", "skipped") else "error")
     record["log"] = run_log.lines_since(0)
     record["finished"] = datetime.now(timezone.utc).isoformat()
     path = _paths(settings, domain, model)["runs"]
@@ -665,6 +912,88 @@ def _run_model(settings: Settings, domain: str, model: str, name: str) -> dict[s
     with path.open("a", encoding="utf-8") as fh:
         fh.write(json.dumps(record) + "\n")
     return record
+
+
+def _ms(ts: datetime) -> datetime:
+    return ts.replace(microsecond=(ts.microsecond // 1000) * 1000)
+
+
+def _write_full_rebuild(engine, spec: ModelSpec, output: pa.Table, started: datetime) -> dict[str, Any]:
+    """No load block: rebuild in full, keeping created_ts per key (D51)."""
+    rows = output.to_pylist()
+    old = engine.load_arrow(spec.layer, spec.model)
+    created = {}
+    if old is not None and "key_hash" in old.schema.names:
+        created = dict(zip(old.column("key_hash").to_pylist(), old.column("created_ts").to_pylist()))
+    now = _ms(started)
+    hashes = [_key_hash(r, spec.key) for r in rows]
+    ts = pa.timestamp("us", tz="UTC")
+    out = output.append_column(pa.field("key_hash", pa.string()), pa.array(hashes, pa.string()))
+    out = out.append_column(pa.field("created_ts", ts), pa.array([created.get(h, now) for h in hashes], ts))
+    out = out.append_column(pa.field("updated_ts", ts), pa.array([now] * len(rows), ts))
+    engine.replace_table(spec.layer, spec.model, out)
+    kept = sum(1 for h in hashes if h in created)
+    return {"status": "passed", "message": f"Wrote {len(rows)} rows to {spec.layer}.{spec.model} "
+                                           f"({len(rows) - kept} new keys, {kept} kept)."}
+
+
+def _write_declared(engine, spec: ModelSpec, load: Any, output: pa.Table, started: datetime) -> dict[str, Any]:
+    """merge, full or append as the load block says, with record-hash change detection (D94).
+
+    Locally the result is computed in memory and the table is rewritten; LUMEN runs the same outcome as an
+    Iceberg MERGE on a write-audit-publish branch."""
+    now = _ms(started)
+    business = [c for c in output.schema.names]
+    ts = pa.timestamp("us", tz="UTC")
+    old = engine.load_arrow(spec.layer, spec.model)
+    old_rows = old.to_pylist() if old is not None and "key_hash" in old.schema.names else []
+    if old_rows and "record_hash" not in old.schema.names:
+        for r in old_rows:
+            r["record_hash"] = record_hash(r, business)
+    counts = {"inserted": 0, "updated": 0, "unchanged": 0, "deleted": 0}
+    detect = load.change_detection == "record_hash"
+    if load.pattern == "append":
+        rows = [dict(r) for r in old_rows]
+        for r in output.to_pylist():
+            rows.append({**r, "key_hash": _key_hash(r, spec.key), "record_hash": record_hash(r, business),
+                         "created_ts": now, "updated_ts": now})
+        counts["inserted"] = output.num_rows
+    else:
+        by_key = {r["key_hash"]: r for r in old_rows}
+        produced: dict[str, dict[str, Any]] = {}
+        for r in output.to_pylist():
+            kh, rh = _key_hash(r, spec.key), record_hash(r, business)
+            prev = by_key.get(kh)
+            if prev is None:
+                produced[kh] = {**r, "key_hash": kh, "record_hash": rh, "created_ts": now, "updated_ts": now}
+                counts["inserted"] += 1
+            elif detect and prev.get("record_hash") == rh:
+                produced[kh] = {**r, "key_hash": kh, "record_hash": rh, "created_ts": prev["created_ts"],
+                                "updated_ts": prev["updated_ts"]}
+                counts["unchanged"] += 1
+            else:
+                produced[kh] = {**r, "key_hash": kh, "record_hash": rh, "created_ts": prev["created_ts"],
+                                "updated_ts": now}
+                counts["updated"] += 1
+        drop_missing = load.pattern == "full" or load.delete_missing
+        rows = []
+        for kh, prev in by_key.items():
+            if kh in produced:
+                continue
+            if drop_missing:
+                counts["deleted"] += 1
+            else:
+                rows.append(prev)
+        rows += list(produced.values())
+    fields = list(output.schema) + [pa.field("key_hash", pa.string()), pa.field("record_hash", pa.string()),
+                                    pa.field("created_ts", ts), pa.field("updated_ts", ts)]
+    schema = pa.schema(fields)
+    table = pa.Table.from_pylist([{f.name: r.get(f.name) for f in fields} for r in rows], schema=schema)
+    engine.replace_table(spec.layer, spec.model, table)
+    msg = (f"{load.pattern.capitalize()} into {spec.layer}.{spec.model}: {counts['inserted']} inserted, "
+           f"{counts['updated']} updated, {counts['unchanged']} unchanged, {counts['deleted']} removed; "
+           f"{table.num_rows} rows in the table.")
+    return {"status": "passed", "message": msg, "counts": counts}
 
 
 def model_data(settings: Settings, domain: str, model: str, limit: int = PREVIEW_ROWS,

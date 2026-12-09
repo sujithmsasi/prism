@@ -50,8 +50,10 @@ Local state, all gitignored: `landing/`, `warehouse/` (Iceberg tables, SQLite ca
    generated flow plus the split load.
 4. **CDC files** (D61, D97, D98). Qlik and AWS DMS change files are file objects with an op column and a CDC tool
    on the system method (`system_methods`, `catalog.cdc_tool`); flow 2 applies inserts, updates and deletes.
-5. **Models** (D50 to D54, D94). `ModelsPage.tsx`, `ModelDesigner.tsx` -> `model_spec`, `modelling` (preview and
-   run on DuckDB, or Spark), `model_agent` with `model_skills/`; `sample_data` seeds rows when an input has none.
+5. **Models** (D50 to D54, D94, D115). `ModelsPage.tsx`, `ModelDesigner.tsx` (Steps tab: `ModelSteps.tsx`) ->
+   `model_spec`, `modelling` (preview and run on DuckDB, or Spark; declared load with record hash and audit
+   before publish), `model_steps` (compiles typed steps to one WITH query, binds `:name` parameters),
+   `model_agent` with `model_skills/`; `sample_data` seeds rows when an input has none.
 6. **Publish to domain repo** (D86, D87, D90, D96, D113). Object page -> `domain_publish.preview` and
    `open_pull_request` -> `job_bundle` renders spec, job config pinned to LUMEN (`lumen_pins`), how a Lambda
    staging job starts (`job_start`: orchestrator by default, or file arrival with SNS alerts), CloudFormation,
@@ -79,7 +81,8 @@ Core (`prism/core/`):
   CloudFormation on top of the split load, simulated AppFlow output for Run now, the keys snapshot guard).
 - Running: `pipeline`, `staging`, `checks`, `rules`, `ledger`, `run_control`, `run_log`, `run_groups`,
   `run_group_spec`.
-- Models: `model_spec`, `modelling`, `model_agent`, `sample_data`.
+- Models: `model_spec`, `modelling`, `model_steps` (multi-step models: step compiler and parameters, D115),
+  `model_agent`, `sample_data`.
 - Publish: `domain_publish`, `job_bundle`, `github_client`, `domain_repos`, `repo_link`, `lumen_pins`,
   `job_start`, `domain_repo_files/prism_check.py` (copied into domain repos).
 - Assistant and data: `assistant`, `query`.

@@ -561,7 +561,7 @@ LUMEN does not orchestrate workflows: each node is an ordinary LUMEN job, and Co
 
 ## Steps
 
-1. **Multi-step model in PRISM**: `build.mode: steps`, the seven step types, `params`, `read`, `load` and `table`, the Steps tab with preview per step, local run with `merge` and local write-audit-publish, `sqlglot` for lineage and the dialect check.
+1. **Multi-step model in PRISM** (built, D115, apart from lineage and the sqlglot dialect check): `build.mode: steps`, the seven step types, `params`, `read`, `load` and `table`, the Steps tab with preview per step, local run with `merge` and local write-audit-publish, `sqlglot` for lineage and the dialect check.
 2. **Import existing job**: the `decompose_legacy_job` skill, mapping physical names to the catalog, the question list (including processed flags and audit tables), and the side-by-side comparison.
 3. **Model publish**: `prism-model/v1`, its Glue template and PR checks; LUMEN's model runner, step compiler and write-audit-publish (a LUMEN release).
 4. **Workflows in PRISM**: the workflow spec, the conditions language, `publish: at_end`, the Workflows page and editor, local workflow runs.

@@ -1276,12 +1276,13 @@ class SparkIcebergEngine(TableSchemas):
     def to_arrow(self, df) -> pa.Table:
         return df.toArrow()
 
-    def run_sql(self, sql: str, views: dict[str, Any]) -> pa.Table:
-        """Run a model's SELECT in Spark SQL over its inputs, registered as temporary views under their aliases."""
+    def run_sql(self, sql: str, views: dict[str, Any], params: dict[str, Any] | None = None) -> pa.Table:
+        """Run a model's SELECT in Spark SQL over its inputs, registered as temporary views under their aliases.
+        Parameters are written :name and bound by Spark (named arguments), never pasted into the text."""
         for alias, df in views.items():
             df.createOrReplaceTempView(alias)
         try:
-            return self.spark.sql(sql).toArrow()
+            return (self.spark.sql(sql, args=params) if params else self.spark.sql(sql)).toArrow()
         finally:
             for alias in views:
                 self.spark.catalog.dropTempView(alias)
