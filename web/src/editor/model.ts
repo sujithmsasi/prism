@@ -95,3 +95,8 @@ export function describeLoc(loc: string[]): string {
 export function blankToNull(value: string): string | null {
   return value.trim() === "" ? null : value;
 }
+
+/** Salesforce APIs whose Run now pulls records from the org and that track deletes themselves (D120). */
+export function pullsRecords(api: string | undefined | null): boolean {
+  return (api ?? "bulk_api") === "bulk_api" || api === "rest_api";
+}

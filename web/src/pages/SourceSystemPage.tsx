@@ -366,7 +366,7 @@ export function MethodsStrip({ domain, system, methods }: { domain: string; syst
               )}
               {!m.configured && <div>Objects use this method, but the system does not list it. Add it to give it settings.</div>}
               {m.configured && m.connector === "salesforce" && (
-                <div>AppFlow objects run here on simulated AppFlow output; Bulk API and Pub/Sub API objects are specified and published here.</div>
+                <div>Bulk API and REST API objects pull their records from the org on Run now; AppFlow objects run on simulated AppFlow output; Pub/Sub API objects are specified and published here.</div>
               )}
               {m.configured && m.connector !== "salesforce" && !RUNNABLE_CONNECTORS.includes(m.connector) && (
                 <div>Specified and published here; Run now is not available yet.</div>

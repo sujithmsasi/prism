@@ -400,7 +400,7 @@ export interface SpecSource {
   sobject?: string;
   flow_name?: string | null;
   channel?: string | null;
-  deletes?: "query_all" | "key_compare" | "none" | null; // bulk_api and appflow (D107, D110, D112)
+  deletes?: "query_all" | "key_compare" | "none" | null; // bulk_api, rest_api and appflow (D107, D110, D112, D120)
   appflow?: AppFlowOptions | null; // api appflow (D112)
 }
 

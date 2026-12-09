@@ -21,6 +21,7 @@ const TYPES: SourceType[] = [
     id: "salesforce", label: "Salesforce", connector: "salesforce", runs: false, hint: "SF",
     options: [
       { id: "bulk_api", label: "Bulk API", hint: "" },
+      { id: "rest_api", label: "REST API", hint: "" },
       { id: "appflow", label: "AppFlow", hint: "" },
       { id: "pubsub_api", label: "Pub/Sub API", hint: "" },
     ],
@@ -85,6 +86,19 @@ describe("Connection details form", () => {
       domain: "fin", system: "payment_events", object: "payment_event", source: { topic: "payments.v1", connector: "kafka" },
       columns: ["event_id", "amount"], key: [], sample_id: null,
     });
+  });
+
+  it("says Run now pulls records for Bulk API and REST API objects (D120)", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      new Response(JSON.stringify({ domain: "fin", owner: "o", source_systems: [], objects: [] })));
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <ConnectorOnboarding domain="fin" type={TYPES[5]} option="rest_api" />
+      </QueryClientProvider>,
+    );
+    await screen.findByText("Run now pulls the records from the org");
+    expect(screen.getByText(/with the REST API/)).toBeTruthy();
+    expect(screen.queryByText("Run not available yet")).toBeNull();
   });
 
   const mountAppflow = () => {
