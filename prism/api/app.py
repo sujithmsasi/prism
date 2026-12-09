@@ -12,7 +12,7 @@ from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.exception_handlers import http_exception_handler
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError
@@ -214,6 +214,12 @@ class SalesforceImport(BaseModel):
     publish: bool = False  # approve and publish each draft
 
 
+class SalesforceSignIn(BaseModel):
+    instance_url: str
+    client_id: str = ""  # blank: the consumer key in config salesforce.oauth.client_id
+    client_secret: str = ""  # only with another app's key, when that app requires its secret
+
+
 class ModelBody(BaseModel):
     spec: dict[str, Any]
     engine: str | None = None  # Verify on local (DuckDB, default) or spark (D66)
@@ -291,6 +297,50 @@ def _quiet(path: str) -> bool:
 async def _lifespan(app: FastAPI):
     app_log.attach_server_loggers()  # the web server set up its own loggers after create_app
     yield
+
+
+_PAGE = """<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>{title}</title>
+<style>body{{font-family:system-ui,sans-serif;background:#f5f6f8;color:#1f2933;display:flex;justify-content:center;
+padding-top:12vh;margin:0}}main{{background:#fff;border:1px solid #d8dde3;border-radius:10px;padding:28px 32px;
+max-width:440px}}h1{{font-size:18px;margin:0 0 10px}}p{{font-size:14px;line-height:1.5;margin:8px 0}}
+a.button{{display:inline-block;background:#0b6bcb;color:#fff;padding:8px 16px;border-radius:6px;text-decoration:none;
+font-size:14px;margin-top:10px}}.muted{{color:#66727f;font-size:12px}}</style></head><body><main>{body}</main>
+{script}</body></html>"""
+
+
+# The sign-in pages are never framed, cached or allowed to load anything but their own inline style and script.
+PAGE_HEADERS = {"Cache-Control": "no-store", "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer",
+                "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; "
+                                           "script-src 'unsafe-inline'; frame-ancestors 'none'"}
+
+
+def sign_in_page(result: dict[str, Any]) -> str:
+    """The page the Salesforce login window lands on: tells the PRISM tab and closes itself."""
+    import html
+
+    ok = result.get("status") == "done"
+    message = html.escape(str(result.get("message") or ""))
+    payload = json.dumps({"type": "prism-salesforce-sign-in", "state": result.get("state"),
+                          "status": result.get("status")}).replace("<", "\\u003c")
+    script = ("<script>try{if(window.opener){window.opener.postMessage(" + payload + ",window.location.origin);}"
+              "}catch(e){}" + ("setTimeout(function(){window.close();},1200);" if ok else "") + "</script>")
+    title = "Signed in to Salesforce" if ok else "Salesforce sign-in did not finish"
+    body = (f"<h1>{title}</h1><p>{message}</p>"
+            + ("<p class='muted'>This window closes by itself; you can also close it.</p>" if ok else
+               "<p class='muted'>Close this window and try again from PRISM.</p>"))
+    return _PAGE.format(title=title, body=body, script=script)
+
+
+def demo_login_page(allow_url: str) -> str:
+    """The demo org's stand-in for Salesforce's login and consent page (no real org, no password)."""
+    import html
+
+    body = ("<h1>Demo org: allow access</h1><p>This stands in for your org's Salesforce login page. In a real org "
+            "you sign in with your Salesforce user here and allow PRISM to access the org.</p>"
+            "<p><b>PRISM</b> asks to: access and manage your data (api), and perform requests at any time "
+            "(refresh_token).</p>"
+            f"<a class='button' href='{html.escape(allow_url, quote=True)}'>Allow as demo.user@example.com</a>")
+    return _PAGE.format(title="Demo org login", body=body, script="")
 
 
 def create_app(settings: Settings | None = None, web_dist: Path | None = None) -> FastAPI:
@@ -645,6 +695,44 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
     def import_salesforce_objects(domain: str, system: str, req: SalesforceImport) -> dict[str, Any]:
         return salesforce_call(salesforce_source.import_objects, domain, system,
                                [o.model_dump() for o in req.objects], publish=req.publish)
+
+    # Sign in with Salesforce (D111): the org's login window comes back to one fixed callback URL, which must be
+    # listed on the external client app, so the callback is not under a domain or system.
+
+    def _base_url(request: Request) -> str:
+        return str(request.base_url).rstrip("/")
+
+    @app.get(f"{sf}/sign-in")
+    def salesforce_sign_in_setup(request: Request, domain: str, system: str) -> dict[str, Any]:
+        return salesforce_call(salesforce_source.sign_in_setup, domain, system, _base_url(request))
+
+    @app.post(f"{sf}/sign-in")
+    def start_salesforce_sign_in(request: Request, domain: str, system: str, req: SalesforceSignIn) -> dict[str, Any]:
+        return salesforce_call(salesforce_source.start_sign_in, domain, system, req.instance_url, _base_url(request),
+                               req.client_id, req.client_secret, request=request)
+
+    @app.get("/api/salesforce/oauth/status/{state}")
+    def salesforce_sign_in_status(state: str) -> dict[str, Any]:
+        return salesforce_source.sign_in_status(state)
+
+    @app.get(salesforce_source.CALLBACK_PATH, response_class=HTMLResponse)
+    def salesforce_oauth_callback(request: Request, state: str = "", code: str = "", error: str = "",
+                                  error_description: str = "") -> HTMLResponse:
+        if not settings_store.is_local_client(request.client.host if request.client else None):
+            raise HTTPException(status_code=403, detail="Connections can only be changed from this machine")
+        result = salesforce_source.finish_sign_in(settings, state, code, error, error_description)
+        return HTMLResponse(sign_in_page(result), headers=PAGE_HEADERS)
+
+    @app.get(salesforce_source.DEMO_LOGIN_PATH, response_class=HTMLResponse)
+    def salesforce_demo_login(request: Request) -> HTMLResponse:
+        if not settings_store.is_local_client(request.client.host if request.client else None):
+            raise HTTPException(status_code=403, detail="Connections can only be changed from this machine")
+        query = dict(request.query_params)
+        try:
+            allow = salesforce_source.demo_authorize(query)
+        except salesforce_source.SalesforceSourceError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return HTMLResponse(demo_login_page(allow), headers=PAGE_HEADERS)
 
     def settings_call(request: Request, fn, *args, write: bool = True) -> dict[str, Any]:
         if write and not settings_store.is_local_client(request.client.host if request.client else None):

@@ -317,11 +317,12 @@ Design only. Full design in `docs/engine-choice-and-athena-steps.md`.
 
 Steps: 1 engine setting and EMR templates; 2 run group engines; 3 Athena steps on models; 4 JSON feeds; 5 the matching LUMEN releases.
 
-## Salesforce ingestion (D107, D110, D112)
+## Salesforce ingestion (D107, D110, D111, D112)
 
-Design, except the connection and object import (D110) and AppFlow (D112), which are built. Full design in `docs/salesforce-ingestion.md`.
+Design, except the connection and object import (D110), Sign in with Salesforce (D111) and AppFlow (D112), which are built. Full design in `docs/salesforce-ingestion.md`.
 
 - **Connection and object import (D110, built)**: the system's Connection and objects tab signs in with OAuth (client credentials or JWT bearer recommended; refresh token; username-password as a retiring fallback), lists the org's objects and drafts specs from each describe. The secret is one JSON document, in `.env` locally and in Secrets Manager in AWS, named by the job config. A demo org works with no network.
+- **Sign in with Salesforce (D111, built)**: the default flow; type the org URL, sign in on the org's login page in a window (web server flow with PKCE), and PRISM keeps the refresh token, encrypted in its own store with the key outside the repo. PRISM never writes to AWS: the deployment puts each environment's secret in Secrets Manager (designed; a connections stack per domain repository is the next slice). The runtime uses the refresh-token grant for REST and Bulk.
 
 - **Bulk API 2.0**: three LUMEN steps (submit, poll and download, load) on a `SystemModstamp` window with a small overlap, recorded in the control table at each status. Results are paged by locator into landing, the load is D97's split, and the window advances only after the load succeeds. First loads and catch-ups run as date slices.
 - **Deletes per object**: `query_all` (`IsDeleted`, 15-day Recycle Bin), `key_compare` (Id-only extract against current keys, with a guard) or `none`, offered from the object's describe.
@@ -357,4 +358,4 @@ Steps: 1 spec fields, describe-driven onboarding (done: D110), synthetic files a
 | LUMEN capabilities | Read from each release's `lumen-release.json`, bundled manifest offline (D90, `docs/lumen-capability-catalogue.md`); store S3 or CodeArtifact to confirm |
 | Complex master workflows | Multi-step models with write-audit-publish, workflows rendered for Control-M, launcher moved into LUMEN as `lumen-launch` (D94, D95, `docs/master-workflows.md`) |
 | Engine choice and Athena steps | Engine per object or run group as a runtime setting, one engine per run group, `compute: athena` steps with run-named scratch tables, declared JSON flatten (D103, `docs/engine-choice-and-athena-steps.md`) |
-| Salesforce ingestion | Bulk API windows in three steps with per-object deletes, Pub/Sub CDC on a Fargate subscriber with optional nightly reconcile, Control-M by default and Step Functions optional (D107, `docs/salesforce-ingestion.md`); objects imported from a live connection (D110); AppFlow flows generated and loaded (D112, `docs/salesforce-appflow.md`) |
+| Salesforce ingestion | Bulk API windows in three steps with per-object deletes, Pub/Sub CDC on a Fargate subscriber with optional nightly reconcile, Control-M by default and Step Functions optional (D107, `docs/salesforce-ingestion.md`); objects imported from a live connection (D110); Sign in with Salesforce and encrypted secrets (D111); AppFlow flows generated and loaded (D112, `docs/salesforce-appflow.md`) |
