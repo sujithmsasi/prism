@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { SalesforceConnection, SalesforceFlow, SalesforceObject } from "../api";
-import { SalesforceTab, emptySfForm, filterSfObjects, sfMissing, sfPayload } from "./SalesforceSource";
+import { SalesforceTab, emptySfForm, filterSfObjects, isSignIn, sfMissing, sfPayload } from "./SalesforceSource";
 
 afterEach(() => {
   cleanup();
@@ -13,7 +13,7 @@ afterEach(() => {
 const FLOWS: SalesforceFlow[] = [
   { id: "client_credentials", label: "Client credentials", recommended: true, needs: ["instance_url", "client_id", "client_secret"], hint: "Server to server." },
   { id: "jwt_bearer", label: "JWT bearer (certificate)", recommended: true, needs: ["instance_url", "client_id", "username", "private_key"], hint: "Certificate." },
-  { id: "refresh_token", label: "Refresh token", recommended: false, needs: ["instance_url", "client_id", "refresh_token"], hint: "Web server flow." },
+  { id: "refresh_token", label: "Sign in with Salesforce (browser)", recommended: true, sign_in: true, needs: ["instance_url", "client_id", "refresh_token"], hint: "Sign in in the window that opens." },
   {
     id: "password", label: "Username and password (retiring)", recommended: false, needs: ["instance_url", "client_id", "client_secret", "username", "password"],
     hint: "Salesforce retires this flow for connected apps on 2027-02-20.", retires: "2027-02-20",
@@ -44,12 +44,20 @@ const OBJECTS = [
 
 describe("salesforce form helpers", () => {
   it("lists what each flow still needs, counting saved values while the URL is unchanged", () => {
-    expect(sfMissing(emptySfForm(null), FLOWS, null)).toEqual(["instance URL", "consumer key", "consumer secret"]);
+    expect(emptySfForm(null).flow).toBe("refresh_token"); // Sign in with Salesforce first (D111)
+    expect(sfMissing(emptySfForm(null), FLOWS, null)).toEqual(["instance URL"]);
+    expect(sfMissing({ flow: "refresh_token", instance_url: "https://x.my.salesforce.com" }, FLOWS, null)).toEqual([]);
+    expect(sfMissing({ flow: "client_credentials", instance_url: "" }, FLOWS, null)).toEqual(["instance URL", "consumer key", "consumer secret"]);
     expect(sfMissing({ flow: "jwt_bearer", instance_url: "https://x.my.salesforce.com" }, FLOWS, null)).toEqual(["consumer key", "username", "private key"]);
     const saved = conn(true);
     expect(sfMissing(emptySfForm(saved), FLOWS, saved)).toEqual([]);
     expect(sfMissing({ flow: "client_credentials", instance_url: "https://other.my.salesforce.com" }, FLOWS, saved)).toEqual(["consumer key", "consumer secret"]);
     expect(sfMissing({ flow: "password", instance_url: "" }, FLOWS, saved)).toEqual(["username", "password"]);
+  });
+  it("signs in through the window unless a refresh token is pasted", () => {
+    expect(isSignIn({ flow: "refresh_token", instance_url: "https://x" })).toBe(true);
+    expect(isSignIn({ flow: "refresh_token", instance_url: "https://x", refresh_token: "5Aep" })).toBe(false);
+    expect(isSignIn({ flow: "client_credentials" })).toBe(false);
   });
   it("sends only the fields typed in, so blanks keep saved secrets", () => {
     expect(sfPayload({ flow: "client_credentials", instance_url: " ", client_id: "abc", client_secret: "" })).toEqual({ flow: "client_credentials", client_id: "abc" });
@@ -71,6 +79,11 @@ function mockApi(configured: boolean) {
     if (url.endsWith("/salesforce/connection/test")) return new Response(JSON.stringify({ ok: true, message: "Signed in with client credentials: 7 queryable objects (API v68.0)", objects: 7, warning: null }));
     if (url.endsWith("/salesforce/objects"))
       return new Response(JSON.stringify({ system: "crm", instance_url: "https://example.my.salesforce.com", api_version: "68.0", is_demo: false, objects: OBJECTS }));
+    if (url.endsWith("/salesforce/sign-in") && (init?.method ?? "GET") === "GET")
+      return new Response(JSON.stringify({ configured: true, client_id: "…ab12", callback_url: "http://localhost:8000/api/salesforce/oauth/callback", scope: "api refresh_token" }));
+    if (url.endsWith("/salesforce/sign-in"))
+      return new Response(JSON.stringify({ state: "st1", authorize_url: "https://example.my.salesforce.com/services/oauth2/authorize?state=st1", callback_url: "x", expires_in: 600 }));
+    if (url.includes("/api/salesforce/oauth/status/st1")) return new Response(JSON.stringify({ status: "done", message: "Signed in as ana@example.com", username: "ana@example.com" }));
     if (url.endsWith("/salesforce/import"))
       return new Response(JSON.stringify({ results: [{ name: "Invoice__c", api: "pubsub_api", status: "drafted", object: "invoice", draft_id: "x", message: "drafted" }] }));
     return new Response("{}");
@@ -93,7 +106,8 @@ describe("SalesforceTab", () => {
     renderTab();
     expect(await screen.findByText("No connection yet")).toBeTruthy();
     expect(await screen.findByRole("button", { name: /Use the demo org/ })).toBeTruthy();
-    expect(screen.getByText(/Still needed: instance URL, consumer key, consumer secret/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Sign in with Salesforce/ })).toBeTruthy();
+    expect(screen.getByText(/Still needed: instance URL/)).toBeTruthy();
     fireEvent.change(screen.getByLabelText("Sign-in flow"), { target: { value: "password" } });
     expect(screen.getByText(/retires this flow for connected apps on 2027-02-20/)).toBeTruthy();
     expect(screen.getByLabelText(/Security token/)).toBeTruthy();
@@ -106,6 +120,25 @@ describe("SalesforceTab", () => {
     expect(calls.find((c) => c.method === "PUT")?.body).toEqual({
       details: { flow: "client_credentials", instance_url: "https://example.my.salesforce.com", client_id: "key", client_secret: "secret" },
     });
+  });
+
+  it("signs in with Salesforce in a window and saves nothing from the browser", async () => {
+    const calls = mockApi(false);
+    const popup = { location: { href: "" }, close: vi.fn() };
+    const open = vi.spyOn(window, "open").mockReturnValue(popup as unknown as Window);
+    renderTab();
+    expect(await screen.findByText(/callback URL must include/)).toBeTruthy();
+    expect(screen.getByText("http://localhost:8000/api/salesforce/oauth/callback")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Instance URL"), { target: { value: "https://example.my.salesforce.com" } });
+    fireEvent.click(screen.getByRole("button", { name: /Sign in with Salesforce/ }));
+    expect(open).toHaveBeenCalled();
+    expect(await screen.findByText(/Finish signing in to Salesforce/)).toBeTruthy();
+    await waitFor(() => expect(popup.location.href).toContain("/services/oauth2/authorize"));
+    const start = calls.find((c) => c.method === "POST" && c.url.endsWith("/salesforce/sign-in"));
+    expect(start?.body).toEqual({ instance_url: "https://example.my.salesforce.com" });
+    window.dispatchEvent(new MessageEvent("message", { origin: window.location.origin, data: { type: "prism-salesforce-sign-in", state: "st1", status: "done" } }));
+    await waitFor(() => expect(calls.some((c) => c.url.endsWith("/salesforce/connection/test"))).toBe(true));
+    expect(calls.some((c) => c.method === "PUT")).toBe(false); // the server saved the refresh token, not the page
   });
 
   it("lists objects, marks imported ones and imports with the chosen API", async () => {

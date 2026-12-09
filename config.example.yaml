@@ -29,8 +29,12 @@ spark:                                   # the Spark engine (pip install -e ".[s
 jdbc:                                    # database extracts (D69): large tables stream in chunks, never all in memory
   chunk_rows: 100000                     # rows per landing file part; a bigger table loads as several parts in one run
   profile_rows: 1000                     # rows read to profile a table at import (the database limits the query)
-salesforce:                              # Salesforce connections (D110): the sign-in itself lives in .env, never here
+salesforce:                              # Salesforce connections (D110): the sign-in itself is kept encrypted by PRISM (D111), never here
   api_version: "68.0"                    # REST API version for listing and describing objects, and in every job config
+  oauth:                                 # Sign in with Salesforce (D111): the org's one external client app for PRISM
+    client_id: ""                        # its consumer key (not a secret); blank: enter it on the form under Advanced
+    # client_secret_env: PRISM_SALESFORCE_CONSUMER_SECRET  # env var with its consumer secret, only if the app requires it
+    # redirect_uri: http://localhost:8000/api/salesforce/oauth/callback  # when the app's callback URL is not this app's
 llm:                                     # the Settings page saves changes to settings.local.yaml (gitignored), which wins over this file
   provider: anthropic                    # anthropic | bedrock
   model_id: claude-opus-5-5              # bedrock: anthropic.claude-opus-5-5

@@ -14,8 +14,11 @@ Flows, in the order PRISM recommends them:
   when the old one is refused.
 - jwt_bearer: a certificate on the external client app, a private key here, and the integration user's username.
   Each token request signs a fresh, three-minute assertion, so there is no refresh token to keep either.
-- refresh_token: a refresh token issued once through the web server flow, for orgs that allow only user-consented
-  apps. Exchanged for an access token whenever one is needed.
+- refresh_token: "Sign in with Salesforce". PRISM opens the org's login page (the OAuth 2.0 web server flow with
+  PKCE, D111), the person signs in and allows access, and the refresh token Salesforce returns is saved. It is
+  exchanged for an access token whenever one is needed, here and in the runtime. Only the instance URL is typed;
+  the consumer key of the org's one external client app for PRISM comes from config. A refresh token issued
+  elsewhere can still be pasted.
 - password: username, password and security token. Salesforce retires this flow for connected apps on
   2027-02-20, it is off by default in newer orgs, and external client apps do not offer it, so it is a fallback
   for an existing connected app only.
@@ -50,10 +53,10 @@ FLOWS: list[dict[str, Any]] = [
      "needs": ["instance_url", "client_id", "username", "private_key"],
      "hint": "The app holds a certificate; PRISM signs a short-lived assertion with the private key for the "
              "integration user."},
-    {"id": "refresh_token", "label": "Refresh token", "recommended": False,
+    {"id": "refresh_token", "label": "Sign in with Salesforce (browser)", "recommended": True, "sign_in": True,
      "needs": ["instance_url", "client_id", "refresh_token"],
-     "hint": "A refresh token issued once through the web server flow, for orgs that allow only user-consented "
-             "apps."},
+     "hint": "Enter the instance URL and sign in to Salesforce in the window that opens; PRISM keeps the refresh "
+             "token it gets back. Needs the org's external client app for PRISM (its consumer key is in config)."},
     {"id": "password", "label": "Username and password (retiring)", "recommended": False,
      "needs": ["instance_url", "client_id", "client_secret", "username", "password"],
      "hint": f"Salesforce retires this flow for connected apps on {PASSWORD_FLOW_RETIRES}; newer orgs block it and "
@@ -63,6 +66,10 @@ FLOWS: list[dict[str, Any]] = [
 FLOW_IDS = tuple(f["id"] for f in FLOWS)
 SECRET_FIELDS = ("client_secret", "password", "security_token", "refresh_token", "private_key")
 DEMO_HOST = "mock://demo-org"
+
+
+AUTHORIZE_PATH = "/services/oauth2/authorize"
+DEFAULT_SCOPE = "api refresh_token"
 
 
 class SalesforceAuthError(RuntimeError):
@@ -188,6 +195,34 @@ def token_request(creds: Credentials, now: float | None = None) -> tuple[str, di
                  "username": creds.username, "password": creds.password + creds.security_token}
 
 
+def pkce_pair() -> tuple[str, str]:
+    """A PKCE code verifier and its S256 challenge (RFC 7636): 43 to 128 URL-safe characters, then SHA-256."""
+    import hashlib
+    import secrets
+
+    verifier = secrets.token_urlsafe(64)[:96]
+    return verifier, _b64(hashlib.sha256(verifier.encode("ascii")).digest())
+
+
+def authorize_url(instance_url: str, client_id: str, redirect_uri: str, state: str, code_challenge: str,
+                  scope: str = DEFAULT_SCOPE) -> str:
+    """The org's login and consent page for the web server flow with PKCE (D111)."""
+    query = {"response_type": "code", "client_id": client_id, "redirect_uri": redirect_uri, "state": state,
+             "code_challenge": code_challenge, "code_challenge_method": "S256", "scope": scope,
+             "prompt": "login consent"}
+    return f"{instance_url.rstrip('/')}{AUTHORIZE_PATH}?{urllib.parse.urlencode(query)}"
+
+
+def code_request(instance_url: str, client_id: str, code: str, redirect_uri: str, code_verifier: str,
+                 client_secret: str = "") -> tuple[str, dict[str, str]]:
+    """The token endpoint URL and form fields that exchange an authorization code for tokens."""
+    form = {"grant_type": "authorization_code", "code": code, "client_id": client_id, "redirect_uri": redirect_uri,
+            "code_verifier": code_verifier}
+    if client_secret:
+        form["client_secret"] = client_secret
+    return instance_url.rstrip("/") + TOKEN_PATH, form
+
+
 def _b64(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
 
@@ -205,14 +240,13 @@ def private_key_pem(creds: Credentials) -> bytes:
 def jwt_assertion(creds: Credentials, now: float | None = None) -> str:
     """A signed RS256 assertion: iss = consumer key, sub = username, aud = login or test URL, exp = now + 3 min.
 
-    Signing needs the optional `cryptography` package, the `salesforce-jwt` extra (imported only here, so other
-    flows need nothing extra)."""
+    Signing uses `cryptography`, a core dependency since D111 (it also encrypts stored secrets)."""
     try:
         from cryptography.hazmat.primitives import hashes, serialization
         from cryptography.hazmat.primitives.asymmetric import padding
     except ImportError as exc:
-        raise SalesforceAuthError("the JWT bearer flow needs the optional cryptography package: "
-                                  "pip install -e \".[salesforce-jwt]\", or use client credentials") from exc
+        raise SalesforceAuthError("the JWT bearer flow needs the cryptography package: reinstall PRISM "
+                                  "(pip install -e .), or use another sign-in") from exc
     audience = creds.audience or (SANDBOX_AUDIENCE if creds.sandbox else PRODUCTION_AUDIENCE)
     issued = int(now or time.time())
     header = {"alg": "RS256", "typ": "JWT"}
@@ -231,6 +265,12 @@ ERROR_HINTS = {
     "invalid_client": "the consumer secret is wrong, or this flow is not enabled on the app",
     "unsupported_grant_type": "this flow is not enabled on the app or in the org",
     "invalid_grant": "the org refused the sign-in",
+    "redirect_uri_mismatch": "the callback URL is not on the external client app: add the exact callback URL shown "
+                             "on the form to the app's OAuth settings",
+    "access_denied": "access was not allowed in the Salesforce window",
+    "OAUTH_APP_BLOCKED": "the app is blocked in this org: ask the Salesforce admin to unblock it",
+    "OAUTH_APP_ACCESS_DENIED": "your user is not allowed to use this app: ask the Salesforce admin to add your "
+                               "profile or permission set to it",
 }
 
 
@@ -244,6 +284,9 @@ def explain(error: str, description: str, flow: str) -> str:
     elif flow == "client_credentials" and error in ("invalid_grant", "invalid_request"):
         text += ". Check that Client Credentials Flow is enabled on the app with a Run As user, and that the URL is "
         text += "the org's My Domain URL"
+    elif flow == "refresh_token" and error == "invalid_grant":
+        text += (". The refresh token was revoked or expired: sign in again. Set the app's refresh token policy to "
+                 "'valid until revoked' so it does not lapse after an idle period")
     elif flow == "jwt_bearer" and error == "invalid_grant":
         text += (". Check that the certificate on the app matches the private key, the user is pre-authorized for "
                  "the app (admin approved), and the audience is login or test to match the org")

@@ -1,7 +1,7 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { CheckCircle2, Cloud, Download, KeyRound, Plug, Plus, RefreshCw, Search, Send, TriangleAlert, XCircle } from "lucide-react";
-import { api, type SalesforceConnection, type SalesforceDetails, type SalesforceFlow, type SalesforceImportResult, type SalesforceObject } from "@/api";
+import { CheckCircle2, Cloud, Download, ExternalLink, KeyRound, LogIn, Plug, Plus, RefreshCw, Search, Send, TriangleAlert, XCircle } from "lucide-react";
+import { api, type SalesforceConnection, type SalesforceDetails, type SalesforceFlow, type SalesforceImportResult, type SalesforceObject, type SalesforceSignInStatus } from "@/api";
 import { Callout, EmptyState, ErrorState, Mono } from "@/components/page";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -28,7 +28,7 @@ const LABELS: Record<string, string> = {
 
 export function emptySfForm(c: SalesforceConnection | null): SfForm {
   const d = c?.details;
-  return { flow: d?.flow ?? "client_credentials", instance_url: d && !c?.is_demo ? d.instance_url : "", api_version: d?.api_version ?? "" };
+  return { flow: d?.flow ?? "refresh_token", instance_url: d && !c?.is_demo ? d.instance_url : "", api_version: d?.api_version ?? "" };
 }
 
 /** Is this field already saved, so a blank keeps it? Only while the instance URL is unchanged. */
@@ -46,12 +46,20 @@ function saved(c: SalesforceConnection | null, form: SfForm, field: string): boo
 export function sfMissing(form: SfForm, flows: SalesforceFlow[], c: SalesforceConnection | null): string[] {
   const flow = flows.find((f) => f.id === form.flow);
   if (!flow) return ["sign-in flow"];
+  // Sign in with Salesforce needs only the URL: the consumer key comes from config and the refresh token from the
+  // login window. A pasted refresh token is checked by the server.
+  if (isSignIn(form)) return form.instance_url?.trim() ? [] : ["instance URL"];
   return flow.needs
     .filter((n) => {
       const value = n === "private_key" ? form.private_key || form.private_key_file : form[n as keyof SfForm];
       return !(value && String(value).trim()) && !saved(c, form, n);
     })
     .map((n) => LABELS[n] ?? n.replace(/_/g, " "));
+}
+
+/** Sign in with Salesforce in a login window: the refresh_token flow with no refresh token pasted (D111). */
+export function isSignIn(form: SfForm): boolean {
+  return form.flow === "refresh_token" && !form.refresh_token?.trim();
 }
 
 /** Only the fields typed in, so blanks keep the saved values on the server. */
@@ -99,19 +107,36 @@ function SfFields({ form, onChange, c, flows }: { form: SfForm; onChange: (f: Sf
         </NativeSelect>
         {flow && <p className={`text-xs ${flow.retires ? "text-warning" : "text-muted-foreground"}`}>{flow.hint}</p>}
       </div>
+      {form.flow === "refresh_token" ? (
+        <div className="space-y-3">
+          <div className="grid gap-3 md:grid-cols-2">
+            {field("instance_url", "Instance URL", {
+              placeholder: "https://example.my.salesforce.com",
+              hint: "The org's My Domain URL, or https://login.salesforce.com (https://test.salesforce.com for a sandbox). Type mock://demo-org to try it without an org.",
+            })}
+          </div>
+          <details className="rounded-md border px-3 py-2 text-sm" open={!!(form.client_id || form.client_secret || form.refresh_token)}>
+            <summary className="cursor-pointer text-muted-foreground">Advanced: another app, or paste a refresh token</summary>
+            <div className="mt-3 grid gap-3 md:grid-cols-2">
+              {field("client_id", "Consumer key", { optional: true, placeholder: "Blank: the key in config", hint: "Only when this org's app for PRISM is not the one in config." })}
+              {field("client_secret", "Consumer secret", { optional: true, hint: "With the consumer key above, only when that app requires its secret." })}
+              {field("refresh_token", "Refresh token", { optional: true, hint: "Paste one issued elsewhere instead of signing in." })}
+            </div>
+          </details>
+        </div>
+      ) : (
       <div className="grid gap-3 md:grid-cols-2">
         {field("instance_url", "Instance URL", {
           placeholder: "https://example.my.salesforce.com",
           hint: "The org's My Domain URL (a sandbox has .sandbox. in it). Token requests go to <URL>/services/oauth2/token.",
         })}
         {field("client_id", "Consumer key", { placeholder: "From the external client app", hint: "The app's OAuth client id." })}
-        {(needs.has("client_secret") || form.flow === "refresh_token") &&
-          field("client_secret", "Consumer secret", { optional: form.flow === "refresh_token" })}
+        {needs.has("client_secret") && field("client_secret", "Consumer secret")}
         {needs.has("username") && field("username", "Username", { placeholder: "integration user", hint: "The integration user the app signs in as." })}
         {needs.has("password") && field("password", "Password")}
         {form.flow === "password" && field("security_token", "Security token", { optional: true, hint: "Appended to the password when the org asks for it." })}
-        {needs.has("refresh_token") && field("refresh_token", "Refresh token", { hint: "Issued once through the web server flow." })}
       </div>
+      )}
       {needs.has("private_key") && (
         <div className="grid gap-3 md:grid-cols-2">
           <div className="space-y-1">
@@ -139,6 +164,64 @@ function SfFields({ form, onChange, c, flows }: { form: SfForm; onChange: (f: Sf
   );
 }
 
+type SignIn = { status: "idle" | "waiting" | "done" | "failed"; message?: string | null; url?: string; blocked?: boolean };
+
+/** Sign in with Salesforce (D111): open the org's login page in a window, then wait for the callback page to post
+ * back (or for the status poll to see it finish). The window is opened before the request so pop-up blockers allow it. */
+export function useSalesforceSignIn(domain: string, system: string, onDone: () => void) {
+  const [state, setState] = useState<SignIn>({ status: "idle" });
+  const cleanup = useRef<() => void>(() => {});
+  useEffect(() => () => cleanup.current(), []);
+
+  const finish = (r: SalesforceSignInStatus) => {
+    if (r.status === "pending") return;
+    cleanup.current();
+    setState({ status: r.status === "done" ? "done" : "failed", message: r.message });
+    if (r.status === "done") onDone();
+  };
+
+  const start = async (instance_url: string, client_id?: string, client_secret?: string) => {
+    cleanup.current();
+    const popup = window.open("", "prism-salesforce-sign-in", "popup,width=520,height=720");
+    setState({ status: "waiting" });
+    let s;
+    try {
+      s = await api.startSalesforceSignIn(domain, system, {
+        instance_url: instance_url.trim(),
+        client_id: client_id?.trim() || undefined,
+        client_secret: client_secret?.trim() || undefined,
+      });
+    } catch (e) {
+      popup?.close();
+      setState({ status: "failed", message: errText(e) });
+      return;
+    }
+    if (popup) popup.location.href = s.authorize_url;
+    setState({ status: "waiting", url: s.authorize_url, blocked: !popup });
+    const state = s.state;
+    const onMessage = (e: MessageEvent) => {
+      if (e.origin === window.location.origin && e.data?.type === "prism-salesforce-sign-in" && e.data.state === state) {
+        api.salesforceSignInStatus(state).then(finish, () => {});
+      }
+    };
+    window.addEventListener("message", onMessage);
+    const timer = window.setInterval(() => {
+      api.salesforceSignInStatus(state).then(finish, () => {});
+    }, 1500);
+    cleanup.current = () => {
+      window.removeEventListener("message", onMessage);
+      window.clearInterval(timer);
+      cleanup.current = () => {};
+    };
+  };
+
+  const cancel = () => {
+    cleanup.current();
+    setState({ status: "idle" });
+  };
+  return { state, start, cancel };
+}
+
 export function SalesforceConnectionCard({ domain, system }: { domain: string; system: string }) {
   const qc = useQueryClient();
   const key = ["domain", domain, "system", system, "salesforce", "connection"];
@@ -152,6 +235,14 @@ export function SalesforceConnectionCard({ domain, system }: { domain: string; s
   };
   const save = useMutation({ mutationFn: (f: SfForm) => api.saveSalesforceConnection(domain, system, sfPayload(f)), onSuccess: done });
   const demo = useMutation({ mutationFn: () => api.useSalesforceDemo(domain, system), onSuccess: done });
+  const signIn = useSalesforceSignIn(domain, system, done);
+  const draft = form ?? (conn.data && !conn.data.configured ? emptySfForm(null) : null);
+  const signingIn = !!draft && isSignIn(draft);
+  const setup = useQuery({
+    queryKey: [...key, "sign-in"],
+    queryFn: () => api.salesforceSignInSetup(domain, system),
+    enabled: !!conn.data && signingIn,
+  });
 
   if (conn.error) return <ErrorState error={conn.error} />;
   if (!conn.data) return <Skeleton className="h-40" />;
@@ -169,8 +260,9 @@ export function SalesforceConnectionCard({ domain, system }: { domain: string; s
             {c.is_demo && <Badge tone="info">Demo org</Badge>}
           </CardTitle>
           <CardDescription>
-            Saved to <Mono className="text-xs">.env</Mono> as <Mono className="text-xs">{c.connection_ref}</Mono>; in AWS the Secrets Manager secret of the same name
-            holds the same JSON. Specs and job configs only name it, and secrets are never shown again.
+            Kept encrypted in PRISM as <Mono className="text-xs">{c.connection_ref}</Mono>, with the key outside the repo
+            {c.key_location ? <> (<Mono className="text-xs">{c.key_location}</Mono>)</> : null}. In AWS the deployment puts the same JSON in the
+            Secrets Manager secret of the same name; PRISM never writes to AWS. Specs and job configs only name it, and secrets are never shown again.
           </CardDescription>
         </div>
         <div className="flex shrink-0 flex-wrap justify-end gap-2">
@@ -207,7 +299,7 @@ export function SalesforceConnectionCard({ domain, system }: { domain: string; s
             </span>
             <span>
               <span className="text-muted-foreground">From </span>
-              <Mono>{c.source === "env" ? `environment variable ${c.connection_ref}` : ".env file"}</Mono>
+              <Mono>{c.source === "store" ? "PRISM's encrypted store" : c.source === "env" ? `environment variable ${c.connection_ref}` : ".env file"}</Mono>
             </span>
           </div>
         )}
@@ -215,18 +307,57 @@ export function SalesforceConnectionCard({ domain, system }: { domain: string; s
         {editing && (
           <div className="space-y-3 rounded-lg border p-3">
             <SfFields form={editing} onChange={(f) => { setForm(f); test.reset(); }} c={c} flows={c.flows} />
+            {isSignIn(editing) && setup.data && editing.instance_url?.trim() !== c.demo_url && (
+              <Callout
+                tone={setup.data.configured ? "info" : "warn"}
+                icon={setup.data.configured ? <LogIn /> : <TriangleAlert />}
+                title={setup.data.configured ? `Signs in with the org's app for PRISM (consumer key ${setup.data.client_id})` : "No consumer key in config yet"}
+              >
+                {!setup.data.configured && (
+                  <>A Salesforce admin creates one external client app for PRISM in the org. Put its consumer key in <Mono className="text-xs">config.yaml</Mono> as{" "}
+                    <Mono className="text-xs">salesforce.oauth.client_id</Mono>, or enter it under Advanced. </>
+                )}
+                The app's callback URL must include <Mono className="text-xs">{setup.data.callback_url}</Mono>
+              </Callout>
+            )}
+            {signIn.state.status === "waiting" && (
+              <Callout tone="info" icon={<LogIn />} title="Finish signing in to Salesforce in the window that opened">
+                This page updates when you are done.{" "}
+                {signIn.state.url && (
+                  <a className="inline-flex items-center gap-1 text-primary underline" href={signIn.state.url} target="prism-salesforce-sign-in" rel="opener">
+                    {signIn.state.blocked ? "The window was blocked: open the login page" : "Open the login page again"} <ExternalLink className="size-3" />
+                  </a>
+                )}
+              </Callout>
+            )}
+            {signIn.state.status === "failed" && <Callout tone="bad" icon={<XCircle />} title={signIn.state.message ?? "The sign-in did not finish"} />}
             <div className="flex flex-wrap items-center gap-2 border-t pt-3">
-              <Button variant="outline" onClick={() => test.mutate(sfPayload(editing))} disabled={todo.length > 0 || test.isPending}>
-                Test
-              </Button>
-              <Button onClick={() => save.mutate(editing)} disabled={todo.length > 0 || save.isPending}>
-                Save connection
-              </Button>
+              {isSignIn(editing) ? (
+                <>
+                  <Button onClick={() => signIn.start(editing.instance_url ?? "", editing.client_id, editing.client_secret)} disabled={todo.length > 0 || signIn.state.status === "waiting"}>
+                    <LogIn /> Sign in with Salesforce
+                  </Button>
+                  {signIn.state.status === "waiting" && (
+                    <Button variant="ghost" onClick={signIn.cancel}>
+                      Stop waiting
+                    </Button>
+                  )}
+                </>
+              ) : (
+                <>
+                  <Button variant="outline" onClick={() => test.mutate(sfPayload(editing))} disabled={todo.length > 0 || test.isPending}>
+                    Test
+                  </Button>
+                  <Button onClick={() => save.mutate(editing)} disabled={todo.length > 0 || save.isPending}>
+                    Save connection
+                  </Button>
+                </>
+              )}
               <Button variant="outline" onClick={() => demo.mutate()} disabled={demo.isPending}>
                 <Cloud /> Use the demo org
               </Button>
               {form && c.configured && (
-                <Button variant="ghost" onClick={() => setForm(null)}>
+                <Button variant="ghost" onClick={() => { signIn.cancel(); setForm(null); }}>
                   Cancel
                 </Button>
               )}

@@ -1,7 +1,8 @@
 """A stand-in Salesforce org for the demo and the tests (D110): no network, no real org.
 
 It answers the same endpoints the client calls, with the same shapes Salesforce returns: the OAuth token endpoint
-for every flow PRISM supports, the API version list, describeGlobal, describe, /limits/recordCount and
+for every flow PRISM supports (including the authorization code exchange with PKCE behind Sign in with
+Salesforce, whose login page `authorize` stands in for), the identity URL, the API version list, describeGlobal, describe, /limits/recordCount and
 `SELECT COUNT()`. Its objects cover the cases onboarding must handle: standard and custom objects with
 `IsDeleted` and `SystemModstamp`, a field history object with neither, a share object, change event entities,
 compound address fields and a base64 field that the Bulk API cannot query.
@@ -13,7 +14,9 @@ build their own `MockOrg` to check credentials, block the password flow or expir
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
+import secrets
 import time
 import urllib.parse
 from typing import Any
@@ -133,8 +136,25 @@ class MockOrg:
         self.expires_in = expires_in
         self.instance = instance
         self._tokens: dict[str, int] = {}  # access token -> calls left (-1: no limit)
+        self._codes: dict[str, dict[str, str]] = {}  # authorization code -> client, redirect, challenge, user
+        self._issued_refresh: set[str] = set()
+        self._users: dict[str, str] = {}  # access token -> username, for the identity URL
         self.calls: list[tuple[str, str]] = []  # (method, path) of every call, for tests
         self.issued = 0
+
+    # Login page (web server flow, D111) ----------------------------------------------------------------------
+
+    def authorize(self, client_id: str, redirect_uri: str, code_challenge: str,
+                  username: str = "demo.user@example.com") -> str:
+        """What the org's login and consent page does when the person allows access: issue a one-time code."""
+        if not client_id or (self.client_id is not None and client_id != self.client_id):
+            raise ValueError("client identifier invalid")
+        if not redirect_uri or not code_challenge:
+            raise ValueError("redirect_uri and code_challenge are required")
+        code = "aPrxmock" + secrets.token_urlsafe(16)
+        self._codes[code] = {"client_id": client_id, "redirect_uri": redirect_uri, "challenge": code_challenge,
+                             "username": username}
+        return code
 
     # Transport -------------------------------------------------------------------------------------------------
 
@@ -155,6 +175,9 @@ class MockOrg:
                                      "message": "Session expired or invalid"}]).encode()
         if left > 0:
             self._tokens[token] = left - 1
+        if path.startswith("/id/"):  # the identity URL from the token response
+            return 200, json.dumps({"username": self._users.get(token, "integration.user@example.com"),
+                                    "organization_id": "00Dmock", "user_id": "005mock"}).encode()
         return self._api(path, query)
 
     # Endpoints ---------------------------------------------------------------------------------------------------
@@ -187,10 +210,13 @@ class MockOrg:
                 denied = self._deny("invalid_grant", "audience is invalid")
             elif int(claims.get("exp", 0)) < time.time():
                 denied = self._deny("invalid_grant", "expired authorization code")
+        elif grant == "authorization_code":
+            return self._code_grant(form)
         elif grant == "refresh_token":
             denied = self._ok_client(form, secret=False)
             rt = form.get("refresh_token", "")
-            if not denied and (not rt or (self.refresh_token is not None and rt != self.refresh_token)):
+            if not denied and (not rt or (self.refresh_token is not None and rt != self.refresh_token
+                                          and rt not in self._issued_refresh)):
                 denied = self._deny("invalid_grant", "expired access/refresh token")
         elif grant == "password":
             if self.password_flow_blocked:
@@ -204,15 +230,38 @@ class MockOrg:
             return self._deny("unsupported_grant_type", "grant type not supported")
         if denied:
             return denied
+        return 200, json.dumps(self._issue()).encode()
+
+    def _code_grant(self, form: dict[str, str]) -> tuple[int, bytes]:
+        pending = self._codes.pop(form.get("code", ""), None)  # a code works once
+        if pending is None:
+            return self._deny("invalid_grant", "invalid authorization code")
+        if form.get("client_id") != pending["client_id"]:
+            return self._deny("invalid_client_id", "client identifier invalid")
+        if form.get("redirect_uri") != pending["redirect_uri"]:
+            return self._deny("redirect_uri_mismatch", "redirect_uri must match configuration")
+        verifier = form.get("code_verifier", "")
+        challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode("ascii")).digest()).rstrip(b"=")
+        if not verifier or challenge.decode("ascii") != pending["challenge"]:
+            return self._deny("invalid_grant", "invalid code verifier")
+        body = self._issue(username=pending["username"])
+        body["refresh_token"] = f"5Aepmock.demo-refresh-{self.issued:04d}"
+        self._issued_refresh.add(body["refresh_token"])
+        body["scope"] = "api refresh_token"
+        return 200, json.dumps(body).encode()
+
+    def _issue(self, username: str = "") -> dict[str, Any]:
         self.issued += 1
         token = f"00Dmock!demo-access-{self.issued:04d}"
         self._tokens[token] = self.token_uses or -1
+        if username:
+            self._users[token] = username
         body: dict[str, Any] = {"access_token": token, "instance_url": self.instance,
                                 "id": f"{self.instance}/id/00Dmock/005mock", "token_type": "Bearer",
                                 "issued_at": str(int(time.time() * 1000)), "scope": "api"}
         if self.expires_in is not None:
             body["expires_in"] = self.expires_in
-        return 200, json.dumps(body).encode()
+        return body
 
     def _api(self, path: str, query: dict[str, str]) -> tuple[int, bytes]:
         parts = path.strip("/").split("/")  # services data vXX ...

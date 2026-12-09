@@ -20,6 +20,15 @@ def _app_log_in_tmp(tmp_path, monkeypatch):
     app_log.teardown()
 
 
+@pytest.fixture(autouse=True)
+def _secret_key_in_tmp(tmp_path, monkeypatch):
+    """The secret store's key file (D111) goes in the test's folder, never the user's settings folder."""
+    from prism.core import secret_store
+
+    monkeypatch.delenv(secret_store.KEY_ENV, raising=False)
+    monkeypatch.setenv(secret_store.KEY_FILE_ENV, str(tmp_path / "keys" / "secret.key"))
+
+
 @pytest.fixture
 def spec():
     return load_object_spec(SPEC_PATH)
