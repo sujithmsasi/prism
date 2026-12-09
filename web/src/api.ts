@@ -906,6 +906,40 @@ export interface ModelSpec {
   agent?: { skill?: string | null; prompt?: string | null; requirements: string[]; rationale: string[] } | null;
 }
 
+// Import an existing job (D116) -------------------------------------------------------------------
+
+export interface ImportFinding {
+  kind: string;
+  line: number | null;
+  found: string;
+  replaced_by?: string;
+  question?: string;
+}
+
+export interface ImportAnalysis {
+  script_kind: "python" | "sql";
+  statements: number;
+  spec: ModelSpec;
+  steps: ModelStep[];
+  output: string;
+  tables: { table: string; ref: string | null; kind: "object" | "model" | null; alias: string }[];
+  unmapped: string[];
+  replaced: ImportFinding[];
+  questions: ImportFinding[];
+  errors: ModelFieldError[];
+  load: ModelLoad;
+  key: string[];
+  ready: boolean;
+}
+
+export interface ImportRequest {
+  script: string;
+  model?: string | null;
+  layer: string;
+  mapping?: Record<string, string>;
+  key?: string[];
+}
+
 export interface ModelRun {
   run_id: string;
   started: string;
@@ -1440,6 +1474,10 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ spec, engine: engine ?? null, log_id: logId ?? null, params: params ?? null }),
     }),
+  analyseImport: (domain: string, body: ImportRequest) =>
+    request<ImportAnalysis>(`/api/domains/${domain}/models/import/analyse`, { method: "POST", body: JSON.stringify(body) }),
+  importDraft: (domain: string, body: ImportRequest) =>
+    request<ModelDetail>(`/api/domains/${domain}/models/import/draft`, { method: "POST", body: JSON.stringify(body) }),
   suggestModel: (domain: string, body: { model: string; layer: string; inputs: Partial<ModelInput>[] }) =>
     request<{ spec: ModelSpec; notes: string[] }>(`/api/domains/${domain}/models/suggest`, {
       method: "POST",

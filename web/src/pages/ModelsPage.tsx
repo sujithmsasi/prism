@@ -1,4 +1,4 @@
-import { Layers, Plus, Sparkles } from "lucide-react";
+import { FileInput, Layers, Plus, Sparkles } from "lucide-react";
 import { EmptyState, ErrorState, Mono, PageHeader, PageSkeleton } from "@/components/page";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -25,11 +25,18 @@ export function ModelsPage({ domain }: { domain: string }) {
         title="Base and master models"
         description="A model joins one or more catalog objects into a base or master table. Design it visually, in SQL, or ask the agent, then preview it on the objects' test data and run it locally."
         actions={
-          <Button asChild>
-            <a href={href.model(domain, "new")} className="hover:no-underline">
-              <Plus /> New model
-            </a>
-          </Button>
+          <>
+            <Button variant="outline" asChild>
+              <a href={href.modelImport(domain)} className="hover:no-underline" title="Turn an existing PySpark or SQL job into a draft multi-step model">
+                <FileInput /> Import existing job
+              </a>
+            </Button>
+            <Button asChild>
+              <a href={href.model(domain, "new")} className="hover:no-underline">
+                <Plus /> New model
+              </a>
+            </Button>
+          </>
         }
       />
       <ErrorState error={models.error} />

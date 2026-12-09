@@ -29,6 +29,7 @@ from prism.core import (
     jdbc_source,
     job_start,
     lumen_pins,
+    legacy_import,
     model_agent,
     modelling,
     navigation,
@@ -230,6 +231,14 @@ class ModelBody(BaseModel):
     engine: str | None = None  # Verify on local (DuckDB, default) or spark (D66)
     log_id: str | None = None  # live log id, polled at /api/run-logs/{log_id}
     params: dict[str, Any] | None = None  # test values for a model's parameters (D115)
+
+
+class LegacyImportBody(BaseModel):
+    script: str
+    model: str | None = None
+    layer: str = "master"
+    mapping: dict[str, str] | None = None  # physical table -> object or model name
+    key: list[str] | None = None
 
 
 class RunGroupBody(BaseModel):
@@ -1121,6 +1130,21 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
     def model_preview(domain: str, req: ModelBody) -> dict[str, Any]:
         return model_call(modelling.preview, settings, domain, req.spec, engine=req.engine, log_id=req.log_id,
                           params=req.params)
+
+    def import_call(fn, *args, **kwargs) -> Any:
+        try:
+            return model_call(fn, *args, **kwargs)
+        except legacy_import.ImportError_ as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.post("/api/domains/{domain}/models/import/analyse")
+    def model_import_analyse(domain: str, req: LegacyImportBody) -> dict[str, Any]:
+        return import_call(legacy_import.analyse, settings, domain, req.script, req.model, req.layer, req.mapping)
+
+    @app.post("/api/domains/{domain}/models/import/draft")
+    def model_import_draft(domain: str, req: LegacyImportBody) -> dict[str, Any]:
+        return import_call(legacy_import.create_draft, settings, domain, req.script, req.model, req.layer,
+                           req.mapping, req.key)
 
     @app.get("/api/domains/{domain}/models/{model}")
     def model_detail(domain: str, model: str) -> dict[str, Any]:
