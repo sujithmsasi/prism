@@ -15,10 +15,14 @@ export type Route =
   | { page: "logs"; level: string | null; request: string | null; q: string | null }
   | { page: "models"; domain: string }
   | { page: "model"; domain: string; model: string }
+  | { page: "model-import"; domain: string }
   | { page: "run-groups"; domain: string }
   | { page: "run-group"; domain: string; group: string; tab: string; run: string | null }
   | { page: "run-group-edit"; domain: string; group: string; add: string[] }
   | { page: "query"; domain: string; params: QueryParams };
+
+/** Model names are snake_case, so a leading underscore never clashes with one (D116). */
+const IMPORT_SEGMENT = "_import";
 
 /** What the query page opens with (D102): a starter for an object, run or model, a saved query, or SQL. */
 export interface QueryParams {
@@ -61,6 +65,7 @@ export function parseRoute(hash: string): Route {
       params: { object: get("object"), model: get("model"), batch: get("batch"), layer: get("layer"), saved: get("saved"), sql: get("sql") },
     };
   }
+  if (parts[0] === "models" && parts[1] && parts[2] === IMPORT_SEGMENT) return { page: "model-import", domain: parts[1] };
   if (parts[0] === "models" && parts[1] && parts[2]) return { page: "model", domain: parts[1], model: parts[2] };
   if (parts[0] === "models" && parts[1]) return { page: "models", domain: parts[1] };
   if (parts[0] === "objects" && parts[1] && parts[2]) {
@@ -101,6 +106,7 @@ export const href = {
   settings: (section = "llm") => `#/settings/${section}`,
   models: (d: string) => `#/models/${d}`,
   model: (d: string, m: string) => `#/models/${d}/${m}`,
+  modelImport: (d: string) => `#/models/${d}/${IMPORT_SEGMENT}`,
   runGroups: (d: string) => `#/run-groups/${d}`,
   query: (d: string, params?: Partial<QueryParams>) => {
     const q = new URLSearchParams(Object.entries(params ?? {}).filter(([, v]) => v) as [string, string][]).toString();
