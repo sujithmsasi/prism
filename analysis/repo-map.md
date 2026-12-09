@@ -43,8 +43,10 @@ Local state, all gitignored: `landing/`, `warehouse/` (Iceberg tables, SQLite ca
 3. **Database source** (D49, D55, D69). `DatabaseSource.tsx` -> `jdbc_source` lists and imports tables as drafts
    -> `connectors/jdbc/extract` streams a table to landing CSV parts -> flow 2. Connection URLs come from env vars
    (`local_systems`), never specs. Salesforce (D110) mirrors it: `SalesforceSource.tsx` -> `salesforce_source`
-   signs in through `connectors/salesforce` (connection JSON in `.env`, the same JSON in Secrets Manager), lists
-   objects and drafts specs from each describe; extracts run in LUMEN, not locally.
+   signs in through `connectors/salesforce` (Sign in with Salesforce: web server flow with PKCE, callback
+   `/api/salesforce/oauth/callback`, D111; connection JSON encrypted by `secret_store`, the same JSON in Secrets
+   Manager, put there by the deployment), lists objects and drafts specs from each describe; extracts run in
+   LUMEN, not locally.
 4. **CDC files** (D61, D97, D98). Qlik and AWS DMS change files are file objects with an op column and a CDC tool
    on the system method (`system_methods`, `catalog.cdc_tool`); flow 2 applies inserts, updates and deletes.
 5. **Models** (D50 to D54, D94). `ModelsPage.tsx`, `ModelDesigner.tsx` -> `model_spec`, `modelling` (preview and
@@ -77,7 +79,8 @@ Core (`prism/core/`):
 - Publish: `domain_publish`, `job_bundle`, `github_client`, `domain_repos`, `repo_link`, `lumen_pins`,
   `domain_repo_files/prism_check.py` (copied into domain repos).
 - Assistant and data: `assistant`, `query`.
-- Platform: `settings_store`, `aws_profiles`, `auth`, `app_log`.
+- Platform: `settings_store`, `aws_profiles`, `auth`, `app_log`, `secret_store` (connection secrets encrypted at
+  rest, key outside the repo, D111).
 
 Engines (`prism/engine/`): `base` (interface), `local_iceberg` (PyIceberg + SQLite catalog, default),
 `spark_iceberg` (PySpark 4.1 MERGE INTO, run control tables).
@@ -94,7 +97,8 @@ PostgreSQL, MySQL, Teradata, SQLite), `jdbc/extract`; `salesforce/auth` (OAuth f
 - **SCD2 and reconciliation** (`local_iceberg`, `spark_iceberg`, `pipeline`). Silent data errors: duplicate
   current rows, unclosed keys on full extracts, reprocessing that adds versions.
 - **Writes outside the warehouse.** `github_client`/`domain_publish` write to real repositories with a token;
-  `settings_store` writes keys into `.env`; `local_overrides`, `system_renames` and rename/delete in `catalog`
+  `settings_store` writes keys into `.env`; `secret_store` makes a key file in the user's settings folder (tests
+  point `PRISM_SECRET_KEY_FILE` at `tmp_path` in `conftest.py`; a lost key means signing in again); `local_overrides`, `system_renames` and rename/delete in `catalog`
   move local data. Test with `tmp_path` and fakes only.
 - **Safety guards.** `query` (must stay one read-only SELECT), `rules` (expression language, no eval), `app_log`
   (secret masking), `auth` (demo only, not a security boundary).

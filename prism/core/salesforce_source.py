@@ -2,27 +2,36 @@
 
 The flow the UI drives, like database sources (D49):
 
-    a source system with a salesforce method -> save its connection (sign-in flow, My Domain URL, consumer key and
-    secret, ...) to .env under the method's connection_ref, or use the demo org -> test it (sign in and count the
+    a source system with a salesforce method -> sign in with Salesforce in a login window (D111), or save its
+    connection (sign-in flow, My Domain URL, consumer key and secret, ...) under the method's connection_ref, or
+    use the demo org -> test it (sign in and count the
     queryable objects) -> list the objects (already imported ones are marked) -> import the selected objects:
     each one's describe becomes a draft with typed columns, key Id, the SystemModstamp watermark and the delete
     modes the object supports (D107), ready to review in the spec editor.
 
-Secrets never reach a spec, a job config, the repo or a log. Locally the connection is one JSON value in .env; in
-AWS the Secrets Manager secret of the same name holds the same JSON, and the job config names only the secret
-(job_bundle.salesforce_block). Running Salesforce extracts is LUMEN's (Bulk API in its 0.4.0); PRISM only reads
+Secrets never reach a spec, a job config, the repo or a log. Locally the connection is one JSON value kept
+encrypted in PRISM's own store (secret_store, D111; a value set in the environment or .env is still read); in AWS
+the Secrets Manager secret of the same name holds the same JSON, put there by the deployment for each environment,
+never by PRISM, and the job config names only the secret (job_bundle.salesforce_block). Running Salesforce extracts is LUMEN's (Bulk API in its 0.4.0); PRISM only reads
 metadata.
 """
 
 from __future__ import annotations
 
+import os
 import re
+import secrets
+import threading
+import time
+import urllib.parse
 from typing import Any
 
 from prism.connectors.salesforce import FLOWS, PASSWORD_FLOW_RETIRES, SECRET_FIELDS, Credentials, \
     SalesforceAuthError, SalesforceError, SalesforceSession
-from prism.connectors.salesforce.auth import DEMO_HOST
-from prism.core import catalog, lifecycle, local_systems, onboard
+from prism.connectors.salesforce.auth import AUTHORIZE_PATH, DEFAULT_SCOPE, DEMO_HOST, authorize_url, explain, \
+    pkce_pair
+from prism.connectors.salesforce.client import exchange_code
+from prism.core import catalog, lifecycle, local_systems, onboard, secret_store
 from prism.core.config import Settings
 from prism.core.onboard import GENERATED_TESTS
 from prism.core.spec import SourceSystem
@@ -63,8 +72,32 @@ def api_version(settings: Settings) -> str:
     return str(settings.salesforce.get("api_version") or DEFAULT_API_VERSION)
 
 
+def read_secret(settings: Settings, ref: str) -> tuple[str | None, str | None]:
+    """(connection JSON, where it is kept): PRISM's encrypted store first (D111), then the environment or .env
+    (a connection set there by hand, or saved before the store existed)."""
+    if not ref:
+        return None, None
+    try:
+        value = secret_store.get(settings, ref)
+    except secret_store.SecretStoreError as exc:
+        raise SalesforceSourceError(str(exc)) from exc
+    if value:
+        return value, "store"
+    return local_systems.env_value(settings, ref)
+
+
+def write_secret(settings: Settings, ref: str, value: str | None) -> None:
+    """Keep the connection JSON encrypted in PRISM's store, and take any plain copy out of .env."""
+    try:
+        secret_store.put(settings, ref, value)
+    except secret_store.SecretStoreError as exc:
+        raise SalesforceSourceError(str(exc)) from exc
+    if local_systems.env_file_value(settings, ref) is not None or os.environ.get(ref):
+        local_systems.write_env(settings, ref, None)
+
+
 def saved_credentials(settings: Settings, system: SourceSystem) -> Credentials | None:
-    value = local_systems.env_value(settings, _ref(system))[0]
+    value = read_secret(settings, _ref(system))[0]
     if not value:
         return None
     try:
@@ -101,9 +134,12 @@ def _warning(creds: Credentials | None) -> str | None:
 
 def connection_view(settings: Settings, domain: str, system: str) -> dict[str, Any]:
     sys = salesforce_system(settings, domain, system)
-    value, source = local_systems.env_value(settings, _ref(sys))
     creds: Credentials | None = None
     error = None
+    try:
+        value, source = read_secret(settings, _ref(sys))
+    except SalesforceSourceError as exc:
+        value, source, error = None, None, str(exc)
     if value:
         try:
             creds = Credentials.from_json(value)
@@ -122,10 +158,12 @@ def connection_view(settings: Settings, domain: str, system: str) -> dict[str, A
         "flows": FLOWS,
         "api_version": api_version(settings),
         "demo_url": DEMO_HOST,
+        "key_location": secret_store.key_location(),
     }
 
 
-def resolve_credentials(saved: Credentials | None, details: dict[str, Any]) -> Credentials:
+def resolve_credentials(saved: Credentials | None, details: dict[str, Any], default_client_id: str = ""
+                        ) -> Credentials:
     """Credentials from the form. A blank field keeps the saved value when the instance URL is unchanged (so
     changing the username does not mean typing the secret again); fields the chosen flow does not use are dropped,
     so an old password does not linger in the secret after a move to client credentials."""
@@ -135,6 +173,8 @@ def resolve_credentials(saved: Credentials | None, details: dict[str, Any]) -> C
                      *SECRET_FIELDS):
             if not getattr(new, name):
                 setattr(new, name, getattr(saved, name))
+    if new.flow == "refresh_token" and not new.client_id:  # a pasted refresh token: the configured app's key
+        new.client_id = default_client_id
     flow = next((f for f in FLOWS if f["id"] == new.flow), None)
     if flow is None:
         raise SalesforceSourceError(f"unknown sign-in flow {new.flow!r}")
@@ -142,7 +182,7 @@ def resolve_credentials(saved: Credentials | None, details: dict[str, Any]) -> C
     if new.flow == "password":
         used.add("security_token")
     if new.flow == "refresh_token":
-        used.add("client_secret")
+        used |= {"client_secret", "username"}  # username: who signed in, shown on the form
     if new.flow == "jwt_bearer":
         used |= {"private_key_file", "audience"}
     for name in ("client_secret", "username", "password", "security_token", "private_key", "private_key_file",
@@ -157,18 +197,23 @@ def resolve_credentials(saved: Credentials | None, details: dict[str, Any]) -> C
 
 
 def save_connection(settings: Settings, domain: str, system: str, details: dict[str, Any] | None) -> dict[str, Any]:
-    """Write the connection JSON to .env under the method's connection_ref. Nothing given clears it."""
+    """Keep the connection JSON, encrypted in PRISM's store, under the method's connection_ref (D111). Nothing
+    given clears it."""
     sys = salesforce_system(settings, domain, system)
     if not details:
-        local_systems.write_env(settings, _ref(sys), None)
+        write_secret(settings, _ref(sys), None)
         return connection_view(settings, domain, system)
-    creds = resolve_credentials(saved_credentials(settings, sys), details)
+    creds = resolve_credentials(saved_credentials(settings, sys), details, oauth_config(settings)["client_id"])
+    _store(settings, sys, creds)
+    return connection_view(settings, domain, system)
+
+
+def _store(settings: Settings, sys: SourceSystem, creds: Credentials) -> None:
     from prism.core import app_log
 
     for secret in creds.secrets():
         app_log.register_secret(secret)
-    local_systems.write_env(settings, _ref(sys), creds.to_json())
-    return connection_view(settings, domain, system)
+    write_secret(settings, _ref(sys), creds.to_json())
 
 
 def use_demo_org(settings: Settings, domain: str, system: str) -> dict[str, Any]:
@@ -176,6 +221,12 @@ def use_demo_org(settings: Settings, domain: str, system: str) -> dict[str, Any]
     return save_connection(settings, domain, system, {"flow": "client_credentials", "instance_url": DEMO_HOST,
                                                       "client_id": "demo-consumer-key",
                                                       "client_secret": "demo-consumer-secret"})
+
+
+def _signed_in_with(creds: Credentials) -> str:
+    if creds.flow == "refresh_token":
+        return "Signed in with the saved refresh token" + (f" ({creds.username})" if creds.username else "")
+    return f"Signed in with {_flow_label(creds.flow).lower()}"
 
 
 def _test(settings: Settings, creds: Credentials) -> dict[str, Any]:
@@ -186,8 +237,7 @@ def _test(settings: Settings, creds: Credentials) -> dict[str, Any]:
     except (SalesforceSourceError, SalesforceAuthError, SalesforceError) as exc:
         return {"ok": False, "message": str(exc), "objects": 0, "warning": _warning(creds)}
     return {"ok": True, "objects": len(objects), "instance_url": token.instance_url, "api_version": s.api_version,
-            "message": f"Signed in with {_flow_label(creds.flow).lower()}: {len(objects)} queryable objects "
-                       f"(API v{s.api_version})",
+            "message": f"{_signed_in_with(creds)}: {len(objects)} queryable objects (API v{s.api_version})",
             "warning": _warning(creds)}
 
 
@@ -196,10 +246,174 @@ def test_connection(settings: Settings, domain: str, system: str,
     """Sign in with the saved connection, or with unsaved form values, and count the queryable objects."""
     sys = salesforce_system(settings, domain, system)
     try:
-        creds = resolve_credentials(saved_credentials(settings, sys), details) if details else _require(settings, sys)
+        creds = (resolve_credentials(saved_credentials(settings, sys), details, oauth_config(settings)["client_id"])
+                 if details else _require(settings, sys))
     except SalesforceSourceError as exc:
         return {"ok": False, "message": str(exc), "objects": 0, "warning": None}
     return _test(settings, creds)
+
+
+# Sign in with Salesforce (web server flow with PKCE, D111) ---------------------------------------------------
+
+CALLBACK_PATH = "/api/salesforce/oauth/callback"
+DEMO_LOGIN_PATH = "/api/salesforce/oauth/demo-login"
+SIGN_IN_TTL_SECONDS = 600  # a login window left open longer starts again
+_sign_ins: dict[str, dict[str, Any]] = {}  # state -> pending or finished sign-in; memory only, never logged
+_sign_ins_lock = threading.Lock()
+
+
+def oauth_config(settings: Settings) -> dict[str, str]:
+    """config salesforce.oauth: client_id (the consumer key of the org's external client app for PRISM),
+    client_secret_env (the env var holding its consumer secret, only when the app requires one), redirect_uri
+    (when the app's callback URL is not this app's own), scope."""
+    raw = (settings.salesforce or {}).get("oauth") or {}
+    secret_env = str(raw.get("client_secret_env") or "")
+    return {"client_id": str(raw.get("client_id") or ""), "client_secret_env": secret_env,
+            "client_secret": local_systems.env_value(settings, secret_env)[0] or "" if secret_env else "",
+            "redirect_uri": str(raw.get("redirect_uri") or ""), "scope": str(raw.get("scope") or DEFAULT_SCOPE)}
+
+
+def redirect_uri(settings: Settings, base_url: str) -> str:
+    """The callback URL the org sends the person back to; it must be listed on the external client app."""
+    return oauth_config(settings)["redirect_uri"] or base_url.rstrip("/") + CALLBACK_PATH
+
+
+def sign_in_setup(settings: Settings, domain: str, system: str, base_url: str) -> dict[str, Any]:
+    """What the form shows next to Sign in with Salesforce: whether a consumer key is configured and the exact
+    callback URL to put on the external client app."""
+    salesforce_system(settings, domain, system)
+    cfg = oauth_config(settings)
+    return {"client_id": _masked_id(cfg["client_id"]), "configured": bool(cfg["client_id"]),
+            "callback_url": redirect_uri(settings, base_url), "scope": cfg["scope"]}
+
+
+def _masked_id(value: str) -> str:
+    return Credentials(client_id=value).public()["client_id"] if value else ""
+
+
+def _expire_sign_ins(now: float) -> None:
+    for state in [k for k, v in _sign_ins.items() if now - v["created"] > SIGN_IN_TTL_SECONDS]:
+        _sign_ins.pop(state, None)
+
+
+def start_sign_in(settings: Settings, domain: str, system: str, instance_url: str, base_url: str,
+                  client_id: str = "", client_secret: str = "") -> dict[str, Any]:
+    """Start the web server flow: a state and a PKCE pair kept here, and the org's login URL for the window.
+
+    client_id / client_secret from the form's Advanced section win over config; another app's key never goes out
+    with the configured app's secret."""
+    salesforce_system(settings, domain, system)
+    cfg = oauth_config(settings)
+    client_id, client_secret = client_id.strip(), client_secret.strip()
+    if not client_id or client_id == cfg["client_id"]:
+        client_id, client_secret = cfg["client_id"], client_secret or cfg["client_secret"]
+    instance_url = (instance_url or "").strip().rstrip("/")
+    if instance_url.startswith("mock://") and instance_url != DEMO_HOST:
+        raise SalesforceSourceError(f"the only stand-in org is {DEMO_HOST}")
+    try:
+        Credentials(flow="refresh_token", instance_url=instance_url, client_id=client_id or "-",
+                    refresh_token="-").check()
+    except SalesforceAuthError as exc:
+        raise SalesforceSourceError(str(exc)) from exc
+    if not client_id and instance_url != DEMO_HOST:
+        raise SalesforceSourceError(
+            "No consumer key for Sign in with Salesforce. A Salesforce admin creates one external client app for "
+            "PRISM in the org; put its consumer key in config.yaml under salesforce.oauth.client_id, or enter it "
+            "under Advanced on this form.")
+    client_id = client_id or "demo-consumer-key"
+    callback = redirect_uri(settings, base_url)
+    verifier, challenge = pkce_pair()
+    state = secrets.token_urlsafe(24)
+    login_base = base_url.rstrip("/") + DEMO_LOGIN_PATH if instance_url == DEMO_HOST else instance_url
+    url = authorize_url(instance_url, client_id, callback, state, challenge, cfg["scope"])
+    if instance_url == DEMO_HOST:
+        url = login_base + url[len(instance_url) + len(AUTHORIZE_PATH):]
+    now = time.time()
+    with _sign_ins_lock:
+        _expire_sign_ins(now)
+        _sign_ins[state] = {"domain": domain, "system": system, "instance_url": instance_url,
+                            "client_id": client_id, "client_secret": client_secret, "redirect_uri": callback,
+                            "verifier": verifier, "created": now, "status": "pending", "message": None,
+                            "username": None}
+    return {"state": state, "authorize_url": url, "callback_url": callback, "expires_in": SIGN_IN_TTL_SECONDS}
+
+
+def demo_authorize(query: dict[str, str]) -> str:
+    """The demo org's login page allowing access: the callback URL with a one-time code, as Salesforce sends.
+
+    Only for a demo sign-in PRISM started, and only back to that sign-in's own callback URL, as Salesforce checks
+    the redirect URI against the app: the page never links anywhere a query string names."""
+    from prism.connectors.salesforce.mock_org import demo_org
+
+    state = query.get("state", "")
+    with _sign_ins_lock:
+        _expire_sign_ins(time.time())
+        pending = _sign_ins.get(state)
+        ok = (pending is not None and pending["status"] == "pending" and pending["instance_url"] == DEMO_HOST
+              and query.get("redirect_uri") == pending["redirect_uri"]
+              and query.get("client_id") == pending["client_id"])
+        callback = pending["redirect_uri"] if ok else ""
+    if not ok:
+        raise SalesforceSourceError("no demo sign-in in progress for this link; start it again from PRISM")
+    try:
+        code = demo_org().authorize(query.get("client_id", ""), callback, query.get("code_challenge", ""))
+    except ValueError as exc:
+        raise SalesforceSourceError(str(exc)) from exc
+    sep = "&" if "?" in callback else "?"
+    return callback + sep + urllib.parse.urlencode({"code": code, "state": state})
+
+
+def finish_sign_in(settings: Settings, state: str, code: str = "", error: str = "",
+                   error_description: str = "") -> dict[str, Any]:
+    """The callback: trade the code for a refresh token and save the connection (encrypted), once per state."""
+    with _sign_ins_lock:
+        _expire_sign_ins(time.time())
+        pending = _sign_ins.get(state or "")
+        if pending is None or pending["status"] != "pending":
+            return {"status": "failed", "state": state,
+                    "message": "This sign-in has expired or was already used. Start it again from PRISM."}
+        pending["status"] = "exchanging"
+    try:
+        if error:
+            raise SalesforceAuthError(explain(error, error_description, "refresh_token"))
+        if not code:
+            raise SalesforceAuthError("Salesforce sent no authorization code back")
+        got = exchange_code(pending["instance_url"], pending["client_id"], code, pending["redirect_uri"],
+                            pending["verifier"], client_secret=pending["client_secret"])
+        details = {"flow": "refresh_token", "instance_url": got["instance_url"], "client_id": pending["client_id"],
+                   "refresh_token": got["refresh_token"], "client_secret": pending["client_secret"],
+                   "username": got["username"]}
+        if pending["instance_url"] == DEMO_HOST:
+            details["instance_url"] = DEMO_HOST
+        # Only what this sign-in returned: nothing carries over from an earlier connection (an old app's secret
+        # would make every refresh fail).
+        sys = salesforce_system(settings, pending["domain"], pending["system"])
+        _store(settings, sys, resolve_credentials(None, details))
+        result = {"status": "done", "username": got["username"] or None,
+                  "message": f"Signed in{' as ' + got['username'] if got['username'] else ''}; the refresh token "
+                             "is saved encrypted in PRISM."}
+    except (SalesforceAuthError, SalesforceError, SalesforceSourceError, catalog.NotFound) as exc:
+        result = {"status": "failed", "username": None, "message": str(exc)}
+    except Exception as exc:  # noqa: BLE001 - the sign-in must always end, never stay "pending" for ten minutes
+        import logging
+
+        logging.getLogger("prism.salesforce").exception("Salesforce sign-in failed")
+        result = {"status": "failed", "username": None,
+                  "message": f"the sign-in failed unexpectedly ({type(exc).__name__}); see App logs and try again"}
+    with _sign_ins_lock:
+        pending.update(result, verifier="", client_secret="")
+    return {"state": state, "domain": pending["domain"], "system": pending["system"], **result}
+
+
+def sign_in_status(state: str) -> dict[str, Any]:
+    """pending (window still open), done or failed, for the form polling while the login window is open."""
+    with _sign_ins_lock:
+        _expire_sign_ins(time.time())
+        pending = _sign_ins.get(state or "")
+        if pending is None:
+            return {"status": "unknown", "message": "No sign-in in progress; start it again."}
+        status = "pending" if pending["status"] == "exchanging" else pending["status"]
+        return {"status": status, "message": pending["message"], "username": pending["username"]}
 
 
 # Listing and describing objects ------------------------------------------------------------------------------
