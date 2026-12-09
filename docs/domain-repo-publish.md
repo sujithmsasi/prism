@@ -122,7 +122,7 @@ Every publish keeps the repository consistent: it writes the lock with the base 
 
 ### CloudFormation
 
-One template per job. It **creates only the job** (an `AWS::Glue::Job` or an `AWS::Lambda::Function`, or for `lambda_glue_split` both plus the rules that start the Lambda, D97); buckets, roles, the warehouse and the LUMEN artefact stores are parameters, because shared infrastructure owns them (often Terraform). Every template takes the same eight parameters (one a job does not use has an empty default), so one parameter file deploys every stack in the repository (D87):
+One template per job. It **creates only the job** (an `AWS::Glue::Job` or an `AWS::Lambda::Function`, or for `lambda_glue_split` both plus the rules that start the Lambda, D97); buckets, roles, the warehouse and the LUMEN artefact stores are parameters, because shared infrastructure owns them (often Terraform). Every template takes the same shared parameters (one a job does not use has an empty default), so one parameter file deploys every stack in the repository (D87):
 
 | Parameter | Used by | What the domain passes |
 | --- | --- | --- |
@@ -133,7 +133,8 @@ One template per job. It **creates only the job** (an `AWS::Glue::Job` or an `AW
 | `LumenArtifactBucket` | Glue | The bucket with LUMEN's Glue releases |
 | `LumenImageUri` | Lambda | The ECR repository of LUMEN's Lambda image, without a tag |
 | `ArchiveUri` | Glue (objects and run groups), Lambda staging | Optional (D93): `s3://<bucket>/<prefix>` where LUMEN moves each landing file once it is loaded; empty = files stay in landing |
-| `LandingBucket` | Lambda staging (D97) | Optional: the bucket landing files arrive in; set, a new file starts the job (the bucket must send events to EventBridge); empty = an orchestrator starts it |
+| `LandingBucket` | Lambda staging (D97) | The bucket landing files arrive in, where the Lambda looks; for a job that starts when a file lands (D113), the bucket its rule watches (which must send events to EventBridge) |
+| `AlertTopicArn` | Lambda staging that starts on file arrival (D113) | Optional: the SNS topic the operations team receives; failed Lambda runs and failed datalake Glue runs go there |
 
 ### Landing archive (D93)
 
@@ -155,16 +156,16 @@ Every resource is tagged `prism:domain`, `prism:system`, `prism:object`, `prism:
 The `lambda_glue_split` adapter is for files in landing, Qlik CDC first: a Lambda loads staging, and the datalake runs on the same Lambda for a small batch or on a Glue job for a heavy one. The default routing sends `cdc` objects to it once their job is on a LUMEN release that runs it (`ADAPTER_SINCE`, 0.3.0 as proposed; `runtime.adapter_since` overrides); until then they stay on `glue_spark` and the routing reason says why. A person can pick it at Publish for a file or CDC object.
 
 ```text
-file lands in s3://<LandingBucket>/<spec location><file>
-  -> EventBridge "Object Created" rule (only when LandingBucket is set)   or   an orchestrator invokes the Lambda
-  -> Lambda <env>-prism-<domain>-<system>-<object>: loads every waiting file into staging
+Control-M (lumen-launch) invokes the Lambda (default, D113)   or   a new file starts it (file arrival, D113)
+  -> Lambda <env>-prism-<domain>-<system>-<object>: loads every waiting file in s3://<LandingBucket>/<spec location>
+     into staging, or exits when there is none
        batches waiting within on_lambda_when?  yes -> datalake (and base) on the Lambda
                                                no  -> glue:StartJobRun <env>-...-datalake --step datalake
        a file over whole_run_on_glue_above_mb -> glue:StartJobRun --step all (Glue loads it end to end)
-  every catch_up_minutes: the Lambda is invoked with {"step": "catch_up"} for anything still waiting
+  file arrival only: every catch_up_minutes the Lambda is invoked with {"step": "catch_up"} for anything still waiting
 ```
 
-The template has `Function` (LUMEN's Lambda image), `DatalakeJob` (Glue, one run at a time), `FileArrivalRule` and its `FileArrivalPermission` (with `HasLandingBucket`), and `CatchUpRule` with its permission (unless `runtime.split.catch_up_minutes` is 0). The job config adds:
+The template has `Function` (LUMEN's Lambda image) and `DatalakeJob` (Glue, one run at a time); a job that starts when a file lands also has the resources under "How the Lambda starts (D113)". The job config adds:
 
 ```json
 "split": {
@@ -172,13 +173,29 @@ The template has `Function` (LUMEN's Lambda image), `DatalakeJob` (Glue, one run
   "datalake": {"adapter": "glue_spark", "entry_point": "lumen.entry.glue", "layers": ["datalake", "base"],
                "on_lambda_when": {"max_input_mb": 256, "max_rows_in": 2000000, "max_target_rows": 5000000}},
   "whole_run_on_glue_above_mb": 512,
-  "trigger": {"file_arrival": {"key": {"wildcard": "landing/<domain>/<system>/<object>/<pattern>"},
-                               "bucket_parameter": "LandingBucket"},
-              "catch_up_minutes": 30}
+  "trigger": {"start": "orchestrator", "landing": {"bucket_parameter": "LandingBucket"}}
 }
 ```
 
-and `deploy.datalake_job_name`. The limits come from `runtime.split` in config, else the small size class (`runtime.size_classes.small`), else the values above. The buildspec always passes `LandingBucket`, empty too, so clearing it removes the rule; with GitHub Actions set the repository variable `LANDING_BUCKET`. The deploy role also needs EventBridge rule and Lambda permission rights (named in the buildspec's header). `JobRoleArn` must trust both `lambda.amazonaws.com` and `glue.amazonaws.com`, and allow `glue:StartJobRun` and `glue:GetJobRuns` on the datalake job.
+and `deploy.datalake_job_name`. The limits come from `runtime.split` in config, else the small size class (`runtime.size_classes.small`), else the values above. `JobRoleArn` must trust both `lambda.amazonaws.com` and `glue.amazonaws.com`, read the landing bucket, and allow `glue:StartJobRun` and `glue:GetJobRuns` on the datalake job.
+
+### How the Lambda starts (D113)
+
+| Starts | Who invokes the Lambda | Template adds | Failures reach |
+| --- | --- | --- | --- |
+| Orchestrator (default) | Control-M through `lumen-launch`, on its schedule; the Lambda processes what is waiting or exits | nothing | Control-M's incident, like any job. A Glue run the Lambda started is covered once `lumen-launch` waits for it (LUMEN follow-up); until then its failure shows only in Glue |
+| A new landing file starts it | EventBridge on S3 "Object Created" (the bucket must send events to EventBridge), plus a catch-up schedule | `FileArrivalRule` and permission (with `LandingBucket`), `CatchUpRule` and permission (unless `catch_up_minutes` is 0), `FunctionEventInvokeConfig`, `DatalakeFailureRule` (with `AlertTopicArn`) | The `AlertTopicArn` SNS topic: the Lambda's on-failure destination after two retries, and failed, timed-out or errored Glue runs |
+
+The start mode is set per object in PRISM ("Starts" in the Domain repository panel) and reaches the domain repository with the next publish; the job config then carries:
+
+```json
+"trigger": {"start": "file_arrival", "landing": {"bucket_parameter": "LandingBucket"},
+            "file_arrival": {"key": {"wildcard": "landing/<domain>/<system>/<object>/<pattern>"},
+                             "bucket_parameter": "LandingBucket"},
+            "catch_up_minutes": 30, "alerts": {"topic_parameter": "AlertTopicArn"}}
+```
+
+The buildspec always passes `LandingBucket` and `AlertTopicArn`, empty too, so clearing one removes the rule or the alerts; with GitHub Actions set the repository variables `LANDING_BUCKET` and `ALERT_TOPIC_ARN`. The deploy role needs EventBridge rule, Lambda permission and event invoke config rights (named in the buildspec's header). For alerts, the job role needs `sns:Publish` on the topic (the Lambda's destination uses it) and the topic policy must allow `events.amazonaws.com` to publish (the Glue failure rule). The operations team subscribes to the topic outside PRISM, by email or from its chat channel. The PR check `PRISM-DEPLOY-03` fails a parameter file that sets `LandingBucket` without `AlertTopicArn` while a job starts on file arrival.
 
 ### Database jobs (D99)
 
