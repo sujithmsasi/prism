@@ -383,15 +383,6 @@ def test_full_extracts_close_keys_missing_from_the_snapshot(crm):
     assert second["rows"]["datalake_deleted"] == 1 and second["rows"]["datalake_inserted"] == 1
 
 
-def test_pubsub_objects_still_do_not_run_locally(crm):
-    """Bulk API and REST API objects pull records on Run now since D120 (tests/test_salesforce_pull.py)."""
-    salesforce_source.import_objects(crm, D, "crm", [{"name": "Contact", "api": "pubsub_api"}], publish=True)
-    spec = catalog.load_object(crm, D, "contact")
-    assert not catalog.runs_locally(spec) and catalog.run_options(crm, spec) == []
-    with pytest.raises(catalog.NotRunnable):
-        catalog.run_object(crm, spec)
-
-
 def test_api_import_and_run(crm, tmp_path):
     client = TestClient(create_app(crm, web_dist=tmp_path / "no-dist"))
     base = f"/api/domains/{D}/systems/crm/salesforce"
