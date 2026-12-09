@@ -34,7 +34,7 @@ salesforce:                              # Salesforce connections (D110): the si
   oauth:                                 # Sign in with Salesforce (D111): the org's one external client app for PRISM
     client_id: ""                        # its consumer key (not a secret); blank: enter it on the form under Advanced
     # client_secret_env: PRISM_SALESFORCE_CONSUMER_SECRET  # env var with its consumer secret, only if the app requires it
-    # redirect_uri: http://localhost:8000/api/salesforce/oauth/callback  # when the app's callback URL is not this app's
+    # redirect_uri: https://prism.example.com/api/salesforce/oauth/callback  # blank: http://localhost:<port>/... (D119)
 llm:                                     # the Settings page saves changes to settings.local.yaml (gitignored), which wins over this file
   provider: anthropic                    # anthropic | bedrock
   model_id: claude-opus-5-5              # bedrock: anthropic.claude-opus-5-5

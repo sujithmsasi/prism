@@ -656,6 +656,12 @@ Builds on D116; `prism/core/import_sources.py` and `prism/core/legacy_import.py`
 Why: the script that runs is the one in Glue, so reading it there avoids a stale copy, and the job's arguments carry environment values the script alone does not show; a linked repository is already trusted for publish, so reading from it needs no new access; reading only (no writes) keeps an import safe to run against production accounts; returning error codes only keeps account details out of the app.
 Revisit if: domains keep scripts in a store other than S3 or GitHub, profiles are allowed `glue:GetJob` but not `glue:GetJobs` (the page would then need a job name field), or the importer meets patterns these rules do not cover.
 
+## D119. The Salesforce callback URL is on `localhost`: a loopback address in PRISM's own URL is written as `localhost`, and config can set an https callback
+- Without `salesforce.oauth.redirect_uri`, the callback URL PRISM sends to Salesforce and shows on the form is PRISM's own URL with `127.0.0.1` or `::1` written as `localhost` and the same port, e.g. `http://localhost:8010/api/salesforce/oauth/callback`. The callback page tells the PRISM tab on either host; the tab also polls.
+- `salesforce.oauth.redirect_uri` sets any other callback URL (an https address in front of PRISM). The form warns when the callback is `http` on a host other than localhost.
+Why: Salesforce saves an `http` callback URL on an external client app only for `localhost`, and `prism serve` prints `http://127.0.0.1:<port>`, so the URL D111 derived from the request could not be saved on the app.
+Revisit if: Salesforce also accepts loopback IP callbacks, or PRISM is served over https by default.
+
 ## Open
 - Where Spark runs: locally in-process (D64); Glue or EMR Serverless for AWS (D47). CLAUDE.md's engine line still names SDP; D63 and D64 chose our own runner on MERGE
 - LLM provider: config chooses (D29); `anthropic` with an API key, `bedrock` where only Bedrock is reachable
