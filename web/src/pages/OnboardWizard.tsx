@@ -721,6 +721,12 @@ export function ConnectorOnboarding({
           Publishing writes an Amazon AppFlow flow into the object's stack, next to its load: each finished flow run is loaded from landing as one batch.
           Here, Run now writes simulated AppFlow output, so you can try the load before AWS is set up.
         </Callout>
+      ) : type.connector === "salesforce" && (option === "bulk_api" || option === "rest_api") ? (
+        <Callout tone="info" icon={<Plug />} title="Run now pulls the records from the org">
+          Run now signs in with this system's Salesforce connection and reads the object with the {option === "bulk_api" ? "Bulk API 2.0" : "REST API"}: the whole
+          object the first time, then only records changed since the last pull, deletes included. Set up the connection on the source system's Connection and
+          objects tab, or import objects from there to have their columns drafted for you.
+        </Callout>
       ) : type.runs ? (
         <Callout tone="info" icon={<Plug />} title="Runs from change files">
           {connectorLabel(type.connector, type.cdc_tool)} change files dropped in the object's landing folder run like files: inserts, updates and

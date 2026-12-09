@@ -35,6 +35,9 @@ salesforce:                              # Salesforce connections (D110): the si
     client_id: ""                        # its consumer key (not a secret); blank: enter it on the form under Advanced
     # client_secret_env: PRISM_SALESFORCE_CONSUMER_SECRET  # env var with its consumer secret, only if the app requires it
     # redirect_uri: https://prism.example.com/api/salesforce/oauth/callback  # blank: http://localhost:<port>/... (D119)
+  # part_rows: 50000                     # Run now pulls (D120): records per landing file part and per Bulk results page
+  # bulk_poll_seconds: 2                 # first wait between Bulk API job status checks; doubles up to 30
+  # bulk_timeout_seconds: 900            # a Bulk API query job still running after this is aborted
 llm:                                     # the Settings page saves changes to settings.local.yaml (gitignored), which wins over this file
   provider: anthropic                    # anthropic | bedrock
   model_id: claude-opus-5-5              # bedrock: anthropic.claude-opus-5-5
@@ -72,7 +75,8 @@ github:                                  # Publish to domain repo (D86); reposit
 #     - {match: {connector: jdbc}, adapter: glue_spark}
 #     - {match: {connector: salesforce, api: appflow}, adapter: appflow}            # D112
 #     - {match: {connector: salesforce, api: bulk_api}, adapter: salesforce_bulk}   # D107; no template yet
-#   default: glue_spark                  # Salesforce AppFlow and Bulk API objects never fall to it (D114)
+#     - {match: {connector: salesforce, api: rest_api}, adapter: salesforce_rest}   # D120; no template yet
+#   default: glue_spark                  # Salesforce AppFlow, Bulk API and REST API objects never fall to it (D114, D120)
 #   adapter_since: {lambda_glue_split: "0.3.0"}  # first LUMEN release that runs it; older jobs skip the rule (D97)
 #   split:                               # lambda_glue_split limits (D97); on_lambda_when defaults to size_classes.small
 #     datalake_on_lambda: {max_input_mb: 256, max_rows_in: 2000000, max_target_rows: 5000000}

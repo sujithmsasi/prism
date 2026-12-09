@@ -542,6 +542,7 @@ export function SalesforceObjectsCard({ domain, system }: { domain: string; syst
             </NativeSelect>
             <NativeSelect className="w-52" value={apiChoice} onChange={(e) => pickApi(e.target.value)} aria-label="Import with">
               <option value="bulk_api">Import with Bulk API</option>
+              <option value="rest_api">Import with REST API</option>
               <option value="pubsub_api">Import with Pub/Sub API</option>
               <option value="appflow">Import with AppFlow</option>
             </NativeSelect>
@@ -555,6 +556,11 @@ export function SalesforceObjectsCard({ domain, system }: { domain: string; syst
               </Button>
             </div>
           </div>
+          {(apiChoice === "bulk_api" || apiChoice === "rest_api") && (
+            <div className="border-b px-5 py-2 text-xs text-muted-foreground">
+              Run now pulls each object's records from this org with the {apiChoice === "bulk_api" ? "Bulk API 2.0 (a query job, best for large objects)" : "REST API (query pages, best for small objects)"}, then only the records changed since the last pull.
+            </div>
+          )}
           {apiChoice === "pubsub_api" && (
             <div className="border-b px-5 py-2 text-xs text-muted-foreground">
               Only objects with a change event channel are listed. Each one must also be selected for Change Data Capture in Salesforce Setup.

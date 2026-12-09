@@ -21,6 +21,7 @@ import {
   describeLoc,
   errorsAt,
   moveKey,
+  pullsRecords,
   removeBusinessTest,
   removeColumn,
   toggleGenerated,
@@ -429,11 +430,12 @@ export function SpecEditor({ domain, object, event }: Props) {
                         setSource(
                           e.target.value === "appflow"
                             ? { api: e.target.value, channel: null, appflow: draft.source.appflow ?? { schedule: "rate(1days)" } }
-                            : { api: e.target.value, appflow: null, ...(e.target.value === "bulk_api" ? {} : { deletes: null }) },
+                            : { api: e.target.value, appflow: null, ...(pullsRecords(e.target.value) ? {} : { deletes: null }) },
                         )
                       }
                     >
                       <option value="bulk_api">Bulk API</option>
+                      <option value="rest_api">REST API</option>
                       <option value="appflow">AppFlow</option>
                       <option value="pubsub_api">Pub/Sub API</option>
                     </NativeSelect>

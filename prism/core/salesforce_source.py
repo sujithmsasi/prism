@@ -12,8 +12,9 @@ The flow the UI drives, like database sources (D49):
 Secrets never reach a spec, a job config, the repo or a log. Locally the connection is one JSON value kept
 encrypted in PRISM's own store (secret_store, D111; a value set in the environment or .env is still read); in AWS
 the Secrets Manager secret of the same name holds the same JSON, put there by the deployment for each environment,
-never by PRISM, and the job config names only the secret (job_bundle.salesforce_block). Running Salesforce extracts is LUMEN's (Bulk API in its 0.4.0); PRISM only reads
-metadata.
+never by PRISM, and the job config names only the secret (job_bundle.salesforce_block). In AWS, running Salesforce
+extracts is LUMEN's (Bulk API in its 0.4.0); locally, Run now on a Bulk API or REST API object pulls the records
+itself with the same connection (salesforce_pull, D120).
 """
 
 from __future__ import annotations
@@ -646,8 +647,8 @@ def import_objects(settings: Settings, domain: str, system: str, objects: list[d
 
     Objects already in PRISM are reported and left alone; an object with an open draft returns that draft. A
     Pub/Sub object must have a change event channel. An AppFlow object gets a generated flow that runs daily
-    (D112). Nothing runs here: Bulk and Pub/Sub objects run in LUMEN, and an AppFlow object's Run now simulates
-    its flow's output."""
+    (D112). Nothing runs here: Run now on a Bulk API or REST API object pulls its records (D120), an AppFlow
+    object's Run now simulates its flow's output, and Pub/Sub objects run in LUMEN."""
     if not objects:
         raise SalesforceSourceError("select at least one object to import")
     dom = catalog.load_domain(settings, domain)
@@ -668,8 +669,8 @@ def import_objects(settings: Settings, domain: str, system: str, objects: list[d
             name, api = str(item.get("name", "")), str(item.get("api") or "bulk_api")
             entry: dict[str, Any] = {"name": name, "api": api}
             results.append(entry)
-            if api not in ("bulk_api", "pubsub_api", "appflow"):
-                entry.update(status="error", message="import as bulk_api, appflow or pubsub_api")
+            if api not in ("bulk_api", "rest_api", "pubsub_api", "appflow"):
+                entry.update(status="error", message="import as bulk_api, rest_api, appflow or pubsub_api")
                 continue
             if name not in entries or not entries[name].get("queryable"):
                 entry.update(status="error", message=f"{name} is not a queryable object in this org")

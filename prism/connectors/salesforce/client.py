@@ -1,4 +1,5 @@
-"""A small Salesforce REST client: sign in, list objects, describe them, count records (D110).
+"""A small Salesforce REST client: sign in, list objects, describe them, count records (D110), and read records
+through REST query/queryAll and Bulk API 2.0 query jobs (D120).
 
 Standard library only (urllib), so PRISM needs no new dependency for it. The HTTP layer is a `Transport`, so tests
 and the demo org (`mock_org`) swap it without touching the sign-in or token refresh code.
@@ -22,6 +23,8 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Callable, Iterator
+from decimal import Decimal
 from typing import Any, Protocol
 
 from prism.connectors.salesforce.auth import Credentials, SalesforceAuthError, Token, code_request, explain, \
@@ -49,15 +52,32 @@ class Transport(Protocol):
 class UrllibTransport:
     def request(self, method: str, url: str, headers: dict[str, str], body: bytes | None,
                 timeout: float) -> tuple[int, bytes]:
+        status, _, raw = self.request_with_headers(method, url, headers, body, timeout)
+        return status, raw
+
+    def request_with_headers(self, method: str, url: str, headers: dict[str, str], body: bytes | None,
+                             timeout: float) -> tuple[int, dict[str, str], bytes]:
+        """The call, with the response headers (lower-case names): Bulk API 2.0 pages its results by a header."""
         req = urllib.request.Request(url, data=body, method=method, headers=headers)
         try:
             with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310 (https URL checked in Credentials)
-                return getattr(resp, "status", 200), resp.read()
+                return (getattr(resp, "status", 200), {k.lower(): v for k, v in resp.headers.items()},
+                        resp.read())
         except urllib.error.HTTPError as exc:
-            return exc.code, exc.read() or b""
+            return exc.code, {k.lower(): v for k, v in (exc.headers or {}).items()}, exc.read() or b""
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             host = urllib.parse.urlparse(url).netloc
             raise SalesforceError(f"could not reach {host}: {getattr(exc, 'reason', exc)}") from None
+
+
+def _send(transport: Transport, method: str, url: str, headers: dict[str, str], body: bytes | None,
+          timeout: float) -> tuple[int, dict[str, str], bytes]:
+    """A call through any transport; one without response headers answers with none."""
+    with_headers = getattr(transport, "request_with_headers", None)
+    if with_headers is not None:
+        return with_headers(method, url, headers, body, timeout)
+    status, raw = transport.request(method, url, headers, body, timeout)
+    return status, {}, raw
 
 
 def transport_for(creds: Credentials) -> Transport:
@@ -200,15 +220,18 @@ class SalesforceSession:
 
     # Calls -------------------------------------------------------------------------------------------------
 
-    def request(self, method: str, path: str, query: dict[str, str] | None = None) -> Any:
-        """A REST call on the org's instance; a 401 renews the token and repeats the call once."""
+    def call(self, method: str, path: str, query: dict[str, str] | None = None, *, body: bytes | None = None,
+             content_type: str = "application/json", accept: str = "application/json"
+             ) -> tuple[int, dict[str, str], bytes]:
+        """A call on the org's instance, raw: a 401 renews the token and repeats the call once; 400 and up raise."""
         for attempt in (1, 2):
             token = self.token(renew=attempt == 2)
             url = token.instance_url + path + ("?" + urllib.parse.urlencode(query) if query else "")
+            headers = {"Authorization": f"Bearer {token.access_token}", "Accept": accept, "User-Agent": USER_AGENT}
+            if body is not None:
+                headers["Content-Type"] = content_type
             started = time.monotonic()
-            status, raw = self.transport.request(method, url, {
-                "Authorization": f"Bearer {token.access_token}", "Accept": "application/json",
-                "User-Agent": USER_AGENT}, None, self.timeout)
+            status, resp_headers, raw = _send(self.transport, method, url, headers, body, self.timeout)
             ms = int((time.monotonic() - started) * 1000)
             if status == 401 and attempt == 1:
                 _log.info("Salesforce %s %s -> 401 in %d ms: token refused, signing in again", method, path, ms)
@@ -218,8 +241,15 @@ class SalesforceSession:
                 _log.warning("Salesforce %s %s -> %s in %d ms: %s", method, path, status, ms, code or message)
                 raise SalesforceError(_explain_rest(status, code, message, path), status, code)
             _log.debug("Salesforce %s %s -> %s in %d ms", method, path, status, ms)
-            return json.loads(raw) if raw else None
+            return status, resp_headers, raw
         raise SalesforceError("the org refused the new token too")  # pragma: no cover (loop returns or raises)
+
+    def request(self, method: str, path: str, query: dict[str, str] | None = None,
+                json_body: Any = None) -> Any:
+        """A REST call answered with JSON (decimals kept exact)."""
+        body = None if json_body is None else json.dumps(json_body).encode("utf-8")
+        _, _, raw = self.call(method, path, query, body=body)
+        return json.loads(raw, parse_float=Decimal) if raw else None
 
     def get(self, path: str, query: dict[str, str] | None = None) -> Any:
         return self.request("GET", path, query)
@@ -260,6 +290,87 @@ class SalesforceSession:
     def count(self, sobject: str) -> int:
         data = self.get(self._data("/query/"), {"q": f"SELECT COUNT() FROM {sobject}"}) or {}
         return int(data.get("totalSize") or 0)
+
+    # Records (D120) ----------------------------------------------------------------------------------------
+
+    def query_pages(self, soql: str, *, include_deleted: bool = False) -> Iterator[list[dict[str, Any]]]:
+        """REST query (or queryAll, which also returns deleted and archived rows), one page of records at a time,
+        following nextRecordsUrl. Records come without their `attributes`; values are as the REST API types them."""
+        data = self.get(self._data("/queryAll/" if include_deleted else "/query/"), {"q": soql}) or {}
+        while True:
+            yield [{k: v for k, v in r.items() if k != "attributes"} for r in data.get("records") or []]
+            nxt = data.get("nextRecordsUrl")
+            if data.get("done", True) or not nxt:
+                return
+            data = self.get(str(nxt)) or {}
+
+    def bulk_query(self, soql: str, *, include_deleted: bool = False, max_records: int = 0,
+                   poll_seconds: float = 2.0, timeout_seconds: float = 900.0,
+                   sleep: Callable[[float], None] = time.sleep, on_state: Callable[[str], None] | None = None
+                   ) -> "BulkResult":
+        """Run a Bulk API 2.0 query job to the end: create it, poll until JobComplete (waits grow to 30 seconds),
+        and return a handle that reads its CSV results page by page (Sforce-Locator). A job that fails, is aborted
+        or runs past timeout_seconds raises; one past the timeout is aborted first."""
+        job = self.request("POST", self._data("/jobs/query"), json_body={
+            "operation": "queryAll" if include_deleted else "query", "query": soql, "contentType": "CSV",
+            "columnDelimiter": "COMMA", "lineEnding": "LF"}) or {}
+        job_id = str(job.get("id") or "")
+        if not job_id:
+            raise SalesforceError("Salesforce created no Bulk API query job")
+        started, wait, state = time.monotonic(), poll_seconds, str(job.get("state") or "")
+        while True:
+            info = self.get(self._data(f"/jobs/query/{job_id}")) or {}
+            new_state = str(info.get("state") or "")
+            if new_state != state and on_state is not None:
+                on_state(new_state)
+            state = new_state
+            if state == "JobComplete":
+                return BulkResult(self, job_id, int(info.get("numberRecordsProcessed") or 0), max_records)
+            if state in ("Failed", "Aborted"):
+                raise SalesforceError(f"Bulk API query job {job_id} {state.lower()}: "
+                                      f"{info.get('errorMessage') or 'no reason given'}")
+            if time.monotonic() - started > timeout_seconds:
+                try:
+                    self.request("PATCH", self._data(f"/jobs/query/{job_id}"), json_body={"state": "Aborted"})
+                except SalesforceError:
+                    pass
+                raise SalesforceError(f"Bulk API query job {job_id} did not finish in {int(timeout_seconds)} "
+                                      "seconds; it was aborted")
+            sleep(wait)
+            wait = min(wait * 2, 30.0)
+
+
+
+class BulkResult:
+    """A finished Bulk API 2.0 query job: its CSV results, a page at a time, then the job deleted."""
+
+    def __init__(self, session: SalesforceSession, job_id: str, records: int, max_records: int = 0):
+        self.session, self.job_id, self.records, self.max_records = session, job_id, records, max_records
+        self.pages = 0
+
+    def csv_pages(self) -> Iterator[bytes]:
+        """Each page's CSV (header row included), following Sforce-Locator until it reads 'null'."""
+        path = self.session._data(f"/jobs/query/{self.job_id}/results")
+        locator = ""
+        while True:
+            query = {}
+            if locator:
+                query["locator"] = locator
+            if self.max_records:
+                query["maxRecords"] = str(self.max_records)
+            _, headers, raw = self.session.call("GET", path, query or None, accept="text/csv")
+            self.pages += 1
+            yield raw
+            locator = headers.get("sforce-locator", "null")
+            if not locator or locator == "null":
+                return
+
+    def delete(self) -> None:
+        """Delete the finished job; best effort, Salesforce removes jobs after seven days anyway."""
+        try:
+            self.session.call("DELETE", self.session._data(f"/jobs/query/{self.job_id}"))
+        except SalesforceError:
+            pass
 
 
 def _explain_rest(status: int, code: str, message: str, path: str) -> str:

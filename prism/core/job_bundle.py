@@ -56,6 +56,9 @@ ADAPTERS = {
     # template yet (LUMEN 0.4.0), so publish refuses it rather than writing a Glue job with no Salesforce extract.
     "salesforce_bulk": {"label": "Salesforce Bulk API 2.0 windows (Lambda steps, then the split load)",
                         "entry_point": "lumen.entry.lambda_handler.handler", "iac": False},
+    # D120: REST query pages for small objects, the same windows and load as Bulk; no template yet either.
+    "salesforce_rest": {"label": "Salesforce REST API query windows (Lambda, then the split load)",
+                        "entry_point": "lumen.entry.lambda_handler.handler", "iac": False},
     # D97: a Lambda loads each landing file into staging; the datalake runs on the same Lambda when the batch is
     # small and on a Glue job when it is heavy. The job's entry point is the Lambda's: it is what starts a run.
     "lambda_glue_split": {"label": "AWS Lambda staging, then Glue (Spark) datalake for heavy batches",
@@ -68,6 +71,7 @@ SPLIT_CONNECTORS = ("cdc", "file_csv")  # the split starts from files in landing
 DEFAULT_ROUTING = [
     {"match": {"connector": "salesforce", "api": "appflow"}, "adapter": "appflow"},
     {"match": {"connector": "salesforce", "api": "bulk_api"}, "adapter": "salesforce_bulk"},
+    {"match": {"connector": "salesforce", "api": "rest_api"}, "adapter": "salesforce_rest"},
     {"match": {"connector": "salesforce", "api": "pubsub_api"}, "adapter": "emr_serverless_spark"},
     {"match": {"connector": "kafka"}, "adapter": "emr_serverless_spark"},
     {"match": {"connector": "cdc"}, "adapter": SPLIT_ADAPTER},
@@ -76,13 +80,13 @@ DEFAULT_ROUTING = [
 DEFAULT_ADAPTER = "glue_spark"
 # Salesforce APIs only one adapter can run: when config.yaml's own rules match none, these apply instead of the
 # default, because the default Glue job has no Salesforce extract (D114).
-ONLY_ADAPTER = {"appflow": "appflow", "bulk_api": "salesforce_bulk"}
+ONLY_ADAPTER = {"appflow": "appflow", "bulk_api": "salesforce_bulk", "rest_api": "salesforce_rest"}
 # The first LUMEN release that runs an adapter. Until LUMEN publishes its capability manifest (D90) this is PRISM's
 # own table; config.yaml runtime.adapter_since overrides it. lambda_glue_split is proposed for LUMEN 0.3.0 (D97).
 ADAPTER_SINCE = {SPLIT_ADAPTER: "0.3.0", "appflow": "0.4.0"}
 # Adapters with no stand-in: a rule that names one is kept even when the job's LUMEN cannot run it yet, and the
 # preview says which release it needs (nothing else can load what an AppFlow flow writes).
-NO_FALLBACK = {"appflow", "salesforce_bulk"}
+NO_FALLBACK = {"appflow", "salesforce_bulk", "salesforce_rest"}
 SPLIT_LIKE = (SPLIT_ADAPTER, "appflow")  # adapters whose stack is the D97 split (Lambda staging, Glue datalake)
 RESOURCES = {
     "glue_spark": {"worker_type": "G.1X", "workers": 2, "timeout_minutes": 60},

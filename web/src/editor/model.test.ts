@@ -8,6 +8,7 @@ import {
   errorsAt,
   keyUniqueNote,
   moveKey,
+  pullsRecords,
   removeBusinessTest,
   removeColumn,
   toggleGenerated,
@@ -114,5 +115,15 @@ describe("key_unique on change files (D109)", () => {
   it("says nothing for other sources or when the test is off", () => {
     expect(keyUniqueNote(spec)).toBeNull();
     expect(keyUniqueNote({ ...cdc, tests: { generated: ["row_counts"], business: [] } })).toBeNull();
+  });
+});
+
+describe("pullsRecords (D120)", () => {
+  it("is true for the Bulk API (the default) and the REST API only", () => {
+    expect(pullsRecords(undefined)).toBe(true);
+    expect(pullsRecords("bulk_api")).toBe(true);
+    expect(pullsRecords("rest_api")).toBe(true);
+    expect(pullsRecords("appflow")).toBe(false);
+    expect(pullsRecords("pubsub_api")).toBe(false);
   });
 });
