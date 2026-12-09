@@ -9,20 +9,21 @@ import {
   FolderTree,
   GitBranch,
   History,
-  LayoutGrid,
   Laptop,
   Layers,
+  LayoutGrid,
   Menu,
   Moon,
+  Network,
   Plus,
   ScrollText,
   Search,
   Settings,
   Sparkles,
+  SquareTerminal,
   Sun,
   Upload,
   X,
-  SquareTerminal,
 } from "lucide-react";
 import type { ConnectionStatus } from "@/api";
 import { CommandPalette } from "@/components/CommandPalette";
@@ -278,7 +279,7 @@ function Sidebar({ route, activeSystem, onNavigate }: { route: Route; activeSyst
             <NavItem
               icon={<Layers />}
               href={domain ? href.models(domain) : undefined}
-              active={route.page === "models" || route.page === "model"}
+              active={route.page === "models" || route.page === "model" || route.page === "model-import"}
               disabled={!domain}
             >
               Models: base and master
@@ -290,6 +291,14 @@ function Sidebar({ route, activeSystem, onNavigate }: { route: Route; activeSyst
               disabled={!domain}
             >
               Run groups
+            </NavItem>
+            <NavItem
+              icon={<Network />}
+              href={domain ? href.workflows(domain) : undefined}
+              active={route.page === "workflows" || route.page === "workflow"}
+              disabled={!domain}
+            >
+              Workflows
             </NavItem>
             <NavItem
               icon={<SquareTerminal />}
