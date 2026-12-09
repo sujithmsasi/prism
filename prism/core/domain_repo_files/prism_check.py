@@ -409,6 +409,12 @@ def check_archive_uri(ev: Evidence, repo: Path, path: Path, params: dict) -> Non
            expected="empty, or s3://<bucket>/<prefix> outside WarehouseUri", actual=value, reason=reason)
 
 
+def _starts_on_file_arrival(trigger: dict) -> bool:
+    """A D97 job config has no `start` but carries `file_arrival`: it was deployed to start when a file lands."""
+    start = trigger.get("start")
+    return start == "file_arrival" if start else bool(trigger.get("file_arrival"))
+
+
 def check_alert_topic(ev: Evidence, repo: Path, path: Path, params: dict, jobs: list[tuple[Path, dict]]) -> None:
     """AlertTopicArn (D112): a job that starts when a file lands has no orchestrator watching it, so once
     LandingBucket switches its file-arrival rule on, its failures must go to an alert topic."""
@@ -416,7 +422,7 @@ def check_alert_topic(ev: Evidence, repo: Path, path: Path, params: dict, jobs: 
     subject = {"parameters_file": rel}
     name, criterion = "alert_topic", "Jobs that start when a file lands send their failures to AlertTopicArn"
     watched = [f"{j.get('system')}/{j.get('object')}" for _, j in jobs
-               if (((j.get("split") or {}).get("trigger") or {}).get("start") == "file_arrival")]
+               if _starts_on_file_arrival(((j.get("split") or {}).get("trigger") or {}))]
     if not watched or not params.get("LandingBucket"):
         ev.add(subject, "PRISM-DEPLOY-02", name, criterion, "not_applicable",
                reason="no job starts on file arrival here" if not watched else

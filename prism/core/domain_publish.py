@@ -141,7 +141,7 @@ def add_archive_parameter(gh, repo: DomainRepo, tree: dict[str, str], bundle) ->
         elif params["ArchiveUri"] != repo.archive_uri:
             notes.append(f"keeps ArchiveUri = {params['ArchiveUri'] or '(empty)'} from the repository; the link's "
                          f"archive location only fills a parameter file that lacks it")
-    file_arrival = landing and ((bundle.job.get("split") or {}).get("trigger") or {}).get("start") == "file_arrival"
+    file_arrival = landing and job_bundle.trigger_start((bundle.job.get("split") or {}).get("trigger")) == "file_arrival"
     if file_arrival and "AlertTopicArn" not in params:
         params["AlertTopicArn"] = ""
         added = True
@@ -272,7 +272,7 @@ def _split_text(bundle, repo: DomainRepo) -> str:
     github = repo.deploy == "github_actions"
     landing = "the repository variable `LANDING_BUCKET`" if github else f"`LandingBucket` in `{repo.parameters_path()}`"
     alerts = "the repository variable `ALERT_TOPIC_ARN`" if github else f"`AlertTopicArn` in `{repo.parameters_path()}`"
-    if trigger.get("start") == "file_arrival":
+    if job_bundle.trigger_start(trigger) == "file_arrival":
         key = trigger["file_arrival"]["key"]
         key_text = f"`{next(iter(key.values()))}` ({next(iter(key))})"
         catch_up = (f" Every {trigger['catch_up_minutes']} minutes a schedule asks the Lambda to pick up anything "

@@ -613,11 +613,20 @@ def _split_resources(job: dict[str, Any], repo: DomainRepo, name: str, version: 
     }
     conditions = {**ARCHIVE_CONDITIONS, **LANDING_CONDITIONS}
     outputs = {"FunctionName": {"Value": _ref("Function")}, "DatalakeJobName": {"Value": _ref("DatalakeJob")}}
-    if split["trigger"].get("start") == "file_arrival":
+    if trigger_start(split["trigger"]) == "file_arrival":
         resources.update(_file_arrival_resources(job, split["trigger"]))
         resources["Function"]["Properties"]["Environment"]["Variables"]["LUMEN_ALERT_TOPIC_ARN"] = _ref("AlertTopicArn")
         conditions.update(ALERT_CONDITIONS)
     return resources, conditions, outputs
+
+
+def trigger_start(trigger: dict[str, Any] | None) -> str:
+    """How a split job starts (D112). A job config published under D97 has no `start` but carries `file_arrival`;
+    it was deployed to start when a file lands, so it keeps doing so when PRISM re-renders its template."""
+    trigger = trigger or {}
+    if trigger.get("start") in ("orchestrator", "file_arrival"):
+        return trigger["start"]
+    return "file_arrival" if trigger.get("file_arrival") else "orchestrator"
 
 
 def _file_arrival_resources(job: dict[str, Any], trigger: dict[str, Any]) -> dict[str, Any]:
@@ -853,7 +862,7 @@ def split_notes(repo: DomainRepo, adapter: str, job: dict[str, Any] | None = Non
     github = repo.deploy == "github_actions"
     landing = "the repository variable LANDING_BUCKET" if github else f"LandingBucket in {repo.parameters_path()}"
     alerts = "the repository variable ALERT_TOPIC_ARN" if github else f"AlertTopicArn in {repo.parameters_path()}"
-    start = ((job or {}).get("split") or {}).get("trigger", {}).get("start", "orchestrator")
+    start = trigger_start(((job or {}).get("split") or {}).get("trigger"))
     if start != "file_arrival":
         return [f"The orchestrator (Control-M through lumen-launch) invokes this job's Lambda, which loads the files "
                 f"waiting in landing or exits; {landing} names the bucket it looks in. To start it when a file lands "
