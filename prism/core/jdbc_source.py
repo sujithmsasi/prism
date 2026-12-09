@@ -567,6 +567,7 @@ def run_extract(settings: Settings, spec: ObjectSpec, engine, *, full: bool = Fa
     if ok and snapshot_parts and keys is not None and loaded_any:  # every part unchanged: nothing to close
         closed = close_missing_keys(engine, spec, keys, now, business_date)
         out[-1]["rows"]["datalake_deleted"] = out[-1]["rows"].get("datalake_deleted", 0) + closed
+        Ledger(settings.warehouse).add_run_rows(out[-1]["batch_id"], datalake_deleted=closed)
         log(f"Datalake: {closed} current version(s) closed for keys missing from the full snapshot")
     if ok and incremental and ex.watermark is not None and out and out[-1]["status"] == SUCCEEDED:
         _save_watermark(settings, spec, ex.watermark, out[-1]["batch_id"])

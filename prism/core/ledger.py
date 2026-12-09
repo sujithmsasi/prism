@@ -65,6 +65,17 @@ class Ledger:
     def record_run(self, record: dict[str, Any]) -> None:
         self._append("runs.jsonl", record)
 
+    def add_run_rows(self, batch_id: str, **rows: int) -> None:
+        """Add counts found after a run was recorded, such as records closed once every part had loaded."""
+        runs = self.runs()
+        for r in runs:
+            if r.get("batch_id") == batch_id:
+                counts = r.setdefault("rows", {})
+                for k, v in rows.items():
+                    counts[k] = counts.get(k, 0) + v
+        path = self.dir / "runs.jsonl"
+        path.write_text("".join(json.dumps(r, default=str) + "\n" for r in runs), encoding="utf-8")
+
     def record_schema_event(self, record: dict[str, Any]) -> None:
         self._append("schema_events.jsonl", record)
 
