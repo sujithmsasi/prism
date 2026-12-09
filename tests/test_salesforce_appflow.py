@@ -3,6 +3,8 @@ object's stack with the split load, the job config LUMEN reads, the PR check, an
 AppFlow output. Everything runs against the stand-in org; nothing calls AWS."""
 
 import json
+import shutil
+import subprocess
 
 import pytest
 import yaml
@@ -204,6 +206,22 @@ def test_an_older_lumen_keeps_appflow_and_says_which_release_it_needs(crm):
     bundle = domain_publish._bundle(crm, D, "account", None)[2]
     assert bundle.adapter == "appflow"  # no stand-in: nothing else loads what the flow writes
     assert any("needs LUMEN 0.4.0" in w for w in bundle.warnings)
+
+
+@pytest.mark.skipif(not shutil.which("cfn-lint"), reason="cfn-lint is not installed")
+def test_appflow_templates_pass_cfn_lint(crm, tmp_path):
+    imported(crm)
+    link(crm)
+    scheduled = domain_publish._bundle(crm, D, "account", None)[2]
+    spec = imported(crm, extract="full", watermark_column=None, deletes="key_compare", appflow={
+        "trigger": "on_demand", "file_type": "parquet",
+        "filters": [{"column": "created_date", "operator": "between", "value": "2026-01-01", "value_to": "2026-07-01"}]})
+    on_demand = job_bundle.render(crm, spec, domain_publish._bundle(crm, D, "account", None)[1])
+    for i, bundle in enumerate((scheduled, on_demand)):
+        path = tmp_path / f"appflow-{i}.yaml"
+        path.write_text(next(f.content for f in bundle.files if f.kind == "infra"))
+        proc = subprocess.run(["cfn-lint", str(path)], capture_output=True, text=True)
+        assert proc.returncode == 0, proc.stdout + proc.stderr
 
 
 def test_on_demand_full_flow_with_filters(crm):
