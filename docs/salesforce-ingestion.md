@@ -284,7 +284,7 @@ A Salesforce method's connection is entered once, on the source system's **Conne
 | --- | --- | --- |
 | `client_credentials` (recommended) | My Domain URL, consumer key, consumer secret; the app runs as one integration user (Run As) | No refresh token is issued; a refused call (401 `INVALID_SESSION_ID`) requests a new token and repeats once |
 | `jwt_bearer` (recommended) | My Domain URL, consumer key, integration username, private key (PEM text, or a file path locally) matching the certificate on the app | Each request signs a new three-minute RS256 assertion (`iss` consumer key, `sub` username, `aud` login or test URL) |
-| `refresh_token` | My Domain URL, consumer key, a refresh token issued once through the web server flow, optional consumer secret | The refresh token is exchanged for an access token whenever one is needed or refused |
+| `refresh_token`: Sign in with Salesforce (recommended, D111) | Instance URL only: the person signs in on the org's login page and PRISM keeps the refresh token; the consumer key comes from config (or Advanced, which also takes a pasted refresh token and an optional consumer secret) | The refresh token is exchanged for an access token whenever one is needed or refused |
 | `password` (fallback, retiring) | My Domain URL, consumer key and secret, username, password, optional security token | As client credentials. The UI warns that it retires on 2027-02-20 and is blocked by default in newer orgs |
 
 When a token response carries `expires_in`, the token is renewed a minute before it runs out. Tokens stay in memory for the process and are never written to disk or logged.
@@ -296,13 +296,52 @@ When a token response carries `expires_in`, the token is renewed a minute before
  "client_id": "<consumer key>", "client_secret": "<consumer secret>", "api_version": "68.0"}
 ```
 
-Other flows use `username`, `private_key` (PEM, newlines as `\n`), `refresh_token`, `password`, `security_token` and `audience`. Locally it is the value of the method's `connection_ref` in `.env`, written by the form. A blank secret on the form keeps the saved one, and fields the chosen flow does not use are dropped. In AWS the Secrets Manager secret of the same name holds the same JSON, and the job config names only the secret: `"salesforce": {"connection": {"ref": "PRISM_CRM_URL"}, "api_version": "68.0"}` (run group members carry the same block). `api_version` comes from `config.yaml` (`salesforce.api_version`, default 68.0, Winter '27); the secret's own `api_version` pins it for listing only.
+Other flows use `username`, `private_key` (PEM, newlines as `\n`), `refresh_token`, `password`, `security_token` and `audience`. Locally PRISM keeps it encrypted in its own store under the method's `connection_ref` (D111, below); a value set in the environment or `.env` is still read and moves into the store when the form saves. A blank secret on the form keeps the saved one, and fields the chosen flow does not use are dropped. In AWS the Secrets Manager secret of the same name holds the same JSON, put there by the deployment (D111, below), and the job config names only the secret: `"salesforce": {"connection": {"ref": "PRISM_CRM_URL"}, "api_version": "68.0"}` (run group members carry the same block). `api_version` comes from `config.yaml` (`salesforce.api_version`, default 68.0, Winter '27); the secret's own `api_version` pins it for listing only.
 
 **What a draft gets from the describe.** Every field the Bulk API can return, typed (`currency`, `percent` and `double` to `decimal(p,s)` from the describe, `datetime` to timestamp, `date`, `boolean`, `int`, `long` to bigint, everything else to string). Compound `address` and `location` fields are left out because their parts are fields of their own, and `base64` bodies because the Bulk API does not return them; the draft's description lists what was left out. Column names drop `__c` and become snake_case, with the field name kept as `source`. Key `Id`; watermark the first of `SystemModstamp`, `LastModifiedDate`, `CreatedDate` (none: a full extract), which is also the datalake's `record_effective_date` column (D59); `deletes` as in the table above (`query_all` when the object has `IsDeleted`, else `none` for an object whose only time is `CreatedDate`, else `key_compare`). A Pub/Sub import needs a change event entity (`<Object>ChangeEvent`, `<Name>__ChangeEvent` for custom objects) and sets `channel`; the object must still be selected for Change Data Capture in Setup. `deletes` is the first of D107's new spec fields and applies to `bulk_api` only.
 
 **Without an org.** "Use the demo org" points the connection at a built-in stand-in (`mock://demo-org`) with standard, custom, history and share objects, so the flow works and is tested with no network. A Salesforce Developer Edition org can be used on a laptop the same way as a real one.
 
-**What LUMEN mirrors (0.4.0).** Read the secret named by `salesforce.connection.ref` (the JSON above) with `secretsmanager:GetSecretValue`; implement `client_credentials` and `jwt_bearer` at least (`refresh_token` and `password` for parity); treat a 401 `INVALID_SESSION_ID` as "sign in again and repeat once", including in the middle of a Bulk result download, where a long download can outlive the session; keep tokens in memory only and mask the secret in logs; use the job config's `api_version` for every call of a query job. JWT signing needs an RSA library (PRISM uses `cryptography`, the optional `salesforce-jwt` extra, only for that flow).
+**What LUMEN mirrors (0.4.0).** Read the secret named by `salesforce.connection.ref` (the JSON above) with `secretsmanager:GetSecretValue`; implement the `refresh_token` grant first (Sign in with Salesforce is the default flow since D111: POST `grant_type=refresh_token`, `client_id`, `refresh_token`, and `client_secret` when the secret has one, to `<instance_url>/services/oauth2/token`), then `client_credentials` and `jwt_bearer` (`password` for parity); the same code serves REST and Bulk calls in Lambda and in Glue, so Glue's own Salesforce connection is not used. A refresh token answered with `invalid_grant` was revoked or expired: fail the run with "sign in again" rather than retrying; treat a 401 `INVALID_SESSION_ID` as "sign in again and repeat once", including in the middle of a Bulk result download, where a long download can outlive the session; keep tokens in memory only and mask the secret in logs; use the job config's `api_version` for every call of a query job. JWT signing needs an RSA library (PRISM uses `cryptography`).
+
+## Sign in with Salesforce (D111, built)
+
+In many organisations developers get no consumer secret: AWS's own Salesforce connections (Glue, AppFlow) ask only for the instance URL, open the org's login page in a window, and keep the tokens they get back. PRISM does the same with the OAuth 2.0 web server flow and PKCE.
+
+1. On Connection and objects, the default flow is **Sign in with Salesforce (browser)**. Type the org's My Domain URL (or `https://login.salesforce.com`, `https://test.salesforce.com` for a sandbox) and click **Sign in with Salesforce**.
+2. PRISM opens `<instance>/services/oauth2/authorize` in a window with `response_type=code`, the app's consumer key, the callback URL, a one-time `state`, an S256 `code_challenge` and scope `api refresh_token`.
+3. The person signs in with their Salesforce user and allows access. Salesforce sends the window back to `http://localhost:<port>/api/salesforce/oauth/callback` with a code.
+4. PRISM trades the code (with the PKCE verifier) for tokens, reads who signed in from the identity URL, and saves `{"flow": "refresh_token", "instance_url", "client_id", "refresh_token", "username"}`, encrypted. The window tells the PRISM tab and closes; the tab also polls, in case the window cannot reach it. A code and a state work once; an unfinished sign-in is forgotten after ten minutes.
+
+**The org's app (one per org, made once by a Salesforce admin).** An external client app with OAuth on: callback URL `http://localhost:8000/api/salesforce/oauth/callback` (plus `http://localhost:5173/...` for the UI's dev server, or the URL the form shows), scopes "Manage user data via APIs (api)" and "Perform requests at any time (refresh_token, offline_access)", PKCE required, and in its policies a refresh token policy of **valid until revoked**: a policy such as "expire if not used for 30 days" breaks a job that runs less often. "Require secret for web server flow" and "Require secret for refresh token flow" can be turned off, since PKCE protects the code; if the app keeps them, the consumer secret goes in an env var named by `salesforce.oauth.client_secret_env`, and it is saved in the connection so the runtime can refresh too. Salesforce accepts `http` callback URLs only for `localhost`.
+
+```yaml
+# config.yaml
+salesforce:
+  api_version: "68.0"
+  oauth:
+    client_id: "<consumer key of the org's app for PRISM>"
+    # client_secret_env: PRISM_SALESFORCE_CONSUMER_SECRET   # only if the app requires the secret
+    # redirect_uri: http://localhost:8000/api/salesforce/oauth/callback   # when the app lists another URL
+```
+
+**Errors the form explains.** A callback URL not on the app (`redirect_uri_mismatch`), access not allowed in the window (`access_denied`), an app blocked or not assigned to the user, no refresh token back (the `refresh_token` scope is missing), and later a revoked or expired refresh token (`invalid_grant`: sign in again).
+
+**Without an org.** Typing `mock://demo-org` opens a local stand-in for the login page ("Allow as demo.user@example.com"); the stand-in org checks the PKCE verifier, the redirect URI and single use like Salesforce. The stand-in page answers only for a demo sign-in PRISM started and links only to that sign-in's own callback URL, never to a URL from the query string.
+
+**Safety.** The start, the callback and the stand-in page answer only on this machine, like other connection writes. The sign-in pages are sent with `no-store`, `X-Frame-Options: DENY` and a content security policy that loads nothing else. The access token from the code exchange is used once, for the identity URL, and only when that URL is on the org's host or a `salesforce.com` host over https. The server's console access log shows the callback's `code` and `state`; both work once, and the code is useless without the PKCE verifier, which never leaves the server.
+
+**Where the secret is kept.** `prism/core/secret_store` keeps each connection JSON in `warehouse/_prism/secrets.db`, encrypted with Fernet (AES with an HMAC check). The key is `PRISM_SECRET_KEY` when set, else a key file made on first use in the user's own settings folder (`%APPDATA%\prism\secret.key` on Windows, `~/.config/prism/secret.key` elsewhere), readable by the owner only. Copying the warehouse folder leaks nothing; losing the key means signing in again, and the form says so.
+
+## Secrets in AWS: put there by the deployment (D111, design; built next)
+
+PRISM never writes to AWS: it opens pull requests to domain repositories, and every deployment goes through IRIS. The secret reaches Secrets Manager the same way.
+
+- **One secret per source system and environment.** All objects of a Salesforce method share its `connection_ref`, so the secret cannot sit in a per-object stack. Publish adds one shared stack per domain repository, `connections`, that declares an `AWS::SecretsManager::Secret` for each `connection_ref` the published jobs name, with `DeletionPolicy: Retain`, tags and the job roles' read access, and no secret value in git (a fixed placeholder `{"flow": "pending"}` that the stack never changes again).
+- **Each environment signs in to its own org.** Preprod reads a sandbox and prod the production org, so a refresh token from a developer's laptop is never copied upwards. After the stack is deployed, the environment's secret is filled once by someone allowed to sign in to that org: through IRIS's deployment step when it offers the same sign-in, or by an administrator with `aws secretsmanager put-secret-value` and the JSON format above. A job finding the placeholder fails with "connection not signed in for this environment".
+- **Rotation.** Signing in again replaces the value; revoking the app's tokens in Salesforce stops every job on the next refresh.
+
+This part is a design until the connections stack and IRIS's step are built.
 
 ## What LUMEN needs
 
@@ -331,11 +370,17 @@ A short list for LUMEN's own project:
 - Is the organisation's CDC add-on licensed, and how many entities are already selected? That decides how many objects can use Pub/Sub. (Owner: domain owner.)
 - Does the Control-M team license the AWS Step Functions plug-in, or should `lumen-launch` be the only way? (Owner: platform owner.)
 - Which OAuth flow does the organisation allow for integration users (client credentials or JWT bearer, D110), and is there one integration user per domain? (Owner: platform owner.)
+- Who signs in for preprod and prod, and does IRIS host that sign-in or does an administrator fill the secret (D111)? Does the org's app allow a refresh token policy of "valid until revoked"? (Owner: platform owner.)
 - Does today's control table already live in the central DynamoDB control tables, and can the window rows go there? (Owner: platform owner, with the architect.)
 - Should field history objects (`<Object>History`) be onboarded as append-only objects of their own? (Owner: data steward.)
 - Is hourly the right load interval for CDC objects, or do some need the file-arrival trigger of D97? (Owner: domain owner.)
 
 ## Sources
+
+Checked 2026-12-09 (D111):
+
+- Salesforce, OAuth 2.0 Web Server Flow for Web App Integration; external client app OAuth settings ("Require Proof Key for Code Exchange (PKCE) Extension", "Require secret for Web Server Flow", "Require secret for Refresh Token Flow"); refresh token policies.
+- AWS Glue, Configuring Salesforce connections and Set up the Authorization Code flow for Salesforce (the AWS managed app asks only for the instance URL and stores the tokens in a Secrets Manager secret; the Glue job role needs `PutSecretValue` on it).
 
 Checked 2026-12-08:
 
