@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowLeft, Check, ExternalLink, FileSpreadsheet, KeyRound, Plug, Rocket, ScanSearch, Shapes, ShieldCheck, Sparkles, Upload, Wand2 } from "lucide-react";
-import { api, type AiStatus, type Profile, type SourceSystem, type SourceType } from "@/api";
+import { api, type AiStatus, type AppFlowOptions, type Profile, type SourceSystem, type SourceType } from "@/api";
 import { METHOD_NAME_HINT, methodOnlyName } from "@/workspace";
 import { ConnectorIcon, connectorLabel, methodLabel, methodsLabel } from "@/components/health";
 import { AddDatabaseSource } from "./DatabaseSource";
@@ -647,7 +647,7 @@ export function ConnectorOnboarding({
 
   const required: Record<string, string[]> = {
     kafka: ["topic"],
-    salesforce: option === "appflow" ? ["sobject", "flow_name"] : ["sobject"],
+    salesforce: option === "appflow" && fields.af_flow === "existing" ? ["sobject", "flow_name", "af_landing_prefix"] : ["sobject"],
     cdc: [],
   };
   const missing = (required[type.connector] ?? []).filter((k) => !f(k).trim());
@@ -667,9 +667,10 @@ export function ConnectorOnboarding({
       } else {
         await ensureMethod(domain, chosen, type.connector, type.cdc_tool);
       }
-      const source: Record<string, string> = Object.fromEntries(Object.entries(fields).filter(([, v]) => v.trim()));
+      const source: Record<string, string | AppFlowOptions> = Object.fromEntries(Object.entries(fields).filter(([k, v]) => v.trim() && !k.startsWith("af_")));
       source.connector = type.connector;
       if (type.connector === "salesforce" && option) source.api = option;
+      if (type.connector === "salesforce" && option === "appflow") source.appflow = appflowFromFields(fields);
       await api.onboardConnector({
         domain,
         system: target,
@@ -715,7 +716,12 @@ export function ConnectorOnboarding({
       <Stepper at={1} />
       <ChangeType domain={domain} label={label} system={initialSystem} />
       <ErrorState error={error} />
-      {type.runs ? (
+      {type.connector === "salesforce" && option === "appflow" ? (
+        <Callout tone="info" icon={<Plug />} title="PRISM generates the flow, then loads what it writes">
+          Publishing writes an Amazon AppFlow flow into the object's stack, next to its load: each finished flow run is loaded from landing as one batch.
+          Here, Run now writes simulated AppFlow output, so you can try the load before AWS is set up.
+        </Callout>
+      ) : type.runs ? (
         <Callout tone="info" icon={<Plug />} title="Runs from change files">
           {connectorLabel(type.connector, type.cdc_tool)} change files dropped in the object's landing folder run like files: inserts, updates and
           deletes apply to the SCD2 datalake in sequence order
@@ -787,7 +793,7 @@ export function ConnectorOnboarding({
                 {select("start_from", "Start from", [["earliest", "Earliest offset"], ["latest", "Latest offset"]])}
               </>
             )}
-            {type.connector === "salesforce" && option !== "appflow" && chosenMethod && (
+            {type.connector === "salesforce" && chosenMethod && (
               <div className="md:col-span-2">
                 <Callout tone="info" icon={<Plug />} title={`Import from the org instead of typing the object`}>
                   Save {chosen?.name}'s Salesforce connection once, then pick objects from the list: each one is drafted from its describe, with typed
@@ -802,7 +808,23 @@ export function ConnectorOnboarding({
               <>
                 {text("sobject", "Salesforce object", "API name, for example Account or Invoice__c", "Account")}
                 {option === "bulk_api" && select("extract", "Extract", [["full", "Full"], ["incremental", "Incremental (SystemModstamp)"]])}
-                {option === "appflow" && text("flow_name", "AppFlow flow name", "The flow that copies this object", "salesforce-account-to-landing")}
+                {option === "appflow" && (
+                  <>
+                    {select("extract", "Extract", [["full", "Full: a complete transfer each run"], ["incremental", "Incremental (SystemModstamp, scheduled only)"]])}
+                    {select("af_flow", "Flow", [["generated", "PRISM generates it"], ["existing", "An existing flow writes to landing"]])}
+                    {f("af_flow") === "existing" ? (
+                      <>
+                        {text("flow_name", "AppFlow flow name", "The flow that already copies this object", "salesforce-account-to-landing")}
+                        {text("af_landing_prefix", "Landing prefix", "Where in the landing bucket that flow writes", "salesforce/account")}
+                      </>
+                    ) : (
+                      <>
+                        {select("af_trigger", "Runs", [["scheduled", "On an AppFlow schedule"], ["on_demand", "On demand (Control-M starts it)"]])}
+                        {f("af_trigger") !== "on_demand" && text("af_schedule", "Schedule", "AppFlow's expression; once a minute at most", "rate(1days)")}
+                      </>
+                    )}
+                  </>
+                )}
                 {option === "pubsub_api" &&
                   text("channel", "Event channel", "Leave blank for the object's change event channel", `/data/${sobject || "Account"}ChangeEvent`)}
               </>
@@ -887,4 +909,17 @@ export function ConnectorOnboarding({
       </Card>
     </div>
   );
+}
+
+/** The spec's appflow block from the wizard's flat fields (D112); blanks keep the defaults. */
+export function appflowFromFields(fields: Record<string, string>): AppFlowOptions {
+  const out: AppFlowOptions = {};
+  if (fields.af_flow === "existing") {
+    out.flow = "existing";
+    if (fields.af_landing_prefix?.trim()) out.landing_prefix = fields.af_landing_prefix.trim();
+    return out;
+  }
+  if (fields.af_trigger === "on_demand") out.trigger = "on_demand";
+  else out.schedule = fields.af_schedule?.trim() || "rate(1days)";
+  return out;
 }

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AlertTriangle, ArrowDown, ArrowUp, Check, CheckCircle2, FileCode2, GitCompare, Info, KeyRound, Pencil, Play, Plus, Rocket, Save, ShieldCheck, Sparkles, Trash2, XCircle } from "lucide-react";
-import { api, type AiDraftInfo, type Draft, type DraftStatus, type FieldError, type ObjectSpec, type RenameCheck, type SchemaEvent, type SpecPreview } from "@/api";
+import { api, type AiDraftInfo, type AppFlowFilter, type AppFlowOptions, type Draft, type DraftStatus, type FieldError, type ObjectSpec, type RenameCheck, type SchemaEvent, type SpecPreview } from "@/api";
 import { Callout, ErrorState, Mono, PageHeader, PageSkeleton } from "@/components/page";
 import { RenameObject } from "@/components/RenameObject";
 import { Badge } from "@/components/ui/badge";
@@ -371,7 +371,9 @@ export function SpecEditor({ domain, object, event }: Props) {
                   : draft.source.connector === "kafka"
                     ? "The topic this object reads; the brokers are set on the source system. Run is not available yet."
                     : draft.source.connector === "salesforce"
-                      ? "The Salesforce object and the API that reads it; the connection is set on the source system. Run is not available yet."
+                      ? draft.source.api === "appflow"
+                        ? "The Salesforce object and the AppFlow flow that copies it to landing; the connection is set on the source system."
+                        : "The Salesforce object and the API that reads it; the connection is set on the source system. Run is not available yet."
                       : "Where files land and which ones belong to this object."
             }
           >
@@ -423,7 +425,13 @@ export function SpecEditor({ domain, object, event }: Props) {
                   <Field label="API" errors={errorsAt(errors, ["source", "salesforce", "api"])}>
                     <NativeSelect
                       value={draft.source.api ?? "bulk_api"}
-                      onChange={(e) => setSource(e.target.value === "bulk_api" ? { api: e.target.value } : { api: e.target.value, deletes: null })}
+                      onChange={(e) =>
+                        setSource(
+                          e.target.value === "appflow"
+                            ? { api: e.target.value, channel: null, appflow: draft.source.appflow ?? { schedule: "rate(1days)" } }
+                            : { api: e.target.value, appflow: null, ...(e.target.value === "bulk_api" ? {} : { deletes: null }) },
+                        )
+                      }
                     >
                       <option value="bulk_api">Bulk API</option>
                       <option value="appflow">AppFlow</option>
@@ -447,20 +455,24 @@ export function SpecEditor({ domain, object, event }: Props) {
                       ))}
                     </NativeSelect>
                   </Field>
-                  {(draft.source.api ?? "bulk_api") === "bulk_api" && (
+                  {(draft.source.api ?? "bulk_api") !== "pubsub_api" && (
                     <Field label="Deleted records" errors={errorsAt(errors, ["source", "salesforce", "deletes"])}>
                       <NativeSelect value={draft.source.deletes ?? ""} onChange={(e) => setSource({ deletes: (e.target.value || null) as ObjectSpec["source"]["deletes"] })}>
                         <option value="">Not set</option>
-                        <option value="query_all">queryAll with IsDeleted</option>
+                        <option value="query_all">{draft.source.api === "appflow" ? "Include deleted records (IsDeleted)" : "queryAll with IsDeleted"}</option>
                         <option value="key_compare">Compare Ids with current keys</option>
                         <option value="none">Not tracked (append-only)</option>
                       </NativeSelect>
                     </Field>
                   )}
                   {draft.source.api === "appflow" && (
-                    <Field label="AppFlow flow name" errors={errorsAt(errors, ["source", "salesforce", "flow_name"])}>
-                      <Input className="font-mono text-xs" value={draft.source.flow_name ?? ""} onChange={(e) => setSource({ flow_name: e.target.value || null })} />
-                    </Field>
+                    <AppFlowFields
+                      options={draft.source.appflow ?? {}}
+                      flowName={draft.source.flow_name ?? null}
+                      columns={colNames}
+                      errors={errors}
+                      onChange={setSource}
+                    />
                   )}
                   {draft.source.api === "pubsub_api" && (
                     <Field label="Event channel" errors={errorsAt(errors, ["source", "salesforce", "channel"])}>
@@ -986,6 +998,180 @@ function Section({ title, description, children }: { title: string; description?
       </CardHeader>
       <CardContent>{children}</CardContent>
     </Card>
+  );
+}
+
+const AF_OPERATORS: [AppFlowFilter["operator"], string][] = [
+  ["equal_to", "="], ["not_equal_to", "≠"], ["greater_than", ">"], ["greater_than_or_equal_to", "≥"],
+  ["less_than", "<"], ["less_than_or_equal_to", "≤"], ["between", "between"], ["contains", "contains"],
+];
+
+/** The appflow block of a Salesforce source (D112): who owns the flow, when it runs, how it writes, filters. */
+export function AppFlowFields({
+  options,
+  flowName,
+  columns,
+  errors,
+  onChange,
+}: {
+  options: AppFlowOptions;
+  flowName: string | null;
+  columns: string[];
+  errors: FieldError[];
+  onChange: (patch: Partial<ObjectSpec["source"]>) => void;
+}) {
+  const at = (...path: string[]) => errorsAt(errors, ["source", "salesforce", "appflow", ...path]);
+  const set = (patch: Partial<AppFlowOptions>) => onChange({ appflow: { ...options, ...patch } });
+  const existing = options.flow === "existing";
+  const onDemand = options.trigger === "on_demand";
+  const filters = options.filters ?? [];
+  const setFilter = (i: number, patch: Partial<AppFlowFilter>) =>
+    set({ filters: filters.map((f, j) => (j === i ? { ...f, ...patch } : f)) });
+  return (
+    <>
+      <Field label="AppFlow flow" errors={at("flow")}>
+        <NativeSelect aria-label="AppFlow flow" value={options.flow ?? "generated"} onChange={(e) => set({ flow: e.target.value as AppFlowOptions["flow"] })}>
+          <option value="generated">PRISM generates it</option>
+          <option value="existing">An existing flow writes to landing</option>
+        </NativeSelect>
+      </Field>
+      <Field label={existing ? "Flow name" : "Flow name (optional)"} errors={errorsAt(errors, ["source", "salesforce", "flow_name"])}>
+        <Input
+          aria-label="AppFlow flow name"
+          className="font-mono text-xs"
+          placeholder={existing ? "salesforce-account-to-landing" : "prism-<domain>-<system>-<object>"}
+          value={flowName ?? ""}
+          onChange={(e) => onChange({ flow_name: e.target.value || null })}
+        />
+      </Field>
+      <Field label={existing ? "Landing prefix" : "Landing prefix (optional)"} errors={at("landing_prefix")}>
+        <Input
+          aria-label="Landing prefix"
+          className="font-mono text-xs"
+          placeholder="appflow/<domain>/<system>/<object>"
+          value={options.landing_prefix ?? ""}
+          onChange={(e) => set({ landing_prefix: e.target.value || null })}
+        />
+      </Field>
+      {!existing && (
+        <>
+          <Field label="Runs" errors={at("trigger")}>
+            <NativeSelect
+              aria-label="Runs"
+              value={options.trigger ?? "scheduled"}
+              onChange={(e) =>
+                set(e.target.value === "on_demand" ? { trigger: "on_demand", schedule: null } : { trigger: "scheduled", schedule: options.schedule || "rate(1days)" })
+              }
+            >
+              <option value="scheduled">On an AppFlow schedule</option>
+              <option value="on_demand">On demand (Control-M starts it)</option>
+            </NativeSelect>
+          </Field>
+          {!onDemand && (
+            <Field label="Schedule" errors={at("schedule")}>
+              <Input aria-label="Schedule" className="font-mono text-xs" placeholder="rate(1hours)" value={options.schedule ?? ""} onChange={(e) => set({ schedule: e.target.value || null })} />
+            </Field>
+          )}
+          <Field label="Salesforce API" errors={at("data_transfer_api")}>
+            <NativeSelect aria-label="Salesforce API" value={options.data_transfer_api ?? "bulkv2"} onChange={(e) => set({ data_transfer_api: e.target.value as AppFlowOptions["data_transfer_api"] })}>
+              <option value="bulkv2">Bulk API 2.0</option>
+              <option value="rest">REST API (small objects)</option>
+            </NativeSelect>
+          </Field>
+          <Field label="Initial load" errors={at("initial_load")}>
+            <NativeSelect aria-label="Initial load" value={options.initial_load ?? "full_flow"} onChange={(e) => set({ initial_load: e.target.value as AppFlowOptions["initial_load"] })}>
+              <option value="full_flow">Whole object once (initial flow)</option>
+              <option value="last_30_days">Last 30 days only</option>
+            </NativeSelect>
+          </Field>
+          {(options.initial_load ?? "full_flow") === "full_flow" && (
+            <Field label="Initial flow from (optional)" errors={at("initial_from")}>
+              <Input aria-label="Initial flow from" type="date" value={options.initial_from ?? ""} onChange={(e) => set({ initial_from: e.target.value || null })} />
+            </Field>
+          )}
+          {!onDemand && (
+            <Field label="Start offset (minutes)" errors={at("schedule_offset_minutes")}>
+              <Input
+                aria-label="Start offset"
+                type="number"
+                min={0}
+                max={599}
+                value={options.schedule_offset_minutes ?? 0}
+                onChange={(e) => set({ schedule_offset_minutes: Number(e.target.value) || 0 })}
+              />
+            </Field>
+          )}
+          {!onDemand && (
+            <Field label="Deactivate after failures (optional)" errors={at("deactivate_after_failures")}>
+              <Input
+                aria-label="Deactivate after failures"
+                type="number"
+                min={1}
+                max={100}
+                value={options.deactivate_after_failures ?? ""}
+                onChange={(e) => set({ deactivate_after_failures: e.target.value ? Number(e.target.value) : null })}
+              />
+            </Field>
+          )}
+        </>
+      )}
+      <Field label="File type" errors={at("file_type")}>
+        <NativeSelect aria-label="AppFlow file type" value={options.file_type ?? "csv"} onChange={(e) => set({ file_type: e.target.value as AppFlowOptions["file_type"] })}>
+          <option value="csv">CSV</option>
+          <option value="parquet">Parquet (keeps source types)</option>
+        </NativeSelect>
+      </Field>
+      <Field label="Flow description (optional)" errors={at("description")} className="md:col-span-2">
+        <Input aria-label="Flow description" value={options.description ?? ""} onChange={(e) => set({ description: e.target.value || null })} />
+      </Field>
+      {!existing && (
+        <div className="flex flex-col gap-1.5 md:col-span-3">
+          <span className="text-xs font-medium text-muted-foreground">Filters (applied by Salesforce, before transfer)</span>
+          {filters.map((f, i) => (
+            <div key={i} className="flex flex-wrap items-center gap-2">
+              <NativeSelect aria-label={`Filter ${i + 1} column`} value={f.column} onChange={(e) => setFilter(i, { column: e.target.value })} className="w-44">
+                {columns.map((c) => (
+                  <option key={c} value={c}>{c}</option>
+                ))}
+              </NativeSelect>
+              <NativeSelect
+                aria-label={`Filter ${i + 1} operator`}
+                value={f.operator}
+                onChange={(e) => {
+                  const operator = e.target.value as AppFlowFilter["operator"];
+                  setFilter(i, { operator, value_to: operator === "between" ? f.value_to ?? "" : null });
+                }}
+                className="w-32"
+              >
+                {AF_OPERATORS.map(([v, l]) => (
+                  <option key={v} value={v}>{l}</option>
+                ))}
+              </NativeSelect>
+              <Input aria-label={`Filter ${i + 1} value`} className="w-44 font-mono text-xs" value={f.value} onChange={(e) => setFilter(i, { value: e.target.value })} />
+              {f.operator === "between" && (
+                <Input aria-label={`Filter ${i + 1} upper bound`} className="w-44 font-mono text-xs" value={f.value_to ?? ""} onChange={(e) => setFilter(i, { value_to: e.target.value })} />
+              )}
+              <Button variant="ghost" size="sm" aria-label={`Remove filter ${i + 1}`} onClick={() => set({ filters: filters.filter((_, j) => j !== i) })}>
+                <Trash2 />
+              </Button>
+              {at("filters", String(i)).map((e) => (
+                <span key={e.msg} className="text-xs text-danger">{e.msg}</span>
+              ))}
+            </div>
+          ))}
+          <div>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => set({ filters: [...filters, { column: columns[0] ?? "", operator: "equal_to", value: "" }] })}
+              disabled={columns.length === 0}
+            >
+              <Plus /> Add filter
+            </Button>
+          </div>
+        </div>
+      )}
+    </>
   );
 }
 

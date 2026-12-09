@@ -189,6 +189,100 @@ class KafkaSource(_SourceBase):
     description: str | None = None
 
 
+AppFlowOperator = Literal["equal_to", "not_equal_to", "greater_than", "greater_than_or_equal_to", "less_than",
+                          "less_than_or_equal_to", "between", "contains"]
+APPFLOW_SCHEDULE = re.compile(r"^(rate\(\s*([1-9][0-9]*)\s*(minutes?|hours?|days?)\s*\)|cron\(.+\))$")
+# AppFlow allows 256 characters; 200 leaves room for the environment prefix and -initial or -keys.
+APPFLOW_FLOW_NAME = re.compile(r"^[A-Za-z0-9][\w!@#.-]{0,199}$")
+S3_PREFIX = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.=/-]{0,511}$")
+
+
+class AppFlowFilter(_Model):
+    """A filter the flow applies at the source (D112): Salesforce returns only the rows that pass."""
+
+    column: str = Field(description="The spec column to filter on (its source field is what the flow filters)")
+    operator: AppFlowOperator
+    value: str = Field(description="The value; a date or timestamp in ISO form for date and timestamp columns. "
+                                   "between: the lower bound (exclusive)")
+    value_to: str | None = Field(default=None, description="between: the upper bound (exclusive)")
+
+    @model_validator(mode="after")
+    def _between(self) -> "AppFlowFilter":
+        if (self.operator == "between") != (self.value_to is not None):
+            raise ValueError("value_to is needed with between, and only with between")
+        return self
+
+
+class AppFlowOptions(_Model):
+    """How an Amazon AppFlow flow copies a Salesforce object to landing (D112).
+
+    `generated`: PRISM writes the flow (AWS::AppFlow::Flow) into the object's stack from this block and the spec's
+    columns. `existing`: a flow someone else owns writes to `landing_prefix`; PRISM loads what it writes."""
+
+    flow: Literal["generated", "existing"] = "generated"
+    trigger: Literal["scheduled", "on_demand"] = Field(
+        default="scheduled", description="scheduled: AppFlow runs the flow on `schedule` (incremental extracts need "
+                                         "it); on_demand: an orchestrator starts it (Control-M through lumen-launch)")
+    schedule: str | None = Field(
+        default=None, description="scheduled: AppFlow's schedule expression, for example rate(1hours) or "
+                                  "cron(0 2 * * ? *); once a minute at most for Salesforce")
+    schedule_offset_minutes: int = Field(
+        default=0, ge=0, le=599, description="scheduled incremental: each run reads changes up to this many minutes "
+                                             "before the run, for records Salesforce timestamps late (under 10 hours)")
+    data_transfer_api: Literal["bulkv2", "rest"] = Field(
+        default="bulkv2", description="The Salesforce API the flow uses. Pinned, never automatic: AppFlow's automatic "
+                                      "choice switches API by record count, and the two format dates and nulls "
+                                      "differently, so the files would change shape between runs")
+    file_type: Literal["csv", "parquet"] = Field(
+        default="csv", description="What the flow writes to landing; parquet keeps the source data types")
+    initial_load: Literal["full_flow", "last_30_days"] = Field(
+        default="full_flow", description="incremental: full_flow adds an on-demand flow that reads the whole object "
+                                         "(from initial_from) once; last_30_days leaves the first scheduled run to "
+                                         "read the 30 days AppFlow reads by default")
+    initial_from: str | None = Field(default=None, description="full_flow: read records changed on or after this date "
+                                                               "(YYYY-MM-DD); left out, the whole object")
+    filters: list[AppFlowFilter] = Field(default_factory=list)
+    landing_prefix: str | None = Field(
+        default=None, description="Where in the landing bucket the flow writes (no bucket, no leading /). Left out "
+                                  "for a generated flow: appflow/<domain>/<system>/<object>. Required for an "
+                                  "existing flow")
+    deactivate_after_failures: int | None = Field(
+        default=None, ge=1, le=100, description="scheduled: AppFlow turns the flow off after this many failed runs "
+                                                "in a row. Left out: AppFlow's default")
+    description: str | None = None
+
+    @field_validator("schedule")
+    @classmethod
+    def _schedule(cls, v: str | None) -> str | None:
+        v = (v or "").strip() or None
+        if v is None:
+            return None
+        m = APPFLOW_SCHEDULE.match(v)
+        if not m:
+            raise ValueError("schedule must be rate(<n>minutes|hours|days) or cron(...), for example rate(1hours)")
+        if m.group(2):  # AppFlow writes rate expressions without a space and with a plural unit: rate(5minutes)
+            n, unit = m.group(2), m.group(3).rstrip("s") + "s"
+            return f"rate({n}{unit})"
+        return v
+
+    @field_validator("landing_prefix")
+    @classmethod
+    def _prefix(cls, v: str | None) -> str | None:
+        v = (v or "").strip().strip("/") or None
+        if v and (v.startswith("s3:") or not S3_PREFIX.match(v) or ".." in v.split("/")):
+            raise ValueError("landing_prefix is a path inside the landing bucket, such as appflow/crm/account "
+                             "(letters, digits, - _ . = /; no bucket, no s3://)")
+        return v
+
+    @field_validator("initial_from")
+    @classmethod
+    def _initial_from(cls, v: str | None) -> str | None:
+        v = (v or "").strip() or None
+        if v and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", v):
+            raise ValueError("initial_from is a date, YYYY-MM-DD")
+        return v
+
+
 class SalesforceSource(_SourceBase):
     """A Salesforce object read through the Bulk API, an AppFlow flow or the Pub/Sub API (D53)."""
 
@@ -198,27 +292,51 @@ class SalesforceSource(_SourceBase):
     sobject: str = Field(description="Salesforce object API name, for example Account or Opportunity")
     extract: Literal["full", "incremental"] = "full"
     watermark_column: str | None = Field(default=None, description="Column that orders incremental extracts")
-    flow_name: str | None = Field(default=None, description="appflow: the AppFlow flow that writes this object")
+    flow_name: str | None = Field(
+        default=None, description="appflow: the flow's name. A generated flow left out is named "
+                                  "<environment>-prism-<domain>-<system>-<object>; an existing flow needs it")
     channel: str | None = Field(default=None, description="pubsub_api: the event channel, e.g. /data/AccountChangeEvent")
     deletes: Literal["query_all", "key_compare", "none"] | None = Field(
         default=None,
-        description="bulk_api: how deleted records are found (D107): query_all (queryAll with IsDeleted), "
-                    "key_compare (an Id-only extract compared with current keys) or none")
+        description="bulk_api and appflow: how deleted records are found (D107, D112): query_all (deleted rows with "
+                    "IsDeleted, while they are in the Recycle Bin), key_compare (an Id-only extract compared with "
+                    "current keys) or none")
+    appflow: AppFlowOptions | None = Field(default=None, description="appflow: how the flow runs (D112)")
     description: str | None = None
+
+    @property
+    def appflow_options(self) -> AppFlowOptions:
+        return self.appflow or AppFlowOptions()
 
     @model_validator(mode="after")
     def _by_api(self) -> "SalesforceSource":
         if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", self.sobject):
             raise ValueError("sobject must be a Salesforce API name such as Account or Invoice__c")
-        if self.api == "appflow" and not self.flow_name:
-            raise ValueError("an appflow source needs a flow_name")
         if self.api == "pubsub_api" and not self.channel:
             raise ValueError("a pubsub_api source needs a channel, for example /data/AccountChangeEvent")
         if self.extract == "incremental" and not self.watermark_column:
             raise ValueError("an incremental salesforce extract needs a watermark_column")
-        if self.deletes is not None and self.api != "bulk_api":
-            raise ValueError("deletes applies to bulk_api objects; Pub/Sub change events carry deletes and an "
-                             "AppFlow flow decides its own")
+        if self.deletes is not None and self.api == "pubsub_api":
+            raise ValueError("deletes applies to bulk_api and appflow objects; Pub/Sub change events carry deletes")
+        if self.appflow is not None and self.api != "appflow":
+            raise ValueError("appflow settings apply to appflow objects only")
+        if self.flow_name is not None and not APPFLOW_FLOW_NAME.match(self.flow_name):
+            raise ValueError("flow_name: up to 200 letters, digits and _ ! @ # . -, starting with a letter or digit")
+        if self.api == "appflow":
+            af = self.appflow_options
+            if af.flow == "existing":
+                if not self.flow_name:
+                    raise ValueError("an existing AppFlow flow needs its flow_name")
+                if not af.landing_prefix:
+                    raise ValueError("an existing AppFlow flow needs appflow.landing_prefix, where it writes")
+            else:
+                if af.trigger == "scheduled" and not af.schedule:
+                    raise ValueError("a scheduled AppFlow flow needs appflow.schedule, for example rate(1hours)")
+                if self.extract == "incremental" and af.trigger != "scheduled":
+                    raise ValueError("AppFlow reads incrementally only on a schedule: use trigger scheduled, or a "
+                                     "full extract for an on-demand flow")
+                if af.trigger == "on_demand" and af.schedule:
+                    raise ValueError("an on-demand flow has no schedule: an orchestrator starts it")
         return self
 
 
@@ -342,6 +460,14 @@ class ObjectSpec(_Model):
             ref = getattr(self.source, field, None)
             if ref is not None and ref not in names:
                 raise ValueError(f"source.{field} names an unknown column: {ref}")
+        appflow = getattr(self.source, "appflow", None)
+        for i, f in enumerate(appflow.filters if appflow else []):
+            if f.column not in names:
+                raise ValueError(f"source.appflow.filters.{i}: {f.column} is not a column")
+        if (getattr(self.source, "api", None) == "appflow" and getattr(self.source, "deletes", None) == "query_all"
+                and not any(c.source == "IsDeleted" for c in self.columns)):
+            raise ValueError("deletes query_all on an AppFlow object needs a column with source IsDeleted: AppFlow "
+                             "marks deleted records only through that field")
         from prism.core.rules import NAMED_TESTS, RuleError, compile_rule
 
         for i, test in enumerate(self.tests.business):

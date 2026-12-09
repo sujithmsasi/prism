@@ -72,18 +72,26 @@ class DomainRepo(BaseModel):
                     "Credentials never go here: the job reads them from the secret named by the system's "
                     "connection_ref")
 
-    @field_validator("glue_connections")
+    appflow_connections: dict[str, str] = Field(
+        default_factory=dict,
+        description="Salesforce source system -> the Amazon AppFlow connector profile its generated flows read with, "
+                    "in the account this repository deploys to (D112). The profile holds the OAuth sign-in and stays "
+                    "in that account; ${Environment} in a name becomes the environment, for example "
+                    "${Environment}-crm")
+
+    @field_validator("glue_connections", "appflow_connections")
     @classmethod
-    def _glue_connections(cls, v: dict[str, str]) -> dict[str, str]:
+    def _glue_connections(cls, v: dict[str, str], info) -> dict[str, str]:
+        what = "glue connection" if info.field_name == "glue_connections" else "AppFlow connection"
         out = {}
         for system, name in (v or {}).items():
             system, name = str(system).strip(), str(name or "").strip()
             if not name:
                 continue  # an empty field means no connection
             if not SYSTEM_NAME.match(system):
-                raise ValueError(f"glue connection: {system!r} is not a source system name")
+                raise ValueError(f"{what}: {system!r} is not a source system name")
             if len(name) > 255 or not GLUE_CONNECTION.match(name):
-                raise ValueError(f"glue connection for {system}: use letters, digits, - _ . and ${{Environment}} "
+                raise ValueError(f"{what} for {system}: use letters, digits, - _ . and ${{Environment}} "
                                  "only, for example ${Environment}-aps")
             out[system] = name
         return dict(sorted(out.items()))

@@ -7,7 +7,7 @@ Design only; nothing here is built yet. It answers four questions (2026-12-08):
 3. How does the Pub/Sub API fit? (No design exists today.)
 4. Step Functions should be optional, because jobs must line up with Control-M. Can Control-M monitor a Step Functions execution, for example through a script that checks its status and reports back?
 
-The rule stays the same: **PRISM authors, tests and publishes; LUMEN runs; Control-M (through `lumen-launch`, D95) schedules; IRIS gates every deployment.** The source system is the business system (D57), for example `crm`. It has one `salesforce` ingestion method holding the connection, and each object picks its API on that method: `bulk_api`, `pubsub_api` or `appflow` (D104). AppFlow is unchanged by this page.
+The rule stays the same: **PRISM authors, tests and publishes; LUMEN runs; Control-M (through `lumen-launch`, D95) schedules; IRIS gates every deployment.** The source system is the business system (D57), for example `crm`. It has one `salesforce` ingestion method holding the connection, and each object picks its API on that method: `bulk_api`, `pubsub_api` or `appflow` (D104). AppFlow is built separately, in `docs/salesforce-appflow.md` (D112).
 
 ## The short answer
 
@@ -167,7 +167,7 @@ An hourly load (`load_every_minutes`, default 60) takes every file written since
 | Daily or a few times a day, any volume | Bulk API (default) |
 | Minutes-fresh data on a few busy objects, within the org's CDC allocation | Pub/Sub API CDC, with the nightly reconcile |
 | An object without `SystemModstamp` or `LastModifiedDate` | Bulk API full extract, or `key_compare` |
-| A flow the Salesforce team already runs | AppFlow (unchanged) |
+| A managed copy with no extract code to run, or a flow the Salesforce team already runs | AppFlow (D112, `docs/salesforce-appflow.md`) |
 
 A source system can mix them: its one `salesforce` method (D104) holds the connection secret, and each object picks `api: bulk_api`, `pubsub_api` or `appflow`.
 

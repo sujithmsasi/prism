@@ -524,9 +524,10 @@ export function SalesforceObjectsCard({ domain, system }: { domain: string; syst
                 </option>
               ))}
             </NativeSelect>
-            <NativeSelect className="w-48" value={apiChoice} onChange={(e) => pickApi(e.target.value)} aria-label="Import with">
+            <NativeSelect className="w-52" value={apiChoice} onChange={(e) => pickApi(e.target.value)} aria-label="Import with">
               <option value="bulk_api">Import with Bulk API</option>
               <option value="pubsub_api">Import with Pub/Sub API</option>
+              <option value="appflow">Import with AppFlow</option>
             </NativeSelect>
             <span className="text-xs text-muted-foreground">{all.filter((o) => !o.object && !o.draft_id).length} not in PRISM yet</span>
             <div className="ml-auto flex flex-wrap gap-2">
@@ -541,6 +542,12 @@ export function SalesforceObjectsCard({ domain, system }: { domain: string; syst
           {apiChoice === "pubsub_api" && (
             <div className="border-b px-5 py-2 text-xs text-muted-foreground">
               Only objects with a change event channel are listed. Each one must also be selected for Change Data Capture in Salesforce Setup.
+            </div>
+          )}
+          {apiChoice === "appflow" && (
+            <div className="border-b px-5 py-2 text-xs text-muted-foreground">
+              Each object gets a generated AppFlow flow that runs daily and copies changed records to landing. Publishing needs the AppFlow
+              connection for this system on the domain's repository link (Edit domain).
             </div>
           )}
           {(run.data || run.error) && (

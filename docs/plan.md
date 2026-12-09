@@ -317,9 +317,9 @@ Design only. Full design in `docs/engine-choice-and-athena-steps.md`.
 
 Steps: 1 engine setting and EMR templates; 2 run group engines; 3 Athena steps on models; 4 JSON feeds; 5 the matching LUMEN releases.
 
-## Salesforce ingestion (D107, D110, D111)
+## Salesforce ingestion (D107, D110, D111, D112)
 
-Design, except the connection and object import (D110), which is built. Full design in `docs/salesforce-ingestion.md`.
+Design, except the connection and object import (D110), Sign in with Salesforce (D111) and AppFlow (D112), which are built. Full design in `docs/salesforce-ingestion.md`.
 
 - **Connection and object import (D110, built)**: the system's Connection and objects tab signs in with OAuth (client credentials or JWT bearer recommended; refresh token; username-password as a retiring fallback), lists the org's objects and drafts specs from each describe. The secret is one JSON document, in `.env` locally and in Secrets Manager in AWS, named by the job config. A demo org works with no network.
 - **Sign in with Salesforce (D111, built)**: the default flow; type the org URL, sign in on the org's login page in a window (web server flow with PKCE), and PRISM keeps the refresh token, encrypted in its own store with the key outside the repo. PRISM never writes to AWS: the deployment puts each environment's secret in Secrets Manager (designed; a connections stack per domain repository is the next slice). The runtime uses the refresh-token grant for REST and Bulk.
@@ -328,6 +328,8 @@ Design, except the connection and object import (D110), which is built. Full des
 - **Deletes per object**: `query_all` (`IsDeleted`, 15-day Recycle Bin), `key_compare` (Id-only extract against current keys, with a guard) or `none`, offered from the object's describe.
 - **Pub/Sub API CDC**: an always-on Fargate subscriber per object writes files every few minutes and checkpoints the replay id. An hourly load applies partial updates, a Bulk initial load runs once, and an optional nightly Bulk reconcile catches misses. Alerts are declared per object.
 - **Orchestration**: Control-M by default (submit, cyclic poll, load through `lumen-launch`); Step Functions optional per object or run group, monitored from Control-M by BMC's plug-in or by `lumen-launch target = step_functions`.
+
+- **AppFlow (D112, built)**: `api: appflow` objects get a generated `AWS::AppFlow::Flow` in their stack (scheduled incremental or on-demand full, initial and keys flows where needed), AppFlow writes to landing, and a finished flow run starts D97's split load, one execution at a time in data-pull order. Runs locally on simulated AppFlow output. Design in `docs/salesforce-appflow.md`.
 
 Steps: 1 spec fields, describe-driven onboarding (done: D110), synthetic files and local runs; 2 publish (job config, Control-M jobs, alarms); 3 subscriber stack; 4 Step Functions option; 5 the matching LUMEN releases (proposed: 0.4.0 Bulk, 0.5.0 Pub/Sub; Control-M jobs wait on `lumen-launch`).
 
@@ -356,4 +358,4 @@ Steps: 1 spec fields, describe-driven onboarding (done: D110), synthetic files a
 | LUMEN capabilities | Read from each release's `lumen-release.json`, bundled manifest offline (D90, `docs/lumen-capability-catalogue.md`); store S3 or CodeArtifact to confirm |
 | Complex master workflows | Multi-step models with write-audit-publish, workflows rendered for Control-M, launcher moved into LUMEN as `lumen-launch` (D94, D95, `docs/master-workflows.md`) |
 | Engine choice and Athena steps | Engine per object or run group as a runtime setting, one engine per run group, `compute: athena` steps with run-named scratch tables, declared JSON flatten (D103, `docs/engine-choice-and-athena-steps.md`) |
-| Salesforce ingestion | Bulk API windows in three steps with per-object deletes, Pub/Sub CDC on a Fargate subscriber with optional nightly reconcile, Control-M by default and Step Functions optional (D107, `docs/salesforce-ingestion.md`); objects imported from a live connection (D110); Sign in with Salesforce and encrypted secrets (D111) |
+| Salesforce ingestion | Bulk API windows in three steps with per-object deletes, Pub/Sub CDC on a Fargate subscriber with optional nightly reconcile, Control-M by default and Step Functions optional (D107, `docs/salesforce-ingestion.md`); objects imported from a live connection (D110); Sign in with Salesforce and encrypted secrets (D111); AppFlow flows generated and loaded (D112, `docs/salesforce-appflow.md`) |

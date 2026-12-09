@@ -45,8 +45,9 @@ Local state, all gitignored: `landing/`, `warehouse/` (Iceberg tables, SQLite ca
    (`local_systems`), never specs. Salesforce (D110) mirrors it: `SalesforceSource.tsx` -> `salesforce_source`
    signs in through `connectors/salesforce` (Sign in with Salesforce: web server flow with PKCE, callback
    `/api/salesforce/oauth/callback`, D111; connection JSON encrypted by `secret_store`, the same JSON in Secrets
-   Manager, put there by the deployment), lists objects and drafts specs from each describe; extracts run in
-   LUMEN, not locally.
+   Manager, put there by the deployment), lists objects and drafts specs from each describe; Bulk and Pub/Sub extracts run
+   in LUMEN, not locally. AppFlow objects (D112) run locally on simulated flow output (`appflow`) and publish a
+   generated flow plus the split load.
 4. **CDC files** (D61, D97, D98). Qlik and AWS DMS change files are file objects with an op column and a CDC tool
    on the system method (`system_methods`, `catalog.cdc_tool`); flow 2 applies inserts, updates and deletes.
 5. **Models** (D50 to D54, D94). `ModelsPage.tsx`, `ModelDesigner.tsx` -> `model_spec`, `modelling` (preview and
@@ -73,6 +74,8 @@ Core (`prism/core/`):
 - Domains and systems: `domains`, `domain_store`, `local_systems`, `system_methods`, `system_renames` (one-time
   local migration, D57), `local_overrides`.
 - Onboarding: `onboard`, `source_types`, `ai_draft`, `llm`, `jdbc_source`, `salesforce_source`.
+- Salesforce AppFlow (D112): `appflow` (flow names and landing layout, job config section, the flows in
+  CloudFormation on top of the split load, simulated AppFlow output for Run now, the keys snapshot guard).
 - Running: `pipeline`, `staging`, `checks`, `rules`, `ledger`, `run_control`, `run_log`, `run_groups`,
   `run_group_spec`.
 - Models: `model_spec`, `modelling`, `model_agent`, `sample_data`.

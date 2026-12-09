@@ -33,7 +33,8 @@ SOURCE_TYPES: list[dict[str, Any]] = [
      "hint": "A Salesforce object, read through one of three APIs.",
      "options": [
          {"id": "bulk_api", "label": "Bulk API", "hint": "Batch extracts of an object, full or incremental."},
-         {"id": "appflow", "label": "AppFlow", "hint": "An Amazon AppFlow flow copies the object."},
+         {"id": "appflow", "label": "AppFlow", "runs": True,
+          "hint": "PRISM generates an Amazon AppFlow flow that copies the object to landing, then loads it."},
          {"id": "pubsub_api", "label": "Pub/Sub API", "hint": "Change events streamed from an event channel."},
      ]},
 ]
@@ -282,6 +283,11 @@ def draft_object(settings: Settings, domain: str, system: str, obj: str, source:
         sobject = src.get("sobject") or ""
         if api == "pubsub_api" and sobject:
             src.setdefault("channel", f"/data/{sobject}ChangeEvent")
+        if api == "appflow":  # PRISM generates the flow, daily, unless the form says otherwise (D112)
+            af = {k: v for k, v in dict(src.get("appflow") or {}).items() if v not in (None, "")}
+            if af.get("flow", "generated") == "generated" and af.get("trigger", "scheduled") == "scheduled":
+                af.setdefault("schedule", "rate(1days)")
+            src["appflow"] = af
         if src.get("extract") == "incremental" and not src.get("watermark_column"):
             src["watermark_column"] = SALESFORCE_WATERMARK[0]
             _ensure(cols, *SALESFORCE_WATERMARK, "timestamp", "Last modified time, orders incremental extracts")
