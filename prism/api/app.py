@@ -27,9 +27,10 @@ from prism.core import (
     domain_publish,
     domain_repos,
     jdbc_source,
-    lumen_pins,
     legacy_import,
+    lumen_pins,
     model_agent,
+    model_steps,
     modelling,
     navigation,
     onboard,
@@ -38,6 +39,7 @@ from prism.core import (
     settings_store,
     source_types,
     system_renames,
+    workflows,
 )
 from prism.core import query as query_ops
 from prism.core import system_methods
@@ -234,6 +236,19 @@ class LegacyImportBody(BaseModel):
     layer: str = "master"
     mapping: dict[str, str] | None = None  # physical table -> object or model name
     key: list[str] | None = None
+
+
+class WorkflowBody(BaseModel):
+    spec: dict[str, Any]
+
+
+class WorkflowRunRequest(BaseModel):
+    engine: str | None = None
+    business_date: date | None = None
+    params: dict[str, Any] | None = None
+    ignore_waits: bool = False
+    start_at: str | None = None  # rerun this node and everything downstream
+    log_id: str | None = None
 
 
 class RunGroupBody(BaseModel):
@@ -1213,6 +1228,49 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except ValueError as exc:  # an unknown engine name
             raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    # Workflows (D94, D117) ------------------------------------------------------------------------
+    def workflow_call(fn, *args, **kwargs) -> Any:
+        try:
+            return fn(*args, **kwargs)
+        except catalog.NotFound as exc:
+            raise _not_found(exc) from exc
+        except ValidationError as exc:
+            raise HTTPException(status_code=422, detail=workflows.validation_errors(exc)) from exc
+        except (workflows.WorkflowError, model_steps.StepError) as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except catalog.EngineUnavailable as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @app.get("/api/domains/{domain}/workflows")
+    def workflow_list(domain: str) -> list[dict[str, Any]]:
+        return workflow_call(workflows.list_workflows, settings, domain)
+
+    @app.post("/api/domains/{domain}/workflows/preview")
+    def workflow_preview(domain: str, req: WorkflowBody) -> dict[str, Any]:
+        return workflow_call(workflows.preview, settings, domain, req.spec)
+
+    @app.get("/api/domains/{domain}/workflows/{name}")
+    def workflow_detail(domain: str, name: str) -> dict[str, Any]:
+        return workflow_call(workflows.detail, settings, domain, name)
+
+    @app.put("/api/domains/{domain}/workflows/{name}")
+    def workflow_save(domain: str, name: str, req: WorkflowBody) -> dict[str, Any]:
+        return workflow_call(workflows.save_draft, settings, domain, name, req.spec)
+
+    @app.post("/api/domains/{domain}/workflows/{name}/publish")
+    def workflow_publish(domain: str, name: str) -> dict[str, Any]:
+        return workflow_call(workflows.publish, settings, domain, name)
+
+    @app.delete("/api/domains/{domain}/workflows/{name}/draft")
+    def workflow_discard(domain: str, name: str) -> dict[str, Any]:
+        return {"detail": workflow_call(workflows.discard_draft, settings, domain, name)}
+
+    @app.post("/api/domains/{domain}/workflows/{name}/run")
+    def workflow_run(domain: str, name: str, req: WorkflowRunRequest) -> dict[str, Any]:
+        return workflow_call(workflows.run_workflow, settings, domain, name, engine=req.engine,
+                             business_date=req.business_date, params=req.params, ignore_waits=req.ignore_waits,
+                             start_at=req.start_at, log_id=req.log_id)
 
     @app.get("/api/domains/{domain}/run-groups")
     def run_group_list(domain: str) -> list[dict[str, Any]]:
