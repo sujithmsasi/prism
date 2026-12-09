@@ -18,7 +18,16 @@ import {
   X,
   XCircle,
 } from "lucide-react";
-import { api, type BundleFile, type BundleFileStatus, type CheckSummary, type DomainPublishStatus, type LumenPin } from "@/api";
+import {
+  api,
+  type BundleFile,
+  type BundleFileStatus,
+  type CheckSummary,
+  type DomainPublishStatus,
+  type JobStart,
+  type JobStartMode,
+  type LumenPin,
+} from "@/api";
 import { Callout, ErrorState, Mono } from "@/components/page";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -180,6 +189,7 @@ function RepoPanelView({
         {data.configured && (
           <CardContent className={cn("text-sm", latest ? "pb-0" : "")}>
             <LumenPinRow domain={domain} object={object} group={group} />
+            {object && <JobStartRow domain={domain} object={object} />}
           </CardContent>
         )}
         {latest && (
@@ -501,6 +511,91 @@ function Fact({ label, children }: { label: string; children: React.ReactNode })
     <div>
       <dt className="text-xs font-medium text-muted-foreground">{label}</dt>
       <dd className="mt-0.5">{children}</dd>
+    </div>
+  );
+}
+
+/** What a start mode means for the job (D112), shown beside the Starts row. */
+export function jobStartText(start: JobStartMode): string {
+  if (start === "file_arrival")
+    return "EventBridge starts the Lambda when a file lands; failures go to the AlertTopicArn SNS topic, since no Control-M job watches it.";
+  return "Control-M (through lumen-launch) invokes the Lambda; it loads the waiting files or exits, and Control-M raises the incident on a failure.";
+}
+
+/** How an object's Lambda staging job starts (D112): the orchestrator by default, or when a file lands. */
+export function JobStartRow({ domain, object }: { domain: string; object: string }) {
+  const qc = useQueryClient();
+  const key = ["job-start", domain, object];
+  const q = useQuery({ queryKey: key, queryFn: () => api.objectJobStart(domain, object) });
+  const [editing, setEditing] = useState(false);
+  const [choice, setChoice] = useState<JobStartMode>("orchestrator");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  const s: JobStart | undefined = q.data;
+  if (!s || !s.applies) return null;
+  const label = (m: JobStartMode) => s.options.find((o) => o.value === m)?.label ?? m;
+
+  const save = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      qc.setQueryData(key, await api.saveObjectJobStart(domain, object, choice));
+      await qc.invalidateQueries({ queryKey: ["domain-repo-preview", domain] });
+      setEditing(false);
+    } catch (e) {
+      setError(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="mt-2 space-y-2 rounded-md border bg-muted/30 px-3 py-2" aria-label="Lambda start">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <Rocket className="size-3.5 text-muted-foreground" />
+          <span className="font-medium">Starts</span>
+          <span>{label(s.start)}</span>
+          <Badge tone={s.start === s.default ? "muted" : "info"}>{s.start === s.default ? "Default" : "Own setting"}</Badge>
+        </div>
+        {!editing && (
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => {
+              setChoice(s.start);
+              setError(null);
+              setEditing(true);
+            }}
+          >
+            Change start
+          </Button>
+        )}
+      </div>
+      <div className="text-xs text-muted-foreground">{jobStartText(editing ? choice : s.start)}</div>
+      {editing && (
+        <div className="flex flex-wrap items-end gap-2">
+          <NativeSelect aria-label="How this job starts" className="w-80" value={choice} onChange={(e) => setChoice(e.target.value as JobStartMode)} disabled={busy}>
+            {s.options.map((o) => (
+              <option key={o.value} value={o.value}>
+                {o.label}
+              </option>
+            ))}
+          </NativeSelect>
+          <Button size="sm" onClick={save} disabled={busy}>
+            {busy ? <Loader2 className="animate-spin" /> : null} Save
+          </Button>
+          <Button size="sm" variant="ghost" onClick={() => setEditing(false)} disabled={busy}>
+            Cancel
+          </Button>
+        </div>
+      )}
+      {editing && (
+        <div className="text-xs text-muted-foreground">
+          Applies to Lambda jobs (Lambda staging, then Glue). The change reaches the domain repository with the next publish.
+        </div>
+      )}
+      <ErrorState error={error} stripStatus />
     </div>
   );
 }

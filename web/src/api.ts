@@ -1010,6 +1010,19 @@ export interface LumenPin {
   known: string[];
 }
 
+/** How an object's Lambda staging job starts (D112): the orchestrator invokes it, or a new landing file does. */
+export type JobStartMode = "orchestrator" | "file_arrival";
+
+export interface JobStart {
+  start: JobStartMode;
+  default: JobStartMode;
+  /** False for sources whose job reads no landing files (JDBC, streams): the row is not shown. */
+  applies: boolean;
+  set_by: string | null;
+  set_at: string | null;
+  options: { value: JobStartMode; label: string }[];
+}
+
 export type AppLogLevel = "DEBUG" | "INFO" | "WARNING" | "ERROR";
 
 /** One app log record (D89): masked message and traceback, UTC time, the request it belongs to. */
@@ -1511,6 +1524,9 @@ export const api = {
   objectLumenPin: (d: string, o: string) => request<LumenPin>(`${obj(d, o)}/lumen-pin`),
   saveObjectLumenPin: (d: string, o: string, version: string | null) =>
     request<LumenPin>(`${obj(d, o)}/lumen-pin`, { method: "PUT", body: JSON.stringify({ version }) }),
+  objectJobStart: (d: string, o: string) => request<JobStart>(`${obj(d, o)}/job-start`),
+  saveObjectJobStart: (d: string, o: string, start: JobStartMode) =>
+    request<JobStart>(`${obj(d, o)}/job-start`, { method: "PUT", body: JSON.stringify({ start }) }),
   groupLumenPin: (d: string, g: string) => request<LumenPin>(`${rg(d, g)}/lumen-pin`),
   saveGroupLumenPin: (d: string, g: string, version: string | null) =>
     request<LumenPin>(`${rg(d, g)}/lumen-pin`, { method: "PUT", body: JSON.stringify({ version }) }),
