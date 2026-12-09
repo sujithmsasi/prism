@@ -318,12 +318,12 @@ Design only. Full design in `docs/engine-choice-and-athena-steps.md`.
 
 Steps: 1 engine setting and EMR templates; 2 run group engines; 3 Athena steps on models; 4 JSON feeds; 5 the matching LUMEN releases.
 
-## Salesforce ingestion (D107, D110, D111, D112, D120, D121)
+## Salesforce ingestion (D107, D110, D111, D112, D120, D121, D122)
 
 Design, except the connection and object import (D110), Sign in with Salesforce (D111), AppFlow (D112), local pulls through the Bulk API and the REST API (D120) and a local Pub/Sub listen window (D121), which are built. Full design in `docs/salesforce-ingestion.md`.
 
 - **Connection and object import (D110, built)**: the system's Connection and objects tab signs in with OAuth (client credentials or JWT bearer recommended; refresh token; username-password as a retiring fallback), lists the org's objects and drafts specs from each describe. The secret is one JSON document, in `.env` locally and in Secrets Manager in AWS, named by the job config. A demo org works with no network.
-- **Sign in with Salesforce (D111, built)**: the default flow; type the org URL, sign in on the org's login page in a window (web server flow with PKCE), and PRISM keeps the refresh token, encrypted in its own store with the key outside the repo. PRISM never writes to AWS: the deployment puts each environment's secret in Secrets Manager (designed; a connections stack per domain repository is the next slice). The runtime uses the refresh-token grant for REST and Bulk.
+- **Sign in with Salesforce (D111, built)**: the default flow; type the org URL, sign in on the org's login page in a window (web server flow with PKCE), and PRISM keeps the refresh token, encrypted in its own store with the key outside the repo. PRISM never writes to AWS: the deployment puts each environment's secret in Secrets Manager (designed; a connections stack per domain repository is the next slice). The runtime uses the refresh-token grant for REST and Bulk. A refresh token the app rotates is used from then on and saved with the connection, and sign-ins are serialised (D122).
 
 - **Bulk API 2.0**: three LUMEN steps (submit, poll and download, load) on a `SystemModstamp` window with a small overlap, recorded in the control table at each status. Results are paged by locator into landing, the load is D97's split, and the window advances only after the load succeeds. First loads and catch-ups run as date slices.
 - **Deletes per object**: `query_all` (`IsDeleted`, 15-day Recycle Bin), `key_compare` (Id-only extract against current keys, with a guard) or `none`, offered from the object's describe.

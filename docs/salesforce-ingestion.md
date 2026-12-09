@@ -325,6 +325,8 @@ salesforce:
     # redirect_uri: http://localhost:8000/api/salesforce/oauth/callback   # when the app lists another URL
 ```
 
+**Refresh token rotation (D122).** When the app has refresh token rotation on, each refresh answers with a new refresh token and revokes the one used. PRISM signs in with the new one from then on and saves it in the connection in place of the old one (only the token changes, and only while the connection still holds the old one), and token requests in the process are serialised so two runs never spend the same token. Rotation still breaks any other copy of the same connection (another machine, or the same JSON in `.env` or Secrets Manager): only the newest token works. A user also keeps at most 5 sign-ins per app; a sixth revokes the oldest.
+
 **Errors the form explains.** A callback URL not on the app (`redirect_uri_mismatch`), access not allowed in the window (`access_denied`), an app blocked or not assigned to the user, no refresh token back (the `refresh_token` scope is missing), and later a revoked or expired refresh token (`invalid_grant`: sign in again).
 
 **Without an org.** Typing `mock://demo-org` opens a local stand-in for the login page ("Allow as demo.user@example.com"); the stand-in org checks the PKCE verifier, the redirect URI and single use like Salesforce. The stand-in page answers only for a demo sign-in PRISM started and links only to that sign-in's own callback URL, never to a URL from the query string.
@@ -339,7 +341,7 @@ PRISM never writes to AWS: it opens pull requests to domain repositories, and ev
 
 - **One secret per source system and environment.** All objects of a Salesforce method share its `connection_ref`, so the secret cannot sit in a per-object stack. Publish adds one shared stack per domain repository, `connections`, that declares an `AWS::SecretsManager::Secret` for each `connection_ref` the published jobs name, with `DeletionPolicy: Retain`, tags and the job roles' read access, and no secret value in git (a fixed placeholder `{"flow": "pending"}` that the stack never changes again).
 - **Each environment signs in to its own org.** Preprod reads a sandbox and prod the production org, so a refresh token from a developer's laptop is never copied upwards. After the stack is deployed, the environment's secret is filled once by someone allowed to sign in to that org: through IRIS's deployment step when it offers the same sign-in, or by an administrator with `aws secretsmanager put-secret-value` and the JSON format above. A job finding the placeholder fails with "connection not signed in for this environment".
-- **Rotation.** Signing in again replaces the value; revoking the app's tokens in Salesforce stops every job on the next refresh.
+- **Rotation.** Signing in again replaces the value; revoking the app's tokens in Salesforce stops every job on the next refresh. If the runtime's app has refresh token rotation on, every refresh must write the new token back to the secret under a lock (Lambda and Glue jobs refresh in parallel); otherwise the app the runtime signs in through keeps rotation off (D122).
 
 This part is a design until the connections stack and IRIS's step are built.
 
@@ -404,7 +406,7 @@ On the demo org, **Change records in the demo org while listening** changes reco
 
 A short list for LUMEN's own project:
 
-1. A `salesforce` connector: OAuth from the secret named by `connection.ref`, describe, REST `COUNT()` and `Id IN` queries, Bulk API 2.0 query jobs (`query` and `queryAll`), result paging by locator into gzip CSV parts with a manifest.
+1. A `salesforce` connector: OAuth from the secret named by `connection.ref` (with refresh token rotation on, the new refresh token goes back to the secret under a lock, D122), describe, REST `COUNT()` and `Id IN` queries, Bulk API 2.0 query jobs (`query` and `queryAll`), result paging by locator into gzip CSV parts with a manifest.
 2. The `salesforce_bulk` adapter: the `submit`, `poll_download` and `load` steps in the Lambda image, the window rules, sliced initial loads, `key_compare` with its guard, and the control table rows with conditional writes. A `salesforce_rest` adapter (D120) reads small objects with REST query pages on the same windows, either as its own step or as a mode of the Bulk step; PRISM's local pull (`prism/core/salesforce_pull.py`) shows the window, file and value rules both should follow.
 3. A `cdc/salesforce` reader and the partial-image apply (changed and nulled fields onto the current version, gap refetch, overflow reconcile, ordering by commit time and sequence).
 4. A subscriber image for ECS Fargate (Pub/Sub API gRPC client, Avro decoding, file flush, replay checkpoint, keepalive checkpoint, lease, metrics), and the nightly reconcile. The subscriber needs new LUMEN dependencies (a gRPC client, an Avro library, and an HTTP client for OAuth and REST); they are pending approval in LUMEN.
