@@ -319,7 +319,7 @@ RUNNABLE_CONNECTORS = {"file_csv", "jdbc", "cdc"}  # jdbc extracts to landing, t
 
 def runs_locally(spec: ObjectSpec) -> bool:
     """Whether Run now works for this object: files, JDBC and CDC objects, and Salesforce objects copied by AppFlow,
-    whose flow output is simulated locally (D111)."""
+    whose flow output is simulated locally (D112)."""
     from prism.core import appflow
 
     return spec.source.connector in RUNNABLE_CONNECTORS or appflow.is_appflow(spec)
@@ -655,7 +655,7 @@ def run_control_for(settings: Settings, spec: ObjectSpec) -> list[dict[str, Any]
 def landed_files(settings: Settings, spec: ObjectSpec) -> list[Path]:
     from prism.core import appflow
 
-    if appflow.is_appflow(spec):  # the flows' executions, keys snapshots left out (D111)
+    if appflow.is_appflow(spec):  # the flows' executions, keys snapshots left out (D112)
         return [p for kind, p in appflow.executions_in_landing(settings, spec) if kind != "keys"]
     if spec.source.connector not in ("file_csv", "cdc"):
         return []

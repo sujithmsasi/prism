@@ -117,7 +117,7 @@ Every publish keeps the repository consistent: it writes the lock with the base 
 
 - **Digest**: SHA-256 of the spec file's exact bytes. LUMEN refuses to run when the spec it reads has another digest, so what runs is what was approved (D78).
 - **Names from config**: landing and SCD2 column names travel in `settings`, so another organisation's standard needs no LUMEN change (CLAUDE.md data standards).
-- **Engine**: chosen by the routing rules of D79 (`runtime.routing` in `config.yaml`, first match wins; default `jdbc -> glue_spark`, everything else `glue_spark` until size classes exist), or picked by the person in the publish dialog, which is recorded as the reason. The spec never names an engine. Templates exist for `glue_spark` and `lambda_pyiceberg`; `appflow` renders the flow with the split load (D111, `docs/salesforce-appflow.md`). `emr_serverless_spark` (Kafka, Salesforce Pub/Sub API) renders a job config but is refused at publish until its template exists.
+- **Engine**: chosen by the routing rules of D79 (`runtime.routing` in `config.yaml`, first match wins; default `jdbc -> glue_spark`, everything else `glue_spark` until size classes exist), or picked by the person in the publish dialog, which is recorded as the reason. The spec never names an engine. Templates exist for `glue_spark` and `lambda_pyiceberg`; `appflow` renders the flow with the split load (D112, `docs/salesforce-appflow.md`). `emr_serverless_spark` (Kafka, Salesforce Pub/Sub API) renders a job config but is refused at publish until its template exists.
 - **Names in AWS**: `<environment>-prism-<domain>-<system>-<object>` with `_` turned into `-`. Lambda allows 64 characters, so a Lambda job's base name is held to 48 with a short hash when cut.
 
 ### CloudFormation
@@ -345,5 +345,5 @@ PRISM keeps a record of every pull request it opened in `warehouse/_prism/domain
 - LUMEN's `lumen.check` module and a pip index that serves LUMEN to the pull request checks.
 - LUMEN's first release with the Glue entry point and the artefact names above.
 - Per-object job configs versus D83's single `jobs.json` (chosen here to avoid conflicts); LUMEN's CDK building block can read either.
-- A template for `emr_serverless_spark` (AppFlow's came with D111); deploying only changed stacks once domains have many jobs.
+- A template for `emr_serverless_spark` (AppFlow's came with D112); deploying only changed stacks once domains have many jobs.
 - Renaming a source system does not yet rename it in repository links' `systems`; its objects fall back to the default link.

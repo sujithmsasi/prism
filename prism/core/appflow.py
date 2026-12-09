@@ -1,4 +1,4 @@
-"""Salesforce objects copied by Amazon AppFlow, then loaded from landing like files (D111).
+"""Salesforce objects copied by Amazon AppFlow, then loaded from landing like files (D112).
 
 PRISM writes the flow and the load into the object's stack; LUMEN runs the load; nothing here calls AWS.
 
@@ -303,7 +303,7 @@ def resources(job: dict[str, Any], repo: Any, name: str, version: str, tags: dic
 
     flow_list = [_sub(n) if "${" in n else n for n in names.values() if n]
     res["FlowRunRule"] = {"Type": "AWS::Events::Rule", "Properties": {
-        "Description": f"A finished AppFlow run for {job['object_key']} starts its load (PRISM D111)",
+        "Description": f"A finished AppFlow run for {job['object_key']} starts its load (PRISM D112)",
         "State": "ENABLED",
         "EventPattern": {"source": ["aws.appflow"], "detail-type": [EVENT_DETAIL_TYPE],
                          "detail": {"flow-name": flow_list}},

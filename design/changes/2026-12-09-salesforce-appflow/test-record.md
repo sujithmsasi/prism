@@ -1,4 +1,4 @@
-# Test record: Salesforce through Amazon AppFlow (D111)
+# Test record: Salesforce through Amazon AppFlow (D112)
 
 - Date: 2026-12-09, Linux, Python 3.13, Node 22, branch feature/prism-salesforce-appflow
 - New feature, not a bug fix: tests were written with the code. cfn-lint was installed for this run only; both

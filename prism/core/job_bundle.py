@@ -48,7 +48,7 @@ ADAPTERS = {
                          "iac": True},
     "emr_serverless_spark": {"label": "EMR Serverless (Spark streaming)", "entry_point": "lumen.entry.emr",
                              "iac": False},
-    # D111: an AppFlow flow copies a Salesforce object into landing; when AppFlow reports a finished run, the D97
+    # D112: an AppFlow flow copies a Salesforce object into landing; when AppFlow reports a finished run, the D97
     # split loads that execution (staging on the Lambda, the datalake there or on Glue by size).
     "appflow": {"label": "Amazon AppFlow, then Lambda staging and Glue (Spark) datalake for heavy runs",
                 "entry_point": "lumen.entry.lambda_handler.handler", "iac": True},

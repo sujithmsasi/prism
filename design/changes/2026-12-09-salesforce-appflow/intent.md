@@ -27,4 +27,4 @@ record and an `IsDeleted` row, then a keys snapshot that closes a record deleted
 - As an operator, Control-M starts on-demand flows through `lumen-launch target = appflow` (waits on `lumen-launch`).
 
 ## Open questions
-- Listed under D111 in `docs/decisions.md`.
+- Listed under D112 in `docs/decisions.md`.

@@ -3,7 +3,7 @@
 // its repository deploys after merge (D87): an AWS CodePipeline on the base branch, or GitHub Actions. A link may
 // name where LUMEN archives loaded landing files (D93); the value lands in the repository's parameter file. For each
 // database (jdbc) source system a link may name the AWS Glue connection its Glue jobs attach (D99), and for each
-// Salesforce system the AppFlow connection (connector profile) its generated AppFlow flows read through (D111).
+// Salesforce system the AppFlow connection (connector profile) its generated AppFlow flows read through (D112).
 import { useState } from "react";
 import { CheckCircle2, CircleDashed, GitBranch, Loader2, PlugZap, Plus, Trash2, XCircle } from "lucide-react";
 import { api, type DomainRepository, type RepoTestResult } from "@/api";
@@ -43,7 +43,7 @@ export function setGlueConnection(link: RepoLink, system: string, name: string):
   return { ...link, glue_connections: next };
 }
 
-/** Set or clear one Salesforce system's AppFlow connection on a link (D111); an empty name removes the entry. */
+/** Set or clear one Salesforce system's AppFlow connection on a link (D112); an empty name removes the entry. */
 export function setAppflowConnection(link: RepoLink, system: string, name: string): RepoLink {
   const next = { ...(link.appflow_connections ?? {}) };
   if (name.trim()) next[system] = name;
@@ -161,7 +161,7 @@ export function RepoLinksEditor({
   systems: string[];
   /** The domain's database (jdbc) source systems, which get a Glue connection field each (D99). */
   databaseSystems?: string[];
-  /** The domain's Salesforce source systems, which get an AppFlow connection field each (D111). */
+  /** The domain's Salesforce source systems, which get an AppFlow connection field each (D112). */
   salesforceSystems?: string[];
   onChange: (links: RepoLink[]) => void;
 }) {

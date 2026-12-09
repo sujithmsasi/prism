@@ -15,7 +15,7 @@ against the digest the group names, the LUMEN pin and the template, the same way
 
 For each stack parameter file in <root>/deploy/ it checks that ArchiveUri, when set, is an s3:// location outside
 the Iceberg warehouse (D93). An empty or missing ArchiveUri is fine: files then stay in landing. When the
-repository has AppFlow jobs (D111), LandingBucket must name the bucket their flows write to.
+repository has AppFlow jobs (D112), LandingBucket must name the bucket their flows write to.
 
 Each result is one `iris-evidence/v1` `check.result` event, written one JSON object per line to the evidence file
 and as a table in the job summary. Every failed check carries a note that says what is wrong and how to fix it
@@ -411,7 +411,7 @@ def check_archive_uri(ev: Evidence, repo: Path, path: Path, params: dict) -> Non
 
 
 def check_landing_bucket(ev: Evidence, repo: Path, path: Path, params: dict, appflow_jobs: list[str]) -> None:
-    """LandingBucket (D97, D111): an AppFlow flow writes its files there, so with AppFlow jobs it must be set; a
+    """LandingBucket (D97, D112): an AppFlow flow writes its files there, so with AppFlow jobs it must be set; a
     stack deployed without it creates no flow."""
     rel = path.relative_to(repo).as_posix()
     subject = {"parameters_file": rel}

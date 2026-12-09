@@ -40,7 +40,7 @@ def test_system_rules_per_connector():
 
 def test_salesforce_source_needs_the_fields_of_its_api():
     assert SalesforceSource(system="crm", api="bulk_api", sobject="Account").extract == "full"
-    with pytest.raises(ValueError, match="needs appflow.schedule"):  # PRISM generates the flow (D111)
+    with pytest.raises(ValueError, match="needs appflow.schedule"):  # PRISM generates the flow (D112)
         SalesforceSource(system="crm", api="appflow", sobject="Account", appflow={"trigger": "scheduled"})
     with pytest.raises(ValueError, match="flow_name"):
         SalesforceSource(system="crm", api="appflow", sobject="Account",

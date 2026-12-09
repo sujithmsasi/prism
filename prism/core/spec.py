@@ -198,7 +198,7 @@ S3_PREFIX = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.=/-]{0,511}$")
 
 
 class AppFlowFilter(_Model):
-    """A filter the flow applies at the source (D111): Salesforce returns only the rows that pass."""
+    """A filter the flow applies at the source (D112): Salesforce returns only the rows that pass."""
 
     column: str = Field(description="The spec column to filter on (its source field is what the flow filters)")
     operator: AppFlowOperator
@@ -214,7 +214,7 @@ class AppFlowFilter(_Model):
 
 
 class AppFlowOptions(_Model):
-    """How an Amazon AppFlow flow copies a Salesforce object to landing (D111).
+    """How an Amazon AppFlow flow copies a Salesforce object to landing (D112).
 
     `generated`: PRISM writes the flow (AWS::AppFlow::Flow) into the object's stack from this block and the spec's
     columns. `existing`: a flow someone else owns writes to `landing_prefix`; PRISM loads what it writes."""
@@ -298,10 +298,10 @@ class SalesforceSource(_SourceBase):
     channel: str | None = Field(default=None, description="pubsub_api: the event channel, e.g. /data/AccountChangeEvent")
     deletes: Literal["query_all", "key_compare", "none"] | None = Field(
         default=None,
-        description="bulk_api and appflow: how deleted records are found (D107, D111): query_all (deleted rows with "
+        description="bulk_api and appflow: how deleted records are found (D107, D112): query_all (deleted rows with "
                     "IsDeleted, while they are in the Recycle Bin), key_compare (an Id-only extract compared with "
                     "current keys) or none")
-    appflow: AppFlowOptions | None = Field(default=None, description="appflow: how the flow runs (D111)")
+    appflow: AppFlowOptions | None = Field(default=None, description="appflow: how the flow runs (D112)")
     description: str | None = None
 
     @property

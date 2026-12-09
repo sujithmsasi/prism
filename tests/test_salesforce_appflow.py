@@ -1,4 +1,4 @@
-"""Salesforce objects copied by Amazon AppFlow (D111): the spec's appflow block, the flow PRISM generates into the
+"""Salesforce objects copied by Amazon AppFlow (D112): the spec's appflow block, the flow PRISM generates into the
 object's stack with the split load, the job config LUMEN reads, the PR check, and the local run on simulated
 AppFlow output. Everything runs against the stand-in org; nothing calls AWS."""
 

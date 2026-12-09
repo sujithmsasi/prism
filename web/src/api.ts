@@ -349,7 +349,7 @@ export interface SourceType {
   options?: { id: string; label: string; hint: string; runs?: boolean }[];
 }
 
-/** A filter an AppFlow flow applies at the source (D111). */
+/** A filter an AppFlow flow applies at the source (D112). */
 export interface AppFlowFilter {
   column: string;
   operator: "equal_to" | "not_equal_to" | "greater_than" | "greater_than_or_equal_to" | "less_than" | "less_than_or_equal_to" | "between" | "contains";
@@ -357,7 +357,7 @@ export interface AppFlowFilter {
   value_to?: string | null;
 }
 
-/** How an Amazon AppFlow flow copies a Salesforce object to landing (D111). */
+/** How an Amazon AppFlow flow copies a Salesforce object to landing (D112). */
 export interface AppFlowOptions {
   flow?: "generated" | "existing";
   trigger?: "scheduled" | "on_demand";
@@ -400,8 +400,8 @@ export interface SpecSource {
   sobject?: string;
   flow_name?: string | null;
   channel?: string | null;
-  deletes?: "query_all" | "key_compare" | "none" | null; // bulk_api and appflow (D107, D110, D111)
-  appflow?: AppFlowOptions | null; // api appflow (D111)
+  deletes?: "query_all" | "key_compare" | "none" | null; // bulk_api and appflow (D107, D110, D112)
+  appflow?: AppFlowOptions | null; // api appflow (D112)
 }
 
 export interface SpecVersion {
@@ -924,7 +924,7 @@ export interface DomainRepoConfig {
   archive_uri?: string;
   /** Database source system -> the AWS Glue connection its Glue jobs attach (D99); ${Environment} allowed. */
   glue_connections?: Record<string, string>;
-  /** Salesforce source system -> the AppFlow connector profile its generated flows read with (D111). */
+  /** Salesforce source system -> the AppFlow connector profile its generated flows read with (D112). */
   appflow_connections?: Record<string, string>;
 }
 

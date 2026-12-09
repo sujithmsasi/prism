@@ -911,7 +911,7 @@ export function ConnectorOnboarding({
   );
 }
 
-/** The spec's appflow block from the wizard's flat fields (D111); blanks keep the defaults. */
+/** The spec's appflow block from the wizard's flat fields (D112); blanks keep the defaults. */
 export function appflowFromFields(fields: Record<string, string>): AppFlowOptions {
   const out: AppFlowOptions = {};
   if (fields.af_flow === "existing") {

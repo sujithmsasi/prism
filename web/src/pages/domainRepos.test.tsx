@@ -321,7 +321,7 @@ describe("RepoLinksEditor Glue connections (D99)", () => {
   });
 });
 
-describe("RepoLinksEditor AppFlow connections (D111)", () => {
+describe("RepoLinksEditor AppFlow connections (D112)", () => {
   it("sets and clears one Salesforce system's connection", () => {
     const link = setAppflowConnection({}, "crm", "${Environment}-salesforce");
     expect(link.appflow_connections).toEqual({ crm: "${Environment}-salesforce" });

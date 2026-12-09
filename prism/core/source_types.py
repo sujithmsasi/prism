@@ -283,7 +283,7 @@ def draft_object(settings: Settings, domain: str, system: str, obj: str, source:
         sobject = src.get("sobject") or ""
         if api == "pubsub_api" and sobject:
             src.setdefault("channel", f"/data/{sobject}ChangeEvent")
-        if api == "appflow":  # PRISM generates the flow, daily, unless the form says otherwise (D111)
+        if api == "appflow":  # PRISM generates the flow, daily, unless the form says otherwise (D112)
             af = {k: v for k, v in dict(src.get("appflow") or {}).items() if v not in (None, "")}
             if af.get("flow", "generated") == "generated" and af.get("trigger", "scheduled") == "scheduled":
                 af.setdefault("schedule", "rate(1days)")

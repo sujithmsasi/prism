@@ -77,7 +77,7 @@ def record_hash(values: list[str]) -> str:
 
 def hashed_columns(spec: ObjectSpec) -> set[str]:
     """Columns the record hash covers: every column, except a cdc source's operation, sequence, change time
-    and header columns, and a Salesforce object's SystemModstamp and LastModifiedDate (D107, D111): an update that
+    and header columns, and a Salesforce object's SystemModstamp and LastModifiedDate (D107, D112): an update that
     changes no business value then has the same hash."""
     names = {col.name for col in spec.columns}
     src = spec.source
@@ -230,7 +230,7 @@ def read_file(
     ops = op_codes(spec)
     from prism.core.appflow import deleted_column
 
-    deleted = deleted_column(spec)  # a Salesforce row with IsDeleted true is a delete (D111)
+    deleted = deleted_column(spec)  # a Salesforce row with IsDeleted true is a delete (D112)
     rows: list[dict[str, str]] = []
     for raw in raw_rows:
         values = [raw[index[col.source]] if col.source in index and index[col.source] < len(raw) else ""

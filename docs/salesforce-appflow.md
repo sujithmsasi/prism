@@ -1,4 +1,4 @@
-# Salesforce through Amazon AppFlow (D111)
+# Salesforce through Amazon AppFlow (D112)
 
 Built. A Salesforce object with `api: appflow` is copied to the landing bucket by an Amazon AppFlow flow that PRISM generates into the object's stack, and LUMEN loads what the flow writes, like files, with D97's split (Lambda staging, Glue datalake for heavy runs). The rule stays the same as D107's: **PRISM authors, tests and publishes; LUMEN runs; AppFlow's own schedule (or Control-M for on-demand flows) starts the copy; IRIS gates every deployment.**
 

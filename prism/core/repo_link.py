@@ -75,7 +75,7 @@ class DomainRepo(BaseModel):
     appflow_connections: dict[str, str] = Field(
         default_factory=dict,
         description="Salesforce source system -> the Amazon AppFlow connector profile its generated flows read with, "
-                    "in the account this repository deploys to (D111). The profile holds the OAuth sign-in and stays "
+                    "in the account this repository deploys to (D112). The profile holds the OAuth sign-in and stays "
                     "in that account; ${Environment} in a name becomes the environment, for example "
                     "${Environment}-crm")
 

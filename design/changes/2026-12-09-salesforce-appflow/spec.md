@@ -1,4 +1,4 @@
-# Spec: Salesforce through Amazon AppFlow (D111)
+# Spec: Salesforce through Amazon AppFlow (D112)
 
 ## Design
 Full design in `docs/salesforce-appflow.md`.
@@ -38,4 +38,4 @@ Full design in `docs/salesforce-appflow.md`.
   `domainRepos.test.tsx` (AppFlow connections).
 
 ## Decisions
-- D111 in `docs/decisions.md`. No new dependencies.
+- D112 in `docs/decisions.md`. No new dependencies.

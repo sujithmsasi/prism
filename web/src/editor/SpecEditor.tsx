@@ -1006,7 +1006,7 @@ const AF_OPERATORS: [AppFlowFilter["operator"], string][] = [
   ["less_than", "<"], ["less_than_or_equal_to", "≤"], ["between", "between"], ["contains", "contains"],
 ];
 
-/** The appflow block of a Salesforce source (D111): who owns the flow, when it runs, how it writes, filters. */
+/** The appflow block of a Salesforce source (D112): who owns the flow, when it runs, how it writes, filters. */
 export function AppFlowFields({
   options,
   flowName,
