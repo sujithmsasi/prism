@@ -52,19 +52,39 @@ def _snake(name: str) -> str:
 
 # Reading the script ------------------------------------------------------------------------------
 
-def _string_value(node: ast.AST) -> tuple[str, bool] | None:
-    """A string constant, or an f-string with its placeholders kept as {name}; (text, had_placeholders)."""
+def _string_value(node: ast.AST, strings: dict[str, str] | None = None) -> tuple[str, bool] | None:
+    """A string constant, or an f-string; (text, had_unresolved_placeholders).
+
+    Placeholders that name a string constant of the script (`{source_table}` where `source_table = "db.t"`) are
+    replaced by its value; the rest are kept as {name}."""
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
         return node.value, False
     if isinstance(node, ast.JoinedStr):
-        parts = []
+        parts, unresolved = [], False
         for v in node.values:
             if isinstance(v, ast.Constant):
                 parts.append(str(v.value))
             elif isinstance(v, ast.FormattedValue):
-                parts.append("{" + ast.unparse(v.value) + "}")
-        return "".join(parts), True
+                if strings is not None and isinstance(v.value, ast.Name) and v.value.id in strings and v.format_spec is None:
+                    parts.append(strings[v.value.id])
+                else:
+                    parts.append("{" + ast.unparse(v.value) + "}")
+                    unresolved = True
+        return "".join(parts), unresolved
     return None
+
+
+def _root_name(node: ast.AST) -> str | None:
+    """`x` for x, x.method(...), x.a(...).b(...): the DataFrame a chain of calls starts from."""
+    while True:
+        if isinstance(node, ast.Name):
+            return node.id
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            node = node.func.value
+        elif isinstance(node, ast.Attribute):
+            node = node.value
+        else:
+            return None
 
 
 def _is_sql_call(node: ast.AST) -> bool:
@@ -81,11 +101,21 @@ def _python_statements(tree: ast.Module, strings: dict[str, str]) -> list[dict[s
         arg = call.args[0]
         if isinstance(arg, ast.Name) and arg.id in strings:
             return strings[arg.id], False
-        return _string_value(arg)
+        return _string_value(arg, constants)
 
-    for node in ast.walk(tree):
+    constants: dict[str, str] = {}  # module-level names assigned a string once (table names, settings)
+    assigned: dict[str, int] = {}
+    for node in tree.body:
         if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
-            value = _string_value(node.value)
+            assigned[node.targets[0].id] = assigned.get(node.targets[0].id, 0) + 1
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+            value = _string_value(node.value, constants)
+            if value is not None and not value[1] and assigned[node.targets[0].id] == 1:
+                constants[node.targets[0].id] = value[0]
+    for node in sorted(ast.walk(tree), key=lambda n: getattr(n, "lineno", 0)):
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+            value = _string_value(node.value, constants)
             if value is not None:
                 strings[node.targets[0].id] = value[0]
     for node in sorted(ast.walk(tree), key=lambda n: (getattr(n, "lineno", 0), getattr(n, "col_offset", 0))):
@@ -98,6 +128,10 @@ def _python_statements(tree: ast.Module, strings: dict[str, str]) -> list[dict[s
                 inner = inner.func.value
             if _is_sql_call(inner):
                 call, target = inner, node.targets[0].id
+            else:
+                root = _root_name(node.value)
+                if root and root in var_of and node.targets[0].id != root:
+                    var_of[node.targets[0].id] = var_of[root]  # df2 = df1.withColumn(...), df1.join(...)
         elif isinstance(node, ast.Expr) and isinstance(node.value, ast.Call):
             outer = node.value
             if (isinstance(outer.func, ast.Attribute) and outer.func.attr in ("createOrReplaceTempView", "createTempView",
@@ -114,7 +148,11 @@ def _python_statements(tree: ast.Module, strings: dict[str, str]) -> list[dict[s
                                       "line": node.lineno})
                     continue
                 if view and isinstance(base, ast.Name) and base.id in var_of:
-                    var_of[base.id]["view"] = view[0]
+                    item = var_of[base.id]
+                    if item["view"] is None and item["var"] == base.id:
+                        item["view"] = view[0]
+                    else:
+                        item.setdefault("also", []).append(view[0])
                     continue
             elif _is_sql_call(outer):
                 call = outer
@@ -301,15 +339,23 @@ def _scan_python(script: str) -> tuple[list[dict], list[dict], dict[str, Any]]:
         questions.append({"kind": "duplicates", "line": n, "found": text,
                           "question": "Duplicates are removed here. That can hide a join that multiplies rows; the "
                                       "step preview and the key_unique test now show it. Is the removal still needed?"})
-    for n, text in hit(r"^\s*#.*(=|\bAND\b|\bON\b)|--.*(=|\bAND\b)"):
+    first_code = next((i + 1 for i, line in enumerate(lines) if line.strip() and not line.lstrip().startswith("#")), 0)
+    for n, text in hit(r"^\s*#\s*(AND|OR|WHERE|ON)\b|^\s*#.*\w\s*(==?|!=|<>)\s*['\w]|--\s*(AND|OR|WHERE|ON)\b"
+                       r"|--.*\w\s*(=|!=|<>)\s*['\w]", 0):
+        if n < first_code or re.match(r"^#+\s*[=#\-]{5,}", text):
+            continue  # the header block and separator lines describe the job; they are not dropped code
         questions.append({"kind": "commented_out", "line": n, "found": text,
                           "question": "A condition is commented out. Was it dropped on purpose?"})
     return replaced, questions, hints
 
 
 def analyse(settings: Settings, domain: str, script: str, model: str | None = None, layer: str = "master",
-            mapping: dict[str, str] | None = None) -> dict[str, Any]:
-    """Read a legacy script and draft a multi-step model. mapping: physical table -> object or model name."""
+            mapping: dict[str, str] | None = None, source: dict[str, Any] | None = None,
+            arguments: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    """Read a legacy script and draft a multi-step model. mapping: physical table -> object or model name.
+
+    source and arguments come from where the script was read (D118): a Glue job's name and its own default
+    arguments, or a repository file. Arguments that hold locations become stack parameters; the rest are asked."""
     catalog.load_domain(settings, domain)
     if not script.strip():
         raise ImportError_("paste or upload a script first")
@@ -487,6 +533,28 @@ def analyse(settings: Settings, domain: str, script: str, model: str | None = No
                     replaced.append({"kind": "create_table", "line": st["line"], "found": f"CREATE TABLE {name} AS SELECT",
                                      "replaced_by": "the load creates the table on the first run; table properties "
                                                     "come from the layer's standard"})
+            elif isinstance(node, exp.Create) and (node.args.get("kind") or "").upper() == "TABLE":
+                tnode = node.this.this if isinstance(node.this, exp.Schema) else node.this
+                tname = _table_key(tnode).lower() if isinstance(tnode, exp.Table) else ""
+                if AUDIT_TABLE.search(tname):
+                    replaced.append({"kind": "audit_table", "line": st["line"], "found": f"CREATE TABLE {tname}",
+                                     "replaced_by": "the run record (row counts per step, tests, timings) and the "
+                                                    "central control tables"})
+                else:
+                    replaced.append({"kind": "create_table", "line": st["line"], "found": f"CREATE TABLE {tname}",
+                                     "replaced_by": "the load creates the table on the first run; table properties "
+                                                    "come from the layer's standard"})
+            elif isinstance(node, exp.Create) and (node.args.get("kind") or "").upper() == "TABLE":
+                tnode = node.this.this if isinstance(node.this, exp.Schema) else node.this
+                tname = _table_key(tnode).lower() if isinstance(tnode, exp.Table) else ""
+                if AUDIT_TABLE.search(tname):
+                    replaced.append({"kind": "audit_table", "line": st["line"], "found": f"CREATE TABLE {tname}",
+                                     "replaced_by": "the run record (row counts per step, tests, timings) and the "
+                                                    "central control tables"})
+                else:
+                    replaced.append({"kind": "create_table", "line": st["line"], "found": f"CREATE TABLE {tname}",
+                                     "replaced_by": "the load creates the table on the first run; table properties "
+                                                    "come from the layer's standard"})
             elif isinstance(node, exp.Insert):
                 target = node.this.this if isinstance(node.this, exp.Schema) else node.this
                 tname = _table_key(target).lower() if isinstance(target, exp.Table) else ""
@@ -514,8 +582,16 @@ def analyse(settings: Settings, domain: str, script: str, model: str | None = No
                     questions.append({"kind": "update", "line": st["line"], "found": f"UPDATE {tname}",
                                       "question": "The script updates a table in place. Is it part of this model's load?"})
             elif isinstance(node, exp.Select):
+                read = {_table_key(t).lower() for t in node.find_all(exp.Table)}
+                if read and read <= targets:
+                    replaced.append({"kind": "anti_join", "line": st["line"], "found": node.sql("spark")[:160],
+                                     "replaced_by": "record-hash change detection: the load compares with the target "
+                                                    "itself"})
+                    continue
                 hint = st["view"] or st["var"] or f"step_{len(steps) + 1}"
-                add_step(hint, node, st["line"])
+                name = add_step(hint, node, st["line"])
+                for alias in st.get("also", []):
+                    step_names[alias.lower()] = name
             elif isinstance(node, (exp.Command, exp.Set, exp.Use)) or type(node).__name__ in ("Refresh", "Cache"):
                 replaced.append({"kind": "session_setup", "line": st["line"], "found": node.sql("spark")[:120],
                                  "replaced_by": "LUMEN's runner sets up the session"})
@@ -523,8 +599,24 @@ def analyse(settings: Settings, domain: str, script: str, model: str | None = No
                 questions.append({"kind": "unhandled", "line": st["line"], "found": node.sql("spark")[:120],
                                   "question": "This statement is not a SELECT, a view, a merge or a create; add it by hand."})
 
-    if any(r["kind"] in ("anti_join", "audit_column") and "source" not in r for r in replaced):
-        replaced = [r for r in replaced if r.get("source") != "text"]
+    for a in arguments or []:
+        shown = f"--{a['name']} = {a.get('value', '')}"
+        if re.match(r"^s3a?://", str(a.get("value", ""))):
+            replaced.append({"kind": "job_argument", "line": None, "found": shown,
+                             "replaced_by": "a stack parameter per environment in the domain repository; the job "
+                                            "config names it, the spec does not"})
+        elif a.get("masked"):
+            questions.append({"kind": "job_argument", "line": None, "found": f"--{a['name']}",
+                              "question": f"The job takes a secret-looking argument --{a['name']}. Secrets come from "
+                                          "the connection's secret reference; which connection is it?"})
+        else:
+            questions.append({"kind": "job_argument", "line": None, "found": shown,
+                              "question": f"The job takes --{a['name']}. Is it a model parameter (:{_snake(a['name'])}) "
+                                          "or a setting of the job config?"})
+    found_in_sql = {r["kind"] for r in replaced if "source" not in r}
+    if "audit_column" in found_in_sql:  # a hash column found in the SQL covers the hash found in the text
+        found_in_sql.add("hash")
+    replaced = [r for r in replaced if r.get("source") != "text" or r["kind"] not in found_in_sql]
     for r in replaced:
         r.pop("source", None)
     replaced.sort(key=lambda r: r["line"] or 0)
@@ -561,7 +653,8 @@ def analyse(settings: Settings, domain: str, script: str, model: str | None = No
         "tests": {"generated": ["key_unique", "key_not_null", "row_counts"], "business": []},
         "agent": {"skill": "import_existing_job", "prompt": None,
                   "requirements": [q["question"] for q in questions][:50],
-                  "rationale": [f"{r['found']} -> {r['replaced_by']}" for r in replaced][:50]},
+                  "rationale": ([origin] if (origin := _origin(source)) else [])
+                               + [f"{r['found']} -> {r['replaced_by']}" for r in replaced][:50]},
     }
     errors: list[dict[str, str]] = []
     if not unmapped and key:
@@ -569,16 +662,31 @@ def analyse(settings: Settings, domain: str, script: str, model: str | None = No
             ModelSpec.model_validate(spec)
         except ValidationError as exc:
             errors = modelling.validation_errors(exc)
-    return {"script_kind": kind, "statements": len(statements), "spec": spec, "steps": steps, "output": output,
+    return {"script_kind": kind, "statements": len(statements), "spec": spec, "source": source, "steps": steps, "output": output,
             "tables": list(tables.values()), "unmapped": unmapped, "replaced": replaced,
             "questions": questions, "errors": errors, "load": load, "key": key,
             "ready": not unmapped and bool(key) and not errors}
 
 
+def _origin(source: dict[str, Any] | None) -> str | None:
+    """One line naming where the script came from, kept on the draft for the reviewer."""
+    if not source:
+        return None
+    if source.get("kind") == "glue_job":
+        workers = f", {source.get('workers')} x {source.get('worker_type')}" if source.get("workers") else ""
+        return (f"Imported from AWS Glue job {source.get('name')} ({source.get('region')}, Glue "
+                f"{source.get('glue_version') or '?'}{workers}), script {source.get('script_location')}")
+    if source.get("kind") == "repo_file":
+        return (f"Imported from {source.get('repo')}:{source.get('path')} on {source.get('branch')} "
+                f"(commit {str(source.get('commit') or '')[:12]})")
+    return None
+
+
 def create_draft(settings: Settings, domain: str, script: str, model: str | None = None, layer: str = "master",
-                 mapping: dict[str, str] | None = None, key: list[str] | None = None) -> dict[str, Any]:
+                 mapping: dict[str, str] | None = None, key: list[str] | None = None,
+                 source: dict[str, Any] | None = None, arguments: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     """Analyse with the person's table mapping and key, and save the result as the model's draft."""
-    result = analyse(settings, domain, script, model, layer, mapping)
+    result = analyse(settings, domain, script, model, layer, mapping, source, arguments)
     spec = result["spec"]
     if key:
         spec["key"] = [_snake(k) for k in key]

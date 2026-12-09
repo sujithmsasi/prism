@@ -110,3 +110,36 @@ def test_api(settings, tmp_path):
     d = client.post(f"{base}/draft", json={"script": JOB, "model": "mm"}).json()
     assert d["status"] == "draft"
     assert client.get(f"/api/domains/{D}/models/mm").status_code == 200
+
+
+# A Glue job written the way long master jobs often are (D118) -------------------------------------------
+
+GLUE_JOB = (Path(__file__).parent / "fixtures" / "legacy" / "customer_profile_master_job.py").read_text()
+SOURCES = {f"glue_catalog.{t}" for t in (
+    "customer_master.customer_party_master", "customer_master.customer_history_master",
+    "service_master.service_usage_master", "orders_master.order_master",
+    "support_master.support_interaction_master", "policy_master.policy_term_master",
+    "policy_master.life_policy_master")}
+
+
+def test_fstring_constants_resolve_to_tables(settings):
+    out = legacy_import.analyse(settings, D, GLUE_JOB)
+    assert {t["table"] for t in out["tables"]} == SOURCES  # not the target, not a DataFrame view
+    assert not [q for q in out["questions"] if q["kind"] == "placeholder"]
+
+
+def test_dataframe_views_and_target_reads_are_not_steps(settings):
+    out = legacy_import.analyse(settings, D, GLUE_JOB)
+    assert [s["name"] for s in out["steps"]] == ["customer_term_activity", "account_aggregates", "df_final"]
+    assert out["output"] == "df_final"
+    assert out["key"] == ["account_region_code", "account_number"]
+    kinds = {r["kind"] for r in out["replaced"]}
+    assert {"anti_join", "merge", "create_table", "processed_flag_write", "audit_table"} <= kinds
+
+
+def test_header_comments_and_audit_ddl_raise_no_questions(settings):
+    out = legacy_import.analyse(settings, D, GLUE_JOB)
+    commented = [q for q in out["questions"] if q["kind"] == "commented_out"]
+    assert len(commented) == 1 and "daily_processed_ind" in commented[0]["found"]
+    assert not [q for q in out["questions"] if q["kind"] in ("unhandled", "unparsed")]
+    assert [r for r in out["replaced"] if r["kind"] == "audit_table" and "CREATE" in r["found"]]
