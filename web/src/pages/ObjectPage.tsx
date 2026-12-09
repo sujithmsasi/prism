@@ -993,7 +993,7 @@ export function DataTab({ domain, object }: { domain: string; object: string }) 
 /** The datalake, base and schema change settings under the key. They wrap, so long values stay inside the card. */
 export function KeyAndBaseBadges({ spec }: { spec: ObjectSpec }) {
   return (
-    <div className="flex gap-2" data-testid="key-base-badges">
+    <div className="flex flex-wrap gap-1.5" data-testid="key-base-badges">
       <Badge tone="outline">Datalake {(spec.datalake?.history ?? "scd2") === "scd2" ? "SCD2" : "append only"}</Badge>
       {spec.base.enabled === true ? (
         <>
