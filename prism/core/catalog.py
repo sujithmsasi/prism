@@ -323,6 +323,8 @@ def runs_locally(spec: ObjectSpec) -> bool:
     from prism.core import appflow
 
     return spec.source.connector in RUNNABLE_CONNECTORS or appflow.is_appflow(spec)
+
+
 FAILED_STATUSES = {"stopped_tests_failed", "stopped_empty_file", "failed"}
 OK_STATUSES = {"succeeded", "skipped_already_loaded"}
 

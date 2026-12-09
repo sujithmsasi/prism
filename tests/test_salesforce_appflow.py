@@ -17,6 +17,7 @@ from prism.core import appflow, catalog, domain_publish, domains as domain_ops, 
     source_types
 from prism.core.domain_repo_files import prism_check
 from prism.core.spec import AppFlowOptions, ObjectSpec, SalesforceSource
+from prism.core.spec_io import dump_object_spec, parse_object_spec
 
 D = "finance_accounting"
 REF = "PRISM_CRM_URL"
@@ -104,6 +105,30 @@ def test_filters_must_name_columns(crm):
 
 # Import -----------------------------------------------------------------------------------------------------------
 
+def test_a_full_appflow_block_round_trips_through_the_writer(crm):
+    spec = imported(crm, appflow={
+        "schedule": "rate(6hours)", "schedule_offset_minutes": 15, "data_transfer_api": "rest", "file_type": "parquet",
+        "initial_from": "2025-01-01", "deactivate_after_failures": 3, "description": "Opportunity copy",
+        "landing_prefix": "crm/opportunity",
+        "filters": [{"column": "created_date", "operator": "between", "value": "2025-01-01", "value_to": "2026-01-01"}]})
+    text = dump_object_spec(spec)
+    again = parse_object_spec(text)
+    assert again == spec and dump_object_spec(again) == text
+    assert again.source.appflow.filters[0].value_to == "2026-01-01"
+
+
+def test_edit_domain_api_round_trips_appflow_connections(crm):
+    client = TestClient(create_app(crm))
+    current = client.get(f"/api/domains/{D}").json()
+    repo = {"repo": "example-org/finance-accounting-aws", "appflow_connections": {"crm": "${Environment}-crm"}}
+    saved = client.put(f"/api/domains/{D}", json={"owner": current["owner"], "repositories": [repo]})
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["repositories"][0]["appflow_connections"] == {"crm": "${Environment}-crm"}
+    bad = client.put(f"/api/domains/{D}", json={"owner": current["owner"],
+                                               "repositories": [{**repo, "appflow_connections": {"crm": "a b"}}]})
+    assert bad.status_code == 422
+
+
 def test_import_drafts_an_appflow_object_from_the_describe(crm):
     spec = imported(crm)
     src = spec.source
@@ -142,6 +167,8 @@ def test_publish_generates_the_flow_and_the_split_load(crm):
     assert res["Flow"]["Condition"] == "HasLandingBucket"
     assert flow["FlowName"] == {"Fn::Sub": "${Environment}-prism-finance-accounting-crm-account"}
     assert flow["FlowStatus"] == "Active"
+    assert "FlowStatus" not in res["InitialFlow"]["Properties"]  # on-demand flows are Active by default
+    assert res["KeysFlow"]["Properties"]["FlowStatus"] == "Active"
     src = flow["SourceFlowConfig"]
     assert src["ConnectorProfileName"] == {"Fn::Sub": "${Environment}-crm"}
     assert src["SourceConnectorProperties"]["Salesforce"] == {
@@ -237,6 +264,7 @@ def test_on_demand_full_flow_with_filters(crm):
     assert "InitialFlow" not in res and "KeysFlow" not in res
     flow = res["Flow"]["Properties"]
     assert flow["TriggerConfig"] == {"TriggerType": "OnDemand"}
+    assert "FlowStatus" not in flow
     assert flow["SourceFlowConfig"]["SourceConnectorProperties"]["Salesforce"]["DataTransferApi"] == "REST_SYNC"
     s3 = flow["DestinationFlowConfigList"][0]["DestinationConnectorProperties"]["S3"]["S3OutputFormatConfig"]
     assert s3["FileType"] == "PARQUET" and s3["PreserveSourceDataTyping"] is True
@@ -321,6 +349,26 @@ def test_a_keys_snapshot_that_would_close_too_many_is_refused(crm):
     out = catalog.run_object(crm, spec, sample="landed")
     assert out[-1]["status"] == "stopped_tests_failed" and "would close 39 of 40" in out[-1]["message"]
     assert catalog.object_summary(crm, spec)["datalake_rows"] == 40
+
+
+def test_new_ids_in_a_keys_snapshot_do_not_hide_missing_ones(crm):
+    spec = imported(crm)
+    catalog.run_object(crm, spec, sample="appflow_initial")
+    exe = appflow.simulate(crm, spec, "appflow_keys")
+    ids = [f"a0X{i:015d}" for i in range(6, 101)]  # 5 of the 40 loaded are gone, 60 created since the last load
+    exe.files[0].write_text("Id\n" + "\n".join(ids) + "\n", encoding="utf-8")
+    out = catalog.run_object(crm, spec, sample="landed")
+    assert out[-1]["status"] == "stopped_tests_failed" and "would close 5 of 40" in out[-1]["message"]
+
+
+def test_query_all_on_appflow_needs_an_isdeleted_column(crm):
+    spec = imported(crm)
+    data = spec.model_dump(mode="json", exclude_none=True)
+    data["columns"] = [c for c in data["columns"] if c["source"] != "IsDeleted"]
+    with pytest.raises(ValueError, match="needs a column with source IsDeleted"):
+        ObjectSpec.model_validate(data)
+    data["source"]["deletes"] = "key_compare"
+    ObjectSpec.model_validate(data)
 
 
 def test_full_extracts_close_keys_missing_from_the_snapshot(crm):

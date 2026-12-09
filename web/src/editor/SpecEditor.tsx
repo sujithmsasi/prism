@@ -1082,6 +1082,35 @@ export function AppFlowFields({
               <option value="last_30_days">Last 30 days only</option>
             </NativeSelect>
           </Field>
+          {(options.initial_load ?? "full_flow") === "full_flow" && (
+            <Field label="Initial flow from (optional)" errors={at("initial_from")}>
+              <Input aria-label="Initial flow from" type="date" value={options.initial_from ?? ""} onChange={(e) => set({ initial_from: e.target.value || null })} />
+            </Field>
+          )}
+          {!onDemand && (
+            <Field label="Start offset (minutes)" errors={at("schedule_offset_minutes")}>
+              <Input
+                aria-label="Start offset"
+                type="number"
+                min={0}
+                max={599}
+                value={options.schedule_offset_minutes ?? 0}
+                onChange={(e) => set({ schedule_offset_minutes: Number(e.target.value) || 0 })}
+              />
+            </Field>
+          )}
+          {!onDemand && (
+            <Field label="Deactivate after failures (optional)" errors={at("deactivate_after_failures")}>
+              <Input
+                aria-label="Deactivate after failures"
+                type="number"
+                min={1}
+                max={100}
+                value={options.deactivate_after_failures ?? ""}
+                onChange={(e) => set({ deactivate_after_failures: e.target.value ? Number(e.target.value) : null })}
+              />
+            </Field>
+          )}
         </>
       )}
       <Field label="File type" errors={at("file_type")}>
@@ -1089,6 +1118,9 @@ export function AppFlowFields({
           <option value="csv">CSV</option>
           <option value="parquet">Parquet (keeps source types)</option>
         </NativeSelect>
+      </Field>
+      <Field label="Flow description (optional)" errors={at("description")} className="md:col-span-2">
+        <Input aria-label="Flow description" value={options.description ?? ""} onChange={(e) => set({ description: e.target.value || null })} />
       </Field>
       {!existing && (
         <div className="flex flex-col gap-1.5 md:col-span-3">

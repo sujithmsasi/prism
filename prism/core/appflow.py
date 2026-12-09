@@ -159,6 +159,7 @@ def job_block(spec: ObjectSpec, repo: Any) -> dict[str, Any]:
             # (moving a job to another LUMEN release, D96).
             "filter_tasks": [filter_task(spec, f) for f in af.filters],
             "deactivate_after_failures": af.deactivate_after_failures,
+            "description": af.description,
         })
     if names["initial"]:
         block["initial"] = {"flow_name": names["initial"], "from": af.initial_from,
@@ -261,12 +262,13 @@ def _flow(job: dict[str, Any], *, name: str, kind: str, tags: dict[str, str]) ->
             props["FlowErrorDeactivationThreshold"] = af["deactivate_after_failures"]
         trigger = {"TriggerType": "Scheduled", "TriggerProperties": props}
     what = {"main": "Copies", "initial": "Reads once, in full,", "keys": "Lists the Ids of"}[kind]
-    return {"Type": "AWS::AppFlow::Flow", "Condition": "HasLandingBucket", "Properties": {
+    # A scheduled flow is created as Draft unless it says Active; an on-demand flow is Active by default.
+    status = {"FlowStatus": "Active"} if trigger["TriggerType"] == "Scheduled" else {}
+    return {"Type": "AWS::AppFlow::Flow", "Condition": "HasLandingBucket", "Properties": {**status,
         "FlowName": _sub(name) if "${" in name else name,
-        "Description": (f"{what} Salesforce {af['sobject']} for {job['object_key']} v{job['spec']['version']} into "
+        "Description": ((f"{af['description']} " if af.get("description") else "")
+                        + f"{what} Salesforce {af['sobject']} for {job['object_key']} v{job['spec']['version']} into "
                         f"landing. {GENERATED}")[:2048],
-        # A scheduled flow is created as Draft unless it says Active; on-demand flows are Active anyway.
-        "FlowStatus": "Active",
         "SourceFlowConfig": source,
         "DestinationFlowConfigList": [{"ConnectorType": "S3", "DestinationConnectorProperties": {"S3": {
             "BucketName": _ref("LandingBucket"), "BucketPrefix": af["landing"]["prefix"],
@@ -522,13 +524,13 @@ def simulate(settings: Settings, spec: ObjectSpec, sample: str) -> Execution:
 
 
 def executions_in_landing(settings: Settings, spec: ObjectSpec) -> list[tuple[str, Path]]:
-    """Files in landing as (kind, path): the initial flow's runs first, then the main flow's, by day and execution
-    folder, then the keys flow's, the order LUMEN loads executions in (data-pull order)."""
+    """Files in landing as (kind, path): the initial flow's runs first, then the main and keys flows' runs by day and
+    then by when they were written, which stands in locally for the execution's data-pull end time (LUMEN reads that
+    from DescribeFlowExecutionRecords)."""
     root = local_root(settings, spec)
     if not root.is_dir():
         return []
     kinds = {local_flow_name(spec, k): k for k in ("initial", "main", "keys") if flow_names(spec)[k]}
-    order = {"initial": 0, "main": 1, "keys": 2}
     out = []
     for path in root.rglob("*"):
         if not path.is_file() or path.suffix.lower() not in (".csv", ".parquet", ".gz"):
@@ -536,7 +538,21 @@ def executions_in_landing(settings: Settings, spec: ObjectSpec) -> list[tuple[st
         rel = path.relative_to(root).parts
         kind = kinds.get(rel[0], "main") if rel else "main"
         out.append((kind, path))
-    return sorted(out, key=lambda kp: (order[kp[0]], str(kp[1].relative_to(root).parent), kp[1].name))
+    def when(kp: tuple[str, Path]) -> tuple[Any, ...]:
+        day = kp[1].relative_to(root).parts[1:4]  # <flow>/<yyyy>/<mm>/<dd>/<execution id>/<file>
+        return (0 if kp[0] == "initial" else 1, tuple(day), kp[1].stat().st_mtime_ns, kp[1].name)
+
+    return sorted(out, key=when)
+
+
+def _current_keys(settings: Settings, engine, spec: ObjectSpec) -> set[str]:
+    """key_hash of every current datalake version (rows from before SCD2 have no flag and count as current)."""
+    flag, cur = settings.scd2_flags["current"], settings.scd2("is_current")
+    try:
+        rows = engine.read_table(spec, "datalake")
+    except Exception:  # noqa: BLE001 - no datalake table yet: nothing is current
+        return set()
+    return {r["key_hash"] for r in rows if r.get(cur) in (None, flag) and r.get("key_hash")}
 
 
 def apply_keys(settings: Settings, spec: ObjectSpec, path: Path, engine, *, now: datetime,
@@ -568,9 +584,10 @@ def apply_keys(settings: Settings, spec: ObjectSpec, path: Path, engine, *, now:
     else:
         at = header.index("Id")
         keys = {key_hash(spec, {idc: r[at].strip()}) for r in rows if len(r) > at and r[at].strip()}
-        current = engine.count_current(spec, "datalake")
+        current_keys = _current_keys(settings, engine, spec)
+        current = len(current_keys)
         close = getattr(engine, "close_missing_keys", None)
-        would = max(current - len(keys), 0)
+        would = len(current_keys - keys)
         if current and would * 100 > current * MAX_CLOSE_PCT:
             result.status = "stopped_tests_failed"
             result.message = (f"keys snapshot refused: it lists {len(keys)} Ids and would close {would} of {current} "
@@ -578,7 +595,9 @@ def apply_keys(settings: Settings, spec: ObjectSpec, path: Path, engine, *, now:
         elif close is None:
             result.message = "this engine cannot close keys"
         else:
-            closed = close(spec, keys, now, business_date)
+            from prism.core.jdbc_source import close_missing_keys
+
+            closed = close_missing_keys(engine, spec, keys, now, business_date)
             result.status, result.message = SUCCEEDED, f"keys snapshot: {closed} record(s) deleted for good closed"
             result.rows = {"file": len(rows), "datalake_deleted": closed}
     result.finished = datetime.now(timezone.utc).isoformat()

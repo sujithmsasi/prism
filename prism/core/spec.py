@@ -192,7 +192,8 @@ class KafkaSource(_SourceBase):
 AppFlowOperator = Literal["equal_to", "not_equal_to", "greater_than", "greater_than_or_equal_to", "less_than",
                           "less_than_or_equal_to", "between", "contains"]
 APPFLOW_SCHEDULE = re.compile(r"^(rate\(\s*([1-9][0-9]*)\s*(minutes?|hours?|days?)\s*\)|cron\(.+\))$")
-APPFLOW_FLOW_NAME = re.compile(r"^[A-Za-z0-9][\w!@#.-]{0,255}$")
+# AppFlow allows 256 characters; 200 leaves room for the environment prefix and -initial or -keys.
+APPFLOW_FLOW_NAME = re.compile(r"^[A-Za-z0-9][\w!@#.-]{0,199}$")
 S3_PREFIX = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.=/-]{0,511}$")
 
 
@@ -320,7 +321,7 @@ class SalesforceSource(_SourceBase):
         if self.appflow is not None and self.api != "appflow":
             raise ValueError("appflow settings apply to appflow objects only")
         if self.flow_name is not None and not APPFLOW_FLOW_NAME.match(self.flow_name):
-            raise ValueError("flow_name: letters, digits and _ ! @ # . -, starting with a letter or digit")
+            raise ValueError("flow_name: up to 200 letters, digits and _ ! @ # . -, starting with a letter or digit")
         if self.api == "appflow":
             af = self.appflow_options
             if af.flow == "existing":
@@ -463,6 +464,10 @@ class ObjectSpec(_Model):
         for i, f in enumerate(appflow.filters if appflow else []):
             if f.column not in names:
                 raise ValueError(f"source.appflow.filters.{i}: {f.column} is not a column")
+        if (getattr(self.source, "api", None) == "appflow" and getattr(self.source, "deletes", None) == "query_all"
+                and not any(c.source == "IsDeleted" for c in self.columns)):
+            raise ValueError("deletes query_all on an AppFlow object needs a column with source IsDeleted: AppFlow "
+                             "marks deleted records only through that field")
         from prism.core.rules import NAMED_TESTS, RuleError, compile_rule
 
         for i, test in enumerate(self.tests.business):

@@ -47,4 +47,15 @@ describe("AppFlowFields", () => {
     expect(screen.queryByLabelText("Runs")).toBeNull();
     expect(screen.queryByRole("button", { name: /Add filter/ })).toBeNull();
   });
+
+  it("edits the start offset, failure limit, initial flow date and description", () => {
+    const { patches } = setup({ flow: "generated", schedule: "rate(1days)" });
+    fireEvent.change(screen.getByLabelText("Start offset"), { target: { value: "15" } });
+    fireEvent.change(screen.getByLabelText("Deactivate after failures"), { target: { value: "3" } });
+    fireEvent.change(screen.getByLabelText("Initial flow from"), { target: { value: "2025-01-01" } });
+    fireEvent.change(screen.getByLabelText("Flow description"), { target: { value: "Opportunity copy" } });
+    expect(patches.map((p) => p.appflow)).toMatchObject([
+      { schedule_offset_minutes: 15 }, { deactivate_after_failures: 3 }, { initial_from: "2025-01-01" }, { description: "Opportunity copy" },
+    ]);
+  });
 });

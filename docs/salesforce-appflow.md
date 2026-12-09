@@ -11,7 +11,7 @@ AppFlow sits beside the Bulk API and Pub/Sub API (`docs/salesforce-ingestion.md`
 | Incremental transfer | Only on schedule-triggered flows. The first scheduled run reads the last 30 days of the chosen time field; later runs read from the previous run's end | `extract: incremental` needs `trigger: scheduled`. A one-off on-demand **initial flow** (full) is generated for history unless `initial_load: last_30_days` is chosen |
 | Which time field | A timestamp field of the object (`SystemModstamp`, `LastModifiedDate`, ...) | The spec's watermark column's Salesforce field |
 | Schedule format | `rate(<n>minutes|hours|days)` or a cron expression; Salesforce flows run at most once a minute; `ScheduleOffset` delays each run by up to 36,000 seconds | `appflow.schedule` is validated and normalised (`rate(1 hour)` becomes `rate(1hours)`); `schedule_offset_minutes` 0 to 599 |
-| Status after create | A scheduled flow is created as Draft unless `FlowStatus` says Active | Generated flows set `FlowStatus: Active` |
+| Status after create | A scheduled flow is created as Draft unless `FlowStatus` says Active; an on-demand flow is Active by default | Generated scheduled flows set `FlowStatus: Active`; on-demand flows leave it out |
 | Salesforce API | `AUTOMATIC` switches between REST and Bulk API 2.0 at 1,000,000 records, and the two format dates and empty values differently | The API is pinned: `bulkv2` (default) or `rest` for small objects; never automatic |
 | Compound fields | Bulk API 2.0 does not return compound address or geolocation fields | Drafts from the describe already leave them out (D110) |
 | Deleted records | `IncludeDeletedRecords` returns deleted rows with `IsDeleted = true` while they are in the Recycle Bin (15 days at most) | `deletes: query_all` turns it on; a row with `IsDeleted` true loads as a delete (a tombstone, `op_type` D) |
@@ -51,7 +51,7 @@ source:
     deactivate_after_failures: null
 ```
 
-Rules the spec enforces: the `appflow` block only on `api: appflow`; an existing flow needs `flow_name` and `landing_prefix`; a generated scheduled flow needs `schedule`; an on-demand flow has none and cannot be incremental; filter columns must be spec columns; `between` needs `value_to`. Import from the describe (Connection and objects, "Import with AppFlow") and the onboarding wizard both draft a generated daily flow.
+Rules the spec enforces: the `appflow` block only on `api: appflow`; `deletes: query_all` needs a column whose source is `IsDeleted`; `flow_name` at most 200 characters (AppFlow allows 256, leaving room for the environment prefix and `-initial` or `-keys`); an existing flow needs `flow_name` and `landing_prefix`; a generated scheduled flow needs `schedule`; an on-demand flow has none and cannot be incremental; filter columns must be spec columns; `between` needs `value_to`. Import from the describe (Connection and objects, "Import with AppFlow") and the onboarding wizard both draft a generated daily flow.
 
 ## What publish generates
 
@@ -92,7 +92,7 @@ Every flow is conditional on the `LandingBucket` parameter: with it empty the st
 1. AppFlow finishes a run and sends `AppFlow End Flow Run Report`. The rule invokes the staging Lambda (a catch-up every 30 minutes covers missed events).
 2. LUMEN lists the flow's executions with `DescribeFlowExecutionRecords`, takes the `Successful` ones not yet loaded, oldest `dataPullEndTime` first, and loads each execution folder as one batch. Before the first main-flow execution it loads the initial flow's execution (`initial.load_before`), so history never lands after newer changes.
 3. Each batch checks the files' row count against the execution's records processed, then runs staging and the datalake as D97 does (Glue above the split limits). The datalake merges on `Id` and skips rows whose hash is unchanged; `SystemModstamp` and `LastModifiedDate` are left out of the hash so a touch with no field change is skipped.
-4. A row with `IsDeleted = true` (`query_all` only) closes the key's current version. A keys flow execution lists every current `Id`; keys missing from it are closed, unless that would close more than 5% of current keys, when the batch stops with `stopped_tests_failed` for a person to look at.
+4. A row with `IsDeleted = true` (`query_all` only) closes the key's current version. A keys flow execution lists every current `Id`; current keys missing from it are closed, unless more than 5% of current keys are missing (Ids created since the last load do not offset missing ones), when the batch stops with `stopped_tests_failed` for a person to look at.
 5. Salesforce timestamps (`2026-12-01T08:00:00.000Z`, `.000+0000`) parse as UTC.
 
 D107's "an older effective time never replaces a newer version" rule is not added to the engines: executions load one at a time in data-pull order, so a later batch is never older than an earlier one.
