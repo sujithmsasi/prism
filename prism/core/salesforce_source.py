@@ -364,6 +364,8 @@ def draft_from_describe(describe: dict[str, Any], *, domain: str, system: str, o
         source["channel"] = f"/data/{change_event_name(sobject)}"
     else:
         source["deletes"] = plan["deletes"]
+    if api == "appflow":  # a generated flow, daily; the editor changes the schedule and the rest (D111)
+        source["appflow"] = {"schedule": "rate(1days)"}
     wm = next((c for c in plan["columns"] if c["name"] == plan["watermark_column"]), None)
     if wm:
         wm["description"] = f"Last change time in Salesforce ({plan['watermark']}); incremental watermark"
@@ -409,7 +411,9 @@ def import_objects(settings: Settings, domain: str, system: str, objects: list[d
     """Draft a spec per selected object ({"name": "Account", "api": "bulk_api"}); with publish, approve and publish.
 
     Objects already in PRISM are reported and left alone; an object with an open draft returns that draft. A
-    Pub/Sub object must have a change event channel. Salesforce objects do not run locally, so there is no run."""
+    Pub/Sub object must have a change event channel. An AppFlow object gets a generated flow that runs daily
+    (D111). Nothing runs here: Bulk and Pub/Sub objects run in LUMEN, and an AppFlow object's Run now simulates
+    its flow's output."""
     if not objects:
         raise SalesforceSourceError("select at least one object to import")
     dom = catalog.load_domain(settings, domain)
@@ -430,9 +434,8 @@ def import_objects(settings: Settings, domain: str, system: str, objects: list[d
             name, api = str(item.get("name", "")), str(item.get("api") or "bulk_api")
             entry: dict[str, Any] = {"name": name, "api": api}
             results.append(entry)
-            if api not in ("bulk_api", "pubsub_api"):
-                entry.update(status="error", message="import as bulk_api or pubsub_api; AppFlow objects are "
-                                                     "onboarded with their flow name")
+            if api not in ("bulk_api", "pubsub_api", "appflow"):
+                entry.update(status="error", message="import as bulk_api, appflow or pubsub_api")
                 continue
             if name not in entries or not entries[name].get("queryable"):
                 entry.update(status="error", message=f"{name} is not a queryable object in this org")

@@ -14,7 +14,8 @@ For each run group job config (prism-run-group/v1) it checks the group spec's di
 against the digest the group names, the LUMEN pin and the template, the same way.
 
 For each stack parameter file in <root>/deploy/ it checks that ArchiveUri, when set, is an s3:// location outside
-the Iceberg warehouse (D93). An empty or missing ArchiveUri is fine: files then stay in landing.
+the Iceberg warehouse (D93). An empty or missing ArchiveUri is fine: files then stay in landing. When the
+repository has AppFlow jobs (D111), LandingBucket must name the bucket their flows write to.
 
 Each result is one `iris-evidence/v1` `check.result` event, written one JSON object per line to the evidence file
 and as a table in the job summary. Every failed check carries a note that says what is wrong and how to fix it
@@ -409,6 +410,24 @@ def check_archive_uri(ev: Evidence, repo: Path, path: Path, params: dict) -> Non
            expected="empty, or s3://<bucket>/<prefix> outside WarehouseUri", actual=value, reason=reason)
 
 
+def check_landing_bucket(ev: Evidence, repo: Path, path: Path, params: dict, appflow_jobs: list[str]) -> None:
+    """LandingBucket (D97, D111): an AppFlow flow writes its files there, so with AppFlow jobs it must be set; a
+    stack deployed without it creates no flow."""
+    rel = path.relative_to(repo).as_posix()
+    subject = {"parameters_file": rel}
+    name, criterion = "appflow_landing_bucket", "LandingBucket names a bucket when the repository has AppFlow jobs"
+    if not appflow_jobs:
+        ev.add(subject, "PRISM-DEPLOY-02", name, criterion, "not_applicable", reason="no AppFlow jobs")
+        return
+    value = params.get("LandingBucket")
+    ok = isinstance(value, str) and bool(re.fullmatch(r"[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]", value))
+    reason = None if ok else (f"LandingBucket in {rel} is {_short(value)!s}; the AppFlow jobs "
+                              f"{', '.join(appflow_jobs[:5])} write their files to it. Set it to the landing "
+                              "bucket's name (no s3://), whose policy lets appflow.amazonaws.com put objects")
+    ev.add(subject, "PRISM-DEPLOY-02", name, criterion, "passed" if ok else "failed",
+           expected="an S3 bucket name", actual=value, reason=reason)
+
+
 def _subject_label(subject: dict) -> str:
     if subject.get("parameters_file"):
         return subject["parameters_file"]
@@ -458,8 +477,11 @@ def main(argv: list[str] | None = None) -> int:
         check_data_tests(ev, repo, args.root, job_path, job)
     for job_path, job in groups:
         check_group(ev, repo, job_path, job, lock)
+    appflow_jobs = [f"{j.get('system')}/{j.get('object')}" for _, j in jobs
+                    if (j.get("lumen") or {}).get("adapter") == "appflow"]
     for path, params in parameter_files(repo, args.root):
         check_archive_uri(ev, repo, path, params)
+        check_landing_bucket(ev, repo, path, params, appflow_jobs)
     Path(args.evidence).write_text("".join(json.dumps(e) + "\n" for e in ev.events), encoding="utf-8")
     write_summary(ev, os.environ.get("GITHUB_STEP_SUMMARY"))
     return 1 if ev.failed else 0

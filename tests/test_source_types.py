@@ -40,8 +40,11 @@ def test_system_rules_per_connector():
 
 def test_salesforce_source_needs_the_fields_of_its_api():
     assert SalesforceSource(system="crm", api="bulk_api", sobject="Account").extract == "full"
+    with pytest.raises(ValueError, match="needs appflow.schedule"):  # PRISM generates the flow (D111)
+        SalesforceSource(system="crm", api="appflow", sobject="Account", appflow={"trigger": "scheduled"})
     with pytest.raises(ValueError, match="flow_name"):
-        SalesforceSource(system="crm", api="appflow", sobject="Account")
+        SalesforceSource(system="crm", api="appflow", sobject="Account",
+                         appflow={"flow": "existing", "landing_prefix": "crm/account"})
     with pytest.raises(ValueError, match="channel"):
         SalesforceSource(system="crm", api="pubsub_api", sobject="Account")
     with pytest.raises(ValueError, match="API name"):
@@ -111,8 +114,10 @@ def test_kafka_and_salesforce_objects(settings):
     pubsub = source_types.draft_object(settings, D, "crm", "crm_opportunity_events",
                                        {"api": "pubsub_api", "sobject": "Opportunity"}, columns=["Id"])
     assert pubsub["spec"]["source"]["channel"] == "/data/OpportunityChangeEvent"
-    with pytest.raises(source_types.SourceTypeError, match="flow_name"):
-        source_types.draft_object(settings, D, "crm", "crm_case", {"api": "appflow", "sobject": "Case"},
+    with pytest.raises(source_types.SourceTypeError, match="flow_name"):  # an existing flow is named
+        source_types.draft_object(settings, D, "crm", "crm_case", {"api": "appflow", "sobject": "Case",
+                                                                   "appflow": {"flow": "existing",
+                                                                               "landing_prefix": "crm/case"}},
                                   columns=["Id"])
     spec = publish(settings, bulk)
     assert catalog.source_details(spec)["api"] == "bulk_api"
