@@ -7,11 +7,11 @@
 
 ## make verify
 ```
-PRISM verify summary: commit 2d3db2f, Linux 6.18.44-fc-v1401, Python 3.13.18, Node v22.23.5
-PASS          python tests                       777 passed, 19 skipped [91s]
+PRISM verify summary: commit b0d35d0, Linux 6.18.44-fc-v1401, Python 3.13.18, Node v22.23.5
+PASS          python tests                       777 passed, 19 skipped [100s]
 NOT OBSERVED  skipped python tests               19 skipped: 13 x Spark engine not available: PySpark is not installed; 3 x could not import 'boto3'; 3 x could not import 'anthropic'
 PASS          web build (type check + bundle)     [11s]
-PASS          web tests                          172 passed [11s]
+PASS          web tests                          172 passed [10s]
 PASS          line endings
 NOT OBSERVED  scrub: secrets                     gitleaks is not installed: https://github.com/gitleaks/gitleaks
 NOT OBSERVED  scrub: personal patterns           no .scrub-patterns file (or only blank lines): add your personal details, one per line
