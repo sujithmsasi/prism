@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { SalesforceConnection, SalesforceFlow, SalesforceObject } from "../api";
-import { SalesforceTab, emptySfForm, filterSfObjects, isSignIn, sfMissing, sfPayload } from "./SalesforceSource";
+import { SalesforceTab, emptySfForm, filterSfObjects, isSignIn, sameApp, sfMissing, sfPayload } from "./SalesforceSource";
 
 afterEach(() => {
   cleanup();
@@ -58,6 +58,14 @@ describe("salesforce form helpers", () => {
     expect(isSignIn({ flow: "refresh_token", instance_url: "https://x" })).toBe(true);
     expect(isSignIn({ flow: "refresh_token", instance_url: "https://x", refresh_token: "5Aep" })).toBe(false);
     expect(isSignIn({ flow: "client_credentials" })).toBe(false);
+  });
+  it("hears the localhost callback window from a tab on 127.0.0.1, and nothing else", () => {
+    const here = new URL("http://127.0.0.1:8010/");
+    expect(sameApp("http://localhost:8010", here)).toBe(true);
+    expect(sameApp("http://127.0.0.1:8010", here)).toBe(true);
+    expect(sameApp("http://localhost:8011", here)).toBe(false);
+    expect(sameApp("https://localhost:8010", here)).toBe(false);
+    expect(sameApp("http://evil.example:8010", here)).toBe(false);
   });
   it("sends only the fields typed in, so blanks keep saved secrets", () => {
     expect(sfPayload({ flow: "client_credentials", instance_url: " ", client_id: "abc", client_secret: "" })).toEqual({ flow: "client_credentials", client_id: "abc" });

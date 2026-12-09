@@ -164,6 +164,19 @@ function SfFields({ form, onChange, c, flows }: { form: SfForm; onChange: (f: Sf
   );
 }
 
+/** This app's own origin, or the same port on localhost: the Salesforce callback is always on localhost (D119)
+ * while the PRISM tab may be open on 127.0.0.1. */
+export function sameApp(origin: string, here: Location | URL = window.location): boolean {
+  if (origin === here.origin) return true;
+  try {
+    const o = new URL(origin);
+    const loop = (h: string) => h === "localhost" || h === "127.0.0.1" || h === "[::1]";
+    return o.protocol === here.protocol && o.port === here.port && loop(o.hostname) && loop(here.hostname);
+  } catch {
+    return false;
+  }
+}
+
 type SignIn = { status: "idle" | "waiting" | "done" | "failed"; message?: string | null; url?: string; blocked?: boolean };
 
 /** Sign in with Salesforce (D111): open the org's login page in a window, then wait for the callback page to post
@@ -200,7 +213,7 @@ export function useSalesforceSignIn(domain: string, system: string, onDone: () =
     setState({ status: "waiting", url: s.authorize_url, blocked: !popup });
     const state = s.state;
     const onMessage = (e: MessageEvent) => {
-      if (e.origin === window.location.origin && e.data?.type === "prism-salesforce-sign-in" && e.data.state === state) {
+      if (sameApp(e.origin) && e.data?.type === "prism-salesforce-sign-in" && e.data.state === state) {
         api.salesforceSignInStatus(state).then(finish, () => {});
       }
     };
@@ -319,6 +332,9 @@ export function SalesforceConnectionCard({ domain, system }: { domain: string; s
                 )}
                 The app's callback URL must include <Mono className="text-xs">{setup.data.callback_url}</Mono>
               </Callout>
+            )}
+            {isSignIn(editing) && setup.data?.callback_warning && editing.instance_url?.trim() !== c.demo_url && (
+              <Callout tone="warn" icon={<TriangleAlert />} title={setup.data.callback_warning} />
             )}
             {signIn.state.status === "waiting" && (
               <Callout tone="info" icon={<LogIn />} title="Finish signing in to Salesforce in the window that opened">

@@ -379,3 +379,44 @@ def test_a_store_that_cannot_decrypt_shows_on_the_form_instead_of_failing(crm, t
     monkeypatch.setenv(secret_store.KEY_FILE_ENV, str(tmp_path / "gone.key"))
     view = salesforce_source.connection_view(crm, D, "crm")
     assert not view["configured"] and "sign in to the connection again" in view["error"]
+
+
+# The callback URL is on localhost (D119) -------------------------------------------------------------------
+
+@pytest.mark.parametrize("base, callback", [
+    ("http://127.0.0.1:8010/", "http://localhost:8010/api/salesforce/oauth/callback"),
+    ("http://[::1]:8010", "http://localhost:8010/api/salesforce/oauth/callback"),
+    ("http://127.0.0.1", "http://localhost/api/salesforce/oauth/callback"),
+    ("http://localhost:5173", "http://localhost:5173/api/salesforce/oauth/callback"),
+])
+def test_a_loopback_address_becomes_localhost_because_salesforce_refuses_other_http_callbacks(crm, base, callback):
+    crm.salesforce = {"oauth": {"client_id": "3MVG9key"}}
+    setup = salesforce_source.sign_in_setup(crm, D, "crm", base)
+    assert setup["callback_url"] == callback and setup["callback_warning"] is None
+    out = salesforce_source.start_sign_in(crm, D, "crm", "https://example.my.salesforce.com", base)
+    assert _query(out["authorize_url"])["redirect_uri"] == callback
+
+
+def test_a_configured_https_callback_is_used_as_is(crm):
+    crm.salesforce = {"oauth": {"client_id": "k", "redirect_uri": "https://prism.example.com/api/salesforce/oauth/callback"}}
+    setup = salesforce_source.sign_in_setup(crm, D, "crm", "http://127.0.0.1:8010")
+    assert setup["callback_url"] == "https://prism.example.com/api/salesforce/oauth/callback"
+    assert setup["callback_warning"] is None
+
+
+def test_an_http_callback_on_another_host_is_flagged_on_the_form(crm):
+    setup = salesforce_source.sign_in_setup(crm, D, "crm", "http://prism-box:8000")
+    assert "only for localhost" in setup["callback_warning"] and "redirect_uri" in setup["callback_warning"]
+
+
+def test_signing_in_from_127_0_0_1_completes_on_the_localhost_callback(crm, tmp_path):
+    client = TestClient(create_app(crm, web_dist=tmp_path / "no-dist"), base_url="http://127.0.0.1:8010")
+    start = client.post(f"/api/domains/{D}/systems/crm/salesforce/sign-in", json={"instance_url": "mock://demo-org"})
+    q = _query(start.json()["authorize_url"])
+    assert q["redirect_uri"] == "http://localhost:8010/api/salesforce/oauth/callback"
+    page = client.get(start.json()["authorize_url"])
+    allow = page.text.split("href='")[1].split("'")[0].replace("&amp;", "&")
+    assert allow.startswith("http://localhost:8010/api/salesforce/oauth/callback?code=")
+    done = client.get(allow)
+    assert "Signed in to Salesforce" in done.text and "127.0.0.1" in done.text  # tells a tab on 127.0.0.1 too
+    assert client.get(f"/api/salesforce/oauth/status/{q['state']}").json()["status"] == "done"

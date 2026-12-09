@@ -372,7 +372,10 @@ def sign_in_page(result: dict[str, Any]) -> str:
     message = html.escape(str(result.get("message") or ""))
     payload = json.dumps({"type": "prism-salesforce-sign-in", "state": result.get("state"),
                           "status": result.get("status")}).replace("<", "\\u003c")
-    script = ("<script>try{if(window.opener){window.opener.postMessage(" + payload + ",window.location.origin);}"
+    # The callback is on localhost (D119); the PRISM tab may be open on 127.0.0.1, the same app on the same port.
+    script = ("<script>try{if(window.opener){var l=window.location,t=[l.origin];"
+              "if(l.hostname==='localhost'){t.push(l.protocol+'//127.0.0.1'+(l.port?':'+l.port:''));}"
+              "t.forEach(function(o){try{window.opener.postMessage(" + payload + ",o);}catch(e){}});}"
               "}catch(e){}" + ("setTimeout(function(){window.close();},1200);" if ok else "") + "</script>")
     title = "Signed in to Salesforce" if ok else "Salesforce sign-in did not finish"
     body = (f"<h1>{title}</h1><p>{message}</p>"

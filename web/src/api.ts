@@ -631,6 +631,7 @@ export interface SalesforceSignInSetup {
   configured: boolean;
   client_id: string;
   callback_url: string;
+  callback_warning?: string | null;
   scope: string;
 }
 
