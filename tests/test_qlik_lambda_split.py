@@ -375,9 +375,31 @@ def test_check_needs_an_alert_topic_for_file_arrival(settings, tmp_path):
     assert "fin/payment_in_transit" in events["alert_topic"]["check"]["reason"]
     proc, events = run(AlertTopicArn="not-an-arn")
     assert events["alert_topic"]["check"]["state"] == "failed"
-    proc, events = run(AlertTopicArn="arn:aws:sns:us-east-2:111122223333:data-alerts")
+    proc, events = run(AlertTopicArn="arn:aws:sns:us-east-2:000000000000:data-alerts")
     assert events["alert_topic"]["check"]["state"] == "passed" and proc.returncode == 0
     # An orchestrator-started job needs no topic: Control-M raises the incident.
     _write_repo(_split(settings), repo_dir)
     proc, events = run(LandingBucket="example-landing", AlertTopicArn="")
     assert events["alert_topic"]["check"]["state"] == "not_applicable"
+
+
+def test_a_d97_job_config_without_start_still_starts_on_file_arrival(settings, tmp_path):
+    """A job config published under D97 carries `file_arrival` but no `start`: re-rendering its template (a LUMEN
+    move, D96) keeps the rule, and the check still asks for an alert topic."""
+    bundle = _split(settings, start=ARRIVAL)
+    job = json.loads(_file(bundle, "job").content)
+    del job["split"]["trigger"]["start"]
+    assert job_bundle.trigger_start(job["split"]["trigger"]) == ARRIVAL
+    assert job_bundle.trigger_start({"landing": {}}) == "orchestrator"
+    resources = yaml.safe_load(job_bundle.render_job_template(job, repo_of(settings), bundle.job_path))["Resources"]
+    assert {"FileArrivalRule", "FunctionEventInvokeConfig"} <= set(resources)
+
+    repo_dir = tmp_path / "repo"
+    _write_repo(bundle, repo_dir)
+    (repo_dir / bundle.job_path).write_text(json.dumps(job), encoding="utf-8", newline="\n")
+    params = repo_dir / "prism/deploy/parameters.json"
+    values = json.loads(params.read_text())
+    values["Parameters"]["LandingBucket"] = "example-landing"
+    params.write_text(json.dumps(values))
+    _, events = _run_checks(repo_dir, tmp_path)
+    assert events["alert_topic"]["check"]["state"] == "failed"
