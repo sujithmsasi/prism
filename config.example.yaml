@@ -75,4 +75,4 @@ github:                                  # Publish to domain repo (D86); reposit
 #   split:                               # lambda_glue_split limits (D97); on_lambda_when defaults to size_classes.small
 #     datalake_on_lambda: {max_input_mb: 256, max_rows_in: 2000000, max_target_rows: 5000000}
 #     whole_run_on_glue_above_mb: 512    # a bigger file skips the Lambda: Glue loads both layers
-#     catch_up_minutes: 30               # schedule that picks up anything still waiting; 0 = none
+#     catch_up_minutes: 30               # file-arrival jobs only (D112): schedule for anything still waiting; 0 = none
