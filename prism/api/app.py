@@ -27,6 +27,7 @@ from prism.core import (
     domain_publish,
     domain_repos,
     jdbc_source,
+    job_start,
     lumen_pins,
     legacy_import,
     model_agent,
@@ -112,6 +113,10 @@ class DomainPublish(BaseModel):
 
 class LumenPinSave(BaseModel):
     version: str | None = None  # empty or None: the job follows the domain's default LUMEN release (D96)
+
+
+class JobStartSave(BaseModel):
+    start: str | None = None  # orchestrator (default) or file_arrival (D113)
 
 
 class LogLevelSave(BaseModel):
@@ -851,6 +856,22 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
     @app.put("/api/objects/{domain}/{name}/lumen-pin")
     def save_object_lumen_pin(domain: str, name: str, req: LumenPinSave) -> dict[str, Any]:
         return pin_call(lumen_pins.set_object_pin, domain, name, req.version)
+
+    def start_call(fn, *args) -> dict[str, Any]:
+        try:
+            return fn(settings, *args)
+        except catalog.NotFound as exc:
+            raise _not_found(exc) from exc
+        except job_start.StartError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.get("/api/objects/{domain}/{name}/job-start")
+    def object_job_start(domain: str, name: str) -> dict[str, Any]:
+        return start_call(job_start.describe, domain, name)
+
+    @app.put("/api/objects/{domain}/{name}/job-start")
+    def save_object_job_start(domain: str, name: str, req: JobStartSave) -> dict[str, Any]:
+        return start_call(job_start.set_mode, domain, name, req.start)
 
     @app.get("/api/domains/{domain}/run-groups/{group}/lumen-pin")
     def group_lumen_pin(domain: str, group: str) -> dict[str, Any]:

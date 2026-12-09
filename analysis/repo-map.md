@@ -1,6 +1,6 @@
 # PRISM repo map
 
-Checked against `feature/prism-demo` at `c770b19` (2026-12-09). Refresh with the comprehend skill before each cycle.
+Checked against `feature/prism-demo` at `e3b290c` (2026-12-09). Refresh with the comprehend skill before each cycle.
 
 PRISM is a pipeline studio: people onboard source objects and design models from a React UI; one YAML spec per
 object drives landing -> staging -> datalake (SCD2), model specs build base and master, and PRISM publishes specs
@@ -55,8 +55,9 @@ Local state, all gitignored: `landing/`, `warehouse/` (Iceberg tables, SQLite ca
    before publish), `model_steps` (compiles typed steps to one WITH query, binds `:name` parameters),
    `model_agent` with `model_skills/`; `sample_data` seeds rows when an input has none. Import existing job:
    `ImportJobPage.tsx` -> `legacy_import` drafts a multi-step model from a PySpark or SQL script.
-6. **Publish to domain repo** (D86, D87, D90, D96). Object page -> `domain_publish.preview` and
-   `open_pull_request` -> `job_bundle` renders spec, job config pinned to LUMEN (`lumen_pins`), CloudFormation,
+6. **Publish to domain repo** (D86, D87, D90, D96, D113). Object page -> `domain_publish.preview` and
+   `open_pull_request` -> `job_bundle` renders spec, job config pinned to LUMEN (`lumen_pins`), how a Lambda
+   staging job starts (`job_start`: orchestrator by default, or file arrival with SNS alerts), CloudFormation,
    CodePipeline files and the PR check (`domain_repo_files/prism_check.py`) -> `github_client` writes a branch and
    PR. Repo links live on the domain (`repo_link`, `domain_repos`). PRISM never deploys; IRIS gates releases.
 7. **Run groups** (D80, D91, D92). `RunGroupEditor.tsx` -> `run_group_spec`, `run_groups.run_group` runs members
@@ -84,7 +85,7 @@ Core (`prism/core/`):
 - Models: `model_spec`, `modelling`, `model_steps` (multi-step models: step compiler and parameters, D115),
   `legacy_import` (Import existing job: script to draft multi-step model, D116), `model_agent`, `sample_data`.
 - Publish: `domain_publish`, `job_bundle`, `github_client`, `domain_repos`, `repo_link`, `lumen_pins`,
-  `domain_repo_files/prism_check.py` (copied into domain repos).
+  `job_start`, `domain_repo_files/prism_check.py` (copied into domain repos).
 - Assistant and data: `assistant`, `query`.
 - Platform: `settings_store`, `aws_profiles`, `auth`, `app_log`, `secret_store` (connection secrets encrypted at
   rest, key outside the repo, D111).

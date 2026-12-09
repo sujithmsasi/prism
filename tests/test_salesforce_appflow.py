@@ -403,3 +403,16 @@ def test_api_import_and_run(crm, tmp_path):
     assert ran["results"][0]["status"] == "succeeded" and ran["summary"]["datalake_rows"] == 40
     bad = client.post(f"/api/objects/{D}/opportunity/runs", json={"sample": "qlik_initial"})
     assert bad.status_code == 404
+
+
+def test_a_flow_run_started_load_sends_failures_to_the_alert_topic(crm):
+    """No orchestrator watches a load that a finished flow run starts (D113): the stack wires the alert topic."""
+    imported(crm)
+    link(crm)
+    bundle = domain_publish._bundle(crm, D, "account", None)[2]
+    job = bundle.job
+    assert job["split"]["trigger"]["alerts"] == {"topic_parameter": "AlertTopicArn"}
+    assert job_bundle.trigger_start(job["split"]["trigger"]) == "file_arrival"
+    res = template(bundle)["Resources"]
+    assert {"FunctionEventInvokeConfig", "DatalakeFailureRule"} <= set(res)
+    assert "FileArrivalRule" not in res
