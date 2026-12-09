@@ -101,6 +101,18 @@ describe("Connection details form", () => {
     expect(screen.queryByText("Run not available yet")).toBeNull();
   });
 
+  it("says Run now listens for Pub/Sub API objects and names the optional install (D121)", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      new Response(JSON.stringify({ domain: "fin", owner: "o", source_systems: [], objects: [] })));
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <ConnectorOnboarding domain="fin" type={TYPES[5]} option="pubsub_api" />
+      </QueryClientProvider>,
+    );
+    await screen.findByText("Run now listens to the change event channel");
+    expect(screen.getByText(/salesforce-pubsub/)).toBeTruthy();
+  });
+
   const mountAppflow = () => {
     const calls: { url: string; body: unknown }[] = [];
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {

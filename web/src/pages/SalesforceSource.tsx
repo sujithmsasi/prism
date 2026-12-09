@@ -563,7 +563,8 @@ export function SalesforceObjectsCard({ domain, system }: { domain: string; syst
           )}
           {apiChoice === "pubsub_api" && (
             <div className="border-b px-5 py-2 text-xs text-muted-foreground">
-              Only objects with a change event channel are listed. Each one must also be selected for Change Data Capture in Salesforce Setup.
+              Only objects with a change event channel are listed. Each one must also be selected for Change Data Capture in Salesforce Setup. Run now pulls
+              the whole object once, then listens to the channel for a few minutes (needs <code>pip install -e ".[salesforce-pubsub]"</code>).
             </div>
           )}
           {apiChoice === "appflow" && (

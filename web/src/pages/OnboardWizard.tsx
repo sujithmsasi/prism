@@ -727,6 +727,12 @@ export function ConnectorOnboarding({
           object the first time, then only records changed since the last pull, deletes included. Set up the connection on the source system's Connection and
           objects tab, or import objects from there to have their columns drafted for you.
         </Callout>
+      ) : type.connector === "salesforce" && option === "pubsub_api" ? (
+        <Callout tone="info" icon={<Plug />} title="Run now listens to the change event channel">
+          Run now pulls the whole object once, then listens to its change event channel for a few minutes: edit records in Salesforce while it listens
+          and the changes load. Select the object in Salesforce Setup under Change Data Capture first. Listening needs the optional install
+          <code className="mx-1">pip install -e ".[salesforce-pubsub]"</code>.
+        </Callout>
       ) : type.runs ? (
         <Callout tone="info" icon={<Plug />} title="Runs from change files">
           {connectorLabel(type.connector, type.cdc_tool)} change files dropped in the object's landing folder run like files: inserts, updates and
