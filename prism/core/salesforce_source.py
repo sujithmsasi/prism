@@ -273,9 +273,23 @@ def oauth_config(settings: Settings) -> dict[str, str]:
             "redirect_uri": str(raw.get("redirect_uri") or ""), "scope": str(raw.get("scope") or DEFAULT_SCOPE)}
 
 
+LOOPBACK_HOSTS = {"127.0.0.1", "::1", "0.0.0.0"}
+
+
 def redirect_uri(settings: Settings, base_url: str) -> str:
-    """The callback URL the org sends the person back to; it must be listed on the external client app."""
-    return oauth_config(settings)["redirect_uri"] or base_url.rstrip("/") + CALLBACK_PATH
+    """The callback URL the org sends the person back to; it must be listed on the external client app.
+
+    config salesforce.oauth.redirect_uri wins (an https URL when PRISM runs behind one). Otherwise it is this app's
+    own URL, with a loopback address written as `localhost`: Salesforce accepts a plain http callback URL only for
+    localhost, so `http://127.0.0.1:8010/...` cannot be saved on the app (D119)."""
+    configured = oauth_config(settings)["redirect_uri"]
+    if configured:
+        return configured
+    parsed = urllib.parse.urlsplit(base_url.rstrip("/"))
+    if (parsed.hostname or "") in LOOPBACK_HOSTS:
+        netloc = "localhost" + (f":{parsed.port}" if parsed.port else "")
+        parsed = parsed._replace(netloc=netloc)
+    return urllib.parse.urlunsplit(parsed).rstrip("/") + CALLBACK_PATH
 
 
 def sign_in_setup(settings: Settings, domain: str, system: str, base_url: str) -> dict[str, Any]:
@@ -283,8 +297,14 @@ def sign_in_setup(settings: Settings, domain: str, system: str, base_url: str) -
     callback URL to put on the external client app."""
     salesforce_system(settings, domain, system)
     cfg = oauth_config(settings)
+    callback = redirect_uri(settings, base_url)
+    parsed = urllib.parse.urlsplit(callback)
+    warning = None
+    if parsed.scheme == "http" and parsed.hostname != "localhost":
+        warning = (f"Salesforce accepts an http callback URL only for localhost, so it will not save {callback} on "
+                   "the app. Open PRISM on localhost, or set salesforce.oauth.redirect_uri to an https URL.")
     return {"client_id": _masked_id(cfg["client_id"]), "configured": bool(cfg["client_id"]),
-            "callback_url": redirect_uri(settings, base_url), "scope": cfg["scope"]}
+            "callback_url": callback, "callback_warning": warning, "scope": cfg["scope"]}
 
 
 def _masked_id(value: str) -> str:
