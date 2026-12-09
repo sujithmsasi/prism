@@ -25,7 +25,7 @@ def test_source_type_list_matches_the_onboarding_choices():
     types = {t["id"]: t for t in source_types.source_types()}
     assert list(types) == ["file", "jdbc", "cdc_qlik", "cdc_aws_dms", "kafka", "salesforce"]
     assert [k for k, t in types.items() if t["runs"]] == ["file", "jdbc", "cdc_qlik", "cdc_aws_dms"]
-    assert [o["id"] for o in types["salesforce"]["options"]] == ["bulk_api", "appflow", "pubsub_api"]
+    assert [o["id"] for o in types["salesforce"]["options"]] == ["bulk_api", "rest_api", "appflow", "pubsub_api"]
 
 
 def test_system_rules_per_connector():

@@ -32,7 +32,10 @@ SOURCE_TYPES: list[dict[str, Any]] = [
     {"id": "salesforce", "label": "Salesforce", "connector": "salesforce", "runs": False,
      "hint": "A Salesforce object, read through one of three APIs.",
      "options": [
-         {"id": "bulk_api", "label": "Bulk API", "hint": "Batch extracts of an object, full or incremental."},
+         {"id": "bulk_api", "label": "Bulk API", "runs": True,
+          "hint": "Bulk API 2.0 query jobs: the object's records as CSV, full or incremental. Best for large objects."},
+         {"id": "rest_api", "label": "REST API", "runs": True,
+          "hint": "REST query pages of up to 2,000 records: no job to wait for. Best for small objects."},
          {"id": "appflow", "label": "AppFlow", "runs": True,
           "hint": "PRISM generates an Amazon AppFlow flow that copies the object to landing, then loads it."},
          {"id": "pubsub_api", "label": "Pub/Sub API", "hint": "Change events streamed from an event channel."},

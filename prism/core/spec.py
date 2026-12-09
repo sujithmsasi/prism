@@ -79,7 +79,7 @@ class Column(_Model):
 
 Connector = Literal["file_csv", "jdbc", "cdc", "kafka", "salesforce"]
 CdcTool = Literal["qlik", "aws_dms"]
-SalesforceApi = Literal["bulk_api", "appflow", "pubsub_api"]
+SalesforceApi = Literal["bulk_api", "rest_api", "appflow", "pubsub_api"]
 LANDING_CONNECTORS = ("file_csv", "cdc")  # systems whose data arrives as files in landing
 CONNECTION_CONNECTORS = ("jdbc", "kafka", "salesforce")  # systems reached through a named connection secret
 ENV_VAR = re.compile(r"^[A-Z][A-Z0-9_]*$")
@@ -284,7 +284,7 @@ class AppFlowOptions(_Model):
 
 
 class SalesforceSource(_SourceBase):
-    """A Salesforce object read through the Bulk API, an AppFlow flow or the Pub/Sub API (D53)."""
+    """A Salesforce object read through the Bulk API, the REST API (D120), an AppFlow flow or the Pub/Sub API (D53)."""
 
     system: str
     connector: Literal["salesforce"] = "salesforce"
@@ -298,7 +298,7 @@ class SalesforceSource(_SourceBase):
     channel: str | None = Field(default=None, description="pubsub_api: the event channel, e.g. /data/AccountChangeEvent")
     deletes: Literal["query_all", "key_compare", "none"] | None = Field(
         default=None,
-        description="bulk_api and appflow: how deleted records are found (D107, D112): query_all (deleted rows with "
+        description="bulk_api, rest_api and appflow: how deleted records are found (D107, D112, D120): query_all (deleted rows with "
                     "IsDeleted, while they are in the Recycle Bin), key_compare (an Id-only extract compared with "
                     "current keys) or none")
     appflow: AppFlowOptions | None = Field(default=None, description="appflow: how the flow runs (D112)")
@@ -317,7 +317,8 @@ class SalesforceSource(_SourceBase):
         if self.extract == "incremental" and not self.watermark_column:
             raise ValueError("an incremental salesforce extract needs a watermark_column")
         if self.deletes is not None and self.api == "pubsub_api":
-            raise ValueError("deletes applies to bulk_api and appflow objects; Pub/Sub change events carry deletes")
+            raise ValueError("deletes applies to bulk_api, rest_api and appflow objects; Pub/Sub change events carry "
+                             "deletes")
         if self.appflow is not None and self.api != "appflow":
             raise ValueError("appflow settings apply to appflow objects only")
         if self.flow_name is not None and not APPFLOW_FLOW_NAME.match(self.flow_name):
@@ -464,10 +465,12 @@ class ObjectSpec(_Model):
         for i, f in enumerate(appflow.filters if appflow else []):
             if f.column not in names:
                 raise ValueError(f"source.appflow.filters.{i}: {f.column} is not a column")
-        if (getattr(self.source, "api", None) == "appflow" and getattr(self.source, "deletes", None) == "query_all"
+        api = getattr(self.source, "api", None)
+        if (api in ("appflow", "bulk_api", "rest_api") and getattr(self.source, "deletes", None) == "query_all"
                 and not any(c.source == "IsDeleted" for c in self.columns)):
-            raise ValueError("deletes query_all on an AppFlow object needs a column with source IsDeleted: AppFlow "
-                             "marks deleted records only through that field")
+            reader = "AppFlow" if api == "appflow" else "queryAll"
+            raise ValueError(f"deletes query_all needs a column with source IsDeleted: {reader} marks deleted records "
+                             "only through that field")
         from prism.core.rules import NAMED_TESTS, RuleError, compile_rule
 
         for i, test in enumerate(self.tests.business):

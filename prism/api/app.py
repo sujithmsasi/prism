@@ -215,7 +215,7 @@ class SalesforceConnection(BaseModel):
 
 class SalesforceObjectRef(BaseModel):
     name: str
-    api: str = "bulk_api"  # bulk_api | pubsub_api
+    api: str = "bulk_api"  # bulk_api | rest_api | appflow | pubsub_api
 
 
 class SalesforceImport(BaseModel):
