@@ -906,6 +906,107 @@ export interface ModelSpec {
   agent?: { skill?: string | null; prompt?: string | null; requirements: string[]; rationale: string[] } | null;
 }
 
+// Workflows (D94, D117) ---------------------------------------------------------------------------
+
+export type WorkflowNodeType = "object" | "run_group" | "model" | "wait" | "gate" | "branch" | "notify" | "external_job" | "publish";
+
+export interface WorkflowNode {
+  name: string;
+  description?: string | null;
+  after?: string[];
+  when?: string | null;
+  run_on?: "success" | "any_finish";
+  params?: Record<string, unknown>;
+  timeout_minutes?: number | null;
+  retries?: { max_attempts: number; backoff_minutes: number } | null;
+  object?: string | null;
+  run_group?: string | null;
+  model?: string | null;
+  wait?: { object?: string | null; model?: string | null; for: "business_date" | "any_data" } | null;
+  gate?: { node: string; stop_on: "fail" | "warn" } | null;
+  branch?: { when?: string | null; then?: string[]; otherwise?: string[] | null }[] | null;
+  notify?: { channel: string; message: string } | null;
+  external_job?: { name: string; arguments: Record<string, string> } | null;
+  publish?: boolean | null;
+}
+
+export interface WorkflowSpec {
+  spec_version?: number;
+  workflow: string;
+  domain: string;
+  description?: string | null;
+  owner?: string | null;
+  enabled: boolean;
+  trigger: { type: "schedule" | "on_inputs" | "manual"; schedule?: string | null; wait_limit_minutes?: number | null };
+  publish: "per_model" | "at_end";
+  params: ModelParam[];
+  defaults: { retries: { max_attempts: number; backoff_minutes: number }; timeout_minutes: number };
+  failure_policy: "continue" | "stop_dependents" | "stop_all";
+  nodes: WorkflowNode[];
+}
+
+export interface WorkflowAnalysis {
+  problems: string[];
+  notes: string[];
+  derived: Record<string, string[]>;
+  external_inputs: { node: string; kind: string; ref: string }[];
+  order: string[];
+  levels: Record<string, number>;
+  dependencies: Record<string, string[]>;
+}
+
+export interface WorkflowNodeRun {
+  name: string;
+  type: WorkflowNodeType;
+  target: string | null;
+  status: "succeeded" | "partial" | "failed" | "skipped" | "no_input";
+  reason?: string;
+  message?: string;
+  rows_read?: number | null;
+  rows_written?: number | null;
+  chosen?: string[];
+  duration_minutes: number;
+  started: string;
+  finished: string;
+}
+
+export interface WorkflowRun {
+  run_id: string;
+  workflow: string;
+  business_date: string;
+  engine: string;
+  status: "succeeded" | "partial" | "failed";
+  message: string;
+  started: string;
+  finished: string;
+  start_at?: string | null;
+  nodes: WorkflowNodeRun[];
+  log?: LogLine[];
+}
+
+export interface WorkflowListItem {
+  workflow: string;
+  description?: string | null;
+  status: "draft" | "published" | "baseline";
+  enabled: boolean;
+  trigger: WorkflowSpec["trigger"];
+  nodes: number;
+  types: WorkflowNodeType[];
+  last_run: Pick<WorkflowRun, "run_id" | "status" | "business_date" | "started" | "finished" | "message"> | null;
+}
+
+export interface WorkflowDetail {
+  spec: WorkflowSpec;
+  status: "draft" | "published" | "baseline";
+  yaml: string;
+  analysis: WorkflowAnalysis;
+  runs: WorkflowRun[];
+  has_published: boolean;
+  versions?: { version: number; published_by: string; published_at: string; digest: string; nodes: number }[];
+}
+
+export type WorkflowPreview = { ok: boolean; errors: ModelFieldError[]; yaml?: string } & Partial<WorkflowAnalysis>;
+
 // Import an existing job (D116) -------------------------------------------------------------------
 
 export interface ImportFinding {
@@ -1474,6 +1575,21 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ spec, engine: engine ?? null, log_id: logId ?? null, params: params ?? null }),
     }),
+  workflows: (domain: string) => request<WorkflowListItem[]>(`/api/domains/${domain}/workflows`),
+  workflow: (domain: string, name: string) => request<WorkflowDetail>(`/api/domains/${domain}/workflows/${name}`),
+  previewWorkflow: (domain: string, spec: WorkflowSpec) =>
+    request<WorkflowPreview>(`/api/domains/${domain}/workflows/preview`, { method: "POST", body: JSON.stringify({ spec }) }),
+  renameWorkflowNode: (domain: string, spec: WorkflowSpec, from: string, to: string) =>
+    request<{ spec: WorkflowSpec }>(`/api/domains/${domain}/workflows/rename-node`, {
+      method: "POST",
+      body: JSON.stringify({ spec, old: from, new: to }),
+    }),
+  saveWorkflow: (domain: string, name: string, spec: WorkflowSpec) =>
+    request<WorkflowDetail>(`/api/domains/${domain}/workflows/${name}`, { method: "PUT", body: JSON.stringify({ spec }) }),
+  publishWorkflow: (domain: string, name: string) =>
+    request<WorkflowDetail>(`/api/domains/${domain}/workflows/${name}/publish`, { method: "POST" }),
+  runWorkflow: (domain: string, name: string, body: { engine?: string; business_date?: string | null; ignore_waits?: boolean; start_at?: string | null; log_id?: string }) =>
+    request<WorkflowRun>(`/api/domains/${domain}/workflows/${name}/run`, { method: "POST", body: JSON.stringify(body) }),
   analyseImport: (domain: string, body: ImportRequest) =>
     request<ImportAnalysis>(`/api/domains/${domain}/models/import/analyse`, { method: "POST", body: JSON.stringify(body) }),
   importDraft: (domain: string, body: ImportRequest) =>

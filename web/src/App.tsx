@@ -7,6 +7,7 @@ import { DomainHome } from "@/pages/DomainHome";
 import { DomainsPage } from "@/pages/DomainsPage";
 import { NewDomainPage } from "@/pages/NewDomainPage";
 import { ImportJobPage } from "@/pages/ImportJobPage";
+import { WorkflowPage, WorkflowsPage } from "@/pages/Workflows";
 import { ModelDesigner } from "@/pages/ModelDesigner";
 import { ModelsPage } from "@/pages/ModelsPage";
 import { RunGroupsPage } from "@/pages/RunGroupsPage";
@@ -41,6 +42,10 @@ export function crumbsFor(route: Route, objectSystem: string | null): Crumb[] {
     return [domain, { label: "Models", href: href.models(route.domain) }, { label: route.model === "new" ? "New model" : route.model }];
   }
   if (route.page === "model-import") return [domain, { label: "Models", href: href.models(route.domain) }, { label: "Import existing job" }];
+  if (route.page === "workflows") return [domain, { label: "Workflows" }];
+  if (route.page === "workflow") {
+    return [domain, { label: "Workflows", href: href.workflows(route.domain) }, { label: route.workflow === "new" ? "New workflow" : route.workflow }];
+  }
   if (route.page === "run-groups") return [domain, { label: "Run groups" }];
   if (route.page === "query") return [domain, { label: "Query data" }];
   if (route.page === "run-group" || route.page === "run-group-edit") {
@@ -113,6 +118,8 @@ export function App() {
       {route.page === "query" && (
         <QueryPage key={`${route.domain}/${JSON.stringify(route.params)}`} domain={route.domain} params={route.params} />
       )}
+      {route.page === "workflows" && <WorkflowsPage key={route.domain} domain={route.domain} />}
+      {route.page === "workflow" && <WorkflowPage key={`${route.domain}/${route.workflow}`} domain={route.domain} workflow={route.workflow} />}
       {route.page === "model-import" && <ImportJobPage key={route.domain} domain={route.domain} />}
       {route.page === "model" && <ModelDesigner key={`${route.domain}/${route.model}`} domain={route.domain} model={route.model} />}
     </AppShell>

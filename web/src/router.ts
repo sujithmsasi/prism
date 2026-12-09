@@ -16,6 +16,8 @@ export type Route =
   | { page: "models"; domain: string }
   | { page: "model"; domain: string; model: string }
   | { page: "model-import"; domain: string }
+  | { page: "workflows"; domain: string }
+  | { page: "workflow"; domain: string; workflow: string }
   | { page: "run-groups"; domain: string }
   | { page: "run-group"; domain: string; group: string; tab: string; run: string | null }
   | { page: "run-group-edit"; domain: string; group: string; add: string[] }
@@ -65,6 +67,8 @@ export function parseRoute(hash: string): Route {
       params: { object: get("object"), model: get("model"), batch: get("batch"), layer: get("layer"), saved: get("saved"), sql: get("sql") },
     };
   }
+  if (parts[0] === "workflows" && parts[1] && parts[2]) return { page: "workflow", domain: parts[1], workflow: parts[2] };
+  if (parts[0] === "workflows" && parts[1]) return { page: "workflows", domain: parts[1] };
   if (parts[0] === "models" && parts[1] && parts[2] === IMPORT_SEGMENT) return { page: "model-import", domain: parts[1] };
   if (parts[0] === "models" && parts[1] && parts[2]) return { page: "model", domain: parts[1], model: parts[2] };
   if (parts[0] === "models" && parts[1]) return { page: "models", domain: parts[1] };
@@ -107,6 +111,8 @@ export const href = {
   models: (d: string) => `#/models/${d}`,
   model: (d: string, m: string) => `#/models/${d}/${m}`,
   modelImport: (d: string) => `#/models/${d}/${IMPORT_SEGMENT}`,
+  workflows: (d: string) => `#/workflows/${d}`,
+  workflow: (d: string, w: string) => `#/workflows/${d}/${w}`,
   runGroups: (d: string) => `#/run-groups/${d}`,
   query: (d: string, params?: Partial<QueryParams>) => {
     const q = new URLSearchParams(Object.entries(params ?? {}).filter(([, v]) => v) as [string, string][]).toString();
