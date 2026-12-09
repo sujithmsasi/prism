@@ -38,6 +38,7 @@ salesforce:                              # Salesforce connections (D110): the si
   # part_rows: 50000                     # Run now pulls (D120): records per landing file part and per Bulk results page
   # bulk_poll_seconds: 2                 # first wait between Bulk API job status checks; doubles up to 30
   # bulk_timeout_seconds: 900            # a Bulk API query job still running after this is aborted
+  # pubsub_endpoint: api.pubsub.salesforce.com:7443  # Pub/Sub listen window (D121); needs the salesforce-pubsub extra
 llm:                                     # the Settings page saves changes to settings.local.yaml (gitignored), which wins over this file
   provider: anthropic                    # anthropic | bedrock
   model_id: claude-opus-5-5              # bedrock: anthropic.claude-opus-5-5

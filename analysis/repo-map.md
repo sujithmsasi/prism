@@ -47,7 +47,7 @@ Local state, all gitignored: `landing/`, `warehouse/` (Iceberg tables, SQLite ca
    `/api/salesforce/oauth/callback`, D111; connection JSON encrypted by `secret_store`, the same JSON in Secrets
    Manager, put there by the deployment), lists objects and drafts specs from each describe. Run now on Bulk API and
    REST API objects pulls records from the org (`salesforce_pull`, D120: SOQL window, landing CSV parts, flow 2);
-   Pub/Sub runs in LUMEN, not locally. AppFlow objects (D112) run locally on simulated flow output (`appflow`) and publish a
+   on Pub/Sub API objects it listens to the change event channel for a few minutes (`salesforce_pubsub`, D121). AppFlow objects (D112) run locally on simulated flow output (`appflow`) and publish a
    generated flow plus the split load.
 4. **CDC files** (D61, D97, D98). Qlik and AWS DMS change files are file objects with an op column and a CDC tool
    on the system method (`system_methods`, `catalog.cdc_tool`); flow 2 applies inserts, updates and deletes.
@@ -85,7 +85,8 @@ Core (`prism/core/`):
 - Salesforce AppFlow (D112): `appflow` (flow names and landing layout, job config section, the flows in
   CloudFormation on top of the split load, simulated AppFlow output for Run now, the keys snapshot guard).
 - Salesforce pulls (D120): `salesforce_pull` (Run now on Bulk API and REST API objects: SystemModstamp window and
-  watermark, landing parts, deletes through queryAll or the keys guard).
+  watermark, landing parts, deletes through queryAll or the keys guard); `salesforce_pubsub` (D121: short listen,
+  changed records read again by Id, deletes closed, replay id).
 - Running: `pipeline`, `staging`, `checks`, `rules`, `ledger`, `run_control`, `run_log`, `run_groups`,
   `run_group_spec`.
 - Models: `model_spec`, `modelling`, `model_steps` (multi-step models: step compiler and parameters, D115),
@@ -103,7 +104,8 @@ Engines (`prism/engine/`): `base` (interface), `local_iceberg` (PyIceberg + SQLi
 Connectors (`prism/connectors/`): `file_csv/connector`; `jdbc/drivers`, `jdbc/vendors` (SQL Server, Oracle,
 PostgreSQL, MySQL, Teradata, SQLite), `jdbc/extract`; `salesforce/auth` (OAuth flows, connection JSON),
 `salesforce/client` (REST session with token refresh, REST query pages, Bulk API 2.0 query jobs),
-`salesforce/mock_org` (demo org for the UI and tests, with records, paging and Bulk jobs).
+`salesforce/mock_org` (demo org for the UI and tests, with records, paging, Bulk jobs and change events),
+`salesforce/pubsub` (Pub/Sub API gRPC subscriber, optional extra `salesforce-pubsub`).
 
 ## Risky areas
 - **`catalog.py` (~1,000 lines) and `api/app.py` (~1,100 lines).** Every front end goes through them. Keep routes
