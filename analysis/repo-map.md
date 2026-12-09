@@ -55,6 +55,8 @@ Local state, all gitignored: `landing/`, `warehouse/` (Iceberg tables, SQLite ca
    before publish), `model_steps` (compiles typed steps to one WITH query, binds `:name` parameters),
    `model_agent` with `model_skills/`; `sample_data` seeds rows when an input has none. Import existing job:
    `ImportJobPage.tsx` -> `legacy_import` drafts a multi-step model from a PySpark or SQL script.
+   Workflows (D117): `Workflows.tsx` -> `workflow_spec`, `workflows` (graph analysis, derived dependencies, local
+   run node by node, run records) and `conditions` (the `when` language, parsed, never `eval`'d).
 6. **Publish to domain repo** (D86, D87, D90, D96). Object page -> `domain_publish.preview` and
    `open_pull_request` -> `job_bundle` renders spec, job config pinned to LUMEN (`lumen_pins`), CloudFormation,
    CodePipeline files and the PR check (`domain_repo_files/prism_check.py`) -> `github_client` writes a branch and
@@ -83,6 +85,7 @@ Core (`prism/core/`):
   `run_group_spec`.
 - Models: `model_spec`, `modelling`, `model_steps` (multi-step models: step compiler and parameters, D115),
   `legacy_import` (Import existing job: script to draft multi-step model, D116), `model_agent`, `sample_data`.
+- Workflows (D117): `workflow_spec`, `workflows`, `conditions`.
 - Publish: `domain_publish`, `job_bundle`, `github_client`, `domain_repos`, `repo_link`, `lumen_pins`,
   `domain_repo_files/prism_check.py` (copied into domain repos).
 - Assistant and data: `assistant`, `query`.
