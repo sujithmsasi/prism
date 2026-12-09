@@ -142,12 +142,14 @@ class MockOrg:
     expires_in: put expires_in in token responses (seconds), as some org policies do.
     page_size: records per REST query page (Salesforce uses 2,000; small here so paging is exercised).
     bulk_polls: how many status checks a Bulk query job answers InProgress before JobComplete.
+    rotate_refresh: refresh token rotation on the app: each refresh answers with a new refresh token and revokes
+    the one used (D122).
     """
 
     def __init__(self, *, client_id: str | None = None, client_secret: str | None = None,
                  username: str | None = None, password: str | None = None, refresh_token: str | None = None,
                  password_flow_blocked: bool = False, token_uses: int = 0, expires_in: int | None = None,
-                 instance: str = HOST, page_size: int = 10, bulk_polls: int = 1):
+                 instance: str = HOST, page_size: int = 10, bulk_polls: int = 1, rotate_refresh: bool = False):
         self.client_id, self.client_secret = client_id, client_secret
         self.username, self.password, self.refresh_token = username, password, refresh_token
         self.password_flow_blocked = password_flow_blocked
@@ -157,6 +159,8 @@ class MockOrg:
         self._tokens: dict[str, int] = {}  # access token -> calls left (-1: no limit)
         self._codes: dict[str, dict[str, str]] = {}  # authorization code -> client, redirect, challenge, user
         self._issued_refresh: set[str] = set()
+        self.rotate_refresh = rotate_refresh
+        self._revoked_refresh: set[str] = set()
         self._users: dict[str, str] = {}  # access token -> username, for the identity URL
         self.calls: list[tuple[str, str]] = []  # (method, path) of every call, for tests
         self.issued = 0
@@ -254,9 +258,17 @@ class MockOrg:
         elif grant == "refresh_token":
             denied = self._ok_client(form, secret=False)
             rt = form.get("refresh_token", "")
-            if not denied and (not rt or (self.refresh_token is not None and rt != self.refresh_token
-                                          and rt not in self._issued_refresh)):
+            if not denied and (not rt or rt in self._revoked_refresh
+                               or (self.refresh_token is not None and rt != self.refresh_token
+                                   and rt not in self._issued_refresh)):
                 denied = self._deny("invalid_grant", "expired access/refresh token")
+            if not denied and self.rotate_refresh:
+                body = self._issue()
+                body["refresh_token"] = f"5Aepmock.demo-refresh-{self.issued:04d}"
+                self._issued_refresh.add(body["refresh_token"])
+                self._revoked_refresh.add(rt)
+                self._issued_refresh.discard(rt)
+                return 200, json.dumps(body).encode()
         elif grant == "password":
             if self.password_flow_blocked:
                 return self._deny("invalid_grant", "authentication failure")
