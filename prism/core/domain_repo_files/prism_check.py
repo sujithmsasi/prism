@@ -409,6 +409,31 @@ def check_archive_uri(ev: Evidence, repo: Path, path: Path, params: dict) -> Non
            expected="empty, or s3://<bucket>/<prefix> outside WarehouseUri", actual=value, reason=reason)
 
 
+def check_alert_topic(ev: Evidence, repo: Path, path: Path, params: dict, jobs: list[tuple[Path, dict]]) -> None:
+    """AlertTopicArn (D112): a job that starts when a file lands has no orchestrator watching it, so once
+    LandingBucket switches its file-arrival rule on, its failures must go to an alert topic."""
+    rel = path.relative_to(repo).as_posix()
+    subject = {"parameters_file": rel}
+    name, criterion = "alert_topic", "Jobs that start when a file lands send their failures to AlertTopicArn"
+    watched = [f"{j.get('system')}/{j.get('object')}" for _, j in jobs
+               if (((j.get("split") or {}).get("trigger") or {}).get("start") == "file_arrival")]
+    if not watched or not params.get("LandingBucket"):
+        ev.add(subject, "PRISM-DEPLOY-02", name, criterion, "not_applicable",
+               reason="no job starts on file arrival here" if not watched else
+               "LandingBucket is empty, so no file-arrival rule is deployed")
+        return
+    topic = params.get("AlertTopicArn")
+    reason = None
+    if not topic:
+        reason = (f"{', '.join(watched)} start when a file lands and LandingBucket is set in {rel}, but AlertTopicArn "
+                  "is empty, so a failed run would reach nobody. Set AlertTopicArn to the operations team's SNS "
+                  "topic, or switch the object back to orchestrator start in PRISM")
+    elif not re.match(r"^arn:aws[a-z-]*:sns:[a-z0-9-]+:[0-9]{12}:[A-Za-z0-9_-]{1,256}$", str(topic)):
+        reason = f"AlertTopicArn in {rel} is {_short(topic)!s}, not an SNS topic ARN"
+    ev.add(subject, "PRISM-DEPLOY-02", name, criterion, "failed" if reason else "passed",
+           expected="an SNS topic ARN", actual=topic or "", reason=reason)
+
+
 def _subject_label(subject: dict) -> str:
     if subject.get("parameters_file"):
         return subject["parameters_file"]
@@ -460,6 +485,7 @@ def main(argv: list[str] | None = None) -> int:
         check_group(ev, repo, job_path, job, lock)
     for path, params in parameter_files(repo, args.root):
         check_archive_uri(ev, repo, path, params)
+        check_alert_topic(ev, repo, path, params, jobs)
     Path(args.evidence).write_text("".join(json.dumps(e) + "\n" for e in ev.events), encoding="utf-8")
     write_summary(ev, os.environ.get("GITHUB_STEP_SUMMARY"))
     return 1 if ev.failed else 0
