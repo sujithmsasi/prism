@@ -4,6 +4,7 @@ import copy
 from datetime import date
 
 import pytest
+import yaml
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
@@ -198,3 +199,65 @@ def test_api(settings, tmp_path, aps):
     assert run["status"] == "succeeded"
     assert client.get(f"{base}/w1").json()["runs"][0]["run_id"] == run["run_id"]
     assert client.get(f"{base}/nope").status_code == 404
+
+
+# Review follow-ups -------------------------------------------------------------------------------
+
+def test_repo_example_round_trips_through_the_writer(settings):
+    spec, _ = workflows.load_workflow(settings, D, "card_activity_daily")
+    text = workflows.dump_workflow(spec)
+    again = WorkflowSpec.model_validate(yaml.safe_load(text))
+    assert again == spec
+    assert workflows.dump_workflow(again) == text
+    path = workflows._paths(settings, D, "card_activity_daily")["baseline"]
+    assert path.read_text(encoding="utf-8") == text  # the example is what the writer writes
+
+
+def test_analyse_refuses_two_writers_misplaced_gates_and_unknown_refs(settings):
+    data = wf()
+    data["nodes"].append({"name": "master_again", "model": "merchant_activity", "after": ["gate"]})
+    data["nodes"].append({"name": "early_gate", "gate": {"node": "legacy"}})
+    data["nodes"].append({"name": "m2", "model": "no_such_model"})
+    data["nodes"].append({"name": "g2", "run_group": "no_such_group"})
+    data["nodes"].append({"name": "w2", "wait": {"object": "no_such_object"}})
+    found = workflows.analyse(settings, WorkflowSpec.model_validate(data))
+    problems = found["problems"]
+    assert any("written by both master and master_again" in p for p in problems)
+    assert "legacy" in found["dependencies"]["early_gate"]  # a gate always runs after the step it checks
+    assert any("no_such_model is not a model" in p for p in problems)
+    assert any("no_such_group is not a run group" in p for p in problems)
+    assert any("waits for no_such_object" in p for p in problems)
+
+
+def test_rename_node_updates_every_reference():
+    data = wf()
+    data["nodes"].append({"name": "oncall", "notify": {"channel": "c", "message": "m"}, "after": ["master"],
+                          "when": "nodes.master.status == 'failed' and params.note != 'nodes.master.status'"})
+    out = workflows.rename_node(data, "master", "merchant_master")
+    names = [n["name"] for n in out["nodes"]]
+    assert "merchant_master" in names and "master" not in names
+    assert out["nodes"][3]["gate"]["node"] == "merchant_master"
+    assert out["nodes"][3]["after"] == ["merchant_master"]
+    assert out["nodes"][-1]["when"] == "nodes.merchant_master.status == 'failed' and params.note != 'nodes.master.status'"
+    branched = workflows.rename_node(wf(), "tell", "tell_finance")
+    assert branched["nodes"][4]["branch"][0]["then"] == ["tell_finance"]
+    assert conditions.rename_node("nodes.a.rows_written > 0 or nodes.ab.status == 'x'", "a", "b") == \
+        "nodes.b.rows_written > 0 or nodes.ab.status == 'x'"
+    assert conditions.rename_node("not (valid", "a", "b") == "not (valid"
+
+
+def test_rename_node_api(settings):
+    client = TestClient(create_app(settings))
+    r = client.post(f"/api/domains/{D}/workflows/rename-node", json={"spec": wf(), "old": "gate", "new": "master_gate"})
+    assert r.status_code == 200
+    assert r.json()["spec"]["nodes"][4]["after"] == ["master_gate"]
+
+
+def test_publish_records_versions(settings):
+    workflows.save_draft(settings, D, "w1", wf())
+    workflows.publish(settings, D, "w1")
+    workflows.save_draft(settings, D, "w1", wf(description="second"))
+    out = workflows.publish(settings, D, "w1")
+    assert [v["version"] for v in out["versions"]] == [1, 2]
+    assert out["versions"][-1]["published_by"]
+    assert len(out["versions"][-1]["digest"]) > 8

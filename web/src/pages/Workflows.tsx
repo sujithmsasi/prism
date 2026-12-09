@@ -152,23 +152,7 @@ function freshNode(type: WorkflowNodeType, taken: string[], last?: string): Work
   return node;
 }
 
-/** Renames a node and every reference to it (after lists, gates, branch cases). */
-export function renameNode(spec: WorkflowSpec, from: string, to: string): WorkflowSpec {
-  const swap = (xs?: string[] | null) => xs?.map((x) => (x === from ? to : x));
-  return {
-    ...spec,
-    nodes: spec.nodes.map((n) => ({
-      ...n,
-      name: n.name === from ? to : n.name,
-      after: swap(n.after) ?? [],
-      gate: n.gate ? { ...n.gate, node: n.gate.node === from ? to : n.gate.node } : n.gate,
-      branch: n.branch?.map((c) => ({ ...c, then: swap(c.then), otherwise: c.otherwise == null ? c.otherwise : swap(c.otherwise) })),
-      when: n.when?.replaceAll(`nodes.${from}.`, `nodes.${to}.`) ?? n.when,
-    })),
-  };
-}
-
-/** Removes a node and every reference to it. */
+/** Removes a node and every reference to it (after lists, gates, branch cases). */
 export function removeNode(spec: WorkflowSpec, name: string): WorkflowSpec {
   const drop = (xs?: string[] | null) => xs?.filter((x) => x !== name);
   return {
@@ -436,6 +420,28 @@ function ListPicker({ label, options, value, onChange }: { label: string; option
   );
 }
 
+function KeyValueEditor({ label, value, onChange }: { label: string; value: Record<string, string>; onChange: (v: Record<string, string>) => void }) {
+  const rows = Object.entries(value);
+  const write = (next: [string, string][]) => onChange(Object.fromEntries(next.filter(([k]) => k !== "" || next.length === 1)));
+  return (
+    <div className="space-y-1.5 pt-2">
+      <Label>{label}</Label>
+      {rows.map(([k, v], i) => (
+        <div key={i} className="grid grid-cols-[1fr_1fr_auto] gap-1.5">
+          <Input aria-label="Argument name" className="font-mono text-xs" value={k} onChange={(e) => write(rows.map((r, j) => (j === i ? [e.target.value, r[1]] : r)))} />
+          <Input aria-label="Argument value" value={v} onChange={(e) => write(rows.map((r, j) => (j === i ? [r[0], e.target.value] : r)))} />
+          <Button variant="ghost" size="icon" aria-label="Remove argument" onClick={() => write(rows.filter((_, j) => j !== i))}>
+            <Trash2 />
+          </Button>
+        </div>
+      ))}
+      <Button variant="outline" size="sm" onClick={() => onChange({ ...value, [`arg_${rows.length + 1}`]: "" })}>
+        <Plus /> Add argument
+      </Button>
+    </div>
+  );
+}
+
 function ModelParamsEditor({ domain, model, node, params, onChange }: {
   domain: string;
   model: string;
@@ -527,6 +533,10 @@ function NodeInspector({
         <div className="space-y-1.5">
           <Label htmlFor="wf-node-name">Step name</Label>
           <Input id="wf-node-name" value={name} onChange={(e) => setName(e.target.value)} onBlur={() => name !== node.name && onRename(name)} />
+        </div>
+        <div className="space-y-1.5">
+          <Label htmlFor="wf-node-desc">Description</Label>
+          <Input id="wf-node-desc" value={node.description ?? ""} onChange={(e) => set({ description: e.target.value || null })} />
         </div>
         {t === "object" && (
           <div className="space-y-1.5">
@@ -681,7 +691,12 @@ function NodeInspector({
           <div className="space-y-1.5">
             <Label htmlFor="wf-job">Job name</Label>
             <Input id="wf-job" value={node.external_job.name} onChange={(e) => set({ external_job: { ...node.external_job!, name: e.target.value } })} />
-            <p className="text-xs text-muted-foreground">An existing job in the domain. Locally it is recorded as started, not run.</p>
+            <p className="text-xs text-muted-foreground">An existing job in the domain. Locally it is recorded, not started.</p>
+            <KeyValueEditor
+              label="Arguments"
+              value={node.external_job.arguments ?? {}}
+              onChange={(v) => set({ external_job: { ...node.external_job!, arguments: v } })}
+            />
           </div>
         )}
         <ListPicker label="Runs after" options={others} value={node.after ?? []} onChange={(v) => set({ after: v })} />
@@ -698,6 +713,48 @@ function NodeInspector({
             Use <Mono className="text-xs">params.name</Mono>, <Mono className="text-xs">calendar.is_business_day</Mono> or{" "}
             <Mono className="text-xs">nodes.step.status == 'failed'</Mono>.
           </p>
+        </div>
+        <div className="space-y-1.5">
+          <Label>Retries and timeout</Label>
+          <label className="flex items-center gap-2 text-sm">
+            <Checkbox
+              checked={node.retries != null || node.timeout_minutes != null}
+              onChange={(e) =>
+                set(
+                  e.target.checked
+                    ? { retries: { ...spec.defaults.retries }, timeout_minutes: spec.defaults.timeout_minutes }
+                    : { retries: null, timeout_minutes: null },
+                )
+              }
+            />
+            Override the workflow defaults ({spec.defaults.retries.max_attempts} attempts, {spec.defaults.timeout_minutes} minutes)
+          </label>
+          {(node.retries != null || node.timeout_minutes != null) && (
+            <div className="grid grid-cols-3 gap-2">
+              <Input
+                aria-label="Step attempts"
+                type="number"
+                min={1}
+                value={node.retries?.max_attempts ?? spec.defaults.retries.max_attempts}
+                onChange={(e) => set({ retries: { backoff_minutes: node.retries?.backoff_minutes ?? spec.defaults.retries.backoff_minutes, max_attempts: Number(e.target.value) || 1 } })}
+              />
+              <Input
+                aria-label="Step backoff minutes"
+                type="number"
+                min={0}
+                value={node.retries?.backoff_minutes ?? spec.defaults.retries.backoff_minutes}
+                onChange={(e) => set({ retries: { max_attempts: node.retries?.max_attempts ?? spec.defaults.retries.max_attempts, backoff_minutes: Number(e.target.value) || 0 } })}
+              />
+              <Input
+                aria-label="Step timeout minutes"
+                type="number"
+                min={1}
+                value={node.timeout_minutes ?? spec.defaults.timeout_minutes}
+                onChange={(e) => set({ timeout_minutes: Number(e.target.value) || null })}
+              />
+            </div>
+          )}
+          <p className="text-xs text-muted-foreground">Applied by the orchestrator; a local run tries each step once.</p>
         </div>
         <label className="flex items-center gap-2 text-sm">
           <Checkbox checked={node.run_on === "any_finish"} onChange={(e) => set({ run_on: e.target.checked ? "any_finish" : "success" })} />
@@ -731,6 +788,10 @@ function WorkflowSettings({ spec, isNew, onChange }: { spec: WorkflowSpec; isNew
         <div className="space-y-1.5">
           <Label htmlFor="wf-desc">Description</Label>
           <Textarea id="wf-desc" rows={2} value={spec.description ?? ""} onChange={(e) => set({ description: e.target.value })} />
+        </div>
+        <div className="space-y-1.5">
+          <Label htmlFor="wf-owner">Owner</Label>
+          <Input id="wf-owner" value={spec.owner ?? ""} placeholder="The team or role that answers for this workflow" onChange={(e) => set({ owner: e.target.value })} />
         </div>
         <div className="space-y-1.5">
           <Label htmlFor="wf-trigger">Trigger</Label>
@@ -783,7 +844,7 @@ function WorkflowSettings({ spec, isNew, onChange }: { spec: WorkflowSpec; isNew
             <option value="at_end">All together at the end</option>
           </NativeSelect>
         </div>
-        <div className="grid grid-cols-2 gap-3">
+        <div className="grid grid-cols-3 gap-3">
           <div className="space-y-1.5">
             <Label htmlFor="wf-retries">Attempts per step</Label>
             <Input
@@ -795,7 +856,17 @@ function WorkflowSettings({ spec, isNew, onChange }: { spec: WorkflowSpec; isNew
             />
           </div>
           <div className="space-y-1.5">
-            <Label htmlFor="wf-timeout">Timeout (minutes)</Label>
+            <Label htmlFor="wf-backoff">Wait between (min)</Label>
+            <Input
+              id="wf-backoff"
+              type="number"
+              min={0}
+              value={spec.defaults.retries.backoff_minutes}
+              onChange={(e) => set({ defaults: { ...spec.defaults, retries: { ...spec.defaults.retries, backoff_minutes: Number(e.target.value) || 0 } } })}
+            />
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="wf-timeout">Timeout (min)</Label>
             <Input
               id="wf-timeout"
               type="number"
@@ -1019,6 +1090,11 @@ export function WorkflowPage({ domain, workflow }: { domain: string; workflow: s
         actions={
           <div className="flex items-center gap-2">
             {status && <Badge tone={SPEC_STATUS[status].tone}>{SPEC_STATUS[status].label}</Badge>}
+            {detail.data?.versions?.length ? (
+              <span className="text-xs text-muted-foreground" title={`Published by ${detail.data.versions.at(-1)!.published_by}`}>
+                version {detail.data.versions.at(-1)!.version}
+              </span>
+            ) : null}
             {dirty && <Badge tone="warn">Unsaved changes</Badge>}
             <Button variant="outline" onClick={save} disabled={!canSave || busy !== null || (!dirty && !isNew)}>
               {busy === "save" ? <Loader2 className="animate-spin" /> : <Save />} Save draft
@@ -1169,8 +1245,14 @@ export function WorkflowPage({ domain, workflow }: { domain: string; workflow: s
               groups={groupNames}
               onChange={(n) => update({ ...spec, nodes: spec.nodes.map((x) => (x.name === node.name ? n : x)) })}
               onRename={(to) => {
-                update(renameNode(spec, node.name, to));
-                setSelected(to);
+                const from = node.name;
+                api
+                  .renameWorkflowNode(domain, spec, from, to)
+                  .then((r) => {
+                    update(r.spec);
+                    setSelected(to);
+                  })
+                  .catch(setError);
               }}
               onRemove={() => {
                 update(removeNode(spec, node.name));

@@ -51,7 +51,8 @@ def _local_dir(settings: Settings, domain: str, name: str | None = None) -> Path
 def _paths(settings: Settings, domain: str, name: str) -> dict[str, Path]:
     local = _local_dir(settings, domain, name)
     return {"draft": local / "draft.yaml", "published": local / "published.yaml",
-            "baseline": _baseline_dir(settings, domain) / f"{name}.yaml", "runs": local / "runs.jsonl"}
+            "baseline": _baseline_dir(settings, domain) / f"{name}.yaml", "runs": local / "runs.jsonl",
+            "versions": local / "versions.jsonl"}
 
 
 def dump_workflow(spec: WorkflowSpec) -> str:
@@ -217,11 +218,6 @@ def analyse(settings: Settings, spec: WorkflowSpec) -> dict[str, Any]:
         order = topo_order(spec, deps)
     except WorkflowError as exc:
         problems.append(str(exc))
-    gates = [n for n in spec.nodes if n.gate]
-    for g in gates:
-        ancestors = _ancestors(g.name, deps)
-        if g.gate and g.gate.node not in ancestors:
-            problems.append(f"{g.name}: checks {g.gate.node}, which must run before it")
     levels: dict[str, int] = {}
     for name in order:
         levels[name] = 1 + max((levels[d] for d in deps[name]), default=-1)
@@ -283,9 +279,48 @@ def publish(settings: Settings, domain: str, name: str) -> dict[str, Any]:
     found = analyse(settings, spec)
     if found["problems"]:
         raise WorkflowError("cannot publish: " + "; ".join(found["problems"]))
-    p["published"].write_text(dump_workflow(spec), encoding="utf-8")
+    text = dump_workflow(spec)
+    from prism.core import lifecycle
+    from prism.core.job_bundle import spec_digest
+
+    version = len(_versions(p)) + 1
+    p["published"].write_text(text, encoding="utf-8")
+    with p["versions"].open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"version": version, "published_by": lifecycle.approver_name(), "published_at": _now(),
+                             "digest": spec_digest(text), "nodes": len(spec.nodes)}) + "\n")
     p["draft"].unlink()
     return detail(settings, domain, name)
+
+
+def _versions(p: dict[str, Path]) -> list[dict[str, Any]]:
+    if not p["versions"].exists():
+        return []
+    return [json.loads(line) for line in p["versions"].read_text(encoding="utf-8").splitlines() if line.strip()]
+
+
+def rename_node(data: dict[str, Any], old: str, new: str) -> dict[str, Any]:
+    """A draft (possibly incomplete) with node `old` renamed to `new` in names, after lists, gates, branch cases
+    and conditions. Works on the raw draft so a half-edited workflow can still be renamed."""
+    import copy
+
+    out = copy.deepcopy(data)
+    swap = (lambda xs: [new if x == old else x for x in xs]) if old else (lambda xs: xs)
+    for n in out.get("nodes") or []:
+        if n.get("name") == old:
+            n["name"] = new
+        if n.get("after"):
+            n["after"] = swap(n["after"])
+        if isinstance(n.get("gate"), dict) and n["gate"].get("node") == old:
+            n["gate"]["node"] = new
+        if n.get("when"):
+            n["when"] = conditions.rename_node(n["when"], old, new)
+        for case in n.get("branch") or []:
+            for k in ("then", "otherwise"):
+                if case.get(k):
+                    case[k] = swap(case[k])
+            if case.get("when"):
+                case["when"] = conditions.rename_node(case["when"], old, new)
+    return out
 
 
 def discard_draft(settings: Settings, domain: str, name: str) -> dict[str, Any] | None:
@@ -323,7 +358,7 @@ def detail(settings: Settings, domain: str, name: str) -> dict[str, Any]:
     p = _paths(settings, domain, name)
     return {"spec": spec.model_dump(mode="json"), "status": status, "yaml": dump_workflow(spec),
             "analysis": analyse(settings, spec), "runs": _runs(settings, domain, name),
-            "has_published": p["published"].exists() or p["baseline"].exists()}
+            "has_published": p["published"].exists() or p["baseline"].exists(), "versions": _versions(p)}
 
 
 def used_in(settings: Settings, domain: str, kind: str, ref: str) -> list[str]:

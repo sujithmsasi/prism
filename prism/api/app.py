@@ -242,6 +242,12 @@ class WorkflowBody(BaseModel):
     spec: dict[str, Any]
 
 
+class WorkflowRename(BaseModel):
+    spec: dict[str, Any]
+    old: str
+    new: str
+
+
 class WorkflowRunRequest(BaseModel):
     engine: str | None = None
     business_date: date | None = None
@@ -1249,6 +1255,10 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
     @app.post("/api/domains/{domain}/workflows/preview")
     def workflow_preview(domain: str, req: WorkflowBody) -> dict[str, Any]:
         return workflow_call(workflows.preview, settings, domain, req.spec)
+
+    @app.post("/api/domains/{domain}/workflows/rename-node")
+    def workflow_rename_node(domain: str, req: WorkflowRename) -> dict[str, Any]:
+        return {"spec": workflows.rename_node(req.spec, req.old, req.new)}
 
     @app.get("/api/domains/{domain}/workflows/{name}")
     def workflow_detail(domain: str, name: str) -> dict[str, Any]:

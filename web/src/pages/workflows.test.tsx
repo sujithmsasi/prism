@@ -4,7 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { WorkflowSpec } from "../api";
 import { href, parseRoute } from "../router";
-import { WorkflowPage, WorkflowsPage, emptyWorkflow, nodeType, removeNode, renameNode } from "./Workflows";
+import { WorkflowPage, WorkflowsPage, emptyWorkflow, nodeType, removeNode } from "./Workflows";
 
 afterEach(() => {
   cleanup();
@@ -83,11 +83,7 @@ describe("Workflows", () => {
     expect(href.workflow("d", "card_daily")).toBe("#/workflows/d/card_daily");
   });
 
-  it("renames and removes a node with every reference to it", () => {
-    const renamed = renameNode(SPEC, "card_transactions", "base_cards");
-    expect(renamed.nodes[1].name).toBe("base_cards");
-    expect(renamed.nodes[2].after).toEqual(["base_cards"]);
-    expect(renamed.nodes[2].gate?.node).toBe("base_cards");
+  it("removes a node with every reference to it", () => {
     const removed = removeNode(SPEC, "tell_finance");
     expect(removed.nodes.map((n) => n.name)).not.toContain("tell_finance");
     expect(removed.nodes[3].branch?.[0].then).toEqual([]);
@@ -124,6 +120,9 @@ describe("Workflows", () => {
       "GET /api/domains/d/model-inputs": INPUTS,
       "GET /api/domains/d/run-groups": [],
       "PUT /api/domains/d/workflows/card_daily": DETAIL,
+      "POST /api/domains/d/workflows/rename-node": {
+        spec: { ...SPEC, nodes: SPEC.nodes.map((n) => (n.name === "load_cards" ? { ...n, name: "load_pan" } : n.name === "card_transactions" ? { ...n, after: ["load_pan"] } : n)) },
+      },
       "POST /api/domains/d/workflows/card_daily/run": RUN,
     });
     const { container } = wrap(<WorkflowPage domain="d" workflow="card_daily" />);
@@ -137,7 +136,9 @@ describe("Workflows", () => {
     expect(screen.getByLabelText("Object")).toHaveProperty("value", "paninfo");
     fireEvent.change(screen.getByLabelText("Step name"), { target: { value: "load_pan" } });
     fireEvent.blur(screen.getByLabelText("Step name"));
-    expect(screen.getByText("Unsaved changes")).toBeTruthy();
+    expect(await screen.findByText("Unsaved changes")).toBeTruthy();
+    const rename = fetchMock.mock.calls.find(([u]) => String(u).endsWith("/workflows/rename-node"));
+    expect(JSON.parse(String(rename?.[1]?.body))).toMatchObject({ old: "load_cards", new: "load_pan" });
     const save = screen.getByText("Save draft").closest("button") as HTMLButtonElement;
     await waitFor(() => expect(save.disabled).toBe(false));
     fireEvent.click(save);
@@ -163,11 +164,18 @@ describe("Workflows", () => {
     });
     const { container } = wrap(<WorkflowPage domain="d" workflow="new" />);
     expect(screen.getByText("New workflow")).toBeTruthy();
+    expect(screen.getByLabelText("Owner")).toBeTruthy();
+    expect(screen.getByLabelText("Wait between (min)")).toHaveProperty("value", "5");
     fireEvent.click(screen.getByText("Load object"));
     expect(container.querySelector('[data-node="object_1"]')).toBeTruthy();
     fireEvent.click(screen.getByText("Build model"));
     expect(container.querySelector('[data-node="model_1"]')).toBeTruthy();
     expect(screen.getByLabelText("Model")).toBeTruthy();
+    fireEvent.click(screen.getByText("External job"));
+    fireEvent.click(screen.getByText("Add argument"));
+    expect(screen.getByLabelText("Argument name")).toHaveProperty("value", "arg_1");
+    fireEvent.click(screen.getByText(/Override the workflow defaults/));
+    expect(screen.getByLabelText("Step attempts")).toHaveProperty("value", "1");
     expect(await screen.findByText(/workflow names are snake_case/)).toBeTruthy();
     expect((screen.getByText("Save draft").closest("button") as HTMLButtonElement).disabled).toBe(true);
   });

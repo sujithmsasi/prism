@@ -1002,6 +1002,7 @@ export interface WorkflowDetail {
   analysis: WorkflowAnalysis;
   runs: WorkflowRun[];
   has_published: boolean;
+  versions?: { version: number; published_by: string; published_at: string; digest: string; nodes: number }[];
 }
 
 export type WorkflowPreview = { ok: boolean; errors: ModelFieldError[]; yaml?: string } & Partial<WorkflowAnalysis>;
@@ -1565,6 +1566,11 @@ export const api = {
   workflow: (domain: string, name: string) => request<WorkflowDetail>(`/api/domains/${domain}/workflows/${name}`),
   previewWorkflow: (domain: string, spec: WorkflowSpec) =>
     request<WorkflowPreview>(`/api/domains/${domain}/workflows/preview`, { method: "POST", body: JSON.stringify({ spec }) }),
+  renameWorkflowNode: (domain: string, spec: WorkflowSpec, from: string, to: string) =>
+    request<{ spec: WorkflowSpec }>(`/api/domains/${domain}/workflows/rename-node`, {
+      method: "POST",
+      body: JSON.stringify({ spec, old: from, new: to }),
+    }),
   saveWorkflow: (domain: string, name: string, spec: WorkflowSpec) =>
     request<WorkflowDetail>(`/api/domains/${domain}/workflows/${name}`, { method: "PUT", body: JSON.stringify({ spec }) }),
   publishWorkflow: (domain: string, name: string) =>

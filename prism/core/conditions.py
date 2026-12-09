@@ -153,6 +153,30 @@ def refs(tree: Any) -> list[str]:
     return []
 
 
+def rename_node(text: str, old: str, new: str) -> str:
+    """The condition with references to node `old` renamed to `new`; quoted text is left alone.
+
+    A condition that does not tokenise is returned unchanged (the save then reports it)."""
+    out, pos = [], 0
+    stripped = text
+    while pos < len(stripped):
+        m = TOKEN.match(stripped, pos)
+        if not m or m.end() == pos:
+            if stripped[pos:].strip() == "":
+                out.append(stripped[pos:])
+                break
+            return text
+        kind = m.lastgroup or ""
+        piece = m.group(0)
+        if kind == "name":
+            value = m.group("name")
+            if value == f"nodes.{old}" or value.startswith(f"nodes.{old}."):
+                piece = piece.replace(value, f"nodes.{new}" + value[len(f"nodes.{old}"):], 1)
+        out.append(piece)
+        pos = m.end()
+    return "".join(out)
+
+
 def check(text: str, *, params: set[str], nodes: set[str]) -> list[str]:
     """Problems with a condition: syntax, unknown parameters, nodes or fields. Empty when it is fine."""
     try:

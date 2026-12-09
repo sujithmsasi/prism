@@ -1,8 +1,8 @@
 spec_version: 1
 workflow: card_activity_daily
 domain: finance_accounting
-description: Loads APS transactions and cards, rebuilds the card transaction base model, then the merchant activity
-  master; month end tells the finance channel.
+description: Loads APS transactions and cards, rebuilds the card transaction base model, then the merchant activity master;
+  month end tells the finance channel.
 owner: domain owner
 enabled: true
 trigger:
@@ -26,32 +26,40 @@ nodes:
 - name: load_cards
   object: paninfo
 - name: card_transactions
+  after:
+  - load_transactions
+  - load_cards
   model: card_transaction
-  after: [load_transactions, load_cards]
 - name: merchant_master
-  model: merchant_activity
-  after: [card_transactions]
+  after:
+  - card_transactions
   params:
     open_status: :open_status
+  model: merchant_activity
 - name: master_gate
+  after:
+  - merchant_master
   gate:
     node: merchant_master
     stop_on: fail
-  after: [merchant_master]
 - name: month_end
+  after:
+  - master_gate
   branch:
   - when: calendar.is_month_end
-    then: [tell_finance]
-  - otherwise: []
-  after: [master_gate]
+    then:
+    - tell_finance
+  - then: []
+    otherwise: []
 - name: tell_finance
   notify:
     channel: finance_data
     message: Merchant activity for :business_date is ready for month-end close.
 - name: tell_oncall
+  after:
+  - merchant_master
+  when: nodes.merchant_master.status == 'failed'
+  run_on: any_finish
   notify:
     channel: finance_data_oncall
     message: Merchant activity failed for :business_date.
-  when: nodes.merchant_master.status == 'failed'
-  after: [merchant_master]
-  run_on: any_finish
