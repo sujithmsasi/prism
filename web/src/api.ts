@@ -346,7 +346,31 @@ export interface SourceType {
   cdc_tool?: "qlik" | "aws_dms";
   runs: boolean;
   hint: string;
-  options?: { id: string; label: string; hint: string }[];
+  options?: { id: string; label: string; hint: string; runs?: boolean }[];
+}
+
+/** A filter an AppFlow flow applies at the source (D112). */
+export interface AppFlowFilter {
+  column: string;
+  operator: "equal_to" | "not_equal_to" | "greater_than" | "greater_than_or_equal_to" | "less_than" | "less_than_or_equal_to" | "between" | "contains";
+  value: string;
+  value_to?: string | null;
+}
+
+/** How an Amazon AppFlow flow copies a Salesforce object to landing (D112). */
+export interface AppFlowOptions {
+  flow?: "generated" | "existing";
+  trigger?: "scheduled" | "on_demand";
+  schedule?: string | null;
+  schedule_offset_minutes?: number;
+  data_transfer_api?: "bulkv2" | "rest";
+  file_type?: "csv" | "parquet";
+  initial_load?: "full_flow" | "last_30_days";
+  initial_from?: string | null;
+  filters?: AppFlowFilter[];
+  landing_prefix?: string | null;
+  deactivate_after_failures?: number | null;
+  description?: string | null;
 }
 
 /** The source block: which fields apply depends on the connector (D41). */
@@ -376,7 +400,8 @@ export interface SpecSource {
   sobject?: string;
   flow_name?: string | null;
   channel?: string | null;
-  deletes?: "query_all" | "key_compare" | "none" | null; // bulk_api (D107, D110)
+  deletes?: "query_all" | "key_compare" | "none" | null; // bulk_api and appflow (D107, D110, D112)
+  appflow?: AppFlowOptions | null; // api appflow (D112)
 }
 
 export interface SpecVersion {
@@ -922,6 +947,8 @@ export interface DomainRepoConfig {
   archive_uri?: string;
   /** Database source system -> the AWS Glue connection its Glue jobs attach (D99); ${Environment} allowed. */
   glue_connections?: Record<string, string>;
+  /** Salesforce source system -> the AppFlow connector profile its generated flows read with (D112). */
+  appflow_connections?: Record<string, string>;
 }
 
 /** A GitHub repository linked on a domain (D86): one is the default, others take the systems they list. */
@@ -1429,7 +1456,7 @@ export const api = {
     domain: string;
     system: string;
     object: string;
-    source: Record<string, string>;
+    source: Record<string, string | AppFlowOptions>;
     columns?: string[];
     key?: string[];
     sample_id?: string | null;

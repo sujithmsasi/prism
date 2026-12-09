@@ -117,7 +117,7 @@ Every publish keeps the repository consistent: it writes the lock with the base 
 
 - **Digest**: SHA-256 of the spec file's exact bytes. LUMEN refuses to run when the spec it reads has another digest, so what runs is what was approved (D78).
 - **Names from config**: landing and SCD2 column names travel in `settings`, so another organisation's standard needs no LUMEN change (CLAUDE.md data standards).
-- **Engine**: chosen by the routing rules of D79 (`runtime.routing` in `config.yaml`, first match wins; default `jdbc -> glue_spark`, everything else `glue_spark` until size classes exist), or picked by the person in the publish dialog, which is recorded as the reason. The spec never names an engine. Templates exist for `glue_spark` and `lambda_pyiceberg`; `emr_serverless_spark` (Kafka, Salesforce Pub/Sub API) and `appflow` render a job config but are refused at publish until their templates exist.
+- **Engine**: chosen by the routing rules of D79 (`runtime.routing` in `config.yaml`, first match wins; default `jdbc -> glue_spark`, everything else `glue_spark` until size classes exist), or picked by the person in the publish dialog, which is recorded as the reason. The spec never names an engine. Templates exist for `glue_spark` and `lambda_pyiceberg`; `appflow` renders the flow with the split load (D112, `docs/salesforce-appflow.md`). `emr_serverless_spark` (Kafka, Salesforce Pub/Sub API) renders a job config but is refused at publish until its template exists.
 - **Names in AWS**: `<environment>-prism-<domain>-<system>-<object>` with `_` turned into `-`. Lambda allows 64 characters, so a Lambda job's base name is held to 48 with a short hash when cut.
 
 ### CloudFormation
@@ -195,7 +195,7 @@ The start mode is set per object in PRISM ("Starts" in the Domain repository pan
             "catch_up_minutes": 30, "alerts": {"topic_parameter": "AlertTopicArn"}}
 ```
 
-The buildspec always passes `LandingBucket` and `AlertTopicArn`, empty too, so clearing one removes the rule or the alerts; with GitHub Actions set the repository variables `LANDING_BUCKET` and `ALERT_TOPIC_ARN`. The deploy role needs EventBridge rule, Lambda permission and event invoke config rights (named in the buildspec's header). For alerts, the job role needs `sns:Publish` on the topic (the Lambda's destination uses it) and the topic policy must allow `events.amazonaws.com` to publish (the Glue failure rule). The operations team subscribes to the topic outside PRISM, by email or from its chat channel. The PR check `PRISM-DEPLOY-02` fails a parameter file that sets `LandingBucket` without `AlertTopicArn` while a job starts on file arrival.
+The buildspec always passes `LandingBucket` and `AlertTopicArn`, empty too, so clearing one removes the rule or the alerts; with GitHub Actions set the repository variables `LANDING_BUCKET` and `ALERT_TOPIC_ARN`. The deploy role needs EventBridge rule, Lambda permission and event invoke config rights (named in the buildspec's header). For alerts, the job role needs `sns:Publish` on the topic (the Lambda's destination uses it) and the topic policy must allow `events.amazonaws.com` to publish (the Glue failure rule). The operations team subscribes to the topic outside PRISM, by email or from its chat channel. The PR check `PRISM-DEPLOY-03` fails a parameter file that sets `LandingBucket` without `AlertTopicArn` while a job starts on file arrival.
 
 ### Database jobs (D99)
 
@@ -362,5 +362,5 @@ PRISM keeps a record of every pull request it opened in `warehouse/_prism/domain
 - LUMEN's `lumen.check` module and a pip index that serves LUMEN to the pull request checks.
 - LUMEN's first release with the Glue entry point and the artefact names above.
 - Per-object job configs versus D83's single `jobs.json` (chosen here to avoid conflicts); LUMEN's CDK building block can read either.
-- Templates for `emr_serverless_spark` and `appflow`; deploying only changed stacks once domains have many jobs.
+- A template for `emr_serverless_spark` (AppFlow's came with D112); deploying only changed stacks once domains have many jobs.
 - Renaming a source system does not yet rename it in repository links' `systems`; its objects fall back to the default link.

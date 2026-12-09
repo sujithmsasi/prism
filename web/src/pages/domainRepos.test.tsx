@@ -12,6 +12,7 @@ import {
   removeLink,
   type RepoLink,
   RepoLinksEditor,
+  setAppflowConnection,
   setGlueConnection,
   toggleSystem,
 } from "../components/RepoLinksEditor";
@@ -217,7 +218,16 @@ describe("Publish to domain repo", () => {
     mockFetch(() => ({ ...preview, adapter: "emr_serverless_spark", publishable: false, warnings: ["No template yet"] }));
     wrap(<PublishDialog domain="finance_accounting" object="adyen_settlement_detail" onClose={() => {}} />);
     expect(await screen.findByText("No template yet")).toBeTruthy();
+    expect(screen.getByText("Cannot publish with this engine")).toBeTruthy();
     expect((screen.getByRole("button", { name: /Open pull request/ }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("shows notes on a publishable job as checks, not as blocks", async () => {
+    mockFetch(() => ({ ...preview, adapter: "appflow", publishable: true, warnings: ["Start the initial flow once"] }));
+    wrap(<PublishDialog domain="finance_accounting" object="opportunity" onClose={() => {}} />);
+    expect(await screen.findByText("Start the initial flow once")).toBeTruthy();
+    expect(screen.getByText("Check before publishing")).toBeTruthy();
+    expect(screen.queryByText("Cannot publish with this engine")).toBeNull();
   });
 
   it("panel points to settings when the domain has no repository", async () => {
@@ -308,5 +318,22 @@ describe("RepoLinksEditor Glue connections (D99)", () => {
       </QueryClientProvider>,
     );
     expect(screen.queryByText("Glue connections")).toBeNull();
+  });
+});
+
+describe("RepoLinksEditor AppFlow connections (D112)", () => {
+  it("sets and clears one Salesforce system's connection", () => {
+    const link = setAppflowConnection({}, "crm", "${Environment}-salesforce");
+    expect(link.appflow_connections).toEqual({ crm: "${Environment}-salesforce" });
+    expect(setAppflowConnection(link, "crm", "").appflow_connections).toEqual({});
+  });
+
+  it("shows a field per Salesforce system only", () => {
+    const changes: RepoLink[][] = [];
+    const link = { ...newLink([]), repo: "example-org/fin-aws" };
+    wrap(<RepoLinksEditor links={[link]} systems={["adyen", "crm"]} salesforceSystems={["crm"]} onChange={(n) => changes.push(n)} />);
+    expect(screen.queryByLabelText("Repository 1 AppFlow connection for adyen")).toBeNull();
+    fireEvent.change(screen.getByLabelText("Repository 1 AppFlow connection for crm"), { target: { value: "dev-crm" } });
+    expect(changes[0][0].appflow_connections).toEqual({ crm: "dev-crm" });
   });
 });

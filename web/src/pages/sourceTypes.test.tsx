@@ -87,7 +87,7 @@ describe("Connection details form", () => {
     });
   });
 
-  it("asks for the AppFlow flow name and sends the chosen Salesforce API", async () => {
+  const mountAppflow = () => {
     const calls: { url: string; body: unknown }[] = [];
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const url = String(input);
@@ -104,18 +104,41 @@ describe("Connection details form", () => {
         <ConnectorOnboarding domain="fin" type={TYPES[5]} option="appflow" />
       </QueryClientProvider>,
     );
+    return calls;
+  };
+  const sent = (calls: { url: string; body: unknown }[]) =>
+    (calls.find((c) => c.url.endsWith("/api/onboard/connector"))?.body as { source: unknown }).source;
+
+  it("drafts a generated AppFlow flow with its schedule by default", async () => {
+    const calls = mountAppflow();
+    await screen.findByText(/PRISM_CRM_URL/);
+    expect(screen.getByText(/PRISM generates the flow, then loads what it writes/)).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Object name"), { target: { value: "crm_account" } });
+    fireEvent.change(screen.getByLabelText("Salesforce object"), { target: { value: "Account" } });
+    fireEvent.change(screen.getByLabelText("Columns"), { target: { value: "Id, Name" } });
+    fireEvent.change(screen.getByLabelText("Schedule"), { target: { value: "rate(1hours)" } });
+    fireEvent.click(screen.getByRole("button", { name: /Create draft/ }));
+    await waitFor(() => expect(calls.some((c) => c.url.endsWith("/api/onboard/connector"))).toBe(true));
+    expect(calls.some((c) => c.url.endsWith("/source-systems"))).toBe(false);
+    expect(sent(calls)).toEqual({ sobject: "Account", connector: "salesforce", api: "appflow", appflow: { schedule: "rate(1hours)" } });
+  });
+
+  it("asks for the name and landing prefix of an existing flow", async () => {
+    const calls = mountAppflow();
     await screen.findByText(/PRISM_CRM_URL/);
     fireEvent.change(screen.getByLabelText("Object name"), { target: { value: "crm_account" } });
     fireEvent.change(screen.getByLabelText("Salesforce object"), { target: { value: "Account" } });
     fireEvent.change(screen.getByLabelText("Columns"), { target: { value: "Id, Name" } });
+    fireEvent.change(screen.getByLabelText("Flow"), { target: { value: "existing" } });
     const create = screen.getByRole("button", { name: /Create draft/ }) as HTMLButtonElement;
-    expect(create.disabled).toBe(true); // flow name still missing
+    expect(create.disabled).toBe(true); // flow name and prefix still missing
     fireEvent.change(screen.getByLabelText("AppFlow flow name"), { target: { value: "sf-account" } });
+    fireEvent.change(screen.getByLabelText("Landing prefix"), { target: { value: "salesforce/account" } });
     fireEvent.click(create);
     await waitFor(() => expect(calls.some((c) => c.url.endsWith("/api/onboard/connector"))).toBe(true));
-    expect(calls.some((c) => c.url.endsWith("/source-systems"))).toBe(false);
-    expect((calls.find((c) => c.url.endsWith("/api/onboard/connector"))?.body as { source: unknown }).source).toEqual({
+    expect(sent(calls)).toEqual({
       sobject: "Account", flow_name: "sf-account", connector: "salesforce", api: "appflow",
+      appflow: { flow: "existing", landing_prefix: "salesforce/account" },
     });
   });
 });

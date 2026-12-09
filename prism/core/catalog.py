@@ -315,6 +315,16 @@ def test_summary(run: dict[str, Any] | None) -> dict[str, int]:
 
 
 RUNNABLE_CONNECTORS = {"file_csv", "jdbc", "cdc"}  # jdbc extracts to landing, then runs like a file (D49); cdc files (D61)
+
+
+def runs_locally(spec: ObjectSpec) -> bool:
+    """Whether Run now works for this object: files, JDBC and CDC objects, and Salesforce objects copied by AppFlow,
+    whose flow output is simulated locally (D112)."""
+    from prism.core import appflow
+
+    return spec.source.connector in RUNNABLE_CONNECTORS or appflow.is_appflow(spec)
+
+
 FAILED_STATUSES = {"stopped_tests_failed", "stopped_empty_file", "failed"}
 OK_STATUSES = {"succeeded", "skipped_already_loaded"}
 
@@ -342,8 +352,15 @@ def source_details(spec: ObjectSpec) -> dict[str, Any]:
     if src.connector == "kafka":
         return {"topic": src.topic, "value_format": src.value_format, "start_from": src.start_from}
     if src.connector == "salesforce":
-        return {"api": src.api, "sobject": src.sobject, "extract": src.extract,
-                "watermark_column": src.watermark_column, "flow_name": src.flow_name, "channel": src.channel}
+        out = {"api": src.api, "sobject": src.sobject, "extract": src.extract,
+               "watermark_column": src.watermark_column, "flow_name": src.flow_name, "channel": src.channel}
+        if src.api == "appflow":
+            from prism.core import appflow
+
+            af = src.appflow_options
+            out.update(flow=af.flow, trigger=af.trigger, schedule=af.schedule,
+                       landing_prefix=appflow.landing_prefix(spec), flow_names=appflow.flow_names(spec))
+        return out
     out = {"location": src.location, "file_pattern": src.file_pattern}
     if src.connector == "cdc":
         out.update(op_column=src.op_column, sequence_column=src.sequence_column)
@@ -381,7 +398,7 @@ def object_summary(settings: Settings, spec: ObjectSpec, engine=None, *, all_run
         "source": source_details(spec),
         "group": spec.group,
         "tags": spec.tags,
-        "runnable": spec.source.connector in RUNNABLE_CONNECTORS,
+        "runnable": runs_locally(spec),
         "freshness_tier": spec.freshness_tier,
         "load_mode": spec.load_mode,
         "history": spec.base.history,
@@ -636,6 +653,10 @@ def run_control_for(settings: Settings, spec: ObjectSpec) -> list[dict[str, Any]
 # Running -----------------------------------------------------------------------------------------
 
 def landed_files(settings: Settings, spec: ObjectSpec) -> list[Path]:
+    from prism.core import appflow
+
+    if appflow.is_appflow(spec):  # the flows' executions, keys snapshots left out (D112)
+        return [p for kind, p in appflow.executions_in_landing(settings, spec) if kind != "keys"]
     if spec.source.connector not in ("file_csv", "cdc"):
         return []
     location = Path(spec.source.location)
@@ -691,6 +712,10 @@ def run_options(settings: Settings, spec: ObjectSpec) -> list[dict[str, str]]:
         from prism.core import jdbc_source
 
         return jdbc_source.run_options(settings, spec)
+    if spec.source.connector == "salesforce":
+        from prism.core import appflow
+
+        return appflow.run_options(spec) if appflow.is_appflow(spec) else []
     if spec.source.connector not in RUNNABLE_CONNECTORS:
         return []
     pattern = spec.source.file_pattern
@@ -736,9 +761,14 @@ def run_object(settings: Settings, spec: ObjectSpec, *, sample: str | None = Non
     """
     from prism.core import run_log
 
-    if spec.source.connector not in RUNNABLE_CONNECTORS:
+    if not runs_locally(spec):
         raise NotRunnable(f"Run is not available yet for {spec.source.connector} objects; "
-                          "file_csv, jdbc and cdc objects run in the prototype")
+                          "file_csv, jdbc, cdc and Salesforce AppFlow objects run in the prototype")
+    if spec.source.connector == "salesforce":
+        from prism.core import appflow
+
+        if sample not in (None, "landed") and sample not in appflow.samples(spec):
+            raise NotFound(f"run option {sample!r} not found; use one of {sorted(appflow.samples(spec))}")
     if spec.source.connector == "jdbc" and sample not in (None, "extract", "extract_full"):
         raise NotFound(f"run option {sample!r} not found; use extract or extract_full")
     with run_log.capture(log_id), _run_lock:
@@ -759,6 +789,10 @@ def _run_with(settings: Settings, spec: ObjectSpec, eng, *, sample: str | None, 
 
         return jdbc_source.run_extract(settings, spec, eng, full=sample == "extract_full", force=force,
                                        business_date=business_date)
+    if spec.source.connector == "salesforce":
+        from prism.core import appflow
+
+        return appflow.run(settings, spec, eng, sample=sample, force=force, business_date=business_date)
     if sample is not None:
         files = [land_file(settings, spec, sample_file(settings, sample))]
     else:

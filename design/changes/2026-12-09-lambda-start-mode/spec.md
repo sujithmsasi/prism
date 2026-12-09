@@ -12,7 +12,7 @@
 - New shared parameter `AlertTopicArn` (empty default). The buildspec always passes it; the workflow passes
   `ALERT_TOPIC_ARN`; unedited earlier copies are brought up to date.
 - Parameter file: a split publish adds an empty `LandingBucket`; a file-arrival publish also adds `AlertTopicArn`.
-- Check script `PRISM-DEPLOY-02`: a parameter file that sets `LandingBucket` while a job starts on file arrival
+- Check script `PRISM-DEPLOY-03`: a parameter file that sets `LandingBucket` while a job starts on file arrival
   must set `AlertTopicArn`.
 - API `GET/PUT /api/objects/{domain}/{name}/job-start`; UI: a "Starts" row under the LUMEN release in the object's
   Domain repository panel, for file and CDC objects.

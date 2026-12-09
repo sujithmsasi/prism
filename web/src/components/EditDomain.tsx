@@ -102,6 +102,7 @@ export function EditDomain({ domain, onClose }: { domain: DomainSpec; onClose: (
               links={repos}
               systems={domain.source_systems.map((x) => x.name)}
               databaseSystems={domain.source_systems.filter((x) => x.methods.some((m) => m.connector === "jdbc")).map((x) => x.name)}
+              salesforceSystems={domain.source_systems.filter((x) => x.methods.some((m) => m.connector === "salesforce")).map((x) => x.name)}
               onChange={setRepos}
             />
           </div>

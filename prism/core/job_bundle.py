@@ -29,7 +29,7 @@ from typing import Any, Callable
 
 import yaml
 
-from prism.core import lifecycle
+from prism.core import appflow, lifecycle
 from prism.core.config import Settings
 from prism.core.domain_repos import _config
 from prism.core.repo_link import JDBC_SINCE, DomainRepo, lumen_release
@@ -48,7 +48,10 @@ ADAPTERS = {
                          "iac": True},
     "emr_serverless_spark": {"label": "EMR Serverless (Spark streaming)", "entry_point": "lumen.entry.emr",
                              "iac": False},
-    "appflow": {"label": "Amazon AppFlow, then a load", "entry_point": "lumen.entry.appflow", "iac": False},
+    # D112: an AppFlow flow copies a Salesforce object into landing; when AppFlow reports a finished run, the D97
+    # split loads that execution (staging on the Lambda, the datalake there or on Glue by size).
+    "appflow": {"label": "Amazon AppFlow, then Lambda staging and Glue (Spark) datalake for heavy runs",
+                "entry_point": "lumen.entry.lambda_handler.handler", "iac": True},
     # D97: a Lambda loads each landing file into staging; the datalake runs on the same Lambda when the batch is
     # small and on a Glue job when it is heavy. The job's entry point is the Lambda's: it is what starts a run.
     "lambda_glue_split": {"label": "AWS Lambda staging, then Glue (Spark) datalake for heavy batches",
@@ -68,12 +71,17 @@ DEFAULT_ROUTING = [
 DEFAULT_ADAPTER = "glue_spark"
 # The first LUMEN release that runs an adapter. Until LUMEN publishes its capability manifest (D90) this is PRISM's
 # own table; config.yaml runtime.adapter_since overrides it. lambda_glue_split is proposed for LUMEN 0.3.0 (D97).
-ADAPTER_SINCE = {SPLIT_ADAPTER: "0.3.0"}
+ADAPTER_SINCE = {SPLIT_ADAPTER: "0.3.0", "appflow": "0.4.0"}
+# Adapters with no stand-in: a rule that names one is kept even when the job's LUMEN cannot run it yet, and the
+# preview says which release it needs (nothing else can load what an AppFlow flow writes).
+NO_FALLBACK = {"appflow"}
+SPLIT_LIKE = (SPLIT_ADAPTER, "appflow")  # adapters whose stack is the D97 split (Lambda staging, Glue datalake)
 RESOURCES = {
     "glue_spark": {"worker_type": "G.1X", "workers": 2, "timeout_minutes": 60},
     "lambda_pyiceberg": {"memory_mb": 3008, "timeout_seconds": 900, "ephemeral_storage_mb": 4096},
 }
 RESOURCES[SPLIT_ADAPTER] = {"lambda": dict(RESOURCES["lambda_pyiceberg"]), "glue": dict(RESOURCES["glue_spark"])}
+RESOURCES["appflow"] = {"lambda": dict(RESOURCES["lambda_pyiceberg"]), "glue": dict(RESOURCES["glue_spark"])}
 # When the datalake step stays on the Lambda (D97). The batch limits default to the small size class (D81,
 # runtime.size_classes.small), which is already set at a third of the Lambda limits; runtime.split overrides any.
 SPLIT_DEFAULTS: dict[str, Any] = {
@@ -214,7 +222,7 @@ def route(settings: Settings, spec: ObjectSpec, picked: str | None = None, picke
     for n, rule in enumerate(rules, start=1):
         if _matches(rule, facts):
             since = lacks_adapter(settings, rule["adapter"], lumen_version)
-            if since:
+            if since and rule["adapter"] not in NO_FALLBACK:
                 skipped.append(f"rule {n} ({rule['adapter']}) skipped: it needs LUMEN {since}, the job is on "
                                f"{lumen_version}")
                 continue
@@ -353,13 +361,19 @@ def job_config(settings: Settings, spec: ObjectSpec, repo: DomainRepo, *, spec_p
     system = spec.source.system
     stack = resource_name(spec.domain, system, spec.object)
     name = resource_name(spec.domain, system, spec.object,
-                         LAMBDA_NAME_LIMIT if adapter in ("lambda_pyiceberg", SPLIT_ADAPTER) else None)
+                         LAMBDA_NAME_LIMIT if adapter in ("lambda_pyiceberg", *SPLIT_LIKE) else None)
     open_end = settings.scd2_open_end.isoformat() if settings.scd2_open_end else None
     deploy = {"iac": repo.iac, "template": infra_path, "stack": stack, "resource_name": name}
     extra: dict[str, Any] = {}
-    if adapter == SPLIT_ADAPTER:
+    if adapter in SPLIT_LIKE:
         deploy["datalake_job_name"] = f"{stack}-datalake"
         extra["split"] = split_block(settings, spec, start)
+    if adapter == "appflow" and appflow.is_appflow(spec):
+        # A finished AppFlow run starts the load (D112), not the orchestrator, so it gets D113's alerts.
+        extra["split"]["trigger"] = {**appflow.split_trigger(spec),
+                                     "catch_up_minutes": split_settings(settings)["catch_up_minutes"],
+                                     "alerts": {"topic_parameter": "AlertTopicArn"}}
+        extra["appflow"] = appflow.job_block(spec, repo)
     resources = RESOURCES.get(adapter, {})
     connection = connection_block(spec, repo, refs if refs is not None else connection_refs(settings, spec.domain))
     salesforce = salesforce_block(settings, spec, connection_refs(settings, spec.domain, "salesforce"))
@@ -540,6 +554,8 @@ def render_cloudformation(job: dict[str, Any], repo: DomainRepo, job_path: str) 
         outputs = {"FunctionName": {"Value": _ref("Function")}}
     elif adapter == SPLIT_ADAPTER:
         resources, conditions, outputs = _split_resources(job, repo, name, version, tags, job_config_uri)
+    elif adapter == "appflow" and job.get("appflow"):
+        resources, conditions, outputs = appflow.resources(job, repo, name, version, tags, job_config_uri)
     else:
         raise BundleError(f"no CloudFormation template for {adapter} yet")
     template = {
@@ -597,7 +613,7 @@ def _split_resources(job: dict[str, Any], repo: DomainRepo, name: str, version: 
             "Description": f"{job['object_key']} v{job['spec']['version']}: staging, on LUMEN {version}"[:256],
             "PackageType": "Image",
             "Code": {"ImageUri": _sub("${LumenImageUri}:" + version)},
-            "ImageConfig": {"Command": [ADAPTERS[SPLIT_ADAPTER]["entry_point"]]},
+            "ImageConfig": {"Command": [ADAPTERS[job["lumen"]["adapter"]]["entry_point"]]},
             "Role": _ref("JobRoleArn"),
             "MemorySize": lam["memory_mb"],
             "Timeout": lam["timeout_seconds"],
@@ -622,11 +638,12 @@ def _split_resources(job: dict[str, Any], repo: DomainRepo, name: str, version: 
 
 def trigger_start(trigger: dict[str, Any] | None) -> str:
     """How a split job starts (D113). A job config published under D97 has no `start` but carries `file_arrival`;
-    it was deployed to start when a file lands, so it keeps doing so when PRISM re-renders its template."""
+    it was deployed to start when a file lands, so it keeps doing so when PRISM re-renders its template. An AppFlow
+    job's load is started by a finished flow run (D112), an event too, so it gets the same failure alerts."""
     trigger = trigger or {}
     if trigger.get("start") in ("orchestrator", "file_arrival"):
         return trigger["start"]
-    return "file_arrival" if trigger.get("file_arrival") else "orchestrator"
+    return "file_arrival" if trigger.get("file_arrival") or trigger.get("appflow_run") else "orchestrator"
 
 
 def _file_arrival_resources(job: dict[str, Any], trigger: dict[str, Any]) -> dict[str, Any]:
@@ -814,7 +831,7 @@ def render(settings: Settings, spec: ObjectSpec, repo: DomainRepo, *, adapter: s
         raise_split = (f"{ADAPTERS[SPLIT_ADAPTER]['label']} starts from files in landing, so it suits file and CDC "
                        f"sources, not {spec.source.connector}. Pick another engine.")
     else:
-        raise_split = None
+        raise_split = appflow.blocked_reason(spec, repo, chosen)
     spec_path = repo.path(repo.spec_path, spec.domain, system, spec.object)
     job_path = repo.path(repo.job_path, spec.domain, system, spec.object)
     infra_path = repo.path(repo.infra_path, spec.domain, system, spec.object)
@@ -838,6 +855,7 @@ def render(settings: Settings, spec: ObjectSpec, repo: DomainRepo, *, adapter: s
     elif ADAPTERS[chosen]["iac"]:
         bundle.files.append(BundleFile(infra_path, IAC_RENDERERS[repo.iac](job, repo, job_path), "infra"))
         bundle.warnings.extend(adapter_notes(settings, chosen, job["lumen"]["version"]))
+        bundle.warnings.extend(appflow.notes(spec, repo))
     else:
         bundle.warnings.append(f"{ADAPTERS[chosen]['label']} has no {repo.iac} template yet, so this object cannot be "
                                "published to the domain repository. Pick another engine or wait for that adapter.")

@@ -125,7 +125,7 @@ def add_archive_parameter(gh, repo: DomainRepo, tree: dict[str, str], bundle) ->
     belong to the repository. It rides along with a publish that writes something else, so it never opens a pull
     request on its own."""
     f = next((f for f in bundle.files if f.kind == "parameters"), None)
-    landing = getattr(bundle, "adapter", None) == job_bundle.SPLIT_ADAPTER
+    landing = getattr(bundle, "adapter", None) in job_bundle.SPLIT_LIKE
     if f is None or f.path not in tree or not (repo.archive_uri or landing):
         return
     data = _read_json(gh, repo, tree, f.path)

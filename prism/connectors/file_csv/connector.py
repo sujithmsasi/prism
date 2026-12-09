@@ -18,6 +18,7 @@ from prism.core.config import Settings
 from prism.core.spec import ObjectSpec
 
 OP_INSERT = "I"
+OP_DELETE = "D"
 OP_BEFORE_IMAGE = "B"  # op_type of a CDC before-image row; staging checks and the apply leave it out
 
 
@@ -76,9 +77,14 @@ def record_hash(values: list[str]) -> str:
 
 def hashed_columns(spec: ObjectSpec) -> set[str]:
     """Columns the record hash covers: every column, except a cdc source's operation, sequence, change time
-    and header columns (an update that changes no business value then has the same hash)."""
+    and header columns, and a Salesforce object's SystemModstamp and LastModifiedDate (D107, D112): an update that
+    changes no business value then has the same hash."""
     names = {col.name for col in spec.columns}
     src = spec.source
+    if src.connector == "salesforce":
+        from prism.core.appflow import hash_skipped_columns
+
+        return names - hash_skipped_columns(spec)
     if src.connector != "cdc":
         return names
     skip = {src.op_column, src.sequence_column, src.timestamp_column}
@@ -222,6 +228,9 @@ def read_file(
     business_date = business_date or load_timestamp.date()
     hashed = hashed_columns(spec)
     ops = op_codes(spec)
+    from prism.core.appflow import deleted_column
+
+    deleted = deleted_column(spec)  # a Salesforce row with IsDeleted true is a delete (D112)
     rows: list[dict[str, str]] = []
     for raw in raw_rows:
         values = [raw[index[col.source]] if col.source in index and index[col.source] < len(raw) else ""
@@ -235,6 +244,8 @@ def read_file(
         if ops:
             raw_op = (row.get(op_col) or "").strip()
             row[c("op_type")] = ops.get(raw_op.upper(), raw_op.upper() or OP_INSERT)
+        elif deleted and (row.get(deleted) or "").strip().lower() == "true":
+            row[c("op_type")] = OP_DELETE
         else:
             row[c("op_type")] = OP_INSERT
         row[c("etl_business_date")] = business_date

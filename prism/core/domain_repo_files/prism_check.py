@@ -14,7 +14,8 @@ For each run group job config (prism-run-group/v1) it checks the group spec's di
 against the digest the group names, the LUMEN pin and the template, the same way.
 
 For each stack parameter file in <root>/deploy/ it checks that ArchiveUri, when set, is an s3:// location outside
-the Iceberg warehouse (D93). An empty or missing ArchiveUri is fine: files then stay in landing.
+the Iceberg warehouse (D93). An empty or missing ArchiveUri is fine: files then stay in landing. When the
+repository has AppFlow jobs (D112), LandingBucket must name the bucket their flows write to.
 
 Each result is one `iris-evidence/v1` `check.result` event, written one JSON object per line to the evidence file
 and as a table in the job summary. Every failed check carries a note that says what is wrong and how to fix it
@@ -409,10 +410,29 @@ def check_archive_uri(ev: Evidence, repo: Path, path: Path, params: dict) -> Non
            expected="empty, or s3://<bucket>/<prefix> outside WarehouseUri", actual=value, reason=reason)
 
 
+def check_landing_bucket(ev: Evidence, repo: Path, path: Path, params: dict, appflow_jobs: list[str]) -> None:
+    """LandingBucket (D97, D112): an AppFlow flow writes its files there, so with AppFlow jobs it must be set; a
+    stack deployed without it creates no flow."""
+    rel = path.relative_to(repo).as_posix()
+    subject = {"parameters_file": rel}
+    name, criterion = "appflow_landing_bucket", "LandingBucket names a bucket when the repository has AppFlow jobs"
+    if not appflow_jobs:
+        ev.add(subject, "PRISM-DEPLOY-02", name, criterion, "not_applicable", reason="no AppFlow jobs")
+        return
+    value = params.get("LandingBucket")
+    ok = isinstance(value, str) and bool(re.fullmatch(r"[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]", value))
+    reason = None if ok else (f"LandingBucket in {rel} is {_short(value)!s}; the AppFlow jobs "
+                              f"{', '.join(appflow_jobs[:5])} write their files to it. Set it to the landing "
+                              "bucket's name (no s3://), whose policy lets appflow.amazonaws.com put objects")
+    ev.add(subject, "PRISM-DEPLOY-02", name, criterion, "passed" if ok else "failed",
+           expected="an S3 bucket name", actual=value, reason=reason)
+
+
 def _starts_on_file_arrival(trigger: dict) -> bool:
-    """A D97 job config has no `start` but carries `file_arrival`: it was deployed to start when a file lands."""
+    """An event, not the orchestrator, starts the job (D113): `start: file_arrival`; a D97 job config, which has no
+    `start` but carries `file_arrival`; or an AppFlow job, whose finished flow run starts the load (D112)."""
     start = trigger.get("start")
-    return start == "file_arrival" if start else bool(trigger.get("file_arrival"))
+    return start == "file_arrival" if start else bool(trigger.get("file_arrival") or trigger.get("appflow_run"))
 
 
 def check_alert_topic(ev: Evidence, repo: Path, path: Path, params: dict, jobs: list[tuple[Path, dict]]) -> None:
@@ -424,7 +444,7 @@ def check_alert_topic(ev: Evidence, repo: Path, path: Path, params: dict, jobs: 
     watched = [f"{j.get('system')}/{j.get('object')}" for _, j in jobs
                if _starts_on_file_arrival(((j.get("split") or {}).get("trigger") or {}))]
     if not watched or not params.get("LandingBucket"):
-        ev.add(subject, "PRISM-DEPLOY-02", name, criterion, "not_applicable",
+        ev.add(subject, "PRISM-DEPLOY-03", name, criterion, "not_applicable",
                reason="no job starts on file arrival here" if not watched else
                "LandingBucket is empty, so no file-arrival rule is deployed")
         return
@@ -436,7 +456,7 @@ def check_alert_topic(ev: Evidence, repo: Path, path: Path, params: dict, jobs: 
                   "topic, or switch the object back to orchestrator start in PRISM")
     elif not re.match(r"^arn:aws[a-z-]*:sns:[a-z0-9-]+:[0-9]{12}:[A-Za-z0-9_-]{1,256}$", str(topic)):
         reason = f"AlertTopicArn in {rel} is {_short(topic)!s}, not an SNS topic ARN"
-    ev.add(subject, "PRISM-DEPLOY-02", name, criterion, "failed" if reason else "passed",
+    ev.add(subject, "PRISM-DEPLOY-03", name, criterion, "failed" if reason else "passed",
            expected="an SNS topic ARN", actual=topic or "", reason=reason)
 
 
@@ -489,8 +509,11 @@ def main(argv: list[str] | None = None) -> int:
         check_data_tests(ev, repo, args.root, job_path, job)
     for job_path, job in groups:
         check_group(ev, repo, job_path, job, lock)
+    appflow_jobs = [f"{j.get('system')}/{j.get('object')}" for _, j in jobs
+                    if (j.get("lumen") or {}).get("adapter") == "appflow"]
     for path, params in parameter_files(repo, args.root):
         check_archive_uri(ev, repo, path, params)
+        check_landing_bucket(ev, repo, path, params, appflow_jobs)
         check_alert_topic(ev, repo, path, params, jobs)
     Path(args.evidence).write_text("".join(json.dumps(e) + "\n" for e in ev.events), encoding="utf-8")
     write_summary(ev, os.environ.get("GITHUB_STEP_SUMMARY"))
