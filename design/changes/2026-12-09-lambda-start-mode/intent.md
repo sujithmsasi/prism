@@ -29,8 +29,8 @@ Glue failure rule, all publishing to `AlertTopicArn`.
 
 ## Not in this intent
 - As a LUMEN maintainer, `lumen-launch` waits for the Glue run a Lambda started (LUMEN follow-up).
-- As an operator, a Teams post from the SNS topic (set up outside PRISM: email, Amazon Q Developer in chat
-  applications, or a Teams workflow).
+- As an operator, a message in the team's chat channel or mailbox from the SNS topic (set up outside
+  PRISM).
 
 ## Open questions
 - None.

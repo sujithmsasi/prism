@@ -183,7 +183,7 @@ and `deploy.datalake_job_name`. The limits come from `runtime.split` in config, 
 
 | Starts | Who invokes the Lambda | Template adds | Failures reach |
 | --- | --- | --- | --- |
-| Orchestrator (default) | Control-M through `lumen-launch`, on its schedule; the Lambda processes what is waiting or exits | nothing | Control-M's incident, like any job (`lumen-launch` also waits for a Glue run the Lambda started) |
+| Orchestrator (default) | Control-M through `lumen-launch`, on its schedule; the Lambda processes what is waiting or exits | nothing | Control-M's incident, like any job. A Glue run the Lambda started is covered once `lumen-launch` waits for it (LUMEN follow-up); until then its failure shows only in Glue |
 | A new landing file starts it | EventBridge on S3 "Object Created" (the bucket must send events to EventBridge), plus a catch-up schedule | `FileArrivalRule` and permission (with `LandingBucket`), `CatchUpRule` and permission (unless `catch_up_minutes` is 0), `FunctionEventInvokeConfig`, `DatalakeFailureRule` (with `AlertTopicArn`) | The `AlertTopicArn` SNS topic: the Lambda's on-failure destination after two retries, and failed, timed-out or errored Glue runs |
 
 The start mode is set per object in PRISM ("Starts" in the Domain repository panel) and reaches the domain repository with the next publish; the job config then carries:
@@ -195,7 +195,7 @@ The start mode is set per object in PRISM ("Starts" in the Domain repository pan
             "catch_up_minutes": 30, "alerts": {"topic_parameter": "AlertTopicArn"}}
 ```
 
-The buildspec always passes `LandingBucket` and `AlertTopicArn`, empty too, so clearing one removes the rule or the alerts; with GitHub Actions set the repository variables `LANDING_BUCKET` and `ALERT_TOPIC_ARN`. The deploy role needs EventBridge rule, Lambda permission and event invoke config rights (named in the buildspec's header). For alerts, the job role needs `sns:Publish` on the topic (the Lambda's destination uses it) and the topic policy must allow `events.amazonaws.com` to publish (the Glue failure rule). The operations team subscribes to the topic outside PRISM: email, Amazon Q Developer in chat applications for a Teams channel, or a Teams workflow. The PR check `PRISM-DEPLOY-02` fails a parameter file that sets `LandingBucket` without `AlertTopicArn` while a job starts on file arrival.
+The buildspec always passes `LandingBucket` and `AlertTopicArn`, empty too, so clearing one removes the rule or the alerts; with GitHub Actions set the repository variables `LANDING_BUCKET` and `ALERT_TOPIC_ARN`. The deploy role needs EventBridge rule, Lambda permission and event invoke config rights (named in the buildspec's header). For alerts, the job role needs `sns:Publish` on the topic (the Lambda's destination uses it) and the topic policy must allow `events.amazonaws.com` to publish (the Glue failure rule). The operations team subscribes to the topic outside PRISM, by email or from its chat channel. The PR check `PRISM-DEPLOY-02` fails a parameter file that sets `LandingBucket` without `AlertTopicArn` while a job starts on file arrival.
 
 ### Database jobs (D99)
 

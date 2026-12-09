@@ -519,7 +519,7 @@ function Fact({ label, children }: { label: string; children: React.ReactNode })
 export function jobStartText(start: JobStartMode): string {
   if (start === "file_arrival")
     return "EventBridge starts the Lambda when a file lands; failures go to the AlertTopicArn SNS topic, since no Control-M job watches it.";
-  return "Control-M (through lumen-launch) invokes the Lambda; it loads the waiting files or exits, and Control-M raises the incident on a failure.";
+  return "Control-M (through lumen-launch) invokes the Lambda; it loads the waiting files or exits, and Control-M raises the incident when the Lambda fails.";
 }
 
 /** How an object's Lambda staging job starts (D112): the orchestrator by default, or when a file lands. */

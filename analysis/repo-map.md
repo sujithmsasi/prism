@@ -1,6 +1,6 @@
 # PRISM repo map
 
-Checked against `feature/prism-demo` at `c770b19` (2026-12-09). Refresh with the comprehend skill before each cycle.
+Checked against `feature/prism-demo` at `30cf2bc` (2026-12-09). Refresh with the comprehend skill before each cycle.
 
 PRISM is a pipeline studio: people onboard source objects and design models from a React UI; one YAML spec per
 object drives landing -> staging -> datalake (SCD2), model specs build base and master, and PRISM publishes specs
