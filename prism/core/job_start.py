@@ -1,10 +1,10 @@
-"""How a Lambda job starts (D112): an orchestrator invokes it (the default), or a new landing file does.
+"""How a Lambda job starts (D113): an orchestrator invokes it (the default), or a new landing file does.
 
 Control-M (through `lumen-launch`, D95) invokes the Lambda on its schedule by default; the Lambda loads the files
 waiting in landing, or exits when there are none, and Control-M sees the outcome and raises its incident on failure
 as it does for every other job. An object can instead start when a file lands: PRISM then adds an EventBridge rule
 on the landing bucket, a catch-up schedule, and failure alerts to the domain's SNS topic, because no Control-M job
-is watching (D112).
+is watching (D113).
 
 It is a runtime setting of the job, like its LUMEN pin (D96), so it lives here and in the job config, never in the
 spec, which stays engine-free (D90). Kept per domain in warehouse/_prism/job_start/<domain>.json:

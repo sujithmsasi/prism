@@ -145,7 +145,7 @@ def add_archive_parameter(gh, repo: DomainRepo, tree: dict[str, str], bundle) ->
     if file_arrival and "AlertTopicArn" not in params:
         params["AlertTopicArn"] = ""
         added = True
-        notes.append("adds an empty AlertTopicArn for the job that starts when a file lands (D112): name the "
+        notes.append("adds an empty AlertTopicArn for the job that starts when a file lands (D113): name the "
                      "operations team's SNS topic, which gets its failures")
     if landing and "LandingBucket" not in params:
         params["LandingBucket"] = ""
@@ -262,7 +262,7 @@ Generated files: do not edit them in this repository. Change the spec in PRISM a
 
 
 def _split_text(bundle, repo: DomainRepo) -> str:
-    """How a Lambda staging job runs and starts (D97, D112), for the pull request description."""
+    """How a Lambda staging job runs and starts (D97, D113), for the pull request description."""
     split = bundle.job.get("split") if bundle.adapter == job_bundle.SPLIT_ADAPTER else None
     if not split:
         return ""
@@ -278,12 +278,12 @@ def _split_text(bundle, repo: DomainRepo) -> str:
         catch_up = (f" Every {trigger['catch_up_minutes']} minutes a schedule asks the Lambda to pick up anything "
                     "still waiting (a lost event, or a batch left while the Glue job was busy)."
                     if trigger.get("catch_up_minutes") else "")
-        start = (f"Starts when a file lands (D112): with {landing} set, a new object matching {key_text} starts the "
+        start = (f"Starts when a file lands (D113): with {landing} set, a new object matching {key_text} starts the "
                  f"Lambda (the bucket must send events to EventBridge).{catch_up} No orchestrator watches these runs, "
                  f"so with {alerts} set, a Lambda run that fails after two retries and a failed or timed-out Glue "
                  "run are published to that SNS topic for the operations team.")
     else:
-        start = (f"Started by the orchestrator (D112): Control-M, through lumen-launch, invokes the Lambda, which "
+        start = (f"Started by the orchestrator (D113): Control-M, through lumen-launch, invokes the Lambda, which "
                  f"loads the files waiting in {landing} or exits when there are none; Control-M sees the outcome and "
                  "raises its incident on a failure. To start on file arrival instead, change Starts on the object "
                  "page in PRISM and publish again.")

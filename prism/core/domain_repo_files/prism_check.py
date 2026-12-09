@@ -416,7 +416,7 @@ def _starts_on_file_arrival(trigger: dict) -> bool:
 
 
 def check_alert_topic(ev: Evidence, repo: Path, path: Path, params: dict, jobs: list[tuple[Path, dict]]) -> None:
-    """AlertTopicArn (D112): a job that starts when a file lands has no orchestrator watching it, so once
+    """AlertTopicArn (D113): a job that starts when a file lands has no orchestrator watching it, so once
     LandingBucket switches its file-arrival rule on, its failures must go to an alert topic."""
     rel = path.relative_to(repo).as_posix()
     subject = {"parameters_file": rel}

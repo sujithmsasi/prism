@@ -133,8 +133,8 @@ One template per job. It **creates only the job** (an `AWS::Glue::Job` or an `AW
 | `LumenArtifactBucket` | Glue | The bucket with LUMEN's Glue releases |
 | `LumenImageUri` | Lambda | The ECR repository of LUMEN's Lambda image, without a tag |
 | `ArchiveUri` | Glue (objects and run groups), Lambda staging | Optional (D93): `s3://<bucket>/<prefix>` where LUMEN moves each landing file once it is loaded; empty = files stay in landing |
-| `LandingBucket` | Lambda staging (D97) | The bucket landing files arrive in, where the Lambda looks; for a job that starts when a file lands (D112), the bucket its rule watches (which must send events to EventBridge) |
-| `AlertTopicArn` | Lambda staging that starts on file arrival (D112) | Optional: the SNS topic the operations team receives; failed Lambda runs and failed datalake Glue runs go there |
+| `LandingBucket` | Lambda staging (D97) | The bucket landing files arrive in, where the Lambda looks; for a job that starts when a file lands (D113), the bucket its rule watches (which must send events to EventBridge) |
+| `AlertTopicArn` | Lambda staging that starts on file arrival (D113) | Optional: the SNS topic the operations team receives; failed Lambda runs and failed datalake Glue runs go there |
 
 ### Landing archive (D93)
 
@@ -156,7 +156,7 @@ Every resource is tagged `prism:domain`, `prism:system`, `prism:object`, `prism:
 The `lambda_glue_split` adapter is for files in landing, Qlik CDC first: a Lambda loads staging, and the datalake runs on the same Lambda for a small batch or on a Glue job for a heavy one. The default routing sends `cdc` objects to it once their job is on a LUMEN release that runs it (`ADAPTER_SINCE`, 0.3.0 as proposed; `runtime.adapter_since` overrides); until then they stay on `glue_spark` and the routing reason says why. A person can pick it at Publish for a file or CDC object.
 
 ```text
-Control-M (lumen-launch) invokes the Lambda (default, D112)   or   a new file starts it (file arrival, D112)
+Control-M (lumen-launch) invokes the Lambda (default, D113)   or   a new file starts it (file arrival, D113)
   -> Lambda <env>-prism-<domain>-<system>-<object>: loads every waiting file in s3://<LandingBucket>/<spec location>
      into staging, or exits when there is none
        batches waiting within on_lambda_when?  yes -> datalake (and base) on the Lambda
@@ -165,7 +165,7 @@ Control-M (lumen-launch) invokes the Lambda (default, D112)   or   a new file st
   file arrival only: every catch_up_minutes the Lambda is invoked with {"step": "catch_up"} for anything still waiting
 ```
 
-The template has `Function` (LUMEN's Lambda image) and `DatalakeJob` (Glue, one run at a time); a job that starts when a file lands also has the resources under "How the Lambda starts (D112)". The job config adds:
+The template has `Function` (LUMEN's Lambda image) and `DatalakeJob` (Glue, one run at a time); a job that starts when a file lands also has the resources under "How the Lambda starts (D113)". The job config adds:
 
 ```json
 "split": {
@@ -179,7 +179,7 @@ The template has `Function` (LUMEN's Lambda image) and `DatalakeJob` (Glue, one 
 
 and `deploy.datalake_job_name`. The limits come from `runtime.split` in config, else the small size class (`runtime.size_classes.small`), else the values above. `JobRoleArn` must trust both `lambda.amazonaws.com` and `glue.amazonaws.com`, read the landing bucket, and allow `glue:StartJobRun` and `glue:GetJobRuns` on the datalake job.
 
-### How the Lambda starts (D112)
+### How the Lambda starts (D113)
 
 | Starts | Who invokes the Lambda | Template adds | Failures reach |
 | --- | --- | --- | --- |

@@ -6,7 +6,7 @@
 ## Commits, in order
 1. Core: `job_start`, split job config and template by start mode, `AlertTopicArn`, deploy files, check, tests
 2. API and UI: `job-start` endpoints, Starts row, Vitest
-3. Decision D112, docs, `config.example.yaml`
+3. Decision D113, docs, `config.example.yaml`
 4. `make verify`, test record, pull request
 
 ## Dependencies

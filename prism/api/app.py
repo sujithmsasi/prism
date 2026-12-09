@@ -115,7 +115,7 @@ class LumenPinSave(BaseModel):
 
 
 class JobStartSave(BaseModel):
-    start: str | None = None  # orchestrator (default) or file_arrival (D112)
+    start: str | None = None  # orchestrator (default) or file_arrival (D113)
 
 
 class LogLevelSave(BaseModel):

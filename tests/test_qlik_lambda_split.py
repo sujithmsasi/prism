@@ -1,4 +1,4 @@
-"""Lambda staging, Glue datalake for heavy batches (D97) and how the Lambda starts (D112): routing, job config,
+"""Lambda staging, Glue datalake for heavy batches (D97) and how the Lambda starts (D113): routing, job config,
 template, deploy files and checks."""
 
 import json
@@ -87,7 +87,7 @@ def test_job_config_names_both_steps_and_the_limits(settings):
     assert split["datalake"]["on_lambda_when"] == {"max_input_mb": 256, "max_rows_in": 2_000_000,
                                                    "max_target_rows": 5_000_000}
     assert split["whole_run_on_glue_above_mb"] == 512
-    # The orchestrator invokes the Lambda by default (D112): no file-arrival section.
+    # The orchestrator invokes the Lambda by default (D113): no file-arrival section.
     assert split["trigger"] == {"start": "orchestrator", "landing": {"bucket_parameter": "LandingBucket"}}
     arrival = json.loads(_file(_split(settings, start=ARRIVAL), "job").content)["split"]["trigger"]
     assert arrival == {"start": ARRIVAL, "landing": {"bucket_parameter": "LandingBucket"},
@@ -326,7 +326,7 @@ def test_workflow_passes_the_landing_bucket_and_starts_the_lambda(settings):
     text = _file(_split(settings, deploy="github_actions"), "workflow").content
     yaml.safe_load(text)
     assert 'LandingBucket="${{ vars.LANDING_BUCKET }}"' in text and "LANDING_BUCKET (optional, D97)" in text
-    assert 'AlertTopicArn="${{ vars.ALERT_TOPIC_ARN }}"' in text and "ALERT_TOPIC_ARN (optional, D112)" in text
+    assert 'AlertTopicArn="${{ vars.ALERT_TOPIC_ARN }}"' in text and "ALERT_TOPIC_ARN (optional, D113)" in text
     assert "lambda_pyiceberg|lambda_glue_split) aws lambda invoke" in text
 
 
@@ -340,11 +340,11 @@ def test_preview_and_pull_request_explain_how_it_runs(settings, fake):
     assert any("Control-M" in w and "LandingBucket in prism/deploy/parameters.json" in w for w in preview["warnings"])
     domain_publish.open_pull_request(settings, DOMAIN, CDC)
     body = fake.pulls[-1]["body"]
-    assert "How it runs (D97)" in body and "256 MB" in body and "Started by the orchestrator (D112)" in body
+    assert "How it runs (D97)" in body and "256 MB" in body and "Started by the orchestrator (D113)" in body
     assert "prism-finance-accounting-fin-payment-in-transit-datalake" in body and KEY not in body
     job_start.set_mode(settings, DOMAIN, CDC, ARRIVAL)
     text = domain_publish._split_text(_split(settings), repo_of(settings))
-    assert "Starts when a file lands (D112)" in text and KEY in text and "AlertTopicArn" in text
+    assert "Starts when a file lands (D113)" in text and KEY in text and "AlertTopicArn" in text
 
 
 def test_check_script_passes_on_a_split_bundle(settings, tmp_path):

@@ -982,7 +982,7 @@ def rename_object(settings: Settings, domain: str, old: str, new: str) -> dict[s
         lumen_pins.rename(settings, domain, "objects", old, new)
         from prism.core import job_start
 
-        job_start.rename(settings, domain, old, new)  # the start mode follows the object (D112)
+        job_start.rename(settings, domain, old, new)  # the start mode follows the object (D113)
         from prism.core import query
 
         query.rename_scope(settings, domain, "object", old, new)  # saved queries follow the object (D102)

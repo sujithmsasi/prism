@@ -1,4 +1,4 @@
-# Spec: Lambda start mode per object (D112)
+# Spec: Lambda start mode per object (D113)
 
 ## Design
 - `prism/core/job_start.py`: per-object start mode in `warehouse/_prism/job_start/<domain>.json`, `orchestrator`
@@ -34,4 +34,4 @@
   `web/src/components/jobStart.test.tsx`.
 
 ## Decisions
-- D112 in `docs/decisions.md`, revising D97's default trigger. No new dependencies.
+- D113 in `docs/decisions.md`, revising D97's default trigger. No new dependencies.

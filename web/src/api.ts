@@ -1033,7 +1033,7 @@ export interface LumenPin {
   known: string[];
 }
 
-/** How an object's Lambda staging job starts (D112): the orchestrator invokes it, or a new landing file does. */
+/** How an object's Lambda staging job starts (D113): the orchestrator invokes it, or a new landing file does. */
 export type JobStartMode = "orchestrator" | "file_arrival";
 
 export interface JobStart {
