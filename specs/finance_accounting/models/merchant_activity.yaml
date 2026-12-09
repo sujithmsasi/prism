@@ -1,0 +1,104 @@
+spec_version: 1
+domain: finance_accounting
+model: merchant_activity
+layer: master
+description: One row per merchant account with card transaction totals, totals per currency and the card schemes
+  seen, built in steps from APS transactions and cards.
+owner: domain owner
+inputs:
+- ref: onetimetransaction
+  alias: txn
+  kind: object
+- ref: paninfo
+  alias: pan
+  kind: object
+params:
+- name: open_status
+  type: string
+  default: open
+  description: Transaction status that counts as still open
+build:
+  mode: steps
+  output: profile
+  steps:
+  - name: latest_txn
+    type: latest_per_key
+    description: One row per transaction, its latest update.
+    from: txn
+    partition_by: [transaction_id]
+    order_by: [updated_at DESC]
+  - name: txn_signed
+    type: derive
+    description: Refunds count negative; currency codes upper case.
+    from: latest_txn
+    columns:
+    - name: signed_amount
+      expr: CASE WHEN transaction_type = 'R' THEN -amount ELSE amount END
+    - name: currency_code
+      expr: upper(currency_code)
+  - name: txn_card
+    type: join
+    description: Each transaction with its card.
+    primary: txn_signed
+    joins:
+    - input: pan
+      how: left
+      'on':
+      - left: txn_signed.pan_id
+        right: pan_id
+    columns:
+    - {name: merchant_account, expr: txn_signed.merchant_account}
+    - {name: transaction_id, expr: txn_signed.transaction_id}
+    - {name: transaction_ts, expr: txn_signed.transaction_ts}
+    - {name: currency_code, expr: txn_signed.currency_code}
+    - {name: signed_amount, expr: txn_signed.signed_amount}
+    - {name: status, expr: txn_signed.status}
+    - {name: card_scheme, expr: pan.card_scheme}
+  - name: by_currency
+    type: pivot
+    description: Signed totals per currency, one column set per currency.
+    from: txn_card
+    group_by: [merchant_account]
+    pivot_column: currency_code
+    values: {EUR: eur, USD: usd, GBP: gbp}
+    measures:
+    - {name: amount, expr: SUM(signed_amount)}
+    - {name: transactions, expr: COUNT(*)}
+  - name: merchant_totals
+    type: aggregate
+    description: Totals per merchant, open transactions and the card schemes seen.
+    from: txn_card
+    group_by: [merchant_account]
+    measures:
+    - {name: transactions, expr: COUNT(*)}
+    - {name: total_signed_amount, expr: SUM(signed_amount)}
+    - {name: open_transactions, expr: COUNT(*), where: "status = :open_status"}
+    - {name: card_schemes, list_distinct: card_scheme}
+    - {name: last_transaction_ts, expr: MAX(transaction_ts)}
+  - name: profile
+    type: sql
+    description: The master row per merchant.
+    sql: |-
+      SELECT t.merchant_account, t.transactions, t.total_signed_amount, t.open_transactions, t.card_schemes,
+             t.last_transaction_ts, c.eur_amount, c.usd_amount, c.gbp_amount,
+             CAST(:business_date AS DATE) AS etl_business_date
+      FROM merchant_totals t
+      LEFT JOIN by_currency c ON c.merchant_account = t.merchant_account
+key:
+- merchant_account
+history: scd1
+load:
+  pattern: merge
+  change_detection: record_hash
+  when_no_rows: skip
+  publish: wap
+tests:
+  generated:
+  - key_unique
+  - key_not_null
+  - row_counts
+  business:
+  - name: open_not_more_than_all
+    rule: open_transactions <= transactions
+    description: Open transactions are a subset of all transactions.
+    status: active

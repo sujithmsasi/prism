@@ -1,5 +1,5 @@
 // Pure helpers for the model designer. Core validates and runs everything; these only edit the draft.
-import type { ModelInput, ModelMapping, ModelSpec, PickableInput } from "@/api";
+import type { ModelInput, ModelLoad, ModelMapping, ModelSpec, ModelStep, PickableInput, StepType } from "@/api";
 
 const RESERVED = new Set(["as", "by", "do", "if", "in", "is", "of", "on", "or", "to", "all", "and", "end", "for", "not", "set", "from", "join", "left", "case", "when", "with", "select", "where", "order", "group"]);
 
@@ -85,3 +85,124 @@ export function leftColumns(spec: ModelSpec, alias: string, columnsOf: (ref: str
 export function parseKey(text: string): string[] {
   return text.split(/[,\s]+/).map((s) => s.trim()).filter(Boolean);
 }
+
+// Multi-step models (D115) ------------------------------------------------------------------------
+
+export const STEP_TYPES: { type: StepType; label: string; hint: string }[] = [
+  { type: "latest_per_key", label: "Latest per key", hint: "Keep one row per key, first by an order" },
+  { type: "derive", label: "Derive", hint: "Add or replace columns, filter rows" },
+  { type: "join", label: "Join", hint: "Join steps or inputs on key pairs, optionally within a date range" },
+  { type: "pivot", label: "Pivot", hint: "One set of measures per listed value of a column" },
+  { type: "aggregate", label: "Aggregate", hint: "Group by columns with measures, conditional or listed" },
+  { type: "union", label: "Union", hint: "Stack steps with the same columns" },
+  { type: "sql", label: "SQL", hint: "Any single SELECT over inputs and earlier steps" },
+];
+
+export const stepLabel = (t: StepType) => STEP_TYPES.find((s) => s.type === t)?.label ?? t;
+
+/** Names a step at `index` can read: every input alias and every earlier step. */
+export function stepSources(spec: ModelSpec, index: number): string[] {
+  return [...spec.inputs.map((i) => i.alias), ...(spec.build.steps ?? []).slice(0, index).map((s) => s.name)];
+}
+
+/** What a step reads, by name (a SQL step: names that appear in its text). */
+export function stepReads(spec: ModelSpec, step: ModelStep): string[] {
+  const known = [...spec.inputs.map((i) => i.alias), ...(spec.build.steps ?? []).map((s) => s.name)];
+  switch (step.type) {
+    case "join":
+      return [step.primary ?? "", ...(step.joins ?? []).map((j) => j.input)].filter(Boolean);
+    case "union":
+      return step.inputs ?? [];
+    case "sql":
+      return known.filter((n) => n !== step.name && new RegExp(`\\b${n}\\b`).test(step.sql ?? ""));
+    default:
+      return step.from ? [step.from] : [];
+  }
+}
+
+function uniqueName(base: string, taken: string[]): string {
+  let name = base;
+  let n = 2;
+  while (taken.includes(name)) name = `${base}_${n++}`;
+  return name;
+}
+
+/** A new step of a type, reading the last step (or the first input), with a unique name. */
+export function newStep(spec: ModelSpec, type: StepType): ModelStep {
+  const steps = spec.build.steps ?? [];
+  const taken = [...steps.map((s) => s.name), ...spec.inputs.map((i) => i.alias)];
+  const last = steps.length ? steps[steps.length - 1].name : (spec.inputs[0]?.alias ?? "");
+  const name = uniqueName(type === "latest_per_key" ? "latest" : type, taken);
+  switch (type) {
+    case "latest_per_key":
+      return { name, type, from: last, partition_by: [...spec.key], order_by: [] };
+    case "derive":
+      return { name, type, from: last, columns: [{ name: "", expr: "" }] };
+    case "join": {
+      const other = [...spec.inputs.map((i) => i.alias), ...steps.map((s) => s.name)].find((n) => n !== last) ?? last;
+      return { name, type, primary: last, joins: [{ input: other, how: "left", on: [{ left: "", right: "" }] }] };
+    }
+    case "pivot":
+      return { name, type, from: last, group_by: [], pivot_column: "", values: { "": "" }, measures: [{ name: "", expr: "" }] };
+    case "aggregate":
+      return { name, type, from: last, group_by: [], measures: [{ name: "", expr: "COUNT(*)" }] };
+    case "union":
+      return { name, type, inputs: [last, last] };
+    default:
+      return { name, type, sql: `SELECT *\nFROM ${last}` };
+  }
+}
+
+/** Turn a mapping or SQL model into a multi-step model: its SQL becomes the first step (one way). */
+export function toSteps(spec: ModelSpec): ModelSpec {
+  if (spec.build.mode === "steps") return spec;
+  const sql = toSql(spec).build.sql?.trim() || `SELECT *\nFROM ${spec.inputs[0]?.alias ?? ""}`;
+  const name = uniqueName("result", spec.inputs.map((i) => i.alias));
+  return { ...spec, build: { mode: "steps", steps: [{ name, type: "sql", sql }], output: name, mapping: null, sql: null } };
+}
+
+export function addStep(spec: ModelSpec, step: ModelStep): ModelSpec {
+  const steps = [...(spec.build.steps ?? []), step];
+  return { ...spec, build: { ...spec.build, steps, output: step.name } };
+}
+
+export function updateStep(spec: ModelSpec, index: number, step: ModelStep): ModelSpec {
+  const steps = spec.build.steps ?? [];
+  const old = steps[index];
+  const rename = (n: string | undefined) => (old && n === old.name ? step.name : n);
+  const next = steps.map((s, i) => {
+    if (i === index) return step;
+    if (!old || old.name === step.name) return s;
+    return {
+      ...s,
+      from: rename(s.from),
+      primary: rename(s.primary),
+      inputs: s.inputs?.map((n) => rename(n) ?? n),
+      joins: s.joins?.map((j) => ({ ...j, input: rename(j.input) ?? j.input })),
+    };
+  });
+  const output = spec.build.output === old?.name ? step.name : spec.build.output;
+  return { ...spec, build: { ...spec.build, steps: next, output } };
+}
+
+export function removeStep(spec: ModelSpec, index: number): ModelSpec {
+  const steps = (spec.build.steps ?? []).filter((_, i) => i !== index);
+  const removed = spec.build.steps?.[index]?.name;
+  const output = spec.build.output === removed ? (steps[steps.length - 1]?.name ?? null) : spec.build.output;
+  return { ...spec, build: { ...spec.build, steps, output } };
+}
+
+/** Move a step up or down, never above a step it reads. Returns the spec unchanged when it cannot move. */
+export function moveStep(spec: ModelSpec, index: number, by: -1 | 1): ModelSpec {
+  const steps = [...(spec.build.steps ?? [])];
+  const j = index + by;
+  if (j < 0 || j >= steps.length) return spec;
+  const [a, b] = by === -1 ? [steps[j], steps[index]] : [steps[index], steps[j]];
+  if (stepReads(spec, b).includes(a.name)) return spec;
+  [steps[index], steps[j]] = [steps[j], steps[index]];
+  return { ...spec, build: { ...spec.build, steps } };
+}
+
+export const splitList = (text: string) => text.split(",").map((s) => s.trim()).filter(Boolean);
+
+export const DEFAULT_LOAD: ModelLoad = { pattern: "merge", change_detection: "record_hash", when_no_rows: "skip", delete_missing: false, publish: "wap" };

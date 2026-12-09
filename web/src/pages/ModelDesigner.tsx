@@ -22,6 +22,7 @@ import {
   Trash2,
   Wand2,
   Workflow,
+  ListOrdered,
   X,
   XCircle,
   SquareTerminal,
@@ -55,6 +56,9 @@ import { href } from "@/router";
 import { MODEL_STATUS } from "./ModelsPage";
 import { EngineBadge } from "./ObjectPage";
 import { addInput, emptySpec, leftColumns, parseKey, removeInput, toSql } from "./modelEdit";
+import { LoadForm, ParamsEditor, StepsBuilder } from "./ModelSteps";
+
+const TAB_OF: Record<ModelSpec["build"]["mode"], string> = { mapping: "visual", sql: "sql", steps: "steps" };
 
 const SOURCE_LABEL: Record<string, { label: string; tone: "good" | "warn" | "info" | "muted" }> = {
   datalake: { label: "datalake data", tone: "good" },
@@ -186,7 +190,7 @@ function VisualBuilder({ spec, setSpec, columnsOf, onSuggest, suggesting }: {
   const m = spec.build.mapping;
   if (spec.build.mode !== "mapping" || !m) {
     return (
-      <Callout tone="info" icon={<Code2 />} title="This model is written in SQL" action={
+      <Callout tone="info" icon={<Code2 />} title={spec.build.mode === "steps" ? "This model is built in steps" : "This model is written in SQL"} action={
         <Button size="sm" variant="outline" onClick={onSuggest} disabled={suggesting || !spec.inputs.length}>
           <Wand2 /> Start a visual mapping
         </Button>
@@ -337,8 +341,18 @@ function VisualBuilder({ spec, setSpec, columnsOf, onSuggest, suggesting }: {
 
 // Build: SQL ---------------------------------------------------------------------------------------
 
-function SqlEditor({ spec, setSpec, columnsOf }: { spec: ModelSpec; setSpec: (s: ModelSpec) => void; columnsOf: (ref: string) => string[] }) {
+function SqlEditor({ spec, setSpec, columnsOf, compiled }: { spec: ModelSpec; setSpec: (s: ModelSpec) => void; columnsOf: (ref: string) => string[]; compiled?: string }) {
   const sqlSpec = spec.build.mode === "sql" ? spec : null;
+  if (spec.build.mode === "steps") {
+    return (
+      <div className="space-y-2">
+        <Callout tone="info" icon={<Code2 />} title="Built in steps">
+          The steps compile to one query, each step a common table expression. Edit the steps in the Steps tab; a single step can be written as SQL there.
+        </Callout>
+        {compiled ? <SqlBlock sql={compiled} /> : <p className="text-xs text-muted-foreground">Verify the model to see its compiled SQL.</p>}
+      </div>
+    );
+  }
   return (
     <div className="grid gap-4 lg:grid-cols-[1fr_15rem]">
       <div className="space-y-2">
@@ -653,11 +667,12 @@ export function ModelDesigner({ domain, model }: { domain: string; model: string
   const [notes, setNotes] = useState<string[]>([]);
   const [modal, setModal] = useState<"data" | "sql" | "table" | null>(null);
   const [message, setMessage] = useState<{ tone: "good" | "bad"; text: string } | null>(null);
+  const [testValues, setTestValues] = useState<Record<string, string>>({});
 
   useEffect(() => {
     if (detail.data && !spec) {
       setSpecState(detail.data.spec);
-      setTab(detail.data.spec.build.mode === "sql" ? "sql" : "visual");
+      setTab(TAB_OF[detail.data.spec.build.mode]);
       setStep(WIZARD_STEPS.length - 1); // an existing model opens on its review
     }
   }, [detail.data, spec]);
@@ -693,7 +708,7 @@ export function ModelDesigner({ domain, model }: { domain: string; model: string
   };
 
   const runPreview = useMutation({
-    mutationFn: (s: ModelSpec) => api.previewModel(domain, s, chosenEngine, startLog("preview")),
+    mutationFn: (s: ModelSpec) => api.previewModel(domain, s, chosenEngine, startLog("preview"), testValues),
     onSuccess: (r, s) => {
       setPreview(r);
       setPreviewOf(JSON.stringify(s));
@@ -729,9 +744,9 @@ export function ModelDesigner({ domain, model }: { domain: string; model: string
     onError: (e) => setMessage({ tone: "bad", text: (e as Error).message }),
   });
   const run = useMutation({
-    mutationFn: () => api.runModel(domain, model, chosenEngine, startLog("model")),
+    mutationFn: () => api.runModel(domain, model, chosenEngine, startLog("model"), testValues.business_date),
     onSuccess: (r) => {
-      setMessage({ tone: r.status === "passed" ? "good" : "bad", text: r.message });
+      setMessage({ tone: r.status === "failed" ? "bad" : "good", text: r.message });
       refresh();
     },
     onError: (e) => setMessage({ tone: "bad", text: (e as Error).message }),
@@ -855,13 +870,17 @@ export function ModelDesigner({ domain, model }: { domain: string; model: string
             <TabsList>
               <TabsTrigger value="visual"><Workflow /> Visual</TabsTrigger>
               <TabsTrigger value="sql"><Code2 /> SQL</TabsTrigger>
+              <TabsTrigger value="steps"><ListOrdered /> Steps</TabsTrigger>
               <TabsTrigger value="agent"><Sparkles /> Ask the agent</TabsTrigger>
             </TabsList>
             <TabsContent value="visual" className="pt-4">
               <VisualBuilder spec={spec} setSpec={setSpec} columnsOf={columnsOf} onSuggest={() => suggest.mutate()} suggesting={suggest.isPending} />
             </TabsContent>
             <TabsContent value="sql" className="pt-4">
-              <SqlEditor spec={spec} setSpec={setSpec} columnsOf={columnsOf} />
+              <SqlEditor spec={spec} setSpec={setSpec} columnsOf={columnsOf} compiled={preview?.sql ?? detail.data?.sql} />
+            </TabsContent>
+            <TabsContent value="steps" className="pt-4">
+              <StepsBuilder spec={spec} setSpec={setSpec} preview={preview} onVerify={() => runPreview.mutate(spec)} verifying={runPreview.isPending} />
             </TabsContent>
             <TabsContent value="agent" className="pt-4">
               <AgentPanel
@@ -872,12 +891,15 @@ export function ModelDesigner({ domain, model }: { domain: string; model: string
                   setSpec(next);
                   setPreview(r.preview);
                   setPreviewOf(JSON.stringify(next));
-                  setTab(next.build.mode === "sql" ? "sql" : "visual");
+                  setTab(TAB_OF[next.build.mode]);
                 }}
               />
             </TabsContent>
           </Tabs>
           <ErrorState error={suggest.error} />
+          {(spec.build.mode === "steps" || (spec.params?.length ?? 0) > 0) && (
+            <div className="border-t pt-4"><ParamsEditor spec={spec} setSpec={setSpec} testValues={testValues} setTestValues={setTestValues} /></div>
+          )}
         </Step>
       )}
 
@@ -957,9 +979,10 @@ export function ModelDesigner({ domain, model }: { domain: string; model: string
           <div className="grid gap-3 md:grid-cols-4">
             <Summary label="Layer" value={<span className="capitalize">{spec.layer}</span>} />
             <Summary label="Inputs" value={spec.inputs.length} />
-            <Summary label="Built with" value={spec.build.mode === "sql" ? "SQL" : "Visual mapping"} />
+            <Summary label="Built with" value={spec.build.mode === "sql" ? "SQL" : spec.build.mode === "steps" ? `${spec.build.steps?.length ?? 0} steps` : "Visual mapping"} />
             <Summary label="Key" value={<Mono className="text-sm">{spec.key.join(", ") || "none"}</Mono>} />
           </div>
+          <LoadForm spec={spec} setSpec={setSpec} />
           <div className="space-y-2">
             <div className="flex items-center justify-between">
               <div className="text-sm font-medium">Target columns ({targets.length})</div>
@@ -1003,7 +1026,8 @@ export function ModelDesigner({ domain, model }: { domain: string; model: string
               <ul className="divide-y rounded-lg border text-sm">
                 {runs.slice(0, 5).map((r) => (
                   <li key={r.run_id} className="flex flex-wrap items-center gap-3 px-3 py-2">
-                    <Badge tone={r.status === "passed" ? "good" : "bad"}>{r.status}</Badge>
+                    <Badge tone={r.status === "passed" ? "good" : r.status === "skipped" ? "muted" : "bad"}>{r.status}</Badge>
+                    {r.audit && <Badge tone={r.audit.status === "passed" ? "info" : "bad"} title="Write, audit, publish">{r.audit.status === "passed" ? "audited" : "audit failed"}</Badge>}
                     <span className="min-w-0 flex-1">{r.message}</span>
                     <EngineBadge engine={r.engine ?? "local"} />
                     <span className="text-xs text-muted-foreground">{formatTime(r.finished)} · {r.spec_status}</span>
@@ -1049,7 +1073,7 @@ export function ModelDesigner({ domain, model }: { domain: string; model: string
       )}
       {modal === "table" && data.data && (
         <Modal title={`${data.data.table}: ${data.data.total} rows`} onClose={() => setModal(null)}>
-          <DataTable columns={data.data.columns} rows={data.data.rows} systemColumns={["key_hash", "created_ts", "updated_ts"]} />
+          <DataTable columns={data.data.columns} rows={data.data.rows} systemColumns={["key_hash", "record_hash", "created_ts", "updated_ts"]} />
         </Modal>
       )}
       {liveLog?.open && (

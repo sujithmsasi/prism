@@ -224,6 +224,7 @@ class ModelBody(BaseModel):
     spec: dict[str, Any]
     engine: str | None = None  # Verify on local (DuckDB, default) or spark (D66)
     log_id: str | None = None  # live log id, polled at /api/run-logs/{log_id}
+    params: dict[str, Any] | None = None  # test values for a model's parameters (D115)
 
 
 class RunGroupBody(BaseModel):
@@ -1097,7 +1098,8 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
 
     @app.post("/api/domains/{domain}/models/preview")
     def model_preview(domain: str, req: ModelBody) -> dict[str, Any]:
-        return model_call(modelling.preview, settings, domain, req.spec, engine=req.engine, log_id=req.log_id)
+        return model_call(modelling.preview, settings, domain, req.spec, engine=req.engine, log_id=req.log_id,
+                          params=req.params)
 
     @app.get("/api/domains/{domain}/models/{model}")
     def model_detail(domain: str, model: str) -> dict[str, Any]:
@@ -1116,8 +1118,10 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
         return {"detail": model_call(modelling.discard_draft, settings, domain, model)}
 
     @app.post("/api/domains/{domain}/models/{model}/run")
-    def model_run(domain: str, model: str, engine: str | None = None, log_id: str | None = None) -> dict[str, Any]:
-        return model_call(modelling.run_model, settings, domain, model, engine=engine, log_id=log_id)
+    def model_run(domain: str, model: str, engine: str | None = None, log_id: str | None = None,
+                  business_date: str | None = None) -> dict[str, Any]:
+        params = {"business_date": business_date} if business_date else None
+        return model_call(modelling.run_model, settings, domain, model, engine=engine, log_id=log_id, params=params)
 
     @app.get("/api/domains/{domain}/models/{model}/data")
     def model_data(domain: str, model: str, engine: str | None = None) -> dict[str, Any]:

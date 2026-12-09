@@ -8,9 +8,9 @@ columns) that compiles to SQL, or one SQL SELECT written by a person or drafted 
 from __future__ import annotations
 
 import re
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import ConfigDict, Field, field_validator, model_validator
 
 from prism.core.spec import _check_snake, _Model
 
@@ -22,6 +22,10 @@ class ModelInput(_Model):
     ref: str = Field(description="Object or model name in this domain")
     alias: str = Field(description="Table name of this input in the model's SQL")
     kind: Literal["object", "model"] = "object"
+    read: Literal["current", "history", "changes"] = Field(
+        "current", description="current: latest row per key; history: every version; changes: rows changed since "
+                               "the model last ran (Iceberg incremental read in LUMEN, D94)")
+    filter: str | None = Field(None, description="Optional SQL condition applied when the input is read")
 
     @field_validator("ref", "alias")
     @classmethod
@@ -70,10 +74,176 @@ class Mapping(_Model):
     columns: list[TargetColumn] = Field(min_length=1)
 
 
+# Multi-step models (D94, D115) -------------------------------------------------------------------
+
+class _Step(_Model):
+    """A named step of a multi-step model: its name is its view name in later steps."""
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True, serialize_by_alias=True)
+
+    name: str
+    description: str | None = None
+    when: str | None = Field(None, description="SQL condition over parameters; when false the step is empty")
+    checkpoint: bool = Field(False, description="LUMEN writes the step to a work table so a rerun can resume")
+    compute: Literal["spark", "athena"] = Field("spark", description="athena: runs in Athena first (D103)")
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, v: str) -> str:
+        return _check_snake(v, "step name")
+
+    def reads(self) -> list[str]:
+        raise NotImplementedError
+
+
+class ColumnExpr(_Model):
+    name: str
+    expr: str = Field(description="SQL expression")
+    description: str | None = None
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, v: str) -> str:
+        return _check_snake(v, "column name")
+
+
+class Measure(_Model):
+    """An aggregate output column: an aggregate expression, or the distinct values of a column as a sorted list."""
+
+    name: str
+    expr: str | None = Field(None, description="Aggregate SQL expression, for example SUM(amount)")
+    list_distinct: str | None = Field(None, description="Column whose distinct values are listed, sorted, comma separated")
+    where: str | None = Field(None, description="Only rows meeting this condition count (conditional aggregate)")
+    description: str | None = None
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, v: str) -> str:
+        return _check_snake(v, "measure name")
+
+    @model_validator(mode="after")
+    def _one(self) -> "Measure":
+        if bool((self.expr or "").strip()) == bool((self.list_distinct or "").strip()):
+            raise ValueError(f"measure {self.name!r} needs exactly one of expr or list_distinct")
+        return self
+
+
+class LatestPerKeyStep(_Step):
+    type: Literal["latest_per_key"]
+    source: str = Field(alias="from")
+    partition_by: list[str] = Field(min_length=1)
+    order_by: list[str] = Field(min_length=1, description="SQL order terms; the first row per key is kept")
+    filter: str | None = None
+
+    def reads(self) -> list[str]:
+        return [self.source]
+
+
+class DeriveStep(_Step):
+    type: Literal["derive"]
+    source: str = Field(alias="from")
+    columns: list[ColumnExpr] = Field(default_factory=list, description="Columns added, or replaced when the name exists")
+    drop: list[str] = Field(default_factory=list)
+    filters: list[str] = Field(default_factory=list)
+
+    def reads(self) -> list[str]:
+        return [self.source]
+
+
+class StepJoinKey(_Model):
+    left: str = Field(description="SQL expression over the steps or inputs already in the join")
+    right: str = Field(description="Column of the joined step or input, or an expression over it")
+
+
+class StepRange(_Model):
+    model_config = ConfigDict(extra="forbid", populate_by_name=True, serialize_by_alias=True)
+
+    column: str
+    start: str = Field(alias="from")
+    end: str = Field(alias="to")
+
+
+class StepJoin(_Model):
+    input: str
+    how: Literal["left", "inner"] = "left"
+    on: list[StepJoinKey] = Field(min_length=1)
+    within: StepRange | None = Field(None, description="Also join only where column is between from and to")
+
+
+class JoinStep(_Step):
+    type: Literal["join"]
+    primary: str
+    joins: list[StepJoin] = Field(min_length=1)
+    columns: list[ColumnExpr] = Field(default_factory=list, description="Output columns; empty keeps every column "
+                                                                         "of the primary and new ones of the joins")
+    filters: list[str] = Field(default_factory=list)
+
+    def reads(self) -> list[str]:
+        return [self.primary, *[j.input for j in self.joins]]
+
+
+class PivotStep(_Step):
+    type: Literal["pivot"]
+    source: str = Field(alias="from")
+    group_by: list[str] = Field(min_length=1)
+    pivot_column: str
+    values: dict[str, str] = Field(min_length=1, description="Value of pivot_column -> column prefix")
+    measures: list[Measure] = Field(min_length=1)
+
+    def reads(self) -> list[str]:
+        return [self.source]
+
+    @field_validator("values")
+    @classmethod
+    def _prefixes(cls, v: dict[str, str]) -> dict[str, str]:
+        for prefix in v.values():
+            _check_snake(prefix, "pivot column prefix")
+        if len(set(v.values())) != len(v):
+            raise ValueError("pivot column prefixes must be unique")
+        return v
+
+
+class AggregateStep(_Step):
+    type: Literal["aggregate"]
+    source: str = Field(alias="from")
+    group_by: list[str] = Field(default_factory=list)
+    measures: list[Measure] = Field(min_length=1)
+    filter: str | None = None
+
+    def reads(self) -> list[str]:
+        return [self.source]
+
+
+class UnionStep(_Step):
+    type: Literal["union"]
+    inputs: list[str] = Field(min_length=2, description="Steps or inputs with the same columns")
+    distinct: bool = False
+
+    def reads(self) -> list[str]:
+        return list(self.inputs)
+
+
+class SqlStep(_Step):
+    type: Literal["sql"]
+    sql: str
+
+    def reads(self) -> list[str]:
+        return []  # worked out from the SQL by the compiler
+
+
+Step = Annotated[
+    LatestPerKeyStep | DeriveStep | JoinStep | PivotStep | AggregateStep | UnionStep | SqlStep,
+    Field(discriminator="type"),
+]
+STEP_TYPES = ["latest_per_key", "derive", "join", "pivot", "aggregate", "union", "sql"]
+
+
 class Build(_Model):
-    mode: Literal["mapping", "sql"]
+    mode: Literal["mapping", "sql", "steps"]
     mapping: Mapping | None = None
     sql: str | None = None
+    steps: list[Step] = Field(default_factory=list)
+    output: str | None = Field(None, description="The step whose rows the model writes (steps mode)")
 
     @model_validator(mode="after")
     def _one(self) -> "Build":
@@ -81,7 +251,51 @@ class Build(_Model):
             raise ValueError("build.mapping is required when mode is mapping")
         if self.mode == "sql" and not (self.sql or "").strip():
             raise ValueError("build.sql is required when mode is sql")
+        if self.mode == "steps":
+            if not self.steps:
+                raise ValueError("a multi-step model needs at least one step")
+            names = [st.name for st in self.steps]
+            if len(set(names)) != len(names):
+                raise ValueError("step names must be unique")
+            if self.output is None:
+                self.output = names[-1]
+            if self.output not in names:
+                raise ValueError(f"build.output {self.output!r} is not a step")
         return self
+
+
+ParamType = Literal["string", "integer", "decimal", "date", "boolean"]
+BUILTIN_PARAMS = {"business_date": "date", "run_id": "string", "is_month_end": "boolean"}
+
+
+class ModelParam(_Model):
+    name: str
+    type: ParamType = "string"
+    default: str | int | float | bool | None = None
+    description: str | None = None
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, v: str) -> str:
+        _check_snake(v, "parameter name")
+        if v in BUILTIN_PARAMS:
+            raise ValueError(f"{v!r} is a built-in parameter")
+        return v
+
+
+class Load(_Model):
+    """How the output is written (D94). Absent: a full rebuild, as before."""
+
+    pattern: Literal["merge", "full", "append"] = "merge"
+    change_detection: Literal["record_hash", "none"] = "record_hash"
+    when_no_rows: Literal["skip", "succeed_empty", "fail"] = "skip"
+    delete_missing: bool = Field(False, description="merge: keys no longer produced are removed")
+    publish: Literal["wap", "direct"] = Field("wap", description="wap: write to a branch, audit, then publish")
+
+
+class TableOptions(_Model):
+    partition_by: list[str] = Field(default_factory=list)
+    options: dict[str, str] = Field(default_factory=dict)
 
 
 class ModelRule(_Model):
@@ -129,6 +343,9 @@ class ModelSpec(_Model):
     build: Build
     key: list[str] = Field(min_length=1)
     history: Literal["scd1"] = "scd1"
+    params: list[ModelParam] = Field(default_factory=list)
+    load: Load | None = None
+    table: TableOptions | None = None
     tests: ModelTests = Field(default_factory=ModelTests)
     columns: list[OutputColumn] = Field(default_factory=list, description="Target columns, filled from the build")
     agent: AgentNote | None = None
@@ -178,6 +395,18 @@ class ModelSpec(_Model):
         names = [r.name for r in self.tests.business]
         if len(set(names)) != len(names):
             raise ValueError("business rule names must be unique")
+        params = [p.name for p in self.params]
+        if len(set(params)) != len(params):
+            raise ValueError("parameter names must be unique")
+        if self.build.mode == "steps":
+            known = list(aliases)
+            for st in self.build.steps:
+                if st.name in aliases:
+                    raise ValueError(f"step {st.name!r} has the same name as an input alias")
+                for ref in st.reads():
+                    if ref not in known:
+                        raise ValueError(f"step {st.name!r} reads {ref!r}, which is not an input or an earlier step")
+                known.append(st.name)
         return self
 
     @property
