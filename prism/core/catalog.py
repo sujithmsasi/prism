@@ -320,11 +320,12 @@ RUNNABLE_CONNECTORS = {"file_csv", "jdbc", "cdc"}  # jdbc extracts to landing, t
 def runs_locally(spec: ObjectSpec) -> bool:
     """Whether Run now works for this object: files, JDBC and CDC objects, Salesforce objects copied by AppFlow,
     whose flow output is simulated locally (D112), and Salesforce Bulk API and REST API objects, whose records are
-    pulled from the org (D120)."""
-    from prism.core import appflow, salesforce_pull
+    pulled from the org (D120), and Salesforce Pub/Sub API objects, which listen to their channel for a short
+    window (D121)."""
+    from prism.core import appflow, salesforce_pubsub, salesforce_pull
 
     return (spec.source.connector in RUNNABLE_CONNECTORS or appflow.is_appflow(spec)
-            or salesforce_pull.is_pullable(spec))
+            or salesforce_pull.is_pullable(spec) or salesforce_pubsub.is_pubsub(spec))
 
 
 FAILED_STATUSES = {"stopped_tests_failed", "stopped_empty_file", "failed"}
@@ -715,10 +716,12 @@ def run_options(settings: Settings, spec: ObjectSpec) -> list[dict[str, str]]:
 
         return jdbc_source.run_options(settings, spec)
     if spec.source.connector == "salesforce":
-        from prism.core import appflow, salesforce_pull
+        from prism.core import appflow, salesforce_pubsub, salesforce_pull
 
         if salesforce_pull.is_pullable(spec):
             return salesforce_pull.run_options(settings, spec)
+        if salesforce_pubsub.is_pubsub(spec):
+            return salesforce_pubsub.run_options(settings, spec)
         return appflow.run_options(spec) if appflow.is_appflow(spec) else []
     if spec.source.connector not in RUNNABLE_CONNECTORS:
         return []
@@ -767,12 +770,12 @@ def run_object(settings: Settings, spec: ObjectSpec, *, sample: str | None = Non
 
     if not runs_locally(spec):
         raise NotRunnable(f"Run is not available yet for {spec.source.connector} objects; "
-                          "file_csv, jdbc, cdc and Salesforce Bulk API, REST API and AppFlow objects run in the "
-                          "prototype")
+                          "file_csv, jdbc, cdc and Salesforce objects run in the prototype")
     if spec.source.connector == "salesforce":
-        from prism.core import appflow, salesforce_pull
+        from prism.core import appflow, salesforce_pubsub, salesforce_pull
 
         allowed = (salesforce_pull.options(settings, spec) if salesforce_pull.is_pullable(spec)
+                   else salesforce_pubsub.options(settings, spec) if salesforce_pubsub.is_pubsub(spec)
                    else appflow.samples(spec))
         if sample not in (None, "landed") and sample not in allowed:
             raise NotFound(f"run option {sample!r} not found; use one of {sorted(allowed)}")
@@ -797,10 +800,12 @@ def _run_with(settings: Settings, spec: ObjectSpec, eng, *, sample: str | None, 
         return jdbc_source.run_extract(settings, spec, eng, full=sample == "extract_full", force=force,
                                        business_date=business_date)
     if spec.source.connector == "salesforce":
-        from prism.core import appflow, salesforce_pull
+        from prism.core import appflow, salesforce_pubsub, salesforce_pull
 
         if salesforce_pull.is_pullable(spec):
             return salesforce_pull.run(settings, spec, eng, sample=sample, force=force, business_date=business_date)
+        if salesforce_pubsub.is_pubsub(spec):
+            return salesforce_pubsub.run(settings, spec, eng, sample=sample, force=force, business_date=business_date)
         return appflow.run(settings, spec, eng, sample=sample, force=force, business_date=business_date)
     if sample is not None:
         files = [land_file(settings, spec, sample_file(settings, sample))]
@@ -1080,9 +1085,10 @@ def delete_object(settings: Settings, domain: str, obj: str) -> dict[str, Any]:
             Ledger(settings.warehouse).forget_object(obj, spec.table_name)
             RunControl(settings.warehouse).forget_object(object_key(spec))
             jdbc_source.forget_watermark(settings, spec.table_name)
-            from prism.core import salesforce_pull
+            from prism.core import salesforce_pubsub, salesforce_pull
 
             salesforce_pull.forget_watermark(settings, spec.table_name)
+            salesforce_pubsub.forget_replay(settings, spec.table_name)
         drafts = lifecycle.delete_store(settings, domain, obj)
         from prism.core import lumen_pins
 

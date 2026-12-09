@@ -169,6 +169,7 @@ class MockOrg:
         self._next: dict[str, int] = {}
         self._cursors: dict[str, list[dict[str, Any]]] = {}
         self._jobs: dict[str, dict[str, Any]] = {}
+        self._events: list[dict[str, Any]] = []  # change events (D121), oldest first
 
     # Login page (web server flow, D111) ----------------------------------------------------------------------
 
@@ -372,6 +373,7 @@ class MockOrg:
             row = self.records(sobject)[rid]
             row.update(values)
             self._stamp(row)
+            self._emit(sobject, "DELETE" if values.get("IsDeleted") else "UPDATE", rid, row)
 
     def touch(self, sobject: str, rid: str) -> None:
         """Save a record without changing a value: SystemModstamp moves, nothing else."""
@@ -383,6 +385,7 @@ class MockOrg:
             now = datetime.now(timezone.utc)
             rid = self._new(sobject, now, **values)
             self._stamp(self._records[sobject][rid], now)
+            self._emit(sobject, "CREATE", rid, self._records[sobject][rid])
             return rid
 
     def delete(self, sobject: str, rid: str) -> None:
@@ -420,6 +423,23 @@ class MockOrg:
                 self.touch(sobject, rid)
             return {"object": sobject, "changed": changed, "added": added, "deleted": deleted, "touched": touched,
                     "field": target}
+
+    # Change Data Capture (D121) ---------------------------------------------------------------------------------
+
+    def _emit(self, sobject: str, change_type: str, rid: str, row: dict[str, Any]) -> None:
+        """Record a change event, as Salesforce does for objects selected for Change Data Capture."""
+        if change_event_entity(sobject) not in CHANGE_EVENTS:
+            return
+        self._events.append({"replay": len(self._events) + 1, "entity": sobject, "type": change_type, "ids": [rid],
+                             "commit_ms": int(datetime.now(timezone.utc).timestamp() * 1000),
+                             "fields": {k: _rest(v) for k, v in row.items() if k != "Id"}})
+
+    def tip(self) -> bytes:
+        """The replay id of the newest change event (the point a LATEST subscription starts from)."""
+        return _replay(len(self._events))
+
+    def subscriber(self) -> "MockSubscriber":
+        return MockSubscriber(self)
 
     # SOQL --------------------------------------------------------------------------------------------------------
 
@@ -510,6 +530,40 @@ class MockOrg:
             return 200, buf.getvalue().encode(), {"sforce-locator": locator, "sforce-numberofrecords": str(len(page))}
         return 404, json.dumps([{"errorCode": "NOT_FOUND", "message": "The requested resource does not exist"}]
                                ).encode()
+
+
+def change_event_entity(sobject: str) -> str:
+    """Account -> AccountChangeEvent; Invoice__c -> Invoice__ChangeEvent."""
+    return sobject[:-3] + "__ChangeEvent" if sobject.endswith("__c") else sobject + "ChangeEvent"
+
+
+def _replay(n: int) -> bytes:
+    return n.to_bytes(8, "big")
+
+
+class MockSubscriber:
+    """A Pub/Sub subscriber on the demo org (D121): returns the change events after the replay id at once, without
+    waiting out the window. A LATEST subscription (no replay id) sees nothing, as nothing changes during the call."""
+
+    def __init__(self, org: MockOrg):
+        self.org = org
+        self.listens: list[tuple[str, bytes | None, float]] = []
+
+    def listen(self, topic: str, replay_id: bytes | None, seconds: float):
+        from prism.connectors.salesforce.pubsub import ListenResult, PubSubError, explain, from_payload
+
+        self.listens.append((topic, replay_id, seconds))
+        entity = topic.rsplit("/", 1)[-1]
+        if not topic.startswith("/data/") or entity not in CHANGE_EVENTS:
+            raise PubSubError(explain("NOT_FOUND", f"topic {topic} not found", topic))
+        sobject = next(n for n in OBJECTS if change_event_entity(n) == entity)
+        with self.org._lock:
+            after = int.from_bytes(replay_id, "big") if replay_id else len(self.org._events)
+            events = [from_payload(_replay(e["replay"]), {"ChangeEventHeader": {
+                          "entityName": e["entity"], "changeType": e["type"], "recordIds": e["ids"],
+                          "commitTimestamp": e["commit_ms"]}, **e["fields"]})
+                      for e in self.org._events if e["replay"] > after and e["entity"] == sobject]
+            return ListenResult(events, self.org.tip(), 0.0)
 
 
 SELECT = re.compile(r"^SELECT\s+(.+?)\s+FROM\s+(\w+)(?:\s+WHERE\s+(.+?))?(?:\s+ORDER\s+BY\s+(\w+)(?:\s+ASC)?)?$",

@@ -188,6 +188,9 @@ def test_full_extract_snapshot_closes_records_purged_in_the_org(crm):
     demo_org().purge("Account", rid)
     out = catalog.run_object(crm, spec)
     assert out[-1]["status"] == "succeeded"
+    assert out[-1]["rows"]["datalake_deleted"] == 1
+    stored = next(x for x in Ledger(crm.warehouse).runs() if x["batch_id"] == out[-1]["batch_id"])
+    assert stored["rows"]["datalake_deleted"] == 1  # the Runs tab shows the closed record too
     cur, _ = current(crm, spec)
     assert len(cur) == 24
 

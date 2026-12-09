@@ -21,7 +21,8 @@ dev = ["pytest>=8", "httpx>=0.27"]
 ai = ["anthropic>=2.14,<3"]                 # AI spec drafting with the Anthropic API (D29)
 ai-bedrock = ["anthropic[bedrock]>=2.14,<3"]  # the same, through Amazon Bedrock
 salesforce-jwt = []                         # now a core dependency (D111); kept so older install commands work
-aws = ["boto3>=1.35,<2"]                  # Import existing job reads AWS Glue jobs with your profile (D118)
+aws = ["boto3>=1.35,<2"]
+salesforce-pubsub = ["grpcio>=1.60", "protobuf>=4.25", "fastavro>=1.9"]  # local Pub/Sub listen window (D121)                  # Import existing job reads AWS Glue jobs with your profile (D118)
 spark = ["pyspark==4.1.4"]                  # the Spark engine (D64); exact pin, the Iceberg jar must match it (D88)
 
 [project.scripts]

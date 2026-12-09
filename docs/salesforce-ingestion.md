@@ -373,8 +373,32 @@ dated by `SystemModstamp`. The watermark (`warehouse/_prism/salesforce_watermark
 when every part loaded. A Bulk job that fails or runs past `salesforce.bulk_timeout_seconds` (900) stops the run
 and leaves the watermark where it was.
 
-Not built locally: D107's date-sliced first pull (a large object is read in one window), the control table rows,
-and Pub/Sub.
+Not built locally: D107's date-sliced first pull (a large object is read in one window) and the control table rows.
+Pub/Sub has its own local run (D121, below).
+
+## Listening to Pub/Sub locally (D121, built)
+
+Run now on a `pubsub_api` object listens to the object's change event channel for 2 or 5 minutes, so change data
+capture can be tried against a real org before LUMEN's subscriber exists.
+
+1. Install the optional libraries once: `pip install -e ".[salesforce-pubsub]"` (`grpcio`, `protobuf`, `fastavro`).
+2. In Salesforce Setup, open **Change Data Capture** and move the object (for example Account) to **Selected
+   Entities**. A Developer Edition org allows 5 selected entities.
+3. Import the object with the Pub/Sub API on the source system's Connection and objects tab, and publish it.
+4. Run now with **Pull the whole object with the REST API** once, for the initial load.
+5. Run now with **Listen for changes for 2 minutes**, and while it listens, edit, create or delete a record of that
+   object in Salesforce. When the window ends, the changes load: a new datalake version for each edited record, a
+   new record, a closed version for a deleted one.
+6. Listen again later: it starts after the last event loaded, so changes made in between are not missed (Salesforce
+   keeps events for 3 days).
+
+How a listen works: PRISM subscribes with the saved connection's access token (gRPC, `api.pubsub.salesforce.com`,
+port 7443, which must be open from the laptop). For each record Id the events name, the last change wins: created,
+updated and undeleted records are read again by Id through REST and loaded as one file; deleted records, and records
+the read no longer returns, are closed in the datalake. A gap overflow (too many changes for Salesforce to send one
+by one) logs a warning to pull the whole object. The replay id moves only after a successful load.
+
+On the demo org, **Change records in the demo org while listening** changes records and loads the events at once.
 
 ## What LUMEN needs
 

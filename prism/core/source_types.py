@@ -38,7 +38,8 @@ SOURCE_TYPES: list[dict[str, Any]] = [
           "hint": "REST query pages of up to 2,000 records: no job to wait for. Best for small objects."},
          {"id": "appflow", "label": "AppFlow", "runs": True,
           "hint": "PRISM generates an Amazon AppFlow flow that copies the object to landing, then loads it."},
-         {"id": "pubsub_api", "label": "Pub/Sub API", "hint": "Change events streamed from an event channel."},
+         {"id": "pubsub_api", "label": "Pub/Sub API", "runs": True,
+          "hint": "Change events from the object's channel; locally, Run now listens for a few minutes."},
      ]},
 ]
 
