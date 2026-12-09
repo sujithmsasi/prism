@@ -70,7 +70,9 @@ github:                                  # Publish to domain repo (D86); reposit
 #   routing:
 #     - {match: {connector: cdc}, adapter: lambda_glue_split}   # the default: Lambda staging, Glue datalake when heavy (D97)
 #     - {match: {connector: jdbc}, adapter: glue_spark}
-#   default: glue_spark
+#     - {match: {connector: salesforce, api: appflow}, adapter: appflow}            # D112
+#     - {match: {connector: salesforce, api: bulk_api}, adapter: salesforce_bulk}   # D107; no template yet
+#   default: glue_spark                  # Salesforce AppFlow and Bulk API objects never fall to it (D114)
 #   adapter_since: {lambda_glue_split: "0.3.0"}  # first LUMEN release that runs it; older jobs skip the rule (D97)
 #   split:                               # lambda_glue_split limits (D97); on_lambda_when defaults to size_classes.small
 #     datalake_on_lambda: {max_input_mb: 256, max_rows_in: 2000000, max_target_rows: 5000000}
