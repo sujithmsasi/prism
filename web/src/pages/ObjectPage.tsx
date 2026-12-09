@@ -585,18 +585,7 @@ function SpecTab({ spec, yaml, versions }: { spec: ObjectSpec; yaml: string; ver
                 ))}
               </div>
               {spec.key_description && <p className="text-xs text-muted-foreground">{spec.key_description}</p>}
-              <div className="flex gap-2">
-                <Badge tone="outline">Datalake {(spec.datalake?.history ?? "scd2") === "scd2" ? "SCD2" : "append only"}</Badge>
-                {spec.base.enabled === true ? (
-                  <>
-                    <Badge tone="outline">Base {spec.base.history.toUpperCase()}</Badge>
-                    <Badge tone="outline">Dedupe {humanize(spec.base.dedupe)}</Badge>
-                  </>
-                ) : (
-                  <Badge tone="outline">No 1:1 base table</Badge>
-                )}
-                <Badge tone="outline">Schema change {humanize(spec.schema_change)}</Badge>
-              </div>
+              <KeyAndBaseBadges spec={spec} />
             </CardContent>
           </Card>
           <Card>
@@ -998,5 +987,23 @@ export function DataTab({ domain, object }: { domain: string; object: string }) 
         )}
       </CardContent>
     </Card>
+  );
+}
+
+/** The datalake, base and schema change settings under the key. They wrap, so long values stay inside the card. */
+export function KeyAndBaseBadges({ spec }: { spec: ObjectSpec }) {
+  return (
+    <div className="flex gap-2" data-testid="key-base-badges">
+      <Badge tone="outline">Datalake {(spec.datalake?.history ?? "scd2") === "scd2" ? "SCD2" : "append only"}</Badge>
+      {spec.base.enabled === true ? (
+        <>
+          <Badge tone="outline">Base {spec.base.history.toUpperCase()}</Badge>
+          <Badge tone="outline">Dedupe {humanize(spec.base.dedupe)}</Badge>
+        </>
+      ) : (
+        <Badge tone="outline">No 1:1 base table</Badge>
+      )}
+      <Badge tone="outline">Schema change {humanize(spec.schema_change)}</Badge>
+    </div>
   );
 }
