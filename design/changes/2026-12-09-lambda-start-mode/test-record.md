@@ -59,3 +59,9 @@ GitHub token env vars unset so the preview made no GitHub call. The domain was l
   gitleaks and their own `.scrub-patterns`, before copying the repo out (`make scrub`).
 - The template deployed in a real AWS account (EventBridge rule firing on a landed file, SNS alert on a failure)
   is outside this spec's lines and was not run -> platform engineer, in the first preprod deployment.
+
+## After review and the AppFlow merge (75a2cf7)
+- The decision is renumbered D113 (D112 is AppFlow ingestion) and the alert check is `PRISM-DEPLOY-03` (AppFlow's landing bucket check holds `PRISM-DEPLOY-02`).
+- A D97 job config with `file_arrival` and no `start` keeps its rule when re-rendered and still needs an alert topic: `test_a_d97_job_config_without_start_still_starts_on_file_arrival` (failed before the fix, passes after).
+- An AppFlow load, started by a finished flow run, gets the alert topic: `test_a_flow_run_started_load_sends_failures_to_the_alert_topic`.
+- `python scripts/verify.py` at 75a2cf7: python tests 819 passed, 19 skipped; web build PASS; web tests 178 passed; RESULT: PASS (3 not observed: gitleaks, `.scrub-patterns`, skipped Spark/boto3/anthropic tests).
