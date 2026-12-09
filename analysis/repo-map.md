@@ -51,8 +51,9 @@ Local state, all gitignored: `landing/`, `warehouse/` (Iceberg tables, SQLite ca
    on the system method (`system_methods`, `catalog.cdc_tool`); flow 2 applies inserts, updates and deletes.
 5. **Models** (D50 to D54, D94). `ModelsPage.tsx`, `ModelDesigner.tsx` -> `model_spec`, `modelling` (preview and
    run on DuckDB, or Spark), `model_agent` with `model_skills/`; `sample_data` seeds rows when an input has none.
-6. **Publish to domain repo** (D86, D87, D90, D96). Object page -> `domain_publish.preview` and
-   `open_pull_request` -> `job_bundle` renders spec, job config pinned to LUMEN (`lumen_pins`), CloudFormation,
+6. **Publish to domain repo** (D86, D87, D90, D96, D112). Object page -> `domain_publish.preview` and
+   `open_pull_request` -> `job_bundle` renders spec, job config pinned to LUMEN (`lumen_pins`), how a Lambda
+   staging job starts (`job_start`: orchestrator by default, or file arrival with SNS alerts), CloudFormation,
    CodePipeline files and the PR check (`domain_repo_files/prism_check.py`) -> `github_client` writes a branch and
    PR. Repo links live on the domain (`repo_link`, `domain_repos`). PRISM never deploys; IRIS gates releases.
 7. **Run groups** (D80, D91, D92). `RunGroupEditor.tsx` -> `run_group_spec`, `run_groups.run_group` runs members
@@ -77,7 +78,7 @@ Core (`prism/core/`):
   `run_group_spec`.
 - Models: `model_spec`, `modelling`, `model_agent`, `sample_data`.
 - Publish: `domain_publish`, `job_bundle`, `github_client`, `domain_repos`, `repo_link`, `lumen_pins`,
-  `domain_repo_files/prism_check.py` (copied into domain repos).
+  `job_start`, `domain_repo_files/prism_check.py` (copied into domain repos).
 - Assistant and data: `assistant`, `query`.
 - Platform: `settings_store`, `aws_profiles`, `auth`, `app_log`, `secret_store` (connection secrets encrypted at
   rest, key outside the repo, D111).
