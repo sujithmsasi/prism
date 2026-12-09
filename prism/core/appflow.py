@@ -599,7 +599,7 @@ def apply_keys(settings: Settings, spec: ObjectSpec, path: Path, engine, *, now:
 
             closed = close_missing_keys(engine, spec, keys, now, business_date)
             result.status, result.message = SUCCEEDED, f"keys snapshot: {closed} record(s) deleted for good closed"
-            result.rows = {"file": len(rows), "datalake_deleted": closed}
+            result.rows = {"file": len(rows), "datalake": closed, "datalake_deleted": closed}
     result.finished = datetime.now(timezone.utc).isoformat()
     log(f"{path.name}: {result.status.replace('_', ' ')}: {result.message}",
         "info" if result.status in (SUCCEEDED, SKIPPED) else "warn")

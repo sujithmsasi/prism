@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  AlertTriangle,
   CheckCircle2,
   CircleDashed,
   CloudUpload,
@@ -387,7 +388,12 @@ export function PublishDialog({
               </dl>
 
               {p.warnings.map((w) => (
-                <Callout key={w} tone="warn" icon={<XCircle />} title={group ? "Check before publishing" : "Cannot publish with this engine"}>
+                <Callout
+                  key={w}
+                  tone="warn"
+                  icon={p.publishable ? <AlertTriangle /> : <XCircle />}
+                  title={group || p.publishable ? "Check before publishing" : "Cannot publish with this engine"}
+                >
                   {w}
                 </Callout>
               ))}

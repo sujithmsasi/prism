@@ -393,7 +393,7 @@ export function SalesforceObjectsCard({ domain, system }: { domain: string; syst
                 </option>
               ))}
             </NativeSelect>
-            <NativeSelect className="w-48" value={apiChoice} onChange={(e) => pickApi(e.target.value)} aria-label="Import with">
+            <NativeSelect className="w-52" value={apiChoice} onChange={(e) => pickApi(e.target.value)} aria-label="Import with">
               <option value="bulk_api">Import with Bulk API</option>
               <option value="pubsub_api">Import with Pub/Sub API</option>
               <option value="appflow">Import with AppFlow</option>

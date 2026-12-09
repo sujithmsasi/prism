@@ -371,7 +371,9 @@ export function SpecEditor({ domain, object, event }: Props) {
                   : draft.source.connector === "kafka"
                     ? "The topic this object reads; the brokers are set on the source system. Run is not available yet."
                     : draft.source.connector === "salesforce"
-                      ? "The Salesforce object and the API that reads it; the connection is set on the source system. Run is not available yet."
+                      ? draft.source.api === "appflow"
+                        ? "The Salesforce object and the AppFlow flow that copies it to landing; the connection is set on the source system."
+                        : "The Salesforce object and the API that reads it; the connection is set on the source system. Run is not available yet."
                       : "Where files land and which ones belong to this object."
             }
           >
