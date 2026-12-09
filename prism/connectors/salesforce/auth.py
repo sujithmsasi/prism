@@ -286,7 +286,9 @@ def explain(error: str, description: str, flow: str) -> str:
         text += "the org's My Domain URL"
     elif flow == "refresh_token" and error == "invalid_grant":
         text += (". The refresh token was revoked or expired: sign in again. Set the app's refresh token policy to "
-                 "'valid until revoked' so it does not lapse after an idle period")
+                 "'valid until revoked' so it does not lapse after an idle period. A user keeps at most 5 sign-ins "
+                 "per app, so a sixth (another machine or tool) revokes the oldest; with refresh token rotation on, "
+                 "only the newest token works and another copy of this connection stops")
     elif flow == "jwt_bearer" and error == "invalid_grant":
         text += (". Check that the certificate on the app matches the private key, the user is pre-authorized for "
                  "the app (admin approved), and the audience is login or test to match the org")
