@@ -24,8 +24,8 @@ import urllib.parse
 import urllib.request
 from typing import Any, Protocol
 
-from prism.connectors.salesforce.auth import Credentials, SalesforceAuthError, Token, explain, parse_token, \
-    token_request
+from prism.connectors.salesforce.auth import Credentials, SalesforceAuthError, Token, code_request, explain, \
+    parse_token, token_request
 
 _log = logging.getLogger("prism.salesforce")
 USER_AGENT = "prism-salesforce-connector"
@@ -94,6 +94,63 @@ def _rest_error(body: bytes) -> tuple[str, str]:
         return str(data.get("error") or data.get("errorCode") or ""), str(
             data.get("error_description") or data.get("message") or "")
     return "", ""
+
+
+def exchange_code(instance_url: str, client_id: str, code: str, redirect_uri: str, code_verifier: str, *,
+                  client_secret: str = "", transport: Transport | None = None, timeout: float = 30.0
+                  ) -> dict[str, str]:
+    """Finish Sign in with Salesforce (D111): trade the one-time code for tokens.
+
+    Returns instance_url (the org's own My Domain URL, which can differ from the login URL typed), refresh_token
+    and username (from the identity URL, blank when it cannot be read). The access token is used once here and
+    not returned; the refresh token is the credential PRISM keeps.
+    """
+    from prism.core import app_log
+
+    if transport is None:
+        transport = transport_for(Credentials(flow="refresh_token", instance_url=instance_url))
+    url, form = code_request(instance_url, client_id, code, redirect_uri, code_verifier, client_secret)
+    headers = {"Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json",
+               "User-Agent": USER_AGENT}
+    status, raw = transport.request("POST", url, headers, urllib.parse.urlencode(form).encode("ascii"), timeout)
+    if status != 200:
+        error, description = _rest_error(raw)
+        _log.warning("Salesforce sign-in (authorization_code) -> %s: %s", status, error or status)
+        raise SalesforceAuthError(explain(error or str(status), description, "refresh_token"))
+    body = json.loads(raw)
+    token = parse_token(body, "refresh_token")
+    app_log.register_secret(token.access_token)
+    refresh = str(body.get("refresh_token") or "")
+    if not refresh:
+        raise SalesforceAuthError(
+            "Salesforce signed you in but sent no refresh token. In the external client app's OAuth settings, add "
+            "the scope 'Perform requests at any time (refresh_token, offline_access)' and sign in again.")
+    app_log.register_secret(refresh)
+    username = ""
+    identity = str(body.get("id") or "")
+    if identity and not _same_org_host(identity, instance_url, token.instance_url):
+        identity = ""  # never send the access token to a host the org did not name
+    if identity:
+        try:
+            st, raw_id = transport.request("GET", identity, {"Authorization": f"Bearer {token.access_token}",
+                                                             "Accept": "application/json",
+                                                             "User-Agent": USER_AGENT}, None, timeout)
+            if st == 200:
+                username = str(json.loads(raw_id).get("username") or "")
+        except (SalesforceError, OSError, ValueError):
+            username = ""
+    _log.info("Salesforce sign-in (authorization_code) -> 200")
+    return {"instance_url": token.instance_url, "refresh_token": refresh, "username": username}
+
+
+def _same_org_host(url: str, *instances: str) -> bool:
+    """The identity URL is on the org's own host or a Salesforce login host, over https (or the demo org)."""
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme == "mock":
+        return any(i.startswith("mock://") for i in instances)
+    hosts = {urllib.parse.urlparse(i).hostname for i in instances}
+    host = parsed.hostname or ""
+    return parsed.scheme == "https" and (host in hosts or host.endswith(".salesforce.com"))
 
 
 class SalesforceSession:

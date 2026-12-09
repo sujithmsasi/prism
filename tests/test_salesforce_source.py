@@ -11,7 +11,8 @@ from prism.api.app import create_app
 from prism.connectors.salesforce import Credentials, SalesforceAuthError, SalesforceSession, forget_tokens
 from prism.connectors.salesforce import auth as sf_auth
 from prism.connectors.salesforce.mock_org import MockOrg
-from prism.core import catalog, domains as domain_ops, job_bundle, local_systems, salesforce_source, source_types
+from prism.core import catalog, domains as domain_ops, job_bundle, local_systems, salesforce_source, secret_store, \
+    source_types
 from prism.core.spec import SalesforceSource
 
 D = "finance_accounting"
@@ -105,24 +106,24 @@ def test_jwt_assertion_is_signed_for_the_right_audience(tmp_path):
     assert session.describe_global()
 
 
-def test_jwt_without_the_optional_extra_says_how_to_install_it(monkeypatch):
+def test_jwt_without_cryptography_says_how_to_install_it(monkeypatch):
     import sys
 
     for name in [m for m in sys.modules if m == "cryptography" or m.startswith("cryptography.")] + ["cryptography"]:
         monkeypatch.setitem(sys.modules, name, None)  # import fails as if the extra were not installed
     creds = Credentials(flow="jwt_bearer", instance_url="mock://demo-org", client_id="c", username="u",
                         private_key="pem")
-    with pytest.raises(SalesforceAuthError, match=r'pip install -e "\.\[salesforce-jwt\]"'):
+    with pytest.raises(SalesforceAuthError, match=r"reinstall PRISM \(pip install -e \.\)"):
         sf_auth.jwt_assertion(creds)
 
 
-def test_the_extra_is_declared_in_pyproject():
+def test_cryptography_is_a_core_dependency():
     import tomllib
     from pathlib import Path
 
     data = tomllib.loads((Path(__file__).resolve().parents[1] / "pyproject.toml").read_text(encoding="utf-8"))
-    assert data["project"]["optional-dependencies"]["salesforce-jwt"] == ["cryptography>=42"]
-    assert not any(d.startswith("cryptography") for d in data["project"]["dependencies"])
+    assert "cryptography>=42" in data["project"]["dependencies"]  # encrypts stored secrets (D111)
+    assert data["project"]["optional-dependencies"]["salesforce-jwt"] == []  # old install commands still work
 
 
 # Sign-in, refresh and errors ---------------------------------------------------------------------------------------
@@ -184,12 +185,14 @@ def test_secrets_and_tokens_stay_out_of_the_log(caplog):
 
 # Connection on the source system --------------------------------------------------------------------------------
 
-def test_demo_connection_goes_to_env_as_json_never_to_the_spec(crm):
+def test_demo_connection_is_stored_encrypted_as_json_never_in_the_spec_or_env(crm):
     view = salesforce_source.connection_view(crm, D, "crm")
     assert view["configured"] and view["is_demo"] and view["connection_ref"] == REF
     assert "demo-consumer-secret" not in json.dumps(view)
-    saved = json.loads(local_systems.env_file_value(crm, REF))
+    assert view["source"] == "store" and local_systems.env_file_value(crm, REF) is None
+    saved = json.loads(secret_store.get(crm, REF))
     assert saved["flow"] == "client_credentials" and saved["client_secret"] == "demo-consumer-secret"
+    assert b"demo-consumer" not in secret_store.db_path(crm).read_bytes()  # encrypted at rest
     system = (crm.warehouse / "_prism" / "systems" / f"{D}.yaml").read_text()
     assert "demo-consumer" not in system and REF in system
 
@@ -197,14 +200,14 @@ def test_demo_connection_goes_to_env_as_json_never_to_the_spec(crm):
 def test_saving_again_keeps_blank_secrets_and_drops_what_the_new_flow_does_not_use(crm):
     salesforce_source.save_connection(crm, D, "crm", {"flow": "client_credentials", "client_id": "",
                                                       "client_secret": "", "api_version": "67.0"})
-    saved = json.loads(local_systems.env_file_value(crm, REF))
+    saved = json.loads(secret_store.get(crm, REF))
     assert saved["client_secret"] == "demo-consumer-secret" and saved["api_version"] == "67.0"
     salesforce_source.save_connection(crm, D, "crm", {"flow": "refresh_token", "refresh_token": "5Aep-refresh"})
-    saved = json.loads(local_systems.env_file_value(crm, REF))
+    saved = json.loads(secret_store.get(crm, REF))
     assert saved["flow"] == "refresh_token" and saved["refresh_token"] == "5Aep-refresh"
     assert saved["client_secret"] == "demo-consumer-secret"  # optional for refresh_token, kept
     salesforce_source.save_connection(crm, D, "crm", {"flow": "password", "username": "u", "password": "p"})
-    saved = json.loads(local_systems.env_file_value(crm, REF))
+    saved = json.loads(secret_store.get(crm, REF))
     assert "refresh_token" not in saved
     assert "retires" in salesforce_source.connection_view(crm, D, "crm")["warning"]
 

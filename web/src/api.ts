@@ -598,6 +598,28 @@ export interface SalesforceFlow {
   needs: string[];
   hint: string;
   retires?: string;
+  sign_in?: boolean;
+}
+
+/** Sign in with Salesforce (D111): whether config has the app's consumer key, and the callback URL to put on it. */
+export interface SalesforceSignInSetup {
+  configured: boolean;
+  client_id: string;
+  callback_url: string;
+  scope: string;
+}
+
+export interface SalesforceSignInStart {
+  state: string;
+  authorize_url: string;
+  callback_url: string;
+  expires_in: number;
+}
+
+export interface SalesforceSignInStatus {
+  status: "pending" | "done" | "failed" | "unknown";
+  message: string | null;
+  username?: string | null;
 }
 
 /** A Salesforce method's connection, without any secret: only whether each one is set (D110). */
@@ -605,7 +627,7 @@ export interface SalesforceConnection {
   system: string;
   connection_ref: string;
   configured: boolean;
-  source: ".env" | "env" | null;
+  source: "store" | ".env" | "env" | null;
   error: string | null;
   is_demo: boolean;
   details: {
@@ -623,6 +645,7 @@ export interface SalesforceConnection {
   flows: SalesforceFlow[];
   api_version: string;
   demo_url: string;
+  key_location?: string;
 }
 
 /** What the Salesforce connection form sends; a blank secret keeps the saved one. */
@@ -1471,6 +1494,11 @@ export const api = {
     request<{ system: string; instance_url: string; api_version: string; is_demo: boolean; objects: SalesforceObject[] }>(
       `${sys(d, s)}/salesforce/objects`,
     ),
+  salesforceSignInSetup: (d: string, s: string) => request<SalesforceSignInSetup>(`${sys(d, s)}/salesforce/sign-in`),
+  startSalesforceSignIn: (d: string, s: string, body: { instance_url: string; client_id?: string; client_secret?: string }) =>
+    request<SalesforceSignInStart>(`${sys(d, s)}/salesforce/sign-in`, { method: "POST", body: JSON.stringify(body) }),
+  salesforceSignInStatus: (state: string) =>
+    request<SalesforceSignInStatus>(`/api/salesforce/oauth/status/${encodeURIComponent(state)}`),
   importSalesforceObjects: (d: string, s: string, objects: { name: string; api: string }[], opts: { publish?: boolean }) =>
     request<{ results: SalesforceImportResult[] }>(`${sys(d, s)}/salesforce/import`, {
       method: "POST",

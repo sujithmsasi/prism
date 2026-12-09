@@ -13,13 +13,14 @@ dependencies = [
   "uvicorn>=0.30,<1",
   "duckdb>=1.1",                         # local engine for model SQL (D51)
   "sqlglot>=25",                         # formats model SQL so people can read it (D54)
+  "cryptography>=42",                    # encrypts stored connection secrets (D111); signs Salesforce JWTs (D110)
 ]
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "httpx>=0.27"]
 ai = ["anthropic>=2.14,<3"]                 # AI spec drafting with the Anthropic API (D29)
 ai-bedrock = ["anthropic[bedrock]>=2.14,<3"]  # the same, through Amazon Bedrock
-salesforce-jwt = ["cryptography>=42"]       # Salesforce JWT bearer sign-in only: signs the assertion (D110)
+salesforce-jwt = []                         # now a core dependency (D111); kept so older install commands work
 spark = ["pyspark==4.1.4"]                  # the Spark engine (D64); exact pin, the Iceberg jar must match it (D88)
 
 [project.scripts]
