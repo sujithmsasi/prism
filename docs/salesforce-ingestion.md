@@ -343,12 +343,45 @@ PRISM never writes to AWS: it opens pull requests to domain repositories, and ev
 
 This part is a design until the connections stack and IRIS's step are built.
 
+## Pulling records locally (D120, built)
+
+Run now on a `bulk_api` or `rest_api` object reads the org itself, with the source system's saved connection, so a
+spec can be checked against real records before it is published. LUMEN does the same in AWS once its Bulk steps
+ship; nothing here calls AWS.
+
+| | Bulk API 2.0 (`bulk_api`) | REST API (`rest_api`, new) |
+|---|---|---|
+| Read | a query job (`queryAll` for `deletes: query_all`), polled until `JobComplete`, CSV read through `Sforce-Locator`, job deleted | `/query` (or `/queryAll`) pages of up to 2,000 records through `nextRecordsUrl` |
+| Suits | large objects (one job, parallel inside Salesforce) | small objects (no job to wait for) |
+| Cannot read | compound and base64 fields (drafts leave them out) | the same fields are left out, so the files match |
+
+Run options:
+
+- **Pull changes** (default): `<watermark field> > last window_end - 10 minutes AND <watermark field> <= window_end`.
+  The first pull reads the whole object up to window_end.
+- **Pull the whole object**: ignores the watermark; Reprocess does the same. Records that did not change add no
+  version, because the record hash leaves out `SystemModstamp` and `LastModifiedDate`.
+- **Compare Ids for deleted records** (`deletes: key_compare`): reads every Id and closes current datalake versions
+  whose Id is gone, refused when that would close more than 5% of them.
+- **Change records in the demo org, then pull** (demo org only): three changed, two added, one deleted, one saved
+  without a change.
+
+Records land under `landing/salesforce/<domain>/<system>/<object>/load_date=<date>/` as CSV parts
+(`salesforce.part_rows`, 50,000), written in Bulk API 2.0's formats for both APIs (null empty, `true`/`false`,
+datetimes ending in `Z`). Each part loads through the normal pipeline: staging, tests, datalake with SCD2 versions
+dated by `SystemModstamp`. The watermark (`warehouse/_prism/salesforce_watermarks.json`) moves to window_end only
+when every part loaded. A Bulk job that fails or runs past `salesforce.bulk_timeout_seconds` (900) stops the run
+and leaves the watermark where it was.
+
+Not built locally: D107's date-sliced first pull (a large object is read in one window), the control table rows,
+and Pub/Sub.
+
 ## What LUMEN needs
 
 A short list for LUMEN's own project:
 
 1. A `salesforce` connector: OAuth from the secret named by `connection.ref`, describe, REST `COUNT()` and `Id IN` queries, Bulk API 2.0 query jobs (`query` and `queryAll`), result paging by locator into gzip CSV parts with a manifest.
-2. The `salesforce_bulk` adapter: the `submit`, `poll_download` and `load` steps in the Lambda image, the window rules, sliced initial loads, `key_compare` with its guard, and the control table rows with conditional writes.
+2. The `salesforce_bulk` adapter: the `submit`, `poll_download` and `load` steps in the Lambda image, the window rules, sliced initial loads, `key_compare` with its guard, and the control table rows with conditional writes. A `salesforce_rest` adapter (D120) reads small objects with REST query pages on the same windows, either as its own step or as a mode of the Bulk step; PRISM's local pull (`prism/core/salesforce_pull.py`) shows the window, file and value rules both should follow.
 3. A `cdc/salesforce` reader and the partial-image apply (changed and nulled fields onto the current version, gap refetch, overflow reconcile, ordering by commit time and sequence).
 4. A subscriber image for ECS Fargate (Pub/Sub API gRPC client, Avro decoding, file flush, replay checkpoint, keepalive checkpoint, lease, metrics), and the nightly reconcile. The subscriber needs new LUMEN dependencies (a gRPC client, an Avro library, and an HTTP client for OAuth and REST); they are pending approval in LUMEN.
 5. Metrics for the alerts (files written, last commit time applied, checkpoint age, window age, step durations, reconcile corrections), with names PRISM can render alarms on.
