@@ -428,6 +428,38 @@ def check_landing_bucket(ev: Evidence, repo: Path, path: Path, params: dict, app
            expected="an S3 bucket name", actual=value, reason=reason)
 
 
+def _starts_on_file_arrival(trigger: dict) -> bool:
+    """An event, not the orchestrator, starts the job (D113): `start: file_arrival`; a D97 job config, which has no
+    `start` but carries `file_arrival`; or an AppFlow job, whose finished flow run starts the load (D112)."""
+    start = trigger.get("start")
+    return start == "file_arrival" if start else bool(trigger.get("file_arrival") or trigger.get("appflow_run"))
+
+
+def check_alert_topic(ev: Evidence, repo: Path, path: Path, params: dict, jobs: list[tuple[Path, dict]]) -> None:
+    """AlertTopicArn (D113): a job that starts when a file lands has no orchestrator watching it, so once
+    LandingBucket switches its file-arrival rule on, its failures must go to an alert topic."""
+    rel = path.relative_to(repo).as_posix()
+    subject = {"parameters_file": rel}
+    name, criterion = "alert_topic", "Jobs that start when a file lands send their failures to AlertTopicArn"
+    watched = [f"{j.get('system')}/{j.get('object')}" for _, j in jobs
+               if _starts_on_file_arrival(((j.get("split") or {}).get("trigger") or {}))]
+    if not watched or not params.get("LandingBucket"):
+        ev.add(subject, "PRISM-DEPLOY-03", name, criterion, "not_applicable",
+               reason="no job starts on file arrival here" if not watched else
+               "LandingBucket is empty, so no file-arrival rule is deployed")
+        return
+    topic = params.get("AlertTopicArn")
+    reason = None
+    if not topic:
+        reason = (f"{', '.join(watched)} start when a file lands and LandingBucket is set in {rel}, but AlertTopicArn "
+                  "is empty, so a failed run would reach nobody. Set AlertTopicArn to the operations team's SNS "
+                  "topic, or switch the object back to orchestrator start in PRISM")
+    elif not re.match(r"^arn:aws[a-z-]*:sns:[a-z0-9-]+:[0-9]{12}:[A-Za-z0-9_-]{1,256}$", str(topic)):
+        reason = f"AlertTopicArn in {rel} is {_short(topic)!s}, not an SNS topic ARN"
+    ev.add(subject, "PRISM-DEPLOY-03", name, criterion, "failed" if reason else "passed",
+           expected="an SNS topic ARN", actual=topic or "", reason=reason)
+
+
 def _subject_label(subject: dict) -> str:
     if subject.get("parameters_file"):
         return subject["parameters_file"]
@@ -482,6 +514,7 @@ def main(argv: list[str] | None = None) -> int:
     for path, params in parameter_files(repo, args.root):
         check_archive_uri(ev, repo, path, params)
         check_landing_bucket(ev, repo, path, params, appflow_jobs)
+        check_alert_topic(ev, repo, path, params, jobs)
     Path(args.evidence).write_text("".join(json.dumps(e) + "\n" for e in ev.events), encoding="utf-8")
     write_summary(ev, os.environ.get("GITHUB_STEP_SUMMARY"))
     return 1 if ev.failed else 0

@@ -141,11 +141,17 @@ def add_archive_parameter(gh, repo: DomainRepo, tree: dict[str, str], bundle) ->
         elif params["ArchiveUri"] != repo.archive_uri:
             notes.append(f"keeps ArchiveUri = {params['ArchiveUri'] or '(empty)'} from the repository; the link's "
                          f"archive location only fills a parameter file that lacks it")
+    file_arrival = landing and job_bundle.trigger_start((bundle.job.get("split") or {}).get("trigger")) == "file_arrival"
+    if file_arrival and "AlertTopicArn" not in params:
+        params["AlertTopicArn"] = ""
+        added = True
+        notes.append("adds an empty AlertTopicArn for the job that starts when a file lands (D113): name the "
+                     "operations team's SNS topic, which gets its failures")
     if landing and "LandingBucket" not in params:
         params["LandingBucket"] = ""
         added = True
         notes.append("adds an empty LandingBucket for the Lambda staging job (D97): name the bucket the landing "
-                     "files arrive in, and a new file starts the job")
+                     "files arrive in")
     if added:
         f.content = json.dumps(data, indent=2) + "\n"
         f.bootstrap, f.rides_along = False, True
@@ -168,7 +174,7 @@ def _compare(bundle, tree: dict[str, str] | None) -> list[dict[str, Any]]:
         elif f.bootstrap:
             if tree[f.path] != blob_sha(f.content) and tree[f.path] in {blob_sha(old) for old in f.legacy}:
                 status, note = "changed", ("PRISM's earlier copy, unedited: brought up to date (it deploys run "
-                                           "groups and passes ArchiveUri and LandingBucket)")
+                                           "groups and passes ArchiveUri, LandingBucket and AlertTopicArn)")
             else:
                 status = "kept"  # the repository already has its own copy; PRISM leaves it alone
                 if tree[f.path] != blob_sha(f.content) and f.legacy:
@@ -215,7 +221,7 @@ def preview(settings: Settings, domain: str, obj: str, adapter: str | None = Non
                   for r in catalog.load_domain(settings, domain).repositories],
         "lumen_source": bundle.lumen_source, "lumen_default": repo.lumen_version,
         "files": files, "warnings": (bundle.warnings + job_bundle.archive_notes(repo, bundle.adapter, bundle.lumen_version)
-                                     + job_bundle.split_notes(repo, bundle.adapter)
+                                     + job_bundle.split_notes(repo, bundle.adapter, bundle.job)
                                      + job_bundle.connection_notes(repo, bundle.adapter, [bundle.job],
                                                                    bundle.lumen_version)
                                      + job_bundle.salesforce_notes([bundle.job])),
@@ -256,28 +262,39 @@ Generated files: do not edit them in this repository. Change the spec in PRISM a
 
 
 def _split_text(bundle, repo: DomainRepo) -> str:
-    """How a Lambda staging job runs (D97), for the pull request description."""
+    """How a Lambda staging job runs and starts (D97, D113), for the pull request description."""
     split = bundle.job.get("split") if bundle.adapter == job_bundle.SPLIT_ADAPTER else None
     if not split:
         return ""
     deploy = bundle.job["deploy"]
     on = split["datalake"]["on_lambda_when"]
     trigger = split["trigger"]
-    key = trigger["file_arrival"]["key"]
-    key_text = f"`{next(iter(key.values()))}` ({next(iter(key))})"
-    source = ("the repository variable `LANDING_BUCKET`" if repo.deploy == "github_actions"
-              else f"`LandingBucket` in `{repo.parameters_path()}`")
-    catch_up = (f"Every {trigger['catch_up_minutes']} minutes a schedule asks the Lambda to pick up anything still "
-                "waiting (a lost event, or a batch left while the Glue job was busy)."
-                if trigger["catch_up_minutes"] else "No catch-up schedule (runtime.split.catch_up_minutes is 0).")
+    github = repo.deploy == "github_actions"
+    landing = "the repository variable `LANDING_BUCKET`" if github else f"`LandingBucket` in `{repo.parameters_path()}`"
+    alerts = "the repository variable `ALERT_TOPIC_ARN`" if github else f"`AlertTopicArn` in `{repo.parameters_path()}`"
+    if job_bundle.trigger_start(trigger) == "file_arrival":
+        key = trigger["file_arrival"]["key"]
+        key_text = f"`{next(iter(key.values()))}` ({next(iter(key))})"
+        catch_up = (f" Every {trigger['catch_up_minutes']} minutes a schedule asks the Lambda to pick up anything "
+                    "still waiting (a lost event, or a batch left while the Glue job was busy)."
+                    if trigger.get("catch_up_minutes") else "")
+        start = (f"Starts when a file lands (D113): with {landing} set, a new object matching {key_text} starts the "
+                 f"Lambda (the bucket must send events to EventBridge).{catch_up} No orchestrator watches these runs, "
+                 f"so with {alerts} set, a Lambda run that fails after two retries and a failed or timed-out Glue "
+                 "run are published to that SNS topic for the operations team.")
+    else:
+        start = (f"Started by the orchestrator (D113): Control-M, through lumen-launch, invokes the Lambda, which "
+                 f"loads the files waiting in {landing} or exits when there are none; Control-M sees the outcome and "
+                 "raises its incident on a failure. To start on file arrival instead, change Starts on the object "
+                 "page in PRISM and publish again.")
     return f"""
-How it runs (D97): Lambda `<environment>-{deploy['resource_name']}` loads each landing file into staging. For the
-{" and ".join(split['datalake']['layers'])} it stays on the Lambda when the batches waiting are within {on['max_input_mb']} MB,
+How it runs (D97): Lambda `<environment>-{deploy['resource_name']}` loads each waiting landing file into staging. For
+the {" and ".join(split['datalake']['layers'])} it stays on the Lambda when the batches waiting are within {on['max_input_mb']} MB,
 {on['max_rows_in']:,} rows and a target of {on['max_target_rows']:,} rows; bigger batches go to Glue job
 `<environment>-{deploy['datalake_job_name']}` (one run at a time, it applies every waiting batch in order). A file over
-{split['whole_run_on_glue_above_mb']} MB is not staged on the Lambda: the Glue job loads it end to end. With {source} set,
-a new object matching {key_text} starts the Lambda (the bucket must send events to EventBridge); without it, the
-orchestrator invokes the Lambda. {catch_up}
+{split['whole_run_on_glue_above_mb']} MB is not staged on the Lambda: the Glue job loads it end to end.
+
+{start}
 """
 
 
