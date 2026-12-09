@@ -1014,6 +1014,9 @@ def rename_object(settings: Settings, domain: str, old: str, new: str) -> dict[s
         from prism.core import lumen_pins
 
         lumen_pins.rename(settings, domain, "objects", old, new)
+        from prism.core import job_start
+
+        job_start.rename(settings, domain, old, new)  # the start mode follows the object (D113)
         from prism.core import query
 
         query.rename_scope(settings, domain, "object", old, new)  # saved queries follow the object (D102)
@@ -1072,6 +1075,9 @@ def delete_object(settings: Settings, domain: str, obj: str) -> dict[str, Any]:
         from prism.core import lumen_pins
 
         lumen_pins.forget(settings, domain, "objects", obj)
+        from prism.core import job_start
+
+        job_start.forget(settings, domain, obj)
         seeded = obj in baseline_paths(settings, domain)
         if seeded:  # the repo file stays; this workspace stops loading it (D76)
             from prism.core import local_overrides
