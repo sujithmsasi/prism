@@ -121,4 +121,16 @@ describe("SalesforceTab", () => {
     expect(await screen.findByText("Imported 1 of 1 objects")).toBeTruthy();
     expect(calls.find((c) => c.url.endsWith("/salesforce/import"))?.body).toEqual({ objects: [{ name: "Invoice__c", api: "pubsub_api" }], publish: false });
   });
+
+  it("imports with AppFlow and says what publishing needs", async () => {
+    const calls = mockApi(true);
+    renderTab();
+    expect(await screen.findByText("In PRISM · account")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Import with"), { target: { value: "appflow" } });
+    expect(screen.getByText(/generated AppFlow flow that runs daily/)).toBeTruthy();
+    fireEvent.click(screen.getByLabelText("Select Invoice__c"));
+    fireEvent.click(screen.getByText(/as drafts/));
+    await waitFor(() => expect(calls.some((c) => c.url.endsWith("/salesforce/import"))).toBe(true));
+    expect(calls.find((c) => c.url.endsWith("/salesforce/import"))?.body).toEqual({ objects: [{ name: "Invoice__c", api: "appflow" }], publish: false });
+  });
 });

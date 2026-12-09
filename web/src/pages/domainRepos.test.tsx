@@ -12,6 +12,7 @@ import {
   removeLink,
   type RepoLink,
   RepoLinksEditor,
+  setAppflowConnection,
   setGlueConnection,
   toggleSystem,
 } from "../components/RepoLinksEditor";
@@ -308,5 +309,22 @@ describe("RepoLinksEditor Glue connections (D99)", () => {
       </QueryClientProvider>,
     );
     expect(screen.queryByText("Glue connections")).toBeNull();
+  });
+});
+
+describe("RepoLinksEditor AppFlow connections (D111)", () => {
+  it("sets and clears one Salesforce system's connection", () => {
+    const link = setAppflowConnection({}, "crm", "${Environment}-salesforce");
+    expect(link.appflow_connections).toEqual({ crm: "${Environment}-salesforce" });
+    expect(setAppflowConnection(link, "crm", "").appflow_connections).toEqual({});
+  });
+
+  it("shows a field per Salesforce system only", () => {
+    const changes: RepoLink[][] = [];
+    const link = { ...newLink([]), repo: "example-org/fin-aws" };
+    wrap(<RepoLinksEditor links={[link]} systems={["adyen", "crm"]} salesforceSystems={["crm"]} onChange={(n) => changes.push(n)} />);
+    expect(screen.queryByLabelText("Repository 1 AppFlow connection for adyen")).toBeNull();
+    fireEvent.change(screen.getByLabelText("Repository 1 AppFlow connection for crm"), { target: { value: "dev-crm" } });
+    expect(changes[0][0].appflow_connections).toEqual({ crm: "dev-crm" });
   });
 });

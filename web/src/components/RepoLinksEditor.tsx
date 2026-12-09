@@ -2,7 +2,8 @@
 // that lists source systems takes those systems' objects. PRISM only opens pull requests in them. Each link says how
 // its repository deploys after merge (D87): an AWS CodePipeline on the base branch, or GitHub Actions. A link may
 // name where LUMEN archives loaded landing files (D93); the value lands in the repository's parameter file. For each
-// database (jdbc) source system a link may name the AWS Glue connection its Glue jobs attach (D99).
+// database (jdbc) source system a link may name the AWS Glue connection its Glue jobs attach (D99), and for each
+// Salesforce system the AppFlow connection (connector profile) its generated AppFlow flows read through (D111).
 import { useState } from "react";
 import { CheckCircle2, CircleDashed, GitBranch, Loader2, PlugZap, Plus, Trash2, XCircle } from "lucide-react";
 import { api, type DomainRepository, type RepoTestResult } from "@/api";
@@ -31,6 +32,7 @@ export const LINK_DEFAULTS: Omit<DomainRepository, "repo"> = {
   include_checks: true,
   archive_uri: "",
   glue_connections: {},
+  appflow_connections: {},
 };
 
 /** Set or clear one database system's Glue connection on a link (D99); an empty name removes the entry. */
@@ -39,6 +41,14 @@ export function setGlueConnection(link: RepoLink, system: string, name: string):
   if (name.trim()) next[system] = name;
   else delete next[system];
   return { ...link, glue_connections: next };
+}
+
+/** Set or clear one Salesforce system's AppFlow connection on a link (D111); an empty name removes the entry. */
+export function setAppflowConnection(link: RepoLink, system: string, name: string): RepoLink {
+  const next = { ...(link.appflow_connections ?? {}) };
+  if (name.trim()) next[system] = name;
+  else delete next[system];
+  return { ...link, appflow_connections: next };
 }
 
 /** The first LUMEN release that moves loaded landing files to the archive location (D93). */
@@ -144,12 +154,15 @@ export function RepoLinksEditor({
   links,
   systems,
   databaseSystems = [],
+  salesforceSystems = [],
   onChange,
 }: {
   links: RepoLink[];
   systems: string[];
   /** The domain's database (jdbc) source systems, which get a Glue connection field each (D99). */
   databaseSystems?: string[];
+  /** The domain's Salesforce source systems, which get an AppFlow connection field each (D111). */
+  salesforceSystems?: string[];
   onChange: (links: RepoLink[]) => void;
 }) {
   const [tests, setTests] = useState<Record<number, RepoTestResult | "running">>({});
@@ -261,6 +274,28 @@ export function RepoLinksEditor({
                           placeholder="${Environment}-connection (optional)"
                           value={l.glue_connections?.[sys] ?? ""}
                           onChange={(e) => onChange(links.map((x, j) => (j === i ? setGlueConnection(x, sys, e.target.value) : x)))}
+                        />
+                      </div>
+                    ))}
+                  </div>
+                </Field>
+              )}
+              {salesforceSystems.length > 0 && (
+                <Field
+                  label="AppFlow connections"
+                  hint="The Amazon AppFlow Salesforce connection each Salesforce system's generated flows read through, created once in this repository's account. ${Environment} becomes the environment name. Templates name it only; the Salesforce sign-in stays in AppFlow. Needed to publish objects that use AppFlow"
+                  className="md:col-span-4"
+                >
+                  <div className="grid gap-2 md:grid-cols-2">
+                    {salesforceSystems.map((sys) => (
+                      <div key={sys} className="flex items-center gap-2">
+                        <span className="w-32 shrink-0 truncate font-mono text-xs text-muted-foreground">{sys}</span>
+                        <Input
+                          aria-label={`Repository ${i + 1} AppFlow connection for ${sys}`}
+                          className="font-mono"
+                          placeholder="${Environment}-salesforce"
+                          value={l.appflow_connections?.[sys] ?? ""}
+                          onChange={(e) => onChange(links.map((x, j) => (j === i ? setAppflowConnection(x, sys, e.target.value) : x)))}
                         />
                       </div>
                     ))}
