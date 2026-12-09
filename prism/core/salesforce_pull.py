@@ -205,7 +205,7 @@ def _session(settings: Settings, spec: ObjectSpec):
 
     system = salesforce_source.salesforce_system(settings, spec.domain, spec.source.system)
     creds = salesforce_source._require(settings, system)
-    return creds, salesforce_source.session(settings, creds)
+    return creds, salesforce_source.session(settings, creds, system)
 
 
 def _target_dir(settings: Settings, spec: ObjectSpec, now: datetime) -> Path:

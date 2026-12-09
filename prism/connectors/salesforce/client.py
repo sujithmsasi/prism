@@ -9,6 +9,11 @@ session asks for a new token when a call is refused with 401 (INVALID_SESSION_ID
 the token response does carry expires_in, the token is renewed a minute before it runs out. Tokens stay in memory
 for the life of the process, keyed by the connection, and are never written anywhere.
 
+Refresh token rotation (D122): an app with rotation on answers every refresh with a new refresh token and revokes
+the one just used. The session then signs in with the new one, records old -> new for every other session in the
+process, and hands it to `on_rotate` so the caller can save it. Sign-ins are serialised, so two runs never spend
+the same refresh token, and a session that holds a rotated-away token follows the chain before it signs in.
+
 Every call is logged to the app log (D89) as `prism.salesforce`: method, path, status and time, never headers,
 tokens or request bodies.
 """
@@ -91,6 +96,12 @@ def transport_for(creds: Credentials) -> Transport:
 
 _tokens: dict[str, Token] = {}
 _tokens_lock = threading.Lock()
+_rotated: dict[str, str] = {}  # sha256 of a refresh token Salesforce rotated away -> the token that replaced it
+_sign_in_lock = threading.Lock()  # one token request at a time: a rotated refresh token works once
+
+
+def _digest(value: str) -> str:
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
 def _cache_key(creds: Credentials) -> str:
@@ -100,6 +111,7 @@ def _cache_key(creds: Credentials) -> str:
 def forget_tokens() -> None:
     with _tokens_lock:
         _tokens.clear()
+        _rotated.clear()
 
 
 def _rest_error(body: bytes) -> tuple[str, str]:
@@ -175,7 +187,8 @@ def _same_org_host(url: str, *instances: str) -> bool:
 
 class SalesforceSession:
     def __init__(self, creds: Credentials, transport: Transport | None = None, *, api_version: str = "",
-                 timeout: float = 30.0):
+                 timeout: float = 30.0, on_rotate: Callable[[str, str], None] | None = None):
+        """on_rotate(old, new): called with the refresh tokens when Salesforce rotates them, to save the new one."""
         from prism.core import app_log
 
         creds.check()
@@ -186,6 +199,7 @@ class SalesforceSession:
         self.timeout = timeout
         self._version = creds.api_version or api_version
         self.token_requests = 0
+        self.on_rotate = on_rotate
 
     # Sign-in -----------------------------------------------------------------------------------------------
 
@@ -203,19 +217,64 @@ class SalesforceSession:
             error, description = _rest_error(raw)
             _log.warning("Salesforce sign-in (%s) -> %s in %d ms: %s", self.creds.flow, status, ms, error or status)
             raise SalesforceAuthError(explain(error or str(status), description, self.creds.flow))
-        token = parse_token(json.loads(raw), self.creds.flow)
+        body = json.loads(raw)
+        token = parse_token(body, self.creds.flow)
         app_log.register_secret(token.access_token)
         _log.debug("Salesforce sign-in (%s) -> 200 in %d ms", self.creds.flow, ms)
+        new_refresh = str(body.get("refresh_token") or "") if self.creds.flow == "refresh_token" else ""
+        if new_refresh and new_refresh != self.creds.refresh_token:
+            self._rotate(new_refresh)
         return token
 
-    def token(self, *, renew: bool = False) -> Token:
-        key = _cache_key(self.creds)
+    def _rotate(self, new_refresh: str) -> None:
+        """Salesforce rotated the refresh token: the old one is revoked, so use and keep the new one."""
+        from dataclasses import replace
+
+        from prism.core import app_log
+
+        app_log.register_secret(new_refresh)
+        old = self.creds.refresh_token
         with _tokens_lock:
-            current = _tokens.get(key)
-        if current is None or renew or current.stale():
-            current = self._fetch_token()
+            _rotated[_digest(old)] = new_refresh
+        self.creds = replace(self.creds, refresh_token=new_refresh)
+        _log.info("Salesforce sign-in: the org rotated the refresh token; signing in with the new one from now on")
+        if self.on_rotate is None:
+            return
+        try:
+            self.on_rotate(old, new_refresh)
+        except Exception as exc:  # noqa: BLE001 - the new token still works in this process
+            _log.warning("Salesforce sign-in: could not save the rotated refresh token (%s); it works until PRISM "
+                         "restarts, then sign in again", exc)
+
+    def _follow_rotation(self) -> None:
+        """Move to the newest refresh token when another session in this process saw this one rotated away."""
+        if self.creds.flow != "refresh_token":
+            return
+        from dataclasses import replace
+
+        seen: set[str] = set()
+        with _tokens_lock:
+            while (newer := _rotated.get(_digest(self.creds.refresh_token))) and newer not in seen:
+                seen.add(newer)
+                self.creds = replace(self.creds, refresh_token=newer)
+
+    def token(self, *, renew: bool = False, refused: Token | None = None) -> Token:
+        """The current access token. renew: the org refused one; with refused, a token another session already
+        got in its place is used instead of asking again."""
+        self._follow_rotation()
+        with _tokens_lock:
+            current = _tokens.get(_cache_key(self.creds))
+        if current is not None and not renew and not current.stale():
+            return current
+        with _sign_in_lock:
+            self._follow_rotation()
             with _tokens_lock:
-                _tokens[key] = current
+                current = _tokens.get(_cache_key(self.creds))
+            replaced = current is not None and refused is not None and current.access_token != refused.access_token
+            if current is None or current.stale() or (renew and not replaced):
+                current = self._fetch_token()
+                with _tokens_lock:
+                    _tokens[_cache_key(self.creds)] = current
         return current
 
     # Calls -------------------------------------------------------------------------------------------------
@@ -224,8 +283,9 @@ class SalesforceSession:
              content_type: str = "application/json", accept: str = "application/json"
              ) -> tuple[int, dict[str, str], bytes]:
         """A call on the org's instance, raw: a 401 renews the token and repeats the call once; 400 and up raise."""
+        token: Token | None = None
         for attempt in (1, 2):
-            token = self.token(renew=attempt == 2)
+            token = self.token(renew=attempt == 2, refused=token)
             url = token.instance_url + path + ("?" + urllib.parse.urlencode(query) if query else "")
             headers = {"Authorization": f"Bearer {token.access_token}", "Accept": accept, "User-Agent": USER_AGENT}
             if body is not None:

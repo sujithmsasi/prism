@@ -115,11 +115,25 @@ def _require(settings: Settings, system: SourceSystem) -> Credentials:
     return creds
 
 
-def session(settings: Settings, creds: Credentials) -> SalesforceSession:
+def session(settings: Settings, creds: Credentials, system: SourceSystem | None = None) -> SalesforceSession:
+    """A session on the connection; with the system, a refresh token Salesforce rotates is saved back (D122)."""
+    on_rotate = (lambda old, new: save_rotated_refresh_token(settings, system, old, new)) if system else None
     try:
-        return SalesforceSession(creds, api_version=api_version(settings))
+        return SalesforceSession(creds, api_version=api_version(settings), on_rotate=on_rotate)
     except SalesforceAuthError as exc:
         raise SalesforceSourceError(str(exc)) from exc
+
+
+def save_rotated_refresh_token(settings: Settings, system: SourceSystem, old: str, new: str) -> bool:
+    """Keep the refresh token Salesforce issued in place of the saved one. Only the token changes, and only while
+    the saved connection still holds the old one: a newer sign-in or edit is never overwritten."""
+    saved = saved_credentials(settings, system)
+    if saved is None or saved.flow != "refresh_token" or saved.refresh_token != old:
+        return False
+    from dataclasses import replace
+
+    _store(settings, system, replace(saved, refresh_token=new))
+    return True
 
 
 def _flow_label(flow: str) -> str:
@@ -230,9 +244,9 @@ def _signed_in_with(creds: Credentials) -> str:
     return f"Signed in with {_flow_label(creds.flow).lower()}"
 
 
-def _test(settings: Settings, creds: Credentials) -> dict[str, Any]:
+def _test(settings: Settings, creds: Credentials, system: SourceSystem | None = None) -> dict[str, Any]:
     try:
-        s = session(settings, creds)
+        s = session(settings, creds, system)
         token = s.token(renew=True)
         objects = [o for o in s.describe_global() if o.get("queryable")]
     except (SalesforceSourceError, SalesforceAuthError, SalesforceError) as exc:
@@ -251,7 +265,7 @@ def test_connection(settings: Settings, domain: str, system: str,
                  if details else _require(settings, sys))
     except SalesforceSourceError as exc:
         return {"ok": False, "message": str(exc), "objects": 0, "warning": None}
-    return _test(settings, creds)
+    return _test(settings, creds, sys)
 
 
 # Sign in with Salesforce (web server flow with PKCE, D111) ---------------------------------------------------
@@ -473,7 +487,7 @@ def list_objects(settings: Settings, domain: str, system: str) -> dict[str, Any]
     """The org's queryable objects (change events left out), with record counts and what is in PRISM already."""
     sys = salesforce_system(settings, domain, system)
     creds = _require(settings, sys)
-    s = session(settings, creds)
+    s = session(settings, creds, sys)
     objects, drafts = _imported(settings, domain, system)
     try:
         entries = s.describe_global()
@@ -570,7 +584,7 @@ def plan_object(describe: dict[str, Any]) -> dict[str, Any]:
 def describe_object(settings: Settings, domain: str, system: str, sobject: str) -> dict[str, Any]:
     """The object's fields and what an import would draft from them, without drafting anything."""
     sys = salesforce_system(settings, domain, system)
-    s = session(settings, _require(settings, sys))
+    s = session(settings, _require(settings, sys), sys)
     try:
         desc = s.describe(sobject)
         events = {str(e.get("name")) for e in s.describe_global() if category(e) == "event"}
@@ -653,7 +667,7 @@ def import_objects(settings: Settings, domain: str, system: str, objects: list[d
         raise SalesforceSourceError("select at least one object to import")
     dom = catalog.load_domain(settings, domain)
     sys = salesforce_system(settings, domain, system)
-    s = session(settings, _require(settings, sys))
+    s = session(settings, _require(settings, sys), sys)
     in_prism, drafts = _imported(settings, domain, system)
     taken = set(catalog._object_paths(settings, domain)) | {d["object"] for d in
                                                             lifecycle.list_drafts(settings, domain, open_only=True)}

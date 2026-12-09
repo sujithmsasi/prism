@@ -680,6 +680,13 @@ Revisit if: LUMEN ships the Bulk and REST steps as a library PRISM can call loca
 Why: change data capture could only be designed, not tried, so there was no way to see a Developer Edition org's events land before LUMEN's subscriber exists (0.5.0). A short listen fits a laptop: CDC needs a long-lived subscriber only in production. Reading records by Id avoids decoding changed-field bitmaps and applying partial images, at one REST call per 200 changed records, which is cheap at test volumes. An optional extra keeps gRPC out of a normal install.
 Revisit if: LUMEN's subscriber can run locally against an org, objects change faster than a REST read per 200 records can follow, or Salesforce changes the Pub/Sub API's messages.
 
+## D122. A refresh token Salesforce rotates is used from then on and saved with the connection; sign-ins are serialised
+- When a refresh answers with a `refresh_token` different from the one sent (refresh token rotation on the app), the session signs in with the new one from then on, records old -> new for every other session in the process, and saves it in place of the old one in the connection (`salesforce_source.save_rotated_refresh_token`). Only the token changes, and only while the saved connection still holds the old one, so a newer sign-in or edit is never overwritten.
+- Token requests are serialised in the process: a session waiting on one rechecks the cache first, and a call refused with 401 uses a token another session already got in place of the refused one instead of asking again.
+- The `invalid_grant` message for the refresh token flow also names the 5 sign-ins per user per app limit and rotation.
+Why: with rotation on, Salesforce revokes the refresh token on each use. Keeping the old one made the next sign-in (the access token's session timeout, or an app restart) fail with `invalid_grant`, and two runs refreshing at once could spend the same token. Saving only the token keeps any other field of the stored connection as it was.
+Revisit if: Salesforce adds a grace period for a rotated token, or a hosted PRISM runs in more than one process (then the rotation needs a shared lock, as LUMEN's runtime does).
+
 ## Open
 - Where Spark runs: locally in-process (D64); Glue or EMR Serverless for AWS (D47). CLAUDE.md's engine line still names SDP; D63 and D64 chose our own runner on MERGE
 - LLM provider: config chooses (D29); `anthropic` with an API key, `bedrock` where only Bedrock is reachable
