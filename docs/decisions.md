@@ -608,6 +608,13 @@ Reverses: D97 (default trigger only). Details in `docs/domain-repo-publish.md`, 
 Why: domain jobs are scheduled and watched by Control-M, which already turns a failed job into an incident; a job an S3 event starts has no such watcher, so a failure would reach nobody unless the template wires an alert, and requiring EventBridge notifications on every landing bucket is a shared-infrastructure change that orchestrator-started jobs do not need.
 Revisit if: the organisation standardises on event-driven ingestion (make file arrival the default), alerts must carry a ticket rather than a message (send the topic to the incident tool), or Control-M's file watcher replaces the catch-up schedule.
 
+## D114. Salesforce Bulk API objects route to a `salesforce_bulk` adapter, refused at publish until its template exists; AppFlow and Bulk API objects never fall through to the default Glue job
+- **Routing**: the built-in rules send `connector: salesforce, api: bulk_api` to `salesforce_bulk` (D107's Lambda steps: submit, poll and download, then the split load). It has no CloudFormation template yet, so the publish preview says so and writes no stack, as it does for EMR Serverless. Before this, a Bulk API object matched no rule and was published as the default `glue_spark` job, which has no Salesforce extract and could never load anything.
+- **Own rules in config.yaml**: `runtime.routing` replaces the built-in rules. When none of its rules matches a Salesforce AppFlow or Bulk API object, that object takes the only adapter that runs it (`appflow`, `salesforce_bulk`) instead of `runtime.default`, and the routing reason says why. A rule that names another engine for it still wins (publish then explains what is wrong, as D112 does for AppFlow).
+- **Older LUMEN**: `salesforce_bulk` has no stand-in, like `appflow` (D112): an older pin keeps the adapter and the preview names the release it needs.
+Why: a job that publishes and deploys but can never extract hides a gap until run time; refusing it at publish says plainly that the Bulk API runtime is not built yet. A config.yaml written before AppFlow existed should not quietly turn AppFlow objects into Glue jobs.
+Revisit if: LUMEN ships the Bulk API steps (then `salesforce_bulk` gets its template, with D107's Control-M or Step Functions orchestration), or the organisation runs Bulk extracts somewhere else (a rule in config.yaml then names that engine).
+
 ## Open
 - Where Spark runs: locally in-process (D64); Glue or EMR Serverless for AWS (D47). CLAUDE.md's engine line still names SDP; D63 and D64 chose our own runner on MERGE
 - LLM provider: config chooses (D29); `anthropic` with an API key, `bedrock` where only Bedrock is reachable
