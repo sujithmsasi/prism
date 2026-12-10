@@ -112,6 +112,47 @@ def engine_session(settings: Settings, engine: str | None = None) -> Iterator[An
                 close()
 
 
+ENGINE_NAMES = {"local": "local_iceberg", "spark": "spark_iceberg"}
+
+
+def health(settings: Settings) -> dict[str, str]:
+    """The server answers and which engine runs by default; opens no engine, so it never waits for a run."""
+    return {"status": "ok", "engine": ENGINE_NAMES[resolve_engine(settings)]}
+
+
+def warm_up() -> threading.Thread:
+    """Import the local engine's libraries (PyIceberg, SQLAlchemy, PyArrow) on a background thread when the server
+    starts. They take seconds to load the first time on a busy laptop; otherwise the first page that shows row
+    counts pays for it, and requests that arrive meanwhile wait on the import lock."""
+    def load() -> None:
+        try:
+            import prism.engine.local_iceberg  # noqa: F401
+        except Exception as exc:  # noqa: BLE001 - the first page that needs it reports the real error
+            _log.debug("warm-up import failed: %s", exc)
+
+    thread = threading.Thread(target=load, name="prism-warm-up", daemon=True)
+    thread.start()
+    return thread
+
+
+@contextmanager
+def count_session(settings: Settings) -> Iterator[Any]:
+    """Row counts for pages. With the local engine they are read without the run lock and without creating or
+    evolving tables (D125), so a page does not wait for a run. The Spark engine shares one session, so its counts
+    still go through engine_session."""
+    if resolve_engine(settings) != "local":
+        with engine_session(settings) as engine:
+            yield engine
+        return
+    from prism.engine.local_iceberg import LocalTableCounts
+
+    counts = LocalTableCounts(settings)
+    try:
+        yield counts
+    finally:
+        counts.close()
+
+
 # Specs on disk -----------------------------------------------------------------------------------
 
 def list_domains(settings: Settings) -> list[dict[str, Any]]:
@@ -384,7 +425,7 @@ def object_summary(settings: Settings, spec: ObjectSpec, engine=None, *, all_run
             return (e.count(spec, "base") if spec.base.enabled else 0), dl
 
         if engine is None:
-            with engine_session(settings) as owned:
+            with count_session(settings) as owned:
                 base_rows, datalake_rows = _counts(owned)
         else:
             base_rows, datalake_rows = _counts(engine)
@@ -449,7 +490,7 @@ def object_summaries(settings: Settings, domain: str, *, system: str | None = No
     if not counts or not specs:
         out = [summary(s, _NoTables()) for s in specs]
     else:
-        with engine_session(settings) as engine:
+        with count_session(settings) as engine:
             for s in specs:
                 try:
                     out.append(summary(s, engine))

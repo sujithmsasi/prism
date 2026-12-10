@@ -353,6 +353,7 @@ def _quiet(path: str) -> bool:
 @asynccontextmanager
 async def _lifespan(app: FastAPI):
     app_log.attach_server_loggers()  # the web server set up its own loggers after create_app
+    catalog.warm_up()  # load the table libraries in the background, not inside the first page after sign-in (D125)
     yield
 
 
@@ -581,8 +582,7 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
 
     @app.get("/api/health")
     def health() -> dict[str, str]:
-        with catalog.engine_session(settings) as engine:
-            return {"status": "ok", "engine": engine.name}
+        return catalog.health(settings)
 
     @app.get("/api/domains")
     def domains() -> list[dict[str, Any]]:
