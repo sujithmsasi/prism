@@ -2,8 +2,14 @@
 import { QueryClient, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "./api";
 
+/** Retry once on a network or server error; a 4xx answer (not found, refused) comes back the same, so it is not retried. */
+export function retryOnce(failures: number, error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return failures < 1 && !/^4\d\d\b/.test(message);
+}
+
 export const queryClient = new QueryClient({
-  defaultOptions: { queries: { staleTime: 5_000, retry: 1, refetchOnWindowFocus: false } },
+  defaultOptions: { queries: { staleTime: 5_000, retry: retryOnce, refetchOnWindowFocus: false } },
 });
 
 const k = {
@@ -89,6 +95,21 @@ export const useModelDomainRepoStatus = (d: string, m: string, enabled = true) =
     enabled,
     refetchInterval: (q) => (q.state.data?.latest?.state === "open" ? 30_000 : false),
   });
+
+const OBJECT_FAMILIES = ["object", "domain-repo-status", "job-start", "lumen-pin"];
+
+/** Whether a query key belongs to one object: its detail, runs, events, data, publish status, job start or pin. */
+export function isObjectQuery(key: readonly unknown[], d: string, o: string): boolean {
+  return OBJECT_FAMILIES.includes(key[0] as string) && key[1] === d && key[2] === o;
+}
+
+/** After deleting an object: leave its page, refresh everything else, and drop its cached queries without
+ * asking the API for an object that no longer exists (D131). */
+export async function afterObjectDeleted(qc: QueryClient, d: string, o: string, to: string): Promise<void> {
+  window.location.hash = to;
+  await qc.invalidateQueries({ predicate: (q) => !isObjectQuery(q.queryKey, d, o) });
+  qc.removeQueries({ predicate: (q) => isObjectQuery(q.queryKey, d, o), type: "inactive" });
+}
 
 function useInvalidateAll() {
   const qc = useQueryClient();
