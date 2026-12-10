@@ -1,4 +1,4 @@
-"""The request agent after the spec: plan, build, verify and review (D135).
+"""The request agent after the spec: plan, build, verify and review (D136).
 
 - Plan: plan.md from the organisation's template, with a Checks table that says how each acceptance line of the
   spec is checked (a model test, a query on the output, or a person). The table is the source of truth: Verify

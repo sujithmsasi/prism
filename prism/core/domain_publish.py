@@ -1150,7 +1150,7 @@ Generated files: do not edit them in this repository. Change the model in PRISM 
 def open_model_pull_request(settings: Settings, domain: str, model: str, adapter: str | None = None,
                             repo_name: str | None = None, extra_files: dict[str, str] | None = None
                             ) -> dict[str, Any]:
-    """extra_files: more files for the same commit, such as a request's design files (D135)."""
+    """extra_files: more files for the same commit, such as a request's design files (D136)."""
     spec, repo, bundle, meta = _model_bundle(settings, domain, model, adapter, repo_name)
     try:
         gh = domain_repos.client(settings)

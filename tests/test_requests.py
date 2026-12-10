@@ -283,7 +283,7 @@ def test_work_items_settings_api(client):
     assert linked.status_code == 409 and "no MCP client yet" in linked.json()["detail"]
 
 
-# Plan, build, verify, review and live (D135) ---------------------------------------------------------------
+# Plan, build, verify, review and live (D136) ---------------------------------------------------------------
 
 def _to_plan(settings, story="FIN-102"):
     req = cr.create_request(settings, D, "", "originator", story=story)

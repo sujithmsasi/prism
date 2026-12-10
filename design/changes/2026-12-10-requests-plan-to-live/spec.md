@@ -2,7 +2,7 @@
 
 - Intent: `./intent.md` (approved 2026-12-10)
 - Status: approved 2026-12-10
-- Decisions: D135 (adds); relies on D52, D105, D129, D134
+- Decisions: D136 (adds); relies on D52, D105, D129, D134
 
 ## Design
 - Core: `request_delivery` (acceptance_lines, parse_checks, draft_plan, build_model, build_markdown, verify with
@@ -38,7 +38,7 @@
 - thin-front-ends: three thin routes; every gate in core.
 - engines-and-providers: LLM optional at plan, build and review; rules otherwise; Verify runs locally.
 - deploy-through-iris: Live publishes in PRISM and opens a domain repo PR; no deployment from PRISM.
-- decisions-log: D135 added.
+- decisions-log: D136 added.
 
 ## Risks and rollback
 A request build writes a model draft (a new model gets a free name). Approving publishes it. Revert the commits;
