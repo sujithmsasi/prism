@@ -4,6 +4,7 @@ import { ArrowLeft, Check, CloudDownload, ExternalLink, FileSpreadsheet, KeyRoun
 import { api, type AiStatus, type AppFlowOptions, type Profile, type SourceSystem, type SourceType } from "@/api";
 import { METHOD_NAME_HINT, methodOnlyName } from "@/workspace";
 import { ConnectorIcon, connectorLabel, methodLabel, methodsLabel } from "@/components/health";
+import { SfObjectCombobox } from "@/components/SfObjectCombobox";
 import { AddDatabaseSource } from "./DatabaseSource";
 import { sfKey, sfObjectName } from "./SalesforceSource";
 import { Callout, ErrorState, Mono, PageHeader, PageSkeleton, StatCard } from "@/components/page";
@@ -1088,18 +1089,20 @@ function SalesforceObjectPicker({
   const bad = loaded && !!value.trim() && (!match || !!match.object || !!match.draft_object);
   return (
     <>
-      <label className="flex flex-col gap-1.5">
-        <span className="text-xs font-medium text-muted-foreground">Salesforce object</span>
+      <div className="flex flex-col gap-1.5">
+        <label htmlFor="sf-object-input" className="text-xs font-medium text-muted-foreground">
+          Salesforce object
+        </label>
         <div className="flex gap-2">
-          <Input
-            className="font-mono text-xs"
-            aria-label="Salesforce object"
-            aria-invalid={bad}
-            list="sf-object-list"
-            placeholder={loaded ? "Search objects" : "Fetch objects first"}
+          <SfObjectCombobox
+            inputId="sf-object-input"
+            objects={list}
             value={value}
-            onChange={(e) => {
-              const v = e.target.value;
+            invalid={bad}
+            disabled={!loaded}
+            placeholder={loaded ? "Search by API name or label" : "Fetch objects first"}
+            describedBy="sf-object-hint"
+            onChange={(v) => {
               const m = list.find((o) => o.name.toLowerCase() === v.trim().toLowerCase());
               onPick(m ? m.name : v, !!m && !m.object && !m.draft_object);
             }}
@@ -1114,15 +1117,8 @@ function SalesforceObjectPicker({
             <CloudDownload className={objects.isFetching ? "animate-pulse" : ""} /> {loaded ? "Refresh" : "Fetch objects"}
           </Button>
         </div>
-        <datalist id="sf-object-list">
-          {list.map((o) => (
-            <option key={o.name} value={o.name}>
-              {o.label}
-            </option>
-          ))}
-        </datalist>
-        <span className={cn("text-xs", bad ? "text-danger" : "text-muted-foreground")}>{objects.error ? errText(objects.error) : hint}</span>
-      </label>
+        <span id="sf-object-hint" className={cn("text-xs", bad ? "text-danger" : "text-muted-foreground")}>{objects.error ? errText(objects.error) : hint}</span>
+      </div>
       {apiName === "pubsub_api" ? (
         <div className="flex flex-col gap-1.5 text-xs text-muted-foreground">
           <span className="font-medium">Extract</span>
