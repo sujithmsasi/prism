@@ -725,6 +725,14 @@ Revisit if: dense tables need their own column width settings, or the table list
 Why: the native datalist renders in the browser's own style, ignores the dark theme, opens narrower than the field and offset from it, and takes two lines per object, so a 1,460-object org reads as clutter; it also cannot show whether an object is already in PRISM or has a change event channel.
 Revisit if: other pickers (AWS profiles, regions, database tables) need the same control, then it becomes a general combobox component.
 
+## D131. A version's change always has one shape; leaving a deleted object asks nothing more about it
+- Readers of published versions get `change` as `{kind, breaking, compatible}` with both lists of text, or null for a first version. Older `v<N>.json` files that hold a plain note, or a dict without the lists, are read into that shape; the files are not rewritten.
+- Renaming a seeded source system writes its version's change in that shape: compatible, with one line naming the old and new system.
+- The Versions card and the spec editor read change lines through one helper that accepts any shape, so one odd record shows as text instead of stopping the page.
+- After Delete object, the UI moves to the system page first, refreshes every other query, and drops the deleted object's cached queries without asking the API for them again. Queries are not retried after a 4xx answer (a missing object, a refusal); network and server errors are retried once as before. The spec editor for an object that is not published yet does not refresh that object's page queries.
+Why: renaming a seeded system stored the note "source system renamed" as the change, and the Versions card spread `change.breaking`, so the object page crashed for every object of that system ("breaking is not iterable"). After a delete, refreshing all queries while the object page was still open sent about ten requests for the deleted object, each retried once, which filled App logs with 404 warnings.
+Revisit if: version metadata gets a schema of its own (then validate it on write instead of on read).
+
 ## Open
 - Where Spark runs: locally in-process (D64); Glue or EMR Serverless for AWS (D47). CLAUDE.md's engine line still names SDP; D63 and D64 chose our own runner on MERGE
 - LLM provider: config chooses (D29); `anthropic` with an API key, `bedrock` where only Bedrock is reachable

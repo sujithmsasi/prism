@@ -7,9 +7,9 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Checkbox, Input, NativeSelect, Textarea } from "@/components/ui/input";
-import { diffLines } from "@/format";
+import { changeLines, diffLines } from "@/format";
 import { cn } from "@/lib/utils";
-import { queryClient, useDomain } from "@/queries";
+import { afterObjectDeleted, queryClient, useDomain } from "@/queries";
 import { href } from "@/router";
 import {
   GENERATED_TESTS,
@@ -82,7 +82,8 @@ export function SpecEditor({ domain, object, event }: Props) {
         adopt(d);
         setFromEvent(ev);
         if (ev) setSide("diff");
-        void queryClient.invalidateQueries({ queryKey: ["object", domain, object] });
+        // Refresh the object page's open draft; a new object has no page to refresh yet.
+        if (detail) void queryClient.invalidateQueries({ queryKey: ["object", domain, object] });
       } catch (e) {
         if (cancelled) return;
         const message = e instanceof Error ? e.message : String(e);
@@ -230,8 +231,12 @@ export function SpecEditor({ domain, object, event }: Props) {
                 onClick={() =>
                   act("delete", async () => {
                     await api.deleteObject(domain, object);
-                    await queryClient.invalidateQueries();
-                    window.location.hash = draft.source.system ? href.system(domain, draft.source.system) : href.domain(domain);
+                    await afterObjectDeleted(
+                      queryClient,
+                      domain,
+                      object,
+                      draft.source.system ? href.system(domain, draft.source.system) : href.domain(domain),
+                    );
                     return record;
                   })
                 }
@@ -829,7 +834,7 @@ export function SpecEditor({ domain, object, event }: Props) {
               title={preview.change.kind === "breaking" ? "Breaking change" : "Compatible change"}
             >
               <ul className="mt-1 list-disc space-y-0.5 pl-4">
-                {[...preview.change.breaking, ...preview.change.compatible].map((c) => (
+                {changeLines(preview.change).map((c) => (
                   <li key={c}>{c}</li>
                 ))}
               </ul>
