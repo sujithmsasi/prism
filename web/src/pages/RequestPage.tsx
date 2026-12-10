@@ -1,0 +1,662 @@
+// One request (D134): the stage bar, the file the stage is about (intent.md, then spec.md) with its versions,
+// the agent's questions, assumptions and conversation, sources, flags and the timeline. The agent drafts every
+// file; people correct, answer and accept.
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  ArrowRight,
+  Bot,
+  Check,
+  FileText,
+  Flag,
+  GitCompare,
+  History,
+  Link2,
+  ListChecks,
+  MessageSquare,
+  Pencil,
+  Send,
+  Sparkles,
+  Ticket,
+  Trash2,
+  Undo2,
+  Upload,
+  UserRound,
+} from "lucide-react";
+import { Markdown } from "@/components/Markdown";
+import { Callout, ErrorState, Meta, Mono, PageHeader, PageSkeleton } from "@/components/page";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Input, Textarea } from "@/components/ui/input";
+import { diffLines, formatTime } from "@/format";
+import { cn } from "@/lib/utils";
+import { href } from "@/router";
+import { readTextFile, requestsApi, type ChangeRequest, type FileVersion, type RequestQuestion } from "@/requestsApi";
+import { STAGE_TONE } from "@/pages/RequestsPage";
+
+type FileName = "intent" | "spec";
+
+function StageBar({ req }: { req: ChangeRequest }) {
+  const at = req.stages.findIndex((s) => s.id === req.stage);
+  return (
+    <ol className="flex flex-wrap gap-1" aria-label="Stages">
+      {req.stages.map((s, i) => (
+        <li
+          key={s.id}
+          aria-current={s.id === req.stage ? "step" : undefined}
+          className={cn(
+            "flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs",
+            i < at && "border-success/30 bg-success-soft text-success",
+            i === at && "border-primary bg-info-soft font-medium text-primary",
+            i > at && "text-muted-foreground",
+            !s.built && i > at && "border-dashed",
+          )}
+          title={s.built ? (s.entered ? `Entered ${formatTime(s.entered)}` : undefined) : "Built in a later slice"}
+        >
+          {i < at ? <Check className="size-3" /> : <span className="tabular-nums">{i + 1}</span>}
+          {s.title}
+          {!s.built && i > at && <span className="text-[10px] uppercase">later</span>}
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+function Who({ kind, name }: { kind: "agent" | "person"; name: string }) {
+  return (
+    <span className="inline-flex items-center gap-1">
+      {kind === "agent" ? <Bot className="size-3.5 text-primary" /> : <UserRound className="size-3.5" />}
+      {kind === "agent" ? "Agent" : name}
+    </span>
+  );
+}
+
+function VersionLine({ v }: { v: FileVersion }) {
+  return (
+    <span className="inline-flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
+      <Badge tone="outline">v{v.version}</Badge>
+      <Who kind={v.actor_kind} name={v.author} />
+      <span>{formatTime(v.time)}</span>
+      {v.drafter && <span>{v.drafter === "ai" ? "AI draft" : "rule-based draft"}</span>}
+      {v.note && <span>· {v.note}</span>}
+    </span>
+  );
+}
+
+function FileCard({
+  req,
+  file,
+  editable,
+  run,
+}: {
+  req: ChangeRequest;
+  file: FileName;
+  editable: boolean;
+  run: (fn: () => Promise<ChangeRequest>) => Promise<boolean>;
+}) {
+  const versions = req.files[file] ?? [];
+  const latest = versions[versions.length - 1];
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState("");
+  const [note, setNote] = useState("");
+  const [compare, setCompare] = useState(false);
+  const previous = useQuery({
+    queryKey: ["request-file", req.domain, req.id, file, (latest?.version ?? 1) - 1],
+    queryFn: () => requestsApi.fileVersion(req.domain, req.id, file, latest!.version - 1),
+    enabled: compare && !!latest && latest.version > 1,
+  });
+  const content = req.current[file];
+  if (!latest || content == null) return null;
+
+  const save = async () => {
+    if (await run(() => requestsApi.editFile(req.domain, req.id, file, draft, note))) {
+      setEditing(false);
+      setNote("");
+    }
+  };
+
+  return (
+    <Card>
+      <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-2">
+        <div className="space-y-1">
+          <CardTitle className="flex items-center gap-2">
+            <FileText className="size-4 text-primary" /> <Mono>{file}.md</Mono>
+            {req.accepted[file] && (
+              <Badge tone="good">
+                <Check /> accepted v{req.accepted[file]!.version} by {req.accepted[file]!.by}
+              </Badge>
+            )}
+          </CardTitle>
+          <VersionLine v={latest} />
+        </div>
+        <div className="flex flex-wrap gap-2">
+          {latest.version > 1 && (
+            <Button variant="outline" size="sm" onClick={() => setCompare((c) => !c)} aria-pressed={compare}>
+              <GitCompare /> {compare ? "Hide changes" : `Changes from v${latest.version - 1}`}
+            </Button>
+          )}
+          {editable && !editing && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                setDraft(content);
+                setEditing(true);
+              }}
+            >
+              <Pencil /> Correct it
+            </Button>
+          )}
+        </div>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        {editing ? (
+          <div className="space-y-2">
+            <Textarea value={draft} onChange={(e) => setDraft(e.target.value)} rows={18} className="font-mono text-xs" aria-label={`Edit ${file}.md`} />
+            <Input value={note} onChange={(e) => setNote(e.target.value)} placeholder="What you changed (kept with the version)" aria-label="Change note" />
+            <div className="flex gap-2">
+              <Button size="sm" onClick={save} disabled={!draft.trim()}>
+                Save as v{latest.version + 1}
+              </Button>
+              <Button size="sm" variant="ghost" onClick={() => setEditing(false)}>
+                Cancel
+              </Button>
+            </div>
+          </div>
+        ) : compare && previous.data ? (
+          <pre className="max-h-[32rem] overflow-auto rounded-md border bg-muted/30 p-3 text-xs" aria-label="Changes">
+            {diffLines(previous.data.content, content).map((d, n) => (
+              <div key={n} className={cn(d.kind === "add" && "bg-success-soft text-success", d.kind === "del" && "bg-danger-soft text-danger line-through")}>
+                {d.kind === "add" ? "+ " : d.kind === "del" ? "- " : "  "}
+                {d.text}
+              </div>
+            ))}
+          </pre>
+        ) : (
+          <Markdown text={content} />
+        )}
+        {versions.length > 1 && (
+          <details className="text-xs">
+            <summary className="cursor-pointer text-muted-foreground">All {versions.length} versions</summary>
+            <ul className="mt-2 space-y-1">
+              {[...versions].reverse().map((v) => (
+                <li key={v.version}>
+                  <VersionLine v={v} />
+                </li>
+              ))}
+            </ul>
+          </details>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+function QuestionCard({ q, disabled, onAnswer }: { q: RequestQuestion; disabled: boolean; onAnswer: (answer: string) => void }) {
+  const [own, setOwn] = useState("");
+  return (
+    <div className="space-y-2 rounded-md border p-3">
+      <div className="text-sm font-medium">{q.text}</div>
+      {q.why && <div className="text-xs text-muted-foreground">{q.why}</div>}
+      <div className="flex flex-wrap gap-1.5">
+        {q.options.map((o) => (
+          <Button key={o} size="sm" variant="outline" disabled={disabled} onClick={() => onAnswer(o)}>
+            {o}
+          </Button>
+        ))}
+      </div>
+      <div className="flex gap-2">
+        <Input value={own} onChange={(e) => setOwn(e.target.value)} placeholder="Or your own answer" aria-label={`Answer: ${q.text}`} disabled={disabled} />
+        <Button size="sm" variant="secondary" disabled={disabled || !own.trim()} onClick={() => onAnswer(own.trim())}>
+          Answer
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+function AttachRow({ req, run }: { req: ChangeRequest; run: (fn: () => Promise<ChangeRequest>) => Promise<boolean> }) {
+  const [mode, setMode] = useState<"jira" | "confluence" | "text" | null>(null);
+  const [value, setValue] = useState("");
+  const [error, setError] = useState<unknown>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const submit = async () => {
+    if (!mode || !value.trim()) return;
+    const body = mode === "text" ? { kind: "text" as const, text: value } : { kind: mode, ref: value.trim() };
+    if (await run(() => requestsApi.addSource(req.domain, req.id, body))) {
+      setMode(null);
+      setValue("");
+    }
+  };
+  const upload = async (file: File | undefined) => {
+    if (!file) return;
+    setError(null);
+    try {
+      const text = await readTextFile(file);
+      await run(() => requestsApi.addSource(req.domain, req.id, { kind: "upload", name: file.name, text }));
+    } catch (e) {
+      setError(e);
+    } finally {
+      if (fileRef.current) fileRef.current.value = "";
+    }
+  };
+  return (
+    <div className="space-y-2">
+      <div className="flex flex-wrap gap-1.5">
+        <input ref={fileRef} type="file" accept=".md,.markdown,.txt" className="hidden" aria-label="Upload a requirement file" onChange={(e) => upload(e.target.files?.[0])} />
+        <Button size="sm" variant="outline" onClick={() => fileRef.current?.click()}>
+          <Upload /> Upload .md or .txt
+        </Button>
+        <Button size="sm" variant="outline" onClick={() => setMode(mode === "text" ? null : "text")}>
+          <FileText /> Paste notes
+        </Button>
+        <Button size="sm" variant="outline" onClick={() => setMode(mode === "jira" ? null : "jira")}>
+          <Ticket /> Link Jira
+        </Button>
+        <Button size="sm" variant="outline" onClick={() => setMode(mode === "confluence" ? null : "confluence")}>
+          <Link2 /> Link Confluence
+        </Button>
+      </div>
+      {mode && (
+        <div className="flex gap-2">
+          {mode === "text" ? (
+            <Textarea value={value} onChange={(e) => setValue(e.target.value)} rows={4} placeholder="Paste meeting notes, an email or a requirement" aria-label="Notes to add" />
+          ) : (
+            <Input
+              value={value}
+              onChange={(e) => setValue(e.target.value)}
+              placeholder={mode === "jira" ? "Jira key, e.g. FIN-101" : "Confluence page id or title, e.g. CONF-2001"}
+              aria-label={mode === "jira" ? "Jira key" : "Confluence page"}
+            />
+          )}
+          <Button size="sm" onClick={submit} disabled={!value.trim()}>
+            Add
+          </Button>
+        </div>
+      )}
+      <ErrorState error={error} stripStatus />
+    </div>
+  );
+}
+
+function AgentPanel({ req, run, busy }: { req: ChangeRequest; run: (fn: () => Promise<ChangeRequest>) => Promise<boolean>; busy: boolean }) {
+  const [text, setText] = useState("");
+  const capture = req.stage === "capture";
+  const open = req.questions.filter((q) => !q.answer);
+  const answered = req.questions.filter((q) => q.answer);
+  const send = async () => {
+    if (!text.trim()) return;
+    if (await run(() => requestsApi.message(req.domain, req.id, text.trim()))) setText("");
+  };
+  const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      void send();
+    }
+  };
+  const last = [...req.messages].reverse().find((m) => m.role === "agent");
+  const listRef = useRef<HTMLOListElement>(null);
+  useEffect(() => {
+    // Newest message in view: the conversation box scrolls on its own.
+    if (listRef.current) listRef.current.scrollTop = listRef.current.scrollHeight;
+  }, [req.messages.length]);
+  return (
+    <div className="space-y-4">
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2">
+            <Bot className="size-4 text-primary" /> The agent
+            {req.drafter && <Badge tone={req.drafter === "ai" ? "info" : "muted"}>{req.drafter === "ai" ? "AI" : "rule-based"}</Badge>}
+          </CardTitle>
+          {last?.notice && <CardDescription>{last.notice}</CardDescription>}
+        </CardHeader>
+        <CardContent className="space-y-4">
+          {open.length > 0 && (
+            <section className="space-y-2" aria-label="Open questions">
+              <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Questions that change the design</h3>
+              {open.map((q) => (
+                <QuestionCard key={q.id} q={q} disabled={!capture || busy} onAnswer={(a) => run(() => requestsApi.answer(req.domain, req.id, q.id, a))} />
+              ))}
+            </section>
+          )}
+          {req.assumptions.length > 0 && (
+            <section className="space-y-1" aria-label="Assumptions">
+              <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">What the agent assumed</h3>
+              <ul className="list-disc space-y-0.5 pl-5 text-sm">
+                {req.assumptions.map((a) => (
+                  <li key={a.id}>{a.text}</li>
+                ))}
+              </ul>
+              {capture && <p className="text-xs text-muted-foreground">Wrong? Say so below, or correct the intent.</p>}
+            </section>
+          )}
+          {answered.length > 0 && (
+            <details className="text-sm">
+              <summary className="cursor-pointer text-xs text-muted-foreground">{answered.length} answered</summary>
+              <ul className="mt-1 space-y-1">
+                {answered.map((q) => (
+                  <li key={q.id}>
+                    <span className="text-muted-foreground">{q.text}</span> {q.answer}
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
+        </CardContent>
+      </Card>
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2">
+            <MessageSquare className="size-4 text-primary" /> Conversation and sources
+          </CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          <ol ref={listRef} className="max-h-96 space-y-2 overflow-y-auto" aria-label="Conversation">
+            {req.messages.map((m) => (
+              <li key={m.id} className={cn("rounded-md px-3 py-2 text-sm", m.role === "agent" ? "bg-info-soft" : "bg-muted")}>
+                <div className="mb-0.5 flex items-center gap-2 text-xs text-muted-foreground">
+                  <Who kind={m.role} name={m.author} />
+                  <span>{formatTime(m.time)}</span>
+                  {m.kind === "review_note" && <Badge tone="warn">review note</Badge>}
+                </div>
+                <div className="whitespace-pre-wrap">{m.text}</div>
+              </li>
+            ))}
+          </ol>
+          {capture && (
+            <>
+              <div className="flex gap-2">
+                <Textarea
+                  value={text}
+                  onChange={(e) => setText(e.target.value)}
+                  onKeyDown={onKey}
+                  rows={2}
+                  placeholder="Tell the agent more, or correct an assumption"
+                  aria-label="Message the agent"
+                />
+                <Button size="icon" aria-label="Send" onClick={send} disabled={busy || !text.trim()}>
+                  <Send />
+                </Button>
+              </div>
+              <AttachRow req={req} run={run} />
+            </>
+          )}
+          {req.sources.length > 0 && (
+            <ul className="space-y-1 text-sm" aria-label="Sources">
+              {req.sources.map((s) => (
+                <li key={s.id} className="flex items-center gap-2">
+                  {s.kind === "jira" ? <Ticket className="size-3.5" /> : s.kind === "confluence" ? <Link2 className="size-3.5" /> : <FileText className="size-3.5" />}
+                  <span className="truncate">{s.name}</span>
+                  {s.provenance?.server === "mock" && <Badge tone="outline">mock</Badge>}
+                  <span className="ml-auto text-xs text-muted-foreground">{s.added_by === "agent" ? "read by the agent" : s.added_by}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </CardContent>
+      </Card>
+    </div>
+  );
+}
+
+function NoteAction({ label, icon, placeholder, onSubmit }: { label: string; icon: ReactNode; placeholder: string; onSubmit: (note: string) => Promise<boolean> }) {
+  const [open, setOpen] = useState(false);
+  const [note, setNote] = useState("");
+  if (!open) {
+    return (
+      <Button variant="outline" onClick={() => setOpen(true)}>
+        {icon} {label}
+      </Button>
+    );
+  }
+  return (
+    <div className="flex w-full gap-2">
+      <Input value={note} onChange={(e) => setNote(e.target.value)} placeholder={placeholder} aria-label={label} autoFocus />
+      <Button
+        disabled={!note.trim()}
+        onClick={async () => {
+          if (await onSubmit(note.trim())) {
+            setOpen(false);
+            setNote("");
+          }
+        }}
+      >
+        {label}
+      </Button>
+      <Button variant="ghost" onClick={() => setOpen(false)}>
+        Cancel
+      </Button>
+    </div>
+  );
+}
+
+function FlagList({ req, run }: { req: ChangeRequest; run: (fn: () => Promise<ChangeRequest>) => Promise<boolean> }) {
+  const [notes, setNotes] = useState<Record<string, string>>({});
+  if (!req.flags.length) return null;
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2">
+          <Flag className="size-4 text-warning" /> Flags for the reviewer
+        </CardTitle>
+        <CardDescription>Raised by rules on the inputs and answers, plus any concern the agent named. Each needs a decision before the spec is accepted.</CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-2">
+        {req.flags.map((f) => (
+          <div key={f.id} className="space-y-1.5 rounded-md border p-3" aria-label={`Flag ${f.id}`}>
+            <div className="flex items-start gap-2 text-sm">
+              <Badge tone={f.resolved_by ? "good" : f.severity === "high" ? "bad" : "warn"}>{f.resolved_by ? "cleared" : f.severity}</Badge>
+              <span className="min-w-0 flex-1">{f.text}</span>
+              <Mono className="text-xs text-muted-foreground">{f.id}</Mono>
+            </div>
+            {f.resolved_by ? (
+              <div className="text-xs text-muted-foreground">
+                {f.resolved_by}: {f.resolution}
+              </div>
+            ) : (
+              req.stage === "spec" && (
+                <div className="flex gap-2">
+                  <Input
+                    value={notes[f.id] ?? ""}
+                    onChange={(e) => setNotes({ ...notes, [f.id]: e.target.value })}
+                    placeholder="Decision, e.g. masked in the model, or accepted for now"
+                    aria-label={`Decision for ${f.id}`}
+                  />
+                  <Button size="sm" variant="secondary" disabled={!notes[f.id]?.trim()} onClick={() => run(() => requestsApi.resolveFlag(req.domain, req.id, f.id, notes[f.id].trim()))}>
+                    Clear
+                  </Button>
+                </div>
+              )
+            )}
+          </div>
+        ))}
+      </CardContent>
+    </Card>
+  );
+}
+
+function StageActions({ req, run, busy }: { req: ChangeRequest; run: (fn: () => Promise<ChangeRequest>) => Promise<boolean>; busy: boolean }) {
+  const d = req.domain;
+  if (req.stage === "capture") {
+    return (
+      <Callout
+        tone="info"
+        icon={<ListChecks />}
+        title="When intent.md says what you mean, submit it."
+        action={
+          <Button onClick={() => run(() => requestsApi.submit(d, req.id))} disabled={busy}>
+            Submit for review <ArrowRight />
+          </Button>
+        }
+      >
+        A product owner reads it next and accepts it or sends it back with a note. Open questions can stay open; they show in the intent.
+      </Callout>
+    );
+  }
+  if (req.stage === "intent_review" || req.stage === "spec") {
+    const file = req.stage === "intent_review" ? "intent" : "spec";
+    return (
+      <Card>
+        <CardContent className="flex flex-wrap items-center gap-2 pt-6">
+          <Button onClick={() => run(() => requestsApi.accept(d, req.id))} disabled={busy || !req.can_accept}>
+            <Check /> Accept {file}.md
+          </Button>
+          {file === "intent" ? (
+            <NoteAction label="Send back" icon={<Undo2 />} placeholder="What the originator should clarify" onSubmit={(n) => run(() => requestsApi.sendBack(d, req.id, n))} />
+          ) : (
+            <NoteAction label="Redraft with a note" icon={<Sparkles />} placeholder="What the agent should change" onSubmit={(n) => run(() => requestsApi.sendBack(d, req.id, n))} />
+          )}
+          <span className="text-xs text-muted-foreground">
+            {req.accept_block ??
+              (file === "intent" ? "Accepting asks the agent to draft spec.md from it." : "Accepting moves the request to Plan.")}{" "}
+            The acceptor is recorded; an originator accepting their own request is marked as a self-accept.
+          </span>
+        </CardContent>
+      </Card>
+    );
+  }
+  return (
+    <Callout
+      tone="good"
+      icon={<Check />}
+      title={`Spec accepted. ${req.stages.find((s) => s.id === req.stage)?.title} is the next stage.`}
+      action={
+        <Button variant="outline" asChild>
+          <a
+            href={req.model ? href.model(d, req.model) : href.model(d, "new", { layer: req.layer, prompt: req.title })}
+            className="hover:no-underline"
+          >
+            Build it on the Models page <ArrowRight />
+          </a>
+        </Button>
+      }
+    >
+      Plan, build, verify and evidence as request stages come in the next slice. Until then, the agent can draft the model from the request's words.
+    </Callout>
+  );
+}
+
+/** A request page (D134). */
+export function RequestPage({ domain, id }: { domain: string; id: string }) {
+  const qc = useQueryClient();
+  const key = ["request", domain, id];
+  const query = useQuery({ queryKey: key, queryFn: () => requestsApi.get(domain, id) });
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  const [tab, setTab] = useState<FileName | null>(null);
+
+  const run = async (fn: () => Promise<ChangeRequest>) => {
+    setBusy(true);
+    setError(null);
+    try {
+      const next = await fn();
+      qc.setQueryData(key, next);
+      void qc.invalidateQueries({ queryKey: ["requests", domain] });
+      void qc.invalidateQueries({ queryKey: ["domain", domain, "sidebar"] });
+      return true;
+    } catch (e) {
+      setError(e);
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (query.error) return <ErrorState error={query.error} />;
+  if (!query.data) return <PageSkeleton />;
+  const req = query.data;
+  const files: FileName[] = req.files.spec?.length ? ["spec", "intent"] : ["intent"];
+  const shown = tab && files.includes(tab) ? tab : files[0];
+  const editable = shown === "intent" ? ["capture", "intent_review"].includes(req.stage) : req.stage === "spec";
+  const story = req.sources.find((s) => s.kind === "jira");
+
+  const remove = async () => {
+    setBusy(true);
+    try {
+      await requestsApi.remove(domain, id);
+      void qc.invalidateQueries({ queryKey: ["requests", domain] });
+      window.location.hash = href.requests(domain);
+    } catch (e) {
+      setError(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="space-y-5">
+      <PageHeader
+        eyebrow={`Request ${req.id}`}
+        title={
+          <>
+            {req.title} <Badge tone={STAGE_TONE[req.stage]}>{req.stages.find((s) => s.id === req.stage)?.title}</Badge>
+          </>
+        }
+        meta={
+          <>
+            <Meta icon={<UserRound />} label="Originator">
+              {req.created_by}
+            </Meta>
+            <Meta label="Started">{formatTime(req.created)}</Meta>
+            <Meta label={req.model ? "Changes" : "New model"}>
+              <Mono className="text-xs">{req.model ?? req.model_name}</Mono> {req.layer && `(${req.layer})`}
+            </Meta>
+            {story && <Meta icon={<Ticket />} label="Jira">{story.ref}</Meta>}
+            {req.inputs.length > 0 && <Meta label="Inputs">{req.inputs.join(", ")}</Meta>}
+          </>
+        }
+        actions={
+          <Button variant="ghost" size="sm" onClick={remove} disabled={busy} aria-label="Delete request">
+            <Trash2 /> Delete
+          </Button>
+        }
+      />
+      <StageBar req={req} />
+      <ErrorState error={error} stripStatus />
+      {busy && (
+        <Callout tone="info" icon={<Sparkles />} title="Working…">
+          The agent reads everything in the request and updates the files.
+        </Callout>
+      )}
+      <div className="grid gap-5 xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
+        <div className="min-w-0 space-y-4">
+          {files.length > 1 && (
+            <div className="flex gap-1" role="tablist" aria-label="Files">
+              {files.map((f) => (
+                <Button key={f} role="tab" aria-selected={shown === f} size="sm" variant={shown === f ? "secondary" : "ghost"} onClick={() => setTab(f)}>
+                  <Mono className="text-xs">{f}.md</Mono>
+                </Button>
+              ))}
+            </div>
+          )}
+          <FileCard key={shown} req={req} file={shown} editable={editable} run={run} />
+          {req.stage === "spec" || req.flags.length ? <FlagList req={req} run={run} /> : null}
+          <StageActions req={req} run={run} busy={busy} />
+        </div>
+        <div className="min-w-0">
+          <AgentPanel req={req} run={run} busy={busy} />
+        </div>
+      </div>
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2">
+            <History className="size-4 text-primary" /> Timeline
+          </CardTitle>
+          <CardDescription>Who did what, and when. Stage times feed the turnaround measures.</CardDescription>
+        </CardHeader>
+        <CardContent>
+          <ol className="space-y-1 text-sm" aria-label="Timeline">
+            {[...req.timeline].reverse().map((e, n) => (
+              <li key={n} className="flex flex-wrap items-baseline gap-x-3">
+                <span className="w-36 shrink-0 text-xs text-muted-foreground">{formatTime(e.time)}</span>
+                <Who kind={e.actor_kind} name={e.actor} />
+                <span className="text-muted-foreground">{e.detail}</span>
+              </li>
+            ))}
+          </ol>
+        </CardContent>
+      </Card>
+    </div>
+  );
+}

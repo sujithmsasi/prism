@@ -5,6 +5,7 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  ClipboardList,
   Clock,
   Database,
   FileInput,
@@ -154,6 +155,7 @@ export const NAV_TIPS = {
   recent: "An object you opened recently",
   newDomain: "Create a domain with its owners, source systems and repositories",
   onboard: "Add a file, database, CDC, Kafka or Salesforce object to the datalake",
+  requests: "Build or change a model from a requirement: the agent drafts the intent and spec, people correct and accept",
   models: "Build base, master and mart tables from datalake objects, with the agent, steps or SQL",
   base: "Cleaned, conformed tables built from datalake objects",
   master: "One golden record per business entity, merged across sources",
@@ -163,7 +165,7 @@ export const NAV_TIPS = {
   workflows: "Order, waits and branches between jobs",
   query: "Read-only SQL over your local test tables",
   lineage: "Column lineage from specs and model SQL; not built yet",
-  settings: "LLM connection, repositories, logging and Salesforce",
+  settings: "LLM connection, repositories, logging, Jira and Confluence",
 } as const;
 
 /** Base, Master, Mart and Import under Models (D132), shown while a Models page is open. */
@@ -338,6 +340,16 @@ function Sidebar({ route, activeSystem, onNavigate }: { route: Route; activeSyst
           <div className="space-y-0.5">
             <NavItem icon={<Plus />} href={href.newDomain()} active={route.page === "new-domain"} tip={NAV_TIPS.newDomain}>
               New domain
+            </NavItem>
+            <NavItem
+              icon={<ClipboardList />}
+              href={domain ? href.requests(domain) : undefined}
+              active={route.page === "requests" || route.page === "request"}
+              disabled={!domain}
+              tip={NAV_TIPS.requests}
+              trailing={side.data?.requests_open ? <span className="text-xs tabular-nums text-muted-foreground">{side.data.requests_open}</span> : undefined}
+            >
+              Requests
             </NavItem>
             <NavItem icon={<Upload />} href={domain ? href.onboard(domain) : undefined} active={route.page === "onboard"} disabled={!domain} tip={NAV_TIPS.onboard}>
               Onboard a source

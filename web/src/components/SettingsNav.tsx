@@ -1,6 +1,6 @@
 // The Settings sections: how PRISM reaches Claude (D40), where each domain's jobs are published (D86) and the app
-// log's level (D89).
-import { GitBranch, ScrollText, Sparkles } from "lucide-react";
+// log's level (D89), and where requests read Jira stories and Confluence pages (D134).
+import { GitBranch, ScrollText, Sparkles, Ticket } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { href } from "@/router";
 
@@ -8,6 +8,7 @@ const SECTIONS = [
   { id: "llm", label: "LLM connection", icon: Sparkles },
   { id: "domain-repos", label: "Domain repositories", icon: GitBranch },
   { id: "logging", label: "Logging", icon: ScrollText },
+  { id: "jira-confluence", label: "Jira and Confluence", icon: Ticket },
 ];
 
 export function SettingsNav({ section }: { section: string }) {

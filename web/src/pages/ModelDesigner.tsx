@@ -1,32 +1,6 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import {
-  AlertTriangle,
-  AlignLeft,
-  ArrowLeft,
-  ArrowRight,
-  Check,
-  Table2,
-  Bot,
-  CheckCircle2,
-  Code2,
-  Database,
-  FileText,
-  FlaskConical,
-  Play,
-  Plus,
-  Rocket,
-  Save,
-  Search,
-  Sparkles,
-  Trash2,
-  Wand2,
-  Workflow,
-  ListOrdered,
-  X,
-  XCircle,
-  SquareTerminal,
-} from "lucide-react";
+import { AlertTriangle, AlignLeft, ArrowLeft, ArrowRight, Bot, Check, CheckCircle2, ClipboardList, Code2, Database, FileText, FlaskConical, ListOrdered, Play, Plus, Rocket, Save, Search, Sparkles, SquareTerminal, Table2, Trash2, Wand2, Workflow, X, XCircle } from "lucide-react";
 import {
   api,
   type EngineOption,
@@ -804,6 +778,13 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
         description={spec.description || undefined}
         actions={
           <>
+            {!isNew && (
+              <Button variant="outline" asChild>
+                <a href={href.requests(domain, { model: spec.model })} className="hover:no-underline" title="Start a request to change this model: the agent drafts the intent and spec for review">
+                  <ClipboardList /> Change with a request
+                </a>
+              </Button>
+            )}
             {!isNew && (
               <Button variant="outline" asChild>
                 <a href={href.query(domain, { model: spec.model })} className="hover:no-underline" title="Query this model's table and its inputs (read-only SQL)">

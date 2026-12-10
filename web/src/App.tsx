@@ -15,6 +15,9 @@ import { RunGroupPage } from "@/pages/RunGroupPage";
 import { RunGroupEditor } from "@/pages/RunGroupEditor";
 import { ObjectPage } from "@/pages/ObjectPage";
 import { QueryPage } from "@/pages/QueryPage";
+import { RequestPage } from "@/pages/RequestPage";
+import { RequestsPage } from "@/pages/RequestsPage";
+import { WorkItemsSettingsPage } from "@/pages/WorkItemsSettings";
 import { OnboardWizard } from "@/pages/OnboardWizard";
 import { DomainReposPage } from "@/pages/DomainReposPage";
 import { LoggingSettingsPage, LogsPage } from "@/pages/LogsPage";
@@ -31,7 +34,8 @@ export function crumbsFor(route: Route, objectSystem: string | null): Crumb[] {
   if (route.page === "activity") return [{ label: "Activity log" }];
   if (route.page === "logs") return [{ label: "App logs" }];
   if (route.page === "settings") {
-    const label = { "domain-repos": "Domain repositories", logging: "Logging" }[route.section] ?? "LLM connection";
+    const label =
+      { "domain-repos": "Domain repositories", logging: "Logging", "jira-confluence": "Jira and Confluence" }[route.section] ?? "LLM connection";
     return [{ label: "Settings", href: href.settings() }, { label }];
   }
   const domain: Crumb = { label: route.domain, href: href.domain(route.domain) };
@@ -45,6 +49,8 @@ export function crumbsFor(route: Route, objectSystem: string | null): Crumb[] {
     return [domain, { label: "Models", href: href.models(route.domain) }, { label: route.model === "new" ? "New model" : route.model }];
   }
   if (route.page === "model-import") return [domain, { label: "Models", href: href.models(route.domain) }, { label: "Import existing job" }];
+  if (route.page === "requests") return [domain, { label: "Requests" }];
+  if (route.page === "request") return [domain, { label: "Requests", href: href.requests(route.domain) }, { label: route.id }];
   if (route.page === "workflows") return [domain, { label: "Workflows" }];
   if (route.page === "workflow") {
     return [domain, { label: "Workflows", href: href.workflows(route.domain) }, { label: route.workflow === "new" ? "New workflow" : route.workflow }];
@@ -105,6 +111,8 @@ export function App() {
             <DomainReposPage />
           ) : route.section === "logging" ? (
             <LoggingSettingsPage />
+          ) : route.section === "jira-confluence" ? (
+            <WorkItemsSettingsPage />
           ) : (
             <SettingsPage />
           )}
@@ -121,6 +129,10 @@ export function App() {
       {route.page === "query" && (
         <QueryPage key={`${route.domain}/${JSON.stringify(route.params)}`} domain={route.domain} params={route.params} />
       )}
+      {route.page === "requests" && (
+        <RequestsPage key={`${route.domain}/${route.model ?? ""}/${route.story ?? ""}`} domain={route.domain} model={route.model} story={route.story} />
+      )}
+      {route.page === "request" && <RequestPage key={`${route.domain}/${route.id}`} domain={route.domain} id={route.id} />}
       {route.page === "workflows" && <WorkflowsPage key={route.domain} domain={route.domain} />}
       {route.page === "workflow" && <WorkflowPage key={`${route.domain}/${route.workflow}`} domain={route.domain} workflow={route.workflow} />}
       {route.page === "model-import" && <ImportJobPage key={route.domain} domain={route.domain} />}

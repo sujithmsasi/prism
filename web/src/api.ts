@@ -173,6 +173,8 @@ export interface SidebarData {
   systems: Pick<SystemCard, "name" | "methods" | "object_count" | "health">[];
   /** Models per layer (D132); absent from older servers. */
   models?: { base: number; master: number; mart: number; total: number };
+  /** Requests not yet live (D134); absent from older servers. */
+  requests_open?: number;
 }
 
 export interface SourceSystemPage {
