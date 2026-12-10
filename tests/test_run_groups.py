@@ -290,7 +290,7 @@ def test_group_bundle_files_and_job_config(settings):
     assert job["lumen"] == {"version": "0.3.1", "adapter": "glue_spark", "entry_point": "lumen.entry.glue"}
     assert job["trigger"] == {"type": "schedule", "schedule": "cron(0 6 * * ? *)", "wait_limit_minutes": None}
     assert job["execution"]["max_parallel"] == 6 and job["execution"]["failure_policy"] == "continue"
-    assert job["resources"] == {"worker_type": "G.1X", "workers": 4, "timeout_minutes": 90}
+    assert job["resources"] == {"worker_type": "G.1X.GRAVITON", "workers": 4, "timeout_minutes": 90}  # Glue 6.1 link (D135)
     assert [m["object"] for m in job["members"]] == ["paninfo", ADYEN] and job["members"][1]["after"] == ["paninfo"]
     adyen = catalog.load_object(settings, DOMAIN, ADYEN)
     assert job["members"][1]["spec"]["digest"] == job_bundle.spec_digest(dump_object_spec(adyen))

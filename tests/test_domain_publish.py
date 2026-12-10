@@ -296,7 +296,7 @@ def test_cloudformation_glue_uses_parameters_not_resources(registered):
     template = yaml.safe_load(next(f.content for f in bundle.files if f.kind == "infra"))
     assert list(template["Resources"]) == ["Job"]  # no buckets or roles created: shared infrastructure owns them
     job = template["Resources"]["Job"]["Properties"]
-    assert job["Role"] == {"Ref": "JobRoleArn"} and job["GlueVersion"] == "5.1"
+    assert job["Role"] == {"Ref": "JobRoleArn"} and job["GlueVersion"] == "6.1"  # new links default to 6.1 (D135)
     assert "lumen/0.3.1/glue/lumen-0.3.1-py3-none-any.whl" in job["DefaultArguments"]["--additional-python-modules"]["Fn::Sub"]
     assert job["DefaultArguments"]["--job_config_uri"] == {
         "Fn::Sub": "${DomainArtifactUri}/prism/generated/jobs/adyen/adyen_settlement_detail.json"}
