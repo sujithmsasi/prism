@@ -12,6 +12,7 @@ the demo back to the committed baseline.
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 import re
@@ -72,8 +73,18 @@ def published_versions(settings: Settings, domain: str, obj: str) -> list[dict[s
 
 
 def latest_published_path(settings: Settings, domain: str, obj: str) -> Path | None:
-    versions = published_versions(settings, domain, obj)
-    return versions[-1]["path"] if versions else None
+    """The newest v<N>.yaml, found from the file names alone (pages call this for every object)."""
+    folder = _published_dir(settings, domain, obj)
+    best: tuple[int, Path] | None = None
+    try:
+        entries = list(os.scandir(folder))
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    for entry in entries:
+        m = re.fullmatch(r"v(\d+)\.yaml", entry.name)
+        if m and (best is None or int(m.group(1)) > best[0]):
+            best = (int(m.group(1)), Path(entry.path))
+    return best[1] if best else None
 
 
 def published_objects(settings: Settings, domain: str) -> dict[str, Path]:
@@ -90,6 +101,12 @@ def published_objects(settings: Settings, domain: str) -> dict[str, Path]:
 
 # Drafts ------------------------------------------------------------------------------------------
 
+# Parsed drafts by file version (D125): pages list every draft, often twice per request, and draft files change only
+# when a draft is saved. A file is read again when its modification time or size changes.
+_DRAFTS: dict[str, tuple[tuple[int, int], dict[str, Any]]] = {}
+_drafts_cache_lock = threading.Lock()
+
+
 def _drafts_dir(settings: Settings) -> Path:
     path = settings.warehouse / "_prism" / "drafts"
     path.mkdir(parents=True, exist_ok=True)
@@ -100,6 +117,8 @@ def _write(settings: Settings, draft: dict[str, Any]) -> dict[str, Any]:
     draft["updated"] = _now()
     path = _drafts_dir(settings) / f"{draft['id']}.json"
     path.write_text(json.dumps(draft, indent=2, default=str), encoding="utf-8")
+    with _drafts_cache_lock:  # two saves inside one clock tick can leave the same time and size
+        _DRAFTS.pop(str(path), None)
     return draft
 
 
@@ -112,12 +131,43 @@ def get_draft(settings: Settings, draft_id: str) -> dict[str, Any]:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def _read_drafts(settings: Settings) -> list[dict[str, Any]]:
+    """Every draft as cached: callers copy what they hand on."""
+    folder = _drafts_dir(settings)
+    out = []
+    seen = set()
+    for entry in os.scandir(folder):
+        if not entry.name.endswith(".json") or not entry.is_file():
+            continue
+        try:
+            st = entry.stat()  # free on Windows: the directory listing carries it
+        except FileNotFoundError:
+            continue  # deleted meanwhile
+        version = (st.st_mtime_ns, st.st_size)
+        seen.add(entry.path)
+        with _drafts_cache_lock:
+            hit = _DRAFTS.get(entry.path)
+        if hit is None or hit[0] != version:
+            try:
+                hit = (version, json.loads(Path(entry.path).read_text(encoding="utf-8")))
+            except FileNotFoundError:
+                continue
+            with _drafts_cache_lock:
+                _DRAFTS[entry.path] = hit
+        out.append(hit[1])
+    with _drafts_cache_lock:
+        for gone in [k for k in _DRAFTS if k not in seen and os.path.dirname(k) == str(folder)]:
+            _DRAFTS.pop(gone, None)
+    return out
+
+
 def list_drafts(settings: Settings, domain: str | None = None, obj: str | None = None,
                 open_only: bool = False) -> list[dict[str, Any]]:
-    drafts = [json.loads(p.read_text(encoding="utf-8")) for p in _drafts_dir(settings).glob("*.json")]
+    drafts = _read_drafts(settings)
     drafts = [d for d in drafts if (domain is None or d["domain"] == domain) and (obj is None or d["object"] == obj)]
     if open_only:
         drafts = [d for d in drafts if d["status"] in OPEN_STATES]
+    drafts = copy.deepcopy(drafts)  # callers may change what they get; the cache keeps the file's content
     return sorted(drafts, key=lambda d: d["created"], reverse=True)
 
 

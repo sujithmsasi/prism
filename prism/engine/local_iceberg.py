@@ -135,6 +135,85 @@ def _cached_count(tbl, kind: str, scan) -> int:
     return _COUNTS[key]
 
 
+class LocalTableCounts(TableSchemas):
+    """Row counts for pages, read without the run lock (D125).
+
+    A page that lists objects only reads counts, so it does not wait for a run (a Salesforce pull or a large file can
+    hold the run lock for minutes), and it never creates or evolves a table: a missing table counts 0, a table not
+    yet evolved to a newer spec is counted as it is. Each table's current metadata file is read from the catalog
+    database in one query, so a count already known for that table version costs no table load at all.
+    """
+
+    name = "local_iceberg"
+
+    def __init__(self, settings: Settings):
+        self.settings = settings
+        self._catalog: SqlCatalog | None = None
+        self._where: dict[tuple[str, str], str] | None = None
+
+    def close(self) -> None:
+        if self._catalog is not None:
+            self._catalog.engine.dispose()
+
+    def _locations(self) -> dict[tuple[str, str], str]:
+        if self._where is None:
+            import sqlite3
+
+            db = self.settings.warehouse / "catalog.db"
+            self._where = {}
+            if db.exists():
+                con = sqlite3.connect(f"file:{db.as_posix()}?mode=ro", uri=True, timeout=10)
+                try:
+                    rows = con.execute("SELECT table_namespace, table_name, metadata_location FROM iceberg_tables "
+                                       "WHERE catalog_name = 'prism'").fetchall()
+                except sqlite3.Error:
+                    rows = []
+                finally:
+                    con.close()
+                self._where = {(ns, name): where for ns, name, where in rows if where}
+        return self._where
+
+    def _table(self, spec: ObjectSpec, layer: str):
+        if self._catalog is None:
+            db = (self.settings.warehouse / "catalog.db").as_posix()
+            self._catalog = SqlCatalog("prism", uri=f"sqlite:///{db}",
+                                       warehouse=warehouse_location(self.settings.warehouse))
+        return self._catalog.load_table(f"{layer}.{spec.table_name}")
+
+    def _count(self, spec: ObjectSpec, layer: str, kind: str, scan) -> int:
+        where = self._locations().get((layer, spec.table_name))
+        if where is None:
+            return 0  # no table yet: a page does not create one
+        key = (where, kind)
+        if key in _COUNTS:
+            return _COUNTS[key]
+        try:
+            tbl = self._table(spec, layer)
+        except NoSuchTableError:
+            return 0
+        return _cached_count(tbl, kind, lambda: scan(tbl))
+
+    def count(self, spec: ObjectSpec, layer: str) -> int:
+        col = self.settings.col("batch_id")
+
+        def scan(tbl) -> int:
+            fields = (col,) if col in {f.name for f in tbl.schema().fields} else ("*",)
+            return tbl.scan(selected_fields=fields).to_arrow().num_rows
+
+        return self._count(spec, layer, "all", scan)
+
+    def count_current(self, spec: ObjectSpec, layer: str = "datalake") -> int:
+        cur, flag = self.settings.scd2("is_current"), self._flag["current"]
+
+        def scan(tbl) -> int:
+            if cur not in {f.name for f in tbl.schema().fields}:
+                return tbl.scan(selected_fields=("*",)).to_arrow().num_rows
+            values = tbl.scan(selected_fields=(cur,)).to_arrow().column(cur).to_pylist()
+            return sum(1 for v in values if v is None or v == flag)
+
+        return self._count(spec, layer, f"current:{cur}={flag}", scan)
+
+
 class LocalIcebergEngine(TableSchemas):
     name = "local_iceberg"
 

@@ -702,6 +702,16 @@ Revisit if: `COUNT()` becomes too slow at import for very large objects, or Sale
 Why: listing describeGlobal for every visit is slow on a large org and most visits only need the objects already onboarded. Typing columns for a Salesforce object repeats the describe by hand. A full first pull followed by windows is the standard incremental path; some objects have no change time, so full every run must be a choice. One business system can span orgs (production and a service org) and an org can need a second integration user, so a connection per system was too tight; named connections keep one source system per business system.
 Revisit if: a domain needs connections shared across source systems, or the object list needs server-side search for orgs with many thousands of objects.
 
+## D125. Pages reuse parsed specs and drafts, count rows without the run lock, and the engines list asks Java once
+- Spec and domain files are parsed once per file version (modification time, size, inode) and each caller gets a deep copy. Draft files are read once per file version too; saving a draft drops its cached copy.
+- The newest published version of an object is found from the file names alone, without reading each version's metadata.
+- Pages that show row counts read them through a count session. With the local engine it takes no run lock, never creates or evolves a table (a missing table counts 0), and reads every table's current metadata file from the catalog database in one query, so a count known for that table version (D108) costs no table load. The Spark engine keeps its shared session and the run lock.
+- The health check names the default engine and opens none.
+- `java -version` and the worker Python's version are asked once per executable file version, not on every engines call.
+- The server loads the local engine's libraries on a background thread when it starts.
+Why: on a Windows laptop each page alone took 0.3 to 0.7 s, mostly file reads and YAML parsing, and the pages a screen fires at once waited on each other, so the domain list took 3 s, the sidebar up to 12 s and the all-domains page 36 s. Page counts also held the lock that Run now keeps for a whole run, starting a JVM to read its version took seconds, and the first page that counted rows loaded PyIceberg and SQLAlchemy (4.3 s) inside the request.
+Revisit if: specs move to a database or object store where a stat costs as much as a read, or the Spark engine gets a read-only session for counts.
+
 ## Open
 - Where Spark runs: locally in-process (D64); Glue or EMR Serverless for AWS (D47). CLAUDE.md's engine line still names SDP; D63 and D64 chose our own runner on MERGE
 - LLM provider: config chooses (D29); `anthropic` with an API key, `bedrock` where only Bedrock is reachable

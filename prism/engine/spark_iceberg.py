@@ -134,13 +134,40 @@ JDK_HINT = ("Run .\\scripts\\setup-spark.ps1 once (downloads a Java 17 JDK to %U
             "(docs/spark-local-setup.md)")
 
 
+# Answers of `java -version` and `python -c ...` by executable file version (D125). Starting a JVM only to read its
+# version takes seconds on a busy laptop, and every object page asks which engines can run. A binary that is
+# replaced (a new JDK in the same folder) has another modification time or size and is asked again.
+_PROBES: dict[tuple[str, str, int, int], Any] = {}
+_probes_lock = threading.Lock()
+
+
+def _probe(kind: str, executable: str, run):
+    try:
+        resolved = shutil.which(executable) or executable
+        st = os.stat(resolved)
+        key = (kind, os.path.normcase(os.path.abspath(resolved)), st.st_mtime_ns, st.st_size)
+    except OSError:
+        return run()  # not a file we can stat: ask every time
+    with _probes_lock:
+        if key in _PROBES:
+            return _PROBES[key]
+    value = run()
+    if value is not None:  # a failed probe is asked again next time
+        with _probes_lock:
+            _PROBES[key] = value
+    return value
+
+
 def java_major(java: str) -> int | None:
     """The Java major version from `java -version` (17, 21, ...), or None when it cannot be read."""
-    try:
-        out = subprocess.run([java, "-version"], capture_output=True, text=True, timeout=20)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    return parse_java_version(out.stderr + out.stdout)
+    def run() -> int | None:
+        try:
+            out = subprocess.run([java, "-version"], capture_output=True, text=True, timeout=20)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        return parse_java_version(out.stderr + out.stdout)
+
+    return _probe("java", java, run)
 
 
 def parse_java_version(text: str) -> int | None:
@@ -358,13 +385,16 @@ SUPPORTED_PYTHON = ((3, 10), (3, 14))  # what the pinned PySpark declares (its P
 
 def _python_minor(executable: str) -> str | None:
     """'3.12' for a python executable, None when it cannot be run."""
-    try:
-        out = subprocess.run([executable, "-c", "import sys; print('%d.%d' % sys.version_info[:2])"],
-                             capture_output=True, text=True, timeout=20)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    m = re.match(r"^(\d+\.\d+)\s*$", out.stdout or "")
-    return m.group(1) if out.returncode == 0 and m else None
+    def run() -> str | None:
+        try:
+            out = subprocess.run([executable, "-c", "import sys; print('%d.%d' % sys.version_info[:2])"],
+                                 capture_output=True, text=True, timeout=20)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        m = re.match(r"^(\d+\.\d+)\s*$", out.stdout or "")
+        return m.group(1) if out.returncode == 0 and m else None
+
+    return _probe("python", executable, run)
 
 
 def worker_python(apply: bool = False) -> str | None:
