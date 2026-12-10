@@ -185,7 +185,8 @@ def methods_view(system: SourceSystem, objects: list[dict[str, Any]]) -> list[di
     """The system's methods for its page: each method's settings and how many objects use it. A method that
     objects use but the system does not list (a spec written by hand) is shown too, marked not configured."""
     counts = Counter(o.get("connector") for o in objects)
-    out = [{**m.model_dump(mode="json"), "method": method_key(m.connector, m.cdc_tool),
+    out = [{**m.model_dump(mode="json", exclude={"connections"} if m.connections is None else None),
+            "method": method_key(m.connector, m.cdc_tool),
             "object_count": counts.pop(m.connector, 0), "configured": True} for m in system.methods]
     for connector, n in sorted(counts.items(), key=lambda kv: str(kv[0])):
         if connector:
