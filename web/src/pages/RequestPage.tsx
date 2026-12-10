@@ -607,24 +607,175 @@ function VerifyCard({ req, run, busy }: { req: ChangeRequest; run: Run; busy: bo
   );
 }
 
-function BuildCard({ req }: { req: ChangeRequest }) {
+function Stat({ label, value, hint }: { label: string; value: ReactNode; hint?: string }) {
+  return (
+    <div className="min-w-[9rem] flex-1 rounded-md border px-3 py-2" title={hint}>
+      <div className="text-xs text-muted-foreground">{label}</div>
+      <div className="text-sm font-medium">{value}</div>
+    </div>
+  );
+}
+
+function BuildCard({ req, run, busy }: { req: ChangeRequest; run: Run; busy: boolean }) {
   const b = req.build;
   if (!b) return null;
+  const r = b.report;
+  const refresh = () => run(() => requestsApi.refreshReport(req.domain, req.id));
+  const editLink = (
+    <Button variant="ghost" size="sm" asChild>
+      <a href={href.model(req.domain, b.model)} className="hover:no-underline" title="Opens the model draft on the Models page; come back here to see the change report again">
+        Edit on the Models page <ArrowRight />
+      </a>
+    </Button>
+  );
+  if (!r) {
+    return (
+      <Callout
+        tone={b.ok ? "info" : "warn"}
+        icon={<Bot />}
+        title={b.ok ? `Model ${b.model} is drafted and builds.` : `The build needs attention: ${b.error}`}
+        action={
+          <div className="flex gap-2">
+            <Button size="sm" onClick={refresh} disabled={busy}><GitCompare /> Show what changed and run the tests</Button>
+            {editLink}
+          </div>
+        }
+      >
+        This build was made before the change report existed. The report compares the draft with the published model on the same inputs and runs every test from the plan.
+      </Callout>
+    );
+  }
+  const tests = r.tests ?? [];
+  const count = (k: string) => tests.filter((t) => t.status === k).length;
+  const cols = r.columns ?? { added: [], removed: [], type_changed: [] };
+  const rows = r.rows;
+  const downstream = r.impact?.downstream ?? [];
   return (
-    <Callout
-      tone={b.ok ? "info" : "warn"}
-      icon={<Bot />}
-      title={b.ok ? `Model ${b.model} is drafted and builds.` : `The build needs attention: ${b.error}`}
-      action={
-        <Button variant="outline" size="sm" asChild>
-          <a href={href.model(req.domain, b.model)} className="hover:no-underline">
-            Open on the Models page <ArrowRight />
-          </a>
-        </Button>
-      }
-    >
-      Review it as Visual, SQL or Steps and change it there if needed; build.md records what changed. Mark it ready to run Verify.
-    </Callout>
+    <Card aria-label="What this build changed">
+      <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-2">
+        <div className="min-w-0">
+          <CardTitle className="flex items-center gap-2">
+            <GitCompare className="size-4 text-primary" /> What this build changed
+          </CardTitle>
+          <CardDescription>
+            <Mono className="text-xs">{b.model}</Mono> {r.new ? "is a new model" : "draft compared with the published version"}, both built on the local engine from the same
+            inputs{r.inputs?.length ? ` (${r.inputs.map((i) => `${i.alias} ${i.rows} rows${i.source ? `, ${i.source}` : ""}`).join("; ")})` : ""}.
+            {r.time ? ` Checked ${formatTime(r.time)}.` : ""}
+          </CardDescription>
+        </div>
+        <div className="flex gap-2">
+          <Button size="sm" variant="outline" onClick={refresh} disabled={busy} title="Compare again and rerun the tests, for example after an edit on the Models page">
+            Refresh
+          </Button>
+          {editLink}
+        </div>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        {(r.error || !b.ok) && <Callout tone="bad" icon={<Flag />} title={r.error ?? `The build needs attention: ${b.error}`} />}
+        {r.after && (
+          <div className="flex flex-wrap gap-2">
+            <Stat label="Rows" value={r.before ? `${r.before.rows} before, ${r.after.rows} after` : `${r.after.rows} (new)`} />
+            {rows?.compared && (
+              <Stat label="By key" value={`${rows.added} new · ${rows.removed} gone · ${rows.changed} changed · ${rows.unchanged} same`} hint="Rows matched on the model key" />
+            )}
+            <Stat
+              label="Columns"
+              value={r.before ? `+${cols.added.length} · −${cols.removed.length} · ${cols.type_changed.length} type` : `${r.after.columns.length}`}
+            />
+            <Stat label="Tests" value={`${count("passed")} pass · ${count("failed")} fail${count("warned") ? ` · ${count("warned")} warn` : ""} · ${tests.filter((t) => !t.status || t.status === "not_observed").length} waiting`} />
+          </div>
+        )}
+        {r.before_error && <div className="text-xs text-muted-foreground">{r.before_error}</div>}
+        {rows && !rows.compared && rows.reason && <div className="text-xs text-muted-foreground">Rows not compared: {rows.reason}.</div>}
+        {r.key_change && (
+          <Callout tone="warn" icon={<Flag />} title={`The key changed: (${r.key_change.before.join(", ")}) to (${r.key_change.after.join(", ")}).`} />
+        )}
+        {(cols.added.length > 0 || cols.removed.length > 0 || cols.type_changed.length > 0 || (rows?.changed_columns?.length ?? 0) > 0) && (
+          <div className="space-y-1.5 text-sm">
+            <div className="font-medium">Columns</div>
+            <div className="flex flex-wrap gap-1.5">
+              {cols.added.map((c) => <Badge key={`a-${c}`} tone="good">+ {c}</Badge>)}
+              {cols.removed.map((c) => <Badge key={`r-${c}`} tone="bad">− {c}</Badge>)}
+              {cols.type_changed.map((c) => <Badge key={`t-${c.name}`} tone="warn">{c.name}: {c.before} to {c.after}</Badge>)}
+            </div>
+            {(rows?.changed_columns?.length ?? 0) > 0 && (
+              <div className="text-xs text-muted-foreground">
+                Values changed in {rows!.changed_columns!.map((c) => `${c.name} (${c.rows} rows)`).join(", ")}.
+              </div>
+            )}
+          </div>
+        )}
+        <div className="space-y-1.5 text-sm">
+          <div className="font-medium">Impact</div>
+          {downstream.length === 0 ? (
+            <div className="text-xs text-muted-foreground">No model or workflow in PRISM reads {b.model}.</div>
+          ) : (
+            <ul className="space-y-1">
+              {downstream.map((d) => (
+                <li key={`${d.kind}-${d.name}`} className="flex flex-wrap items-center gap-2 text-xs">
+                  <Badge tone="outline">{d.kind}</Badge>
+                  <Mono className="text-xs">{d.name}</Mono>
+                  {d.uses_removed.length > 0 && <Badge tone="bad">uses removed {d.uses_removed.join(", ")}</Badge>}
+                  {d.uses_changed.length > 0 && <Badge tone="warn">uses changed {d.uses_changed.join(", ")}</Badge>}
+                  {d.uses_removed.length === 0 && d.uses_changed.length === 0 && <span className="text-muted-foreground">names no removed or changed column</span>}
+                </li>
+              ))}
+            </ul>
+          )}
+          {r.impact?.note && <div className="text-xs text-muted-foreground">{r.impact.note}</div>}
+        </div>
+        <div className="space-y-1.5 text-sm">
+          <div className="font-medium">Tests for this build</div>
+          <div className="text-xs text-muted-foreground">
+            Each test says which acceptance line it covers and when it runs. Model tests and rules run on every Run locally; request and SQL checks run here and in Verify.
+          </div>
+          <div className="overflow-x-auto rounded-md border">
+            <table className="w-full text-xs" aria-label="Tests for this build">
+              <thead className="bg-muted/40 text-left">
+                <tr>
+                  <th className="px-2 py-1.5 font-medium">Result</th>
+                  <th className="px-2 py-1.5 font-medium">Test</th>
+                  <th className="px-2 py-1.5 font-medium">Covers</th>
+                  <th className="px-2 py-1.5 font-medium">Why</th>
+                  <th className="px-2 py-1.5 font-medium">Runs</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y">
+                {tests.map((t) => (
+                  <tr key={`${t.kind}-${t.name}`}>
+                    <td className="px-2 py-1.5">
+                      {t.status === "warned" ? <Badge tone="warn">WARN</Badge> : t.status ? <Badge tone={RESULT[t.status].tone}>{RESULT[t.status].label}</Badge> : <span className="text-muted-foreground">not run</span>}
+                    </td>
+                    <td className="px-2 py-1.5">
+                      <Mono className="text-xs">{t.name}</Mono>
+                      <div className="text-muted-foreground">{t.kind}</div>
+                    </td>
+                    <td className="px-2 py-1.5">{t.covers.join(", ") || "-"}</td>
+                    <td className="px-2 py-1.5">
+                      {t.why}
+                      {t.kind.startsWith("model rule") && <div className="text-muted-foreground"><Mono className="text-[11px]">{t.check}</Mono></div>}
+                    </td>
+                    <td className="px-2 py-1.5 text-muted-foreground">{t.runs}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+        {(r.sql_diff?.length ?? 0) > 0 && (
+          <details className="rounded-md border p-2 text-sm">
+            <summary className="cursor-pointer font-medium">SQL changes ({r.sql_diff!.filter((l) => /^[+-][^+-]/.test(l)).length} lines)</summary>
+            <Markdown text={"```diff\n" + r.sql_diff!.join("\n") + "\n```"} />
+          </details>
+        )}
+        {(r.spec_diff?.length ?? 0) > 0 && (
+          <details className="rounded-md border p-2 text-sm">
+            <summary className="cursor-pointer font-medium">Spec changes</summary>
+            <Markdown text={"```diff\n" + r.spec_diff!.join("\n") + "\n```"} />
+          </details>
+        )}
+      </CardContent>
+    </Card>
   );
 }
 
@@ -834,7 +985,7 @@ export function RequestPage({ domain, id }: { domain: string; id: string }) {
               ))}
             </div>
           )}
-          {req.stage === "build" && <BuildCard req={req} />}
+          {req.stage === "build" && <BuildCard req={req} run={run} busy={busy} />}
           <FileCard key={shown} req={req} file={shown} editable={editable} run={run} />
           {req.verify && ["verify", "review", "live"].includes(req.stage) && <VerifyCard req={req} run={run} busy={busy} />}
           {req.flags.length > 0 && <FlagList req={req} run={run} busy={busy} />}

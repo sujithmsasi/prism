@@ -8,7 +8,7 @@ import type { ReactNode } from "react";
 import { crumbsFor } from "../App";
 import { Markdown } from "../components/Markdown";
 import { href, parseRoute } from "../router";
-import type { ChangeRequest } from "../requestsApi";
+import type { ChangeReport, ChangeRequest } from "../requestsApi";
 import { RequestPage } from "./RequestPage";
 import { RequestsPage } from "./RequestsPage";
 import { WorkItemsSettingsPage } from "./WorkItemsSettings";
@@ -233,10 +233,48 @@ describe("RequestPage", () => {
   it("in Build, links to the model draft and shows the diff in build.md", async () => {
     mockFetch({ "GET /api/domains/fin/requests/REQ-1": later("build", { can_accept: true, accept_block: null }) });
     wrap(<RequestPage domain="fin" id="REQ-1" />);
-    const link = await screen.findByRole("link", { name: /Open on the Models page/ });
+    const link = await screen.findByRole("link", { name: /Edit on the Models page/ });
     expect(link.getAttribute("href")).toBe("#/models/fin/settled_totals");
     expect(screen.getByText("+ key: [merchant]")).toBeTruthy();
     expect((screen.getByRole("button", { name: /Mark build ready/ }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("in Build, shows what changed, who reads the model and every test traced to its acceptance line", async () => {
+    const report: ChangeReport = {
+      model: "settled_totals", time: "2026-12-10T12:00:00Z", new: false, error: null,
+      sql_diff: ["--- published", "+++ draft", "-  txn.status,", "+  txn.amount AS gross_amount"], spec_diff: ["-a", "+b"],
+      inputs: [{ alias: "txn", rows: 20, source: "synthetic" }],
+      before: { rows: 20, columns: [{ name: "status", type: "string" }] }, after: { rows: 20, columns: [{ name: "gross_amount", type: "decimal(18,2)" }] },
+      rows: { compared: true, added: 0, removed: 0, changed: 7, unchanged: 13, changed_columns: [{ name: "signed_amount", rows: 7 }] },
+      columns: { added: ["gross_amount"], removed: ["status"], type_changed: [] },
+      impact: { downstream: [{ kind: "model", name: "card_summary", uses_removed: ["status"], uses_changed: [] }], note: "Readers outside PRISM are not known." },
+      tests: [
+        { name: "key_unique", kind: "model test", covers: ["A1"], why: "one row per key (merchant)", runs: "every Run locally", check: "key_unique", status: "passed" },
+        { name: "req1_a2", kind: "model rule from this request", covers: ["A2"], why: "REQ-1 A2: amounts never null", runs: "every Run locally", check: "NOT (amount IS NULL)", status: "failed" },
+        { name: "A3", kind: "person", covers: ["A3"], why: "ready by 06:00", runs: "a person, in Verify", check: "look", status: "not_observed" },
+      ],
+    };
+    const built = later("build", { build: { ok: true, model: "settled_totals", drafter: "rules", notice: null, error: null, time: "x", report }, can_accept: true, accept_block: null });
+    const fetchMock = mockFetch({ "GET /api/domains/fin/requests/REQ-1": built, "POST /api/domains/fin/requests/REQ-1/report": built });
+    wrap(<RequestPage domain="fin" id="REQ-1" />);
+    expect(await screen.findByText("What this build changed")).toBeTruthy();
+    expect(screen.getByText("20 before, 20 after")).toBeTruthy();
+    expect(screen.getByText("0 new · 0 gone · 7 changed · 13 same")).toBeTruthy();
+    expect(screen.getByText("+ gross_amount")).toBeTruthy();
+    expect(screen.getByText("uses removed status")).toBeTruthy();
+    const table = screen.getByRole("table", { name: "Tests for this build" });
+    expect(table.textContent).toContain("req1_a2");
+    expect(table.textContent).toContain("A2");
+    expect(table.textContent).toContain("every Run locally");
+    expect(screen.getByText(/SQL changes \(2 lines\)/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u).endsWith("/requests/REQ-1/report"))).toBe(true));
+  });
+
+  it("offers the change report on a build made before it existed", async () => {
+    mockFetch({ "GET /api/domains/fin/requests/REQ-1": later("build", { can_accept: true, accept_block: null }) });
+    wrap(<RequestPage domain="fin" id="REQ-1" />);
+    expect(await screen.findByRole("button", { name: /Show what changed and run the tests/ })).toBeTruthy();
   });
 
   it("offers to draft the stage file when a request reached a stage before the agent wrote it", async () => {

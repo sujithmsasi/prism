@@ -15,6 +15,8 @@ export interface RequestListItem {
   model: string | null;
   model_name: string | null;
   layer: string | null;
+  /** The new model a request built (a change request names its model in model). */
+  built_model?: string | null;
   open_questions: number;
   open_flags: number;
   jira: string | null;
@@ -105,6 +107,38 @@ export interface CheckResult {
   samples?: Record<string, unknown>[];
 }
 
+export interface BuildTest {
+  name: string;
+  /** model test | model rule | model rule from this request | request check | SQL check | person */
+  kind: string;
+  covers: string[];
+  why: string;
+  runs: string;
+  check: string;
+  /** warned: a rule still to confirm found rows, or the model produced none. */
+  status: CheckResult["status"] | "warned" | null;
+}
+
+export interface ChangeReport {
+  model: string;
+  time?: string;
+  new?: boolean;
+  error: string | null;
+  spec_diff?: string[];
+  sql_diff?: string[];
+  inputs?: { alias: string; rows: number; source: string | null }[];
+  before?: { rows: number; columns: { name: string; type: string }[] } | null;
+  after?: { rows: number; columns: { name: string; type: string }[] };
+  before_error?: string;
+  rows?: { compared: boolean; reason?: string; added?: number; removed?: number; changed?: number; unchanged?: number;
+    changed_columns?: { name: string; rows: number }[] } | null;
+  columns?: { added: string[]; removed: string[]; type_changed: { name: string; before: string; after: string }[] };
+  key_change?: { before: string[]; after: string[] };
+  impact?: { downstream: { kind: string; name: string; uses_removed: string[]; uses_changed: string[] }[]; note: string };
+  checks?: CheckResult[];
+  tests: BuildTest[];
+}
+
 export interface BuildRecord {
   ok: boolean;
   model: string;
@@ -112,6 +146,8 @@ export interface BuildRecord {
   notice: string | null;
   error: string | null;
   time: string;
+  /** What the build changed, who reads the model, and every test with its result. */
+  report?: ChangeReport;
 }
 
 export interface VerifyRecord {
@@ -215,6 +251,7 @@ export const requestsApi = {
   confirmCheck: (d: string, id: string, check: string, result: "passed" | "failed", note: string) =>
     request<ChangeRequest>(`${one(d, id)}/checks/${encodeURIComponent(check)}`, post({ result, note })),
   draftStage: (d: string, id: string) => request<ChangeRequest>(`${one(d, id)}/draft`, { method: "POST" }),
+  refreshReport: (d: string, id: string) => request<ChangeRequest>(`${one(d, id)}/report`, { method: "POST" }),
   rerunVerify: (d: string, id: string) => request<ChangeRequest>(`${one(d, id)}/verify`, { method: "POST" }),
   openPullRequest: (d: string, id: string) => request<ChangeRequest>(`${one(d, id)}/pull-request`, post({})),
   stories: (q: string) => request<StoryHit[]>(`/api/work-items/stories?q=${encodeURIComponent(q)}`),
