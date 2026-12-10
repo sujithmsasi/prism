@@ -443,7 +443,7 @@ export function SourceTypeStep({
           {!types ? (
             <PageSkeleton />
           ) : (
-            <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3" role="list" aria-label="Source types">
+            <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3 3xl:grid-cols-4" role="list" aria-label="Source types">
               {types.map((t) => {
                 const open = t.options && salesforce;
                 const body = (

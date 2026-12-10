@@ -343,7 +343,7 @@ export function MethodsStrip({ domain, system, methods }: { domain: string; syst
         )}
       </div>
       {error && <p className="px-5 pt-3 text-sm text-danger">{error}</p>}
-      <ul className="grid gap-3 p-4 sm:grid-cols-2 xl:grid-cols-3" aria-label="Methods">
+      <ul className="grid gap-3 p-4 sm:grid-cols-2 xl:grid-cols-3 3xl:grid-cols-4" aria-label="Methods">
         {methods.map((m) => (
           <li key={m.method} className={cn("rounded-lg border px-3 py-2.5", !m.configured && "border-warning/50 bg-warning-soft")}>
             <div className="flex items-center gap-2">

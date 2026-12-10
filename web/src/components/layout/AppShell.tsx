@@ -12,7 +12,9 @@ import {
   Laptop,
   Layers,
   LayoutGrid,
+  Maximize2,
   Menu,
+  Minimize2,
   Moon,
   Network,
   Plus,
@@ -42,11 +44,19 @@ import {
 import { useDomains, useHealth, useLlmStatus, useSidebar } from "@/queries";
 import { href, routeDomain, type Route } from "@/router";
 import { useTheme, type Theme } from "@/theme";
+import { usePersisted } from "@/lib/persist";
 import { PrismLogo } from "@/components/Logo";
 import { AssistantPanel } from "@/assistant/AssistantPanel";
 import { routeContext } from "@/assistant/context";
 
 const ASSISTANT_OPEN_KEY = "prism.assistant.open";
+export const PAGE_WIDTH_KEY = "prism.layout.width";
+export type PageWidth = "full" | "centered";
+
+/** Page content uses the whole window by default; "centered" keeps the older 1440px column (D126). */
+export function mainClass(width: PageWidth): string {
+  return cn("w-full px-4 py-6 sm:px-6 lg:px-8 2xl:px-10", width === "centered" && "mx-auto max-w-[1440px]");
+}
 
 function AskButton({ open, onToggle }: { open: boolean; onToggle: () => void }) {
   const mac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
@@ -352,17 +362,21 @@ function SearchButton({ onOpen, compact = false }: { onOpen: () => void; compact
   );
 }
 
-function ThemeMenu() {
+function ThemeMenu({ width, onWidth }: { width: PageWidth; onWidth: (w: PageWidth) => void }) {
   const { theme, setTheme } = useTheme();
   const options: { value: Theme; label: string; icon: ReactNode }[] = [
     { value: "light", label: "Light", icon: <Sun /> },
     { value: "dark", label: "Dark", icon: <Moon /> },
     { value: "system", label: "System", icon: <Laptop /> },
   ];
+  const widths: { value: PageWidth; label: string; icon: ReactNode }[] = [
+    { value: "full", label: "Full width", icon: <Maximize2 /> },
+    { value: "centered", label: "Centered", icon: <Minimize2 /> },
+  ];
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button variant="ghost" size="icon" aria-label="Theme">
+        <Button variant="ghost" size="icon" aria-label="Theme and layout">
           <Sun className="dark:hidden" />
           <Moon className="hidden dark:block" />
         </Button>
@@ -371,6 +385,12 @@ function ThemeMenu() {
         <DropdownMenuLabel>Theme</DropdownMenuLabel>
         {options.map((o) => (
           <DropdownMenuItem key={o.value} onSelect={() => setTheme(o.value)} className={theme === o.value ? "font-medium" : ""}>
+            {o.icon} {o.label}
+          </DropdownMenuItem>
+        ))}
+        <DropdownMenuLabel>Page width</DropdownMenuLabel>
+        {widths.map((o) => (
+          <DropdownMenuItem key={o.value} onSelect={() => onWidth(o.value)} className={width === o.value ? "font-medium" : ""}>
             {o.icon} {o.label}
           </DropdownMenuItem>
         ))}
@@ -399,6 +419,8 @@ export function AppShell({
       return false;
     }
   });
+  const [savedWidth, setWidth] = usePersisted<PageWidth>(PAGE_WIDTH_KEY, "full");
+  const width: PageWidth = savedWidth === "centered" ? "centered" : "full";
   const domains = useDomains();
   const domain = routeDomain(route) ?? domains.data?.[0]?.domain ?? null;
 
@@ -468,10 +490,10 @@ export function AppShell({
           </Button>
           <AskButton open={assistant} onToggle={() => setAssistant((a) => !a)} />
           {!assistant && <AiStatusPill className="hidden md:inline-flex" />}
-          <ThemeMenu />
+          <ThemeMenu width={width} onWidth={setWidth} />
           <UserMenu />
         </header>
-        <main className="mx-auto max-w-[1440px] px-4 py-6 sm:px-6 lg:px-8">{children}</main>
+        <main className={mainClass(width)} data-width={width}>{children}</main>
       </div>
     </div>
   );

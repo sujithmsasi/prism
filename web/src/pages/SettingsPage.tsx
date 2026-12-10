@@ -338,7 +338,7 @@ export function SettingsPage() {
     });
 
   return (
-    <div className="mx-auto max-w-4xl space-y-6">
+    <div className="max-w-5xl space-y-6">
       <PageHeader
         eyebrow="Settings"
         title={
