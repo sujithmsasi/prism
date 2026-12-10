@@ -1148,7 +1148,9 @@ Generated files: do not edit them in this repository. Change the model in PRISM 
 
 
 def open_model_pull_request(settings: Settings, domain: str, model: str, adapter: str | None = None,
-                            repo_name: str | None = None) -> dict[str, Any]:
+                            repo_name: str | None = None, extra_files: dict[str, str] | None = None
+                            ) -> dict[str, Any]:
+    """extra_files: more files for the same commit, such as a request's design files (D135)."""
     spec, repo, bundle, meta = _model_bundle(settings, domain, model, adapter, repo_name)
     try:
         gh = domain_repos.client(settings)
@@ -1162,6 +1164,7 @@ def open_model_pull_request(settings: Settings, domain: str, model: str, adapter
         writes = {f["path"]: f["content"] for f in files if f["status"] in ("new", "changed")}
         if not writes:
             raise PublishError(f"{repo.repo} already has version {bundle.version} of model {model}; nothing to publish")
+        writes.update(extra_files or {})
         branch = model_branch_name(repo, bundle)
         existing = gh.find_pull(repo.repo, branch)
         if existing:

@@ -266,7 +266,7 @@ def test_requests_api_round_trip(client):
     assert client.post(base, json={"text": "", "story": "FIN-999"}).status_code == 422
     assert client.delete(f"{base}/{rid}").json()["deleted"] is True
     assert client.get(base).json() == []
-    assert len(client.get("/api/request-templates").json()) == 2
+    assert [t["name"] for t in client.get("/api/request-templates").json()] == ["intent", "plan", "spec"]
     assert client.get("/api/work-items/stories?q=fee").json()[0]["key"] == "FIN-103"
 
 
@@ -281,3 +281,159 @@ def test_work_items_settings_api(client):
     req = client.post(f"/api/domains/{D}/requests", json={"text": TEXT}).json()
     linked = client.post(f"/api/domains/{D}/requests/{req['id']}/sources", json={"kind": "confluence", "ref": "CONF-2001"})
     assert linked.status_code == 409 and "no MCP client yet" in linked.json()["detail"]
+
+
+# Plan, build, verify, review and live (D135) ---------------------------------------------------------------
+
+def _to_plan(settings, story="FIN-102"):
+    req = cr.create_request(settings, D, "", "originator", story=story)
+    cr.submit_intent(settings, D, req["id"], "originator")
+    req = cr.accept(settings, D, req["id"], "owner")
+    for f in req["flags"]:
+        req = cr.resolve_flag(settings, D, req["id"], f["id"], "Kept the draft's choice", "owner")
+    return cr.accept(settings, D, req["id"], "owner")
+
+
+def test_plan_maps_every_acceptance_line_to_a_check(settings):
+    req = _to_plan(settings)
+    assert req["stage"] == "plan" and req["files"]["plan"][0]["actor_kind"] == "agent"
+    from prism.core import request_delivery as rd
+    lines = rd.acceptance_lines(req["current"]["spec"])
+    checks = rd.parse_checks(req["current"]["plan"])
+    assert [c["id"] for c in checks] == [line["id"] for line in lines]
+    assert checks[0] == {"id": "A1", "text": checks[0]["text"], "how": "test", "check": "key_unique"}
+    assert any(c["how"] == "person" for c in checks)
+    for heading in request_agent._headings(request_agent.template("plan")["body"]):
+        assert f"## {heading}" in req["current"]["plan"]
+
+
+def test_parse_checks_reads_a_person_edit():
+    from prism.core import request_delivery as rd
+    md = ("# Plan: x\n\n## Steps\n1. a\n\n## Checks\n| # | Acceptance | How | Check |\n|---|---|---|---|\n"
+          "| A1 | unique | test | `key_unique` |\n| A2 | no nulls | sql | `SELECT * FROM output WHERE amount IS NULL` |\n"
+          "| A3 | on time | weird | look at the schedule |\n\n## Risks\n- none\n")
+    assert rd.parse_checks(md) == [
+        {"id": "A1", "text": "unique", "how": "test", "check": "key_unique"},
+        {"id": "A2", "text": "no nulls", "how": "sql", "check": "SELECT * FROM output WHERE amount IS NULL"},
+        {"id": "A3", "text": "on time", "how": "person", "check": "look at the schedule"}]
+
+
+def test_build_verify_review_live(settings):
+    req = _to_plan(settings)
+    rid = req["id"]
+    plan = req["current"]["plan"].replace(
+        "| A4 |", "| A9 | amounts are present | sql | `SELECT * FROM output WHERE transaction_id IS NULL` |\n| A4 |")
+    cr.edit_file(settings, D, rid, "plan", plan, "owner", note="added a query check")
+    with pytest.raises(cr.RequestError, match="evidence the agent writes"):
+        cr.edit_file(settings, D, rid, "build", "x", "owner")
+    req = cr.accept(settings, D, rid, "owner")  # plan accepted: the agent builds at once
+    assert req["stage"] == "build" and req["build"]["ok"], req["build"]
+    model = req["build"]["model"]
+    assert model == req["model_name"] and "A new model" in req["current"]["build"]
+    from prism.core import modelling
+    assert modelling.load_model(settings, D, model)[1] == "draft"
+    req = cr.accept(settings, D, rid, "owner")  # build ready: verify runs
+    assert req["stage"] == "verify"
+    results = {r["id"]: r for r in req["verify"]["results"]}
+    assert results["A1"]["status"] == "passed" and results["A9"]["status"] == "passed"
+    assert results["A9"]["message"] == "no rows break it"
+    waiting = [r for r in results.values() if r["status"] == "not_observed"]
+    assert waiting and "A person confirms" in req["accept_block"]
+    assert "NOT OBSERVED" in req["current"]["test-record"]
+    for r in waiting:
+        req = cr.confirm_check(settings, D, rid, r["id"], "passed", "Looked at the output", "owner")
+    assert req["can_accept"] and "Result: PASS" in req["current"]["test-record"]
+    req = cr.accept(settings, D, rid, "owner")
+    assert req["stage"] == "review" and "## Evidence" in req["current"]["review"]
+    review_flags = [f for f in req["flags"] if f["stage"] == "review"]
+    assert any("card-like" in f["text"] for f in review_flags)
+    assert review_flags[0]["id"] == f"F{len([f for f in req['flags'] if f['stage'] == 'spec']) + 1}"
+    for f in review_flags:
+        req = cr.resolve_flag(settings, D, rid, f["id"], "Token only, allowed", "steward")
+    with pytest.raises(cr.RequestError, match="another person approves"):
+        cr.accept(settings, D, rid, "originator")
+    with pytest.raises(cr.RequestError, match="another person approves"):
+        cr.accept(settings, D, rid, "owner")  # wrote a version of plan.md
+    req = cr.accept(settings, D, rid, "steward")
+    assert req["stage"] == "live" and req["live"]["version"] == 1
+    assert modelling.load_model(settings, D, model)[1] == "published"
+    assert set(req["durations"]) >= {"capture", "spec", "plan", "build", "verify", "review"}
+    files = cr.request_files(settings, cr._load(settings, D, rid))
+    folder = f"design/changes/{req['created'][:10]}-{model.replace('_', '-')}"
+    assert set(files) == {f"{folder}/{n}.md" for n in cr.FILES}
+    assert "added a query check" not in files[f"{folder}/plan.md"] and "A9" in files[f"{folder}/plan.md"]
+    with pytest.raises(cr.RequestError, match="pull request was not opened"):
+        cr.open_pull_request(settings, D, rid, "steward")  # no domain repo linked in tests
+
+
+def test_failing_check_blocks_and_send_back_rebuilds(settings):
+    req = _to_plan(settings)
+    rid = req["id"]
+    plan = req["current"]["plan"].replace(
+        "| A1 |", "| A8 | never happens | sql | `SELECT * FROM output` |\n| A1 |")
+    cr.edit_file(settings, D, rid, "plan", plan, "owner")
+    cr.accept(settings, D, rid, "owner")
+    req = cr.accept(settings, D, rid, "owner")
+    a8 = next(r for r in req["verify"]["results"] if r["id"] == "A8")
+    assert a8["status"] == "failed" and a8["failed_rows"] > 0 and "Lines fail: A8" in req["accept_block"]
+    req = cr.send_back(settings, D, rid, "Filter the rows", "owner")
+    assert req["stage"] == "build" and len(req["files"]["build"]) == 2
+    assert "Failing lines: A8" in req["messages"][-2]["text"] or "Failing lines: A8" in req["timeline"][-3]["detail"]
+
+
+def test_verify_sql_cannot_read_files(settings):
+    import pyarrow as pa
+    from prism.core import request_delivery as rd
+    out = pa.table({"a": [1, 2]})
+    assert rd._run_sql(out, "SELECT * FROM output WHERE a > 5")["status"] == "passed"
+    assert rd._run_sql(out, "DELETE FROM output")["status"] == "error"
+    blocked = rd._run_sql(out, "SELECT * FROM read_csv('/etc/passwd')")
+    assert blocked["status"] == "error"
+
+
+def test_change_request_builds_on_the_existing_model(settings):
+    req = cr.create_request(settings, D, "Add one row per transaction check", "originator", model="card_transaction")
+    cr.submit_intent(settings, D, req["id"], "originator")
+    req = cr.accept(settings, D, req["id"], "owner")
+    for f in req["flags"]:
+        req = cr.resolve_flag(settings, D, req["id"], f["id"], "ok", "owner")
+    cr.accept(settings, D, req["id"], "owner")
+    req = cr.accept(settings, D, req["id"], "owner")
+    assert req["build"]["model"] == "card_transaction"
+    from prism.core import modelling
+    spec, status = modelling.load_model(settings, D, "card_transaction")
+    assert status == "draft" and spec.owner  # fields the agent does not draft are kept
+
+
+def test_new_stage_api(client):
+    base = f"/api/domains/{D}/requests"
+    rid = client.post(base, json={"text": "", "story": "FIN-102"}).json()["id"]
+    client.post(f"{base}/{rid}/submit")
+    req = client.post(f"{base}/{rid}/accept").json()
+    for f in req["flags"]:
+        client.post(f"{base}/{rid}/flags/{f['id']}/resolve", json={"text": "ok"})
+    client.post(f"{base}/{rid}/accept")  # spec -> plan
+    client.post(f"{base}/{rid}/accept")  # plan -> build
+    req = client.post(f"{base}/{rid}/accept").json()  # build -> verify
+    assert req["stage"] == "verify"
+    waiting = next(r for r in req["verify"]["results"] if r["status"] == "not_observed")
+    ok = client.post(f"{base}/{rid}/checks/{waiting['id']}", json={"result": "passed", "note": "seen"}).json()
+    assert next(r for r in ok["verify"]["results"] if r["id"] == waiting["id"])["status"] == "passed"
+    assert client.post(f"{base}/{rid}/checks/A99", json={"result": "passed", "note": "x"}).status_code == 404
+    assert client.post(f"{base}/{rid}/verify").json()["stage"] == "verify"
+    assert client.post(f"{base}/{rid}/pull-request", json={}).status_code == 409
+
+
+def test_a_request_parked_at_plan_before_this_slice_gets_its_plan(settings):
+    req = _to_plan(settings)
+    path = cr._dir(settings, D, req["id"]) / "request.json"
+    import json as _json
+    raw = _json.loads(path.read_text(encoding="utf-8"))
+    raw["files"].pop("plan")
+    path.write_text(_json.dumps(raw), encoding="utf-8")
+    req = cr.get_request(settings, D, req["id"])
+    assert not req["can_accept"] and "has not written plan.md" in req["accept_block"]
+    req = cr.draft_stage(settings, D, req["id"], "owner")
+    assert req["files"]["plan"] and req["can_accept"]
+    with pytest.raises(cr.RequestError, match="already has its file"):
+        cr.draft_stage(settings, D, req["id"], "owner")

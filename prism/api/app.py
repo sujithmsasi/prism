@@ -359,6 +359,16 @@ class RequestSource(BaseModel):
     ref: str | None = None  # Jira key or Confluence page id
 
 
+class RequestCheck(BaseModel):
+    result: Literal["passed", "failed"]
+    note: str
+
+
+class RequestPull(BaseModel):
+    adapter: str | None = None
+    repo: str | None = None
+
+
 class RequestFileEdit(BaseModel):
     content: str
     note: str = ""
@@ -1388,6 +1398,24 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
     def request_resolve_flag(domain: str, req_id: str, flag_id: str, req: RequestText) -> dict[str, Any]:
         return request_call(change_requests.resolve_flag, settings, domain, req_id, flag_id,
                             req.text, actor=actor())
+
+    @app.post("/api/domains/{domain}/requests/{req_id}/checks/{check_id}")
+    def request_confirm_check(domain: str, req_id: str, check_id: str, req: RequestCheck) -> dict[str, Any]:
+        return request_call(change_requests.confirm_check, settings, domain, req_id, check_id, req.result, req.note,
+                            actor=actor())
+
+    @app.post("/api/domains/{domain}/requests/{req_id}/draft")
+    def request_draft_stage(domain: str, req_id: str) -> dict[str, Any]:
+        return request_call(change_requests.draft_stage, settings, domain, req_id, actor=actor())
+
+    @app.post("/api/domains/{domain}/requests/{req_id}/verify")
+    def request_verify(domain: str, req_id: str) -> dict[str, Any]:
+        return request_call(change_requests.rerun_verify, settings, domain, req_id, actor=actor())
+
+    @app.post("/api/domains/{domain}/requests/{req_id}/pull-request")
+    def request_pull_request(domain: str, req_id: str, req: RequestPull) -> dict[str, Any]:
+        return request_call(change_requests.open_pull_request, settings, domain, req_id, actor=actor(),
+                            adapter=req.adapter, repo=req.repo)
 
     @app.get("/api/request-templates")
     def request_templates() -> list[dict[str, Any]]:
