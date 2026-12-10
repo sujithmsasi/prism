@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { useState } from "react";
 import type { SalesforceObject } from "../api";
-import { rankSfObjects, SF_PICKER_LIMIT, SfObjectCombobox } from "./SfObjectCombobox";
+import { browseSfObjects, rankSfObjects, SF_PICKER_LIMIT, SfObjectCombobox } from "./SfObjectCombobox";
 
 afterEach(() => {
   cleanup();
@@ -109,6 +109,47 @@ describe("object combobox", () => {
     expect(onChange).toHaveBeenLastCalledWith("PartnerAccount");
   });
 
+  it("reopens on the object chosen, so Enter keeps it, and keeps it listed past the cap", () => {
+    const onChange = vi.fn();
+    render(<Harness onChange={onChange} />);
+    const box = screen.getByRole("combobox", { name: "Salesforce object" });
+    fireEvent.change(box, { target: { value: "acc" } });
+    fireEvent.keyDown(box, { key: "End" });
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(onChange).toHaveBeenLastCalledWith("PartnerAccount");
+    fireEvent.keyDown(box, { key: "ArrowDown" });
+    const active = document.getElementById(box.getAttribute("aria-activedescendant") ?? "");
+    expect(active?.textContent).toContain("PartnerAccount");
+    fireEvent.keyDown(box, { key: "Home" });
+    expect(screen.getAllByRole("option")[0].getAttribute("aria-selected")).toBe("true");
+    fireEvent.keyDown(box, { key: "Escape" });
+    fireEvent.keyDown(box, { key: "ArrowDown" });
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(onChange).toHaveBeenLastCalledWith("PartnerAccount");
+    const many = [...Array.from({ length: 150 }, (_, i) => sf(`A${String(i).padStart(3, "0")}`)), sf("Zeta__c")];
+    expect(browseSfObjects(many, many[150]).items[0].name).toBe("Zeta__c");
+    expect(browseSfObjects(many, many[150]).items).toHaveLength(SF_PICKER_LIMIT);
+  });
+
+  it("shows drafts, closes on Tab and when focus leaves, and links the hint", () => {
+    render(
+      <>
+        <SfObjectCombobox objects={OBJECTS} value="con" onChange={() => {}} describedBy="hint" />
+        <span id="hint">hint text</span>
+        <button>elsewhere</button>
+      </>,
+    );
+    const box = screen.getByRole("combobox", { name: "Salesforce object" });
+    expect(box.getAttribute("aria-describedby")).toBe("hint");
+    fireEvent.click(box);
+    expect(screen.getAllByRole("option").find((o) => o.textContent?.startsWith("Contact"))?.textContent).toContain("Draft");
+    fireEvent.keyDown(box, { key: "Tab" });
+    expect(screen.queryByRole("listbox")).toBeNull();
+    fireEvent.click(box);
+    fireEvent.blur(box, { relatedTarget: screen.getByText("elsewhere") });
+    expect(screen.queryByRole("listbox")).toBeNull();
+  });
+
   it("picks with the mouse, clears, and says when nothing matches", () => {
     const onChange = vi.fn();
     render(<Harness onChange={onChange} />);
@@ -118,7 +159,7 @@ describe("object combobox", () => {
     fireEvent.click(screen.getAllByRole("option")[0]);
     expect(onChange).toHaveBeenLastCalledWith("Invoice__c");
     expect((box as HTMLInputElement).value).toBe("Invoice__c");
-    fireEvent.click(screen.getByLabelText("Clear"));
+    fireEvent.click(screen.getByLabelText("Clear Salesforce object"));
     expect((box as HTMLInputElement).value).toBe("");
     fireEvent.change(box, { target: { value: "nothing" } });
     expect(screen.getByText(/No object matches/)).toBeTruthy();
@@ -130,7 +171,9 @@ describe("object combobox", () => {
     render(<SfObjectCombobox objects={[]} value="" onChange={() => {}} disabled placeholder="Fetch objects first" />);
     const box = screen.getByRole("combobox", { name: "Salesforce object" }) as HTMLInputElement;
     expect(box.disabled).toBe(true);
-    fireEvent.focus(box);
+    fireEvent.click(box);
+    fireEvent.keyDown(box, { key: "ArrowDown" });
     expect(screen.queryByRole("listbox")).toBeNull();
+    expect(box.getAttribute("aria-expanded")).toBe("false");
   });
 });
