@@ -177,8 +177,10 @@ export function QueryPage({ domain, params }: { domain: string; params: QueryPar
   };
 
   const limits = tables.data?.limits ?? [50, 200, 1000, 5000];
+  // A size container: the table list sits beside the editor only when the page has the room, which is less than
+  // the window when Ask PRISM is open (D128). No fixed-position dialog lives inside it.
   return (
-    <div className="space-y-5">
+    <div className="@container/query space-y-5">
       <PageHeader
         eyebrow="Query data"
         title="Query local test data"
@@ -210,7 +212,7 @@ export function QueryPage({ domain, params }: { domain: string; params: QueryPar
           ) : undefined
         }
       />
-      <div className={cn("grid gap-5", browserOpen ? "lg:grid-cols-[300px_minmax(0,1fr)] 2xl:grid-cols-[360px_minmax(0,1fr)]" : "grid-cols-1")}>
+      <div className={cn("grid gap-5", browserOpen ? "@3xl/query:grid-cols-[300px_minmax(0,1fr)] @[90rem]/query:grid-cols-[360px_minmax(0,1fr)]" : "grid-cols-1")}>
         {browserOpen ? (
         <TableBrowser
           tables={tables.data?.tables ?? []}
@@ -376,7 +378,7 @@ function TableBrowser({
   const shownCount = groups.reduce((n, g) => n + g.tables.length, 0);
   const hidden = groups.reduce((n, g) => n + g.total - g.written, 0); // in the database picked
   return (
-    <Card className="flex max-h-[calc(100vh-11rem)] flex-col self-start lg:sticky lg:top-4" data-testid="table-browser">
+    <Card className="flex max-h-[calc(100vh-11rem)] flex-col self-start @3xl/query:sticky @3xl/query:top-4" data-testid="table-browser">
       <CardHeader className="flex-col items-stretch gap-2 py-3">
         <div className="flex items-center justify-between gap-2">
           <CardTitle className="flex items-center gap-1.5">
@@ -588,7 +590,7 @@ function SavedQueries({
   return (
     <Card>
       <CardHeader className="items-center py-2.5">
-        <div className="flex items-center gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
           <FolderOpen className="size-4 shrink-0 text-muted-foreground" />
           <CardTitle className="whitespace-nowrap">Saved queries</CardTitle>
           <NativeSelect
@@ -598,7 +600,7 @@ function SavedQueries({
               const [kind, ...rest] = e.target.value.split(":");
               onScope({ kind: kind as QueryScopeKind, ref: rest.join(":") });
             }}
-            className="h-7 w-auto text-xs"
+            className="h-7 w-auto max-w-full text-xs"
           >
             {scopes.map((s) => (
               <option key={`${s.kind}:${s.ref}`} value={`${s.kind}:${s.ref}`}>
@@ -607,7 +609,7 @@ function SavedQueries({
             ))}
           </NativeSelect>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <Button variant="ghost" size="sm" onClick={() => setShowAll((v) => !v)}>
             {showAll ? "Only this scope" : `All in domain (${saved.length})`}
           </Button>
@@ -696,7 +698,7 @@ function Results({ result, error, running }: { result: QueryResult | null; error
   return (
     <Card data-testid="query-results">
       <CardHeader className="items-center py-2.5">
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+        <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
           <span className="text-sm font-semibold text-foreground">
             {result.truncated ? `First ${result.row_count.toLocaleString()} of ${total.toLocaleString()} rows` : `${total.toLocaleString()} ${total === 1 ? "row" : "rows"}`}
           </span>
@@ -709,7 +711,7 @@ function Results({ result, error, running }: { result: QueryResult | null; error
               {result.tables.map((t, i) => (
                 <span key={t.name}>
                   {i > 0 && ", "}
-                  <Mono className="text-xs" >{t.name}</Mono>
+                  <Mono className="text-xs break-all">{t.name}</Mono>
                 </span>
               ))}
             </span>

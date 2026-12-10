@@ -354,7 +354,7 @@ function SqlEditor({ spec, setSpec, columnsOf, compiled }: { spec: ModelSpec; se
     );
   }
   return (
-    <div className="grid gap-4 lg:grid-cols-[1fr_15rem]">
+    <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_15rem]">
       <div className="space-y-2">
         {!sqlSpec && (
           <Callout tone="info" icon={<Code2 />} title="Edit as SQL" action={
@@ -924,7 +924,7 @@ export function ModelDesigner({ domain, model }: { domain: string; model: string
             </div>
           }
         >
-          <div className="grid gap-4 md:grid-cols-[1fr_2fr]">
+          <div className="grid gap-4 md:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
             <div>
               <Label>Key (columns that identify a row)</Label>
               <Input

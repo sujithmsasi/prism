@@ -94,7 +94,7 @@ function ColumnsEditor({ columns, onChange, label, nameHint }: { columns: Column
       </div>
       {columns.length === 0 && nameHint && <p className="text-xs text-muted-foreground">{nameHint}</p>}
       {columns.map((c, i) => (
-        <div key={i} className="grid grid-cols-[minmax(8rem,1fr)_2fr_auto] items-center gap-2">
+        <div key={i} className="grid grid-cols-[minmax(8rem,1fr)_minmax(0,2fr)_auto] items-center gap-2">
           <Input value={c.name} onChange={(e) => set(i, { name: e.target.value })} placeholder="column_name" aria-label="Column name" className="font-mono text-xs" />
           <Input value={c.expr} onChange={(e) => set(i, { expr: e.target.value })} placeholder="SQL expression" aria-label="Column expression" className="font-mono text-xs" />
           <Button size="icon" variant="ghost" onClick={() => onChange(columns.filter((_, j) => j !== i))} aria-label="Remove column"><X /></Button>
@@ -115,7 +115,7 @@ function MeasuresEditor({ measures, onChange, allowWhere }: { measures: StepMeas
       {measures.map((m, i) => {
         const listed = m.list_distinct != null;
         return (
-          <div key={i} className="grid grid-cols-[minmax(7rem,1fr)_8rem_2fr_auto] items-center gap-2 rounded-md border p-2">
+          <div key={i} className="grid grid-cols-[minmax(7rem,1fr)_8rem_minmax(0,2fr)_auto] items-center gap-2 rounded-md border p-2">
             <Input value={m.name} onChange={(e) => set(i, { name: e.target.value })} placeholder="measure_name" aria-label="Measure name" className="font-mono text-xs" />
             <NativeSelect
               value={listed ? "list" : "expr"}
@@ -155,7 +155,7 @@ function StepForm({ spec, index, step, onChange }: { spec: ModelSpec; index: num
   const set = (patch: Partial<ModelStep>) => onChange({ ...step, ...patch });
   return (
     <div className="space-y-4">
-      <div className="grid gap-3 md:grid-cols-[1fr_2fr]">
+      <div className="grid gap-3 md:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
         <Field label="Step name (its view name in later steps)">
           <Input value={step.name} onChange={(e) => set({ name: e.target.value })} aria-label="Step name" className="font-mono" />
         </Field>
@@ -258,7 +258,7 @@ function StepForm({ spec, index, step, onChange }: { spec: ModelSpec; index: num
             {Object.entries(step.values ?? {}).map(([value, prefix], i, all) => {
               const rebuild = (nv: string, np: string) => set({ values: Object.fromEntries(all.map(([v, p], j) => (j === i ? [nv, np] : [v, p]))) });
               return (
-                <div key={i} className="grid grid-cols-[1fr_1fr_auto] items-center gap-2">
+                <div key={i} className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] items-center gap-2">
                   <Input value={value} onChange={(e) => rebuild(e.target.value, prefix)} placeholder="LINE_A" aria-label="Pivot value" className="font-mono text-xs" />
                   <Input value={prefix} onChange={(e) => rebuild(value, e.target.value)} placeholder="line_a" aria-label="Column prefix" className="font-mono text-xs" />
                   <Button size="icon" variant="ghost" onClick={() => set({ values: Object.fromEntries(all.filter((_, j) => j !== i)) })} aria-label="Remove value"><X /></Button>
@@ -355,8 +355,8 @@ export function StepsBuilder({ spec, setSpec, preview, onVerify, verifying }: {
   const stats = (name: string) => preview?.steps?.find((s) => s.name === name);
   const stale = preview && !preview.steps?.some((s) => s.name === step?.name);
   return (
-    <div className="grid gap-5 lg:grid-cols-[18rem_1fr]">
-      <div className="space-y-3">
+    <div className="grid gap-5 lg:grid-cols-[18rem_minmax(0,1fr)]">
+      <div className="min-w-0 space-y-3">
         <div className="space-y-1 rounded-lg border bg-muted/40 p-2">
           <div className="px-1 text-xs font-medium uppercase tracking-wide text-muted-foreground">Inputs</div>
           <div className="flex flex-wrap gap-1">
@@ -412,7 +412,7 @@ export function StepsBuilder({ spec, setSpec, preview, onVerify, verifying }: {
           <div className="flex flex-wrap items-center gap-2 border-b pb-3">
             <span className="text-muted-foreground">{STEP_ICON[step.type]}</span>
             <div className="font-medium">{stepLabel(step.type)}</div>
-            <div className="ml-auto flex items-center gap-1">
+            <div className="ml-auto flex flex-wrap items-center gap-1">
               <Button size="sm" variant={spec.build.output === step.name ? "secondary" : "outline"} disabled={spec.build.output === step.name}
                 onClick={() => setSpec({ ...spec, build: { ...spec.build, output: step.name } })}>
                 <Star /> {spec.build.output === step.name ? "Output step" : "Use as output"}
@@ -433,8 +433,8 @@ export function StepsBuilder({ spec, setSpec, preview, onVerify, verifying }: {
 function StepPreviewPanel({ name, preview, stale, onVerify, verifying }: { name: string; preview: ModelPreview | null; stale: boolean; onVerify: () => void; verifying: boolean }) {
   const st = preview?.steps?.find((s) => s.name === name);
   return (
-    <div className="space-y-2 rounded-lg border p-3">
-      <div className="flex items-center gap-2">
+    <div className="min-w-0 space-y-2 rounded-lg border p-3">
+      <div className="flex flex-wrap items-center gap-2">
         <div className="text-sm font-medium">Step preview</div>
         {st?.rows != null && <Badge tone="info">{st.rows} rows</Badge>}
         {st && <span className="text-xs text-muted-foreground">{st.columns.length} columns</span>}
@@ -473,10 +473,10 @@ export function ParamsEditor({ spec, setSpec, testValues, setTestValues }: {
         </div>
         <Button size="sm" variant="ghost" onClick={() => set([...params, { name: "", type: "string", default: "" }])}><Plus /> Parameter</Button>
       </div>
-      <div className="grid grid-cols-[minmax(8rem,1fr)_7rem_1fr_1fr_auto] items-center gap-2 text-xs text-muted-foreground">
+      <div className="grid grid-cols-[minmax(8rem,1fr)_7rem_minmax(0,1fr)_minmax(0,1fr)_auto] items-center gap-2 text-xs text-muted-foreground">
         <span>Name</span><span>Type</span><span>Default</span><span>Test value (preview)</span><span />
       </div>
-      <div className="grid grid-cols-[minmax(8rem,1fr)_7rem_1fr_1fr_auto] items-center gap-2">
+      <div className="grid grid-cols-[minmax(8rem,1fr)_7rem_minmax(0,1fr)_minmax(0,1fr)_auto] items-center gap-2">
         <Mono className="text-xs">business_date</Mono>
         <span className="text-xs">date</span>
         <span className="text-xs text-muted-foreground">today (UTC)</span>
@@ -484,7 +484,7 @@ export function ParamsEditor({ spec, setSpec, testValues, setTestValues }: {
         <span />
       </div>
       {params.map((p, i) => (
-        <div key={i} className="grid grid-cols-[minmax(8rem,1fr)_7rem_1fr_1fr_auto] items-center gap-2">
+        <div key={i} className="grid grid-cols-[minmax(8rem,1fr)_7rem_minmax(0,1fr)_minmax(0,1fr)_auto] items-center gap-2">
           <Input value={p.name} onChange={(e) => setOne(i, { name: e.target.value })} aria-label="Parameter name" className="h-8 font-mono text-xs" />
           <NativeSelect value={p.type} onChange={(e) => setOne(i, { type: e.target.value as ModelParam["type"] })} aria-label="Parameter type" className="h-8 text-xs">
             {["string", "integer", "decimal", "date", "boolean"].map((t) => <option key={t} value={t}>{t}</option>)}

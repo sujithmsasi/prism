@@ -5,7 +5,7 @@ export const Card = ({ className, ...props }: React.HTMLAttributes<HTMLDivElemen
   <div className={cn("rounded-xl border bg-card text-card-foreground shadow-xs", className)} {...props} />
 );
 export const CardHeader = ({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) => (
-  <div className={cn("flex items-start justify-between gap-4 border-b px-5 py-3.5", className)} {...props} />
+  <div className={cn("flex flex-wrap items-start justify-between gap-x-4 gap-y-2 border-b px-5 py-3.5", className)} {...props} />
 );
 export const CardTitle = ({ className, ...props }: React.HTMLAttributes<HTMLHeadingElement>) => (
   <h3 className={cn("text-sm font-semibold leading-6", className)} {...props} />

@@ -461,7 +461,7 @@ export function PublishDialog({
               )}
               <ErrorState error={error} stripStatus />
 
-              <div className="grid min-h-[22rem] grid-cols-1 gap-4 md:grid-cols-[18rem_1fr]">
+              <div className="grid min-h-[22rem] grid-cols-1 gap-4 md:grid-cols-[18rem_minmax(0,1fr)]">
                 <ul className="space-y-1" aria-label="Files">
                   {p.files.map((f) => (
                     <li key={f.path}>

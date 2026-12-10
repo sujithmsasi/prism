@@ -100,6 +100,10 @@
 @layer base {
   * { @apply border-border; }
   html { color-scheme: light; }
+  /* A grid with no column template gets one implicit column as wide as its widest content, so a wide table
+     pushed the page past the window. Give every grid one shrinkable column by default; grid-cols-* utilities
+     still win, being in the utilities layer (D128). */
+  .grid { grid-template-columns: minmax(0, 1fr); }
   html.dark { color-scheme: dark; }
   body {
     @apply bg-background text-foreground antialiased;

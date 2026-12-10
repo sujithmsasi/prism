@@ -37,7 +37,7 @@ export function DataTable({ columns, rows, systemColumns = [] }: { columns: stri
   });
   const sys = new Set(systemColumns);
   return (
-    <div className="max-h-[65vh] overflow-auto rounded-lg border">
+    <div className="max-h-[65vh] max-w-full overflow-auto rounded-lg border">
       <table className="w-full border-separate border-spacing-0 text-[13px]">
         <thead className="sticky top-0 z-10">
           {table.getHeaderGroups().map((hg) => (

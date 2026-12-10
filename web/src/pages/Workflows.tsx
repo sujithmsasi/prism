@@ -427,7 +427,7 @@ function KeyValueEditor({ label, value, onChange }: { label: string; value: Reco
     <div className="space-y-1.5 pt-2">
       <Label>{label}</Label>
       {rows.map(([k, v], i) => (
-        <div key={i} className="grid grid-cols-[1fr_1fr_auto] gap-1.5">
+        <div key={i} className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] gap-1.5">
           <Input aria-label="Argument name" className="font-mono text-xs" value={k} onChange={(e) => write(rows.map((r, j) => (j === i ? [e.target.value, r[1]] : r)))} />
           <Input aria-label="Argument value" value={v} onChange={(e) => write(rows.map((r, j) => (j === i ? [r[0], e.target.value] : r)))} />
           <Button variant="ghost" size="icon" aria-label="Remove argument" onClick={() => write(rows.filter((_, j) => j !== i))}>
@@ -457,7 +457,7 @@ function ModelParamsEditor({ domain, model, node, params, onChange }: {
     <div className="space-y-2 rounded-md border p-3">
       <div className="text-xs font-medium">Model parameters</div>
       {declared.map((p) => (
-        <div key={p.name} className="grid grid-cols-[1fr_1.4fr] items-center gap-2">
+        <div key={p.name} className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)] items-center gap-2">
           <Label className="truncate font-mono text-xs">{p.name}</Label>
           <NativeSelect
             aria-label={`Value for ${p.name}`}
@@ -879,7 +879,7 @@ function WorkflowSettings({ spec, isNew, onChange }: { spec: WorkflowSpec; isNew
         <div className="space-y-2">
           <Label>Parameters</Label>
           {spec.params.map((p, i) => (
-            <div key={i} className="grid grid-cols-[1fr_6rem_1fr_auto] gap-1.5">
+            <div key={i} className="grid grid-cols-[minmax(0,1fr)_6rem_minmax(0,1fr)_auto] gap-1.5">
               <Input
                 aria-label="Parameter name"
                 className="font-mono text-xs"

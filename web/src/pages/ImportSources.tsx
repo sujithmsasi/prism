@@ -64,7 +64,7 @@ export function JobArguments({ args }: { args: JobArgument[] }) {
       <p className="mb-2 text-xs text-muted-foreground">
         Read from the job's default arguments. Locations become stack parameters; the analysis asks about the rest.
       </p>
-      <div className="grid gap-x-4 gap-y-1 text-xs sm:grid-cols-[auto_1fr]">
+      <div className="grid gap-x-4 gap-y-1 text-xs sm:grid-cols-[auto_minmax(0,1fr)]">
         {args.map((a) => (
           <div key={a.name} className="contents">
             <Mono className="text-xs">--{a.name}</Mono>
@@ -104,7 +104,7 @@ export function GlueSource({ domain, onLoaded }: { domain: string; onLoaded: (s:
       <p className="text-xs text-muted-foreground">
         Reads a job's script from its S3 script location and its default arguments, with your AWS profile. PRISM does not start or change the job.
       </p>
-      <div className="grid gap-3 md:grid-cols-[1fr_10rem_1fr_auto] md:items-end">
+      <div className="grid gap-3 md:grid-cols-[minmax(0,1fr)_10rem_minmax(0,1fr)_auto] md:items-end">
         <div>
           <Label htmlFor="imp-profile">AWS profile</Label>
           <NativeSelect

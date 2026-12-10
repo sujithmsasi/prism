@@ -282,7 +282,7 @@ export function NewDomainPage() {
               <div className="space-y-3">
                 {d.source_systems.map((s, i) => (
                   <div key={i} className="rounded-lg border p-4">
-                    <div className="grid gap-4 md:grid-cols-[1fr_180px_auto]">
+                    <div className="grid gap-4 md:grid-cols-[minmax(0,1fr)_180px_auto]">
                       <Field label="Source system name" hint="The business system, for example erp_core or payments_platform" error={s.name ? errors[`system.${i}`] : undefined}>
                         <Input className="h-9 font-mono" placeholder="erp_core" value={s.name} aria-label={`System ${i + 1} name`} onChange={(e) => setSystem(i, { name: e.target.value })} />
                       </Field>

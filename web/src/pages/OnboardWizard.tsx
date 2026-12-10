@@ -449,7 +449,7 @@ export function SourceTypeStep({
                 const open = t.options && salesforce;
                 const body = (
                   <>
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <ConnectorIcon connector={t.connector} className="text-primary" />
                       <span className="font-medium">{t.label}</span>
                       {sys && has(t) && <Badge tone="info">On {system}</Badge>}
