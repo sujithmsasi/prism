@@ -59,6 +59,10 @@ Local state, all gitignored: `landing/`, `warehouse/` (Iceberg tables, SQLite ca
    linked domain repository (D118), `legacy_import` drafts a multi-step model from a PySpark or SQL script.
    Workflows (D117): `Workflows.tsx` -> `workflow_spec`, `workflows` (graph analysis, derived dependencies, local
    run node by node, run records) and `conditions` (the `when` language, parsed, never `eval`'d).
+   Requests (D134): `RequestsPage.tsx`, `RequestPage.tsx` -> `change_requests` (request store, stages, file
+   versions with author, accept and self-accept, flags) and `request_agent` (analyst turns that fill
+   `request_templates/` intent and spec, with a rule-based fallback; flags by rules); Jira and Confluence
+   sources through `work_items` (mock until an MCP client is built).
 6. **Publish to domain repo** (D86, D87, D90, D96, D113). Object page -> `domain_publish.preview` and
    `open_pull_request` -> `job_bundle` renders spec, job config pinned to LUMEN (`lumen_pins`), how a Lambda
    staging job starts (`job_start`: orchestrator by default, or file arrival with SNS alerts), CloudFormation,
@@ -92,6 +96,7 @@ Core (`prism/core/`):
 - Models: `model_spec`, `modelling`, `model_steps` (multi-step models: step compiler and parameters, D115),
   `legacy_import` (Import existing job: script to draft multi-step model, D116), `import_sources` (script from a Glue job or a linked repo, D118), `model_agent`, `sample_data`.
 - Workflows (D117): `workflow_spec`, `workflows`, `conditions`.
+- Requests (D134): `change_requests`, `request_agent` (with `request_templates/`), `work_items`.
 - Publish: `domain_publish`, `job_bundle`, `github_client`, `domain_repos`, `repo_link`, `lumen_pins`,
   `job_start`, `domain_repo_files/prism_check.py` (copied into domain repos).
 - Assistant and data: `assistant`, `query`.
