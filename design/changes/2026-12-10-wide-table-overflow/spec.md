@@ -2,7 +2,7 @@
 
 - Intent: `./intent.md` (approved 2026-12-10)
 - Status: approved 2026-12-10
-- Decisions: D128 (relies on D126)
+- Decisions: D132 (relies on D126)
 
 ## Design
 - UI only. `index.css`: `.grid { grid-template-columns: minmax(0, 1fr) }` in the base layer. Arbitrary grid tracks
@@ -24,8 +24,8 @@
 - `web/src/layout.test.ts` (fails on the base branch, passes with the fix).
 
 ## Standards check
-- tests-and-verify: guard test first, make verify. decisions-log: D128. thin-front-ends: UI only.
+- tests-and-verify: guard test first, make verify. decisions-log: D132. thin-front-ends: UI only.
 
 ## Risks and rollback
 - A grid that relied on an implicit content-sized column now shrinks; A4 and A5 check the swept pages.
-- Rollback: revert the D128 commits; no data or spec changes.
+- Rollback: revert the D132 commits; no data or spec changes.

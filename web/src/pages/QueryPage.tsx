@@ -178,7 +178,7 @@ export function QueryPage({ domain, params }: { domain: string; params: QueryPar
 
   const limits = tables.data?.limits ?? [50, 200, 1000, 5000];
   // A size container: the table list sits beside the editor only when the page has the room, which is less than
-  // the window when Ask PRISM is open (D128). No fixed-position dialog lives inside it.
+  // the window when Ask PRISM is open (D132). No fixed-position dialog lives inside it.
   return (
     <div className="@container/query space-y-5">
       <PageHeader
