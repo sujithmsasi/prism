@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { SalesforceConnection, SalesforceFlow, SalesforceObject } from "../api";
-import { SalesforceTab, emptySfForm, filterSfObjects, isSignIn, sameApp, sfMissing, sfPayload } from "./SalesforceSource";
+import { SalesforceTab, emptySfForm, filterSfObjects, isSignIn, sameApp, sfMissing, sfObjectName, sfPage, sfPayload } from "./SalesforceSource";
 
 afterEach(() => {
   cleanup();
@@ -70,6 +70,21 @@ describe("salesforce form helpers", () => {
   it("sends only the fields typed in, so blanks keep saved secrets", () => {
     expect(sfPayload({ flow: "client_credentials", instance_url: " ", client_id: "abc", client_secret: "" })).toEqual({ flow: "client_credentials", client_id: "abc" });
   });
+  it("names objects like the import does", () => {
+    expect(sfObjectName("LeadStatus")).toBe("lead_status");
+    expect(sfObjectName("Invoice_Line__c")).toBe("invoice_line");
+    expect(sfObjectName("Account")).toBe("account");
+  });
+
+  it("pages a long object list, clamping a page past the end", () => {
+    const items = Array.from({ length: 1460 }, (_, i) => i);
+    const first = sfPage(items, 0);
+    expect([first.items.length, first.pages, first.from, first.to]).toEqual([50, 30, 1, 50]);
+    const last = sfPage(items, 99);
+    expect([last.page, last.items.length, last.from, last.to]).toEqual([29, 10, 1451, 1460]);
+    expect(sfPage([], 0)).toMatchObject({ pages: 1, from: 0, to: 0 });
+  });
+
   it("filters by kind, text and change event channel", () => {
     expect(filterSfObjects(OBJECTS, "", "main", "bulk_api").map((x) => x.name)).toEqual(["Account", "Invoice__c", "Payment__c", "Opportunity"]);
     expect(filterSfObjects(OBJECTS, "", "custom", "bulk_api").map((x) => x.name)).toEqual(["Invoice__c", "Payment__c"]);
@@ -78,21 +93,25 @@ describe("salesforce form helpers", () => {
   });
 });
 
+let named: { name: string; connection_ref: string; description: null; configured: boolean }[] = [];
+
 function mockApi(configured: boolean) {
   const calls: { url: string; method: string; body: unknown }[] = [];
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const url = String(input);
     calls.push({ url, method: init?.method ?? "GET", body: init?.body ? JSON.parse(String(init.body)) : null });
-    if (url.endsWith("/salesforce/connection")) return new Response(JSON.stringify(conn(configured)));
+    if (url.endsWith("/salesforce/connections") && (init?.method ?? "GET") === "POST") return new Response(JSON.stringify({ name: "crm", methods: [] }));
+    if (url.endsWith("/salesforce/connections")) return new Response(JSON.stringify(named));
+    if (url.endsWith("/salesforce/connection") || url.endsWith("/salesforce/connection?connection=service_org")) return new Response(JSON.stringify(conn(configured)));
     if (url.endsWith("/salesforce/connection/test")) return new Response(JSON.stringify({ ok: true, message: "Signed in with client credentials: 7 queryable objects (API v68.0)", objects: 7, warning: null }));
-    if (url.endsWith("/salesforce/objects"))
+    if (url.includes("/salesforce/objects"))
       return new Response(JSON.stringify({ system: "crm", instance_url: "https://example.my.salesforce.com", api_version: "68.0", is_demo: false, objects: OBJECTS }));
     if (url.endsWith("/salesforce/sign-in") && (init?.method ?? "GET") === "GET")
       return new Response(JSON.stringify({ configured: true, client_id: "…ab12", callback_url: "http://localhost:8000/api/salesforce/oauth/callback", scope: "api refresh_token" }));
     if (url.endsWith("/salesforce/sign-in"))
       return new Response(JSON.stringify({ state: "st1", authorize_url: "https://example.my.salesforce.com/services/oauth2/authorize?state=st1", callback_url: "x", expires_in: 600 }));
     if (url.includes("/api/salesforce/oauth/status/st1")) return new Response(JSON.stringify({ status: "done", message: "Signed in as ana@example.com", username: "ana@example.com" }));
-    if (url.endsWith("/salesforce/import"))
+    if (url.includes("/salesforce/import"))
       return new Response(JSON.stringify({ results: [{ name: "Invoice__c", api: "pubsub_api", status: "drafted", object: "invoice", draft_id: "x", message: "drafted" }] }));
     return new Response("{}");
   });
@@ -149,10 +168,47 @@ describe("SalesforceTab", () => {
     expect(calls.some((c) => c.method === "PUT")).toBe(false); // the server saved the refresh token, not the page
   });
 
+  it("switches between named connections and imports through the chosen one (D124)", async () => {
+    named = [
+      { name: "default", connection_ref: "PRISM_CRM_URL", description: null, configured: true },
+      { name: "service_org", connection_ref: "PRISM_CRM_SERVICE_ORG_URL", description: null, configured: true },
+    ];
+    const calls = mockApi(true);
+    renderTab();
+    fireEvent.click(await screen.findByRole("button", { name: "service_org" }));
+    fireEvent.click(await screen.findByRole("button", { name: /Browse the org's objects/ }));
+    await screen.findByText("Invoice__c");
+    expect(calls.some((c) => c.url.endsWith("/salesforce/objects?connection=service_org"))).toBe(true);
+    fireEvent.click(screen.getByLabelText("Select Invoice__c"));
+    fireEvent.click(screen.getByText(/as drafts/));
+    await waitFor(() => expect(calls.some((c) => c.url.endsWith("/salesforce/import?connection=service_org"))).toBe(true));
+    named = [];
+  });
+
+  it("adds a named connection", async () => {
+    const calls = mockApi(true);
+    renderTab();
+    fireEvent.click(await screen.findByRole("button", { name: /Add a connection/ }));
+    fireEvent.change(screen.getByLabelText("New connection name"), { target: { value: "service_org" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    await waitFor(() => expect(calls.find((c) => c.url.endsWith("/salesforce/connections") && c.method === "POST")?.body).toEqual({ name: "service_org", description: null }));
+  });
+
+  it("opens without reading the org's objects", async () => {
+    const calls = mockApi(true);
+    renderTab();
+    await screen.findByRole("button", { name: /Browse the org's objects/ });
+    expect(screen.getByText(/In PRISM from this system/)).toBeTruthy();
+    expect(calls.some((c) => c.url.endsWith("/salesforce/objects"))).toBe(false);
+  });
+
   it("lists objects, marks imported ones and imports with the chosen API", async () => {
     const calls = mockApi(true);
     renderTab();
+    // nothing is read from the org until asked: the tab opens on the objects already in PRISM
+    fireEvent.click(await screen.findByRole("button", { name: /Browse the org's objects/ }));
     expect(await screen.findByText("In PRISM · account")).toBeTruthy();
+    expect(calls.filter((c) => c.url.endsWith("/salesforce/objects"))).toHaveLength(1);
     expect(screen.getByText("Draft · opportunity")).toBeTruthy();
     expect(screen.queryByText("AccountHistory")).toBeNull(); // history objects are under All
     // the list's counts are Salesforce's cached snapshot, so the column says they are approximate
@@ -168,6 +224,7 @@ describe("SalesforceTab", () => {
   it("imports with AppFlow and says what publishing needs", async () => {
     const calls = mockApi(true);
     renderTab();
+    fireEvent.click(await screen.findByRole("button", { name: /Browse the org's objects/ }));
     expect(await screen.findByText("In PRISM · account")).toBeTruthy();
     fireEvent.change(screen.getByLabelText("Import with"), { target: { value: "appflow" } });
     expect(screen.getByText(/generated AppFlow flow that runs daily/)).toBeTruthy();

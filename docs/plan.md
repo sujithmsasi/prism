@@ -318,7 +318,7 @@ Design only. Full design in `docs/engine-choice-and-athena-steps.md`.
 
 Steps: 1 engine setting and EMR templates; 2 run group engines; 3 Athena steps on models; 4 JSON feeds; 5 the matching LUMEN releases.
 
-## Salesforce ingestion (D107, D110, D111, D112, D120, D121, D122, D123)
+## Salesforce ingestion (D107, D110, D111, D112, D120, D121, D122, D123, D124)
 
 Design, except the connection and object import (D110), Sign in with Salesforce (D111), AppFlow (D112), local pulls through the Bulk API and the REST API (D120) and a local Pub/Sub listen window (D121), which are built. Full design in `docs/salesforce-ingestion.md`.
 
@@ -331,6 +331,7 @@ Design, except the connection and object import (D110), Sign in with Salesforce 
 - **Orchestration**: Control-M by default (submit, cyclic poll, load through `lumen-launch`); Step Functions optional per object or run group, monitored from Control-M by BMC's plug-in or by `lumen-launch target = step_functions`.
 
 - **Local pulls (D120, built)**: Run now on a `bulk_api` or `rest_api` object pulls its records from the org with the saved connection (a Bulk API 2.0 query job, or REST query pages), on the `SystemModstamp` window with a 10-minute overlap, writes them to landing and loads staging and datalake; deletes through `queryAll`/`IsDeleted` or an Id comparison. The demo org runs the same path. A Bulk read that falls short of the job's record count loads nothing, and imports state the exact `SELECT COUNT()` (D123).
+- **Onboarding from the org (D124, built)**: New object picks the Salesforce object from the org and drafts it from the describe, full first pull then changes, or full every run; the objects list loads on request and pages; a source system can hold several named connections, one per object.
 - **Pub/Sub listen window (D121, built)**: Run now on a `pubsub_api` object listens to its change event channel for 2 or 5 minutes over gRPC (optional extra `salesforce-pubsub`), reads the changed records again by Id and loads them, closes deletes, and keeps the replay id. Test steps for a Developer Edition org in `docs/salesforce-ingestion.md`.
 - **AppFlow (D112, built)**: `api: appflow` objects get a generated `AWS::AppFlow::Flow` in their stack (scheduled incremental or on-demand full, initial and keys flows where needed), AppFlow writes to landing, and a finished flow run starts D97's split load, one execution at a time in data-pull order. Runs locally on simulated AppFlow output. Design in `docs/salesforce-appflow.md`.
 

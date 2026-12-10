@@ -152,7 +152,8 @@ def rest_value(value: Any) -> str:
 def _connection(settings: Settings, spec: ObjectSpec):
     from prism.core import salesforce_source
 
-    system = salesforce_source.salesforce_system(settings, spec.domain, spec.source.system)
+    system = salesforce_source.salesforce_system(settings, spec.domain, spec.source.system,
+                                                spec.source.connection)
     return salesforce_source.saved_credentials(settings, system)
 
 
@@ -203,7 +204,8 @@ class PullError(ValueError):
 def _session(settings: Settings, spec: ObjectSpec):
     from prism.core import salesforce_source
 
-    system = salesforce_source.salesforce_system(settings, spec.domain, spec.source.system)
+    system = salesforce_source.salesforce_system(settings, spec.domain, spec.source.system,
+                                                spec.source.connection)
     creds = salesforce_source._require(settings, system)
     return creds, salesforce_source.session(settings, creds, system)
 

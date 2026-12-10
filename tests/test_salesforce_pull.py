@@ -302,3 +302,16 @@ def test_a_bulk_read_shorter_than_the_job_fails_and_lands_nothing(crm, monkeypat
         catalog.run_object(crm, spec)
     assert salesforce_pull.watermark(crm, spec) is None
     assert not list((crm.landing / "salesforce").rglob("*.csv"))
+
+
+def test_run_now_signs_in_through_the_objects_named_connection(crm):
+    from prism.core import system_methods
+
+    system_methods.add_connection(crm, D, "crm", "service_org")
+    salesforce_source.use_demo_org(crm, D, "crm", connection="service_org")
+    salesforce_source.save_connection(crm, D, "crm", None)  # the default connection is not signed in
+    salesforce_source.import_objects(crm, D, "crm", [{"name": "Account", "api": "rest_api"}], publish=True,
+                                     connection="service_org")
+    spec = catalog.load_object(crm, D, "account")
+    assert spec.source.connection == "service_org"
+    assert catalog.run_object(crm, spec)[-1]["rows"]["file"] == 25

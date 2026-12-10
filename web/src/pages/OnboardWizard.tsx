@@ -1,10 +1,11 @@
 import { useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { ArrowLeft, Check, ExternalLink, FileSpreadsheet, KeyRound, Plug, Rocket, ScanSearch, Shapes, ShieldCheck, Sparkles, Upload, Wand2 } from "lucide-react";
+import { ArrowLeft, Check, CloudDownload, ExternalLink, FileSpreadsheet, KeyRound, Plug, Rocket, ScanSearch, Shapes, ShieldCheck, Sparkles, Upload, Wand2 } from "lucide-react";
 import { api, type AiStatus, type AppFlowOptions, type Profile, type SourceSystem, type SourceType } from "@/api";
 import { METHOD_NAME_HINT, methodOnlyName } from "@/workspace";
 import { ConnectorIcon, connectorLabel, methodLabel, methodsLabel } from "@/components/health";
 import { AddDatabaseSource } from "./DatabaseSource";
+import { sfKey, sfObjectName } from "./SalesforceSource";
 import { Callout, ErrorState, Mono, PageHeader, PageSkeleton, StatCard } from "@/components/page";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -627,6 +628,12 @@ export function ConnectorOnboarding({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
+  // Salesforce objects are picked from the org and drafted from their describe (D124), unless typed by hand.
+  const [sfPick, setSfPick] = useState("");
+  const [sfExtract, setSfExtract] = useState<"incremental" | "full">("incremental");
+  const [sfKnown, setSfKnown] = useState(false);
+  const [manual, setManual] = useState(false);
+  const [sfConn, setSfConn] = useState("default");
 
   if (dom.error) return <ErrorState error={dom.error} />;
   if (!dom.data) return <PageSkeleton />;
@@ -654,7 +661,33 @@ export function ConnectorOnboarding({
   const nameOk = SNAKE.test(objectName) && !dom.data.objects.some((o) => o.object === objectName);
   const systemOk = sys !== "__new" ? !conflict(chosen) : SNAKE.test(newSystem) && !methodOnlyName(newSystem);
   const columnsOk = !!sample || splitList(columns).length > 0;
-  const ready = nameOk && systemOk && columnsOk && missing.length === 0;
+  const fromOrg = type.connector === "salesforce" && DESCRIBE_APIS.includes(option ?? "") && !!chosenMethod && !manual;
+  const ready = fromOrg ? nameOk && systemOk && !!sfPick.trim() && sfKnown : nameOk && systemOk && columnsOk && missing.length === 0;
+  const pickSf = (name: string, known: boolean) => {
+    setSfKnown(known);
+    if (!objectName || objectName === sfObjectName(sfPick)) setObjectName(name ? sfObjectName(name) : "");
+    setSfPick(name);
+  };
+
+  const submitFromOrg = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const { results } = await api.importSalesforceObjects(
+        domain,
+        sys,
+        [{ name: sfPick.trim(), api: option!, object: objectName, ...(option === "pubsub_api" ? {} : { extract: sfExtract }) }],
+        { connection: sfConn },
+      );
+      const r = results[0];
+      if (r?.status !== "drafted" || !r.object) throw new Error(r?.status === "exists" ? `${r.name} is already in PRISM as ${r.object}` : (r?.message ?? "nothing was drafted"));
+      await queryClient.invalidateQueries();
+      window.location.hash = href.edit(domain, r.object);
+    } catch (e) {
+      setError(errText(e));
+      setBusy(false);
+    }
+  };
 
   const submit = async () => {
     setBusy(true);
@@ -805,7 +838,42 @@ export function ConnectorOnboarding({
                 {select("start_from", "Start from", [["earliest", "Earliest offset"], ["latest", "Latest offset"]])}
               </>
             )}
-            {type.connector === "salesforce" && chosenMethod && (
+            {fromOrg && !!chosenMethod?.connections?.length && (
+              <label className="flex flex-col gap-1.5 md:col-span-2">
+                <span className="text-xs font-medium text-muted-foreground">Salesforce connection</span>
+                <NativeSelect
+                  aria-label="Salesforce connection"
+                  className="md:w-1/2"
+                  value={sfConn}
+                  onChange={(e) => {
+                    setSfConn(e.target.value);
+                    pickSf("", false);
+                  }}
+                >
+                  <option value="default">default ({chosenMethod.connection_ref})</option>
+                  {chosenMethod.connections.map((c) => (
+                    <option key={c.name} value={c.name}>
+                      {c.name} ({c.connection_ref})
+                    </option>
+                  ))}
+                </NativeSelect>
+              </label>
+            )}
+            {fromOrg && (
+              <SalesforceObjectPicker
+                key={sfConn}
+                connection={sfConn}
+                domain={domain}
+                system={sys}
+                api={option!}
+                value={sfPick}
+                onPick={pickSf}
+                extract={sfExtract}
+                setExtract={setSfExtract}
+                onManual={() => setManual(true)}
+              />
+            )}
+            {type.connector === "salesforce" && chosenMethod && !fromOrg && option === "appflow" && (
               <div className="md:col-span-2">
                 <Callout tone="info" icon={<Plug />} title={`Import from the org instead of typing the object`}>
                   Save {chosen?.name}'s Salesforce connection once, then pick objects from the list: each one is drafted from its describe, with typed
@@ -816,10 +884,11 @@ export function ConnectorOnboarding({
                 </Callout>
               </div>
             )}
-            {type.connector === "salesforce" && (
+            {type.connector === "salesforce" && !fromOrg && (
               <>
                 {text("sobject", "Salesforce object", "API name, for example Account or Invoice__c", "Account")}
-                {option === "bulk_api" && select("extract", "Extract", [["full", "Full"], ["incremental", "Incremental (SystemModstamp)"]])}
+                {(option === "bulk_api" || option === "rest_api") &&
+                  select("extract", "Extract", [["full", "Full every run"], ["incremental", "Full first pull, then only changes (needs a SystemModstamp column)"]])}
                 {option === "appflow" && (
                   <>
                     {select("extract", "Extract", [["full", "Full: a complete transfer each run"], ["incremental", "Incremental (SystemModstamp, scheduled only)"]])}
@@ -864,6 +933,26 @@ export function ConnectorOnboarding({
         </CardContent>
       </Card>
 
+      {fromOrg ? (
+        <Card>
+          <CardHeader>
+            <div>
+              <CardTitle>3. Columns from the org</CardTitle>
+              <CardDescription>
+                The object's describe gives the typed columns, key <Mono>Id</Mono>, the <Mono>SystemModstamp</Mono> watermark and the delete mode it supports. Refine them in the spec editor.
+              </CardDescription>
+            </div>
+          </CardHeader>
+          <CardContent className="flex flex-wrap items-center justify-between gap-3">
+            <Button variant="ghost" size="sm" onClick={() => setManual(true)}>
+              Type the columns instead
+            </Button>
+            <Button onClick={submitFromOrg} disabled={busy || !ready}>
+              <Wand2 /> {busy ? "Drafting…" : "Create draft from the org"}
+            </Button>
+          </CardContent>
+        </Card>
+      ) : (
       <Card>
         <CardHeader>
           <div>
@@ -872,6 +961,11 @@ export function ConnectorOnboarding({
           </div>
         </CardHeader>
         <CardContent className="space-y-4">
+          {type.connector === "salesforce" && manual && (
+            <Button variant="ghost" size="sm" onClick={() => setManual(false)}>
+              Pick the object from the org instead
+            </Button>
+          )}
           {sample ? (
             <div className="flex items-center gap-3 text-sm">
               <FileSpreadsheet className="size-4" /> <Mono>{sample.name}</Mono>
@@ -919,7 +1013,136 @@ export function ConnectorOnboarding({
           </div>
         </CardContent>
       </Card>
+      )}
     </div>
+  );
+}
+
+/** Salesforce APIs whose New object page drafts from the object's describe (D124); AppFlow keeps its flow form. */
+export const DESCRIBE_APIS = ["bulk_api", "rest_api", "pubsub_api"];
+
+/** Pick a Salesforce object from the system's org: a searchable list filled by Fetch objects (D124). */
+function SalesforceObjectPicker({
+  connection,
+  domain,
+  system,
+  api: apiName,
+  value,
+  onPick,
+  extract,
+  setExtract,
+  onManual,
+}: {
+  connection: string;
+  domain: string;
+  system: string;
+  api: string;
+  value: string;
+  onPick: (name: string, known: boolean) => void;
+  extract: "incremental" | "full";
+  setExtract: (v: "incremental" | "full") => void;
+  onManual: () => void;
+}) {
+  const base = sfKey(domain, system, connection);
+  const conn = useQuery({ queryKey: [...base, "connection"], queryFn: () => api.salesforceConnection(domain, system, connection), retry: false });
+  const [wanted, setWanted] = useState(false);
+  const objects = useQuery({
+    queryKey: [...base, "objects"],
+    queryFn: () => api.salesforceObjects(domain, system, connection),
+    enabled: wanted && !!conn.data?.configured,
+    retry: false,
+    staleTime: Infinity,
+  });
+  if (conn.isLoading) return <div className="text-xs text-muted-foreground md:col-span-2">Checking {system}'s Salesforce connection…</div>;
+  if (!conn.data?.configured) {
+    return (
+      <div className="md:col-span-2">
+        <Callout tone="warn" icon={<Plug />} title={`Sign in to ${system}'s org first${connection !== "default" ? ` (${connection})` : ""}`}>
+          The object list and its columns come from the org. Set up the connection on{" "}
+          <a href={href.system(domain, system, "salesforce")} className="font-medium">
+            Connection and objects
+          </a>
+          , then come back, or{" "}
+          <button type="button" className="font-medium underline" onClick={onManual}>
+            type the columns instead
+          </button>
+          .
+        </Callout>
+      </div>
+    );
+  }
+  const list = (objects.data?.objects ?? []).filter((o) => apiName !== "pubsub_api" || o.cdc);
+  const match = list.find((o) => o.name.toLowerCase() === value.trim().toLowerCase());
+  const loaded = !!objects.data;
+  const hint = !loaded
+    ? objects.isFetching
+      ? "Fetching the org's objects…"
+      : "Fetch the org's objects, then type to search by API name or label."
+    : !value.trim()
+      ? `${list.length.toLocaleString()} objects${apiName === "pubsub_api" ? " with a change event channel" : ""}. Type to search.`
+      : !match
+        ? `Not ${apiName === "pubsub_api" ? "an object with a change event channel" : "a queryable object"} in this org.`
+        : match.object || match.draft_object
+          ? `Already in PRISM as ${match.object ?? match.draft_object}.`
+          : `${match.label}${match.custom ? " · custom" : ""}${match.cdc ? " · CDC channel" : ""}`;
+  const bad = loaded && !!value.trim() && (!match || !!match.object || !!match.draft_object);
+  return (
+    <>
+      <label className="flex flex-col gap-1.5">
+        <span className="text-xs font-medium text-muted-foreground">Salesforce object</span>
+        <div className="flex gap-2">
+          <Input
+            className="font-mono text-xs"
+            aria-label="Salesforce object"
+            aria-invalid={bad}
+            list="sf-object-list"
+            placeholder={loaded ? "Search objects" : "Fetch objects first"}
+            value={value}
+            onChange={(e) => {
+              const v = e.target.value;
+              const m = list.find((o) => o.name.toLowerCase() === v.trim().toLowerCase());
+              onPick(m ? m.name : v, !!m && !m.object && !m.draft_object);
+            }}
+          />
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => (wanted ? objects.refetch() : setWanted(true))}
+            disabled={objects.isFetching}
+            aria-label="Fetch objects"
+          >
+            <CloudDownload className={objects.isFetching ? "animate-pulse" : ""} /> {loaded ? "Refresh" : "Fetch objects"}
+          </Button>
+        </div>
+        <datalist id="sf-object-list">
+          {list.map((o) => (
+            <option key={o.name} value={o.name}>
+              {o.label}
+            </option>
+          ))}
+        </datalist>
+        <span className={cn("text-xs", bad ? "text-danger" : "text-muted-foreground")}>{objects.error ? errText(objects.error) : hint}</span>
+      </label>
+      {apiName === "pubsub_api" ? (
+        <div className="flex flex-col gap-1.5 text-xs text-muted-foreground">
+          <span className="font-medium">Extract</span>
+          <span>The whole object once with the REST API, then the change events heard while Run now listens.</span>
+        </div>
+      ) : (
+        <label className="flex flex-col gap-1.5">
+          <span className="text-xs font-medium text-muted-foreground">Extract</span>
+          <NativeSelect aria-label="Extract" value={extract} onChange={(e) => setExtract(e.target.value as "incremental" | "full")}>
+            <option value="incremental">Full first pull, then only changes since the last pull</option>
+            <option value="full">Full every run</option>
+          </NativeSelect>
+          <span className="text-xs text-muted-foreground">
+            {extract === "incremental"
+              ? "Changes are found by SystemModstamp, with a 10-minute overlap; deletes come through queryAll or an Id comparison."
+              : "Every run reads the whole object, and records missing from it are closed in the datalake."}
+          </span>
+        </label>
+      )}
+    </>
   );
 }
 

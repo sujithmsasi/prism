@@ -278,7 +278,12 @@ def connection_refs(settings: Settings, domain: str, connector: str = "jdbc") ->
         systems = catalog.load_domain(settings, domain).source_systems
     except Exception:  # a domain that cannot be read renders without references; the preview says so
         return {}
-    return {s.name: ref for s in systems if (ref := s.connection_ref_for(connector))}
+    refs = {s.name: ref for s in systems if (ref := s.connection_ref_for(connector))}
+    if connector == "salesforce":  # named connections (D124) as "<system>/<name>"
+        for s in systems:
+            for c in ((s.method("salesforce").connections or []) if s.method("salesforce") else []):
+                refs[f"{s.name}/{c.name}"] = c.connection_ref
+    return refs
 
 
 def connection_block(spec: ObjectSpec, repo: DomainRepo, refs: dict[str, str]) -> dict[str, Any] | None:
@@ -300,7 +305,8 @@ def salesforce_block(settings: Settings, spec: ObjectSpec, refs: dict[str, str])
         return None
     from prism.core.salesforce_source import api_version
 
-    return {"connection": {"ref": refs.get(spec.source.system)}, "api_version": api_version(settings)}
+    key = f"{spec.source.system}/{spec.source.connection}" if spec.source.connection else spec.source.system
+    return {"connection": {"ref": refs.get(key)}, "api_version": api_version(settings)}
 
 
 def salesforce_notes(jobs: list[dict[str, Any]]) -> list[str]:

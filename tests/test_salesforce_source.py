@@ -11,8 +11,8 @@ from prism.api.app import create_app
 from prism.connectors.salesforce import Credentials, SalesforceAuthError, SalesforceSession, forget_tokens
 from prism.connectors.salesforce import auth as sf_auth
 from prism.connectors.salesforce.mock_org import MockOrg
-from prism.core import catalog, domains as domain_ops, job_bundle, local_systems, salesforce_source, secret_store, \
-    source_types
+from prism.core import catalog, domains as domain_ops, job_bundle, lifecycle, local_systems, salesforce_source, \
+    secret_store, source_types, system_methods
 from prism.core.spec import SalesforceSource
 
 D = "finance_accounting"
@@ -380,3 +380,96 @@ def test_api_connection_list_and_import(settings, tmp_path):
     assert imported["results"][0]["object"] == "contact"
     assert client.post(f"{base}/import", json={"objects": []}).status_code == 422
     assert client.get(f"/api/domains/{D}/systems/aps/salesforce/connection").status_code == 422
+
+
+# The New object wizard drafts one object from its describe (D124) ---------------------------------------------
+
+def test_wizard_import_takes_the_object_name_and_full_every_run(crm):
+    out = salesforce_source.import_objects(crm, D, "crm", [
+        {"name": "Account", "api": "rest_api", "object": "crm_accounts", "extract": "full"}])
+    r = out["results"][0]
+    assert r["status"] == "drafted" and r["object"] == "crm_accounts"
+    spec = lifecycle.get_draft(crm, r["draft_id"])["spec"]
+    assert spec["source"]["extract"] == "full" and spec["source"].get("watermark_column") is None
+    assert spec["load_mode"] == "full_file" and spec.get("datalake", {}).get("effective_date") != "column"
+
+
+def test_wizard_import_defaults_to_a_full_first_pull_then_incremental(crm):
+    r = salesforce_source.import_objects(crm, D, "crm", [{"name": "Account", "api": "bulk_api", "object": "acct"}])["results"][0]
+    spec = lifecycle.get_draft(crm, r["draft_id"])["spec"]
+    assert spec["source"]["extract"] == "incremental" and spec["source"]["watermark_column"] == "system_modstamp"
+
+
+@pytest.mark.parametrize("name,message", [("Bad Name", "snake_case"), ("adyen_settlement_detail", "already used")])
+def test_wizard_import_refuses_a_bad_or_taken_object_name(crm, name, message):
+    r = salesforce_source.import_objects(crm, D, "crm", [{"name": "Account", "object": name}])["results"][0]
+    assert r["status"] == "error" and message in r["message"]
+
+
+# Named connections (D124) ----------------------------------------------------------------------------------------
+
+def test_a_system_keeps_named_connections_each_with_its_own_secret(crm):
+    system_methods.add_connection(crm, D, "crm", "service_org", "Service Cloud org")
+    conns = salesforce_source.connections(crm, D, "crm")
+    assert [(c["name"], c["connection_ref"], c["configured"]) for c in conns] == [
+        ("default", REF, True), ("service_org", "PRISM_CRM_SERVICE_ORG_URL", False)]
+    salesforce_source.use_demo_org(crm, D, "crm", connection="service_org")
+    view = salesforce_source.connection_view(crm, D, "crm", connection="service_org")
+    assert view["configured"] and view["connection_ref"] == "PRISM_CRM_SERVICE_ORG_URL"
+    with pytest.raises(salesforce_source.SalesforceSourceError, match="no Salesforce connection named nope"):
+        salesforce_source.connection_view(crm, D, "crm", connection="nope")
+
+
+def test_objects_import_and_publish_through_their_connection(crm):
+    system_methods.add_connection(crm, D, "crm", "service_org")
+    salesforce_source.use_demo_org(crm, D, "crm", connection="service_org")
+    salesforce_source.import_objects(crm, D, "crm", [{"name": "Account"}], publish=True)  # the default org's
+    out = salesforce_source.import_objects(crm, D, "crm", [{"name": "Account", "object": "service_account"}],
+                                           publish=True, connection="service_org")
+    assert out["results"][0]["status"] == "published"  # Account in another org is not "already in PRISM"
+    spec = catalog.load_object(crm, D, "service_account")
+    assert spec.source.connection == "service_org"
+    listed = salesforce_source.list_objects(crm, D, "crm", connection="service_org")
+    assert next(o for o in listed["objects"] if o["name"] == "Account")["object"] == "service_account"
+    refs = job_bundle.connection_refs(crm, D, "salesforce")
+    assert job_bundle.salesforce_block(crm, spec, refs)["connection"]["ref"] == "PRISM_CRM_SERVICE_ORG_URL"
+
+
+def test_a_connection_in_use_cannot_be_removed(crm):
+    system_methods.add_connection(crm, D, "crm", "service_org")
+    salesforce_source.use_demo_org(crm, D, "crm", connection="service_org")
+    salesforce_source.import_objects(crm, D, "crm", [{"name": "Account"}], connection="service_org")
+    with pytest.raises(system_methods.MethodError, match="read through service_org"):
+        system_methods.remove_connection(crm, D, "crm", "service_org")
+
+
+def test_an_unused_connection_is_removed_with_its_secret(crm):
+    system_methods.add_connection(crm, D, "crm", "service_org")
+    salesforce_source.use_demo_org(crm, D, "crm", connection="service_org")
+    system_methods.remove_connection(crm, D, "crm", "service_org")
+    assert [c["name"] for c in salesforce_source.connections(crm, D, "crm")] == ["default"]
+    assert secret_store.get(crm, "PRISM_CRM_SERVICE_ORG_URL") is None
+
+
+@pytest.mark.parametrize("name,message", [("default", "default is the method's own"), ("Bad", "snake")])
+def test_connection_names_are_checked(crm, name, message):
+    with pytest.raises(system_methods.MethodError, match=message):
+        system_methods.add_connection(crm, D, "crm", name)
+
+
+def test_named_connections_through_the_api(crm, tmp_path):
+    client = TestClient(create_app(crm))
+    base = f"/api/domains/{D}/systems/crm/salesforce"
+    assert client.post(f"{base}/connections", json={"name": "service_org"}).status_code == 200
+    assert client.post(f"{base}/connection/demo?connection=service_org").json()["connection_ref"] == "PRISM_CRM_SERVICE_ORG_URL"
+    assert [c["name"] for c in client.get(f"{base}/connections").json()] == ["default", "service_org"]
+    assert client.post(f"{base}/connections", json={"name": "service_org"}).status_code == 422
+    assert client.delete(f"{base}/connections/service_org").status_code == 200
+
+
+def test_named_connections_on_a_repo_system_are_kept_in_this_workspace(settings):
+    system_methods.add_method(settings, D, "adyen", "salesforce")
+    system_methods.add_connection(settings, D, "adyen", "eu_org")
+    assert [c["name"] for c in salesforce_source.connections(settings, D, "adyen")] == ["default", "eu_org"]
+    system_methods.remove_connection(settings, D, "adyen", "eu_org")
+    assert [c["name"] for c in salesforce_source.connections(settings, D, "adyen")] == ["default"]

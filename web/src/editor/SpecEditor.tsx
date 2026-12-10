@@ -9,7 +9,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Checkbox, Input, NativeSelect, Textarea } from "@/components/ui/input";
 import { diffLines } from "@/format";
 import { cn } from "@/lib/utils";
-import { queryClient } from "@/queries";
+import { queryClient, useDomain } from "@/queries";
 import { href } from "@/router";
 import {
   GENERATED_TESTS,
@@ -443,10 +443,17 @@ export function SpecEditor({ domain, object, event }: Props) {
                   <Field label="Salesforce object" errors={errorsAt(errors, ["source", "salesforce", "sobject"])}>
                     <Input className="font-mono text-xs" value={draft.source.sobject ?? ""} onChange={(e) => setSource({ sobject: e.target.value })} />
                   </Field>
+                  <SalesforceConnectionField
+                    domain={domain}
+                    system={draft.source.system}
+                    value={draft.source.connection ?? null}
+                    errors={errorsAt(errors, ["source", "salesforce", "connection"])}
+                    onChange={(connection) => setSource({ connection })}
+                  />
                   <Field label="Extract" errors={errorsAt(errors, ["source", "salesforce", "extract"])}>
                     <NativeSelect value={draft.source.extract ?? "full"} onChange={(e) => setSource({ extract: e.target.value })}>
-                      <option value="full">Full</option>
-                      <option value="incremental">Incremental</option>
+                      <option value="full">Full every run</option>
+                      <option value="incremental">Full first pull, then only changes (watermark)</option>
                     </NativeSelect>
                   </Field>
                   <Field label="Watermark column" errors={errorsAt(errors, ["source", "salesforce", "watermark_column"])}>
@@ -961,6 +968,39 @@ export function LifecycleSteps({ status, dirty, record }: { status: DraftStatus;
         );
       })}
     </ol>
+  );
+}
+
+/** Which of the system's Salesforce connections the object reads through (D124); shown once the system has more than one. */
+function SalesforceConnectionField({
+  domain,
+  system,
+  value,
+  errors,
+  onChange,
+}: {
+  domain: string;
+  system: string;
+  value: string | null;
+  errors: FieldError[];
+  onChange: (connection: string | null) => void;
+}) {
+  const dom = useDomain(domain);
+  const method = dom.data?.source_systems.find((s) => s.name === system)?.methods.find((m) => m.connector === "salesforce");
+  const named = method?.connections ?? [];
+  if (!named.length && !value) return null;
+  return (
+    <Field label="Connection" errors={errors}>
+      <NativeSelect aria-label="Salesforce connection" value={value ?? ""} onChange={(e) => onChange(e.target.value || null)}>
+        <option value="">default ({method?.connection_ref ?? "the system's connection"})</option>
+        {named.map((c) => (
+          <option key={c.name} value={c.name}>
+            {c.name} ({c.connection_ref})
+          </option>
+        ))}
+        {value && !named.some((c) => c.name === value) && <option value={value}>{value} (not on the system)</option>}
+      </NativeSelect>
+    </Field>
   );
 }
 

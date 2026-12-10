@@ -10,6 +10,8 @@ import { Checkbox, Input, Label, NativeSelect, Textarea } from "@/components/ui/
 import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { href } from "@/router";
+import { cn } from "@/lib/utils";
+import { useSourceSystem } from "@/queries";
 
 const errText = (e: unknown) => (e instanceof Error ? e.message.replace(/^\d+: /, "") : String(e));
 
@@ -181,7 +183,17 @@ type SignIn = { status: "idle" | "waiting" | "done" | "failed"; message?: string
 
 /** Sign in with Salesforce (D111): open the org's login page in a window, then wait for the callback page to post
  * back (or for the status poll to see it finish). The window is opened before the request so pop-up blockers allow it. */
-export function useSalesforceSignIn(domain: string, system: string, onDone: () => void) {
+/** Query keys for one of a system's Salesforce connections (D124); the default keeps the keys it always had. */
+export const sfKey = (domain: string, system: string, connection = "default") => [
+  "domain",
+  domain,
+  "system",
+  system,
+  "salesforce",
+  ...(connection !== "default" ? ["conn", connection] : []),
+];
+
+export function useSalesforceSignIn(domain: string, system: string, onDone: () => void, connection = "default") {
   const [state, setState] = useState<SignIn>({ status: "idle" });
   const cleanup = useRef<() => void>(() => {});
   useEffect(() => () => cleanup.current(), []);
@@ -199,11 +211,16 @@ export function useSalesforceSignIn(domain: string, system: string, onDone: () =
     setState({ status: "waiting" });
     let s;
     try {
-      s = await api.startSalesforceSignIn(domain, system, {
-        instance_url: instance_url.trim(),
-        client_id: client_id?.trim() || undefined,
-        client_secret: client_secret?.trim() || undefined,
-      });
+      s = await api.startSalesforceSignIn(
+        domain,
+        system,
+        {
+          instance_url: instance_url.trim(),
+          client_id: client_id?.trim() || undefined,
+          client_secret: client_secret?.trim() || undefined,
+        },
+        connection,
+      );
     } catch (e) {
       popup?.close();
       setState({ status: "failed", message: errText(e) });
@@ -235,25 +252,25 @@ export function useSalesforceSignIn(domain: string, system: string, onDone: () =
   return { state, start, cancel };
 }
 
-export function SalesforceConnectionCard({ domain, system }: { domain: string; system: string }) {
+export function SalesforceConnectionCard({ domain, system, connection = "default" }: { domain: string; system: string; connection?: string }) {
   const qc = useQueryClient();
-  const key = ["domain", domain, "system", system, "salesforce", "connection"];
-  const conn = useQuery({ queryKey: key, queryFn: () => api.salesforceConnection(domain, system) });
+  const key = [...sfKey(domain, system, connection), "connection"];
+  const conn = useQuery({ queryKey: key, queryFn: () => api.salesforceConnection(domain, system, connection) });
   const [form, setForm] = useState<SfForm | null>(null);
-  const test = useMutation({ mutationFn: (d: SalesforceDetails | null) => api.testSalesforceConnection(domain, system, d) });
+  const test = useMutation({ mutationFn: (d: SalesforceDetails | null) => api.testSalesforceConnection(domain, system, d, connection) });
   const done = () => {
     setForm(null);
     test.mutate(null);
     qc.invalidateQueries({ queryKey: ["domain", domain] });
   };
-  const save = useMutation({ mutationFn: (f: SfForm) => api.saveSalesforceConnection(domain, system, sfPayload(f)), onSuccess: done });
-  const demo = useMutation({ mutationFn: () => api.useSalesforceDemo(domain, system), onSuccess: done });
-  const signIn = useSalesforceSignIn(domain, system, done);
+  const save = useMutation({ mutationFn: (f: SfForm) => api.saveSalesforceConnection(domain, system, sfPayload(f), connection), onSuccess: done });
+  const demo = useMutation({ mutationFn: () => api.useSalesforceDemo(domain, system, connection), onSuccess: done });
+  const signIn = useSalesforceSignIn(domain, system, done, connection);
   const draft = form ?? (conn.data && !conn.data.configured ? emptySfForm(null) : null);
   const signingIn = !!draft && isSignIn(draft);
   const setup = useQuery({
     queryKey: [...key, "sign-in"],
-    queryFn: () => api.salesforceSignInSetup(domain, system),
+    queryFn: () => api.salesforceSignInSetup(domain, system, connection),
     enabled: !!conn.data && signingIn,
   });
 
@@ -398,6 +415,29 @@ const KINDS: { value: string; label: string; match: (o: SalesforceObject) => boo
   { value: "all", label: "All, with history and share", match: () => true },
 ];
 
+/** The PRISM object name an import derives from a Salesforce API name: Invoice_Line__c -> invoice_line, LeadStatus -> lead_status. */
+export function sfObjectName(name: string): string {
+  const out = name
+    .replace(/__c$/, "")
+    .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
+    .replace(/[^0-9a-zA-Z]+/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .toLowerCase()
+    .replace(/_+/g, "_");
+  return !out ? "column" : /^[a-z]/.test(out) ? out : `col_${out}`;
+}
+
+/** Objects per page on Connection and objects: an org lists well over a thousand. */
+export const SF_PAGE_SIZE = 50;
+
+/** One page of the filtered objects; a page past the end shows the last one. */
+export function sfPage<T>(items: T[], page: number, size = SF_PAGE_SIZE): { items: T[]; page: number; pages: number; from: number; to: number } {
+  const pages = Math.max(1, Math.ceil(items.length / size));
+  const at = Math.min(Math.max(page, 0), pages - 1);
+  const from = at * size;
+  return { items: items.slice(from, from + size), page: at, pages, from: items.length ? from + 1 : 0, to: Math.min(from + size, items.length) };
+}
+
 export function filterSfObjects(objects: SalesforceObject[], q: string, kind: string, api: string): SalesforceObject[] {
   const needle = q.trim().toLowerCase();
   const match = KINDS.find((k) => k.value === kind)?.match ?? (() => true);
@@ -448,23 +488,30 @@ function ImportResults({ domain, results }: { domain: string; results: Salesforc
   );
 }
 
-export function SalesforceObjectsCard({ domain, system }: { domain: string; system: string }) {
+export function SalesforceObjectsCard({ domain, system, connection = "default" }: { domain: string; system: string; connection?: string }) {
   const qc = useQueryClient();
-  const conn = useQuery({ queryKey: ["domain", domain, "system", system, "salesforce", "connection"], queryFn: () => api.salesforceConnection(domain, system) });
+  const conn = useQuery({ queryKey: [...sfKey(domain, system, connection), "connection"], queryFn: () => api.salesforceConnection(domain, system, connection) });
   const configured = !!conn.data?.configured;
+  // The org can list well over a thousand objects: read them only when asked, then keep them for the session (D124).
+  const [browse, setBrowse] = useState(false);
   const objects = useQuery({
-    queryKey: ["domain", domain, "system", system, "salesforce", "objects"],
-    queryFn: () => api.salesforceObjects(domain, system),
-    enabled: configured,
+    queryKey: [...sfKey(domain, system, connection), "objects"],
+    queryFn: () => api.salesforceObjects(domain, system, connection),
+    enabled: configured && browse,
     retry: false,
+    staleTime: Infinity,
   });
+  const page_ = useSourceSystem(domain, system);
+  const inPrism = (page_.data?.objects ?? []).filter((o) => o.connector === "salesforce" && (o.source?.connection || "default") === connection);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [q, setQ] = useState("");
   const [kind, setKind] = useState("main");
   const [apiChoice, setApiChoice] = useState("bulk_api");
+  const [page, setPage] = useState(0);
+  useEffect(() => setPage(0), [q, kind, apiChoice]);
   const run = useMutation({
     mutationFn: (opts: { publish?: boolean }) =>
-      api.importSalesforceObjects(domain, system, [...selected].map((name) => ({ name, api: apiChoice })), opts),
+      api.importSalesforceObjects(domain, system, [...selected].map((name) => ({ name, api: apiChoice })), { ...opts, connection }),
     onSuccess: () => {
       setSelected(new Set());
       qc.invalidateQueries({ queryKey: ["domain", domain] });
@@ -473,7 +520,8 @@ export function SalesforceObjectsCard({ domain, system }: { domain: string; syst
 
   const all = objects.data?.objects ?? [];
   const visible = useMemo(() => filterSfObjects(all, q, kind, apiChoice), [all, q, kind, apiChoice]);
-  const visibleNew = visible.filter((o) => !o.object && !o.draft_id);
+  const shown = sfPage(visible, page);
+  const visibleNew = shown.items.filter((o) => !o.object && !o.draft_id);
   const allPicked = visibleNew.length > 0 && visibleNew.every((o) => selected.has(o.name));
   const toggle = (name: string) =>
     setSelected((s) => {
@@ -506,7 +554,7 @@ export function SalesforceObjectsCard({ domain, system }: { domain: string; syst
             object supports, ready to review in the spec editor.
           </CardDescription>
         </div>
-        {configured && (
+        {configured && objects.data && (
           <Button variant="outline" size="sm" onClick={() => objects.refetch()} disabled={objects.isFetching}>
             <RefreshCw className={objects.isFetching ? "animate-spin" : ""} /> Refresh
           </Button>
@@ -521,6 +569,40 @@ export function SalesforceObjectsCard({ domain, system }: { domain: string; syst
       ) : objects.error ? (
         <div className="px-5 pb-5">
           <ErrorState error={new Error(errText(objects.error))} />
+        </div>
+      ) : !objects.data && !objects.isFetching ? (
+        <div className="space-y-3 border-t px-5 py-4">
+          <form
+            className="flex flex-wrap items-center gap-2"
+            onSubmit={(e) => {
+              e.preventDefault();
+              setBrowse(true);
+            }}
+          >
+            <div className="relative w-full max-w-xs">
+              <Search className="pointer-events-none absolute left-2.5 top-2 size-4 text-muted-foreground" />
+              <Input className="pl-8" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search the org's objects" aria-label="Search the org's objects" />
+            </div>
+            <Button type="submit" variant="outline" size="sm">
+              <Cloud /> Browse the org's objects
+            </Button>
+            <span className="text-xs text-muted-foreground">Read from the org once, then kept while PRISM is open.</span>
+          </form>
+          <div>
+            <div className="mb-1 text-xs font-medium text-muted-foreground">In PRISM from this system ({inPrism.length})</div>
+            {inPrism.length ? (
+              <div className="flex flex-wrap gap-2">
+                {inPrism.map((o) => (
+                  <a key={o.object} href={href.object(domain, o.object)} className="rounded-md border px-2 py-1 font-mono text-xs hover:bg-muted">
+                    {o.object}
+                    {o.source?.sobject ? <span className="text-muted-foreground"> · {o.source.sobject}</span> : null}
+                  </a>
+                ))}
+              </div>
+            ) : (
+              <span className="text-xs text-muted-foreground">No objects yet: browse the org and import some.</span>
+            )}
+          </div>
         </div>
       ) : !objects.data ? (
         <div className="px-5 pb-5">
@@ -582,7 +664,7 @@ export function SalesforceObjectsCard({ domain, system }: { domain: string; syst
             <TableHeader>
               <TableRow className="hover:bg-transparent">
                 <TableHead className="w-10">
-                  <Checkbox checked={allPicked} onChange={toggleAll} disabled={!visibleNew.length} aria-label="Select all new objects" />
+                  <Checkbox checked={allPicked} onChange={toggleAll} disabled={!visibleNew.length} aria-label="Select all new objects on this page" />
                 </TableHead>
                 <TableHead>Object</TableHead>
                 <TableHead>Kind</TableHead>
@@ -592,7 +674,7 @@ export function SalesforceObjectsCard({ domain, system }: { domain: string; syst
               </TableRow>
             </TableHeader>
             <TableBody>
-              {visible.map((o) => {
+              {shown.items.map((o) => {
                 const canPick = !o.object && !o.draft_id;
                 return (
                   <TableRow key={o.name} className={canPick ? "cursor-pointer" : undefined} onClick={() => canPick && toggle(o.name)}>
@@ -616,9 +698,27 @@ export function SalesforceObjectsCard({ domain, system }: { domain: string; syst
               })}
             </TableBody>
           </Table>
-          {visible.length === 0 && (
+          {visible.length === 0 ? (
             <div className="p-5">
               <EmptyState title="No objects match these filters" />
+            </div>
+          ) : (
+            <div className="flex items-center justify-between border-t px-5 py-3 text-xs text-muted-foreground">
+              <span>
+                {shown.from.toLocaleString()}–{shown.to.toLocaleString()} of {visible.length.toLocaleString()}
+                {selected.size ? ` · ${selected.size} selected` : ""}
+              </span>
+              <div className="flex items-center gap-2">
+                <Button variant="outline" size="sm" disabled={shown.page === 0} onClick={() => setPage(shown.page - 1)}>
+                  Previous
+                </Button>
+                <span>
+                  Page {shown.page + 1} of {shown.pages}
+                </span>
+                <Button variant="outline" size="sm" disabled={shown.page >= shown.pages - 1} onClick={() => setPage(shown.page + 1)}>
+                  Next
+                </Button>
+              </div>
             </div>
           )}
         </>
@@ -627,11 +727,101 @@ export function SalesforceObjectsCard({ domain, system }: { domain: string; syst
   );
 }
 
+/** The system's Salesforce connections (D124): the default, then named ones for other orgs, each signed in on its own. */
+export function SalesforceConnections({ domain, system, current, onPick }: { domain: string; system: string; current: string; onPick: (name: string) => void }) {
+  const qc = useQueryClient();
+  const list = useQuery({ queryKey: [...sfKey(domain, system), "connections"], queryFn: () => api.salesforceConnections(domain, system) });
+  const [adding, setAdding] = useState(false);
+  const [name, setName] = useState("");
+  const refresh = () => qc.invalidateQueries({ queryKey: ["domain", domain] });
+  const add = useMutation({
+    mutationFn: () => api.addSalesforceConnection(domain, system, name.trim()),
+    onSuccess: () => {
+      onPick(name.trim());
+      setName("");
+      setAdding(false);
+      refresh();
+    },
+  });
+  const remove = useMutation({
+    mutationFn: (n: string) => api.removeSalesforceConnection(domain, system, n),
+    onSuccess: () => {
+      onPick("default");
+      refresh();
+    },
+  });
+  const conns = Array.isArray(list.data) ? list.data : [];
+  if (conns.length <= 1 && !adding) {
+    return (
+      <div className="flex items-center justify-between gap-3 text-xs text-muted-foreground">
+        <span>One Salesforce connection. A second org in this system gets a named connection of its own.</span>
+        <Button variant="ghost" size="sm" onClick={() => setAdding(true)}>
+          <Plus /> Add a connection
+        </Button>
+      </div>
+    );
+  }
+  return (
+    <Card>
+      <div className="flex flex-wrap items-center gap-2 px-5 py-3">
+        <span className="mr-1 text-xs font-medium text-muted-foreground">Connections</span>
+        {conns.map((c) => (
+          <button
+            key={c.name}
+            type="button"
+            onClick={() => onPick(c.name)}
+            aria-pressed={c.name === current}
+            className={cn(
+              "flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium",
+              c.name === current ? "border-primary/50 bg-info-soft text-primary" : "text-muted-foreground hover:bg-muted",
+            )}
+            title={c.connection_ref}
+          >
+            {c.configured ? <CheckCircle2 className="size-3.5 text-success" /> : <XCircle className="size-3.5" />}
+            {c.name}
+          </button>
+        ))}
+        {adding ? (
+          <form
+            className="flex items-center gap-2"
+            onSubmit={(e) => {
+              e.preventDefault();
+              add.mutate();
+            }}
+          >
+            <Input className="h-8 w-44 font-mono text-xs" aria-label="New connection name" placeholder="service_org" value={name} onChange={(e) => setName(e.target.value)} autoFocus />
+            <Button type="submit" size="sm" disabled={!/^[a-z][a-z0-9_]*$/.test(name.trim()) || add.isPending}>
+              Add
+            </Button>
+            <Button type="button" variant="ghost" size="sm" onClick={() => setAdding(false)}>
+              Cancel
+            </Button>
+          </form>
+        ) : (
+          <Button variant="ghost" size="sm" onClick={() => setAdding(true)}>
+            <Plus /> Add a connection
+          </Button>
+        )}
+        {current !== "default" && (
+          <Button variant="ghost" size="sm" className="ml-auto" onClick={() => remove.mutate(current)} disabled={remove.isPending}>
+            Remove {current}
+          </Button>
+        )}
+      </div>
+      {(add.error || remove.error) && (
+        <div className="border-t px-5 py-2 text-xs text-danger">{errText(add.error ?? remove.error)}</div>
+      )}
+    </Card>
+  );
+}
+
 export function SalesforceTab({ domain, system }: { domain: string; system: string }) {
+  const [connection, setConnection] = useState("default");
   return (
     <div className="space-y-4">
-      <SalesforceConnectionCard domain={domain} system={system} />
-      <SalesforceObjectsCard domain={domain} system={system} />
+      <SalesforceConnections domain={domain} system={system} current={connection} onPick={setConnection} />
+      <SalesforceConnectionCard key={`c-${connection}`} domain={domain} system={system} connection={connection} />
+      <SalesforceObjectsCard key={`o-${connection}`} domain={domain} system={system} connection={connection} />
     </div>
   );
 }
