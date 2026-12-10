@@ -37,7 +37,7 @@ import { cn } from "@/lib/utils";
 import { useEngines } from "@/queries";
 import { href, type QueryParams } from "@/router";
 
-const LAYER_ORDER = ["staging", "datalake", "base", "master"];
+const LAYER_ORDER = ["staging", "datalake", "base", "master", "mart"];
 const SYSTEM_COLUMNS = [
   "batch_id", "load_timestamp", "record_hash", "op_type", "schema_version", "source_file", "etl_business_date",
   "load_date", "record_effective_date", "record_expiration_date", "latest_row_indicator", "key_hash", "created_ts",

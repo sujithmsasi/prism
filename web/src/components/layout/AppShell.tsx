@@ -1,11 +1,13 @@
 import { useEffect, useState, type ReactNode } from "react";
 import {
+  BarChart3,
   Boxes,
   Check,
   ChevronDown,
   ChevronRight,
   Clock,
   Database,
+  FileInput,
   FolderTree,
   GitBranch,
   History,
@@ -23,11 +25,13 @@ import {
   Settings,
   Sparkles,
   SquareTerminal,
+  Star,
   Sun,
   Upload,
   X,
 } from "lucide-react";
 import type { ConnectionStatus } from "@/api";
+import { Tooltip } from "@/components/ui/tooltip";
 import { CommandPalette } from "@/components/CommandPalette";
 import { UserMenu } from "@/components/UserMenu";
 import { HealthDot, SystemIcon } from "@/components/health";
@@ -102,6 +106,7 @@ function NavItem({
   disabled,
   pill,
   trailing,
+  tip,
 }: {
   href?: string;
   icon: ReactNode;
@@ -111,6 +116,8 @@ function NavItem({
   disabled?: boolean;
   pill?: string;
   trailing?: ReactNode;
+  /** One sentence on what the page is for, shown on hover and keyboard focus (D128). */
+  tip?: ReactNode;
 }) {
   const cls = cn(
     "group flex items-center gap-2.5 rounded-md px-2 py-1.5 text-sm transition-colors [&_svg]:size-4 [&_svg]:shrink-0",
@@ -126,11 +133,58 @@ function NavItem({
       {trailing}
     </>
   );
-  if (disabled || !to) return <div className={cls} aria-disabled>{inner}</div>;
+  const item =
+    disabled || !to ? (
+      <div className={cls} aria-disabled>{inner}</div>
+    ) : (
+      <a href={to} className={cn(cls, "hover:no-underline")} aria-current={active ? "page" : undefined}>
+        {inner}
+      </a>
+    );
+  return tip ? <Tooltip content={tip}>{item}</Tooltip> : item;
+}
+
+/** What each side-bar page is for (D128). One place, so the tooltips read as one voice. */
+export const NAV_TIPS = {
+  home: "Every domain you can see, with its owners and load health",
+  activity: "Who signed in, changed, deleted or ran what, newest first",
+  logs: "PRISM's own warnings and errors, for troubleshooting",
+  overview: "This domain's source systems, objects and load health",
+  system: (name: string, count: number) => `${name}: ${count} object${count === 1 ? "" : "s"}, their ingestion methods and last loads`,
+  recent: "An object you opened recently",
+  newDomain: "Create a domain with its owners, source systems and repositories",
+  onboard: "Add a file, database, CDC, Kafka or Salesforce object to the datalake",
+  models: "Build base, master and mart tables from datalake objects, with the agent, steps or SQL",
+  base: "Cleaned, conformed tables built from datalake objects",
+  master: "One golden record per business entity, merged across sources",
+  mart: "Facts and dimensions at a stated grain, ready for reporting",
+  importJob: "Turn an existing PySpark or SQL job into a draft multi-step model",
+  runGroups: "Objects that load together in one job",
+  workflows: "Order, waits and branches between jobs",
+  query: "Read-only SQL over your local test tables",
+  lineage: "Column lineage from specs and model SQL; not built yet",
+  settings: "LLM connection, repositories, logging and Salesforce",
+} as const;
+
+/** Base, Master, Mart and Import under Models (D128), shown while a Models page is open. */
+function ModelLayerItems({ domain, route, counts }: { domain: string; route: Route; counts?: { base: number; master: number; mart: number } }) {
+  const layer = route.page === "models" ? route.layer : route.page === "model" ? route.layer : null;
+  const count = (n?: number) => (n != null ? <span className="text-xs tabular-nums text-muted-foreground">{n}</span> : undefined);
   return (
-    <a href={to} className={cn(cls, "hover:no-underline")} aria-current={active ? "page" : undefined}>
-      {inner}
-    </a>
+    <div className="space-y-0.5" aria-label="Model layers">
+      <NavItem depth={1} icon={<Database />} href={href.models(domain, "base")} active={route.page === "models" && layer === "base"} tip={NAV_TIPS.base} trailing={count(counts?.base)}>
+        Base
+      </NavItem>
+      <NavItem depth={1} icon={<Star />} href={href.models(domain, "master")} active={route.page === "models" && layer === "master"} tip={NAV_TIPS.master} trailing={count(counts?.master)}>
+        Master
+      </NavItem>
+      <NavItem depth={1} icon={<BarChart3 />} href={href.models(domain, "mart")} active={route.page === "models" && layer === "mart"} tip={NAV_TIPS.mart} trailing={count(counts?.mart)}>
+        Mart
+      </NavItem>
+      <NavItem depth={1} icon={<FileInput />} href={href.modelImport(domain)} active={route.page === "model-import"} tip={NAV_TIPS.importJob}>
+        Import existing job
+      </NavItem>
+    </div>
   );
 }
 
@@ -224,13 +278,13 @@ function Sidebar({ route, activeSystem, onNavigate }: { route: Route; activeSyst
       </div>
       <nav className="flex-1 space-y-6 overflow-y-auto px-3 py-4" aria-label="Catalog">
         <div className="space-y-0.5">
-          <NavItem href={href.home()} icon={<LayoutGrid />} active={route.page === "home" || route.page === "new-domain"}>
+          <NavItem href={href.home()} icon={<LayoutGrid />} active={route.page === "home" || route.page === "new-domain"} tip={NAV_TIPS.home}>
             All domains
           </NavItem>
-          <NavItem href={href.activity()} icon={<History />} active={route.page === "activity"}>
+          <NavItem href={href.activity()} icon={<History />} active={route.page === "activity"} tip={NAV_TIPS.activity}>
             Activity log
           </NavItem>
-          <NavItem href={href.logs()} icon={<ScrollText />} active={route.page === "logs"}>
+          <NavItem href={href.logs()} icon={<ScrollText />} active={route.page === "logs"} tip={NAV_TIPS.logs}>
             App logs
           </NavItem>
         </div>
@@ -238,7 +292,7 @@ function Sidebar({ route, activeSystem, onNavigate }: { route: Route; activeSyst
           <SectionLabel>Source systems</SectionLabel>
           <div className="space-y-0.5">
             {domain && (
-              <NavItem href={href.domain(domain)} icon={<FolderTree />} active={route.page === "domain"}>
+              <NavItem href={href.domain(domain)} icon={<FolderTree />} active={route.page === "domain"} tip={NAV_TIPS.overview}>
                 Overview
               </NavItem>
             )}
@@ -248,6 +302,7 @@ function Sidebar({ route, activeSystem, onNavigate }: { route: Route; activeSyst
                 href={href.system(domain as string, s.name)}
                 icon={<SystemIcon methods={s.methods} />}
                 active={activeSystem === s.name && (route.page === "system" || !!activeObject)}
+                tip={NAV_TIPS.system(s.name, s.object_count)}
                 trailing={
                   <span className="flex items-center gap-2">
                     <span className="text-xs tabular-nums text-muted-foreground">{s.object_count}</span>
@@ -255,7 +310,7 @@ function Sidebar({ route, activeSystem, onNavigate }: { route: Route; activeSyst
                   </span>
                 }
               >
-                <span className="font-mono text-[13px]" title={s.name}>{s.name}</span>
+                <span className="font-mono text-[13px]">{s.name}</span>
               </NavItem>
             ))}
           </div>
@@ -270,6 +325,7 @@ function Sidebar({ route, activeSystem, onNavigate }: { route: Route; activeSyst
                   href={href.object(r.domain, r.object)}
                   icon={<Clock />}
                   active={activeObject === r.object}
+                  tip={NAV_TIPS.recent}
                 >
                   <span className="font-mono text-[13px]">{r.object}</span>
                 </NavItem>
@@ -280,25 +336,31 @@ function Sidebar({ route, activeSystem, onNavigate }: { route: Route; activeSyst
         <div>
           <SectionLabel>Build</SectionLabel>
           <div className="space-y-0.5">
-            <NavItem icon={<Plus />} href={href.newDomain()} active={route.page === "new-domain"}>
+            <NavItem icon={<Plus />} href={href.newDomain()} active={route.page === "new-domain"} tip={NAV_TIPS.newDomain}>
               New domain
             </NavItem>
-            <NavItem icon={<Upload />} href={domain ? href.onboard(domain) : undefined} active={route.page === "onboard"} disabled={!domain}>
+            <NavItem icon={<Upload />} href={domain ? href.onboard(domain) : undefined} active={route.page === "onboard"} disabled={!domain} tip={NAV_TIPS.onboard}>
               Onboard a source
             </NavItem>
             <NavItem
               icon={<Layers />}
               href={domain ? href.models(domain) : undefined}
-              active={route.page === "models" || route.page === "model" || route.page === "model-import"}
+              active={(route.page === "models" && !route.layer) || route.page === "model"}
               disabled={!domain}
+              tip={NAV_TIPS.models}
+              trailing={side.data?.models ? <span className="text-xs tabular-nums text-muted-foreground">{side.data.models.total}</span> : undefined}
             >
-              Models: base and master
+              Models
             </NavItem>
+            {domain && (route.page === "models" || route.page === "model" || route.page === "model-import") && (
+              <ModelLayerItems domain={domain} route={route} counts={side.data?.models} />
+            )}
             <NavItem
               icon={<Boxes />}
               href={domain ? href.runGroups(domain) : undefined}
               active={route.page === "run-groups" || route.page === "run-group" || route.page === "run-group-edit"}
               disabled={!domain}
+              tip={NAV_TIPS.runGroups}
             >
               Run groups
             </NavItem>
@@ -307,6 +369,7 @@ function Sidebar({ route, activeSystem, onNavigate }: { route: Route; activeSyst
               href={domain ? href.workflows(domain) : undefined}
               active={route.page === "workflows" || route.page === "workflow"}
               disabled={!domain}
+              tip={NAV_TIPS.workflows}
             >
               Workflows
             </NavItem>
@@ -315,17 +378,18 @@ function Sidebar({ route, activeSystem, onNavigate }: { route: Route; activeSyst
               href={domain ? href.query(domain) : undefined}
               active={route.page === "query"}
               disabled={!domain}
+              tip={NAV_TIPS.query}
             >
               Query data
             </NavItem>
-            <NavItem icon={<GitBranch />} disabled pill="Soon">
+            <NavItem icon={<GitBranch />} disabled pill="Soon" tip={NAV_TIPS.lineage}>
               Lineage
             </NavItem>
           </div>
         </div>
       </nav>
       <div className="space-y-2 border-t border-sidebar-border p-3">
-        <NavItem href={href.settings("llm")} icon={<Settings />} active={route.page === "settings"}>
+        <NavItem href={href.settings("llm")} icon={<Settings />} active={route.page === "settings"} tip={NAV_TIPS.settings}>
           Settings
         </NavItem>
         <div className="rounded-lg border border-sidebar-border bg-card p-3 text-xs">

@@ -13,8 +13,8 @@ export type Route =
   | { page: "new-domain" }
   | { page: "activity"; kind: string | null }
   | { page: "logs"; level: string | null; request: string | null; q: string | null }
-  | { page: "models"; domain: string }
-  | { page: "model"; domain: string; model: string }
+  | { page: "models"; domain: string; layer: string | null }
+  | { page: "model"; domain: string; model: string; layer: string | null; prompt: string | null }
   | { page: "model-import"; domain: string }
   | { page: "workflows"; domain: string }
   | { page: "workflow"; domain: string; workflow: string }
@@ -70,8 +70,10 @@ export function parseRoute(hash: string): Route {
   if (parts[0] === "workflows" && parts[1] && parts[2]) return { page: "workflow", domain: parts[1], workflow: parts[2] };
   if (parts[0] === "workflows" && parts[1]) return { page: "workflows", domain: parts[1] };
   if (parts[0] === "models" && parts[1] && parts[2] === IMPORT_SEGMENT) return { page: "model-import", domain: parts[1] };
-  if (parts[0] === "models" && parts[1] && parts[2]) return { page: "model", domain: parts[1], model: parts[2] };
-  if (parts[0] === "models" && parts[1]) return { page: "models", domain: parts[1] };
+  if (parts[0] === "models" && parts[1] && parts[2]) {
+    return { page: "model", domain: parts[1], model: parts[2], layer: params.get("layer"), prompt: params.get("prompt") };
+  }
+  if (parts[0] === "models" && parts[1]) return { page: "models", domain: parts[1], layer: params.get("layer") };
   if (parts[0] === "objects" && parts[1] && parts[2]) {
     if (parts[3] === "edit") {
       return { page: "edit", domain: parts[1], object: parts[2], event: params.get("event") };
@@ -108,8 +110,13 @@ export const href = {
   edit: (d: string, o: string, event?: string) =>
     `#/objects/${d}/${o}/edit${event ? `?event=${encodeURIComponent(event)}` : ""}`,
   settings: (section = "llm") => `#/settings/${section}`,
-  models: (d: string) => `#/models/${d}`,
-  model: (d: string, m: string) => `#/models/${d}/${m}`,
+  /** The Models list, optionally for one layer (base, master, mart; D128). */
+  models: (d: string, layer?: string | null) => `#/models/${d}${layer ? `?layer=${layer}` : ""}`,
+  /** A model; a new one can start on a layer and with the text for the agent (D128). */
+  model: (d: string, m: string, start?: { layer?: string | null; prompt?: string | null }) => {
+    const q = new URLSearchParams(Object.entries(start ?? {}).filter(([, v]) => v) as [string, string][]).toString();
+    return `#/models/${d}/${m}${q ? `?${q}` : ""}`;
+  },
   modelImport: (d: string) => `#/models/${d}/${IMPORT_SEGMENT}`,
   workflows: (d: string) => `#/workflows/${d}`,
   workflow: (d: string, w: string) => `#/workflows/${d}/${w}`,

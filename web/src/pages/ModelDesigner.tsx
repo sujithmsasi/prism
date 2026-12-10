@@ -545,7 +545,7 @@ function RulesEditor({ spec, setSpec }: { spec: ModelSpec; setSpec: (s: ModelSpe
 export const WIZARD_STEPS = [
   { id: "target", title: "Target", hint: "Name and layer" },
   { id: "inputs", title: "Inputs", hint: "Pick catalog objects" },
-  { id: "build", title: "Build", hint: "Visual, SQL or agent" },
+  { id: "build", title: "Build", hint: "Agent drafts, you review" },
   { id: "verify", title: "Verify", hint: "Key, tests and data" },
   { id: "publish", title: "Review and publish", hint: "Columns, publish, run" },
 ] as const;
@@ -652,15 +652,28 @@ function SqlBlock({ sql }: { sql: string }) {
   return <pre className="max-h-96 overflow-auto rounded-md bg-muted p-3 font-mono text-xs leading-5">{sql}</pre>;
 }
 
-export function ModelDesigner({ domain, model }: { domain: string; model: string }) {
+/** A new model starts on the agent tab (D128): the agent drafts, the person reviews in Visual, SQL or Steps. */
+function newSpec(domain: string, layer?: string | null, prompt?: string | null): ModelSpec {
+  const spec = emptySpec(domain);
+  const layers: ModelSpec["layer"][] = ["base", "master", "mart"];
+  const chosen = layers.find((l) => l === layer) ?? spec.layer;
+  return { ...spec, layer: chosen, agent: prompt ? { prompt, requirements: [], rationale: [] } : spec.agent };
+}
+
+export function ModelDesigner({ domain, model, startLayer = null, startPrompt = null }: {
+  domain: string;
+  model: string;
+  startLayer?: string | null;
+  startPrompt?: string | null;
+}) {
   const isNew = model === "new";
   const qc = useQueryClient();
   const detail = useModel(domain, model);
   const inputs = useModelInputs(domain);
-  const [spec, setSpecState] = useState<ModelSpec | null>(isNew ? emptySpec(domain) : null);
+  const [spec, setSpecState] = useState<ModelSpec | null>(isNew ? newSpec(domain, startLayer, startPrompt) : null);
   const [dirty, setDirty] = useState(false);
   const [step, setStep] = useState(0);
-  const [tab, setTab] = useState("visual");
+  const [tab, setTab] = useState(isNew ? "agent" : "visual");
   const [preview, setPreview] = useState<ModelPreview | null>(null);
   const [previewOf, setPreviewOf] = useState<string>("");
   const [keyText, setKeyText] = useState("");
@@ -804,6 +817,12 @@ export function ModelDesigner({ domain, model }: { domain: string; model: string
         }
       />
       <Stepper current={step} reachable={reachable} onGo={setStep} />
+      {isNew && startPrompt && step < 2 && (
+        <Callout tone="info" icon={<Sparkles />} title="The agent will draft this model from your words">
+          <span className="italic">“{startPrompt}”</span> Name the model and pick its inputs; in Build the agent drafts the requirements,
+          SQL and checks, and you review them.
+        </Callout>
+      )}
       {message && (
         <Callout tone={message.tone} icon={message.tone === "good" ? <CheckCircle2 /> : <XCircle />} title={message.text}
           action={<Button size="icon" variant="ghost" onClick={() => setMessage(null)} aria-label="Dismiss"><X /></Button>} />
@@ -823,6 +842,7 @@ export function ModelDesigner({ domain, model }: { domain: string; model: string
                 <NativeSelect value={spec.layer} onChange={(e) => setSpec({ ...spec, layer: e.target.value as ModelSpec["layer"] })} className="mt-1" aria-label="Layer">
                   <option value="base">base</option>
                   <option value="master">master</option>
+                  <option value="mart">mart</option>
                 </NativeSelect>
               </div>
               <div>
@@ -860,7 +880,7 @@ export function ModelDesigner({ domain, model }: { domain: string; model: string
       )}
 
       {current.id === "build" && (
-        <Step n={3} title="Build" description="Design visually, write SQL, or let the agent draft it from a skill and a prompt.">
+        <Step n={3} title="Build" description="The agent drafts the requirements, SQL and checks from your words; review and correct them as visual mapping, SQL or steps.">
           {notes.length > 0 && (
             <Callout tone="info" icon={<Wand2 />} title="Suggested from the inputs">
               <ul className="list-disc pl-4">{notes.map((n) => <li key={n}>{n}</li>)}</ul>
@@ -868,10 +888,11 @@ export function ModelDesigner({ domain, model }: { domain: string; model: string
           )}
           <Tabs value={tab} onValueChange={setTab}>
             <TabsList>
+              <TabsTrigger value="agent"><Sparkles /> Ask the agent</TabsTrigger>
+              <span className="px-2 text-[11px] font-medium uppercase tracking-wide text-muted-foreground" aria-hidden>Review as</span>
               <TabsTrigger value="visual"><Workflow /> Visual</TabsTrigger>
               <TabsTrigger value="sql"><Code2 /> SQL</TabsTrigger>
               <TabsTrigger value="steps"><ListOrdered /> Steps</TabsTrigger>
-              <TabsTrigger value="agent"><Sparkles /> Ask the agent</TabsTrigger>
             </TabsList>
             <TabsContent value="visual" className="pt-4">
               <VisualBuilder spec={spec} setSpec={setSpec} columnsOf={columnsOf} onSuggest={() => suggest.mutate()} suggesting={suggest.isPending} />
