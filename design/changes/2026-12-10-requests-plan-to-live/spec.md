@@ -1,0 +1,48 @@
+# Spec: take a request from an accepted spec to a published model
+
+- Intent: `./intent.md` (approved 2026-12-10)
+- Status: approved 2026-12-10
+- Decisions: D135 (adds); relies on D52, D105, D129, D134
+
+## Design
+- Core: `request_delivery` (acceptance_lines, parse_checks, draft_plan, build_model, build_markdown, verify with
+  `_run_sql` in DuckDB without external access, test_record, review_findings, review_markdown);
+  `change_requests` (stage files, accept for every stage, `_refresh_build`, `_go_live`, `authors`,
+  confirm_check, rerun_verify, open_pull_request, request_files, stage-scoped flags, durations);
+  `domain_publish.open_model_pull_request(extra_files=)`; template `request_templates/plan.md`.
+- API: `/requests/{id}/checks/{check}`, `/requests/{id}/verify`, `/requests/{id}/pull-request`.
+- UI: request page tabs for every file, Build callout with the model link, Acceptance checks card with "It
+  holds" and "It fails", stage actions for every stage, flags explained with "Keep the draft's choice" and "Ask
+  the agent to change it", time in stages, Markdown code blocks and diffs.
+
+## Acceptance
+
+| # | Kind | Given | When | Then |
+|---|---|---|---|---|
+| A1 | ui | spec accepted | open the request | stage Plan; plan.md has a Checks row per acceptance line |
+| A2 | ui | A1 | Accept plan.md | stage Build; the model draft exists; build.md shows "A new model" or the diff |
+| A3 | ui | A2 | Mark build ready | stage Verify; test lines PASS, person lines NOT OBSERVED; Send to review disabled |
+| A4 | ui | A3 | confirm each waiting line with a note | test-record.md Result PASS; Send to review enabled |
+| A5 | ui | A4 | Send to review | review.md with findings and the evidence table; card-like column flagged |
+| A6 | ui | A5, signed in as the originator | Approve and publish | refused: another person approves |
+| A7 | ui | A5, signed in as the data steward | Approve and publish | stage Live; model published v1 |
+| A8 | ui | a spec flag | Keep the draft's choice | flag decided with "Kept the draft's choice" |
+| A9 | test | a failing sql check | Verify, then send back | accept blocked; back in Build with the failing line in the note |
+| A10 | test | a check reading a file | Verify | refused, never run |
+
+## Tests to write first
+- A1-A7, A9, A10: `tests/test_requests.py` (plan, build_verify_review_live, failing check, verify sql, API)
+- UI: `web/src/pages/requests.test.tsx`
+
+## Standards check
+- thin-front-ends: three thin routes; every gate in core.
+- engines-and-providers: LLM optional at plan, build and review; rules otherwise; Verify runs locally.
+- deploy-through-iris: Live publishes in PRISM and opens a domain repo PR; no deployment from PRISM.
+- decisions-log: D135 added.
+
+## Risks and rollback
+A request build writes a model draft (a new model gets a free name). Approving publishes it. Revert the commits;
+drafts can be discarded on the Models page.
+
+## Not in this spec
+Checks against inputs, Spark verify, enforced roles, cross-request turnaround.
