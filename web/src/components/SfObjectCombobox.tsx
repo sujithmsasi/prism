@@ -33,6 +33,13 @@ export function rankSfObjects(objects: SalesforceObject[], q: string, limit = SF
   return { items: scored.slice(0, limit).map((s) => s.o), total: scored.length };
 }
 
+/** Every object for browsing after one is chosen, with the chosen one kept in the list even past the cap. */
+export function browseSfObjects(objects: SalesforceObject[], chosen: SalesforceObject | undefined, limit = SF_PICKER_LIMIT): { items: SalesforceObject[]; total: number } {
+  const all = rankSfObjects(objects, "", limit);
+  if (!chosen || all.items.some((o) => o.name === chosen.name)) return all;
+  return { items: [chosen, ...all.items.slice(0, limit - 1)], total: all.total };
+}
+
 /** The text with the first case-insensitive match of the search marked. */
 export function Highlight({ text, q }: { text: string; q: string }) {
   const needle = q.trim();
@@ -65,6 +72,7 @@ export function SfObjectCombobox({
   invalid,
   placeholder,
   describedBy,
+  inputId,
 }: {
   objects: SalesforceObject[];
   value: string;
@@ -74,6 +82,8 @@ export function SfObjectCombobox({
   placeholder?: string;
   /** Id of the hint under the picker, read out with it. */
   describedBy?: string;
+  /** Id for the input, so a visible label can point at it with htmlFor. */
+  inputId?: string;
 }) {
   const id = useId();
   const listId = `${id}-list`;
@@ -86,7 +96,10 @@ export function SfObjectCombobox({
   // With an object chosen, opening the list shows every object again rather than only that one.
   const [browsing, setBrowsing] = useState(false);
   const q = exact && browsing ? "" : value;
-  const { items, total } = useMemo(() => rankSfObjects(objects, q), [objects, q]);
+  const { items, total } = useMemo(
+    () => (exact && browsing ? browseSfObjects(objects, exact) : rankSfObjects(objects, q)),
+    [objects, q, exact, browsing],
+  );
   // Kept in range here rather than reset in an effect, so Enter right after typing picks the first match.
   const cur = Math.min(active, Math.max(0, items.length - 1));
   useEffect(() => {
@@ -100,7 +113,16 @@ export function SfObjectCombobox({
   useEffect(() => {
     if (!open) return;
     listEl.current?.querySelector<HTMLElement>(`[data-index="${cur}"]`)?.scrollIntoView?.({ block: "nearest" });
-  }, [cur, open]);
+  }, [cur, open, items]);
+
+  /** Opens the list; with an object chosen it lists every object with the chosen one highlighted. */
+  const openList = () => {
+    if (!objects.length) return;
+    setOpen(true);
+    setBrowsing(true);
+    setActive(exact ? Math.max(0, browseSfObjects(objects, exact).items.findIndex((o) => o.name === exact.name)) : 0);
+  };
+  const optionId = (o: SalesforceObject) => `${id}-opt-${o.name.replace(/[^A-Za-z0-9_-]/g, "_")}`;
 
   const pick = (o: SalesforceObject) => {
     onChange(o.name);
@@ -112,8 +134,7 @@ export function SfObjectCombobox({
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
       if (!open) {
-        setOpen(true);
-        setBrowsing(true);
+        openList();
         return;
       }
       const n = items.length;
@@ -139,9 +160,16 @@ export function SfObjectCombobox({
     }
   };
 
-  const activeId = open && items[cur] ? `${id}-opt-${cur}` : undefined;
+  const shown = open && objects.length > 0;
+  const activeId = shown && items[cur] ? optionId(items[cur]) : undefined;
   return (
-    <div ref={root} className="relative min-w-0 flex-1">
+    <div
+      ref={root}
+      className="relative min-w-0 flex-1"
+      onBlur={(e) => {
+        if (!root.current?.contains(e.relatedTarget as Node | null)) setOpen(false);
+      }}
+    >
       <div
         className={cn(
           "flex h-9 items-center gap-2 rounded-md border border-input bg-card px-2.5 shadow-xs transition-colors focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/30",
@@ -152,9 +180,10 @@ export function SfObjectCombobox({
         <Search className="size-4 shrink-0 text-muted-foreground" />
         <input
           ref={input}
+          id={inputId}
           role="combobox"
           aria-label="Salesforce object"
-          aria-expanded={open}
+          aria-expanded={shown}
           aria-controls={listId}
           aria-autocomplete="list"
           aria-activedescendant={activeId}
@@ -172,10 +201,7 @@ export function SfObjectCombobox({
             setOpen(true);
           }}
           onClick={() => {
-            if (objects.length) {
-              setOpen(true);
-              setBrowsing(true);
-            }
+            if (!open) openList(); // a click inside an open list only moves the caret
           }}
           onKeyDown={onKey}
           className="h-full min-w-0 flex-1 bg-transparent font-mono text-xs outline-none placeholder:font-sans placeholder:text-muted-foreground disabled:cursor-not-allowed"
@@ -184,7 +210,7 @@ export function SfObjectCombobox({
         {value && !disabled && (
           <button
             type="button"
-            aria-label="Clear"
+            aria-label="Clear Salesforce object"
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => {
               onChange("");
@@ -203,8 +229,8 @@ export function SfObjectCombobox({
           disabled={disabled || !objects.length}
           onMouseDown={(e) => e.preventDefault()}
           onClick={() => {
-            setOpen((o) => !o);
-            setBrowsing(true);
+            if (open) setOpen(false);
+            else openList();
             input.current?.focus();
           }}
           className="cursor-pointer rounded p-0.5 text-muted-foreground hover:text-foreground disabled:cursor-default disabled:opacity-40"
@@ -212,7 +238,7 @@ export function SfObjectCombobox({
           <ChevronDown className={cn("size-4 transition-transform", open && "rotate-180")} />
         </button>
       </div>
-      {open && objects.length > 0 && (
+      {shown && (
         <div className="absolute inset-x-0 top-full z-50 mt-1 overflow-hidden rounded-md border bg-popover text-popover-foreground shadow-lg">
           <ul ref={listEl} id={listId} role="listbox" aria-label="Salesforce objects" className="max-h-80 overflow-auto py-1">
             {items.map((o, i) => {
@@ -221,7 +247,7 @@ export function SfObjectCombobox({
               return (
                 <li
                   key={o.name}
-                  id={`${id}-opt-${i}`}
+                  id={optionId(o)}
                   role="option"
                   aria-selected={i === cur}
                   data-index={i}
@@ -247,10 +273,10 @@ export function SfObjectCombobox({
                 </li>
               );
             })}
-            {items.length === 0 && <li className="px-3 py-3 text-center text-xs text-muted-foreground">No object matches “{q.trim()}”.</li>}
           </ul>
+          {items.length === 0 && <div className="px-3 py-3 text-center text-xs text-muted-foreground">No object matches “{q.trim()}”.</div>}
           <div className="flex items-center justify-between gap-2 border-t bg-muted/40 px-2.5 py-1.5 text-[11px] text-muted-foreground">
-            <span>
+            <span aria-live="polite">
               {total > items.length
                 ? `Showing ${items.length} of ${total.toLocaleString()} matches. Keep typing to narrow.`
                 : `${total.toLocaleString()} ${total === 1 ? "match" : "matches"}`}

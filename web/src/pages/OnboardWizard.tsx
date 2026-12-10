@@ -1090,9 +1090,12 @@ function SalesforceObjectPicker({
   return (
     <>
       <div className="flex flex-col gap-1.5">
-        <span className="text-xs font-medium text-muted-foreground">Salesforce object</span>
+        <label htmlFor="sf-object-input" className="text-xs font-medium text-muted-foreground">
+          Salesforce object
+        </label>
         <div className="flex gap-2">
           <SfObjectCombobox
+            inputId="sf-object-input"
             objects={list}
             value={value}
             invalid={bad}
