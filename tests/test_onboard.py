@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -32,6 +34,15 @@ def test_suggestions():
     assert onboard.suggest_file_pattern("payout_summary_batch_501.csv") == "payout_summary_batch_*.csv"
     assert onboard.suggest_file_pattern("daily.csv") == "daily*.csv"
     assert onboard.suggest_object_name("adyen", "payout_summary_batch_501.csv") == "adyen_payout_summary"
+    # dated files and Qlik change-table files (table name + __ct + a time stamp): the stamp is not the object (D128)
+    assert onboard.suggest_object_name("adyen", "adyen_receive__ct_20261208T090000.csv") == "adyen_receive"
+    assert onboard.suggest_file_pattern("adyen_receive__ct_20261208T090000.csv") == "adyen_receive__ct_*.csv"
+    assert onboard.suggest_object_name("adyen", "payment_in_transit__ct_20261129T080000.csv") == \
+        "adyen_payment_in_transit"
+    assert onboard.suggest_object_name("adyen", "settlement_2026-12-08.csv") == "adyen_settlement"
+    assert onboard.suggest_file_pattern("settlement_2026-12-08.csv") == "settlement_*.csv"
+    assert onboard.suggest_file_pattern("sales_20261208_090000.csv") == "sales_*.csv"
+    assert onboard.suggest_file_pattern("payouts_v1.csv") == "payouts_v*.csv"
     assert onboard.snake_case("Gross Amount (EUR)") == "gross_amount_eur"
     assert onboard.snake_case("PayoutDate") == "payout_date"
 
@@ -81,6 +92,12 @@ def test_onboard_new_object_end_to_end(settings, tmp_path):
     assert spec.base.enabled is False  # onboarding ends at the datalake (D71)
     assert catalog.preview(settings, spec, "datalake")["total"] == 25
     assert catalog.preview(settings, spec, "base")["total"] == 0
+    # the same file offered again at onboarding names the object that loaded it (D128)
+    content = Path(onboard.get_sample(settings, sample["id"])["path"]).read_bytes()
+    again = onboard.save_sample(settings, "payout_summary_copy.csv", content)
+    hits = catalog.onboard_suggestions(settings, D, again["id"], "adyen")["loaded_before"]
+    assert [(h["domain"], h["object"]) for h in hits] == [(D, "adyen_payout_summary")]
+    assert hits[0]["batch_id"] == result["batch_id"]
     assert "datalake_to_base" not in {c["name"] for c in result["checks"]}
     settlement = catalog.load_object(settings, D, "adyen_settlement_detail")
     assert [o["value"] for o in catalog.run_options(settings, settlement)][:2] == ["landed", "clean"]

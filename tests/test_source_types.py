@@ -96,6 +96,33 @@ def test_qlik_object_from_a_sample_file(settings):
     assert names[-2:] == ["header__change_oper", "header__change_seq"]
 
 
+QLIK_CHANGE_FILE = (
+    "header__change_seq,header__change_oper,header__timestamp,header__change_mask,header__stream_position,"
+    "header__operation,header__transaction_id,payment_id,payment_reference,currency_code,amount,value_date\n"
+    "202612080900000000000000000000101,I,2026-12-08 09:00:00.000,FF80,00000001:0001,INSERT,TX0001,700101,"
+    "PAY-700101,EUR,12500.00,2026-12-08\n"
+    "202612080915000000000000000000103,B,2026-12-08 09:15:00.000,,00000002:0001,BEFOREIMAGE,TX0002,700101,"
+    "PAY-700101,EUR,12500.00,2026-12-08\n"
+    "202612080915000000000000000000103,U,2026-12-08 09:15:00.000,0040,00000002:0001,UPDATE,TX0002,700101,"
+    "PAY-700101,EUR,12600.00,2026-12-08\n"
+).encode()
+
+
+def test_qlik_change_file_profiles_and_names_the_object(client, settings):
+    """A Qlik change-table file (header__ columns, before-images with an empty change mask) profiles at the
+    source details step, and the suggested object name leaves out __ct and the time stamp (D128)."""
+    up = client.post("/api/samples/upload?filename=adyen_receive__ct_20261208T090000.csv",
+                     content=QLIK_CHANGE_FILE).json()
+    profile = client.get(f"/api/samples/{up['id']}/profile").json()
+    assert profile["rows"] == 3 and profile["columns"][0]["header"] == "header__change_seq"
+    suggest = client.get(f"/api/onboard/suggest?domain={D}&system=fin&sample_id={up['id']}").json()
+    assert suggest["object"] == "fin_adyen_receive" and suggest["loaded_before"] == []
+    draft = source_types.draft_object(settings, D, "fin", suggest["object"], {}, sample_id=up["id"])
+    assert draft["valid"], draft["errors"]
+    assert draft["spec"]["key"] == ["payment_id"]
+    assert draft["spec"]["source"]["sequence_column"] == "header__change_seq"
+
+
 def test_kafka_and_salesforce_objects(settings):
     source_types.add_system(settings, D, "payment_events", "kafka")
     kafka = source_types.draft_object(settings, D, "payment_events", "payment_event",
