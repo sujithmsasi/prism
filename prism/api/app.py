@@ -43,6 +43,7 @@ from prism.core import (
     system_renames,
     workflows,
 )
+from prism.core import change_requests, request_agent, work_items
 from prism.core import query as query_ops
 from prism.core import system_methods
 from prism.core import domains as domain_ops
@@ -334,6 +335,33 @@ class SavedQueryBody(BaseModel):
     kind: str = "domain"  # object, model or domain
     ref: str | None = None  # the object or model name
     description: str | None = None
+
+
+class RequestCreate(BaseModel):
+    text: str = ""
+    model: str | None = None  # an existing model to change; empty for a new model
+    story: str | None = None  # a Jira key to start from
+    layer: str | None = None
+
+
+class RequestText(BaseModel):
+    text: str
+
+
+class RequestAnswer(BaseModel):
+    answer: str
+
+
+class RequestSource(BaseModel):
+    kind: Literal["text", "upload", "jira", "confluence"]
+    name: str | None = None
+    text: str | None = None  # .md or .txt content read in the browser
+    ref: str | None = None  # Jira key or Confluence page id
+
+
+class RequestFileEdit(BaseModel):
+    content: str
+    note: str = ""
 
 
 def _not_found(exc: catalog.NotFound) -> HTTPException:
@@ -1287,6 +1315,112 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
     def model_delete(domain: str, model: str) -> dict[str, Any]:
         user = auth.current_user.get() or {}
         return model_call(modelling.delete_model, settings, domain, model, actor=user.get("name") or user.get("username"))
+
+    # Requests (D134) ---------------------------------------------------------------------------
+    def actor() -> str | None:
+        user = auth.current_user.get() or {}
+        return user.get("name") or user.get("username")
+
+    def request_call(fn, *args, **kwargs) -> Any:
+        try:
+            return fn(*args, **kwargs)
+        except catalog.NotFound as exc:
+            raise _not_found(exc) from exc
+        except work_items.WorkItemsUnavailable as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except (change_requests.RequestError, work_items.WorkItemsError) as exc:
+            raise HTTPException(status_code=422 if isinstance(exc, work_items.WorkItemsError) else 409,
+                                detail=str(exc)) from exc
+
+    @app.get("/api/domains/{domain}/requests")
+    def requests_list(domain: str, model: str | None = None) -> list[dict[str, Any]]:
+        return request_call(change_requests.list_requests, settings, domain, model)
+
+    @app.post("/api/domains/{domain}/requests")
+    def request_create(domain: str, req: RequestCreate) -> dict[str, Any]:
+        return request_call(change_requests.create_request, settings, domain, req.text, model=req.model or None,
+                            story=req.story or None, layer=req.layer or None, actor=actor())
+
+    @app.get("/api/domains/{domain}/requests/{req_id}")
+    def request_get(domain: str, req_id: str) -> dict[str, Any]:
+        return request_call(change_requests.get_request, settings, domain, req_id)
+
+    @app.delete("/api/domains/{domain}/requests/{req_id}")
+    def request_delete(domain: str, req_id: str) -> dict[str, Any]:
+        return request_call(change_requests.delete_request, settings, domain, req_id)
+
+    @app.get("/api/domains/{domain}/requests/{req_id}/files/{name}/{version}")
+    def request_file_version(domain: str, req_id: str, name: str, version: int) -> dict[str, Any]:
+        return request_call(change_requests.file_version, settings, domain, req_id, name, version)
+
+    @app.put("/api/domains/{domain}/requests/{req_id}/files/{name}")
+    def request_file_edit(domain: str, req_id: str, name: str, req: RequestFileEdit) -> dict[str, Any]:
+        return request_call(change_requests.edit_file, settings, domain, req_id, name, req.content,
+                            note=req.note, actor=actor())
+
+    @app.post("/api/domains/{domain}/requests/{req_id}/messages")
+    def request_message(domain: str, req_id: str, req: RequestText) -> dict[str, Any]:
+        return request_call(change_requests.send_message, settings, domain, req_id, req.text, actor=actor())
+
+    @app.post("/api/domains/{domain}/requests/{req_id}/questions/{question_id}")
+    def request_answer(domain: str, req_id: str, question_id: str, req: RequestAnswer) -> dict[str, Any]:
+        return request_call(change_requests.answer_question, settings, domain, req_id, question_id,
+                            req.answer, actor=actor())
+
+    @app.post("/api/domains/{domain}/requests/{req_id}/sources")
+    def request_source(domain: str, req_id: str, req: RequestSource) -> dict[str, Any]:
+        return request_call(change_requests.add_source, settings, domain, req_id, req.kind, name=req.name,
+                            text=req.text, ref=req.ref, actor=actor())
+
+    @app.post("/api/domains/{domain}/requests/{req_id}/submit")
+    def request_submit(domain: str, req_id: str) -> dict[str, Any]:
+        return request_call(change_requests.submit_intent, settings, domain, req_id, actor=actor())
+
+    @app.post("/api/domains/{domain}/requests/{req_id}/accept")
+    def request_accept(domain: str, req_id: str) -> dict[str, Any]:
+        return request_call(change_requests.accept, settings, domain, req_id, actor=actor())
+
+    @app.post("/api/domains/{domain}/requests/{req_id}/send-back")
+    def request_send_back(domain: str, req_id: str, req: RequestText) -> dict[str, Any]:
+        return request_call(change_requests.send_back, settings, domain, req_id, req.text, actor=actor())
+
+    @app.post("/api/domains/{domain}/requests/{req_id}/flags/{flag_id}/resolve")
+    def request_resolve_flag(domain: str, req_id: str, flag_id: str, req: RequestText) -> dict[str, Any]:
+        return request_call(change_requests.resolve_flag, settings, domain, req_id, flag_id,
+                            req.text, actor=actor())
+
+    @app.get("/api/request-templates")
+    def request_templates() -> list[dict[str, Any]]:
+        return request_agent.list_templates()
+
+    @app.get("/api/work-items/stories")
+    def work_item_stories(q: str = "") -> list[dict[str, Any]]:
+        try:
+            return work_items.search_stories(settings, q)
+        except work_items.WorkItemsUnavailable as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @app.get("/api/settings/work-items")
+    def work_items_settings() -> dict[str, Any]:
+        return work_items.view(settings)
+
+    @app.put("/api/settings/work-items")
+    def save_work_items_settings(request: Request, req: dict[str, Any]) -> dict[str, Any]:
+        if not settings_store.is_local_client(request.client.host if request.client else None):
+            raise HTTPException(status_code=403, detail="Settings can only be changed from this machine")
+        try:
+            return work_items.save(settings, req)
+        except settings_store.SettingsLocked as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except work_items.WorkItemsError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.post("/api/settings/work-items/{service}/test")
+    def test_work_items(service: str) -> dict[str, Any]:
+        try:
+            return work_items.test_connection(settings, service)
+        except work_items.WorkItemsError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     @app.delete("/api/domains/{domain}/models/{model}/draft")
     def model_discard(domain: str, model: str) -> dict[str, Any]:
