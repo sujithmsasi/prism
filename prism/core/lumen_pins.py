@@ -8,7 +8,8 @@ PRISM writes, never in the spec, which stays engine-free (D90).
 Kept per domain in warehouse/_prism/lumen_pins/<domain>.json:
 
     {"objects": {"<object>": {"version": "0.1.0", "by": "...", "at": "..."}},
-     "run_groups": {"<group>": {...}}}
+     "run_groups": {"<group>": {...}},
+     "models": {"<model>": {...}}}            # D129; only written once a model has a pin
 
 A run group's members run on the group's release inside the group's job; a member's own job keeps its own.
 """
@@ -25,7 +26,7 @@ from prism.core import catalog, lifecycle
 from prism.core.config import Settings
 from prism.core.repo_link import VERSION, DomainRepo
 
-Kind = Literal["objects", "run_groups"]
+Kind = Literal["objects", "run_groups", "models"]
 _lock = threading.Lock()
 
 
@@ -40,7 +41,10 @@ def _path(settings: Settings, domain: str) -> Path:
 def _read(settings: Settings, domain: str) -> dict[str, dict[str, Any]]:
     path = _path(settings, domain)
     data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
-    return {"objects": dict(data.get("objects") or {}), "run_groups": dict(data.get("run_groups") or {})}
+    out = {"objects": dict(data.get("objects") or {}), "run_groups": dict(data.get("run_groups") or {})}
+    if data.get("models"):  # D129; left out while empty so files written before models keep their bytes
+        out["models"] = dict(data["models"])
+    return out
 
 
 def _write(settings: Settings, domain: str, data: dict[str, Any]) -> None:
@@ -51,7 +55,7 @@ def _write(settings: Settings, domain: str, data: dict[str, Any]) -> None:
 
 def override(settings: Settings, domain: str, kind: Kind, name: str) -> str | None:
     """The release this one job is pinned to, or None when it follows the domain's default."""
-    entry = _read(settings, domain)[kind].get(name)
+    entry = _read(settings, domain).get(kind, {}).get(name)
     return entry.get("version") if entry else None
 
 
@@ -69,19 +73,22 @@ def set_pin(settings: Settings, domain: str, kind: Kind, name: str, version: str
         raise PinError("the LUMEN release is a release number such as 0.1.0")
     with _lock:
         data = _read(settings, domain)
+        data.setdefault(kind, {})
         if version is None:
             data[kind].pop(name, None)
+            if kind == "models" and not data[kind]:
+                data.pop(kind)
         else:
             data[kind][name] = {"version": version, "by": lifecycle.approver_name(),
                                 "at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
         _write(settings, domain, data)
-    return data[kind].get(name) or {}
+    return data.get(kind, {}).get(name) or {}
 
 
 def rename(settings: Settings, domain: str, kind: Kind, old: str, new: str) -> None:
     with _lock:
         data = _read(settings, domain)
-        if old in data[kind]:
+        if old in data.get(kind, {}):
             data[kind][new] = data[kind].pop(old)
             _write(settings, domain, data)
 
@@ -89,7 +96,7 @@ def rename(settings: Settings, domain: str, kind: Kind, old: str, new: str) -> N
 def forget(settings: Settings, domain: str, kind: Kind, name: str) -> None:
     with _lock:
         data = _read(settings, domain)
-        if data[kind].pop(name, None) is not None:
+        if data.get(kind, {}).pop(name, None) is not None:
             _write(settings, domain, data)
 
 
@@ -101,7 +108,7 @@ def describe(settings: Settings, domain: str, kind: Kind, name: str, system: str
     if repo is None:
         repo = domain_spec.repository_for(system or "")
     data = _read(settings, domain)
-    entry = data[kind].get(name) or {}
+    entry = data.get(kind, {}).get(name) or {}
     default = repo.lumen_version if repo else None
     known = {r.lumen_version for r in domain_spec.repositories}
     known |= {e.get("version") for group in data.values() for e in group.values() if e.get("version")}
@@ -157,3 +164,19 @@ def set_group_pin(settings: Settings, domain: str, group: str, version: str | No
     run_groups.load_group(settings, domain, group)
     set_pin(settings, domain, "run_groups", group, version)
     return group_pin(settings, domain, group)
+
+
+def model_pin(settings: Settings, domain: str, model: str) -> dict[str, Any]:
+    """A model's job (D129) runs in the repository its publish goes to: the domain's default link."""
+    from prism.core import modelling
+
+    modelling.load_model(settings, domain, model)  # NotFound for an unknown model
+    return describe(settings, domain, "models", model, "")
+
+
+def set_model_pin(settings: Settings, domain: str, model: str, version: str | None) -> dict[str, Any]:
+    from prism.core import modelling
+
+    modelling.load_model(settings, domain, model)
+    set_pin(settings, domain, "models", model, version)
+    return model_pin(settings, domain, model)

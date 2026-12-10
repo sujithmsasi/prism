@@ -24,7 +24,7 @@ import pyarrow as pa
 import yaml
 from pydantic import ValidationError
 
-from prism.core import catalog
+from prism.core import catalog, lifecycle
 from prism.core.config import Settings
 from prism.core import model_steps
 from prism.core.ledger import Ledger
@@ -45,6 +45,7 @@ FAIL_SAMPLES = 5
 MAX_DEPTH = 5
 MODELS_DIR = "models"
 AUDIT_COLUMNS = {"created_at", "updated_at"}  # source-system audit columns; kept from the primary input only
+SAMPLE_LOADED_AT = datetime(2026, 1, 1, tzinfo=timezone.utc)  # load time of every synthetic sample row (D128)
 
 
 class ModelError(ValueError):
@@ -112,7 +113,8 @@ def _read(path: Path) -> ModelSpec:
 def _paths(settings: Settings, domain: str, model: str) -> dict[str, Path]:
     local = _local_dir(settings, domain, model)
     return {"draft": local / "draft.yaml", "published": local / "published.yaml",
-            "baseline": _baseline_dir(settings, domain) / f"{model}.yaml", "runs": local / "runs.jsonl"}
+            "baseline": _baseline_dir(settings, domain) / f"{model}.yaml", "runs": local / "runs.jsonl",
+            "versions": local / "versions.jsonl"}
 
 
 def model_names(settings: Settings, domain: str) -> list[str]:
@@ -277,9 +279,24 @@ def publish_model(settings: Settings, domain: str, model: str) -> dict[str, Any]
         columns = target_columns(settings, spec)
     except (ModelError, catalog.NotFound) as exc:
         raise ModelError(f"cannot publish {model}: it does not build ({exc})") from exc
-    p["published"].write_text(dump_model(spec.model_copy(update={"columns": columns})), encoding="utf-8")
+    previous = next((_read(p[s]) for s in ("published", "baseline") if p[s].exists()), None)
+    # Each publish is a new version (D129): the domain repository's branch, the job config and "behind" use it.
+    version = previous.spec_version + 1 if previous is not None else spec.spec_version
+    p["published"].write_text(dump_model(spec.model_copy(update={"columns": columns, "spec_version": version})),
+                              encoding="utf-8")
     p["draft"].unlink()
+    with p["versions"].open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"version": version, "published_by": lifecycle.approver_name(),
+                             "published_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}) + "\n")
     return model_detail(settings, domain, model)
+
+
+def model_versions(settings: Settings, domain: str, model: str) -> list[dict[str, Any]]:
+    """Who published each version and when (D129); the repository baseline has no entry."""
+    path = _paths(settings, domain, model)["versions"]
+    if not path.exists():
+        return []
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
 
 
 def discard_draft(settings: Settings, domain: str, model: str) -> dict[str, Any] | None:
@@ -366,15 +383,35 @@ def _input_table(settings: Settings, engine, con, domain: str, inp: ModelInput, 
     return table, source
 
 
+def _object_rows(con, spec: ObjectSpec, dl: pa.Table | None, read: str, settings: Settings) -> pa.Table | None:
+    """An object's datalake rows as a model reads them: every version for `read: history`, else the current
+    version per key. None when the table is missing or empty."""
+    if dl is None or not dl.num_rows:
+        return None
+    return _utc(dl) if read == "history" else _current_state(con, spec, dl, settings)
+
+
+def sample_input(settings: Settings, spec: ObjectSpec) -> pa.Table:
+    """An object's synthetic sample as a model input: its business columns plus the batch id and load time that
+    every datalake input carries, so model SQL that orders by the load time runs before the object has data, on
+    either engine (D128)."""
+    table = sample_table(spec)
+    batch, loaded = settings.col("batch_id"), settings.col("load_timestamp")
+    if batch not in table.schema.names:
+        table = table.append_column(pa.field(batch, pa.string()), pa.array(["synthetic"] * table.num_rows, pa.string()))
+    if loaded not in table.schema.names:
+        ts = pa.timestamp("us", tz="UTC")
+        table = table.append_column(pa.field(loaded, ts), pa.array([SAMPLE_LOADED_AT] * table.num_rows, ts))
+    return table
+
+
 def _raw_input(settings: Settings, engine, con, domain: str, inp: ModelInput, depth: int) -> tuple[pa.Table, str]:
     if inp.kind == "object":
         spec = catalog.load_object(settings, domain, inp.ref)
-        dl = engine.load_arrow("datalake", spec.table_name)
-        if dl is not None and dl.num_rows:
-            if inp.read == "history":
-                return _utc(dl), "datalake history"
-            return _current_state(con, spec, dl, settings), "datalake"
-        return sample_table(spec), "synthetic"
+        rows = _object_rows(con, spec, engine.load_arrow("datalake", spec.table_name), inp.read, settings)
+        if rows is not None:
+            return rows, "datalake history" if inp.read == "history" else "datalake"
+        return sample_input(settings, spec), "synthetic"
     mspec, _ = load_model(settings, domain, inp.ref)
     if depth >= MAX_DEPTH:
         raise ModelError(f"models nest more than {MAX_DEPTH} deep (is there a cycle through {inp.ref}?)")
@@ -600,17 +637,27 @@ def spark_sql(sql: str) -> str:
         raise ModelError(f"SQL cannot be converted to Spark SQL: {exc}") from exc
 
 
-def _spark_inputs(settings: Settings, engine, spec: ModelSpec, depth: int) -> tuple[dict[str, Any], list[dict]]:
-    """Each input as a Spark DataFrame: an object's current rows in the Spark datalake (else its synthetic
-    sample), a model's Spark table (else the model built on Spark)."""
+def _spark_inputs(settings: Settings, engine, spec: ModelSpec, depth: int,
+                  params: dict[str, Any] | None = None) -> tuple[dict[str, Any], list[dict]]:
+    """Each input as a Spark DataFrame, read the way the local engine reads it (D128): an object's rows in the
+    Spark datalake (current versions, or every version for `read: history`); before Spark has loaded the object,
+    its rows in the local datalake; before either has, its synthetic sample with the same audit columns. A model
+    input is its Spark table, else the model built on Spark. An input's `filter` applies on Spark too."""
     views: dict[str, Any] = {}
     info = []
     for inp in spec.inputs:
         if inp.kind == "object":
             ospec = catalog.load_object(settings, spec.domain, inp.ref)
-            df, source = engine.current_state(ospec), "spark datalake"
+            history = inp.read == "history"
+            df = engine.history_frame(ospec) if history else engine.current_state(ospec)
+            source = "spark datalake history" if history else "spark datalake"
             if df is None:
-                df, source = engine.frame_from_arrow(sample_table(ospec)), "synthetic"
+                local = _local_datalake_rows(settings, ospec, inp.read)
+                if local is not None:
+                    df = engine.frame_from_arrow(local)
+                    source = "local datalake (not loaded on Spark yet)"
+                else:
+                    df, source = engine.frame_from_arrow(sample_input(settings, ospec)), "synthetic"
         else:
             mspec, _ = load_model(settings, spec.domain, inp.ref)
             if depth >= MAX_DEPTH:
@@ -618,11 +665,38 @@ def _spark_inputs(settings: Settings, engine, spec: ModelSpec, depth: int) -> tu
             df, source = engine.table_frame(mspec.layer, mspec.model), f"spark {mspec.layer} table"
             if df is None:
                 df, source = engine.frame_from_arrow(_build(settings, engine, mspec, depth + 1)["output"]), "computed"
+        if inp.filter and inp.filter.strip():
+            df = _spark_filter(engine, inp, df, params or {})
         views[inp.alias] = df
         log(f"Input {inp.alias} ({inp.ref}): {df.count()} rows from the {source}")
         info.append({"alias": inp.alias, "ref": inp.ref, "kind": inp.kind, "rows": None, "source": source,
-                     "columns": df.columns})
+                     "columns": df.columns, "read": inp.read})
     return views, info
+
+
+def _local_datalake_rows(settings: Settings, spec: ObjectSpec, read: str) -> pa.Table | None:
+    """An object's rows in the local datalake, read as a model input; None when it has none."""
+    local = catalog.make_engine(settings, "local")
+    con = _connect()
+    try:
+        return _object_rows(con, spec, local.load_arrow("datalake", spec.table_name), read, settings)
+    finally:
+        con.close()
+        close = getattr(local, "close", None)
+        if close:
+            close()
+
+
+def _spark_filter(engine, inp: ModelInput, df, params: dict[str, Any]):
+    """An input's filter, written for DuckDB like the model SQL, run in Spark SQL with its parameters bound."""
+    sql = f"SELECT * FROM __flt WHERE ({inp.filter})"
+    used = {k: params[k] for k in model_steps.params_used(sql) if k in params}
+    try:
+        return engine.filter_frame(df, spark_sql(model_steps.to_duckdb_params(sql)), used)
+    except ModelError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - Spark analysis errors come back as the input's error
+        raise ModelError(f"input {inp.alias}: filter does not run in Spark SQL: {_clean(exc).splitlines()[0]}") from exc
 
 
 def _build(settings: Settings, engine, spec: ModelSpec, depth: int = 0, params: dict[str, Any] | None = None,
@@ -651,7 +725,7 @@ def _build(settings: Settings, engine, spec: ModelSpec, depth: int = 0, params: 
         info = []
         engine_sql = None
         if is_spark(engine):
-            views, info = _spark_inputs(settings, engine, spec, depth)
+            views, info = _spark_inputs(settings, engine, spec, depth, params)
             if steps_mode:
                 for alias, df in views.items():  # plan the steps over empty inputs with Spark's columns
                     con.register(alias, _utc(engine.to_arrow(df.limit(0))))

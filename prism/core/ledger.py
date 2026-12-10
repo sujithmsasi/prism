@@ -24,6 +24,16 @@ class Ledger:
     def loaded_before(self, table: str, file_hash: str) -> dict[str, Any] | None:
         return self._loaded().get(f"{table}:{file_hash}")
 
+    def loaded_by_hash(self, file_hash: str) -> list[dict[str, Any]]:
+        """Every table (any engine) that loaded a file with this content, oldest first: {table, engine_scope, ...}."""
+        out = []
+        for k, v in self._loaded().items():
+            table, _, h = k.rpartition(":")
+            if h == file_hash:
+                scope, _, name = table.rpartition("/")
+                out.append({**v, "table": name, "engine_scope": scope})
+        return sorted(out, key=lambda r: str(r.get("time") or ""))
+
     def mark_loaded(self, table: str, file_hash: str, info: dict[str, Any]) -> None:
         data = self._loaded()
         data[f"{table}:{file_hash}"] = info

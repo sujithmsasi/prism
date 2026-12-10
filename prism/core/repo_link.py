@@ -211,6 +211,13 @@ class DomainRepo(BaseModel):
                          "infra": (self.infra_path, "yaml")}[kind]
         return self._under_root("/".join(p for p in (self._fixed(template), "_run_groups", f"{name}.{ext}") if p))
 
+    def model_path(self, kind: str, name: str) -> str:
+        """Where a model's spec, job config or template goes (D129): beside the objects' files, in a `_models`
+        folder, as run groups use `_run_groups`."""
+        template, ext = {"spec": (self.spec_path, "yaml"), "job": (self.job_path, "json"),
+                         "infra": (self.infra_path, "yaml")}[kind]
+        return self._under_root("/".join(p for p in (self._fixed(template), "_models", f"{name}.{ext}") if p))
+
     def _under_root(self, rel: str) -> str:
         return f"{self.root}/{rel}".strip("/") if self.root else rel
 

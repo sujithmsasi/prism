@@ -954,6 +954,32 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
     def save_group_lumen_pin(domain: str, group: str, req: LumenPinSave) -> dict[str, Any]:
         return pin_call(lumen_pins.set_group_pin, domain, group, req.version)
 
+    # Model publish (D129): the same pull request flow, with a runner picked at publish
+    @app.get("/api/domains/{domain}/models/{model}/domain-repo/preview")
+    def model_repo_preview(domain: str, model: str, adapter: str | None = None, link: str | None = None
+                           ) -> dict[str, Any]:
+        return publish_call(domain_publish.model_preview, domain, model, adapter, link)
+
+    @app.post("/api/domains/{domain}/models/{model}/domain-repo/publish")
+    def model_repo_publish(domain: str, model: str, req: DomainPublish) -> dict[str, Any]:
+        return publish_call(domain_publish.open_model_pull_request, domain, model, req.adapter, req.link)
+
+    @app.post("/api/domains/{domain}/models/{model}/domain-repo/initialize")
+    def model_repo_initialize(domain: str, model: str, req: DomainPublish) -> dict[str, Any]:
+        return publish_call(domain_publish.initialize_model_repo, domain, model, req.link)
+
+    @app.get("/api/domains/{domain}/models/{model}/domain-repo/status")
+    def model_repo_status(domain: str, model: str) -> dict[str, Any]:
+        return publish_call(domain_publish.model_status, domain, model)
+
+    @app.get("/api/domains/{domain}/models/{model}/lumen-pin")
+    def model_lumen_pin(domain: str, model: str) -> dict[str, Any]:
+        return pin_call(lumen_pins.model_pin, domain, model)
+
+    @app.put("/api/domains/{domain}/models/{model}/lumen-pin")
+    def save_model_lumen_pin(domain: str, model: str, req: LumenPinSave) -> dict[str, Any]:
+        return pin_call(lumen_pins.set_model_pin, domain, model, req.version)
+
     @app.get("/api/objects/{domain}/{name}")
     def object_detail(domain: str, name: str) -> dict[str, Any]:
         try:
@@ -1113,7 +1139,7 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     @app.get("/api/onboard/suggest")
-    def onboard_suggest(domain: str, system: str, sample_id: str) -> dict[str, str]:
+    def onboard_suggest(domain: str, system: str, sample_id: str) -> dict[str, Any]:
         return lifecycle_call(catalog.onboard_suggestions, domain, sample_id, system)
 
     @app.post("/api/onboard")
