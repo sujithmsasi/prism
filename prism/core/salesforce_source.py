@@ -599,8 +599,10 @@ def describe_object(settings: Settings, domain: str, system: str, sobject: str) 
 # Importing objects ------------------------------------------------------------------------------------------
 
 def draft_from_describe(describe: dict[str, Any], *, domain: str, system: str, obj: str, owner: str,
-                        api: str = "bulk_api", rows: int | None = None) -> dict[str, Any]:
-    """A rule-based spec from the object's describe (D107, D110)."""
+                        api: str = "bulk_api", rows: int | None = None,
+                        cached_rows: int | None = None) -> dict[str, Any]:
+    """A rule-based spec from the object's describe (D107, D110). rows: SELECT COUNT() at import; cached_rows:
+    Salesforce's cached /limits/recordCount figure, said to be approximate, when the exact count failed."""
     sobject = str(describe["name"])
     plan = plan_object(describe)
     if not plan["key"]:
@@ -626,7 +628,9 @@ def draft_from_describe(describe: dict[str, Any], *, domain: str, system: str, o
         "domain": domain,
         "object": obj,
         "description": f"Imported from {system}: Salesforce object {label} ({sobject})"
-                       + (f", about {rows:,} records at import." if rows is not None else ".") + skipped,
+                       + (f", {rows:,} records at import." if rows is not None else
+                          f", about {cached_rows:,} records at import (Salesforce's cached count)."
+                          if cached_rows is not None else ".") + skipped,
         "owner": owner,
         "source": source,
         "group": "custom" if describe.get("custom") else "standard",
@@ -675,10 +679,19 @@ def import_objects(settings: Settings, domain: str, system: str, objects: list[d
     try:
         entries = {str(e["name"]): e for e in s.describe_global()}
         wanted = [str(o.get("name", "")) for o in objects]
-        try:
-            counts = s.record_counts([n for n in wanted if n in entries])
-        except SalesforceError:
-            counts = {}
+        counts: dict[str, int] = {}
+        cached: dict[str, int] | None = None
+        for name in wanted:  # SELECT COUNT() is exact; /limits/recordCount is a cached snapshot that can be far off
+            if name not in entries or not entries[name].get("queryable"):
+                continue
+            try:
+                counts[name] = s.count(name)
+            except SalesforceError:
+                if cached is None:
+                    try:
+                        cached = s.record_counts([n for n in wanted if n in entries])
+                    except SalesforceError:
+                        cached = {}
         for item in objects:
             name, api = str(item.get("name", "")), str(item.get("api") or "bulk_api")
             entry: dict[str, Any] = {"name": name, "api": api}
@@ -704,7 +717,8 @@ def import_objects(settings: Settings, domain: str, system: str, objects: list[d
             taken.add(obj)
             try:
                 data = draft_from_describe(s.describe(name), domain=domain, system=system, obj=obj,
-                                           owner=dom.owner, api=api, rows=counts.get(name))
+                                           owner=dom.owner, api=api, rows=counts.get(name),
+                                           cached_rows=(cached or {}).get(name))
             except SalesforceSourceError as exc:
                 entry.update(status="error", message=str(exc))
                 continue
