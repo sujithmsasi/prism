@@ -3,7 +3,8 @@
 Objects and source systems defined in specs/ can be deleted and source systems renamed from the UI. The repo files
 are never touched: the change is recorded beside the other local UI state,
 
-    _prism/overrides/<domain>.json   {"hidden_objects": [...], "hidden_systems": [...], "system_names": {old: new},
+    _prism/overrides/<domain>.json   {"hidden_objects": [...], "hidden_systems": [...], "hidden_models": [...],
+                                      "system_names": {old: new},
                                       "details": {owner, description, steward, classification, tags},
                                       "added_methods": {repo system name: [method, ...]}}  (D104)
 
@@ -29,6 +30,7 @@ def load(settings: Settings, domain: str) -> dict[str, Any]:
     data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
     return {"hidden_objects": list(data.get("hidden_objects") or []),
             "hidden_systems": list(data.get("hidden_systems") or []),
+            "hidden_models": list(data.get("hidden_models") or []),
             "system_names": dict(data.get("system_names") or {}),
             "details": dict(data.get("details") or {}),
             "added_methods": {k: list(v or []) for k, v in (data.get("added_methods") or {}).items()}}
@@ -51,6 +53,14 @@ def hide_system(settings: Settings, domain: str, system: str) -> None:
     data = load(settings, domain)
     if system not in data["hidden_systems"]:
         data["hidden_systems"].append(system)
+    save(settings, domain, data)
+
+
+def hide_model(settings: Settings, domain: str, model: str) -> None:
+    """Hide a model that lives in the repo (specs/<domain>/models/) in this workspace only (D128)."""
+    data = load(settings, domain)
+    if model not in data["hidden_models"]:
+        data["hidden_models"].append(model)
     save(settings, domain, data)
 
 

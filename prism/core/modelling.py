@@ -14,6 +14,7 @@ import hashlib
 import json
 import logging
 import re
+import shutil
 import uuid
 from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
@@ -24,7 +25,7 @@ import pyarrow as pa
 import yaml
 from pydantic import ValidationError
 
-from prism.core import catalog
+from prism.core import activity, catalog, local_overrides
 from prism.core.config import Settings
 from prism.core import model_steps
 from prism.core.ledger import Ledger
@@ -116,7 +117,8 @@ def _paths(settings: Settings, domain: str, model: str) -> dict[str, Path]:
 
 
 def model_names(settings: Settings, domain: str) -> list[str]:
-    names = {p.stem for p in _baseline_dir(settings, domain).glob("*.yaml")}
+    hidden = set(local_overrides.load(settings, domain)["hidden_models"])
+    names = {p.stem for p in _baseline_dir(settings, domain).glob("*.yaml") if p.stem not in hidden}
     local = _local_dir(settings, domain)
     if local.exists():
         names |= {p.name for p in local.iterdir() if (p / "draft.yaml").exists() or (p / "published.yaml").exists()}
@@ -129,10 +131,32 @@ def load_model(settings: Settings, domain: str, model: str, *, prefer_draft: boo
         raise catalog.NotFound(f"model {domain}.{model} not found")
     p = _paths(settings, domain, model)
     order = (["draft"] if prefer_draft else []) + ["published", "baseline"]
+    hidden = model in local_overrides.load(settings, domain)["hidden_models"]
     for status in order:
+        if status == "baseline" and hidden:
+            continue
         if p[status].exists():
             return _read(p[status]), status
     raise catalog.NotFound(f"model {domain}.{model} not found")
+
+
+def layer_counts(settings: Settings, domain: str) -> dict[str, int]:
+    """Models per layer for the side bar (D128). Reads only each spec's layer, so every page can afford it."""
+    counts = {"base": 0, "master": 0, "mart": 0}
+    hidden = set(local_overrides.load(settings, domain)["hidden_models"])
+    for name in model_names(settings, domain):
+        p = _paths(settings, domain, name)
+        path = next((p[s] for s in ("draft", "published", "baseline")
+                     if p[s].exists() and not (s == "baseline" and name in hidden)), None)
+        if path is None:
+            continue
+        try:
+            layer = (safe_load(path.read_text(encoding="utf-8")) or {}).get("layer", "base")
+        except Exception:  # noqa: BLE001 - an unreadable model is left out of the counts, as from the list
+            continue
+        if layer in counts:
+            counts[layer] += 1
+    return {**counts, "total": sum(counts.values())}
 
 
 def _runs(settings: Settings, domain: str, model: str) -> list[dict[str, Any]]:
@@ -290,6 +314,53 @@ def discard_draft(settings: Settings, domain: str, model: str) -> dict[str, Any]
         return model_detail(settings, domain, model)
     except catalog.NotFound:
         return None
+
+
+def model_users(settings: Settings, domain: str, model: str) -> list[str]:
+    """What reads this model: other models (as an input) and workflows (as a node or a wait), by name."""
+    from prism.core import workflows  # workflows imports this module
+
+    out = []
+    for name in model_names(settings, domain):
+        if name == model:
+            continue
+        try:
+            spec, _ = load_model(settings, domain, name)
+        except Exception:  # noqa: BLE001 - an unreadable model uses nothing we can tell
+            continue
+        if any(i.kind == "model" and i.ref == model for i in spec.inputs):
+            out.append(f"model {name}")
+    for name in workflows.workflow_names(settings, domain):
+        try:
+            wf, _ = workflows.load_workflow(settings, domain, name)
+        except Exception:  # noqa: BLE001
+            continue
+        if any(n.model == model or (n.wait is not None and n.wait.model == model) for n in wf.nodes):
+            out.append(f"workflow {name}")
+    return out
+
+
+def delete_model(settings: Settings, domain: str, model: str, actor: str | None = None) -> dict[str, Any]:
+    """Delete a model from this workspace (D128).
+
+    The draft, the published copy and the run history go. A model that lives in the repo is hidden in this
+    workspace only, as seeded objects are (D76); removing it from a domain repo is a publish pull request. A model
+    that another model or a workflow reads is refused, with the readers named. The output table is left as it is.
+    """
+    load_model(settings, domain, model)  # NotFound for an unknown model
+    users = model_users(settings, domain, model)
+    if users:
+        raise ModelError(f"{model} is still used by {', '.join(users)}; remove it there first")
+    p = _paths(settings, domain, model)
+    local = _local_dir(settings, domain, model)
+    if local.exists():
+        shutil.rmtree(local)
+    hidden = p["baseline"].exists()
+    if hidden:
+        local_overrides.hide_model(settings, domain, model)
+    verb = "Hid repo model" if hidden else "Deleted model"
+    activity.record(settings, "model_deleted", actor, f"{verb} {domain}.{model}", domain=domain, model=model)
+    return {"model": model, "deleted": True, "hidden_in_workspace": hidden}
 
 
 # Inputs ------------------------------------------------------------------------------------------

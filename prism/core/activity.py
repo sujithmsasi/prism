@@ -17,7 +17,8 @@ from prism.core import lifecycle
 from prism.core.config import Settings
 from prism.core.ledger import Ledger
 
-KINDS = ("sign_in", "sign_out", "domain_created", "domain_updated", "domain_deleted", "assistant_draft")
+KINDS = ("sign_in", "sign_out", "domain_created", "domain_updated", "domain_deleted", "assistant_draft",
+         "model_deleted")
 _lock = threading.Lock()
 
 

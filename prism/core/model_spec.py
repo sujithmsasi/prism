@@ -336,7 +336,7 @@ class ModelSpec(_Model):
     spec_version: int = 1
     domain: str
     model: str
-    layer: Literal["base", "master"] = "base"
+    layer: Literal["base", "master", "mart"] = "base"
     description: str | None = None
     owner: str = "domain owner"
     inputs: list[ModelInput] = Field(min_length=1)
