@@ -92,7 +92,7 @@ describe("query page", () => {
     });
     wrap(<QueryPage domain="d" params={NONE} />);
     expect(await screen.findByText("2 of 3 with data")).toBeTruthy();
-    expect(screen.getByText("no data")).toBeTruthy(); // the model table is not written yet
+    expect(screen.getByText("1 hidden")).toBeTruthy(); // the model table is not written yet, so the list hides it (D126)
     fireEvent.click(screen.getByLabelText("Show columns of datalake.fin_x"));
     expect(screen.getAllByText("gross_credit").length).toBeGreaterThan(0);
     fireEvent.click(screen.getAllByTitle("Insert datalake.fin_x")[0]);

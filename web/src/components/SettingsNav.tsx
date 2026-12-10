@@ -13,7 +13,7 @@ const SECTIONS = [
 export function SettingsNav({ section }: { section: string }) {
   const current = SECTIONS.some((s) => s.id === section) ? section : "llm";
   return (
-    <nav aria-label="Settings sections" className={cn("mx-auto mb-6 flex gap-1 border-b", current === "domain-repos" ? "max-w-5xl" : "max-w-4xl")}>
+    <nav aria-label="Settings sections" className={cn("mb-6 flex gap-1 border-b", current === "domain-repos" ? "max-w-6xl" : "max-w-5xl")}>
       {SECTIONS.map(({ id, label, icon: Icon }) => (
         <a
           key={id}

@@ -10,6 +10,8 @@ import {
   Download,
   FolderOpen,
   Loader2,
+  PanelLeftClose,
+  PanelLeftOpen,
   Play,
   Save,
   Search,
@@ -28,8 +30,9 @@ import { Callout, EmptyState, ErrorState, Mono, PageHeader } from "@/components/
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Input, NativeSelect, Textarea } from "@/components/ui/input";
+import { Checkbox, Input, Label, NativeSelect, Textarea } from "@/components/ui/input";
 import { formatTime } from "@/format";
+import { usePersisted } from "@/lib/persist";
 import { cn } from "@/lib/utils";
 import { useEngines } from "@/queries";
 import { href, type QueryParams } from "@/router";
@@ -82,6 +85,7 @@ export function QueryPage({ domain, params }: { domain: string; params: QueryPar
   const [error, setError] = useState<string | null>(null);
   const [loadedSaved, setLoadedSaved] = useState<SavedQuery | null>(null);
   const [scope, setScope] = useState<Scope>(() => scopeFor(domain, params));
+  const [browserOpen, setBrowserOpen] = usePersisted<boolean>("prism.query.browserOpen", true);
   const editor = useRef<HTMLTextAreaElement>(null);
   const autoRun = useRef(false);
 
@@ -206,12 +210,15 @@ export function QueryPage({ domain, params }: { domain: string; params: QueryPar
           ) : undefined
         }
       />
-      <div className="grid gap-5 lg:grid-cols-[280px_minmax(0,1fr)]">
+      <div className={cn("grid gap-5", browserOpen ? "lg:grid-cols-[300px_minmax(0,1fr)] 2xl:grid-cols-[360px_minmax(0,1fr)]" : "grid-cols-1")}>
+        {browserOpen ? (
         <TableBrowser
           tables={tables.data?.tables ?? []}
           loading={tables.isLoading}
           error={tables.error}
           domain={domain}
+          initialLayer={params.layer}
+          onHide={() => setBrowserOpen(false)}
           onInsert={insert}
           onPreview={(t) => {
             const text = `SELECT *\nFROM ${t.name}\nLIMIT 100`;
@@ -221,10 +228,16 @@ export function QueryPage({ domain, params }: { domain: string; params: QueryPar
             void run(text);
           }}
         />
+        ) : null}
         <div className="min-w-0 space-y-5">
           <Card>
             <CardHeader className="items-center py-2.5">
               <div className="flex min-w-0 items-center gap-2">
+                {!browserOpen && (
+                  <Button variant="outline" size="sm" onClick={() => setBrowserOpen(true)} aria-label="Show the table list" title="Show the table list">
+                    <PanelLeftOpen /> Tables
+                  </Button>
+                )}
                 <SquareTerminal className="size-4 text-muted-foreground" />
                 <CardTitle className="truncate">{loadedSaved ? loadedSaved.name : "SQL"}</CardTitle>
                 {loadedSaved && (loadedSaved.sql === sql ? <Badge tone="info">saved</Badge> : <Badge tone="warn">edited</Badge>)}
@@ -297,53 +310,107 @@ export function QueryPage({ domain, params }: { domain: string; params: QueryPar
   );
 }
 
+export interface BrowserLayer {
+  layer: string;
+  tables: QueryTable[];
+  total: number;
+  written: number;
+}
+
+/** Tables grouped by layer (the browser's databases), in layer order, with data first in each, filtered (D126). */
+export function browserLayers(tables: QueryTable[], filter: string, database: string, hideEmpty: boolean): BrowserLayer[] {
+  const f = filter.trim().toLowerCase();
+  const order = (l: string) => (LAYER_ORDER.indexOf(l) + 99) % 99;
+  const layers = [...new Set(tables.map((t) => t.layer))].sort((a, b) => order(a) - order(b));
+  return layers
+    .filter((l) => database === "all" || l === database)
+    .map((l) => {
+      const all = tables.filter((t) => t.layer === l);
+      const shown = all
+        .filter((t) => !hideEmpty || t.exists)
+        .filter((t) => !f || t.name.includes(f) || t.ref.includes(f) || t.columns.some((c) => c.name.includes(f)))
+        .sort((a, b) => Number(b.exists) - Number(a.exists) || a.table.localeCompare(b.table));
+      return { layer: l, tables: shown, total: all.length, written: all.filter((t) => t.exists).length };
+    });
+}
+
 function TableBrowser({
   tables,
   loading,
   error,
   domain,
+  initialLayer,
   onInsert,
   onPreview,
+  onHide,
 }: {
   tables: QueryTable[];
   loading: boolean;
   error: unknown;
   domain: string;
+  initialLayer?: string | null;
   onInsert: (text: string) => void;
   onPreview: (t: QueryTable) => void;
+  onHide: () => void;
 }) {
   const [filter, setFilter] = useState("");
   const [open, setOpen] = useState<Record<string, boolean>>({});
-  const groups = useMemo(() => {
-    const f = filter.trim().toLowerCase();
-    const shown = tables.filter(
-      (t) => !f || t.name.includes(f) || t.ref.includes(f) || t.columns.some((c) => c.name.includes(f)),
-    );
-    const layers = [...new Set(shown.map((t) => t.layer))].sort(
-      (a, b) => (LAYER_ORDER.indexOf(a) + 99) % 99 - ((LAYER_ORDER.indexOf(b) + 99) % 99),
-    );
-    // tables with data first, so the ones a query can read are at the top of each layer
-    return layers.map((l) => ({
-      layer: l,
-      tables: shown.filter((t) => t.layer === l).sort((a, b) => Number(b.exists) - Number(a.exists)),
-    }));
-  }, [tables, filter]);
+  const [database, setDatabase] = usePersisted<string>(`prism.query.${domain}.database`, "all");
+  const [hideEmptyPref, setHideEmpty] = usePersisted<boolean>("prism.query.hideEmpty", true);
+  // Layers start collapsed except the datalake (or the layer the page was opened for); the choice is kept.
+  const [expanded, setExpanded] = usePersisted<Record<string, boolean>>(`prism.query.${domain}.expanded`, {});
   const written = tables.filter((t) => t.exists).length;
+  // With nothing written yet, hiding empty tables would leave an empty list: show them all with the hint instead.
+  const hideEmpty = hideEmptyPref && written > 0;
+  const layerNames = useMemo(() => [...new Set(tables.map((t) => t.layer))], [tables]);
+  // A link that names a layer (Query from a run) wins over the database and open layers saved in the browser.
+  const wanted = initialLayer && layerNames.includes(initialLayer) && database !== "all" ? initialLayer : database;
+  const db = wanted === "all" || layerNames.includes(wanted) || !tables.length ? wanted : "all";
+  useEffect(() => {
+    if (initialLayer) setExpanded((x) => ({ ...x, [initialLayer]: true }));
+  }, [initialLayer, setExpanded]);
+  const groups = useMemo(() => browserLayers(tables, filter, db, hideEmpty), [tables, filter, db, hideEmpty]);
+  const filtering = filter.trim().length > 0;
+  const isExpanded = (layer: string) =>
+    db !== "all" || filtering || (expanded[layer] ?? (initialLayer ? layer === initialLayer : layer === "datalake"));
+  const shownCount = groups.reduce((n, g) => n + g.tables.length, 0);
+  const hidden = groups.reduce((n, g) => n + g.total - g.written, 0); // in the database picked
   return (
-    <Card className="flex max-h-[calc(100vh-11rem)] flex-col self-start lg:sticky lg:top-4">
+    <Card className="flex max-h-[calc(100vh-11rem)] flex-col self-start lg:sticky lg:top-4" data-testid="table-browser">
       <CardHeader className="flex-col items-stretch gap-2 py-3">
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between gap-2">
           <CardTitle className="flex items-center gap-1.5">
             <Database className="size-4 text-muted-foreground" /> Tables
           </CardTitle>
-          <span className="text-xs text-muted-foreground">
-            {written} of {tables.length} with data
-          </span>
+          <div className="flex items-center gap-1">
+            <span className="text-xs text-muted-foreground">
+              {written} of {tables.length} with data
+            </span>
+            <Button variant="ghost" size="icon" className="size-7" aria-label="Hide the table list" title="Hide the table list" onClick={onHide}>
+              <PanelLeftClose className="size-4" />
+            </Button>
+          </div>
+        </div>
+        <div className="space-y-1">
+          <Label htmlFor="query-database">Database</Label>
+          <NativeSelect id="query-database" aria-label="Database" value={db} onChange={(e) => setDatabase(e.target.value)} className="h-8 text-[13px]">
+            <option value="all">All layers ({tables.length})</option>
+            {browserLayers(tables, "", "all", false).map((g) => (
+              <option key={g.layer} value={g.layer}>
+                {g.layer} ({g.written} of {g.total} with data)
+              </option>
+            ))}
+          </NativeSelect>
         </div>
         <div className="relative">
           <Search className="pointer-events-none absolute top-2 left-2 size-4 text-muted-foreground" />
           <Input aria-label="Filter tables" placeholder="Filter tables or columns" value={filter} onChange={(e) => setFilter(e.target.value)} className="pl-7" />
         </div>
+        <label className="flex cursor-pointer items-center gap-2 text-xs text-muted-foreground">
+          <Checkbox checked={hideEmptyPref} onChange={(e) => setHideEmpty(e.target.checked)} aria-label="Hide tables without data" />
+          Hide tables without data
+          {hideEmpty && hidden > 0 && <span className="ml-auto tabular-nums">{hidden} hidden</span>}
+        </label>
       </CardHeader>
       <div className="min-h-0 flex-1 overflow-auto px-2 py-2">
         <ErrorState error={error} />
@@ -353,79 +420,107 @@ function TableBrowser({
             No table has data yet. Run an object with <b>Run now</b>, or a model with <b>Run locally</b>, then query it here.
           </div>
         )}
-        {groups.map((g) => (
-          <div key={g.layer} className="mb-2">
-            <div className="px-2 py-1 text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">{g.layer}</div>
-            {g.tables.map((t) => {
-              const isOpen = open[t.name] ?? false;
-              return (
-                <div key={t.name} data-testid="query-table">
-                  <div
-                    className={cn(
-                      "group flex items-center gap-1 rounded-md px-1 py-1 text-[13px] hover:bg-accent",
-                      !t.exists && "text-muted-foreground",
-                    )}
-                  >
-                    <button
-                      aria-label={`${isOpen ? "Hide" : "Show"} columns of ${t.name}`}
-                      onClick={() => setOpen((o) => ({ ...o, [t.name]: !isOpen }))}
-                      className="cursor-pointer rounded p-0.5 text-muted-foreground hover:text-foreground disabled:opacity-30"
-                      disabled={!t.exists}
-                    >
-                      <ChevronRight className={cn("size-3.5 transition-transform", isOpen && "rotate-90")} />
-                    </button>
-                    <Table2 className="size-3.5 shrink-0 text-muted-foreground" />
-                    <button
-                      className="min-w-0 flex-1 cursor-pointer truncate text-left font-mono text-xs"
-                      title={t.exists ? `Insert ${t.name}` : `${t.name}: no data yet`}
-                      onClick={() => onInsert(t.name)}
-                    >
-                      {t.table}
-                    </button>
-                    {t.exists ? (
-                      <>
-                        <span className="text-[11px] text-muted-foreground tabular-nums">{t.rows?.toLocaleString() ?? "?"}</span>
+        {!loading && tables.length > 0 && shownCount === 0 && (
+          <div className="px-3 py-2 text-xs text-muted-foreground">{filtering ? "No table or column matches the filter." : "No tables to show."}</div>
+        )}
+        {groups.map((g) => {
+          const layerOpen = isExpanded(g.layer);
+          if (filtering && !g.tables.length) return null;
+          return (
+            <div key={g.layer} className="mb-1" data-testid="query-layer">
+              {db === "all" && (
+                <button
+                  onClick={() => setExpanded((x) => ({ ...x, [g.layer]: !layerOpen }))}
+                  aria-expanded={layerOpen}
+                  aria-label={`${layerOpen ? "Collapse" : "Expand"} ${g.layer}`}
+                  disabled={filtering}
+                  className="sticky top-0 z-10 flex w-full cursor-pointer items-center gap-1.5 rounded-md bg-card px-1 py-1.5 text-left hover:bg-accent disabled:cursor-default"
+                >
+                  <ChevronRight className={cn("size-3.5 text-muted-foreground transition-transform", layerOpen && "rotate-90")} />
+                  <Database className="size-3.5 text-muted-foreground" />
+                  <span className="flex-1 text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">{g.layer}</span>
+                  <span className="rounded-full bg-muted px-1.5 text-[11px] text-muted-foreground tabular-nums" title={`${g.written} of ${g.total} tables have data`}>
+                    {filtering || hideEmpty ? g.tables.length : g.total}
+                  </span>
+                </button>
+              )}
+              {layerOpen &&
+                g.tables.map((t) => {
+                  const isOpen = open[t.name] ?? false;
+                  return (
+                    <div key={t.name} data-testid="query-table" className={cn(db === "all" && "ml-3")}>
+                      <div
+                        className={cn(
+                          "group flex items-center gap-1 rounded-md px-1 py-1 text-[13px] hover:bg-accent",
+                          !t.exists && "text-muted-foreground",
+                        )}
+                      >
                         <button
-                          aria-label={`Preview ${t.name}`}
-                          title="SELECT * … LIMIT 100"
-                          onClick={() => onPreview(t)}
-                          className="cursor-pointer rounded p-0.5 text-muted-foreground opacity-60 group-hover:opacity-100 hover:text-primary"
+                          aria-label={`${isOpen ? "Hide" : "Show"} columns of ${t.name}`}
+                          onClick={() => setOpen((o) => ({ ...o, [t.name]: !isOpen }))}
+                          className="cursor-pointer rounded p-0.5 text-muted-foreground hover:text-foreground disabled:opacity-30"
+                          disabled={!t.exists}
                         >
-                          <Play className="size-3.5" />
+                          <ChevronRight className={cn("size-3.5 transition-transform", isOpen && "rotate-90")} />
                         </button>
-                      </>
-                    ) : (
-                      <span className="text-[11px]">no data</span>
-                    )}
-                  </div>
-                  {isOpen && (
-                    <div className="mb-1 ml-6 border-l pl-2">
-                      <div className="flex items-center gap-2 py-0.5 text-[11px] text-muted-foreground">
-                        <a href={t.kind === "model" ? href.model(domain, t.ref) : href.object(domain, t.ref)}>
-                          {t.kind === "model" ? "model" : "object"} {t.ref}
-                        </a>
-                        {t.updated && <span>· {formatTime(t.updated)}</span>}
+                        <Table2 className="size-3.5 shrink-0 text-muted-foreground" />
+                        <button
+                          className="min-w-0 flex-1 cursor-pointer truncate text-left font-mono text-xs"
+                          title={t.exists ? `Insert ${t.name}` : `${t.name}: no data yet`}
+                          onClick={() => onInsert(t.name)}
+                        >
+                          {t.table}
+                        </button>
+                        {t.exists ? (
+                          <>
+                            <span className="text-[11px] text-muted-foreground tabular-nums">{t.rows?.toLocaleString() ?? "?"}</span>
+                            <button
+                              aria-label={`Preview ${t.name}`}
+                              title="SELECT * … LIMIT 100"
+                              onClick={() => onPreview(t)}
+                              className="cursor-pointer rounded p-0.5 text-muted-foreground opacity-60 group-hover:opacity-100 hover:text-primary"
+                            >
+                              <Play className="size-3.5" />
+                            </button>
+                          </>
+                        ) : (
+                          <span className="text-[11px]">no data</span>
+                        )}
                       </div>
-                      {t.columns.map((c) => (
-                        <button
-                          key={c.name}
-                          onClick={() => onInsert(c.name)}
-                          title={`Insert ${c.name}`}
-                          className="flex w-full cursor-pointer items-center justify-between gap-2 rounded px-1 py-px text-left hover:bg-accent"
-                        >
-                          <span className={cn("truncate font-mono text-[11px]", SYSTEM_COLUMNS.includes(c.name) && "text-muted-foreground")}>
-                            {c.name}
-                          </span>
-                          <span className="shrink-0 font-mono text-[10px] text-muted-foreground">{c.type}</span>
-                        </button>
-                      ))}
+                      {isOpen && (
+                        <div className="mb-1 ml-6 border-l pl-2">
+                          <div className="flex items-center gap-2 py-0.5 text-[11px] text-muted-foreground">
+                            <a href={t.kind === "model" ? href.model(domain, t.ref) : href.object(domain, t.ref)}>
+                              {t.kind === "model" ? "model" : "object"} {t.ref}
+                            </a>
+                            {t.updated && <span>· {formatTime(t.updated)}</span>}
+                          </div>
+                          {t.columns.map((c) => (
+                            <button
+                              key={c.name}
+                              onClick={() => onInsert(c.name)}
+                              title={`Insert ${c.name}`}
+                              className="flex w-full cursor-pointer items-center justify-between gap-2 rounded px-1 py-px text-left hover:bg-accent"
+                            >
+                              <span className={cn("truncate font-mono text-[11px]", SYSTEM_COLUMNS.includes(c.name) && "text-muted-foreground")}>
+                                {c.name}
+                              </span>
+                              <span className="shrink-0 font-mono text-[10px] text-muted-foreground">{c.type}</span>
+                            </button>
+                          ))}
+                        </div>
+                      )}
                     </div>
-                  )}
+                  );
+                })}
+              {layerOpen && !g.tables.length && !filtering && (
+                <div className={cn("px-2 py-1 text-[11px] text-muted-foreground", db === "all" && "ml-3")}>
+                  {hideEmpty && g.total ? `${g.total} ${g.total === 1 ? "table" : "tables"}, none with data yet.` : "No tables."}
                 </div>
-              );
-            })}
-          </div>
-        ))}
+              )}
+            </div>
+          );
+        })}
       </div>
     </Card>
   );

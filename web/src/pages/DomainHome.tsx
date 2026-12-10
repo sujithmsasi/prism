@@ -227,7 +227,7 @@ export function DomainHome({ domain }: { domain: string }) {
         <StatCard label="Rows in datalake" icon={<Rows3 />} value={(k.datalake_rows ?? 0).toLocaleString()} hint="Current rows across all objects" />
       </div>
 
-      <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_360px]">
+      <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_360px] 3xl:grid-cols-[minmax(0,1fr)_440px]">
         <Card className="min-w-0">
           <CardHeader className="flex flex-col gap-3 2xl:flex-row 2xl:items-center 2xl:justify-between">
             <div>

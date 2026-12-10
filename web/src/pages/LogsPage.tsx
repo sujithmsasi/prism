@@ -142,7 +142,7 @@ export function LogsPage({ level, request, q }: { level: string | null; request:
   const quieterThanServer = serverLevel && LEVELS.indexOf(minLevel) < LEVELS.indexOf(serverLevel as AppLogLevel);
 
   return (
-    <div className="mx-auto flex max-w-7xl flex-col gap-4">
+    <div className="flex flex-col gap-4">
       <PageHeader
         eyebrow="Operations"
         title="App logs"
@@ -270,7 +270,7 @@ export function LoggingSettingsPage() {
   };
 
   return (
-    <div className="mx-auto max-w-4xl space-y-6">
+    <div className="max-w-5xl space-y-6">
       <PageHeader
         eyebrow="Settings"
         title="Logging"

@@ -53,7 +53,7 @@ export function DomainReposPage() {
   };
 
   return (
-    <div className="mx-auto max-w-5xl space-y-6">
+    <div className="max-w-6xl space-y-6">
       <PageHeader
         eyebrow="Settings"
         title="Domain repositories"

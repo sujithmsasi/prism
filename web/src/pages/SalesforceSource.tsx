@@ -1,8 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CheckCircle2, Cloud, Download, ExternalLink, KeyRound, LogIn, Plug, Plus, RefreshCw, Search, Send, TriangleAlert, XCircle } from "lucide-react";
-import { api, type SalesforceConnection, type SalesforceDetails, type SalesforceFlow, type SalesforceImportResult, type SalesforceObject, type SalesforceSignInStatus } from "@/api";
+import { api, type ObjectSummary, type SalesforceConnection, type SalesforceDetails, type SalesforceFlow, type SalesforceImportResult, type SalesforceObject, type SalesforceSignInStatus } from "@/api";
 import { Callout, EmptyState, ErrorState, Mono } from "@/components/page";
+import { HEALTH, HealthDot } from "@/components/health";
+import { RunStatusBadge } from "@/components/status";
+import { formatTime } from "@/format";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -488,6 +491,121 @@ function ImportResults({ domain, results }: { domain: string; results: Salesforc
   );
 }
 
+export const SF_API_LABEL: Record<string, string> = {
+  bulk_api: "Bulk API 2.0",
+  rest_api: "REST API",
+  pubsub_api: "Pub/Sub API",
+  appflow: "AppFlow",
+};
+
+/** How an object is pulled, in words (D124); a Pub/Sub API object reads change events after its first full pull (D121). */
+export function sfExtractLabel(extract: string | null | undefined, api?: string | null): string {
+  if (api === "pubsub_api") return "Change events";
+  return extract === "incremental" ? "Changes since last pull" : "Full every run";
+}
+
+/** The objects already onboarded from this connection, as a table: object, Salesforce object, API, health, last run (D126). */
+export function InPrismObjects({ domain, objects }: { domain: string; objects: ObjectSummary[] }) {
+  const [q, setQ] = useState("");
+  const needle = q.trim().toLowerCase();
+  const rows = [...objects]
+    .filter((o) => !needle || `${o.object} ${o.source?.sobject ?? ""}`.toLowerCase().includes(needle))
+    .sort((a, b) => a.object.localeCompare(b.object));
+  return (
+    <div className="overflow-hidden rounded-lg border" data-testid="sf-in-prism">
+      <div className="flex flex-wrap items-center gap-2 border-b bg-muted/30 px-3 py-2">
+        <span className="text-sm font-medium">In PRISM from this system</span>
+        <Badge tone="muted">{objects.length}</Badge>
+        {objects.length > 8 && (
+          <div className="relative ml-auto w-full max-w-60">
+            <Search className="pointer-events-none absolute left-2 top-1.5 size-3.5 text-muted-foreground" />
+            <Input className="h-7 pl-7 text-xs" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Filter" aria-label="Filter objects in PRISM" />
+          </div>
+        )}
+      </div>
+      {objects.length === 0 ? (
+        <div className="px-3 py-3 text-xs text-muted-foreground">No objects yet: browse the org and import some.</div>
+      ) : (
+        <Table>
+          <TableHeader>
+            <TableRow className="hover:bg-transparent">
+              <TableHead>Object</TableHead>
+              <TableHead>Salesforce object</TableHead>
+              <TableHead>API</TableHead>
+              <TableHead>Extract</TableHead>
+              <TableHead>Health</TableHead>
+              <TableHead>Last run</TableHead>
+              <TableHead className="text-right">Rows in datalake</TableHead>
+              <TableHead className="w-px" />
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {rows.map((o) => {
+              const health = HEALTH[o.health ?? "never_run"];
+              return (
+                <TableRow key={o.object}>
+                  <TableCell className="py-2">
+                    <a href={href.object(domain, o.object)} className="font-mono text-[13px] font-medium">
+                      {o.object}
+                    </a>
+                    {o.open_draft && (
+                      <Badge tone="warn" className="ml-2">
+                        draft
+                      </Badge>
+                    )}
+                  </TableCell>
+                  <TableCell className="py-2">
+                    <Mono className="text-xs text-muted-foreground">{o.source?.sobject ?? "—"}</Mono>
+                  </TableCell>
+                  <TableCell className="py-2 text-xs">{SF_API_LABEL[o.source?.api ?? ""] ?? o.source?.api ?? "—"}</TableCell>
+                  <TableCell className="py-2 text-xs text-muted-foreground">{sfExtractLabel(o.source?.extract, o.source?.api)}</TableCell>
+                  <TableCell className="py-2">
+                    <span className="inline-flex items-center gap-1.5 text-xs">
+                      <HealthDot health={o.health} /> {health.label}
+                    </span>
+                  </TableCell>
+                  <TableCell className="py-2">
+                    {o.last_run ? (
+                      <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                        <RunStatusBadge status={o.last_run.status} />
+                        <span className="text-xs text-muted-foreground">{formatTime(o.last_run.finished ?? o.last_run.started)}</span>
+                      </span>
+                    ) : (
+                      <span className="text-xs text-muted-foreground">Never</span>
+                    )}
+                  </TableCell>
+                  <TableCell className="py-2 text-right text-xs tabular-nums">{o.datalake_rows == null ? "—" : o.datalake_rows.toLocaleString()}</TableCell>
+                  <TableCell className="py-2">
+                    <div className="flex justify-end gap-1">
+                      <Button asChild variant="ghost" size="sm" className="h-7">
+                        <a href={href.object(domain, o.object)} className="hover:no-underline" aria-label={`Open ${o.object}`}>
+                          Open
+                        </a>
+                      </Button>
+                      <Button asChild variant="ghost" size="sm" className="h-7">
+                        <a href={href.edit(domain, o.object)} className="hover:no-underline" aria-label={`Edit the spec of ${o.object}`}>
+                          Edit spec
+                        </a>
+                      </Button>
+                    </div>
+                  </TableCell>
+                </TableRow>
+              );
+            })}
+            {rows.length === 0 && (
+              <TableRow className="hover:bg-transparent">
+                <TableCell colSpan={8} className="py-3 text-center text-xs text-muted-foreground">
+                  No object matches the filter.
+                </TableCell>
+              </TableRow>
+            )}
+          </TableBody>
+        </Table>
+      )}
+    </div>
+  );
+}
+
 export function SalesforceObjectsCard({ domain, system, connection = "default" }: { domain: string; system: string; connection?: string }) {
   const qc = useQueryClient();
   const conn = useQuery({ queryKey: [...sfKey(domain, system, connection), "connection"], queryFn: () => api.salesforceConnection(domain, system, connection) });
@@ -588,21 +706,7 @@ export function SalesforceObjectsCard({ domain, system, connection = "default" }
             </Button>
             <span className="text-xs text-muted-foreground">Read from the org once, then kept while PRISM is open.</span>
           </form>
-          <div>
-            <div className="mb-1 text-xs font-medium text-muted-foreground">In PRISM from this system ({inPrism.length})</div>
-            {inPrism.length ? (
-              <div className="flex flex-wrap gap-2">
-                {inPrism.map((o) => (
-                  <a key={o.object} href={href.object(domain, o.object)} className="rounded-md border px-2 py-1 font-mono text-xs hover:bg-muted">
-                    {o.object}
-                    {o.source?.sobject ? <span className="text-muted-foreground"> · {o.source.sobject}</span> : null}
-                  </a>
-                ))}
-              </div>
-            ) : (
-              <span className="text-xs text-muted-foreground">No objects yet: browse the org and import some.</span>
-            )}
-          </div>
+          <InPrismObjects domain={domain} objects={inPrism} />
         </div>
       ) : !objects.data ? (
         <div className="px-5 pb-5">

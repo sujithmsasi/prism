@@ -135,7 +135,7 @@ export function DomainsPage() {
           {cards.length ? "Try another word." : "Create the first domain to start onboarding sources."}
         </EmptyState>
       ) : (
-        <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+        <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3 3xl:grid-cols-4">
           {shown.map((c) => (
             <DomainTile key={c.domain} card={c} />
           ))}
