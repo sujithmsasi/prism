@@ -6,7 +6,21 @@ export interface SystemMethod {
   cdc_tool?: "qlik" | "aws_dms" | null;
   landing_location?: string | null;
   connection_ref?: string | null;
+  /** salesforce: more named connections besides the default connection_ref, one per org (D124). */
+  connections?: { name: string; connection_ref: string; description?: string | null }[] | null;
 }
+
+/** A Salesforce connection of a system (D124): "default" is the method's own connection_ref. */
+export interface SalesforceConnectionRef {
+  name: string;
+  connection_ref: string;
+  description: string | null;
+  configured: boolean;
+}
+
+/** The query string that picks a named Salesforce connection; the default needs none. */
+export const connQuery = (connection?: string | null) =>
+  connection && connection !== "default" ? `?connection=${encodeURIComponent(connection)}` : "";
 
 /** A business system (D57) and the methods it delivers data by (D104). */
 export interface SourceSystem {
@@ -398,6 +412,8 @@ export interface SpecSource {
   start_from?: string;
   api?: string;
   sobject?: string;
+  /** salesforce: one of the system's named connections (D124); blank is the default. */
+  connection?: string | null;
   flow_name?: string | null;
   channel?: string | null;
   deletes?: "query_all" | "key_compare" | "none" | null; // bulk_api, rest_api and appflow (D107, D110, D112, D120)
@@ -1817,29 +1833,35 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ tables, publish: !!opts.publish, run: !!opts.run }),
     }),
-  salesforceConnection: (d: string, s: string) => request<SalesforceConnection>(`${sys(d, s)}/salesforce/connection`),
-  saveSalesforceConnection: (d: string, s: string, details: SalesforceDetails | null) =>
-    request<SalesforceConnection>(`${sys(d, s)}/salesforce/connection`, { method: "PUT", body: JSON.stringify({ details }) }),
-  useSalesforceDemo: (d: string, s: string) =>
-    request<SalesforceConnection>(`${sys(d, s)}/salesforce/connection/demo`, { method: "POST" }),
-  testSalesforceConnection: (d: string, s: string, details?: SalesforceDetails | null) =>
-    request<SalesforceTest>(`${sys(d, s)}/salesforce/connection/test`, { method: "POST", body: JSON.stringify({ details: details ?? null }) }),
-  salesforceObjects: (d: string, s: string) =>
+  salesforceConnection: (d: string, s: string, c?: string | null) =>
+    request<SalesforceConnection>(`${sys(d, s)}/salesforce/connection${connQuery(c)}`),
+  saveSalesforceConnection: (d: string, s: string, details: SalesforceDetails | null, c?: string | null) =>
+    request<SalesforceConnection>(`${sys(d, s)}/salesforce/connection${connQuery(c)}`, { method: "PUT", body: JSON.stringify({ details }) }),
+  useSalesforceDemo: (d: string, s: string, c?: string | null) =>
+    request<SalesforceConnection>(`${sys(d, s)}/salesforce/connection/demo${connQuery(c)}`, { method: "POST" }),
+  testSalesforceConnection: (d: string, s: string, details?: SalesforceDetails | null, c?: string | null) =>
+    request<SalesforceTest>(`${sys(d, s)}/salesforce/connection/test${connQuery(c)}`, { method: "POST", body: JSON.stringify({ details: details ?? null }) }),
+  salesforceObjects: (d: string, s: string, c?: string | null) =>
     request<{ system: string; instance_url: string; api_version: string; is_demo: boolean; objects: SalesforceObject[] }>(
-      `${sys(d, s)}/salesforce/objects`,
+      `${sys(d, s)}/salesforce/objects${connQuery(c)}`,
     ),
-  salesforceSignInSetup: (d: string, s: string) => request<SalesforceSignInSetup>(`${sys(d, s)}/salesforce/sign-in`),
-  startSalesforceSignIn: (d: string, s: string, body: { instance_url: string; client_id?: string; client_secret?: string }) =>
-    request<SalesforceSignInStart>(`${sys(d, s)}/salesforce/sign-in`, { method: "POST", body: JSON.stringify(body) }),
+  salesforceConnections: (d: string, s: string) => request<SalesforceConnectionRef[]>(`${sys(d, s)}/salesforce/connections`),
+  addSalesforceConnection: (d: string, s: string, name: string, description?: string) =>
+    request<SourceSystem>(`${sys(d, s)}/salesforce/connections`, { method: "POST", body: JSON.stringify({ name, description: description || null }) }),
+  removeSalesforceConnection: (d: string, s: string, name: string) =>
+    request<SourceSystem>(`${sys(d, s)}/salesforce/connections/${encodeURIComponent(name)}`, { method: "DELETE" }),
+  salesforceSignInSetup: (d: string, s: string, c?: string | null) => request<SalesforceSignInSetup>(`${sys(d, s)}/salesforce/sign-in${connQuery(c)}`),
+  startSalesforceSignIn: (d: string, s: string, body: { instance_url: string; client_id?: string; client_secret?: string }, c?: string | null) =>
+    request<SalesforceSignInStart>(`${sys(d, s)}/salesforce/sign-in${connQuery(c)}`, { method: "POST", body: JSON.stringify(body) }),
   salesforceSignInStatus: (state: string) =>
     request<SalesforceSignInStatus>(`/api/salesforce/oauth/status/${encodeURIComponent(state)}`),
   importSalesforceObjects: (
     d: string,
     s: string,
     objects: { name: string; api: string; object?: string; extract?: "incremental" | "full" }[],
-    opts: { publish?: boolean },
+    opts: { publish?: boolean; connection?: string | null },
   ) =>
-    request<{ results: SalesforceImportResult[] }>(`${sys(d, s)}/salesforce/import`, {
+    request<{ results: SalesforceImportResult[] }>(`${sys(d, s)}/salesforce/import${connQuery(opts.connection)}`, {
       method: "POST",
       body: JSON.stringify({ objects, publish: !!opts.publish }),
     }),

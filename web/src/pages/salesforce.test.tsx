@@ -93,21 +93,25 @@ describe("salesforce form helpers", () => {
   });
 });
 
+let named: { name: string; connection_ref: string; description: null; configured: boolean }[] = [];
+
 function mockApi(configured: boolean) {
   const calls: { url: string; method: string; body: unknown }[] = [];
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const url = String(input);
     calls.push({ url, method: init?.method ?? "GET", body: init?.body ? JSON.parse(String(init.body)) : null });
-    if (url.endsWith("/salesforce/connection")) return new Response(JSON.stringify(conn(configured)));
+    if (url.endsWith("/salesforce/connections") && (init?.method ?? "GET") === "POST") return new Response(JSON.stringify({ name: "crm", methods: [] }));
+    if (url.endsWith("/salesforce/connections")) return new Response(JSON.stringify(named));
+    if (url.endsWith("/salesforce/connection") || url.endsWith("/salesforce/connection?connection=service_org")) return new Response(JSON.stringify(conn(configured)));
     if (url.endsWith("/salesforce/connection/test")) return new Response(JSON.stringify({ ok: true, message: "Signed in with client credentials: 7 queryable objects (API v68.0)", objects: 7, warning: null }));
-    if (url.endsWith("/salesforce/objects"))
+    if (url.includes("/salesforce/objects"))
       return new Response(JSON.stringify({ system: "crm", instance_url: "https://example.my.salesforce.com", api_version: "68.0", is_demo: false, objects: OBJECTS }));
     if (url.endsWith("/salesforce/sign-in") && (init?.method ?? "GET") === "GET")
       return new Response(JSON.stringify({ configured: true, client_id: "…ab12", callback_url: "http://localhost:8000/api/salesforce/oauth/callback", scope: "api refresh_token" }));
     if (url.endsWith("/salesforce/sign-in"))
       return new Response(JSON.stringify({ state: "st1", authorize_url: "https://example.my.salesforce.com/services/oauth2/authorize?state=st1", callback_url: "x", expires_in: 600 }));
     if (url.includes("/api/salesforce/oauth/status/st1")) return new Response(JSON.stringify({ status: "done", message: "Signed in as ana@example.com", username: "ana@example.com" }));
-    if (url.endsWith("/salesforce/import"))
+    if (url.includes("/salesforce/import"))
       return new Response(JSON.stringify({ results: [{ name: "Invoice__c", api: "pubsub_api", status: "drafted", object: "invoice", draft_id: "x", message: "drafted" }] }));
     return new Response("{}");
   });
@@ -162,6 +166,32 @@ describe("SalesforceTab", () => {
     window.dispatchEvent(new MessageEvent("message", { origin: window.location.origin, data: { type: "prism-salesforce-sign-in", state: "st1", status: "done" } }));
     await waitFor(() => expect(calls.some((c) => c.url.endsWith("/salesforce/connection/test"))).toBe(true));
     expect(calls.some((c) => c.method === "PUT")).toBe(false); // the server saved the refresh token, not the page
+  });
+
+  it("switches between named connections and imports through the chosen one (D124)", async () => {
+    named = [
+      { name: "default", connection_ref: "PRISM_CRM_URL", description: null, configured: true },
+      { name: "service_org", connection_ref: "PRISM_CRM_SERVICE_ORG_URL", description: null, configured: true },
+    ];
+    const calls = mockApi(true);
+    renderTab();
+    fireEvent.click(await screen.findByRole("button", { name: "service_org" }));
+    fireEvent.click(await screen.findByRole("button", { name: /Browse the org's objects/ }));
+    await screen.findByText("Invoice__c");
+    expect(calls.some((c) => c.url.endsWith("/salesforce/objects?connection=service_org"))).toBe(true);
+    fireEvent.click(screen.getByLabelText("Select Invoice__c"));
+    fireEvent.click(screen.getByText(/as drafts/));
+    await waitFor(() => expect(calls.some((c) => c.url.endsWith("/salesforce/import?connection=service_org"))).toBe(true));
+    named = [];
+  });
+
+  it("adds a named connection", async () => {
+    const calls = mockApi(true);
+    renderTab();
+    fireEvent.click(await screen.findByRole("button", { name: /Add a connection/ }));
+    fireEvent.change(screen.getByLabelText("New connection name"), { target: { value: "service_org" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    await waitFor(() => expect(calls.find((c) => c.url.endsWith("/salesforce/connections") && c.method === "POST")?.body).toEqual({ name: "service_org", description: null }));
   });
 
   it("opens without reading the org's objects", async () => {

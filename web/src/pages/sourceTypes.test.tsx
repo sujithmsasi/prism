@@ -170,24 +170,25 @@ describe("Connection details form", () => {
 });
 
 describe("Salesforce objects picked from the org (D124)", () => {
-  const mount = (configured: boolean, option = "bulk_api") => {
+  const mount = (configured: boolean, option = "bulk_api", named = false) => {
     const calls: { url: string; body: unknown }[] = [];
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const url = String(input);
       calls.push({ url, body: init?.body ? JSON.parse(String(init.body)) : null });
       if (url.endsWith("/api/domains/fin")) {
         return new Response(JSON.stringify({ domain: "fin", owner: "o", objects: [],
-          source_systems: [{ name: "crm", methods: [{ connector: "salesforce", connection_ref: "PRISM_CRM_URL" }] }] }));
+          source_systems: [{ name: "crm", methods: [{ connector: "salesforce", connection_ref: "PRISM_CRM_URL",
+            connections: named ? [{ name: "service_org", connection_ref: "PRISM_CRM_SERVICE_ORG_URL" }] : null }] }] }));
       }
-      if (url.endsWith("/salesforce/connection")) return new Response(JSON.stringify({ system: "crm", configured }));
-      if (url.endsWith("/salesforce/objects")) {
+      if (url.includes("/salesforce/connection")) return new Response(JSON.stringify({ system: "crm", configured }));
+      if (url.includes("/salesforce/objects")) {
         return new Response(JSON.stringify({ system: "crm", objects: [
           { name: "Account", label: "Account", custom: false, category: "standard", cdc: true, rows: null, object: null, draft_id: null, draft_object: null },
           { name: "LeadStatus", label: "Lead Status Value", custom: false, category: "standard", cdc: false, rows: null, object: null, draft_id: null, draft_object: null },
           { name: "Contact", label: "Contact", custom: false, category: "standard", cdc: true, rows: null, object: "contact", draft_id: null, draft_object: null },
         ] }));
       }
-      if (url.endsWith("/salesforce/import")) return new Response(JSON.stringify({ results: [{ name: "LeadStatus", api: "bulk_api", status: "drafted", object: "lead_status", draft_id: "d1", message: "drafted" }] }));
+      if (url.includes("/salesforce/import")) return new Response(JSON.stringify({ results: [{ name: "LeadStatus", api: "bulk_api", status: "drafted", object: "lead_status", draft_id: "d1", message: "drafted" }] }));
       return new Response(JSON.stringify({}));
     });
     render(
@@ -223,6 +224,17 @@ describe("Salesforce objects picked from the org (D124)", () => {
     fireEvent.change(screen.getByLabelText("Salesforce object"), { target: { value: "Contact" } });
     expect(screen.getByText("Already in PRISM as contact.")).toBeTruthy();
     expect((screen.getByRole("button", { name: /Create draft from the org/ }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("reads the org of the chosen named connection (D124)", async () => {
+    const calls = mount(true, "bulk_api", true);
+    fireEvent.change(await screen.findByLabelText("Salesforce connection"), { target: { value: "service_org" } });
+    fireEvent.click(await screen.findByRole("button", { name: "Fetch objects" }));
+    await screen.findByText(/3 objects/);
+    expect(calls.some((c) => c.url.endsWith("/salesforce/objects?connection=service_org"))).toBe(true);
+    fireEvent.change(screen.getByLabelText("Salesforce object"), { target: { value: "Account" } });
+    fireEvent.click(screen.getByRole("button", { name: /Create draft from the org/ }));
+    await waitFor(() => expect(calls.some((c) => c.url.endsWith("/salesforce/import?connection=service_org"))).toBe(true));
   });
 
   it("lists only objects with a change event channel for the Pub/Sub API", async () => {

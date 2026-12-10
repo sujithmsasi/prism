@@ -5,7 +5,7 @@ import { api, type AiStatus, type AppFlowOptions, type Profile, type SourceSyste
 import { METHOD_NAME_HINT, methodOnlyName } from "@/workspace";
 import { ConnectorIcon, connectorLabel, methodLabel, methodsLabel } from "@/components/health";
 import { AddDatabaseSource } from "./DatabaseSource";
-import { sfObjectName } from "./SalesforceSource";
+import { sfKey, sfObjectName } from "./SalesforceSource";
 import { Callout, ErrorState, Mono, PageHeader, PageSkeleton, StatCard } from "@/components/page";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -633,6 +633,7 @@ export function ConnectorOnboarding({
   const [sfExtract, setSfExtract] = useState<"incremental" | "full">("incremental");
   const [sfKnown, setSfKnown] = useState(false);
   const [manual, setManual] = useState(false);
+  const [sfConn, setSfConn] = useState("default");
 
   if (dom.error) return <ErrorState error={dom.error} />;
   if (!dom.data) return <PageSkeleton />;
@@ -676,7 +677,7 @@ export function ConnectorOnboarding({
         domain,
         sys,
         [{ name: sfPick.trim(), api: option!, object: objectName, ...(option === "pubsub_api" ? {} : { extract: sfExtract }) }],
-        {},
+        { connection: sfConn },
       );
       const r = results[0];
       if (r?.status !== "drafted" || !r.object) throw new Error(r?.status === "exists" ? `${r.name} is already in PRISM as ${r.object}` : (r?.message ?? "nothing was drafted"));
@@ -837,8 +838,31 @@ export function ConnectorOnboarding({
                 {select("start_from", "Start from", [["earliest", "Earliest offset"], ["latest", "Latest offset"]])}
               </>
             )}
+            {fromOrg && !!chosenMethod?.connections?.length && (
+              <label className="flex flex-col gap-1.5 md:col-span-2">
+                <span className="text-xs font-medium text-muted-foreground">Salesforce connection</span>
+                <NativeSelect
+                  aria-label="Salesforce connection"
+                  className="md:w-1/2"
+                  value={sfConn}
+                  onChange={(e) => {
+                    setSfConn(e.target.value);
+                    pickSf("", false);
+                  }}
+                >
+                  <option value="default">default ({chosenMethod.connection_ref})</option>
+                  {chosenMethod.connections.map((c) => (
+                    <option key={c.name} value={c.name}>
+                      {c.name} ({c.connection_ref})
+                    </option>
+                  ))}
+                </NativeSelect>
+              </label>
+            )}
             {fromOrg && (
               <SalesforceObjectPicker
+                key={sfConn}
+                connection={sfConn}
                 domain={domain}
                 system={sys}
                 api={option!}
@@ -999,6 +1023,7 @@ export const DESCRIBE_APIS = ["bulk_api", "rest_api", "pubsub_api"];
 
 /** Pick a Salesforce object from the system's org: a searchable list filled by Fetch objects (D124). */
 function SalesforceObjectPicker({
+  connection,
   domain,
   system,
   api: apiName,
@@ -1008,6 +1033,7 @@ function SalesforceObjectPicker({
   setExtract,
   onManual,
 }: {
+  connection: string;
   domain: string;
   system: string;
   api: string;
@@ -1017,12 +1043,12 @@ function SalesforceObjectPicker({
   setExtract: (v: "incremental" | "full") => void;
   onManual: () => void;
 }) {
-  const base = ["domain", domain, "system", system, "salesforce"];
-  const conn = useQuery({ queryKey: [...base, "connection"], queryFn: () => api.salesforceConnection(domain, system), retry: false });
+  const base = sfKey(domain, system, connection);
+  const conn = useQuery({ queryKey: [...base, "connection"], queryFn: () => api.salesforceConnection(domain, system, connection), retry: false });
   const [wanted, setWanted] = useState(false);
   const objects = useQuery({
     queryKey: [...base, "objects"],
-    queryFn: () => api.salesforceObjects(domain, system),
+    queryFn: () => api.salesforceObjects(domain, system, connection),
     enabled: wanted && !!conn.data?.configured,
     retry: false,
     staleTime: Infinity,
@@ -1031,7 +1057,7 @@ function SalesforceObjectPicker({
   if (!conn.data?.configured) {
     return (
       <div className="md:col-span-2">
-        <Callout tone="warn" icon={<Plug />} title={`Sign in to ${system}'s org first`}>
+        <Callout tone="warn" icon={<Plug />} title={`Sign in to ${system}'s org first${connection !== "default" ? ` (${connection})` : ""}`}>
           The object list and its columns come from the org. Set up the connection on{" "}
           <a href={href.system(domain, system, "salesforce")} className="font-medium">
             Connection and objects
