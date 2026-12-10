@@ -71,6 +71,15 @@ def test_sample_rows_are_seeded_with_unique_keys(settings):
     assert len({r["pan_id"] for r in pans}) == len(pans)
 
 
+def test_sample_value_handles_double_underscore_names():
+    """Qlik CDC header columns such as header__change_seq have empty name parts."""
+    import random
+
+    from prism.core.sample_data import _value
+
+    value = _value("header__change_seq", "string", 3, random.Random(1), 0, None)
+    assert value == "HC0003"
+
 # Preview and run -------------------------------------------------------------------------------
 
 def test_preview_on_synthetic_inputs_has_rows_and_tests(settings):
