@@ -725,6 +725,14 @@ Revisit if: dense tables need their own column width settings, or the table list
 Why: the native datalist renders in the browser's own style, ignores the dark theme, opens narrower than the field and offset from it, and takes two lines per object, so a 1,460-object org reads as clutter; it also cannot show whether an object is already in PRISM or has a change event channel.
 Revisit if: other pickers (AWS profiles, regions, database tables) need the same control, then it becomes a general combobox component.
 
+## D128. A sample chosen at a connector method's source details is profiled at once, names the object, and says which objects already loaded the same file
+- On New object for CDC (Qlik, AWS DMS), Kafka and Salesforce typed columns, choosing a sample file uploads it, profiles it and asks for suggestions straight away. The Columns section shows the rows profiled and each header with its inferred type, blanks and examples; Qlik `header__` columns carry a "Qlik change column" badge, are shown as text (as the draft keeps them, D108), and a line says the key comes from the table's own columns. An empty Object name is filled with the suggested name. A sample that cannot be profiled shows the reason and is not attached.
+- Suggested names and file patterns drop a trailing date or date-time stamp (`20261208`, `2026-12-08`, `20261208T090000`, `20261208_090000`) and the Qlik change-table suffix `__ct`: `adyen_receive__ct_20261208T090000.csv` suggests the object `adyen_receive` and the pattern `adyen_receive__ct_*.csv`.
+- The suggestions answer also lists `loaded_before`: live objects whose loaded-file ledger holds the sample's content hash (any engine), with batch, file and time. File and connector onboarding show it as a warning that links to the object's runs. Ledger entries of deleted or renamed objects are left out.
+- Create draft says why it is disabled (no system, no object name, name taken, no columns, connection details missing).
+Why: the connector form profiled the sample only when the draft was made, so after a file was chosen the page showed the file name and nothing else, and Create draft stayed disabled with no reason while the object name was blank; that reads as a file that did not parse. Suggestions kept the time stamp (`adyen_receive_ct_20261208_t`). The ledger already keys loaded files by content hash, so a second object over a file that is already loaded can be named before its draft exists.
+Revisit if: samples are profiled on a remote runner (D79 open question), or the ledger moves into the metadata database, where the hash lookup becomes a query.
+
 ## Open
 - Where Spark runs: locally in-process (D64); Glue or EMR Serverless for AWS (D47). CLAUDE.md's engine line still names SDP; D63 and D64 chose our own runner on MERGE
 - LLM provider: config chooses (D29); `anthropic` with an API key, `bedrock` where only Bedrock is reachable
