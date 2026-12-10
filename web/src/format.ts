@@ -73,3 +73,23 @@ export function diffLines(before: string, after: string): DiffLine[] {
   while (j < m) out.push({ kind: "add", text: b[j++] });
   return out;
 }
+
+/** The lines that describe a spec change: breaking first, then compatible. Tolerates a change saved in an older
+ * shape (a plain note, or lists left out), so one odd version record never breaks a page (D131). */
+export function changeLines(change: unknown): string[] {
+  if (change == null) return [];
+  if (typeof change === "string") return change.trim() ? [change.trim()] : [];
+  if (typeof change !== "object") return [String(change)];
+  const c = change as { breaking?: unknown; compatible?: unknown };
+  const list = (v: unknown): string[] =>
+    Array.isArray(v) ? v.filter((x) => x != null).map(String) : v == null || v === false ? [] : [String(v)];
+  return [...list(c.breaking), ...list(c.compatible)];
+}
+
+/** The kind of a spec change, or "none" when the record has no usable kind. */
+export function changeKind(change: unknown): string {
+  if (change && typeof change === "object" && typeof (change as { kind?: unknown }).kind === "string") {
+    return (change as { kind: string }).kind;
+  }
+  return changeLines(change).length > 0 ? "compatible" : "none";
+}

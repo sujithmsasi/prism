@@ -47,11 +47,11 @@ import {
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { formatTime, humanize, runStatus } from "@/format";
+import { changeKind, changeLines, formatTime, humanize, runStatus } from "@/format";
 import { cn } from "@/lib/utils";
 import { pushRecent } from "@/lib/recent";
 import { Input } from "@/components/ui/input";
-import { queryClient, useData, useEngines, useObject, useReset, useRunNow, useRunOptions, useRuns, useSchemaEvents } from "@/queries";
+import { afterObjectDeleted, queryClient, useData, useEngines, useObject, useReset, useRunNow, useRunOptions, useRuns, useSchemaEvents } from "@/queries";
 import { href } from "@/router";
 
 const TABS = ["spec", "runs", "tests", "alerts", "data"] as const;
@@ -328,8 +328,7 @@ export function ObjectPage({ domain, object, tab }: { domain: string; object: st
                     setDeleteError(null);
                     try {
                       await api.deleteObject(domain, object);
-                      await queryClient.invalidateQueries();
-                      window.location.hash = href.system(domain, summary.system);
+                      await afterObjectDeleted(queryClient, domain, object, href.system(domain, summary.system));
                     } catch (e) {
                       setDeleteError(e instanceof Error ? e.message.replace(/^\d+: /, "") : String(e));
                     } finally {
@@ -628,11 +627,7 @@ function SpecTab({ spec, yaml, versions }: { spec: ObjectSpec; yaml: string; ver
                 <Badge tone={v.version === spec.spec_version ? "good" : "muted"}>v{v.version}</Badge>
                 <span className="flex-1">
                   {v.source === "repo" ? "Committed in the repo" : `Published from the UI by ${v.approved_by ?? "unknown"}`}
-                  {v.change && v.change.kind !== "none" && (
-                    <span className="block text-xs text-muted-foreground">
-                      {[...v.change.breaking, ...v.change.compatible].join("; ")}
-                    </span>
-                  )}
+                  <VersionChange change={v.change} />
                 </span>
                 <span className="text-xs text-muted-foreground">{v.published_at ? formatTime(v.published_at) : ""}</span>
               </li>
@@ -991,6 +986,13 @@ export function DataTab({ domain, object }: { domain: string; object: string }) 
 }
 
 /** The datalake, base and schema change settings under the key. They wrap, so long values stay inside the card. */
+/** What a published version changed, in one line; nothing when it changed nothing or says nothing (D131). */
+export function VersionChange({ change }: { change: unknown }) {
+  const lines = changeLines(change);
+  if (changeKind(change) === "none" || lines.length === 0) return null;
+  return <span className="block text-xs text-muted-foreground">{lines.join("; ")}</span>;
+}
+
 export function KeyAndBaseBadges({ spec }: { spec: ObjectSpec }) {
   return (
     <div className="flex flex-wrap gap-1.5" data-testid="key-base-badges">

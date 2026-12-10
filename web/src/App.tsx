@@ -37,7 +37,10 @@ export function crumbsFor(route: Route, objectSystem: string | null): Crumb[] {
   const domain: Crumb = { label: route.domain, href: href.domain(route.domain) };
   if (route.page === "domain") return [{ label: route.domain }];
   if (route.page === "onboard") return [domain, { label: "Onboard a source object" }];
-  if (route.page === "models") return [domain, { label: "Models" }];
+  if (route.page === "models") {
+    const layer = route.layer ? `${route.layer[0].toUpperCase()}${route.layer.slice(1)}` : null;
+    return layer ? [domain, { label: "Models", href: href.models(route.domain) }, { label: layer }] : [domain, { label: "Models" }];
+  }
   if (route.page === "model") {
     return [domain, { label: "Models", href: href.models(route.domain) }, { label: route.model === "new" ? "New model" : route.model }];
   }
@@ -107,7 +110,7 @@ export function App() {
           )}
         </>
       )}
-      {route.page === "models" && <ModelsPage key={route.domain} domain={route.domain} />}
+      {route.page === "models" && <ModelsPage key={route.domain} domain={route.domain} layer={route.layer} />}
       {route.page === "run-groups" && <RunGroupsPage key={route.domain} domain={route.domain} />}
       {route.page === "run-group" && (
         <RunGroupPage key={`${route.domain}/${route.group}`} domain={route.domain} group={route.group} tab={route.tab} run={route.run} />
@@ -121,7 +124,7 @@ export function App() {
       {route.page === "workflows" && <WorkflowsPage key={route.domain} domain={route.domain} />}
       {route.page === "workflow" && <WorkflowPage key={`${route.domain}/${route.workflow}`} domain={route.domain} workflow={route.workflow} />}
       {route.page === "model-import" && <ImportJobPage key={route.domain} domain={route.domain} />}
-      {route.page === "model" && <ModelDesigner key={`${route.domain}/${route.model}`} domain={route.domain} model={route.model} />}
+      {route.page === "model" && <ModelDesigner key={`${route.domain}/${route.model}`} domain={route.domain} model={route.model} startLayer={route.layer} startPrompt={route.prompt} />}
     </AppShell>
   );
 }

@@ -126,9 +126,9 @@ export function ProposalCard({ proposal }: { proposal: AssistantProposal }) {
       </div>
       <div className="space-y-2 px-3 py-2.5">
         {proposal.reason && <p className="text-[13px] text-muted-foreground">{proposal.reason}</p>}
-        {proposal.change.breaking.length > 0 && (
+        {(proposal.change.breaking ?? []).length > 0 && (
           <ul className="list-disc pl-5 text-xs text-danger">
-            {proposal.change.breaking.map((b) => (
+            {(proposal.change.breaking ?? []).map((b) => (
               <li key={b}>{b}</li>
             ))}
           </ul>

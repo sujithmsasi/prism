@@ -129,6 +129,7 @@ export function ImportJobPage({ domain }: { domain: string }) {
             <NativeSelect value={layer} onChange={(e) => setLayer(e.target.value)} className="mt-1" aria-label="Layer">
               <option value="master">master</option>
               <option value="base">base</option>
+              <option value="mart">mart</option>
             </NativeSelect>
           </div>
           <Button onClick={() => analyse.mutate()} disabled={!script.trim() || analyse.isPending}>

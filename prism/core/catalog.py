@@ -1155,13 +1155,36 @@ def profile_sample(settings: Settings, sample_id: str) -> dict[str, Any]:
         raise NotFound(str(exc)) from exc
 
 
-def onboard_suggestions(settings: Settings, domain: str, sample_id: str, system: str) -> dict[str, str]:
+def onboard_suggestions(settings: Settings, domain: str, sample_id: str, system: str) -> dict[str, Any]:
     try:
         sample = onboard.get_sample(settings, sample_id)
     except LookupError as exc:
         raise NotFound(str(exc)) from exc
     return {"object": onboard.suggest_object_name(system, sample["name"]),
-            "file_pattern": onboard.suggest_file_pattern(sample["name"])}
+            "file_pattern": onboard.suggest_file_pattern(sample["name"]),
+            "loaded_before": sample_loaded_before(settings, sample.get("sha256") or "")}
+
+
+def sample_loaded_before(settings: Settings, file_hash: str) -> list[dict[str, Any]]:
+    """Objects that already loaded a file with the sample's content (D130): onboarding says so, since a second
+    object over the same file is usually a mistake. Matched by content hash, the key of the loaded-file ledger."""
+    if not file_hash:
+        return []
+    hits = Ledger(settings.warehouse).loaded_by_hash(file_hash)
+    if not hits:
+        return []
+    by_table: dict[str, tuple[str, str]] = {}
+    for name in domain_store.domain_files(settings):
+        for spec in live_specs(settings, name):
+            by_table[spec.table_name] = (spec.domain, spec.object)
+    seen: dict[tuple[str, str], dict[str, Any]] = {}
+    for h in hits:
+        dom, obj = by_table.get(h["table"], (None, None))
+        if obj is None:  # the object was deleted or renamed since; its ledger entry no longer names a live object
+            continue
+        seen.setdefault((dom, obj), {"domain": dom, "object": obj, "batch_id": h.get("batch_id"),
+                                     "file": h.get("file"), "time": h.get("time")})
+    return list(seen.values())
 
 
 def ai_status(settings: Settings) -> dict[str, Any]:
