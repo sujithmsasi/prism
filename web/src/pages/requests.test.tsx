@@ -159,31 +159,108 @@ describe("RequestPage", () => {
     expect(JSON.parse(String(put?.[1]?.body))).toEqual({ content: "# Intent: mine", note: "my words" });
   });
 
-  it("blocks accepting the spec until the flags are cleared, and clears one with a decision", async () => {
+  it("blocks accepting the spec until the flags are decided; keeping the draft's choice is one click", async () => {
     const spec = req({
       stage: "spec",
       files: { ...req().files, spec: [{ version: 1, author: "agent", actor_kind: "agent", time: "2026-12-10T11:00:00Z", note: "drafted from the accepted intent", drafter: "rules" }] },
       current: { intent: req().current.intent, spec: "# Spec: Settled totals\n\n## Acceptance\n| # | Given | When | Then |\n|---|---|---|---|\n| A1 | run | query | key unique |" },
       accepted: { intent: { by: "engineer", time: "2026-12-10T11:00:00Z", version: 1, self_accepted: true } },
-      flags: [{ id: "F1", kind: "sensitive_columns", severity: "high", text: "Columns that look personal: paninfo.pan_token.", resolved_by: null, resolution: null, resolved_time: null }],
+      flags: [{ id: "F1", kind: "sensitive_columns", stage: "spec", severity: "high", text: "Columns that look personal: paninfo.pan_token.", resolved_by: null, resolution: null, resolved_time: null }],
       accept_block: "Clear the open flags first: F1.",
     });
-    const fetchMock = mockFetch({ "GET /api/domains/fin/requests/REQ-1": spec, "POST /api/domains/fin/requests/REQ-1/flags/F1/resolve": spec });
+    const fetchMock = mockFetch({
+      "GET /api/domains/fin/requests/REQ-1": spec,
+      "POST /api/domains/fin/requests/REQ-1/flags/F1/resolve": spec,
+      "POST /api/domains/fin/requests/REQ-1/send-back": spec,
+    });
     wrap(<RequestPage domain="fin" id="REQ-1" />);
     expect((await screen.findAllByText("spec.md")).length).toBeGreaterThan(0);
     expect(screen.getByRole("cell", { name: "key unique" })).toBeTruthy();
+    expect(screen.getByText(/A flag is a choice the agent made/)).toBeTruthy();
     expect((screen.getByRole("button", { name: /Accept spec.md/ }) as HTMLButtonElement).disabled).toBe(true);
     expect(screen.getByText(/Clear the open flags first: F1./)).toBeTruthy();
-    fireEvent.change(screen.getByLabelText("Decision for F1"), { target: { value: "Token only" } });
-    fireEvent.click(screen.getByRole("button", { name: "Clear" }));
+    fireEvent.click(screen.getByRole("button", { name: /Keep the draft's choice/ }));
     await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u).includes("/flags/F1/resolve"))).toBe(true));
+    const resolve = fetchMock.mock.calls.find(([u]) => String(u).includes("/flags/F1/resolve"));
+    expect(JSON.parse(String(resolve?.[1]?.body))).toEqual({ text: "Kept the draft's choice" });
+    fireEvent.click(screen.getByRole("button", { name: /Ask the agent to change it/ }));
+    fireEvent.change(screen.getByLabelText("Change for F1"), { target: { value: "drop the token" } });
+    fireEvent.click(screen.getAllByRole("button", { name: /Ask the agent to change it/ })[1]);
+    await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u).includes("/send-back"))).toBe(true));
+    const back = fetchMock.mock.calls.find(([u]) => String(u).includes("/send-back"));
+    expect(JSON.parse(String(back?.[1]?.body)).text).toBe("F1 (Columns that look personal: paninfo.pan_token.) drop the token");
   });
 
-  it("after the spec, links to building the model", async () => {
-    mockFetch({ "GET /api/domains/fin/requests/REQ-1": req({ stage: "plan", can_accept: false, accept_block: "Plan is built in a later slice." }) });
+  const later = (stage: ChangeRequest["stage"], over: Partial<ChangeRequest> = {}) =>
+    req({
+      stage,
+      files: {
+        ...req().files,
+        build: [{ version: 1, author: "agent", actor_kind: "agent", time: "2026-12-10T12:00:00Z", note: "built from the accepted plan", drafter: "ai" }],
+        "test-record": [{ version: 1, author: "agent", actor_kind: "agent", time: "2026-12-10T12:01:00Z", note: "verified the model draft", drafter: null }],
+        review: [{ version: 1, author: "agent", actor_kind: "agent", time: "2026-12-10T12:02:00Z", note: "reviewed the build", drafter: "rules" }],
+      },
+      current: { intent: req().current.intent, build: "# Build: x\n\n```diff\n+ key: [merchant]\n```", "test-record": "# Test record: x" },
+      build: { ok: true, model: "settled_totals", drafter: "ai", notice: null, error: null, time: "2026-12-10T12:00:00Z" },
+      verify: {
+        ok: true, error: null, row_count: 20, columns: ["merchant"], time: "2026-12-10T12:01:00Z", model: "settled_totals",
+        results: [
+          { id: "A1", text: "key unique", how: "test", check: "key_unique", status: "passed", message: "key is unique" },
+          { id: "A2", text: "ready by 06:00", how: "person", check: "look at the schedule", status: "not_observed", message: "waits for a person to look and confirm" },
+        ],
+      },
+      durations: { capture: 120, spec: 30, build: 5 },
+      can_accept: false,
+      accept_block: "A person confirms A2 first.",
+      ...over,
+    });
+
+  it("in Verify, shows each line's result and lets a person confirm what a machine cannot check", async () => {
+    const fetchMock = mockFetch({ "GET /api/domains/fin/requests/REQ-1": later("verify"), "POST /api/domains/fin/requests/REQ-1/checks/A2": later("verify") });
     wrap(<RequestPage domain="fin" id="REQ-1" />);
-    const link = await screen.findByRole("link", { name: /Build it on the Models page/ });
-    expect(parseRoute(link.getAttribute("href") ?? "")).toEqual({ page: "model", domain: "fin", model: "new", layer: "mart", prompt: "Settled totals per merchant" });
+    expect(await screen.findByText("Acceptance checks")).toBeTruthy();
+    expect(screen.getByLabelText("Check A1").textContent).toContain("PASS");
+    expect(screen.getByLabelText("Check A2").textContent).toContain("NOT OBSERVED");
+    expect(screen.getByText(/Capture 2m · Spec 30s · Build 5s/)).toBeTruthy();
+    expect((screen.getByRole("button", { name: /Send to review/ }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText("Note for A2"), { target: { value: "Scheduled for 05:30 UTC" } });
+    fireEvent.click(screen.getByRole("button", { name: /It holds/ }));
+    await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u).includes("/checks/A2"))).toBe(true));
+    const post = fetchMock.mock.calls.find(([u]) => String(u).includes("/checks/A2"));
+    expect(JSON.parse(String(post?.[1]?.body))).toEqual({ result: "passed", note: "Scheduled for 05:30 UTC" });
+  });
+
+  it("in Build, links to the model draft and shows the diff in build.md", async () => {
+    mockFetch({ "GET /api/domains/fin/requests/REQ-1": later("build", { can_accept: true, accept_block: null }) });
+    wrap(<RequestPage domain="fin" id="REQ-1" />);
+    const link = await screen.findByRole("link", { name: /Open on the Models page/ });
+    expect(link.getAttribute("href")).toBe("#/models/fin/settled_totals");
+    expect(screen.getByText("+ key: [merchant]")).toBeTruthy();
+    expect((screen.getByRole("button", { name: /Mark build ready/ }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("offers to draft the stage file when a request reached a stage before the agent wrote it", async () => {
+    const fetchMock = mockFetch({
+      "GET /api/domains/fin/requests/REQ-1": req({ stage: "plan", can_accept: false, accept_block: "The agent has not written plan.md for this stage yet." }),
+      "POST /api/domains/fin/requests/REQ-1/draft": req({ stage: "plan" }),
+    });
+    wrap(<RequestPage domain="fin" id="REQ-1" />);
+    fireEvent.click(await screen.findByRole("button", { name: /Draft plan.md/ }));
+    await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u).endsWith("/requests/REQ-1/draft"))).toBe(true));
+  });
+
+  it("in Review, names who cannot approve; when live, opens the domain repo pull request", async () => {
+    mockFetch({ "GET /api/domains/fin/requests/REQ-1": later("review", { authors: ["engineer"], can_accept: true, accept_block: null }) });
+    wrap(<RequestPage domain="fin" id="REQ-1" />);
+    expect(await screen.findByRole("button", { name: /Approve and publish/ })).toBeTruthy();
+    expect(screen.getByText(/Approval is by someone other than engineer/)).toBeTruthy();
+    cleanup();
+    const live = later("live", { live: { model: "settled_totals", by: "steward", time: "x", version: 1, pull_request: null } });
+    const fetchMock = mockFetch({ "GET /api/domains/fin/requests/REQ-1": live, "POST /api/domains/fin/requests/REQ-1/pull-request": live });
+    wrap(<RequestPage domain="fin" id="REQ-1" />);
+    expect(await screen.findByText(/Live in PRISM: settled_totals v1 published by steward/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /Open domain repo pull request/ }));
+    await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u).includes("/pull-request"))).toBe(true));
   });
 });
 

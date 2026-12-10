@@ -173,7 +173,7 @@ export function RequestsPage({ domain, model = null, story = null }: { domain: s
       <PageHeader
         eyebrow={domain}
         title={model ? `Change ${model}` : "Requests"}
-        description="Build or change a model from a requirement. The agent drafts each file (intent, then spec) from your words and the organisation's templates; the originator corrects, a product owner accepts, and every version keeps who wrote it and when."
+        description="Build or change a model from a requirement, from intent to live. The agent drafts each file (intent, spec, plan), builds and verifies the model and reviews it against the standards; people correct, decide flags and accept, someone who did not write it approves, and every version keeps who wrote it and when."
         actions={
           model ? (
             <Button variant="outline" size="sm" asChild>

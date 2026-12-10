@@ -32,10 +32,19 @@ import { Input, Textarea } from "@/components/ui/input";
 import { diffLines, formatTime } from "@/format";
 import { cn } from "@/lib/utils";
 import { href } from "@/router";
-import { readTextFile, requestsApi, type ChangeRequest, type FileVersion, type RequestQuestion } from "@/requestsApi";
+import {
+  readTextFile,
+  requestsApi,
+  type ChangeRequest,
+  type CheckResult,
+  type FileName,
+  type FileVersion,
+  type RequestFlag,
+  type RequestQuestion,
+  type RequestStage,
+} from "@/requestsApi";
 import { STAGE_TONE } from "@/pages/RequestsPage";
 
-type FileName = "intent" | "spec";
 
 function StageBar({ req }: { req: ChangeRequest }) {
   const at = req.stages.findIndex((s) => s.id === req.stage);
@@ -52,9 +61,9 @@ function StageBar({ req }: { req: ChangeRequest }) {
             i > at && "text-muted-foreground",
             !s.built && i > at && "border-dashed",
           )}
-          title={s.built ? (s.entered ? `Entered ${formatTime(s.entered)}` : undefined) : "Built in a later slice"}
+          title={s.entered ? `Entered ${formatTime(s.entered)}${req.durations?.[s.id] != null ? `, ${formatDuration(req.durations[s.id]!)} so far` : ""}` : undefined}
         >
-          {i < at ? <Check className="size-3" /> : <span className="tabular-nums">{i + 1}</span>}
+          {i < at || (s.id === "live" && i === at) ? <Check className="size-3" /> : <span className="tabular-nums">{i + 1}</span>}
           {s.title}
           {!s.built && i > at && <span className="text-[10px] uppercase">later</span>}
         </li>
@@ -431,22 +440,44 @@ function NoteAction({ label, icon, placeholder, onSubmit }: { label: string; ico
   );
 }
 
-function FlagList({ req, run }: { req: ChangeRequest; run: (fn: () => Promise<ChangeRequest>) => Promise<boolean> }) {
+type Run = (fn: () => Promise<ChangeRequest>) => Promise<boolean>;
+
+const KEEP = "Kept the draft's choice";
+
+/** Flags: what the agent or the rules could not decide alone. Each blocks acceptance until a person decides. */
+function FlagList({ req, run, busy }: { req: ChangeRequest; run: Run; busy: boolean }) {
   const [notes, setNotes] = useState<Record<string, string>>({});
-  if (!req.flags.length) return null;
+  const [changing, setChanging] = useState<string | null>(null);
+  const stage = req.stage;
+  const flags = req.flags.filter((f) => (f.stage ?? "spec") === stage);
+  const earlier = req.flags.filter((f) => (f.stage ?? "spec") !== stage);
+  if (!flags.length && !earlier.length) return null;
+  const changeLabel = stage === "review" ? "Send back to Build" : "Ask the agent to change it";
+  const decide = (f: RequestFlag, text: string) => run(() => requestsApi.resolveFlag(req.domain, req.id, f.id, text));
+  const change = async (f: RequestFlag) => {
+    const note = notes[f.id]?.trim();
+    if (!note) return;
+    if (await run(() => requestsApi.sendBack(req.domain, req.id, `${f.id} (${f.text}) ${note}`))) setChanging(null);
+  };
   return (
     <Card>
       <CardHeader>
         <CardTitle className="flex items-center gap-2">
           <Flag className="size-4 text-warning" /> Flags for the reviewer
         </CardTitle>
-        <CardDescription>Raised by rules on the inputs and answers, plus any concern the agent named. Each needs a decision before the spec is accepted.</CardDescription>
+        <CardDescription>
+          A flag is a choice the agent made, or a risk the rules found, that a person has to own before this file is accepted: data that is only
+          synthetic, card or personal columns, a question nobody answered, or a concern the agent named. For each one, <strong>keep the draft's
+          choice</strong> (recorded as your decision), <strong>ask the agent to change it</strong> (it redrafts with your words), or write your own
+          decision. A reply like "ok" keeps the draft as it is.
+        </CardDescription>
       </CardHeader>
       <CardContent className="space-y-2">
-        {req.flags.map((f) => (
-          <div key={f.id} className="space-y-1.5 rounded-md border p-3" aria-label={`Flag ${f.id}`}>
+        {flags.length === 0 && <p className="text-sm text-muted-foreground">No flags at this stage.</p>}
+        {flags.map((f) => (
+          <div key={f.id} className="space-y-2 rounded-md border p-3" aria-label={`Flag ${f.id}`}>
             <div className="flex items-start gap-2 text-sm">
-              <Badge tone={f.resolved_by ? "good" : f.severity === "high" ? "bad" : "warn"}>{f.resolved_by ? "cleared" : f.severity}</Badge>
+              <Badge tone={f.resolved_by ? "good" : f.severity === "high" ? "bad" : "warn"}>{f.resolved_by ? "decided" : f.severity}</Badge>
               <span className="min-w-0 flex-1">{f.text}</span>
               <Mono className="text-xs text-muted-foreground">{f.id}</Mono>
             </div>
@@ -455,28 +486,158 @@ function FlagList({ req, run }: { req: ChangeRequest; run: (fn: () => Promise<Ch
                 {f.resolved_by}: {f.resolution}
               </div>
             ) : (
-              req.stage === "spec" && (
+              <div className="space-y-2">
+                <div className="flex flex-wrap gap-2">
+                  <Button size="sm" variant="secondary" disabled={busy} onClick={() => decide(f, KEEP)}>
+                    <Check /> Keep the draft's choice
+                  </Button>
+                  <Button size="sm" variant="outline" disabled={busy} onClick={() => setChanging(changing === f.id ? null : f.id)}>
+                    <Sparkles /> {changeLabel}
+                  </Button>
+                </div>
                 <div className="flex gap-2">
                   <Input
                     value={notes[f.id] ?? ""}
                     onChange={(e) => setNotes({ ...notes, [f.id]: e.target.value })}
-                    placeholder="Decision, e.g. masked in the model, or accepted for now"
-                    aria-label={`Decision for ${f.id}`}
+                    placeholder={changing === f.id ? "What should change, e.g. use net amounts" : "Or write your decision, e.g. masked in the model"}
+                    aria-label={changing === f.id ? `Change for ${f.id}` : `Decision for ${f.id}`}
                   />
-                  <Button size="sm" variant="secondary" disabled={!notes[f.id]?.trim()} onClick={() => run(() => requestsApi.resolveFlag(req.domain, req.id, f.id, notes[f.id].trim()))}>
-                    Clear
-                  </Button>
+                  {changing === f.id ? (
+                    <Button size="sm" disabled={busy || !notes[f.id]?.trim()} onClick={() => change(f)}>
+                      {changeLabel}
+                    </Button>
+                  ) : (
+                    <Button size="sm" variant="secondary" disabled={busy || !notes[f.id]?.trim()} onClick={() => decide(f, notes[f.id].trim())}>
+                      Decide
+                    </Button>
+                  )}
                 </div>
-              )
+              </div>
             )}
           </div>
         ))}
+        {earlier.length > 0 && (
+          <details className="text-xs">
+            <summary className="cursor-pointer text-muted-foreground">{earlier.length} flags decided at earlier stages</summary>
+            <ul className="mt-2 space-y-1">
+              {earlier.map((f) => (
+                <li key={f.id}>
+                  <Mono className="text-xs">{f.id}</Mono> {f.text} <span className="text-muted-foreground">({f.resolved_by ?? "open"}: {f.resolution ?? ""})</span>
+                </li>
+              ))}
+            </ul>
+          </details>
+        )}
       </CardContent>
     </Card>
   );
 }
 
-function StageActions({ req, run, busy }: { req: ChangeRequest; run: (fn: () => Promise<ChangeRequest>) => Promise<boolean>; busy: boolean }) {
+const RESULT: Record<CheckResult["status"], { label: string; tone: "good" | "bad" | "warn" }> = {
+  passed: { label: "PASS", tone: "good" },
+  failed: { label: "FAIL", tone: "bad" },
+  not_observed: { label: "NOT OBSERVED", tone: "warn" },
+};
+
+function CheckRow({ req, r, run, busy }: { req: ChangeRequest; r: CheckResult; run: Run; busy: boolean }) {
+  const [note, setNote] = useState("");
+  const open = r.status !== "passed" || !!r.by;
+  return (
+    <li className="space-y-1.5 rounded-md border p-3" aria-label={`Check ${r.id}`}>
+      <div className="flex items-start gap-2 text-sm">
+        <Badge tone={RESULT[r.status].tone}>{RESULT[r.status].label}</Badge>
+        <span className="min-w-0 flex-1">
+          <Mono className="mr-1 text-xs">{r.id}</Mono>
+          {r.text}
+        </span>
+        <Badge tone="outline">{r.how}</Badge>
+      </div>
+      <div className="text-xs text-muted-foreground">
+        {r.how !== "person" && <Mono className="mr-2 text-xs">{r.check}</Mono>}
+        {r.message}
+      </div>
+      {r.samples && r.samples.length > 0 && (
+        <pre className="max-h-32 overflow-auto rounded bg-muted/40 p-2 text-[11px]">{r.samples.map((x) => JSON.stringify(x)).join("\n")}</pre>
+      )}
+      {open && r.status !== "passed" && (
+        <div className="flex gap-2">
+          <Input value={note} onChange={(e) => setNote(e.target.value)} placeholder="What you looked at" aria-label={`Note for ${r.id}`} />
+          <Button size="sm" variant="secondary" disabled={busy || !note.trim()} onClick={() => run(() => requestsApi.confirmCheck(req.domain, req.id, r.id, "passed", note.trim()))}>
+            <Check /> It holds
+          </Button>
+          <Button size="sm" variant="outline" disabled={busy || !note.trim()} onClick={() => run(() => requestsApi.confirmCheck(req.domain, req.id, r.id, "failed", note.trim()))}>
+            It fails
+          </Button>
+        </div>
+      )}
+    </li>
+  );
+}
+
+function VerifyCard({ req, run, busy }: { req: ChangeRequest; run: Run; busy: boolean }) {
+  const v = req.verify;
+  if (!v) return null;
+  return (
+    <Card>
+      <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-2">
+        <div>
+          <CardTitle className="flex items-center gap-2">
+            <ListChecks className="size-4 text-primary" /> Acceptance checks
+          </CardTitle>
+          <CardDescription>
+            Run on {v.row_count} output rows of <Mono className="text-xs">{v.model}</Mono> on the local engine, {formatTime(v.time)}. A line a machine
+            cannot check waits for a person; nobody seeing it run means NOT OBSERVED, never a pass.
+          </CardDescription>
+        </div>
+        {req.stage === "verify" && (
+          <Button size="sm" variant="outline" disabled={busy} onClick={() => run(() => requestsApi.rerunVerify(req.domain, req.id))}>
+            Run again
+          </Button>
+        )}
+      </CardHeader>
+      <CardContent>
+        {v.error && <Callout tone="bad" icon={<Flag />} title={v.error} />}
+        <ul className="space-y-2">
+          {v.results.map((r) => (
+            <CheckRow key={r.id} req={req} r={r} run={run} busy={busy || req.stage !== "verify"} />
+          ))}
+        </ul>
+      </CardContent>
+    </Card>
+  );
+}
+
+function BuildCard({ req }: { req: ChangeRequest }) {
+  const b = req.build;
+  if (!b) return null;
+  return (
+    <Callout
+      tone={b.ok ? "info" : "warn"}
+      icon={<Bot />}
+      title={b.ok ? `Model ${b.model} is drafted and builds.` : `The build needs attention: ${b.error}`}
+      action={
+        <Button variant="outline" size="sm" asChild>
+          <a href={href.model(req.domain, b.model)} className="hover:no-underline">
+            Open on the Models page <ArrowRight />
+          </a>
+        </Button>
+      }
+    >
+      Review it as Visual, SQL or Steps and change it there if needed; build.md records what changed. Mark it ready to run Verify.
+    </Callout>
+  );
+}
+
+const ACTIONS: Partial<Record<RequestStage, { accept: string; next: string; back: string; backHint: string }>> = {
+  intent_review: { accept: "Accept intent.md", next: "Accepting asks the agent to draft spec.md.", back: "Send back", backHint: "What the originator should clarify" },
+  spec: { accept: "Accept spec.md", next: "Accepting asks the agent to draft plan.md.", back: "Redraft with a note", backHint: "What the agent should change" },
+  plan: { accept: "Accept plan.md", next: "Accepting starts the build: the agent drafts the model.", back: "Redraft with a note", backHint: "What the agent should change" },
+  build: { accept: "Mark build ready", next: "Runs Verify on the model draft.", back: "Rebuild with a note", backHint: "What the agent should fix" },
+  verify: { accept: "Send to review", next: "The agent reviews the model against the standards.", back: "Send back to Build", backHint: "What to fix" },
+  review: { accept: "Approve and publish", next: "Publishes the model in PRISM.", back: "Request changes", backHint: "What to change; it goes back to Build" },
+};
+
+function StageActions({ req, run, busy }: { req: ChangeRequest; run: Run; busy: boolean }) {
   const d = req.domain;
   if (req.stage === "capture") {
     return (
@@ -494,47 +655,83 @@ function StageActions({ req, run, busy }: { req: ChangeRequest; run: (fn: () => 
       </Callout>
     );
   }
-  if (req.stage === "intent_review" || req.stage === "spec") {
-    const file = req.stage === "intent_review" ? "intent" : "spec";
+  if (req.stage === "live") {
+    const live = req.live;
+    const pr = live?.pull_request;
     return (
-      <Card>
-        <CardContent className="flex flex-wrap items-center gap-2 pt-6">
-          <Button onClick={() => run(() => requestsApi.accept(d, req.id))} disabled={busy || !req.can_accept}>
-            <Check /> Accept {file}.md
-          </Button>
-          {file === "intent" ? (
-            <NoteAction label="Send back" icon={<Undo2 />} placeholder="What the originator should clarify" onSubmit={(n) => run(() => requestsApi.sendBack(d, req.id, n))} />
+      <Callout
+        tone="good"
+        icon={<Check />}
+        title={`Live in PRISM: ${live?.model} v${live?.version ?? "?"} published by ${live?.by}.`}
+        action={
+          pr ? (
+            <Button variant="outline" asChild>
+              <a href={pr.url ?? "#"} target="_blank" rel="noreferrer" className="hover:no-underline">
+                {pr.repo}#{pr.number} <ArrowRight />
+              </a>
+            </Button>
           ) : (
-            <NoteAction label="Redraft with a note" icon={<Sparkles />} placeholder="What the agent should change" onSubmit={(n) => run(() => requestsApi.sendBack(d, req.id, n))} />
-          )}
-          <span className="text-xs text-muted-foreground">
-            {req.accept_block ??
-              (file === "intent" ? "Accepting asks the agent to draft spec.md from it." : "Accepting moves the request to Plan.")}{" "}
-            The acceptor is recorded; an originator accepting their own request is marked as a self-accept.
-          </span>
-        </CardContent>
-      </Card>
+            <Button onClick={() => run(() => requestsApi.openPullRequest(d, req.id))} disabled={busy}>
+              Open domain repo pull request
+            </Button>
+          )
+        }
+      >
+        The pull request carries the model and this request's accepted files (design/changes/). Production deployment goes through IRIS.
+      </Callout>
     );
   }
+  const missing = STAGE_FILE[req.stage];
+  if (missing && !req.files[missing]?.length) {
+    return (
+      <Callout
+        tone="info"
+        icon={<Sparkles />}
+        title={`The agent has not written ${missing}.md for this stage yet.`}
+        action={
+          <Button onClick={() => run(() => requestsApi.draftStage(d, req.id))} disabled={busy}>
+            <Sparkles /> Draft {missing}.md
+          </Button>
+        }
+      >
+        This request reached {req.stages.find((s) => s.id === req.stage)?.title} before the stage was built. The agent drafts the file now.
+      </Callout>
+    );
+  }
+  const a = ACTIONS[req.stage]!;
+  const others = req.stage === "review" && req.authors?.length ? ` Approval is by someone other than ${req.authors.join(", ")}.` : "";
   return (
-    <Callout
-      tone="good"
-      icon={<Check />}
-      title={`Spec accepted. ${req.stages.find((s) => s.id === req.stage)?.title} is the next stage.`}
-      action={
-        <Button variant="outline" asChild>
-          <a
-            href={req.model ? href.model(d, req.model) : href.model(d, "new", { layer: req.layer, prompt: req.title })}
-            className="hover:no-underline"
-          >
-            Build it on the Models page <ArrowRight />
-          </a>
+    <Card>
+      <CardContent className="flex flex-wrap items-center gap-2 pt-6">
+        <Button onClick={() => run(() => requestsApi.accept(d, req.id))} disabled={busy || !req.can_accept}>
+          <Check /> {a.accept}
         </Button>
-      }
-    >
-      Plan, build, verify and evidence as request stages come in the next slice. Until then, the agent can draft the model from the request's words.
-    </Callout>
+        <NoteAction label={a.back} icon={req.stage === "intent_review" ? <Undo2 /> : <Sparkles />} placeholder={a.backHint} onSubmit={(n) => run(() => requestsApi.sendBack(d, req.id, n))} />
+        <span className="text-xs text-muted-foreground">
+          {req.accept_block ?? a.next} The acceptor is recorded.{others}
+        </span>
+      </CardContent>
+    </Card>
   );
+}
+
+const FILE_ORDER: FileName[] = ["review", "test-record", "build", "plan", "spec", "intent"];
+const STAGE_FILE: Partial<Record<RequestStage, FileName>> = {
+  capture: "intent",
+  intent_review: "intent",
+  spec: "spec",
+  plan: "plan",
+  build: "build",
+  verify: "test-record",
+  review: "review",
+};
+const EDITABLE: Partial<Record<FileName, RequestStage[]>> = { intent: ["capture", "intent_review"], spec: ["spec"], plan: ["plan"] };
+
+export function formatDuration(secs: number): string {
+  if (secs < 60) return `${Math.round(secs)}s`;
+  if (secs < 3600) return `${Math.round(secs / 60)}m`;
+  if (secs < 86400) return `${Math.floor(secs / 3600)}h ${Math.round((secs % 3600) / 60)}m`;
+  return `${Math.floor(secs / 86400)}d ${Math.round((secs % 86400) / 3600)}h`;
 }
 
 /** A request page (D134). */
@@ -566,9 +763,11 @@ export function RequestPage({ domain, id }: { domain: string; id: string }) {
   if (query.error) return <ErrorState error={query.error} />;
   if (!query.data) return <PageSkeleton />;
   const req = query.data;
-  const files: FileName[] = req.files.spec?.length ? ["spec", "intent"] : ["intent"];
-  const shown = tab && files.includes(tab) ? tab : files[0];
-  const editable = shown === "intent" ? ["capture", "intent_review"].includes(req.stage) : req.stage === "spec";
+  const files = FILE_ORDER.filter((f) => req.files[f]?.length);
+  const preferred = STAGE_FILE[req.stage];
+  const shown = tab && files.includes(tab) ? tab : preferred && files.includes(preferred) ? preferred : files[0];
+  const editable = (EDITABLE[shown] ?? []).includes(req.stage);
+  const spent = Object.entries(req.durations ?? {}) as [RequestStage, number][];
   const story = req.sources.find((s) => s.kind === "jira");
 
   const remove = async () => {
@@ -604,6 +803,11 @@ export function RequestPage({ domain, id }: { domain: string; id: string }) {
             </Meta>
             {story && <Meta icon={<Ticket />} label="Jira">{story.ref}</Meta>}
             {req.inputs.length > 0 && <Meta label="Inputs">{req.inputs.join(", ")}</Meta>}
+            {spent.length > 0 && (
+              <Meta label="Time in stages">
+                {spent.map(([st, secs]) => `${req.stages.find((x) => x.id === st)?.title ?? st} ${formatDuration(secs)}`).join(" · ")}
+              </Meta>
+            )}
           </>
         }
         actions={
@@ -630,8 +834,10 @@ export function RequestPage({ domain, id }: { domain: string; id: string }) {
               ))}
             </div>
           )}
+          {req.stage === "build" && <BuildCard req={req} />}
           <FileCard key={shown} req={req} file={shown} editable={editable} run={run} />
-          {req.stage === "spec" || req.flags.length ? <FlagList req={req} run={run} /> : null}
+          {req.verify && ["verify", "review", "live"].includes(req.stage) && <VerifyCard req={req} run={run} busy={busy} />}
+          {req.flags.length > 0 && <FlagList req={req} run={run} busy={busy} />}
           <StageActions req={req} run={run} busy={busy} />
         </div>
         <div className="min-w-0">

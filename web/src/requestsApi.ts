@@ -67,6 +67,8 @@ export interface FileVersion {
 export interface RequestFlag {
   id: string;
   kind: string;
+  /** The stage whose acceptance the flag blocks (spec when absent, from older requests). */
+  stage?: RequestStage;
   severity: "high" | "medium";
   text: string;
   resolved_by: string | null;
@@ -89,6 +91,47 @@ export interface Acceptance {
   self_accepted: boolean;
 }
 
+export type FileName = "intent" | "spec" | "plan" | "build" | "test-record" | "review";
+
+export interface CheckResult {
+  id: string;
+  text: string;
+  how: "test" | "sql" | "person";
+  check: string;
+  status: "passed" | "failed" | "not_observed";
+  message: string;
+  by?: string;
+  failed_rows?: number;
+  samples?: Record<string, unknown>[];
+}
+
+export interface BuildRecord {
+  ok: boolean;
+  model: string;
+  drafter: "ai" | "rules" | null;
+  notice: string | null;
+  error: string | null;
+  time: string;
+}
+
+export interface VerifyRecord {
+  ok: boolean;
+  error: string | null;
+  row_count: number;
+  columns: string[];
+  results: CheckResult[];
+  time: string;
+  model: string;
+}
+
+export interface LiveRecord {
+  model: string;
+  by: string;
+  time: string;
+  version: number | null;
+  pull_request: { number: number; url: string | null; repo: string; by: string; time: string } | null;
+}
+
 export interface ChangeRequest {
   id: string;
   domain: string;
@@ -106,9 +149,17 @@ export interface ChangeRequest {
   sources: RequestSource[];
   questions: RequestQuestion[];
   assumptions: { id: string; text: string }[];
-  files: { intent?: FileVersion[]; spec?: FileVersion[] };
-  current: { intent: string | null; spec: string | null };
-  accepted: { intent?: Acceptance; spec?: Acceptance };
+  files: Partial<Record<FileName, FileVersion[]>>;
+  current: Partial<Record<FileName, string | null>>;
+  accepted: Partial<Record<FileName, Acceptance>>;
+  build?: BuildRecord;
+  verify?: VerifyRecord;
+  review?: { drafter: string; summary: string; findings: { severity: string; text: string }[]; model: string };
+  live?: LiveRecord;
+  /** Seconds spent in each stage so far. */
+  durations?: Partial<Record<RequestStage, number>>;
+  /** People who wrote the request or its files; none of them can approve it. */
+  authors?: string[];
   flags: RequestFlag[];
   timeline: TimelineEvent[];
   stages: { id: RequestStage; title: string; built: boolean; entered: string | null }[];
@@ -152,7 +203,7 @@ export const requestsApi = {
     request<ChangeRequest>(`${one(d, id)}/questions/${encodeURIComponent(question)}`, post({ answer })),
   addSource: (d: string, id: string, source: { kind: RequestSource["kind"]; name?: string; text?: string; ref?: string }) =>
     request<ChangeRequest>(`${one(d, id)}/sources`, post(source)),
-  editFile: (d: string, id: string, file: "intent" | "spec", content: string, note = "") =>
+  editFile: (d: string, id: string, file: FileName, content: string, note = "") =>
     request<ChangeRequest>(`${one(d, id)}/files/${file}`, { method: "PUT", body: JSON.stringify({ content, note }) }),
   fileVersion: (d: string, id: string, file: string, version: number) =>
     request<{ file: string; version: number; content: string }>(`${one(d, id)}/files/${file}/${version}`),
@@ -161,6 +212,11 @@ export const requestsApi = {
   sendBack: (d: string, id: string, text: string) => request<ChangeRequest>(`${one(d, id)}/send-back`, post({ text })),
   resolveFlag: (d: string, id: string, flag: string, text: string) =>
     request<ChangeRequest>(`${one(d, id)}/flags/${encodeURIComponent(flag)}/resolve`, post({ text })),
+  confirmCheck: (d: string, id: string, check: string, result: "passed" | "failed", note: string) =>
+    request<ChangeRequest>(`${one(d, id)}/checks/${encodeURIComponent(check)}`, post({ result, note })),
+  draftStage: (d: string, id: string) => request<ChangeRequest>(`${one(d, id)}/draft`, { method: "POST" }),
+  rerunVerify: (d: string, id: string) => request<ChangeRequest>(`${one(d, id)}/verify`, { method: "POST" }),
+  openPullRequest: (d: string, id: string) => request<ChangeRequest>(`${one(d, id)}/pull-request`, post({})),
   stories: (q: string) => request<StoryHit[]>(`/api/work-items/stories?q=${encodeURIComponent(q)}`),
   settings: () => request<WorkItemsView>("/api/settings/work-items"),
   saveSettings: (values: Partial<Record<"jira" | "confluence", Omit<WorkItemService, "token_set">>>) =>

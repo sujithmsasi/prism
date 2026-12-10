@@ -38,7 +38,28 @@ export function Markdown({ text, className }: { text: string; className?: string
       i += 1;
       continue;
     }
-    if (line.startsWith("# ")) {
+    if (line.startsWith("```")) {
+      const lang = line.slice(3).trim();
+      const code: string[] = [];
+      i += 1;
+      while (i < lines.length && !lines[i].startsWith("```")) code.push(lines[i++]);
+      i += 1;
+      blocks.push(
+        <pre key={i} className="max-h-96 overflow-auto rounded-md border bg-muted/40 p-3 font-mono text-xs leading-relaxed">
+          {code.map((c, n) => (
+            <div
+              key={n}
+              className={cn(
+                lang === "diff" && c.startsWith("+") && !c.startsWith("+++") && "bg-success-soft text-success",
+                lang === "diff" && c.startsWith("-") && !c.startsWith("---") && "bg-danger-soft text-danger",
+              )}
+            >
+              {c || " "}
+            </div>
+          ))}
+        </pre>,
+      );
+    } else if (line.startsWith("# ")) {
       blocks.push(<h2 key={i} className="text-lg font-semibold">{inline(line.slice(2))}</h2>);
       i += 1;
     } else if (line.startsWith("## ")) {
@@ -81,7 +102,7 @@ export function Markdown({ text, className }: { text: string; className?: string
       blocks.push(<blockquote key={i} className="border-l-2 border-primary/40 pl-3 italic text-foreground/80">{inline(quote.join(" "))}</blockquote>);
     } else {
       const para: string[] = [lines[i++]];
-      while (i < lines.length && lines[i].trim() && !/^(#|- |>|\|)/.test(lines[i])) para.push(lines[i++]);
+      while (i < lines.length && lines[i].trim() && !/^(#|- |>|\||```)/.test(lines[i])) para.push(lines[i++]);
       blocks.push(<p key={i}>{inline(para.join(" "))}</p>);
     }
   }
