@@ -1,12 +1,12 @@
 # PRISM prototype
 
-PRISM is a declarative, config-driven data platform prototype. One YAML spec per source object drives ingestion, testing and loading from landing to the datalake, model specs build base and master on top, and an AI agent drafts those specs for a person to approve.
+PRISM is a declarative, config-driven data platform prototype. One YAML spec per source object drives ingestion, testing and loading from landing to the datalake, model specs build base, master and mart on top, and an AI agent drafts those specs for a person to approve.
 
 Before starting any milestone, read `docs/plan.md`. Kickoff prompts are in `docs/kickoff-prompts.md`. Record every design decision in `docs/decisions.md`.
 
 ## Prototype scope
 - Domain: `finance_accounting`. Source: the Adyen Settlement details report (a public format), as CSV.
-- Layers: landing (files) → staging → datalake → base → master. Base and master are built as models (D50, D94); mart comes later on the same model spec.
+- Layers: landing (files) → staging → datalake → base → master → mart. Base, master and mart are built as models on one model spec (D50, D94, D128).
 - Synthetic data only, produced by `data/synthetic/`. Never use real payment files.
 
 ## Architecture rules
