@@ -43,6 +43,7 @@ import {
 import { DataTable } from "@/components/DataTable";
 import { LiveRunLog, LogLines } from "@/components/RunLog";
 import { ConnectorIcon } from "@/components/health";
+import { ModelDomainRepoPanel } from "@/components/DomainRepoPublish";
 import { Callout, ErrorState, Mono, PageHeader, PageSkeleton } from "@/components/page";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -1062,6 +1063,7 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
               </ul>
             </div>
           )}
+          {!isNew && <ModelDomainRepoPanel domain={domain} model={model} publishable={!!detail.data?.has_published} />}
         </Step>
       )}
 

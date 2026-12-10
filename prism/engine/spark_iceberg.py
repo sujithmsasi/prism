@@ -1300,6 +1300,22 @@ class SparkIcebergEngine(TableSchemas):
         cols = [c.name for c in spec.columns if c.name in df.columns] + [batch, loaded]
         return df.withColumn("_rn", F.row_number().over(w)).where(F.col("_rn") == 1).select(*cols)
 
+    def history_frame(self, spec: ObjectSpec):
+        """Every row of an object's Spark datalake table (`read: history`, D128), as the local engine reads it;
+        None before Spark has loaded it."""
+        return self.table_frame("datalake", spec.table_name)
+
+    def filter_frame(self, df, sql: str, params: dict[str, Any] | None = None):
+        """A model input's filter (D128): `sql` selects from `__flt`, which is the input; parameters are bound by
+        Spark as named arguments. Returns a DataFrame (lazy, like the input)."""
+        df.createOrReplaceTempView("__flt")
+        try:
+            out = self.spark.sql(sql, args=params) if params else self.spark.sql(sql)
+            out = self.spark.createDataFrame(out.toArrow())  # detach from the temporary view before it is dropped
+        finally:
+            self.spark.catalog.dropTempView("__flt")
+        return out
+
     def frame_from_arrow(self, table: pa.Table):
         return self.spark.createDataFrame(table)
 

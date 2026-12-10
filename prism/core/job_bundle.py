@@ -38,7 +38,11 @@ from prism.core.spec_io import dump_object_spec
 
 JOB_CONTRACT = "prism-job/v1"
 GROUP_CONTRACT = "prism-run-group/v1"
-DEPLOYED_CONTRACTS = (JOB_CONTRACT, GROUP_CONTRACT)  # job configs the deploy files create a stack for
+MODEL_CONTRACT = "prism-model/v1"
+# Job configs the deploy files create a stack for. Before model publish (D129) the deploy files named only the first
+# two; a model job with no template (EMR Serverless) is skipped by the deploy files.
+DEPLOYED_CONTRACTS = (JOB_CONTRACT, GROUP_CONTRACT, MODEL_CONTRACT)
+PRE_MODEL_CONTRACTS = (JOB_CONTRACT, GROUP_CONTRACT)
 LOCK_CONTRACT = "prism-lock/v1"
 WORKFLOW_PATH = ".github/workflows/prism-deploy.yml"
 CHECKS_WORKFLOW_PATH = ".github/workflows/prism-checks.yml"
@@ -113,7 +117,7 @@ class BundleError(ValueError):
 class BundleFile:
     path: str
     content: str
-    kind: str  # spec | group_spec | job | group_job | infra | lock | workflow | buildspec | parameters | checks | check_script
+    kind: str  # spec | group_spec | model_spec | job | group_job | model_job | infra | lock | workflow | buildspec | parameters | checks | check_script
     bootstrap: bool = False  # written only when the repository lacks the file
     # Earlier PRISM renderings of a bootstrap file: a repository still holding one of them, unedited, gets the
     # current one (the domain team never changed it), for example the buildspec from before run groups (D91).
@@ -726,22 +730,28 @@ IAC_RENDERERS: dict[str, Callable[[dict[str, Any], DomainRepo, str], str]] = {
 }
 
 
-def _contract_test(legacy: bool, indent: str) -> str:
-    """The shell line that keeps only PRISM job configs. Before run groups (D91) it named one contract."""
+def _contract_test(legacy: bool, indent: str, models: bool = True) -> str:
+    """The shell lines that keep only PRISM job configs with a template. Before run groups (D91) it named one
+    contract; before model publish (D129) two, and every job config had a template."""
     if legacy:
         return f'{indent}[ "$(jq -r \'.contract // empty\' "$job")" = "{JOB_CONTRACT}" ] || continue'
-    return (f'{indent}case "$(jq -r \'.contract // empty\' "$job")" in '
-            f'{"|".join(DEPLOYED_CONTRACTS)}) ;; *) continue ;; esac')
+    line = (f'{indent}case "$(jq -r \'.contract // empty\' "$job")" in '
+            f'{"|".join(DEPLOYED_CONTRACTS if models else PRE_MODEL_CONTRACTS)}) ;; *) continue ;; esac')
+    if models:  # an EMR Serverless model job has no stack: lumen-launch starts its runs (D103)
+        line += f'\n{indent}[ -n "$(jq -r \'.deploy.template // empty\' "$job")" ] || continue'
+    return line
 
 
 def render_workflow(repo: DomainRepo, legacy: bool = False, archive: bool = True, landing: bool = True,
-                    alerts: bool = True) -> str:
+                    alerts: bool = True, models: bool = True) -> str:
     """The domain repository's deploy workflow: GitHub Actions with OIDC into AWS. Every name comes from
     repository variables, so nothing about an account is written here. legacy renders the copy from before run
     groups, archive=False the one from before ArchiveUri (D93), landing=False the one from before LandingBucket
-    (D97) and alerts=False the one from before AlertTopicArn (D113), to recognise them in a repository."""
+    (D97), alerts=False the one from before AlertTopicArn (D113) and models=False the one from before model jobs
+    (D129), to recognise them in a repository."""
     landing = landing and archive and not legacy
     alerts = alerts and landing
+    models = models and alerts
     archive_var = " ARCHIVE_URI (optional, D93)," if archive and not legacy else ""
     archive_var += " LANDING_BUCKET (optional, D97)," if landing else ""
     archive_override = (' \\\n                ArchiveUri="${{ vars.ARCHIVE_URI }}"' if archive and not legacy else "")
@@ -803,7 +813,7 @@ jobs:
         run: |
           set -euo pipefail
           find "{jobs_root}" -name '*.json' -print0 | while IFS= read -r -d '' job; do
-{_contract_test(legacy, "            ")}
+{_contract_test(legacy, "            ", models)}
             template=$(jq -r .deploy.template "$job")
             stack="$ENVIRONMENT-$(jq -r .deploy.stack "$job")"
             adapter=$(jq -r .lumen.adapter "$job")
@@ -923,11 +933,13 @@ def repo_files(repo: DomainRepo, pins: dict[str, str | None] | None = None) -> l
     if repo.include_workflow and repo.deploy == "github_actions":
         files.append(BundleFile(WORKFLOW_PATH, render_workflow(repo), "workflow", bootstrap=True,
                                 legacy=[render_workflow(repo, legacy=True), render_workflow(repo, archive=False),
-                                        render_workflow(repo, landing=False), render_workflow(repo, alerts=False)]))
+                                        render_workflow(repo, landing=False), render_workflow(repo, alerts=False),
+                                        render_workflow(repo, models=False)]))
     elif repo.include_workflow:
         files.append(BundleFile(repo.buildspec_path(), render_buildspec(repo), "buildspec", bootstrap=True,
                                 legacy=[render_buildspec(repo, legacy=True), render_buildspec(repo, archive=False),
-                                        render_buildspec(repo, landing=False), render_buildspec(repo, alerts=False)]))
+                                        render_buildspec(repo, landing=False), render_buildspec(repo, alerts=False),
+                                        render_buildspec(repo, models=False)]))
         files.append(BundleFile(repo.parameters_path(), render_parameters(repo), "parameters", bootstrap=True))
     return files
 
@@ -1048,15 +1060,16 @@ phases:
 
 
 def render_buildspec(repo: DomainRepo, legacy: bool = False, archive: bool = True, landing: bool = True,
-                     alerts: bool = True) -> str:
+                     alerts: bool = True, models: bool = True) -> str:
     """legacy renders the copy from before run groups (D91), archive=False the one from before D93, which
     skipped empty parameters: an existing stack then kept the previous value, so a cleared ArchiveUri would have
     gone on archiving; and landing=False the one from before D97, which did the same to LandingBucket, so clearing
     it would have left the file-arrival rule in place; and alerts=False the one from before D113, which did not
-    always pass AlertTopicArn."""
+    always pass AlertTopicArn, and models=False the one from before model jobs (D129), which named two contracts."""
     current = archive and not legacy
     landing = landing and current
     alerts = alerts and landing
+    models = models and alerts
     select = ('| select(.value != "" or .key == "ArchiveUri" or .key == "LandingBucket" or .key == "AlertTopicArn") '
               if alerts else
               '| select(.value != "" or .key == "ArchiveUri" or .key == "LandingBucket") ' if landing
@@ -1065,7 +1078,7 @@ def render_buildspec(repo: DomainRepo, legacy: bool = False, archive: bool = Tru
         f'        aws s3 sync "{d}" "$DOMAIN_ARTIFACT_URI/{d}" --delete --only-show-errors' for d in repo.managed_dirs())
     return (BUILDSPEC.replace("@GENERATED@", GENERATED).replace("@BRANCH@", repo.base_branch)
             .replace("@PARAMS@", repo.parameters_path()).replace("@REQUIRED@", " ".join(REQUIRED_PARAMETERS))
-            .replace("@UPLOAD@", upload).replace("@CONTRACT_TEST@", _contract_test(legacy, "          "))
+            .replace("@UPLOAD@", upload).replace("@CONTRACT_TEST@", _contract_test(legacy, "          ", models))
             .replace("@JOBS@", repo.jobs_root())
             .replace("@SELECT@", select)
             .replace("@ROLE_EXTRA@", ROLE_EXTRA_ALERTS if alerts else ROLE_EXTRA_LANDING if landing else "")
@@ -1324,4 +1337,234 @@ def render_job_template(job: dict[str, Any], repo: DomainRepo, job_path: str) ->
     repository to another LUMEN release (D96)."""
     if job.get("contract") == GROUP_CONTRACT:
         return render_group_cloudformation(job, repo, job_path)
+    if job.get("contract") == MODEL_CONTRACT:
+        return render_model_cloudformation(job, repo, job_path)
     return IAC_RENDERERS[repo.iac](job, repo, job_path)
+
+
+# Models (D129) -------------------------------------------------------------------------------------------------
+#
+# A published model is one job of its own (D94): its spec, a prism-model/v1 job config and, on Glue, one Glue job
+# template, on a branch of its own. The runner is a runtime setting picked at publish, never in the spec (D103):
+# Glue by default, or EMR Serverless, which creates no stack (lumen-launch starts a job run on the domain's
+# application). Steps marked `compute: athena` become an Athena phase that runs before the Spark job.
+
+MODEL_ADAPTERS = {
+    "glue_spark": "AWS Glue (one Spark job)",
+    "emr_serverless_spark": "EMR Serverless (a job run on the domain's application; no stack)",
+}
+MODEL_ADAPTER = "glue_spark"
+MODEL_RESOURCES = {
+    "glue_spark": {"worker_type": "G.1X", "workers": 2, "timeout_minutes": 60},
+    "emr_serverless_spark": {"driver": {"cpu": "4vCPU", "memory": "16GB"},
+                             "executor": {"cpu": "4vCPU", "memory": "16GB"}, "max_executors": 10,
+                             "timeout_minutes": 60},
+}
+MODEL_AUDIT_COLUMNS = {"created": "created_ts", "updated": "updated_ts"}
+ATHENA_SCRATCH = {"database_parameter": "ScratchDatabase", "uri_parameter": "ScratchUri", "retention_days": 7}
+
+
+@dataclass
+class ModelBundle:
+    domain: str
+    model: str
+    layer: str
+    version: int
+    digest: str
+    adapter: str
+    reason: str
+    lumen_version: str
+    files: list[BundleFile] = field(default_factory=list)
+    job: dict[str, Any] = field(default_factory=dict)
+    warnings: list[str] = field(default_factory=list)
+    lumen_source: str = "domain"  # "job": the model's own LUMEN pin; "domain": the link's default (D96)
+
+    @property
+    def job_path(self) -> str:
+        return next(f.path for f in self.files if f.kind == "model_job")
+
+    @property
+    def publishable(self) -> bool:
+        return True
+
+
+def model_runner_since(settings: Settings) -> str | None:
+    """The first LUMEN release with the model runner (prism-model/v1), from config.yaml runtime.model_runner_since;
+    None until LUMEN announces one."""
+    value = (_config(settings).get("runtime") or {}).get("model_runner_since")
+    return str(value) if value else None
+
+
+def route_model(adapter: str | None, picked_by: str | None = None) -> tuple[str, str]:
+    """The runner for a model and why. Models run on Spark: Glue unless the publisher picks EMR Serverless."""
+    if adapter:
+        if adapter not in MODEL_ADAPTERS:
+            raise BundleError(f"a model runs on {' or '.join(MODEL_ADAPTERS)}, not {adapter!r}")
+        return adapter, f"picked by {picked_by or 'the publisher'} at publish"
+    return MODEL_ADAPTER, f"model: default runner {MODEL_ADAPTER} (Glue)"
+
+
+def model_requires(spec: Any, adapter: str) -> list[str]:
+    """Capability ids the model needs from its LUMEN release (D90), so a catalogue gate can refuse one it lacks."""
+    out = {f"runner:{adapter}", "model_runner"}
+    if spec.build.mode == "steps":
+        out |= {f"step_type:{st.type}" for st in spec.build.steps}
+        if any(st.compute == "athena" for st in spec.build.steps):
+            out.add("step_compute:athena")
+    if spec.load is not None:
+        out.add(f"load_pattern:{spec.load.pattern}")
+    if any(i.read == "changes" for i in spec.inputs):
+        out.add("input_read:changes")
+    return sorted(out)
+
+
+def model_phases(spec: Any, adapter: str) -> list[dict[str, Any]] | None:
+    """An Athena phase (steps marked `compute: athena`) before the Spark phase (D103); None without Athena steps."""
+    if spec.build.mode != "steps":
+        return None
+    athena = [st.name for st in spec.build.steps if st.compute == "athena"]
+    if not athena:
+        return None
+    spark = [st.name for st in spec.build.steps if st.compute != "athena"]
+    return [{"name": "athena", "steps": athena, "workgroup_parameter": "AthenaWorkGroup", "scratch": dict(ATHENA_SCRATCH)},
+            {"name": "spark", "adapter": adapter, "steps": spark}]
+
+
+def model_job_config(spec: Any, repo: DomainRepo, *, spec_path: str, infra_path: str | None, digest: str,
+                     adapter: str, reason: str, inputs: list[dict[str, Any]], published: dict[str, Any],
+                     lumen_version: str | None = None) -> dict[str, Any]:
+    stack = resource_name(spec.domain, "model", spec.model)
+    if adapter == "glue_spark":
+        deploy: dict[str, Any] = {"iac": repo.iac, "template": infra_path, "stack": stack, "resource_name": stack}
+    else:  # D103: no compute of its own; lumen-launch starts a job run on the domain's application
+        deploy = {"iac": "none", "resource_name": stack,
+                  "emr_serverless": {"application_parameter": "EmrApplicationId", "job_role_parameter": "EmrJobRoleArn",
+                                     "entry_point": ADAPTERS[adapter]["entry_point"]}}
+    steps = spec.build.steps if spec.build.mode == "steps" else []
+    phases = model_phases(spec, adapter)
+    return {
+        "contract": MODEL_CONTRACT,
+        "description": GENERATED,
+        "model_key": f"{spec.domain}.{spec.model}",
+        "domain": spec.domain,
+        "model": spec.model,
+        "layer": spec.layer,
+        "spec": {"version": spec.spec_version, "path": spec_path, "digest": digest},
+        "lumen": {"version": lumen_version or repo.lumen_version, "adapter": adapter,
+                  "entry_point": ADAPTERS[adapter]["entry_point"]},
+        "routing": {"adapter": adapter, "reason": reason},
+        "target": {"table": f"{spec.layer}.{spec.table_name}", "key": list(spec.key)},
+        "inputs": inputs,
+        "build": {"mode": spec.build.mode,
+                  **({"steps": {"count": len(steps), "types": sorted({st.type for st in steps}),
+                                "checkpoints": [st.name for st in steps if st.checkpoint]}} if steps else {})},
+        **({"phases": phases} if phases else {}),
+        "load": spec.load.model_dump(mode="json") if spec.load is not None else {"pattern": "rebuild"},
+        "params": [p.model_dump(mode="json", exclude_none=True) for p in spec.params],
+        "requires": model_requires(spec, adapter),
+        "settings": {"audit_columns": dict(MODEL_AUDIT_COLUMNS)},
+        "resources": json.loads(json.dumps(MODEL_RESOURCES[adapter])),
+        "deploy": deploy,
+        "schedule": {"orchestrator": "external"},
+        "published": {"spec_version": spec.spec_version, **published},
+    }
+
+
+def render_model_cloudformation(job: dict[str, Any], repo: DomainRepo, job_path: str) -> str:
+    """One Glue job for a model (D129): LUMEN's Glue entry point reads the prism-model/v1 job config."""
+    version = job["lumen"]["version"]
+    name = job["deploy"]["resource_name"]
+    res = job["resources"]
+    tags = {"prism:domain": job["domain"], "prism:model": job["model"], "prism:layer": job["layer"],
+            "prism:spec-version": str(job["spec"]["version"]), "lumen:version": version,
+            "lumen:adapter": job["lumen"]["adapter"]}
+    resources = {"Job": {"Type": "AWS::Glue::Job", "Properties": {
+        "Name": _sub("${Environment}-" + name),
+        "Description": f"Model {job['model_key']} v{job['spec']['version']} on LUMEN {version}. {GENERATED}"[:2048],
+        "Role": _ref("JobRoleArn"),
+        "GlueVersion": repo.glue_version,
+        "WorkerType": res["worker_type"],
+        "NumberOfWorkers": res["workers"],
+        "Timeout": res["timeout_minutes"],
+        # One writer per table (D94): two runs of the same model must never write at once.
+        "ExecutionProperty": {"MaxConcurrentRuns": 1},
+        "Command": {"Name": "glueetl", "PythonVersion": "3",
+                    "ScriptLocation": _sub(f"s3://${{LumenArtifactBucket}}/lumen/{version}/glue/lumen_glue_entry.py")},
+        "DefaultArguments": {
+            "--additional-python-modules": _sub(
+                f"s3://${{LumenArtifactBucket}}/lumen/{version}/glue/lumen-{version}-py3-none-any.whl"),
+            "--datalake-formats": "iceberg",
+            "--enable-continuous-cloudwatch-log": "true",
+            "--job_config_uri": _sub("${DomainArtifactUri}/" + job_path),
+            "--environment": _ref("Environment"),
+            "--warehouse_uri": _ref("WarehouseUri"),
+        },
+        "Tags": tags,
+    }}}
+    template = {
+        "AWSTemplateFormatVersion": "2010-09-09",
+        "Description": f"PRISM model {job['model_key']} v{job['spec']['version']} ({job['lumen']['adapter']}). {GENERATED}",
+        "Metadata": {"prism": {"contract": MODEL_CONTRACT, "job_config": job_path, "spec_digest": job["spec"]["digest"]},
+                     "cfn-lint": {"config": {"ignore_checks": ["W2001"]}}},
+        "Parameters": dict(COMMON_PARAMETERS),
+        "Resources": resources,
+        "Outputs": {"JobName": {"Value": _ref("Job")}},
+    }
+    return f"# {GENERATED}\n" + yaml.safe_dump(template, sort_keys=False, width=200)
+
+
+def model_notes(settings: Settings, bundle: ModelBundle, repo: DomainRepo) -> list[str]:
+    """What the publish preview says about a model job beyond its files."""
+    out = []
+    since = model_runner_since(settings)
+    if not since:
+        out.append("LUMEN has not announced a release with the model runner (prism-model/v1) yet. The pull request "
+                   "can be reviewed and merged, but the job fails until its pinned LUMEN release runs models; set "
+                   "runtime.model_runner_since in config.yaml once one does.")
+    elif lumen_release(bundle.lumen_version) < lumen_release(since):
+        out.append(f"Models run on LUMEN {since} or later, and this job is on {bundle.lumen_version}: pin this model "
+                   f"(or the domain) to {since} or later before merging.")
+    if bundle.adapter == "emr_serverless_spark":
+        where = ("the repository variables" if repo.deploy == "github_actions" else
+                 f"the launcher's settings (not {repo.parameters_path()})")
+        out.append("EMR Serverless creates no stack in this repository: lumen-launch (D95) starts a job run on the "
+                   "domain's EMR Serverless application with the job role, both owned by shared infrastructure "
+                   f"(EmrApplicationId and EmrJobRoleArn, set in {where}). The deploy files upload the job config "
+                   "and skip it.")
+    phases = bundle.job.get("phases")
+    if phases:
+        athena = ", ".join(phases[0]["steps"])
+        out.append(f"Steps {athena} run in Athena before the Spark job (D103), into scratch tables named by run. They "
+                   "need the domain's Athena workgroup and scratch database (AthenaWorkGroup, ScratchDatabase, "
+                   "ScratchUri), which are not in the shared stack parameters yet; the Athena phase runs once LUMEN "
+                   "runs Athena steps and those parameters are added.")
+    if any(i.get("read") == "changes" for i in bundle.job.get("inputs") or []):
+        out.append("An input reads only changed rows (read: changes): LUMEN keeps each input's last snapshot in the "
+                   "central control tables (D94).")
+    return out
+
+
+def render_model(settings: Settings, spec: Any, spec_text: str, repo: DomainRepo, *, inputs: list[dict[str, Any]],
+                 adapter: str | None = None, picked_by: str | None = None, reason: str | None = None,
+                 published: dict[str, Any] | None = None, lumen_version: str | None = None) -> ModelBundle:
+    """The files a model adds to a domain repository: its spec, a prism-model/v1 job config, a Glue job template
+    (none on EMR Serverless), plus prism.lock, the checks and the deploy files as for an object."""
+    chosen, why = route_model(adapter, picked_by)
+    reason = reason or why
+    digest = spec_digest(spec_text)
+    spec_path = repo.model_path("spec", spec.model)
+    job_path = repo.model_path("job", spec.model)
+    infra_path = repo.model_path("infra", spec.model) if chosen == "glue_spark" else None
+    job = model_job_config(spec, repo, spec_path=spec_path, infra_path=infra_path, digest=digest, adapter=chosen,
+                           reason=reason, inputs=inputs, published=published or {"by": None, "at": None},
+                           lumen_version=lumen_version)
+    bundle = ModelBundle(domain=spec.domain, model=spec.model, layer=spec.layer, version=spec.spec_version,
+                         digest=digest, adapter=chosen, reason=reason, lumen_version=job["lumen"]["version"], job=job,
+                         lumen_source="job" if lumen_version else "domain")
+    bundle.files.append(BundleFile(spec_path, spec_text, "model_spec"))
+    bundle.files.append(BundleFile(job_path, json.dumps(job, indent=2) + "\n", "model_job"))
+    if infra_path:
+        bundle.files.append(BundleFile(infra_path, render_model_cloudformation(job, repo, job_path), "infra"))
+    bundle.files.extend(repo_files(repo, {job_path: lumen_version}))
+    bundle.warnings.extend(model_notes(settings, bundle, repo))
+    return bundle

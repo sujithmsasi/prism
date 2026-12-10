@@ -53,6 +53,33 @@ def approver_name() -> str:
     return actor_name() or os.environ.get("PRISM_APPROVER", "").strip() or "local user"
 
 
+def change_record(raw: Any) -> dict[str, Any] | None:
+    """A version's change in one shape: {kind, breaking, compatible}, both lists of text (D131).
+
+    Older workspaces wrote other shapes into v<N>.json: a plain note ("source system renamed"), or a dict
+    without the lists. Readers get the same shape either way, so a page never has to guess."""
+    if raw is None:
+        return None
+    if isinstance(raw, str):
+        note = raw.strip()
+        return {"kind": "compatible" if note else "none", "breaking": [], "compatible": [note] if note else []}
+    if not isinstance(raw, dict):
+        return {"kind": "compatible", "breaking": [], "compatible": [str(raw)]}
+
+    def _lines(value: Any) -> list[str]:
+        if value is None or value is False:
+            return []
+        if isinstance(value, (list, tuple)):
+            return [str(v) for v in value if v is not None]
+        return [str(value)]
+
+    breaking, compatible = _lines(raw.get("breaking")), _lines(raw.get("compatible"))
+    kind = raw.get("kind")
+    if kind not in ("none", "compatible", "breaking", "new"):
+        kind = "breaking" if breaking else "compatible" if compatible else "none"
+    return {**raw, "kind": kind, "breaking": breaking, "compatible": compatible}
+
+
 # Published store ---------------------------------------------------------------------------------
 
 def _published_dir(settings: Settings, domain: str, obj: str) -> Path:
@@ -68,6 +95,8 @@ def published_versions(settings: Settings, domain: str, obj: str) -> list[dict[s
         if m:
             meta_path = path.with_suffix(".json")
             meta = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.exists() else {}
+            if "change" in meta:
+                meta["change"] = change_record(meta["change"])
             out.append({"version": int(m.group(1)), "path": path, **meta})
     return sorted(out, key=lambda v: v["version"])
 

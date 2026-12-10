@@ -254,8 +254,10 @@ def _publish_seeded(settings: Settings, domain: str, names: dict[str, str], spec
         if lifecycle.latest_published_path(settings, domain, spec.object):
             continue
         data = _swap(yaml.safe_load(dump_object_spec(spec)), domain, names)
-        version = lifecycle.publish_local(settings, data, spec, {"change": "source system renamed",
-                                                                 "renamed_system": names})
+        renamed = ", ".join(f"{old} to {new}" for old, new in names.items())
+        note = {"change": {"kind": "compatible", "breaking": [], "compatible": [f"source system renamed: {renamed}"]},
+                "renamed_system": names}
+        version = lifecycle.publish_local(settings, data, spec, note)
         done.append(f"published spec {spec.object}/v{version}.yaml")
     return done
 

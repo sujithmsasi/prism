@@ -674,7 +674,7 @@ def test_buildspec_deploys_every_job_from_the_parameter_file(settings, tmp_path)
     assert spec["version"] == 0.2 and spec["env"]["shell"] == "bash"
     assert spec["env"]["variables"]["PRISM_PARAMETERS_FILE"] == "prism/deploy/parameters.json"
     script = spec["phases"]["build"]["commands"][0]
-    assert 'find "prism/generated/jobs" -name' in script and 'in prism-job/v1|prism-run-group/v1)' in script
+    assert 'find "prism/generated/jobs" -name' in script and 'in prism-job/v1|prism-run-group/v1|prism-model/v1)' in script
     assert '"\\(.key)=\\(.value)"' in script and 'aws s3 sync "prism/specs"' in script
     assert "for k in JobRoleArn DomainArtifactUri WarehouseUri" in script
     assert "arn:aws" not in text and "s3://" not in text
