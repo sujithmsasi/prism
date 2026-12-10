@@ -8,6 +8,9 @@ from pydantic import ValidationError
 from prism.core import catalog, job_bundle
 from prism.core.repo_link import DEFAULT_GLUE_VERSION, GLUE6_LUMEN_SINCE, DomainRepo, glue_release
 from test_domain_publish import DOMAIN, OBJ, REPO, link, repo_of
+from test_model_publish import INFRA as MODEL_INFRA
+from test_model_publish import JOB as MODEL_JOB
+from test_model_publish import MODEL
 from test_model_publish import _bundle as _model_bundle
 from test_qlik_lambda_split import SPLIT, _split, _template
 from test_run_groups import _group_bundle, _published_group
@@ -165,3 +168,18 @@ def fake(monkeypatch):
     gh = FakeGitHub()
     monkeypatch.setattr(domain_repos, "client", lambda settings: gh)
     return gh
+
+
+def test_a_lumen_move_rewrites_worker_types_for_the_links_current_glue_version(settings, fake):
+    """A job in the repository moved to the domain's new default LUMEN gets the link's worker type in its job config
+    and template, so a link set back to Glue 5.1 never writes Graviton workers next to GlueVersion 5.1."""
+    from prism.core import domain_publish
+
+    link(settings, REPO)
+    domain_publish.open_model_pull_request(settings, DOMAIN, MODEL)
+    fake.merge(1)
+    link(settings, {**REPO, "lumen_version": "0.4.0", "glue_version": "5.1"})
+    files = {f["path"]: f for f in domain_publish.preview(settings, DOMAIN, OBJ)["files"]}
+    assert json.loads(files[MODEL_JOB]["content"])["resources"]["worker_type"] == "G.1X"
+    props = yaml.safe_load(files[MODEL_INFRA]["content"])["Resources"]["Job"]["Properties"]
+    assert props["GlueVersion"] == "5.1" and props["WorkerType"] == "G.1X"
