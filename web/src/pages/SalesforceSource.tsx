@@ -586,7 +586,7 @@ export function SalesforceObjectsCard({ domain, system }: { domain: string; syst
                 </TableHead>
                 <TableHead>Object</TableHead>
                 <TableHead>Kind</TableHead>
-                <TableHead className="text-right">Records</TableHead>
+                <TableHead className="text-right" title="Salesforce's cached record count, refreshed at intervals; it can be far off. Import counts each object exactly.">Records (approx.)</TableHead>
                 <TableHead>Change events</TableHead>
                 <TableHead>In PRISM</TableHead>
               </TableRow>

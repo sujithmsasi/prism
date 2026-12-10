@@ -270,6 +270,9 @@ def extract(settings: Settings, spec: ObjectSpec, session, soql: str, *, include
                                          table[1:]))
                 rows_total += len(table) - 1
             info["pages"] = job.pages
+            if rows_total != job.records:  # a page lost on the way: never load (or move the watermark on) part of it
+                raise SalesforceError(f"read {rows_total:,} of {job.records:,} records from Bulk job {job.job_id}; "
+                                      "nothing was loaded, run again")
             job.delete()
     except SalesforceError as exc:
         for p in paths:

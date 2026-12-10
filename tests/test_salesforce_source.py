@@ -292,7 +292,7 @@ def test_import_drafts_bulk_and_pubsub_objects_from_the_describe(crm):
     assert spec["key"] == ["id"] and cols["id"]["required"]
     assert cols["annual_revenue"]["type"] == "decimal(18,0)" and cols["billing_city"]["source"] == "BillingCity"
     assert "billing_address" not in cols and "Left out: BillingAddress" in spec["description"]
-    assert "about 12,840 records" in spec["description"] and spec["load_mode"] == "incremental_file"
+    assert "25 records at import" in spec["description"] and spec["load_mode"] == "incremental_file"
     assert spec["datalake"] == {"history": "scd2", "effective_date": "column", "effective_date_column": "system_modstamp"}
 
     invoice = drafts["invoice"]["spec"]

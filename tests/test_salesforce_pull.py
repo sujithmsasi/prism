@@ -261,3 +261,44 @@ def test_api_run_now_pulls(crm):
     res = client.post(f"/api/objects/{D}/account/runs", json={"sample": "pull"})
     assert res.status_code == 200, res.text
     assert res.json()["results"][0]["status"] == "succeeded"
+
+
+# Record counts and complete reads ------------------------------------------------------------------------------
+
+def test_import_states_the_exact_record_count_not_the_cached_one(crm):
+    """/limits/recordCount is a cached snapshot that can be far off (a picklist object showed 1,559 for 4 rows);
+    the import counts with SELECT COUNT() and the pull loads that many."""
+    spec = imported(crm)
+    assert "25 records at import" in spec.description and "about" not in spec.description
+    out = catalog.run_object(crm, spec)
+    assert out[-1]["rows"]["file"] == 25
+
+
+def test_import_falls_back_to_the_cached_count_when_count_fails(crm, monkeypatch):
+    from prism.connectors.salesforce import SalesforceError
+
+    def refuse(self, sobject):
+        raise SalesforceError("COUNT() timed out")
+
+    monkeypatch.setattr(SalesforceSession, "count", refuse)
+    spec = imported(crm)
+    assert "about 12,840 records at import (Salesforce's cached count)" in spec.description
+
+
+def test_a_bulk_read_shorter_than_the_job_fails_and_lands_nothing(crm, monkeypatch):
+    from prism.connectors.salesforce import client
+
+    spec = imported(crm, api="bulk_api")
+    crm.salesforce["part_rows"] = 10
+    original = client.BulkResult.csv_pages
+
+    def first_page_only(self):
+        for raw in original(self):
+            yield raw
+            return
+
+    monkeypatch.setattr(client.BulkResult, "csv_pages", first_page_only)
+    with pytest.raises(Exception, match="read 10 of 25 records"):
+        catalog.run_object(crm, spec)
+    assert salesforce_pull.watermark(crm, spec) is None
+    assert not list((crm.landing / "salesforce").rglob("*.csv"))

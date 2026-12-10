@@ -155,6 +155,8 @@ describe("SalesforceTab", () => {
     expect(await screen.findByText("In PRISM · account")).toBeTruthy();
     expect(screen.getByText("Draft · opportunity")).toBeTruthy();
     expect(screen.queryByText("AccountHistory")).toBeNull(); // history objects are under All
+    // the list's counts are Salesforce's cached snapshot, so the column says they are approximate
+    expect(screen.getByText("Records (approx.)").getAttribute("title")).toMatch(/cached record count/);
     fireEvent.change(screen.getByLabelText("Import with"), { target: { value: "pubsub_api" } });
     expect(screen.queryByText("Payment__c")).toBeNull(); // no change event channel
     fireEvent.click(screen.getByLabelText("Select Invoice__c"));

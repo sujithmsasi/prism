@@ -337,7 +337,9 @@ class MockOrg:
             q = query.get("q", "")
             name = q.rsplit(" ", 1)[-1]
             if q.upper().startswith("SELECT COUNT() FROM ") and name in OBJECTS:
-                return 200, json.dumps({"totalSize": OBJECTS[name]["count"], "done": True, "records": []}).encode()
+                # the live records, while /limits/recordCount answers the larger cached figure, as real orgs can
+                live = sum(1 for r in self.records(name).values() if not r.get("IsDeleted"))
+                return 200, json.dumps({"totalSize": live, "done": True, "records": []}).encode()
             try:
                 sobject, fields, rows = self._select(q, include_deleted=rest == ["queryAll"])
             except ValueError as exc:
