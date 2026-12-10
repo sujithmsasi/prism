@@ -87,10 +87,10 @@ def test_spark_reads_the_local_datalake_before_spark_loads_the_object(spark_ok, 
     assert spark["inputs"][0]["source"] == "local datalake (not loaded on Spark yet)"
     assert local["inputs"][0]["source"] == "datalake"
     assert spark["row_count"] == local["row_count"]
-    key = lambda r: r["psp_reference"]  # noqa: E731
-    assert sorted((r["psp_reference"], r["batch_id"]) for r in spark["rows"]) == \
-        sorted((r["psp_reference"], r["batch_id"]) for r in local["rows"])
-    assert sorted(spark["rows"], key=key)[0]["record_loaded_at"] == sorted(local["rows"], key=key)[0]["record_loaded_at"]
+    def pairs(out):
+        return sorted((str(r["psp_reference"]), r["batch_id"], str(r["record_loaded_at"])[:19]) for r in out["rows"])
+
+    assert pairs(spark) == pairs(local)
 
     assert catalog.run_object(settings, adyen, sample="clean", engine="spark")[0]["status"] == "succeeded"
     again = modelling.preview(settings, D, _model(), engine="spark")
