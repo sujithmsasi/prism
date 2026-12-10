@@ -1139,7 +1139,7 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     @app.get("/api/onboard/suggest")
-    def onboard_suggest(domain: str, system: str, sample_id: str) -> dict[str, str]:
+    def onboard_suggest(domain: str, system: str, sample_id: str) -> dict[str, Any]:
         return lifecycle_call(catalog.onboard_suggestions, domain, sample_id, system)
 
     @app.post("/api/onboard")

@@ -21,7 +21,7 @@ def test_two_file_flow_on_a_new_object(settings):
     # 1. Onboard from the first file and publish version 1
     v1 = onboard.save_sample(settings, v1_path.name, v1_path.read_bytes())
     names = catalog.onboard_suggestions(settings, D, v1["id"], "adyen")
-    assert names == {"object": "adyen_payouts", "file_pattern": "payouts_v*.csv"}
+    assert names == {"object": "adyen_payouts", "file_pattern": "payouts_v*.csv", "loaded_before": []}
     draft = catalog.onboard_draft(settings, D, "adyen", names["object"], v1["id"])
     catalog.approve_draft(settings, draft["id"])
     catalog.publish_draft(settings, draft["id"])

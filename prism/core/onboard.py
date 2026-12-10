@@ -202,14 +202,26 @@ def profile_sample(settings: Settings, sample_id: str) -> dict[str, Any]:
     }
 
 
+# A date or date-time stamp at the end of a file name: 20261208, 2026-12-08, 20261208T090000, 20261208_090000
+_STAMP = re.compile(r"[_\-.]?\d{4}-?\d{2}-?\d{2}(?:[T_\-]?\d{4,6}(?:\d{1,6})?)?Z?$", re.I)
+# Qlik change-table files are named after the table plus __ct (D61): adyen_receive__ct_20261208T090000.csv
+_CDC_SUFFIX = re.compile(r"__ct$", re.I)
+
+
 def suggest_file_pattern(filename: str) -> str:
     stem, dot, ext = filename.rpartition(".")
+    if _STAMP.search(stem):  # a dated file: the date part changes from file to file
+        cut = _STAMP.sub("", stem)
+        sep = stem[len(cut)] if len(stem) > len(cut) and stem[len(cut)] in "_-." else ""
+        return f"{cut}{sep}*{dot}{ext}"
     stem = re.sub(r"\d+$", "*", stem) if re.search(r"\d+$", stem) else stem + "*"
     return f"{stem}{dot}{ext}"
 
 
 def suggest_object_name(system: str, filename: str) -> str:
     stem = Path(filename).stem
+    stem = _STAMP.sub("", stem)
+    stem = _CDC_SUFFIX.sub("", stem.rstrip("_"))
     stem = re.sub(r"(_batch|_v)?_?\d+$", "", stem)
     stem = re.sub(r"_?report$", "", stem)
     name = snake_case(stem) or "new_object"

@@ -755,6 +755,21 @@ export interface Profile {
   candidate_key: string[];
 }
 
+/** An object that already loaded a file with the sample's content (D130). */
+export interface LoadedBefore {
+  domain: string;
+  object: string;
+  batch_id: string | null;
+  file: string | null;
+  time: string | null;
+}
+
+export interface OnboardSuggestion {
+  object: string;
+  file_pattern: string;
+  loaded_before?: LoadedBefore[];
+}
+
 export interface FieldError {
   loc: string[];
   msg: string;
@@ -1756,7 +1771,7 @@ export const api = {
   createSynthetic: (name: string) => request<SampleFile>(`/api/samples/synthetic/${name}`, { method: "POST" }),
   profile: (sampleId: string) => request<Profile>(`/api/samples/${sampleId}/profile`),
   suggest: (domain: string, system: string, sampleId: string) =>
-    request<{ object: string; file_pattern: string }>(
+    request<OnboardSuggestion>(
       `/api/onboard/suggest?domain=${domain}&system=${system}&sample_id=${sampleId}`,
     ),
   aiStatus: () => request<AiStatus>("/api/ai/status"),
