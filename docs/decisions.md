@@ -719,6 +719,12 @@ Revisit if: specs move to a database or object store where a stat costs as much 
 Why: a fixed 1440px column left more than half of a 3440px display empty while tables truncated names; a flat list of every staging, datalake and base table grows with each onboarded object and buries the one layer most queries read; chips of object and API name gave no run state, so checking an imported object meant opening each one.
 Revisit if: dense tables need their own column width settings, or the table list needs server-side search for domains with hundreds of objects.
 
+## D127. New object picks the Salesforce object from a combobox, not the browser's datalist
+- The Salesforce object field on New object is a combobox (`SfObjectCombobox`): the list opens under the input at its full width, one row per object with the API name, the label muted beside it, kind badges (custom, history, share, feed), CDC and In PRISM or Draft, and the search matched in both names. Arrow keys, Enter, Escape, Home and End work; clicking the field or the arrow lists every object again after one is chosen. Matches rank by API name equal, starts with, contains, then label, with standard and custom objects before history, share and feed objects; the list shows the first 100 and says how many more match.
+- The field stays disabled until the org's objects are fetched; the hint under it is read out with it.
+Why: the native datalist renders in the browser's own style, ignores the dark theme, opens narrower than the field and offset from it, and takes two lines per object, so a 1,460-object org reads as clutter; it also cannot show whether an object is already in PRISM or has a change event channel.
+Revisit if: other pickers (AWS profiles, regions, database tables) need the same control, then it becomes a general combobox component.
+
 ## Open
 - Where Spark runs: locally in-process (D64); Glue or EMR Serverless for AWS (D47). CLAUDE.md's engine line still names SDP; D63 and D64 chose our own runner on MERGE
 - LLM provider: config chooses (D29); `anthropic` with an API key, `bedrock` where only Bedrock is reachable
