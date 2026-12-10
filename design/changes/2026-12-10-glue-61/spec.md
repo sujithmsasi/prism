@@ -8,7 +8,7 @@
 - Core, `prism/core/repo_link.py`: `DEFAULT_GLUE_VERSION = "6.1"`; `DomainRepo.glue_version` defaults to it;
   new field `glue_workers: "graviton" | "x86"` (default `graviton`); `glue_release()`;
   `DomainRepo.glue_worker_type(size)` returns `<size>.GRAVITON` when `glue_workers` is `graviton` and the Glue
-  version is 6.1 or later, else the plain size; `GLUE6_LUMEN_SINCE = (0, 2, 0)`, the first LUMEN release planned
+  version is 6.0 or later (Graviton workers need Glue 6.0), else the plain size; `GLUE6_LUMEN_SINCE = (0, 2, 0)`, the first LUMEN release planned
   for Glue 6 (Spark 4.1, Python 3.14, ANSI mode on).
 - Core, `prism/core/job_bundle.py`: `glue_resources(resources, repo)` rewrites every `worker_type` (also the nested
   `glue` block of the split and AppFlow adapters) in the object, run group and Glue model job configs, so the job
@@ -25,7 +25,7 @@
 | # | Kind | Given | When | Then |
 |---|---|---|---|---|
 | A1 | test | a new `DomainRepo` | read defaults | `glue_version` 6.1, `glue_workers` graviton |
-| A2 | test | links on 5.1, 6.0, 6.1, 7.0 with graviton, and 6.1 with x86 | `glue_worker_type("G.1X")` | `G.1X`, `G.1X`, `G.1X.GRAVITON`, `G.1X.GRAVITON`, `G.1X` |
+| A2 | test | links on 5.1, 6.0, 6.1, 7.0 with graviton, and 6.1 with x86 | `glue_worker_type("G.1X")` | `G.1X`, `G.1X.GRAVITON`, `G.1X.GRAVITON`, `G.1X.GRAVITON`, `G.1X` |
 | A3 | test | the seeded Adyen object, a default link | render | template `GlueVersion` 6.1, `WorkerType` `G.1X.GRAVITON`, job config `resources.worker_type` the same |
 | A4 | test | a link with `glue_version: "5.1"` | render object, run group and model | `G.1X` everywhere, as before |
 | A5 | test | a Qlik split object on a default link | render | `DatalakeJob` `G.1X.GRAVITON`; job config `resources.glue.worker_type` the same; the Lambda block unchanged |
