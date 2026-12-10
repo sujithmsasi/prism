@@ -601,8 +601,8 @@ function SpecTab({ spec, yaml, versions }: { spec: ObjectSpec; yaml: string; ver
               </div>
               {spec.tests.business.map((b) => (
                 <div key={b.name} className="rounded-lg border bg-muted/30 p-3 text-sm">
-                  <div className="flex items-center gap-2">
-                    <Mono>{b.name}</Mono>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Mono className="break-all">{b.name}</Mono>
                     {b.status === "to_confirm" && <Badge tone="warn">To confirm</Badge>}
                   </div>
                   <div className="mt-1">{b.rule}</div>

@@ -119,7 +119,7 @@ export function ImportJobPage({ domain }: { domain: string }) {
           aria-label="Script"
         />
         <JobArguments args={jobArgs} />
-        <div className="grid gap-3 md:grid-cols-[1fr_10rem_auto] md:items-end">
+        <div className="grid gap-3 md:grid-cols-[minmax(0,1fr)_10rem_auto] md:items-end">
           <div>
             <Label>Model name</Label>
             <Input value={model} onChange={(e) => setModel(e.target.value)} placeholder="named after the job's target when left empty" className="mt-1 font-mono" aria-label="Model name" />
@@ -232,7 +232,7 @@ export function ImportJobPage({ domain }: { domain: string }) {
           </div>
 
           <Card className="space-y-3 p-5">
-            <div className="grid gap-3 md:grid-cols-[1fr_auto] md:items-end">
+            <div className="grid gap-3 md:grid-cols-[minmax(0,1fr)_auto] md:items-end">
               <div>
                 <Label>Key (columns that identify a row of the output)</Label>
                 <Input value={keyText} onChange={(e) => setKeyText(e.target.value)} className="mt-1 font-mono text-xs" placeholder="account_id" aria-label="Key columns" />
