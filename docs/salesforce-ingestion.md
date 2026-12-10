@@ -276,7 +276,7 @@ Control-M still starts it, so every job keeps one place for schedules, dependenc
 
 ## Connection and object import (D110, built)
 
-A Salesforce method's connection is entered once, on the source system's **Connection and objects** tab. PRISM signs in, lists the org's queryable objects (describeGlobal, with record counts from `/limits/recordCount`), and imports the chosen ones as drafts built from each object's describe, the way database tables are imported (D49). Nobody copies field lists by hand.
+A Salesforce method's connection is entered once, on the source system's **Connection and objects** tab. PRISM signs in, lists the org's queryable objects (describeGlobal, with approximate record counts from `/limits/recordCount`, a cached snapshot that can be far off), and imports the chosen ones as drafts built from each object's describe, stating each object's exact `SELECT COUNT()` at import (D123), the way database tables are imported (D49). Nobody copies field lists by hand.
 
 **Sign-in flows** (checked 2026-12-08). Salesforce restricts new connected apps by default from Spring '26 and points new integrations to external client apps, which offer only OAuth flows without a password. It retires the OAuth username-password flow for connected apps on 2027-02-20. So PRISM offers, in this order:
 

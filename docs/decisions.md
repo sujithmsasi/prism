@@ -687,6 +687,13 @@ Revisit if: LUMEN's subscriber can run locally against an org, objects change fa
 Why: with rotation on, Salesforce revokes the refresh token on each use. Keeping the old one made the next sign-in (the access token's session timeout, or an app restart) fail with `invalid_grant`, and two runs refreshing at once could spend the same token. Saving only the token keeps any other field of the stored connection as it was.
 Revisit if: Salesforce adds a grace period for a rotated token, or a hosted PRISM runs in more than one process (then the rotation needs a shared lock, as LUMEN's runtime does).
 
+## D123. Imports state the exact Salesforce record count, and a Bulk read that falls short of its job loads nothing
+- Import counts each chosen object with `SELECT COUNT()` and the draft says "N records at import". When the count fails (a timeout on a very large object), it falls back to `/limits/recordCount` and says "about N records at import (Salesforce's cached count)".
+- The objects list keeps `/limits/recordCount` (one call for every object), and its column reads "Records (approx.)" with a note that the figure is a cached snapshot.
+- A local Bulk pull compares the rows read from every result page with the job's `numberRecordsProcessed`. When they differ it lands nothing, keeps the watermark and says how many of how many were read, as the runtime design already requires for a window (D107).
+Why: `/limits/recordCount` is a cached snapshot updated at variable intervals, and on a real org it showed 1,559 records for a picklist object with 4. `SELECT COUNT()` is exact for the records the signed-in user can see, at one call per imported object. A count check is the only way to tell a short read from a small object.
+Revisit if: `COUNT()` becomes too slow at import for very large objects, or Salesforce makes the record count resource exact.
+
 ## Open
 - Where Spark runs: locally in-process (D64); Glue or EMR Serverless for AWS (D47). CLAUDE.md's engine line still names SDP; D63 and D64 chose our own runner on MERGE
 - LLM provider: config chooses (D29); `anthropic` with an API key, `bedrock` where only Bedrock is reachable
