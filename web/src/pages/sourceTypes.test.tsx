@@ -315,6 +315,88 @@ describe("File onboarding into a new source system", () => {
   });
 });
 
+describe("CDC (Qlik) sample profiled at the source details step (D128)", () => {
+  it("shows the columns, names the object from the file and says the file was loaded before", async () => {
+    const calls: { url: string; body: unknown }[] = [];
+    const cols = ["header__change_seq", "header__change_oper", "header__change_mask", "payment_id", "amount"];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      const body = init?.body && typeof init.body === "string" ? JSON.parse(init.body) : null;
+      calls.push({ url, body });
+      if (url.endsWith("/api/domains/fin")) {
+        return new Response(JSON.stringify({ domain: "fin", owner: "o", objects: [{ object: "adyen_test_qlik" }],
+          source_systems: [{ name: "adyen", methods: [{ connector: "cdc", cdc_tool: "qlik", landing_location: "landing/fin/adyen/cdc/" }] }] }));
+      }
+      if (url.startsWith("/api/samples/upload")) {
+        return new Response(JSON.stringify({ id: "s1", name: "adyen_receive__ct_20261208T090000.csv", size: 10, sha256: "h", uploaded: "" }));
+      }
+      if (url.endsWith("/api/samples/s1/profile")) {
+        return new Response(JSON.stringify({
+          sample: { id: "s1", name: "adyen_receive__ct_20261208T090000.csv", size: 10, sha256: "h", uploaded: "" }, rows: 8,
+          columns: cols.map((h) => ({ header: h, name: h, type: h === "header__change_seq" ? "bigint" : "string", nulls: h === "header__change_mask" ? 3 : 0,
+            null_rate: 0, distinct: 1, examples: ["x"], max_length: 1, pattern: null })),
+          candidate_key: ["header__change_seq"],
+        }));
+      }
+      if (url.startsWith("/api/onboard/suggest")) {
+        return new Response(JSON.stringify({ object: "adyen_receive", file_pattern: "adyen_receive__ct_*.csv",
+          loaded_before: [{ domain: "fin", object: "adyen_test_qlik", batch_id: "b1", file: "adyen_receive__ct_20261208T090000.csv", time: null }] }));
+      }
+      return new Response(JSON.stringify({ id: "d1" }));
+    });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { container } = render(
+      <QueryClientProvider client={client}>
+        <ConnectorOnboarding domain="fin" type={TYPES[2]} option={null} />
+      </QueryClientProvider>,
+    );
+    await screen.findByText("Runs from change files");
+    expect(screen.getByText("Name the object to create the draft.")).toBeTruthy();
+    const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+    const file = new File(["a"], "adyen_receive__ct_20261208T090000.csv", { type: "text/csv" });
+    fireEvent.change(input, { target: { files: [file] } });
+    await screen.findByText("8 rows profiled · 5 columns");
+    expect((screen.getByLabelText("Object name") as HTMLInputElement).value).toBe("adyen_receive");
+    expect(screen.getAllByText("Qlik change column")).toHaveLength(3);
+    expect(screen.getByText("header__change_mask")).toBeTruthy();
+    expect(screen.getByText("This file was loaded before")).toBeTruthy();
+    expect(screen.getByText("fin.adyen_test_qlik").closest("a")?.getAttribute("href")).toBe("#/objects/fin/adyen_test_qlik/runs");
+    expect(calls.find((c) => c.url.startsWith("/api/onboard/suggest"))?.url).toContain("system=adyen&sample_id=s1");
+
+    fireEvent.change(screen.getByLabelText("Object name"), { target: { value: "adyen_test_qlik" } });
+    expect(screen.getByText("adyen_test_qlik already exists: pick another object name.")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Object name"), { target: { value: "adyen_receive" } });
+    fireEvent.click(screen.getByRole("button", { name: /Create draft/ }));
+    await waitFor(() => expect(calls.some((c) => c.url.endsWith("/api/onboard/connector"))).toBe(true));
+    expect(calls.find((c) => c.url.endsWith("/api/onboard/connector"))?.body).toMatchObject({
+      system: "adyen", object: "adyen_receive", sample_id: "s1",
+    });
+  });
+
+  it("shows why a sample cannot be profiled instead of only its file name", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/api/domains/fin")) {
+        return new Response(JSON.stringify({ domain: "fin", owner: "o", objects: [],
+          source_systems: [{ name: "adyen", methods: [{ connector: "cdc", cdc_tool: "qlik" }] }] }));
+      }
+      if (url.startsWith("/api/samples/upload")) return new Response(JSON.stringify({ id: "s2", name: "bad.csv" }));
+      if (url.endsWith("/profile")) return new Response(JSON.stringify({ detail: "every header must be present and unique" }), { status: 422 });
+      return new Response(JSON.stringify({ object: "adyen_bad", file_pattern: "bad*.csv", loaded_before: [] }));
+    });
+    const { container } = render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <ConnectorOnboarding domain="fin" type={TYPES[2]} option={null} />
+      </QueryClientProvider>,
+    );
+    await screen.findByText("Runs from change files");
+    const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+    fireEvent.change(input, { target: { files: [new File(["a"], "bad.csv", { type: "text/csv" })] } });
+    await screen.findByText(/every header must be present and unique/);
+    expect(screen.getByLabelText("Columns")).toBeTruthy();  // still on typed columns: no half-attached sample
+  });
+});
+
 describe("AWS DMS connection details (D98)", () => {
   it("offers the DMS file settings and sends what was chosen", async () => {
     const calls: { url: string; body: unknown }[] = [];

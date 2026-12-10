@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { ArrowLeft, Check, CloudDownload, ExternalLink, FileSpreadsheet, KeyRound, Plug, Rocket, ScanSearch, Shapes, ShieldCheck, Sparkles, Upload, Wand2 } from "lucide-react";
-import { api, type AiStatus, type AppFlowOptions, type Profile, type SourceSystem, type SourceType } from "@/api";
+import { ArrowLeft, Check, CloudDownload, Copy, ExternalLink, FileSpreadsheet, KeyRound, Plug, Rocket, ScanSearch, Shapes, ShieldCheck, Sparkles, Upload, Wand2 } from "lucide-react";
+import { api, type AiStatus, type AppFlowOptions, type LoadedBefore, type Profile, type SourceSystem, type SourceType } from "@/api";
 import { METHOD_NAME_HINT, methodOnlyName } from "@/workspace";
 import { ConnectorIcon, connectorLabel, methodLabel, methodsLabel } from "@/components/health";
 import { SfObjectCombobox } from "@/components/SfObjectCombobox";
@@ -67,6 +67,7 @@ export function FileOnboarding({ domain, system: initialSystem = null }: { domai
   const [system, setSystem] = useState<string | null>(initialSystem);
   const [newSystem, setNewSystem] = useState("");
   const [profile, setProfile] = useState<Profile | null>(null);
+  const [loadedBefore, setLoadedBefore] = useState<LoadedBefore[]>([]);
   const [objectName, setObjectName] = useState("");
   const [pattern, setPattern] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
@@ -112,6 +113,7 @@ export function FileOnboarding({ domain, system: initialSystem = null }: { domai
       const sample = await get();
       const [p, s] = await Promise.all([api.profile(sample.id), api.suggest(domain, sys, sample.id)]);
       setProfile(p);
+      setLoadedBefore(s.loaded_before ?? []);
       setObjectName(s.object);
       setPattern(s.file_pattern);
     } catch (e) {
@@ -242,6 +244,7 @@ export function FileOnboarding({ domain, system: initialSystem = null }: { domai
 
       {profile && (
         <>
+          <LoadedBeforeNote hits={loadedBefore} />
           <div className="grid grid-cols-2 gap-4 xl:grid-cols-4">
             <StatCard label="Rows profiled" value={profile.rows.toLocaleString()} icon={<ScanSearch />} />
             <StatCard label="Columns" value={profile.columns.length} icon={<FileSpreadsheet />} />
@@ -626,6 +629,9 @@ export function ConnectorOnboarding({
   const [columns, setColumns] = useState("");
   const [key, setKey] = useState("");
   const [sample, setSample] = useState<{ id: string; name: string } | null>(null);
+  const [sampleProfile, setSampleProfile] = useState<Profile | null>(null);
+  const [loadedBefore, setLoadedBefore] = useState<LoadedBefore[]>([]);
+  const [profiling, setProfiling] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -659,11 +665,52 @@ export function ConnectorOnboarding({
     cdc: [],
   };
   const missing = (required[type.connector] ?? []).filter((k) => !f(k).trim());
-  const nameOk = SNAKE.test(objectName) && !dom.data.objects.some((o) => o.object === objectName);
+  const nameTaken = dom.data.objects.some((o) => o.object === objectName);
+  const nameOk = SNAKE.test(objectName) && !nameTaken;
   const systemOk = sys !== "__new" ? !conflict(chosen) : SNAKE.test(newSystem) && !methodOnlyName(newSystem);
   const columnsOk = !!sample || splitList(columns).length > 0;
   const fromOrg = type.connector === "salesforce" && DESCRIBE_APIS.includes(option ?? "") && !!chosenMethod && !manual;
   const ready = fromOrg ? nameOk && systemOk && !!sfPick.trim() && sfKnown : nameOk && systemOk && columnsOk && missing.length === 0;
+  // Why Create draft is greyed out, so a blank field is not mistaken for a file that did not parse (D128)
+  const notReady = !systemOk
+    ? "Pick or name the source system first."
+    : !objectName.trim()
+      ? "Name the object to create the draft."
+      : !nameOk
+        ? nameTaken ? `${objectName} already exists: pick another object name.` : "Use a snake_case object name."
+        : !columnsOk
+          ? "List the columns, or profile a sample file."
+          : missing.length
+            ? "Fill in the connection details above."
+            : null;
+  // A sample is profiled as soon as it is chosen: its columns are shown, and the object name is suggested from the
+  // file name when none is typed yet (D128). The draft is made from the same profile.
+  const onSample = async (file: File) => {
+    setError(null);
+    setProfiling(true);
+    try {
+      const s = await api.uploadSample(file);
+      const target = sys !== "__new" ? sys : SNAKE.test(newSystem) ? newSystem : null;
+      const [p, suggestion] = await Promise.all([
+        api.profile(s.id),
+        target ? api.suggest(domain, target, s.id).catch(() => null) : Promise.resolve(null),
+      ]);
+      setSample({ id: s.id, name: file.name });
+      setSampleProfile(p);
+      setLoadedBefore(suggestion?.loaded_before ?? []);
+      if (suggestion && !objectName.trim()) setObjectName(suggestion.object);
+    } catch (err) {
+      setError(errText(err));
+    } finally {
+      setProfiling(false);
+      if (fileInput.current) fileInput.current.value = "";
+    }
+  };
+  const clearSample = () => {
+    setSample(null);
+    setSampleProfile(null);
+    setLoadedBefore([]);
+  };
   const pickSf = (name: string, known: boolean) => {
     setSfKnown(known);
     if (!objectName || objectName === sfObjectName(sfPick)) setObjectName(name ? sfObjectName(name) : "");
@@ -829,7 +876,11 @@ export function ConnectorOnboarding({
             <label className="flex flex-col gap-1.5">
               <span className="text-xs font-medium text-muted-foreground">Object name</span>
               <Input className="font-mono text-xs" aria-label="Object name" aria-invalid={!!objectName && !nameOk} value={objectName} onChange={(e) => setObjectName(e.target.value)} />
-              {objectName && !nameOk && <span className="text-xs text-danger">Use a new snake_case name.</span>}
+              {objectName && !nameOk && (
+                <span className="text-xs text-danger">
+                  {nameTaken ? "This object already exists. Pick another name, or edit its spec." : "Use a new snake_case name."}
+                </span>
+              )}
             </label>
             <div />
             {type.connector === "kafka" && (
@@ -968,11 +1019,20 @@ export function ConnectorOnboarding({
             </Button>
           )}
           {sample ? (
-            <div className="flex items-center gap-3 text-sm">
-              <FileSpreadsheet className="size-4" /> <Mono>{sample.name}</Mono>
-              <Button variant="ghost" size="sm" onClick={() => setSample(null)}>
-                Type the columns instead
-              </Button>
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center gap-3 text-sm">
+                <FileSpreadsheet className="size-4" /> <Mono>{sample.name}</Mono>
+                {sampleProfile && (
+                  <span className="text-xs text-muted-foreground">
+                    {sampleProfile.rows.toLocaleString()} rows profiled · {sampleProfile.columns.length} columns
+                  </span>
+                )}
+                <Button variant="ghost" size="sm" onClick={clearSample}>
+                  Type the columns instead
+                </Button>
+              </div>
+              <LoadedBeforeNote hits={loadedBefore} />
+              {sampleProfile && <SampleColumns profile={sampleProfile} qlik={type.connector === "cdc" && (type.cdc_tool ?? "qlik") === "qlik"} />}
             </div>
           ) : (
             <div className="grid gap-4 md:grid-cols-2">
@@ -990,24 +1050,19 @@ export function ConnectorOnboarding({
                   type="file"
                   accept={type.cdc_tool === "aws_dms" ? ".csv,.parquet,text/csv" : ".csv,text/csv"}
                   className="hidden"
-                  onChange={async (e) => {
+                  onChange={(e) => {
                     const file = e.target.files?.[0];
-                    if (!file) return;
-                    try {
-                      const s = await api.uploadSample(file);
-                      setSample({ id: s.id, name: file.name });
-                    } catch (err) {
-                      setError(errText(err));
-                    }
+                    if (file) void onSample(file);
                   }}
                 />
-                <Button variant="outline" size="sm" className="mt-2 self-start" onClick={() => fileInput.current?.click()}>
-                  <Upload /> Profile a sample file instead
+                <Button variant="outline" size="sm" className="mt-2 self-start" onClick={() => fileInput.current?.click()} disabled={profiling}>
+                  <Upload /> {profiling ? "Profiling…" : "Profile a sample file instead"}
                 </Button>
               </label>
             </div>
           )}
-          <div className="flex justify-end">
+          <div className="flex flex-wrap items-center justify-end gap-3">
+            {!busy && notReady && <span className="text-xs text-muted-foreground">{notReady}</span>}
             <Button onClick={submit} disabled={busy || !ready}>
               <Wand2 /> {busy ? "Drafting…" : "Create draft and open the editor"}
             </Button>
@@ -1015,6 +1070,72 @@ export function ConnectorOnboarding({
         </CardContent>
       </Card>
       )}
+    </div>
+  );
+}
+
+/** Objects that already loaded a file with this content (D128): a second object over the same file is usually a
+ * mistake, so onboarding names them before a draft is made. */
+export function LoadedBeforeNote({ hits }: { hits: LoadedBefore[] }) {
+  if (!hits.length) return null;
+  const when = (t: string | null) => (t ? new Date(t).toLocaleString() : null);
+  return (
+    <Callout tone="warn" icon={<Copy />} title="This file was loaded before">
+      <ul className="space-y-1">
+        {hits.map((h) => (
+          <li key={`${h.domain}.${h.object}`}>
+            <a href={href.object(h.domain, h.object, "runs")} className="font-medium">
+              {h.domain}.{h.object}
+            </a>{" "}
+            loaded the same content{h.file ? <> as <Mono>{h.file}</Mono></> : null}
+            {when(h.time) ? `, ${when(h.time)}` : ""}
+            {h.batch_id ? <> (batch <Mono>{h.batch_id}</Mono>)</> : null}.
+          </li>
+        ))}
+      </ul>
+      <p className="mt-1">Open that object to load more files into it, or carry on to onboard this one as a new object.</p>
+    </Callout>
+  );
+}
+
+/** The profiled columns of a sample at the source details step (D128). Qlik header__ columns are marked: they keep
+ * their names in the draft and the key comes from the table's own columns. */
+export function SampleColumns({ profile, qlik }: { profile: Profile; qlik: boolean }) {
+  const isHeader = (h: string) => qlik && h.toLowerCase().startsWith("header__");
+  return (
+    <div className="space-y-2">
+      {qlik && profile.columns.some((c) => isHeader(c.header)) && (
+        <p className="text-xs text-muted-foreground">
+          Qlik change columns keep their <Mono>header__</Mono> names and stay out of the record hash; the key is taken from the table's own columns.
+          Check both in the spec editor.
+        </p>
+      )}
+      <div className="max-h-80 overflow-auto rounded-lg border">
+        <Table>
+          <TableHeader>
+            <TableRow className="hover:bg-transparent">
+              <TableHead>Header</TableHead>
+              <TableHead>Inferred type</TableHead>
+              <TableHead className="text-right">Blanks</TableHead>
+              <TableHead>Examples</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {profile.columns.map((c) => (
+              <TableRow key={c.header}>
+                <TableCell className="font-mono text-xs">
+                  {c.header} {isHeader(c.header) && <Badge tone="info" className="ml-1">Qlik change column</Badge>}
+                </TableCell>
+                <TableCell>
+                  <Badge tone="outline" className="font-mono">{isHeader(c.header) && c.type !== "timestamp" ? "string" : c.type}</Badge>
+                </TableCell>
+                <TableCell className="text-right tabular-nums">{c.nulls}</TableCell>
+                <TableCell className="max-w-72 truncate font-mono text-xs text-muted-foreground">{c.examples.join(" · ")}</TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      </div>
     </div>
   );
 }
