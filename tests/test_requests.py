@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 
 from prism.api.app import create_app
 from prism.core import change_requests as cr
-from prism.core import llm, request_agent, settings_store, work_items
+from prism.core import llm, request_agent, request_delivery, settings_store, work_items
 
 D = "finance_accounting"
 TEXT = "I need the settled amount per merchant per day for the reconciliation team"
@@ -182,7 +182,7 @@ def test_stages_accept_self_accept_flags_and_spec(settings):
     assert cr.list_requests(settings, D)[0] | {"updated": None, "created": None} == {
         "id": rid, "title": req["title"], "stage": "plan", "stage_title": "Plan", "created": None,
         "created_by": "originator", "updated": None, "model": None,
-        "model_name": "settled_amount_merchant_day_reconciliation", "layer": "mart", "open_questions": 2,
+        "model_name": "settled_amount_merchant_day_reconciliation", "layer": "mart", "built_model": None, "open_questions": 2,
         "open_flags": 0, "jira": None}
     v1 = cr.file_version(settings, D, rid, "intent", 1)["content"]
     assert v1.startswith("# Intent:")
@@ -403,6 +403,12 @@ def test_change_request_builds_on_the_existing_model(settings):
     from prism.core import modelling
     spec, status = modelling.load_model(settings, D, "card_transaction")
     assert status == "draft" and spec.owner  # fields the agent does not draft are kept
+    published, _ = modelling.load_model(settings, D, "card_transaction", prefer_draft=False)
+    assert spec.build.sql == published.build.sql  # the rule-based drafter never replaces working SQL
+    assert "SQL is kept as it is" in req["build"]["notice"]
+    tests = {t["name"]: t for t in req["build"]["report"]["tests"]}
+    assert tests["key_not_null"]["status"] == "passed"  # model tests show their result even with no line
+    assert tests["card_found"]["status"] in ("passed", "warned")
 
 
 def test_new_stage_api(client):
@@ -414,7 +420,11 @@ def test_new_stage_api(client):
         client.post(f"{base}/{rid}/flags/{f['id']}/resolve", json={"text": "ok"})
     client.post(f"{base}/{rid}/accept")  # spec -> plan
     client.post(f"{base}/{rid}/accept")  # plan -> build
+    rep = client.post(f"{base}/{rid}/report").json()
+    assert rep["stage"] == "build" and rep["build"]["report"]["tests"]
+    assert any(e["event"] == "report" for e in rep["timeline"])
     req = client.post(f"{base}/{rid}/accept").json()  # build -> verify
+    assert client.post(f"{base}/{rid}/report").status_code == 409
     assert req["stage"] == "verify"
     waiting = next(r for r in req["verify"]["results"] if r["status"] == "not_observed")
     ok = client.post(f"{base}/{rid}/checks/{waiting['id']}", json={"result": "passed", "note": "seen"}).json()
@@ -437,3 +447,86 @@ def test_a_request_parked_at_plan_before_this_slice_gets_its_plan(settings):
     assert req["files"]["plan"] and req["can_accept"]
     with pytest.raises(cr.RequestError, match="already has its file"):
         cr.draft_stage(settings, D, req["id"], "owner")
+
+
+# Build traceability: what changed, impact, tests ------------------------------------------------------------
+
+def _edit_card_transaction(settings):
+    from prism.core import modelling
+    spec, _ = modelling.load_model(settings, D, "card_transaction")
+    data = spec.model_dump(exclude_none=True)
+    data["build"]["sql"] = (data["build"]["sql"]
+                            .replace("  pan.issuer_country\n", "  pan.issuer_country,\n  txn.amount AS gross_amount\n")
+                            .replace("  txn.status,\n", "")
+                            .replace("ELSE txn.amount END", "ELSE txn.amount * 2 END"))
+    modelling.save_model(settings, D, data)
+    reader = {"domain": D, "model": "card_summary", "layer": "mart", "key": ["merchant_account"],
+              "inputs": [{"ref": "card_transaction", "alias": "ct", "kind": "model"}],
+              "build": {"mode": "sql", "sql": "SELECT merchant_account, count(*) AS n, max(status) AS last_status "
+                                              "FROM ct GROUP BY merchant_account"}}
+    modelling.save_model(settings, D, reader)
+
+
+def test_change_report_shows_diffs_rows_columns_impact_and_traced_tests(settings):
+    _edit_card_transaction(settings)
+    req = {"id": "REQ-9", "domain": D, "title": "Double the amount", "current": {}}
+    checks = [{"id": "A1", "text": "one row per transaction", "how": "test", "check": "key_unique"},
+              {"id": "A2", "text": "amounts are never null", "how": "sql",
+               "check": "SELECT * FROM output WHERE signed_amount IS NULL"},
+              {"id": "A3", "text": "no full card number", "how": "test", "check": "no_card_numbers"},
+              {"id": "A4", "text": "ready by 06:00", "how": "person", "check": "look at the schedule"}]
+    report = request_delivery.change_report(settings, req, "card_transaction", checks)
+    assert report["error"] is None and not report["new"]
+    assert any(line.startswith("-") and "txn.status" in line for line in report["sql_diff"])
+    assert report["columns"]["added"] == ["gross_amount"] and report["columns"]["removed"] == ["status"]
+    rows = report["rows"]
+    assert rows["compared"] and rows["added"] == 0 and rows["removed"] == 0
+    assert {"name": "signed_amount", "rows": rows["changed"]} in rows["changed_columns"] and rows["changed"] > 0
+    reader = next(d for d in report["impact"]["downstream"] if d["name"] == "card_summary")
+    assert reader["uses_removed"] == ["status"]
+    tests = {t["name"]: t for t in report["tests"]}
+    assert tests["key_unique"]["covers"] == ["A1"] and tests["key_unique"]["runs"] == "every Run locally"
+    assert tests["key_unique"]["status"] == "passed"
+    assert tests["no_card_numbers"]["kind"] == "request check" and tests["no_card_numbers"]["status"] == "passed"
+    assert tests["A4"]["kind"] == "person" and tests["A4"]["status"] == "not_observed"
+    md = request_delivery.build_markdown(settings, req, {"model": "card_transaction", "time": "t", "ok": True,
+                                                         "drafter": None, "report": report})
+    for heading in ("## What changed in the data", "## Impact", "## Tests for this build", "## SQL changes",
+                    "## Spec changes"):
+        assert heading in md
+    assert "card_summary" in md and "uses removed columns status" in md
+
+
+def test_plan_sql_checks_become_model_rules_that_run_on_every_local_run(settings):
+    req = {"id": "REQ-9"}
+    checks = [{"id": "A2", "text": "amounts are never null", "how": "sql",
+               "check": "SELECT * FROM output WHERE signed_amount IS NULL"},
+              {"id": "A3", "text": "two tables", "how": "sql", "check": "SELECT a.* FROM output a JOIN output b ON 1=1"}]
+    rules = request_delivery.request_rules(req, checks)
+    assert rules == [{"name": "req9_a2", "rule": "NOT (signed_amount IS NULL)", "status": "active",
+                      "description": "REQ-9 A2: amounts are never null"}]
+    spec = {"tests": {"generated": ["key_unique"], "business": [{"name": "req9_a1", "rule": "x"},
+                                                                 {"name": "kept", "rule": "y"}]}}
+    out = request_delivery._with_request_checks(spec, req, checks + [
+        {"id": "A5", "text": "rows", "how": "test", "check": "row_counts"}])
+    assert [r["name"] for r in out["tests"]["business"]] == ["kept", "req9_a2"]
+    assert out["tests"]["generated"] == ["key_unique", "row_counts"]
+
+
+def test_no_card_numbers_finds_a_full_card_number():
+    import pyarrow as pa
+    bad = pa.table({"pan_token": ["tok_1", "4111 1111 1111 1111"], "amount": [1, 2]})
+    assert request_delivery._check_no_card_numbers(bad)["status"] == "failed"
+    ok = pa.table({"pan_token": ["tok_1", "****1111"], "amount": [1, 2]})
+    assert request_delivery._check_no_card_numbers(ok)["status"] == "passed"
+
+
+def test_build_stage_carries_the_change_report(settings):
+    req = _to_plan(settings)
+    req = cr.accept(settings, D, req["id"], "owner")
+    assert req["stage"] == "build"
+    report = req["build"]["report"]
+    assert report["tests"] and report["after"]["rows"] > 0
+    assert any(t["covers"] for t in report["tests"])
+    assert "## Tests for this build" in req["current"]["build"]
+    assert [r["id"] for r in cr.list_requests(settings, D, model=req["build"]["model"])] == [req["id"]]

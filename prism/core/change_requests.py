@@ -231,25 +231,45 @@ def _plan_turn(settings: Settings, req: dict[str, Any], llm: llm_mod.LLMSettings
 def _build_turn(settings: Settings, req: dict[str, Any], llm: llm_mod.LLMSettings | None, note: str | None = None
                 ) -> None:
     _with_current(settings, req)
-    build = request_delivery.build_model(settings, _llm(settings, llm), req, note)
-    req["build"] = build
+    checks = _plan_checks(settings, req)
+    build = request_delivery.build_model(settings, _llm(settings, llm), req, note, checks)
     if not req.get("model"):
         req["built_model"] = build["model"]
+    _attach_report(settings, req, build, checks)
+    req["build"] = build
     _write_file(settings, req, "build", request_delivery.build_markdown(settings, req, build), "agent", "agent",
                 "rebuilt with the note" if note else "built from the accepted plan", build.get("drafter"))
     if build["ok"]:
+        report = build.get("report") or {}
+        results = report.get("checks") or []
+        counts = {k: sum(1 for r in results if r["status"] == k) for k in ("passed", "failed", "not_observed")}
         text = (f"I {'changed' if req.get('model') else 'drafted'} model {build['model']} and saved it as a draft. "
-                "Review it on the Models page if you like, then mark the build ready to verify it.")
+                f"build.md shows what changed, who reads the model and {len(report.get('tests') or [])} tests: "
+                f"{counts['passed']} pass, {counts['failed']} fail, {counts['not_observed']} wait for a person. "
+                "Mark the build ready to verify it.")
     else:
         text = f"The build needs attention: {build['error']}"
     _agent_says(req, text, build.get("drafter"), build.get("notice"))
 
 
-def _verify_turn(settings: Settings, req: dict[str, Any], actor: str = "agent", kind: str = "agent") -> None:
-    _with_current(settings, req)
+def _plan_checks(settings: Settings, req: dict[str, Any]) -> list[dict[str, Any]]:
+    """The Checks table of the accepted plan.md (a person's correction counts)."""
     accepted = (req.get("accepted") or {}).get("plan")
     plan = _read_file(settings, req, "plan", accepted["version"] if accepted else None) or ""
-    checks = request_delivery.parse_checks(plan)
+    return request_delivery.parse_checks(plan)
+
+
+def _attach_report(settings: Settings, req: dict[str, Any], build: dict[str, Any],
+                   checks: list[dict[str, Any]]) -> None:
+    try:
+        build["report"] = request_delivery.change_report(settings, req, build["model"], checks)
+    except Exception as exc:  # noqa: BLE001 - a missing draft is already the build's error
+        build["report"] = {"model": build["model"], "error": f"No change report: {exc}", "tests": []}
+
+
+def _verify_turn(settings: Settings, req: dict[str, Any], actor: str = "agent", kind: str = "agent") -> None:
+    _with_current(settings, req)
+    checks = _plan_checks(settings, req)
     result = request_delivery.verify(settings, req, checks, req.get("confirmed") or {})
     req["verify"] = result
     _write_file(settings, req, "test-record", request_delivery.test_record(req, result), actor, kind,
@@ -336,12 +356,13 @@ def list_requests(settings: Settings, domain: str, model: str | None = None) -> 
     out = []
     for path in sorted(root.glob("REQ-*/request.json")) if root.exists() else []:
         req = json.loads(path.read_text(encoding="utf-8"))
-        if model and req.get("model") != model:
+        if model and model not in (req.get("model"), req.get("built_model")):
             continue
         out.append({
             "id": req["id"], "title": req["title"], "stage": req["stage"], "stage_title": STAGE_TITLES[req["stage"]],
             "created": req["created"], "created_by": req["created_by"], "updated": req.get("updated"),
             "model": req.get("model"), "model_name": req.get("model_name"), "layer": req.get("layer"),
+            "built_model": req.get("built_model"),
             "open_questions": sum(1 for q in req["questions"] if not q.get("answer")),
             "open_flags": sum(1 for f in req["flags"] if not f.get("resolved_by")),
             "jira": next((s["ref"] for s in req["sources"] if s["kind"] == "jira"), None),
@@ -570,6 +591,7 @@ def _refresh_build(settings: Settings, req: dict[str, Any], who: str) -> None:
     if yaml_now != req["build"].get("yaml"):
         req["build"] = {**req["build"], "ok": True, "error": None, "yaml": yaml_now, "time": _now(), "drafter": None,
                         "notice": None}
+        _attach_report(settings, req, req["build"], _plan_checks(settings, req))
         _write_file(settings, req, "build", request_delivery.build_markdown(settings, req, req["build"]), who,
                     "person", "the model draft changed on the Models page")
 
@@ -638,6 +660,30 @@ def draft_stage(settings: Settings, domain: str, req_id: str, actor: str | None 
         if turn is None:
             raise RequestError(f"{STAGE_TITLES[stage]} has no agent draft")
         turn()
+        _save(settings, req)
+    return get_request(settings, domain, req_id)
+
+
+def refresh_report(settings: Settings, domain: str, req_id: str, actor: str | None = None) -> dict[str, Any]:
+    """Build: compare the model draft as it stands with the published model and run every test again, without
+    redrafting it (a person may have changed it on the Models page)."""
+    who = _actor(actor)
+    with _lock:
+        req = _load(settings, domain, req_id)
+        if req["stage"] != "build" or not req.get("build"):
+            raise RequestError("the change report belongs to the Build stage")
+        _with_current(settings, req)
+        model = req["build"]["model"]
+        try:
+            spec, _ = modelling.load_model(settings, domain, model)
+        except catalog.NotFound as exc:
+            raise RequestError(f"model {model} is gone; rebuild with a note") from exc
+        build = {**req["build"], "yaml": modelling.dump_model(spec)}
+        _attach_report(settings, req, build, _plan_checks(settings, req))
+        req["build"] = build
+        _event(req, who, "person", "report", "compared the draft with the published model and ran the tests")
+        _write_file(settings, req, "build", request_delivery.build_markdown(settings, req, build), "agent", "agent",
+                    "change report and tests", build.get("drafter"))
         _save(settings, req)
     return get_request(settings, domain, req_id)
 
