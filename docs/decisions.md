@@ -725,6 +725,13 @@ Revisit if: dense tables need their own column width settings, or the table list
 Why: the native datalist renders in the browser's own style, ignores the dark theme, opens narrower than the field and offset from it, and takes two lines per object, so a 1,460-object org reads as clutter; it also cannot show whether an object is already in PRISM or has a change event channel.
 Revisit if: other pickers (AWS profiles, regions, database tables) need the same control, then it becomes a general combobox component.
 
+## D128. Model inputs read the same rows on the Spark engine as on the local engine
+- An object input on Spark is its Spark datalake table when Spark has loaded it (current versions, or every version for `read: history`); before that, the object's rows in the local datalake, read the same way; before either engine has loaded it, its synthetic sample. The source is named in the run log ("from the local datalake (not loaded on Spark yet)").
+- The synthetic sample of an input carries the batch id and the load time (names from config) like datalake rows, on both engines, so model SQL that orders by the load time verifies before the object has data. Sample rows have batch id `synthetic` and one fixed load time.
+- An input's `filter` runs on Spark as well, through the same DuckDB to Spark SQL conversion as the model SQL (D66), with parameters bound by Spark.
+Why: a model verified on the local engine failed on Spark with an unresolved `load_timestamp`: the object had been loaded only by the local engine, so Spark fell back to the synthetic sample, which had only the business columns; Spark also ignored `read: history` and `filter`. Each engine keeps its own tables (D64), but a model's input rows should not depend on which engine loaded the object first.
+Revisit if: Spark runs should refuse inputs Spark has not loaded (then the local fallback becomes a setting), or LUMEN reads inputs from another catalog per environment (D94).
+
 ## Open
 - Where Spark runs: locally in-process (D64); Glue or EMR Serverless for AWS (D47). CLAUDE.md's engine line still names SDP; D63 and D64 chose our own runner on MERGE
 - LLM provider: config chooses (D29); `anthropic` with an API key, `bedrock` where only Bedrock is reachable
