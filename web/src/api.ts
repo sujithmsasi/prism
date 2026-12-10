@@ -1259,8 +1259,10 @@ export interface BundleFile {
   kind:
     | "spec"
     | "group_spec"
+    | "model_spec"
     | "job"
     | "group_job"
+    | "model_job"
     | "infra"
     | "lock"
     | "workflow"
@@ -1301,6 +1303,11 @@ export interface PublishPreview {
   /** Set for a run group's preview (D91), which has members instead of one object. */
   group?: string;
   members?: { object: string; system: string; version: number }[];
+  /** Set for a model's preview (D129): its layer, inputs as the job reads them, and an Athena phase if any. */
+  model?: string;
+  layer?: string;
+  inputs?: { alias: string; ref: string; kind: "object" | "model"; read: string; table: string }[];
+  phases?: { name: string; steps: string[] }[] | null;
   system: string | null;
   version: number;
   digest: string;
@@ -1595,6 +1602,7 @@ export interface GroupMemberOptions {
 
 const obj = (domain: string, name: string) => `/api/objects/${domain}/${name}`;
 const rg = (d: string, g: string) => `/api/domains/${d}/run-groups/${g}`;
+const md = (d: string, m: string) => `/api/domains/${d}/models/${m}`;
 const sys = (d: string, s: string) => `/api/domains/${d}/systems/${s}`;
 
 export const api = {
@@ -1933,6 +1941,24 @@ export const api = {
       body: JSON.stringify({ link: link || null }),
     }),
   groupDomainRepoStatus: (d: string, g: string) => request<DomainPublishStatus>(`${rg(d, g)}/domain-repo/status`),
+
+  // Model publish (D129): the runner (Glue or EMR Serverless) is picked at publish, never in the spec.
+  modelPublishPreview: (d: string, m: string, adapter?: string | null, link?: string | null) =>
+    request<PublishPreview>(`${md(d, m)}/domain-repo/preview${query({ adapter, link })}`),
+  modelPublishToDomainRepo: (d: string, m: string, adapter?: string | null, link?: string | null) =>
+    request<{ publish: DomainPublishRecord; status: DomainPublishStatus }>(`${md(d, m)}/domain-repo/publish`, {
+      method: "POST",
+      body: JSON.stringify({ adapter: adapter || null, link: link || null }),
+    }),
+  initializeModelDomainRepo: (d: string, m: string, link?: string | null) =>
+    request<{ commit: string; repo: string; branch: string }>(`${md(d, m)}/domain-repo/initialize`, {
+      method: "POST",
+      body: JSON.stringify({ link: link || null }),
+    }),
+  modelDomainRepoStatus: (d: string, m: string) => request<DomainPublishStatus>(`${md(d, m)}/domain-repo/status`),
+  modelLumenPin: (d: string, m: string) => request<LumenPin>(`${md(d, m)}/lumen-pin`),
+  saveModelLumenPin: (d: string, m: string, version: string | null) =>
+    request<LumenPin>(`${md(d, m)}/lumen-pin`, { method: "PUT", body: JSON.stringify({ version }) }),
 };
 
 // Assistant (D100) ------------------------------------------------------------------------------------------------

@@ -36,14 +36,16 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Input, NativeSelect } from "@/components/ui/input";
 import { formatTime } from "@/format";
 import { cn } from "@/lib/utils";
-import { useDomainRepoStatus, useGroupDomainRepoStatus } from "@/queries";
+import { useDomainRepoStatus, useGroupDomainRepoStatus, useModelDomainRepoStatus } from "@/queries";
 import { href } from "@/router";
 
 const KIND_LABEL: Record<BundleFile["kind"], string> = {
   spec: "Spec",
   group_spec: "Run group spec",
+  model_spec: "Model spec",
   job: "Job config",
   group_job: "Run group job config",
+  model_job: "Model job config",
   infra: "CloudFormation",
   lock: "prism.lock (LUMEN pin)",
   workflow: "Deploy workflow (starter)",
@@ -126,16 +128,24 @@ export function GroupDomainRepoPanel({ domain, group, publishable }: { domain: s
   return <RepoPanelView domain={domain} group={group} data={status.data} publishable={publishable} />;
 }
 
+/** The same panel for a model (D129): its spec, a model job config and a Glue job, or an EMR Serverless job run. */
+export function ModelDomainRepoPanel({ domain, model, publishable }: { domain: string; model: string; publishable: boolean }) {
+  const status = useModelDomainRepoStatus(domain, model);
+  return <RepoPanelView domain={domain} model={model} data={status.data} publishable={publishable} />;
+}
+
 function RepoPanelView({
   domain,
   object,
   group,
+  model,
   data,
   publishable = true,
 }: {
   domain: string;
   object?: string;
   group?: string;
+  model?: string;
   data: DomainPublishStatus | undefined;
   publishable?: boolean;
 }) {
@@ -154,7 +164,14 @@ function RepoPanelView({
             </CardTitle>
             <CardDescription>
               {data.configured ? (
-                group ? (
+                model ? (
+                  <>
+                    Publishing opens a pull request in <Mono className="text-xs">{data.repo}</Mono> with the model spec, a model job
+                    config pinned to a LUMEN release and, on Glue, its CloudFormation template. Pick the runner (Glue or EMR
+                    Serverless) when you publish.
+                    {!publishable && " Publish the model first: the domain repository gets the published version."}
+                  </>
+                ) : group ? (
                   <>
                     Publishing opens one pull request in <Mono className="text-xs">{data.repo}</Mono> with the group spec, a run group
                     job config pinned to a LUMEN release, one Glue job template for the whole group and every member's spec.
@@ -169,7 +186,7 @@ function RepoPanelView({
               ) : (
                 <>
                   {domain} links no GitHub repository yet.{" "}
-                  <a href={`${href.domain(domain)}?edit=1`}>Link one with Edit domain</a> to publish this {group ? "group's" : "object's"} job to
+                  <a href={`${href.domain(domain)}?edit=1`}>Link one with Edit domain</a> to publish this {group ? "group's" : model ? "model's" : "object's"} job to
                   AWS through a pull request.
                 </>
               )}
@@ -189,7 +206,7 @@ function RepoPanelView({
         </CardHeader>
         {data.configured && (
           <CardContent className={cn("text-sm", latest ? "pb-0" : "")}>
-            <LumenPinRow domain={domain} object={object} group={group} />
+            <LumenPinRow domain={domain} object={object} group={group} model={model} />
             {object && <JobStartRow domain={domain} object={object} />}
           </CardContent>
         )}
@@ -229,7 +246,7 @@ function RepoPanelView({
           </CardContent>
         )}
       </Card>
-      {open && <PublishDialog domain={domain} object={object} group={group} onClose={() => setOpen(false)} />}
+      {open && <PublishDialog domain={domain} object={object} group={group} model={model} onClose={() => setOpen(false)} />}
     </>
   );
 }
@@ -238,11 +255,13 @@ export function PublishDialog({
   domain,
   object,
   group,
+  model,
   onClose,
 }: {
   domain: string;
   object?: string;
   group?: string;
+  model?: string;
   onClose: () => void;
 }) {
   const qc = useQueryClient();
@@ -254,9 +273,13 @@ export function PublishDialog({
   const [initialized, setInitialized] = useState<string | null>(null);
   const [opened, setOpened] = useState<{ number: number; url: string | null } | null>(null);
   const preview = useQuery({
-    queryKey: ["domain-repo-preview", domain, object ?? `group:${group}`, adapter, link],
+    queryKey: ["domain-repo-preview", domain, model ? `model:${model}` : (object ?? `group:${group}`), adapter, link],
     queryFn: () =>
-      group ? api.groupPublishPreview(domain, group, link || null) : api.publishPreview(domain, object as string, adapter || null, link || null),
+      model
+        ? api.modelPublishPreview(domain, model, adapter || null, link || null)
+        : group
+          ? api.groupPublishPreview(domain, group, link || null)
+          : api.publishPreview(domain, object as string, adapter || null, link || null),
     staleTime: 0,
   });
 
@@ -273,10 +296,15 @@ export function PublishDialog({
     setBusy(true);
     setError(null);
     try {
-      const res = group
-        ? await api.groupPublishToDomainRepo(domain, group, link || null)
-        : await api.publishToDomainRepo(domain, object as string, adapter || null, link || null);
-      qc.setQueryData(group ? ["group-domain-repo-status", domain, group] : ["domain-repo-status", domain, object], res.status);
+      const res = model
+        ? await api.modelPublishToDomainRepo(domain, model, adapter || null, link || null)
+        : group
+          ? await api.groupPublishToDomainRepo(domain, group, link || null)
+          : await api.publishToDomainRepo(domain, object as string, adapter || null, link || null);
+      qc.setQueryData(
+        model ? ["model-domain-repo-status", domain, model] : group ? ["group-domain-repo-status", domain, group] : ["domain-repo-status", domain, object],
+        res.status,
+      );
       setOpened({ number: res.publish.number, url: res.publish.url });
     } catch (e) {
       setError(e);
@@ -290,9 +318,11 @@ export function PublishDialog({
     setBusy(true);
     setError(null);
     try {
-      const res = group
-        ? await api.initializeGroupDomainRepo(domain, group, link || null)
-        : await api.initializeDomainRepo(domain, object as string, link || null);
+      const res = model
+        ? await api.initializeModelDomainRepo(domain, model, link || null)
+        : group
+          ? await api.initializeGroupDomainRepo(domain, group, link || null)
+          : await api.initializeDomainRepo(domain, object as string, link || null);
       setInitialized(`${res.repo} now has a first commit on ${res.branch}.`);
       await preview.refetch();
     } catch (e) {
@@ -308,8 +338,8 @@ export function PublishDialog({
       <div className="relative flex max-h-[90vh] w-full max-w-5xl flex-col rounded-xl border bg-background shadow-2xl">
         <div className="flex items-center justify-between gap-3 border-b px-5 py-3">
           <div className="flex items-center gap-2 text-base font-semibold">
-            <CloudUpload className="size-4 text-primary" /> Publish to domain repo · {group ? "run group " : ""}
-            <Mono>{group ?? object}</Mono>
+            <CloudUpload className="size-4 text-primary" /> Publish to domain repo · {group ? "run group " : model ? "model " : ""}
+            <Mono>{model ?? group ?? object}</Mono>
           </div>
           <Button size="icon" variant="ghost" onClick={onClose} aria-label="Close">
             <X />
@@ -337,7 +367,9 @@ export function PublishDialog({
                       <option value="">
                         {p.system
                           ? `For ${p.system}: ${p.links.find((l) => l.systems.includes(p.system as string))?.repo ?? `${p.links.find((l) => l.default)?.repo} (default)`}`
-                          : `For the members: ${p.repo.repo}`}
+                          : model
+                            ? `The domain's link: ${p.repo.repo}`
+                            : `For the members: ${p.repo.repo}`}
                       </option>
                       {p.links.map((l) => (
                         <option key={l.name} value={l.name}>
@@ -355,13 +387,13 @@ export function PublishDialog({
                 <Fact label="New branch">
                   <Mono className="text-xs">{p.branch}</Mono>
                 </Fact>
-                <Fact label={group ? "Run group spec" : "Spec"}>
+                <Fact label={group ? "Run group spec" : model ? `Model spec (${p.layer})` : "Spec"}>
                   version {p.version} · <Mono className="text-xs">{p.digest.slice(0, 19)}…</Mono>
                 </Fact>
                 <Fact label="LUMEN release">
                   <Mono className="text-xs">{p.lumen_version}</Mono>{" "}
                   {p.lumen_source === "job"
-                    ? `(this ${group ? "group's" : "job's"} own pin; the domain's default is ${p.lumen_default})`
+                    ? `(this ${group ? "group's" : model ? "model's" : "job's"} own pin; the domain's default is ${p.lumen_default})`
                     : "(the domain's default, set on the repository link)"}
                   {group && <div className="mt-1 text-xs text-muted-foreground">Every member runs on it inside the group's job.</div>}
                 </Fact>
@@ -376,15 +408,34 @@ export function PublishDialog({
                     </div>
                   </Fact>
                 )}
-                <Fact label="Engine">
+                {p.inputs && (
+                  <Fact label={`Inputs (${p.inputs.length})`}>
+                    <div className="flex flex-wrap gap-1">
+                      {p.inputs.map((i) => (
+                        <span key={i.alias} title={`${i.kind} ${i.ref}, read ${i.read}`}>
+                          <Mono className="rounded bg-muted px-1.5 py-0.5 text-xs">
+                            {i.alias}: {i.table}
+                          </Mono>
+                        </span>
+                      ))}
+                    </div>
+                  </Fact>
+                )}
+                {p.phases && p.phases.length > 1 && (
+                  <Fact label="Phases">
+                    Athena: <Mono className="text-xs">{p.phases[0].steps.join(", ")}</Mono>, then Spark:{" "}
+                    <Mono className="text-xs">{p.phases[1].steps.join(", ") || "none"}</Mono>
+                  </Fact>
+                )}
+                <Fact label={model ? "Runner" : "Engine"}>
                   <NativeSelect
-                    aria-label="Engine"
-                    className="w-64"
+                    aria-label={model ? "Runner" : "Engine"}
+                    className={model ? "w-full max-w-md" : "w-64"}
                     value={adapter}
                     onChange={(e) => setAdapter(e.target.value)}
                     disabled={busy || !!opened}
                   >
-                    <option value="">Auto (routing rules)</option>
+                    <option value="">{model ? "Default (Glue, or the runner in the repository)" : "Auto (routing rules)"}</option>
                     {p.adapters.map((a) => (
                       <option key={a.value} value={a.value}>
                         {a.label}
@@ -394,7 +445,11 @@ export function PublishDialog({
                   </NativeSelect>
                   <div className="mt-1 text-xs text-muted-foreground">{p.reason}</div>
                 </Fact>
-                <Fact label="Infrastructure">CloudFormation, buckets and roles passed in as parameters</Fact>
+                <Fact label="Infrastructure">
+                  {p.adapter === "emr_serverless_spark" && model
+                    ? "No stack: lumen-launch starts a job run on the domain's EMR Serverless application"
+                    : "CloudFormation, buckets and roles passed in as parameters"}
+                </Fact>
               </dl>
 
               {p.warnings.map((w) => (
@@ -402,7 +457,7 @@ export function PublishDialog({
                   key={w}
                   tone="warn"
                   icon={p.publishable ? <AlertTriangle /> : <XCircle />}
-                  title={group || p.publishable ? "Check before publishing" : "Cannot publish with this engine"}
+                  title={group || model || p.publishable ? "Check before publishing" : "Cannot publish with this engine"}
                 >
                   {w}
                 </Callout>
@@ -438,7 +493,7 @@ export function PublishDialog({
               )}
               {p.up_to_date && (
                 <Callout tone="good" icon={<CheckCircle2 />} title="Already up to date">
-                  {p.repo.repo} already has version {p.version} of this {group ? "run group" : "object"} with the same job config and template.
+                  {p.repo.repo} already has version {p.version} of this {group ? "run group" : model ? "model" : "object"} with the same job config and template.
                 </Callout>
               )}
               {opened && (
@@ -613,12 +668,13 @@ export function lumenPinText(pin: LumenPin, group: boolean): string {
 }
 
 /** The release one job runs on, and a picker to pin it to another release or follow the domain's default (D96). */
-export function LumenPinRow({ domain, object, group }: { domain: string; object?: string; group?: string }) {
+export function LumenPinRow({ domain, object, group, model }: { domain: string; object?: string; group?: string; model?: string }) {
   const qc = useQueryClient();
-  const key = ["lumen-pin", domain, object ?? `group:${group}`];
+  const key = ["lumen-pin", domain, model ? `model:${model}` : (object ?? `group:${group}`)];
   const pin = useQuery({
     queryKey: key,
-    queryFn: () => (group ? api.groupLumenPin(domain, group) : api.objectLumenPin(domain, object as string)),
+    queryFn: () =>
+      model ? api.modelLumenPin(domain, model) : group ? api.groupLumenPin(domain, group) : api.objectLumenPin(domain, object as string),
   });
   const [editing, setEditing] = useState(false);
   const [choice, setChoice] = useState("");
@@ -639,7 +695,11 @@ export function LumenPinRow({ domain, object, group }: { domain: string; object?
     setBusy(true);
     setError(null);
     try {
-      const res = group ? await api.saveGroupLumenPin(domain, group, version) : await api.saveObjectLumenPin(domain, object as string, version);
+      const res = model
+        ? await api.saveModelLumenPin(domain, model, version)
+        : group
+          ? await api.saveGroupLumenPin(domain, group, version)
+          : await api.saveObjectLumenPin(domain, object as string, version);
       qc.setQueryData(key, res);
       await qc.invalidateQueries({ queryKey: ["domain-repo-preview", domain] });
       setEditing(false);
