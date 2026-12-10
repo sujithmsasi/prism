@@ -725,6 +725,12 @@ Revisit if: dense tables need their own column width settings, or the table list
 Why: the native datalist renders in the browser's own style, ignores the dark theme, opens narrower than the field and offset from it, and takes two lines per object, so a 1,460-object org reads as clutter; it also cannot show whether an object is already in PRISM or has a change event channel.
 Revisit if: other pickers (AWS profiles, regions, database tables) need the same control, then it becomes a general combobox component.
 
+## D128. Grid columns shrink to the page, and wide tables scroll inside their own box
+- Every `.grid` gets `grid-template-columns: minmax(0, 1fr)` by default (base layer; `grid-cols-*` utilities still win), and every `fr` track in an arbitrary `grid-cols-[…]` is written `minmax(0, …fr)`. A guard test (`web/src/layout.test.ts`) keeps both. The shared data table caps itself at the width it is given and scrolls. Card headers and a few toolbar rows wrap instead of running past the edge.
+- Query data lays out the table list beside the editor by the room its page has (a CSS container query on the page), not the window width, so it stacks when Ask PRISM is open on a smaller screen. The app's main area is not a size container: that would turn it into the containing block of the fixed-position dialogs rendered inside pages.
+Why: a grid with no column template, or a bare `1fr` track, is at least as wide as its widest content; a 116-column step preview made the model Steps tab, its form fields and the preview several thousand pixels wide in both page widths (D126), and the object Spec tab spilled below 1536px the same way.
+Revisit if: a page needs a grid track sized to its content on purpose (use `auto` or `max-content` there explicitly).
+
 ## Open
 - Where Spark runs: locally in-process (D64); Glue or EMR Serverless for AWS (D47). CLAUDE.md's engine line still names SDP; D63 and D64 chose our own runner on MERGE
 - LLM provider: config chooses (D29); `anthropic` with an API key, `bedrock` where only Bedrock is reachable
