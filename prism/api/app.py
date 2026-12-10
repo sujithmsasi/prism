@@ -8,7 +8,7 @@ import time
 from contextlib import asynccontextmanager
 from datetime import date
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.exception_handlers import http_exception_handler
@@ -216,6 +216,8 @@ class SalesforceConnection(BaseModel):
 class SalesforceObjectRef(BaseModel):
     name: str
     api: str = "bulk_api"  # bulk_api | rest_api | appflow | pubsub_api
+    object: str | None = None  # the PRISM object name; blank derives it from the Salesforce name
+    extract: Literal["incremental", "full"] | None = None  # full: the whole object every run
 
 
 class SalesforceImport(BaseModel):

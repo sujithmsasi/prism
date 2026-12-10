@@ -649,6 +649,15 @@ def draft_from_describe(describe: dict[str, Any], *, domain: str, system: str, o
     }
 
 
+def full_every_run(data: dict[str, Any]) -> None:
+    """Make a drafted spec read the whole object on every run instead of a full first pull, then changes only."""
+    data["source"]["extract"] = "full"
+    data["source"]["watermark_column"] = None
+    data["load_mode"] = "full_file"
+    data["tags"] = sorted(set(data.get("tags") or []) | {"full_load"})
+    data.pop("datalake", None)
+
+
 def _object_name(sobject: str, taken: set[str]) -> str:
     stem = column_name(sobject)
     if stem not in taken:
@@ -713,7 +722,14 @@ def import_objects(settings: Settings, domain: str, system: str, objects: list[d
                 entry.update(status="error", message=f"{name} has no change event channel; import it with the "
                                                      "Bulk API")
                 continue
-            obj = _object_name(name, taken)
+            wanted_obj = str(item.get("object") or "").strip()  # the New object wizard names it (D124)
+            if wanted_obj and not re.fullmatch(r"[a-z][a-z0-9_]*", wanted_obj):
+                entry.update(status="error", message=f"{wanted_obj}: use a snake_case object name")
+                continue
+            if wanted_obj and wanted_obj in taken:
+                entry.update(status="error", message=f"{wanted_obj} is already used in {domain}")
+                continue
+            obj = wanted_obj or _object_name(name, taken)
             taken.add(obj)
             try:
                 data = draft_from_describe(s.describe(name), domain=domain, system=system, obj=obj,
@@ -722,6 +738,8 @@ def import_objects(settings: Settings, domain: str, system: str, objects: list[d
             except SalesforceSourceError as exc:
                 entry.update(status="error", message=str(exc))
                 continue
+            if item.get("extract") == "full" and api != "pubsub_api":
+                full_every_run(data)
             draft = lifecycle.create_draft(settings, domain, obj, data, None, source="salesforce_import",
                                            extra={"drafter": "rules", "ai": None})
             entry.update(status="drafted", object=obj, draft_id=draft["id"],

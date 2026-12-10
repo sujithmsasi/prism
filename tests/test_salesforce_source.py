@@ -11,8 +11,8 @@ from prism.api.app import create_app
 from prism.connectors.salesforce import Credentials, SalesforceAuthError, SalesforceSession, forget_tokens
 from prism.connectors.salesforce import auth as sf_auth
 from prism.connectors.salesforce.mock_org import MockOrg
-from prism.core import catalog, domains as domain_ops, job_bundle, local_systems, salesforce_source, secret_store, \
-    source_types
+from prism.core import catalog, domains as domain_ops, job_bundle, lifecycle, local_systems, salesforce_source, \
+    secret_store, source_types
 from prism.core.spec import SalesforceSource
 
 D = "finance_accounting"
@@ -380,3 +380,27 @@ def test_api_connection_list_and_import(settings, tmp_path):
     assert imported["results"][0]["object"] == "contact"
     assert client.post(f"{base}/import", json={"objects": []}).status_code == 422
     assert client.get(f"/api/domains/{D}/systems/aps/salesforce/connection").status_code == 422
+
+
+# The New object wizard drafts one object from its describe (D124) ---------------------------------------------
+
+def test_wizard_import_takes_the_object_name_and_full_every_run(crm):
+    out = salesforce_source.import_objects(crm, D, "crm", [
+        {"name": "Account", "api": "rest_api", "object": "crm_accounts", "extract": "full"}])
+    r = out["results"][0]
+    assert r["status"] == "drafted" and r["object"] == "crm_accounts"
+    spec = lifecycle.get_draft(crm, r["draft_id"])["spec"]
+    assert spec["source"]["extract"] == "full" and spec["source"].get("watermark_column") is None
+    assert spec["load_mode"] == "full_file" and spec.get("datalake", {}).get("effective_date") != "column"
+
+
+def test_wizard_import_defaults_to_a_full_first_pull_then_incremental(crm):
+    r = salesforce_source.import_objects(crm, D, "crm", [{"name": "Account", "api": "bulk_api", "object": "acct"}])["results"][0]
+    spec = lifecycle.get_draft(crm, r["draft_id"])["spec"]
+    assert spec["source"]["extract"] == "incremental" and spec["source"]["watermark_column"] == "system_modstamp"
+
+
+@pytest.mark.parametrize("name,message", [("Bad Name", "snake_case"), ("adyen_settlement_detail", "already used")])
+def test_wizard_import_refuses_a_bad_or_taken_object_name(crm, name, message):
+    r = salesforce_source.import_objects(crm, D, "crm", [{"name": "Account", "object": name}])["results"][0]
+    assert r["status"] == "error" and message in r["message"]
