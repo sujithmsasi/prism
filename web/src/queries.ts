@@ -82,6 +82,14 @@ export const useGroupDomainRepoStatus = (d: string, g: string) =>
     refetchInterval: (q) => (q.state.data?.latest?.state === "open" ? 30_000 : false),
   });
 
+export const useModelDomainRepoStatus = (d: string, m: string, enabled = true) =>
+  useQuery({
+    queryKey: ["model-domain-repo-status", d, m],
+    queryFn: () => api.modelDomainRepoStatus(d, m),
+    enabled,
+    refetchInterval: (q) => (q.state.data?.latest?.state === "open" ? 30_000 : false),
+  });
+
 function useInvalidateAll() {
   const qc = useQueryClient();
   return () => qc.invalidateQueries({ predicate: (q) => q.queryKey[0] !== "samples" });
