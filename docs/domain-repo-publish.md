@@ -248,6 +248,34 @@ Try the jdbc connector against a real database server first: `python -m data.syn
 - **Shared spec files (D92)**: a member's spec file is named by digest in its group's job config and, when it has one, its own job config. Publishing the object updates the group job configs in the repository that list it (only that member's version and digest change); publishing the group renders the members' own job configs and templates again on the engine they already use. Both land in the same pull request, so `member_specs` and `spec_digest` stay green and LUMEN never meets a stale digest.
 - **Running it**: the group's members leave their own schedules while they are in the group (D80). How LUMEN runs a group, and the group run record it writes, are in the LUMEN handoff brief.
 
+## Models (D129)
+
+A published base or master model (D50, D115) is one job of its own, published from the model page (Review and
+publish step, **Domain repository** panel), the same way as an object:
+
+- **Files**: the model spec at `prism/specs/_models/<model>.yaml`, a `prism-model/v1` job config at
+  `prism/generated/jobs/_models/<model>.json`, and on Glue one Glue job template at
+  `prism/generated/cloudformation/_models/<model>.yaml`, plus `prism.lock`, the checks and the deploy files. Branch
+  `prism/<domain>/models/<model>-v<N>`. Each model publish in PRISM is a new version (`spec_version` + 1).
+- **Repository**: the link picked in the dialog, else the domain's default link, else the one link the model's
+  input objects go to.
+- **Runner** (a runtime setting, never in the spec, D103): `glue_spark` (default) or `emr_serverless_spark`.
+  EMR Serverless creates no stack: `lumen-launch` starts a job run on the domain's application (`EmrApplicationId`,
+  `EmrJobRoleArn`, owned by shared infrastructure), and the deploy files upload the job config and skip it. With no
+  runner picked, a model already in the repository keeps the runner its job config names.
+- **Athena steps**: steps with `compute: athena` become an Athena phase before the Spark phase (`phases` in the job
+  config, D103). The workgroup and scratch database parameters (`AthenaWorkGroup`, `ScratchDatabase`, `ScratchUri`)
+  are named but not yet in the shared stack parameters; the preview says so.
+- **Job config**: the spec by path and digest, LUMEN release and runner, the target table and key, each input with
+  the table LUMEN reads (`datalake.<table>` for objects, `<layer>.<model>` for models) and how (`current`, `history`,
+  `changes`), the build mode and step types, the declared load (or `rebuild`), parameters, the capability ids the
+  model needs (`requires`, for D90's gate), audit column names and resources.
+- **LUMEN release**: the domain's default, or the model's own pin (**LUMEN release**, Change), kept in
+  `warehouse/_prism/lumen_pins/<domain>.json` under `models` and in `prism.lock` (D96). The preview warns until
+  `runtime.model_runner_since` in `config.yaml` names the first LUMEN release with the model runner.
+- **Checks**: `prism_check.py` checks a model's spec digest, LUMEN pin and template (not applicable on EMR
+  Serverless). The preview lists input objects not yet published to the same repository.
+
 ## What PRISM expects from LUMEN
 
 To hand to the LUMEN project. These names are the contract; changing one is a new major version of `prism-job/v1`.
