@@ -641,6 +641,8 @@ def keep_lumen_consistent(gh, repo: DomainRepo, tree: dict[str, str], bundle,
             continue
         contract = job.get("contract")
         job["lumen"] = {**(job.get("lumen") or {}), "version": want}
+        if isinstance(job.get("resources"), dict):  # the link's current Glue version and workers (D135)
+            job["resources"] = job_bundle.glue_resources(job["resources"], repo)
         try:
             template_path = job["deploy"].get("template")  # none for an EMR Serverless model (D129)
             if contract != job_bundle.MODEL_CONTRACT or template_path:
