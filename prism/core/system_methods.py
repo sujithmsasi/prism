@@ -14,6 +14,7 @@ A method is added to a system from the UI where the system is kept:
 
 from __future__ import annotations
 
+import re
 from collections import Counter
 from typing import Any
 
@@ -78,6 +79,94 @@ def add_method(settings: Settings, domain: str, system: str, connector: str,
             systems.append(s)
         raw["source_systems"] = systems
         path.write_text(yaml.safe_dump(raw, sort_keys=False), encoding="utf-8", newline="\n")
+    after = next(s for s in catalog.load_domain(settings, domain).source_systems if s.name == system)
+    return after.model_dump(mode="json", exclude_none=True)
+
+
+def _replace_method(settings: Settings, domain: str, system: str, method: SystemMethod) -> None:
+    """Write a changed method back wherever the system lives: a local system, a local domain's file, or this
+    workspace's overrides of a repo system."""
+    from prism.core import catalog, domain_store, local_overrides, local_systems
+
+    match = next((s for s in catalog.load_domain(settings, domain).source_systems if s.name == system), None)
+    if match is None:
+        raise catalog.NotFound(f"source system {domain}.{system} not found")
+    methods = [method if m.connector == method.connector else m for m in match.methods]
+    where = _where(settings, domain, system)
+    if where == "local_system":
+        local_systems.add(settings, domain, match.model_copy(update={"methods": methods}))
+    elif where == "seeded":
+        local_overrides.add_method(settings, domain, system, method.model_dump(mode="json", exclude_none=True))
+    else:
+        path = domain_store.local_domain_files(settings)[domain]
+        raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        systems = []
+        for s in raw.get("source_systems") or []:
+            if s.get("name") == system:
+                current = SourceSystem.model_validate(s)
+                s = current.model_copy(update={"methods": [method if m.connector == method.connector else m
+                                                           for m in current.methods]}).model_dump(
+                    mode="json", exclude_none=True)
+            systems.append(s)
+        raw["source_systems"] = systems
+        path.write_text(yaml.safe_dump(raw, sort_keys=False), encoding="utf-8", newline="\n")
+
+
+def add_connection(settings: Settings, domain: str, system: str, name: str, description: str | None = None
+                   ) -> dict[str, Any]:
+    """Add a named Salesforce connection to the system (D124), with its own secret name
+    PRISM_<SYSTEM>_<NAME>_URL. Returns the system."""
+    from prism.core import catalog
+    from prism.core.spec import NamedConnection
+
+    match = next((s for s in catalog.load_domain(settings, domain).source_systems if s.name == system), None)
+    if match is None:
+        raise catalog.NotFound(f"source system {domain}.{system} not found")
+    method = match.method("salesforce")
+    if method is None:
+        raise MethodError(f"{system} has no Salesforce method")
+    stem = "PRISM_" + re.sub(r"[^A-Z0-9]+", "_", f"{system}_{name}".upper()).strip("_")
+    taken = {method.connection_ref, *(c.connection_ref for c in method.connections or [])}
+    ref, n = f"{stem}_URL", 2
+    while ref in taken:
+        ref, n = f"{stem}_{n}_URL", n + 1
+    try:
+        named = NamedConnection(name=name, connection_ref=ref, description=description or None)
+        updated = SystemMethod.model_validate({**method.model_dump(), "connections": [
+            *(c.model_dump() for c in method.connections or []), named.model_dump()]})
+    except ValueError as exc:
+        errors = getattr(exc, "errors", None)
+        message = errors()[0]["msg"].removeprefix("Value error, ") if callable(errors) else str(exc)
+        raise MethodError(message) from exc
+    _replace_method(settings, domain, system, updated)
+    after = next(s for s in catalog.load_domain(settings, domain).source_systems if s.name == system)
+    return after.model_dump(mode="json", exclude_none=True)
+
+
+def remove_connection(settings: Settings, domain: str, system: str, name: str) -> dict[str, Any]:
+    """Remove a named Salesforce connection that no object or draft uses, and forget its saved secret."""
+    from prism.core import catalog, lifecycle, secret_store
+    from prism.core.spec_io import load_object_spec
+
+    match = next((s for s in catalog.load_domain(settings, domain).source_systems if s.name == system), None)
+    if match is None:
+        raise catalog.NotFound(f"source system {domain}.{system} not found")
+    method = match.method("salesforce")
+    named = next((c for c in ((method.connections or []) if method else []) if c.name == name), None)
+    if named is None:
+        raise MethodError(f"{system} has no Salesforce connection named {name}")
+    users = [o for o, path in catalog._object_paths(settings, domain).items()
+             if (src := load_object_spec(path).source).connector == "salesforce" and src.system == system
+             and getattr(src, "connection", None) == name]
+    users += [d["object"] for d in lifecycle.list_drafts(settings, domain, open_only=True)
+              if ((d.get("spec") or {}).get("source") or {}).get("connection") == name
+              and ((d.get("spec") or {}).get("source") or {}).get("system") == system]
+    if users:
+        raise MethodError(f"{', '.join(sorted(set(users)))} read through {name}; move them to another connection "
+                          "first")
+    updated = method.model_copy(update={"connections": [c for c in method.connections or [] if c.name != name]})
+    _replace_method(settings, domain, system, updated)
+    secret_store.put(settings, named.connection_ref, None)
     after = next(s for s in catalog.load_domain(settings, domain).source_systems if s.name == system)
     return after.model_dump(mode="json", exclude_none=True)
 

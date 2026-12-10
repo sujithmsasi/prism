@@ -55,14 +55,40 @@ class SalesforceSourceError(ValueError):
 
 # Systems and connections ----------------------------------------------------------------------------------
 
-def salesforce_system(settings: Settings, domain: str, system: str) -> SourceSystem:
+def salesforce_system(settings: Settings, domain: str, system: str, connection: str | None = None) -> SourceSystem:
+    """The system, with a named connection (D124) standing in for the method's default connection_ref, so every
+    function below reads and writes that connection's secret."""
     spec = catalog.load_domain(settings, domain)
     match = next((s for s in spec.source_systems if s.name == system), None)
     if match is None:
         raise catalog.NotFound(f"source system {domain}.{system} not found")
-    if not match.method("salesforce"):
+    method = match.method("salesforce")
+    if not method:
         raise SalesforceSourceError(f"{system} has no Salesforce method; add Salesforce to the system first")
+    if connection and connection != "default":
+        named = next((c for c in method.connections or [] if c.name == connection), None)
+        if named is None:
+            raise SalesforceSourceError(f"{system} has no Salesforce connection named {connection}; add it on the "
+                                        "Connection and objects tab")
+        methods = [m.model_copy(update={"connection_ref": named.connection_ref, "connections": []})
+                   if m.connector == "salesforce" else m for m in match.methods]
+        match = match.model_copy(update={"methods": methods})
     return match
+
+
+def connections(settings: Settings, domain: str, system: str) -> list[dict[str, Any]]:
+    """The system's Salesforce connections: default first, then the named ones, each with whether it is signed in."""
+    base = salesforce_system(settings, domain, system)
+    method = base.method("salesforce")
+    out = []
+    for name, ref, description in [("default", method.connection_ref, None),
+                                   *((c.name, c.connection_ref, c.description) for c in method.connections or [])]:
+        try:
+            configured = bool(read_secret(settings, ref)[0])
+        except SalesforceSourceError:
+            configured = False
+        out.append({"name": name, "connection_ref": ref, "description": description, "configured": configured})
+    return out
 
 
 def _ref(system: SourceSystem) -> str:
@@ -147,8 +173,9 @@ def _warning(creds: Credentials | None) -> str | None:
     return None
 
 
-def connection_view(settings: Settings, domain: str, system: str) -> dict[str, Any]:
-    sys = salesforce_system(settings, domain, system)
+def connection_view(settings: Settings, domain: str, system: str, *,
+                    connection: str | None = None) -> dict[str, Any]:
+    sys = salesforce_system(settings, domain, system, connection)
     creds: Credentials | None = None
     error = None
     try:
@@ -211,16 +238,17 @@ def resolve_credentials(saved: Credentials | None, details: dict[str, Any], defa
     return new
 
 
-def save_connection(settings: Settings, domain: str, system: str, details: dict[str, Any] | None) -> dict[str, Any]:
+def save_connection(settings: Settings, domain: str, system: str, details: dict[str, Any] | None, *,
+                    connection: str | None = None) -> dict[str, Any]:
     """Keep the connection JSON, encrypted in PRISM's store, under the method's connection_ref (D111). Nothing
     given clears it."""
-    sys = salesforce_system(settings, domain, system)
+    sys = salesforce_system(settings, domain, system, connection)
     if not details:
         write_secret(settings, _ref(sys), None)
-        return connection_view(settings, domain, system)
+        return connection_view(settings, domain, system, connection=connection)
     creds = resolve_credentials(saved_credentials(settings, sys), details, oauth_config(settings)["client_id"])
     _store(settings, sys, creds)
-    return connection_view(settings, domain, system)
+    return connection_view(settings, domain, system, connection=connection)
 
 
 def _store(settings: Settings, sys: SourceSystem, creds: Credentials) -> None:
@@ -231,11 +259,12 @@ def _store(settings: Settings, sys: SourceSystem, creds: Credentials) -> None:
     write_secret(settings, _ref(sys), creds.to_json())
 
 
-def use_demo_org(settings: Settings, domain: str, system: str) -> dict[str, Any]:
+def use_demo_org(settings: Settings, domain: str, system: str, *, connection: str | None = None) -> dict[str, Any]:
     """Point the system at the built-in demo org (no network), signing in with client credentials."""
     return save_connection(settings, domain, system, {"flow": "client_credentials", "instance_url": DEMO_HOST,
                                                       "client_id": "demo-consumer-key",
-                                                      "client_secret": "demo-consumer-secret"})
+                                                      "client_secret": "demo-consumer-secret"},
+                           connection=connection)
 
 
 def _signed_in_with(creds: Credentials) -> str:
@@ -257,9 +286,9 @@ def _test(settings: Settings, creds: Credentials, system: SourceSystem | None = 
 
 
 def test_connection(settings: Settings, domain: str, system: str,
-                    details: dict[str, Any] | None = None) -> dict[str, Any]:
+                    details: dict[str, Any] | None = None, *, connection: str | None = None) -> dict[str, Any]:
     """Sign in with the saved connection, or with unsaved form values, and count the queryable objects."""
-    sys = salesforce_system(settings, domain, system)
+    sys = salesforce_system(settings, domain, system, connection)
     try:
         creds = (resolve_credentials(saved_credentials(settings, sys), details, oauth_config(settings)["client_id"])
                  if details else _require(settings, sys))
@@ -307,10 +336,11 @@ def redirect_uri(settings: Settings, base_url: str) -> str:
     return urllib.parse.urlunsplit(parsed).rstrip("/") + CALLBACK_PATH
 
 
-def sign_in_setup(settings: Settings, domain: str, system: str, base_url: str) -> dict[str, Any]:
+def sign_in_setup(settings: Settings, domain: str, system: str, base_url: str, *,
+                  connection: str | None = None) -> dict[str, Any]:
     """What the form shows next to Sign in with Salesforce: whether a consumer key is configured and the exact
     callback URL to put on the external client app."""
-    salesforce_system(settings, domain, system)
+    salesforce_system(settings, domain, system, connection)
     cfg = oauth_config(settings)
     callback = redirect_uri(settings, base_url)
     parsed = urllib.parse.urlsplit(callback)
@@ -332,12 +362,12 @@ def _expire_sign_ins(now: float) -> None:
 
 
 def start_sign_in(settings: Settings, domain: str, system: str, instance_url: str, base_url: str,
-                  client_id: str = "", client_secret: str = "") -> dict[str, Any]:
+                  client_id: str = "", client_secret: str = "", *, connection: str | None = None) -> dict[str, Any]:
     """Start the web server flow: a state and a PKCE pair kept here, and the org's login URL for the window.
 
     client_id / client_secret from the form's Advanced section win over config; another app's key never goes out
     with the configured app's secret."""
-    salesforce_system(settings, domain, system)
+    salesforce_system(settings, domain, system, connection)
     cfg = oauth_config(settings)
     client_id, client_secret = client_id.strip(), client_secret.strip()
     if not client_id or client_id == cfg["client_id"]:
@@ -366,7 +396,7 @@ def start_sign_in(settings: Settings, domain: str, system: str, instance_url: st
     now = time.time()
     with _sign_ins_lock:
         _expire_sign_ins(now)
-        _sign_ins[state] = {"domain": domain, "system": system, "instance_url": instance_url,
+        _sign_ins[state] = {"domain": domain, "system": system, "connection": connection, "instance_url": instance_url,
                             "client_id": client_id, "client_secret": client_secret, "redirect_uri": callback,
                             "verifier": verifier, "created": now, "status": "pending", "message": None,
                             "username": None}
@@ -422,7 +452,7 @@ def finish_sign_in(settings: Settings, state: str, code: str = "", error: str = 
             details["instance_url"] = DEMO_HOST
         # Only what this sign-in returned: nothing carries over from an earlier connection (an old app's secret
         # would make every refresh fail).
-        sys = salesforce_system(settings, pending["domain"], pending["system"])
+        sys = salesforce_system(settings, pending["domain"], pending["system"], pending.get("connection"))
         _store(settings, sys, resolve_credentials(None, details))
         result = {"status": "done", "username": got["username"] or None,
                   "message": f"Signed in{' as ' + got['username'] if got['username'] else ''}; the refresh token "
@@ -466,29 +496,34 @@ def change_event_name(sobject: str) -> str:
     return f"{sobject[:-3]}__ChangeEvent" if sobject.endswith("__c") else f"{sobject}ChangeEvent"
 
 
-def _imported(settings: Settings, domain: str, system: str) -> tuple[dict[str, str], dict[str, dict]]:
-    """sObject (lowercase) -> object name for published objects, and -> open draft for new objects."""
+def _imported(settings: Settings, domain: str, system: str,
+              connection: str | None = None) -> tuple[dict[str, str], dict[str, dict]]:
+    """sObject (lowercase) -> object name for published objects, and -> open draft for new objects, among the
+    objects that read through this connection (D124: two orgs can both have an Account)."""
+    want = None if connection in (None, "default") else connection
     from prism.core.spec_io import load_object_spec
 
     objects: dict[str, str] = {}
     for name, path in catalog._object_paths(settings, domain).items():
         src = load_object_spec(path).source
-        if src.connector == "salesforce" and src.system == system:
+        if src.connector == "salesforce" and src.system == system and src.connection == want:
             objects[src.sobject.lower()] = name
     drafts: dict[str, dict] = {}
     for d in lifecycle.list_drafts(settings, domain, open_only=True):
         src = (d.get("spec") or {}).get("source") or {}
-        if src.get("connector") == "salesforce" and src.get("system") == system and d["object"] not in objects.values():
+        if (src.get("connector") == "salesforce" and src.get("system") == system
+                and (src.get("connection") or None) in ({None, "default"} if want is None else {want})
+                and d["object"] not in objects.values()):
             drafts[str(src.get("sobject", "")).lower()] = d
     return objects, drafts
 
 
-def list_objects(settings: Settings, domain: str, system: str) -> dict[str, Any]:
+def list_objects(settings: Settings, domain: str, system: str, *, connection: str | None = None) -> dict[str, Any]:
     """The org's queryable objects (change events left out), with record counts and what is in PRISM already."""
-    sys = salesforce_system(settings, domain, system)
+    sys = salesforce_system(settings, domain, system, connection)
     creds = _require(settings, sys)
     s = session(settings, creds, sys)
-    objects, drafts = _imported(settings, domain, system)
+    objects, drafts = _imported(settings, domain, system, connection)
     try:
         entries = s.describe_global()
         events = {str(e.get("name")) for e in entries if category(e) == "event"}
@@ -581,9 +616,10 @@ def plan_object(describe: dict[str, Any]) -> dict[str, Any]:
             "delete_modes": modes, "deletes": suggested}
 
 
-def describe_object(settings: Settings, domain: str, system: str, sobject: str) -> dict[str, Any]:
+def describe_object(settings: Settings, domain: str, system: str, sobject: str, *,
+                    connection: str | None = None) -> dict[str, Any]:
     """The object's fields and what an import would draft from them, without drafting anything."""
-    sys = salesforce_system(settings, domain, system)
+    sys = salesforce_system(settings, domain, system, connection)
     s = session(settings, _require(settings, sys), sys)
     try:
         desc = s.describe(sobject)
@@ -669,7 +705,7 @@ def _object_name(sobject: str, taken: set[str]) -> str:
 
 
 def import_objects(settings: Settings, domain: str, system: str, objects: list[dict[str, Any]], *,
-                   publish: bool = False) -> dict[str, Any]:
+                   publish: bool = False, connection: str | None = None) -> dict[str, Any]:
     """Draft a spec per selected object ({"name": "Account", "api": "bulk_api"}); with publish, approve and publish.
 
     Objects already in PRISM are reported and left alone; an object with an open draft returns that draft. A
@@ -679,9 +715,9 @@ def import_objects(settings: Settings, domain: str, system: str, objects: list[d
     if not objects:
         raise SalesforceSourceError("select at least one object to import")
     dom = catalog.load_domain(settings, domain)
-    sys = salesforce_system(settings, domain, system)
+    sys = salesforce_system(settings, domain, system, connection)
     s = session(settings, _require(settings, sys), sys)
-    in_prism, drafts = _imported(settings, domain, system)
+    in_prism, drafts = _imported(settings, domain, system, connection)
     taken = set(catalog._object_paths(settings, domain)) | {d["object"] for d in
                                                             lifecycle.list_drafts(settings, domain, open_only=True)}
     results: list[dict[str, Any]] = []
@@ -740,6 +776,8 @@ def import_objects(settings: Settings, domain: str, system: str, objects: list[d
                 continue
             if item.get("extract") == "full" and api != "pubsub_api":
                 full_every_run(data)
+            if connection and connection != "default":
+                data["source"]["connection"] = connection
             draft = lifecycle.create_draft(settings, domain, obj, data, None, source="salesforce_import",
                                            extra={"drafter": "rules", "ai": None})
             entry.update(status="drafted", object=obj, draft_id=draft["id"],

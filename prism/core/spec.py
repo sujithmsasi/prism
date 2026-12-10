@@ -290,6 +290,8 @@ class SalesforceSource(_SourceBase):
     connector: Literal["salesforce"] = "salesforce"
     api: SalesforceApi = "bulk_api"
     sobject: str = Field(description="Salesforce object API name, for example Account or Opportunity")
+    connection: str | None = Field(
+        default=None, description="Which of the system's named Salesforce connections to use (D124); blank: the default")
     extract: Literal["full", "incremental"] = "full"
     watermark_column: str | None = Field(default=None, description="Column that orders incremental extracts")
     flow_name: str | None = Field(
@@ -312,6 +314,10 @@ class SalesforceSource(_SourceBase):
     def _by_api(self) -> "SalesforceSource":
         if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", self.sobject):
             raise ValueError("sobject must be a Salesforce API name such as Account or Invoice__c")
+        if self.connection == "default":
+            self.connection = None
+        if self.connection is not None and not re.fullmatch(r"[a-z][a-z0-9_]*", self.connection):
+            raise ValueError("connection must be the snake_case name of one of the system's connections")
         if self.api == "pubsub_api" and not self.channel:
             raise ValueError("a pubsub_api source needs a channel, for example /data/AccountChangeEvent")
         if self.extract == "incremental" and not self.watermark_column:
@@ -525,6 +531,30 @@ def method_only_name(name: str) -> str | None:
 METHOD_FIELDS = ("connector", "cdc_tool", "landing_location", "connection_ref")
 
 
+class NamedConnection(_Model):
+    """One more connection of a Salesforce method (D124), for a second org inside the same business system. Objects
+    choose it by name as source.connection; the method's own connection_ref stays the default."""
+
+    name: str
+    connection_ref: str = Field(description="name of the env var or secret holding this connection, never a URL")
+    description: str | None = None
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, v: str) -> str:
+        v = _check_snake(v, "connection name")
+        if v == "default":
+            raise ValueError("default is the method's own connection; give this one another name")
+        return v
+
+    @field_validator("connection_ref")
+    @classmethod
+    def _ref(cls, v: str) -> str:
+        if not ENV_VAR.match(v):
+            raise ValueError("connection_ref must be an env var or secret name (UPPER_SNAKE_CASE), never a connection URL")
+        return v
+
+
 class SystemMethod(_Model):
     """One way a source system delivers data (D104): files, a JDBC extract, CDC change files, Kafka or Salesforce.
 
@@ -537,6 +567,10 @@ class SystemMethod(_Model):
     connection_ref: str | None = Field(
         default=None,
         description="jdbc, kafka, salesforce: name of the env var or secret holding the connection, never a URL",
+    )
+    connections: list[NamedConnection] | None = Field(
+        default=None,
+        description="salesforce: more named connections besides the default connection_ref, one per org (D124)",
     )
 
     @model_validator(mode="after")
@@ -551,6 +585,15 @@ class SystemMethod(_Model):
             if not ENV_VAR.match(self.connection_ref):
                 raise ValueError("connection_ref must be an env var or secret name (UPPER_SNAKE_CASE), never a "
                                  "connection URL")
+        if self.connections:
+            if self.connector != "salesforce":
+                raise ValueError("named connections are only for salesforce methods")
+            names = [c.name for c in self.connections]
+            refs = [self.connection_ref, *(c.connection_ref for c in self.connections or [])]
+            if len(set(names)) != len(names):
+                raise ValueError("each named connection needs its own name")
+            if len(set(refs)) != len(refs):
+                raise ValueError("each named connection needs its own connection_ref")
         return self
 
 
@@ -596,9 +639,14 @@ class SourceSystem(_Model):
     def method(self, connector: str) -> SystemMethod | None:
         return next((m for m in self.methods if m.connector == connector), None)
 
-    def connection_ref_for(self, connector: str) -> str | None:
+    def connection_ref_for(self, connector: str, connection: str | None = None) -> str | None:
+        """The method's connection_ref, or a named connection's (D124); None when either is missing."""
         m = self.method(connector)
-        return m.connection_ref if m else None
+        if m is None:
+            return None
+        if not connection or connection == "default":
+            return m.connection_ref
+        return next((c.connection_ref for c in m.connections or [] if c.name == connection), None)
 
 
 def default_method(domain: str, system: SourceSystem | str, connector: str,

@@ -225,6 +225,11 @@ class SalesforceImport(BaseModel):
     publish: bool = False  # approve and publish each draft
 
 
+class SalesforceNamedConnection(BaseModel):
+    name: str
+    description: str | None = None
+
+
 class SalesforceSignIn(BaseModel):
     instance_url: str
     client_id: str = ""  # blank: the consumer key in config salesforce.oauth.client_id
@@ -721,35 +726,60 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
 
     sf = "/api/domains/{domain}/systems/{system}/salesforce"
 
+    def _method_call(settings_, fn, *args):
+        try:
+            return fn(settings_, *args)
+        except system_methods.MethodError as exc:
+            raise salesforce_source.SalesforceSourceError(str(exc)) from exc
+
     @app.get(f"{sf}/connection")
-    def salesforce_connection(domain: str, system: str) -> dict[str, Any]:
-        return salesforce_call(salesforce_source.connection_view, domain, system)
+    def salesforce_connection(domain: str, system: str, connection: str | None = None) -> dict[str, Any]:
+        return salesforce_call(salesforce_source.connection_view, domain, system, connection=connection)
 
     @app.put(f"{sf}/connection")
     def save_salesforce_connection(request: Request, domain: str, system: str,
-                                   req: SalesforceConnection) -> dict[str, Any]:
-        return salesforce_call(salesforce_source.save_connection, domain, system, req.details, request=request)
+                                   req: SalesforceConnection, connection: str | None = None) -> dict[str, Any]:
+        return salesforce_call(salesforce_source.save_connection, domain, system, req.details, request=request,
+                               connection=connection)
 
     @app.post(f"{sf}/connection/demo")
-    def use_salesforce_demo(request: Request, domain: str, system: str) -> dict[str, Any]:
-        return salesforce_call(salesforce_source.use_demo_org, domain, system, request=request)
+    def use_salesforce_demo(request: Request, domain: str, system: str, connection: str | None = None) -> dict[str, Any]:
+        return salesforce_call(salesforce_source.use_demo_org, domain, system, request=request, connection=connection)
 
     @app.post(f"{sf}/connection/test")
-    def test_salesforce_connection(domain: str, system: str, req: SalesforceConnection) -> dict[str, Any]:
-        return salesforce_call(salesforce_source.test_connection, domain, system, req.details)
+    def test_salesforce_connection(domain: str, system: str, req: SalesforceConnection,
+                                   connection: str | None = None) -> dict[str, Any]:
+        return salesforce_call(salesforce_source.test_connection, domain, system, req.details, connection=connection)
 
     @app.get(f"{sf}/objects")
-    def salesforce_objects(domain: str, system: str) -> dict[str, Any]:
-        return salesforce_call(salesforce_source.list_objects, domain, system)
+    def salesforce_objects(domain: str, system: str, connection: str | None = None) -> dict[str, Any]:
+        return salesforce_call(salesforce_source.list_objects, domain, system, connection=connection)
 
     @app.get(f"{sf}/objects/{{sobject}}")
-    def salesforce_object(domain: str, system: str, sobject: str) -> dict[str, Any]:
-        return salesforce_call(salesforce_source.describe_object, domain, system, sobject)
+    def salesforce_object(domain: str, system: str, sobject: str, connection: str | None = None) -> dict[str, Any]:
+        return salesforce_call(salesforce_source.describe_object, domain, system, sobject, connection=connection)
 
     @app.post(f"{sf}/import")
-    def import_salesforce_objects(domain: str, system: str, req: SalesforceImport) -> dict[str, Any]:
+    def import_salesforce_objects(domain: str, system: str, req: SalesforceImport,
+                                  connection: str | None = None) -> dict[str, Any]:
         return salesforce_call(salesforce_source.import_objects, domain, system,
-                               [o.model_dump() for o in req.objects], publish=req.publish)
+                               [o.model_dump() for o in req.objects], publish=req.publish, connection=connection)
+
+    # Named connections (D124): a second org inside the same business system.
+
+    @app.get(f"{sf}/connections")
+    def salesforce_connections(domain: str, system: str) -> list[dict[str, Any]]:
+        return salesforce_call(salesforce_source.connections, domain, system)
+
+    @app.post(f"{sf}/connections")
+    def add_salesforce_connection(request: Request, domain: str, system: str,
+                                  req: SalesforceNamedConnection) -> dict[str, Any]:
+        return salesforce_call(_method_call, system_methods.add_connection, domain, system, req.name,
+                               req.description, request=request)
+
+    @app.delete(f"{sf}/connections/{{name}}")
+    def remove_salesforce_connection(request: Request, domain: str, system: str, name: str) -> dict[str, Any]:
+        return salesforce_call(_method_call, system_methods.remove_connection, domain, system, name, request=request)
 
     # Sign in with Salesforce (D111): the org's login window comes back to one fixed callback URL, which must be
     # listed on the external client app, so the callback is not under a domain or system.
@@ -758,13 +788,16 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
         return str(request.base_url).rstrip("/")
 
     @app.get(f"{sf}/sign-in")
-    def salesforce_sign_in_setup(request: Request, domain: str, system: str) -> dict[str, Any]:
-        return salesforce_call(salesforce_source.sign_in_setup, domain, system, _base_url(request))
+    def salesforce_sign_in_setup(request: Request, domain: str, system: str,
+                                 connection: str | None = None) -> dict[str, Any]:
+        return salesforce_call(salesforce_source.sign_in_setup, domain, system, _base_url(request),
+                               connection=connection)
 
     @app.post(f"{sf}/sign-in")
-    def start_salesforce_sign_in(request: Request, domain: str, system: str, req: SalesforceSignIn) -> dict[str, Any]:
+    def start_salesforce_sign_in(request: Request, domain: str, system: str, req: SalesforceSignIn,
+                                 connection: str | None = None) -> dict[str, Any]:
         return salesforce_call(salesforce_source.start_sign_in, domain, system, req.instance_url, _base_url(request),
-                               req.client_id, req.client_secret, request=request)
+                               req.client_id, req.client_secret, request=request, connection=connection)
 
     @app.get("/api/salesforce/oauth/status/{state}")
     def salesforce_sign_in_status(state: str) -> dict[str, Any]:

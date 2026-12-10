@@ -91,14 +91,15 @@ def apply_to_systems(settings: Settings, domain: str, systems: list) -> list:
         name = names.get(s.name, s.name)
         if name in data["hidden_systems"] or s.name in data["hidden_systems"]:
             continue
-        added = [SystemMethod.model_validate(m) for m in data["added_methods"].get(s.name, [])
-                 if not s.method(m.get("connector"))]
-        methods = [*s.methods, *added]
+        recorded = {m.get("connector"): SystemMethod.model_validate(m) for m in data["added_methods"].get(s.name, [])}
+        added = [m for c, m in recorded.items() if not s.method(c)]
+        changed = [c for c in recorded if s.method(c) and recorded[c] != s.method(c)]  # e.g. named connections (D124)
+        methods = [recorded[m.connector] if m.connector in changed else m for m in s.methods] + added
         if name != s.name:
             methods = [m.model_copy(update={"landing_location": m.landing_location.replace(
                 f"landing/{domain}/{s.name}/", f"landing/{domain}/{name}/")}) if m.landing_location else m
                 for m in methods]
-        if name != s.name or added:
+        if name != s.name or added or changed:
             s = s.model_copy(update={"name": name, "methods": methods})
         out.append(s)
     return out
