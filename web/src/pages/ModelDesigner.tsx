@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, AlignLeft, ArrowLeft, ArrowRight, Bot, Check, CheckCircle2, ClipboardList, Code2, Database, FileText, FlaskConical, ListOrdered, Play, Plus, Rocket, Save, Search, Sparkles, SquareTerminal, Table2, Trash2, Wand2, Workflow, X, XCircle } from "lucide-react";
 import {
   api,
@@ -14,6 +14,8 @@ import {
   type PickableInput,
   type TargetColumn,
 } from "@/api";
+import { RunMessage } from "@/components/RunMessage";
+import { requestsApi } from "@/requestsApi";
 import { DataTable } from "@/components/DataTable";
 import { LiveRunLog, LogLines } from "@/components/RunLog";
 import { ConnectorIcon } from "@/components/health";
@@ -798,6 +800,7 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
           </>
         }
       />
+      {!isNew && <OpenRequestBanner domain={domain} model={spec.model} />}
       <Stepper current={step} reachable={reachable} onGo={setStep} />
       {isNew && startPrompt && step < 2 && (
         <Callout tone="info" icon={<Sparkles />} title="The agent will draft this model from your words">
@@ -1028,10 +1031,10 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
               </div>
               <ul className="divide-y rounded-lg border text-sm">
                 {runs.slice(0, 5).map((r) => (
-                  <li key={r.run_id} className="flex flex-wrap items-center gap-3 px-3 py-2">
+                  <li key={r.run_id} className="flex flex-wrap items-start gap-3 px-3 py-2">
                     <Badge tone={r.status === "passed" ? "good" : r.status === "skipped" ? "muted" : "bad"}>{r.status}</Badge>
                     {r.audit && <Badge tone={r.audit.status === "passed" ? "info" : "bad"} title="Write, audit, publish">{r.audit.status === "passed" ? "audited" : "audit failed"}</Badge>}
-                    <span className="min-w-0 flex-1">{r.message}</span>
+                    <RunMessage message={r.message} />
                     <EngineBadge engine={r.engine ?? "local"} />
                     <span className="text-xs text-muted-foreground">{formatTime(r.finished)} · {r.spec_status}</span>
                     {r.log && r.log.length > 0 && (
@@ -1132,6 +1135,31 @@ function PreviewError({ preview }: { preview: ModelPreview }) {
       {preview.errors.length > 0 && (
         <ul className="mt-1 list-disc pl-4">{preview.errors.map((e) => <li key={e.path + e.message}><Mono>{e.path}</Mono>: {e.message}</li>)}</ul>
       )}
+    </Callout>
+  );
+}
+
+
+/** A model a request is building or changing points back to that request, where its change report and tests are. */
+function OpenRequestBanner({ domain, model }: { domain: string; model: string }) {
+  const list = useQuery({ queryKey: ["requests", domain, "model", model], queryFn: () => requestsApi.list(domain, model), retry: false });
+  const open = (Array.isArray(list.data) ? list.data : []).filter((r) => r.stage !== "live" && ["build", "verify", "review"].includes(r.stage));
+  if (!open.length) return null;
+  const r = open[0];
+  return (
+    <Callout
+      tone="info"
+      icon={<ClipboardList />}
+      title={`${r.id} is ${r.model ? "changing" : "building"} this model (stage: ${r.stage_title}).`}
+      action={
+        <Button size="sm" variant="outline" asChild>
+          <a href={href.request(domain, r.id)} className="hover:no-underline">
+            Back to {r.id} <ArrowRight />
+          </a>
+        </Button>
+      }
+    >
+      What changed, who reads this model and every test with its acceptance line are on the request. Edits saved here show there after Refresh.
     </Callout>
   );
 }
