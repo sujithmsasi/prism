@@ -445,8 +445,8 @@ export function SpecEditor({ domain, object, event }: Props) {
                   </Field>
                   <Field label="Extract" errors={errorsAt(errors, ["source", "salesforce", "extract"])}>
                     <NativeSelect value={draft.source.extract ?? "full"} onChange={(e) => setSource({ extract: e.target.value })}>
-                      <option value="full">Full</option>
-                      <option value="incremental">Incremental</option>
+                      <option value="full">Full every run</option>
+                      <option value="incremental">Full first pull, then only changes (watermark)</option>
                     </NativeSelect>
                   </Field>
                   <Field label="Watermark column" errors={errorsAt(errors, ["source", "salesforce", "watermark_column"])}>

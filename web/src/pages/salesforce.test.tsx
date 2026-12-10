@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { SalesforceConnection, SalesforceFlow, SalesforceObject } from "../api";
-import { SalesforceTab, emptySfForm, filterSfObjects, isSignIn, sameApp, sfMissing, sfPayload } from "./SalesforceSource";
+import { SalesforceTab, emptySfForm, filterSfObjects, isSignIn, sameApp, sfMissing, sfObjectName, sfPage, sfPayload } from "./SalesforceSource";
 
 afterEach(() => {
   cleanup();
@@ -70,6 +70,21 @@ describe("salesforce form helpers", () => {
   it("sends only the fields typed in, so blanks keep saved secrets", () => {
     expect(sfPayload({ flow: "client_credentials", instance_url: " ", client_id: "abc", client_secret: "" })).toEqual({ flow: "client_credentials", client_id: "abc" });
   });
+  it("names objects like the import does", () => {
+    expect(sfObjectName("LeadStatus")).toBe("lead_status");
+    expect(sfObjectName("Invoice_Line__c")).toBe("invoice_line");
+    expect(sfObjectName("Account")).toBe("account");
+  });
+
+  it("pages a long object list, clamping a page past the end", () => {
+    const items = Array.from({ length: 1460 }, (_, i) => i);
+    const first = sfPage(items, 0);
+    expect([first.items.length, first.pages, first.from, first.to]).toEqual([50, 30, 1, 50]);
+    const last = sfPage(items, 99);
+    expect([last.page, last.items.length, last.from, last.to]).toEqual([29, 10, 1451, 1460]);
+    expect(sfPage([], 0)).toMatchObject({ pages: 1, from: 0, to: 0 });
+  });
+
   it("filters by kind, text and change event channel", () => {
     expect(filterSfObjects(OBJECTS, "", "main", "bulk_api").map((x) => x.name)).toEqual(["Account", "Invoice__c", "Payment__c", "Opportunity"]);
     expect(filterSfObjects(OBJECTS, "", "custom", "bulk_api").map((x) => x.name)).toEqual(["Invoice__c", "Payment__c"]);
@@ -149,10 +164,21 @@ describe("SalesforceTab", () => {
     expect(calls.some((c) => c.method === "PUT")).toBe(false); // the server saved the refresh token, not the page
   });
 
+  it("opens without reading the org's objects", async () => {
+    const calls = mockApi(true);
+    renderTab();
+    await screen.findByRole("button", { name: /Browse the org's objects/ });
+    expect(screen.getByText(/In PRISM from this system/)).toBeTruthy();
+    expect(calls.some((c) => c.url.endsWith("/salesforce/objects"))).toBe(false);
+  });
+
   it("lists objects, marks imported ones and imports with the chosen API", async () => {
     const calls = mockApi(true);
     renderTab();
+    // nothing is read from the org until asked: the tab opens on the objects already in PRISM
+    fireEvent.click(await screen.findByRole("button", { name: /Browse the org's objects/ }));
     expect(await screen.findByText("In PRISM · account")).toBeTruthy();
+    expect(calls.filter((c) => c.url.endsWith("/salesforce/objects"))).toHaveLength(1);
     expect(screen.getByText("Draft · opportunity")).toBeTruthy();
     expect(screen.queryByText("AccountHistory")).toBeNull(); // history objects are under All
     // the list's counts are Salesforce's cached snapshot, so the column says they are approximate
@@ -168,6 +194,7 @@ describe("SalesforceTab", () => {
   it("imports with AppFlow and says what publishing needs", async () => {
     const calls = mockApi(true);
     renderTab();
+    fireEvent.click(await screen.findByRole("button", { name: /Browse the org's objects/ }));
     expect(await screen.findByText("In PRISM · account")).toBeTruthy();
     fireEvent.change(screen.getByLabelText("Import with"), { target: { value: "appflow" } });
     expect(screen.getByText(/generated AppFlow flow that runs daily/)).toBeTruthy();

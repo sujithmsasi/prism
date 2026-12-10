@@ -1833,7 +1833,12 @@ export const api = {
     request<SalesforceSignInStart>(`${sys(d, s)}/salesforce/sign-in`, { method: "POST", body: JSON.stringify(body) }),
   salesforceSignInStatus: (state: string) =>
     request<SalesforceSignInStatus>(`/api/salesforce/oauth/status/${encodeURIComponent(state)}`),
-  importSalesforceObjects: (d: string, s: string, objects: { name: string; api: string }[], opts: { publish?: boolean }) =>
+  importSalesforceObjects: (
+    d: string,
+    s: string,
+    objects: { name: string; api: string; object?: string; extract?: "incremental" | "full" }[],
+    opts: { publish?: boolean },
+  ) =>
     request<{ results: SalesforceImportResult[] }>(`${sys(d, s)}/salesforce/import`, {
       method: "POST",
       body: JSON.stringify({ objects, publish: !!opts.publish }),

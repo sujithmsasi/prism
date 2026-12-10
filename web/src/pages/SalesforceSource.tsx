@@ -10,6 +10,7 @@ import { Checkbox, Input, Label, NativeSelect, Textarea } from "@/components/ui/
 import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { href } from "@/router";
+import { useSourceSystem } from "@/queries";
 
 const errText = (e: unknown) => (e instanceof Error ? e.message.replace(/^\d+: /, "") : String(e));
 
@@ -398,6 +399,29 @@ const KINDS: { value: string; label: string; match: (o: SalesforceObject) => boo
   { value: "all", label: "All, with history and share", match: () => true },
 ];
 
+/** The PRISM object name an import derives from a Salesforce API name: Invoice_Line__c -> invoice_line, LeadStatus -> lead_status. */
+export function sfObjectName(name: string): string {
+  const out = name
+    .replace(/__c$/, "")
+    .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
+    .replace(/[^0-9a-zA-Z]+/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .toLowerCase()
+    .replace(/_+/g, "_");
+  return !out ? "column" : /^[a-z]/.test(out) ? out : `col_${out}`;
+}
+
+/** Objects per page on Connection and objects: an org lists well over a thousand. */
+export const SF_PAGE_SIZE = 50;
+
+/** One page of the filtered objects; a page past the end shows the last one. */
+export function sfPage<T>(items: T[], page: number, size = SF_PAGE_SIZE): { items: T[]; page: number; pages: number; from: number; to: number } {
+  const pages = Math.max(1, Math.ceil(items.length / size));
+  const at = Math.min(Math.max(page, 0), pages - 1);
+  const from = at * size;
+  return { items: items.slice(from, from + size), page: at, pages, from: items.length ? from + 1 : 0, to: Math.min(from + size, items.length) };
+}
+
 export function filterSfObjects(objects: SalesforceObject[], q: string, kind: string, api: string): SalesforceObject[] {
   const needle = q.trim().toLowerCase();
   const match = KINDS.find((k) => k.value === kind)?.match ?? (() => true);
@@ -452,16 +476,23 @@ export function SalesforceObjectsCard({ domain, system }: { domain: string; syst
   const qc = useQueryClient();
   const conn = useQuery({ queryKey: ["domain", domain, "system", system, "salesforce", "connection"], queryFn: () => api.salesforceConnection(domain, system) });
   const configured = !!conn.data?.configured;
+  // The org can list well over a thousand objects: read them only when asked, then keep them for the session (D124).
+  const [browse, setBrowse] = useState(false);
   const objects = useQuery({
     queryKey: ["domain", domain, "system", system, "salesforce", "objects"],
     queryFn: () => api.salesforceObjects(domain, system),
-    enabled: configured,
+    enabled: configured && browse,
     retry: false,
+    staleTime: Infinity,
   });
+  const page_ = useSourceSystem(domain, system);
+  const inPrism = (page_.data?.objects ?? []).filter((o) => o.connector === "salesforce");
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [q, setQ] = useState("");
   const [kind, setKind] = useState("main");
   const [apiChoice, setApiChoice] = useState("bulk_api");
+  const [page, setPage] = useState(0);
+  useEffect(() => setPage(0), [q, kind, apiChoice]);
   const run = useMutation({
     mutationFn: (opts: { publish?: boolean }) =>
       api.importSalesforceObjects(domain, system, [...selected].map((name) => ({ name, api: apiChoice })), opts),
@@ -473,7 +504,8 @@ export function SalesforceObjectsCard({ domain, system }: { domain: string; syst
 
   const all = objects.data?.objects ?? [];
   const visible = useMemo(() => filterSfObjects(all, q, kind, apiChoice), [all, q, kind, apiChoice]);
-  const visibleNew = visible.filter((o) => !o.object && !o.draft_id);
+  const shown = sfPage(visible, page);
+  const visibleNew = shown.items.filter((o) => !o.object && !o.draft_id);
   const allPicked = visibleNew.length > 0 && visibleNew.every((o) => selected.has(o.name));
   const toggle = (name: string) =>
     setSelected((s) => {
@@ -506,7 +538,7 @@ export function SalesforceObjectsCard({ domain, system }: { domain: string; syst
             object supports, ready to review in the spec editor.
           </CardDescription>
         </div>
-        {configured && (
+        {configured && objects.data && (
           <Button variant="outline" size="sm" onClick={() => objects.refetch()} disabled={objects.isFetching}>
             <RefreshCw className={objects.isFetching ? "animate-spin" : ""} /> Refresh
           </Button>
@@ -521,6 +553,40 @@ export function SalesforceObjectsCard({ domain, system }: { domain: string; syst
       ) : objects.error ? (
         <div className="px-5 pb-5">
           <ErrorState error={new Error(errText(objects.error))} />
+        </div>
+      ) : !objects.data && !objects.isFetching ? (
+        <div className="space-y-3 border-t px-5 py-4">
+          <form
+            className="flex flex-wrap items-center gap-2"
+            onSubmit={(e) => {
+              e.preventDefault();
+              setBrowse(true);
+            }}
+          >
+            <div className="relative w-full max-w-xs">
+              <Search className="pointer-events-none absolute left-2.5 top-2 size-4 text-muted-foreground" />
+              <Input className="pl-8" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search the org's objects" aria-label="Search the org's objects" />
+            </div>
+            <Button type="submit" variant="outline" size="sm">
+              <Cloud /> Browse the org's objects
+            </Button>
+            <span className="text-xs text-muted-foreground">Read from the org once, then kept while PRISM is open.</span>
+          </form>
+          <div>
+            <div className="mb-1 text-xs font-medium text-muted-foreground">In PRISM from this system ({inPrism.length})</div>
+            {inPrism.length ? (
+              <div className="flex flex-wrap gap-2">
+                {inPrism.map((o) => (
+                  <a key={o.object} href={href.object(domain, o.object)} className="rounded-md border px-2 py-1 font-mono text-xs hover:bg-muted">
+                    {o.object}
+                    {o.source?.sobject ? <span className="text-muted-foreground"> · {o.source.sobject}</span> : null}
+                  </a>
+                ))}
+              </div>
+            ) : (
+              <span className="text-xs text-muted-foreground">No objects yet: browse the org and import some.</span>
+            )}
+          </div>
         </div>
       ) : !objects.data ? (
         <div className="px-5 pb-5">
@@ -582,7 +648,7 @@ export function SalesforceObjectsCard({ domain, system }: { domain: string; syst
             <TableHeader>
               <TableRow className="hover:bg-transparent">
                 <TableHead className="w-10">
-                  <Checkbox checked={allPicked} onChange={toggleAll} disabled={!visibleNew.length} aria-label="Select all new objects" />
+                  <Checkbox checked={allPicked} onChange={toggleAll} disabled={!visibleNew.length} aria-label="Select all new objects on this page" />
                 </TableHead>
                 <TableHead>Object</TableHead>
                 <TableHead>Kind</TableHead>
@@ -592,7 +658,7 @@ export function SalesforceObjectsCard({ domain, system }: { domain: string; syst
               </TableRow>
             </TableHeader>
             <TableBody>
-              {visible.map((o) => {
+              {shown.items.map((o) => {
                 const canPick = !o.object && !o.draft_id;
                 return (
                   <TableRow key={o.name} className={canPick ? "cursor-pointer" : undefined} onClick={() => canPick && toggle(o.name)}>
@@ -616,9 +682,27 @@ export function SalesforceObjectsCard({ domain, system }: { domain: string; syst
               })}
             </TableBody>
           </Table>
-          {visible.length === 0 && (
+          {visible.length === 0 ? (
             <div className="p-5">
               <EmptyState title="No objects match these filters" />
+            </div>
+          ) : (
+            <div className="flex items-center justify-between border-t px-5 py-3 text-xs text-muted-foreground">
+              <span>
+                {shown.from.toLocaleString()}–{shown.to.toLocaleString()} of {visible.length.toLocaleString()}
+                {selected.size ? ` · ${selected.size} selected` : ""}
+              </span>
+              <div className="flex items-center gap-2">
+                <Button variant="outline" size="sm" disabled={shown.page === 0} onClick={() => setPage(shown.page - 1)}>
+                  Previous
+                </Button>
+                <span>
+                  Page {shown.page + 1} of {shown.pages}
+                </span>
+                <Button variant="outline" size="sm" disabled={shown.page >= shown.pages - 1} onClick={() => setPage(shown.page + 1)}>
+                  Next
+                </Button>
+              </div>
             </div>
           )}
         </>
