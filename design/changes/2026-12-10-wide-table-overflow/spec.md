@@ -18,6 +18,7 @@
 | A2 | test (web) | every component | scan arbitrary grid columns | no bare `fr` track |
 | A3 | test (web) | ModelSteps and DataTable | read | the Steps grid uses `minmax(0,1fr)`; the table caps at `max-w-full` |
 | A4 | ui | steps model, object page, query results, workflows, models, activity, logs, system, run groups, editor, settings, domains, onboarding | 3440, 1600 and 1280px; Full and Centered; Ask PRISM open and shut | no sideways page scroll; no element past the main area's right edge outside a scroll box |
+| A5 | ui | the same pages and widths | look at every card header | header actions stay at the top right of the card; a header only wraps when its title and actions do not fit on one line |
 
 ## Tests to write first
 - `web/src/layout.test.ts` (fails on the base branch, passes with the fix).
@@ -26,4 +27,5 @@
 - tests-and-verify: guard test first, make verify. decisions-log: D128. thin-front-ends: UI only.
 
 ## Risks and rollback
-- A grid that relied on an implicit content-sized column now shrinks; none was found in the sweep.
+- A grid that relied on an implicit content-sized column now shrinks; A4 and A5 check the swept pages.
+- Rollback: revert the D128 commits; no data or spec changes.
