@@ -174,7 +174,8 @@ def _compare(bundle, tree: dict[str, str] | None) -> list[dict[str, Any]]:
         elif f.bootstrap:
             if tree[f.path] != blob_sha(f.content) and tree[f.path] in {blob_sha(old) for old in f.legacy}:
                 status, note = "changed", ("PRISM's earlier copy, unedited: brought up to date (it deploys run "
-                                           "groups and passes ArchiveUri, LandingBucket and AlertTopicArn)")
+                                           "groups and models and passes ArchiveUri, LandingBucket and "
+                                           "AlertTopicArn)")
             else:
                 status = "kept"  # the repository already has its own copy; PRISM leaves it alone
                 if tree[f.path] != blob_sha(f.content) and f.legacy:
@@ -621,7 +622,7 @@ def keep_lumen_consistent(gh, repo: DomainRepo, tree: dict[str, str], bundle,
         else:
             pins.pop(path, None)
     default = repo.lumen_version
-    in_bundle = {f.path: f for f in bundle.files if f.kind in ("job", "group_job")}
+    in_bundle = {f.path: f for f in bundle.files if f.kind in ("job", "group_job", "model_job")}
     candidates = set(in_bundle) | set(own_pins)
     if base_default != default:
         candidates |= set(_job_config_paths(repo, tree))
@@ -637,20 +638,25 @@ def keep_lumen_consistent(gh, repo: DomainRepo, tree: dict[str, str], bundle,
         have = (job.get("lumen") or {}).get("version")
         if have == want:
             continue
-        group = job.get("contract") == job_bundle.GROUP_CONTRACT
+        contract = job.get("contract")
         job["lumen"] = {**(job.get("lumen") or {}), "version": want}
         try:
-            template_path = job["deploy"]["template"]
-            template = job_bundle.render_job_template(job, repo, path)
-        except (KeyError, TypeError, job_bundle.BundleError) as exc:
+            template_path = job["deploy"].get("template")  # none for an EMR Serverless model (D129)
+            if contract != job_bundle.MODEL_CONTRACT or template_path:
+                template_path = job["deploy"]["template"]
+            template = job_bundle.render_job_template(job, repo, path) if template_path else None
+        except (KeyError, TypeError, AttributeError, job_bundle.BundleError) as exc:
             _log.warning("Could not move %s in %s to LUMEN %s: %s", path, repo.repo, want, exc)
             continue
-        who = f"run group {job.get('group')}" if group else f"{job.get('system')}/{job.get('object')}"
+        who, kind = {job_bundle.GROUP_CONTRACT: (f"run group {job.get('group')}", "group_job"),
+                     job_bundle.MODEL_CONTRACT: (f"model {job.get('model')}", "model_job")}.get(
+            contract, (f"{job.get('system')}/{job.get('object')}", "job"))
         why = (f"prism.lock pins {who} to LUMEN {want}" if path in pins
                else f"{who} follows the domain's default LUMEN release")
         note = f"{why}: moved from {have} to {want} with this pull request"
-        _put(bundle, path, json.dumps(job, indent=2) + "\n", "group_job" if group else "job", note)
-        _put(bundle, template_path, template, "infra", note)
+        _put(bundle, path, json.dumps(job, indent=2) + "\n", kind, note)
+        if template_path:
+            _put(bundle, template_path, template, "infra", note)
     lock.content = job_bundle.render_lock(repo, pins)
 
 
@@ -919,3 +925,300 @@ def _pull_state(settings: Settings, last: dict[str, Any], out: dict[str, Any]) -
         out["error"] = str(exc)
         last.setdefault("state", "unknown")
     return last
+
+
+# Models (D129) ------------------------------------------------------------------------------------------------
+
+def _model_record_path(settings: Settings, domain: str, model: str) -> Path:
+    return settings.warehouse / "_prism" / "domain_publish" / domain / "_models" / f"{model}.json"
+
+
+def model_records(settings: Settings, domain: str, model: str) -> list[dict[str, Any]]:
+    path = _model_record_path(settings, domain, model)
+    if not path.exists():
+        return []
+    return json.loads(path.read_text(encoding="utf-8")).get("publishes", [])
+
+
+def _model_append(settings: Settings, domain: str, model: str, entry: dict[str, Any]) -> None:
+    with _lock:
+        path = _model_record_path(settings, domain, model)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        items = model_records(settings, domain, model) + [entry]
+        path.write_text(json.dumps({"publishes": items}, indent=2), encoding="utf-8")
+
+
+def _model_repo(settings: Settings, domain: str, spec, name: str | None) -> DomainRepository:
+    """A model belongs to the domain, not to a source system: it goes to the link named at publish, else the
+    domain's default link, else the one link its input objects go to."""
+    domain_spec = catalog.load_domain(settings, domain)
+    if not domain_spec.repositories:
+        raise PublishError(f"{domain} links no repository yet: add one with Edit domain on the domain page")
+    if name:
+        repo = domain_spec.repository_for("", name)
+        if repo is None:
+            raise PublishError(f"{domain} has no repository link named {name!r}")
+        return repo
+    default = next((r for r in domain_spec.repositories if r.default), None)
+    if default is not None:
+        return default
+    links = {}
+    for inp in spec.inputs:
+        if inp.kind != "object":
+            continue
+        try:
+            system = catalog.load_object(settings, domain, inp.ref).source.system
+        except catalog.NotFound:
+            continue
+        repo = domain_spec.repository_for(system)
+        if repo is not None:
+            links[repo.name] = repo
+    if len(links) != 1:
+        raise PublishError(f"{domain} has no default repository link, and this model's inputs go to "
+                           f"{'several' if links else 'no'} linked repositories: pick one link for the model")
+    return next(iter(links.values()))
+
+
+def _model_inputs(settings: Settings, domain: str, spec, repo: DomainRepo) -> list[dict[str, Any]]:
+    """Each input as the job config names it: the table LUMEN reads, how, and where its spec sits."""
+    from prism.core import modelling
+
+    domain_spec = catalog.load_domain(settings, domain)
+    out = []
+    for inp in spec.inputs:
+        item: dict[str, Any] = {"alias": inp.alias, "ref": inp.ref, "kind": inp.kind, "read": inp.read}
+        if inp.kind == "object":
+            try:
+                ospec = catalog.load_object(settings, domain, inp.ref)
+            except catalog.NotFound as exc:
+                raise PublishError(f"input {inp.ref} is not an object in {domain} any more: edit the model") from exc
+            link = domain_spec.repository_for(ospec.source.system) or repo
+            item.update(table=f"datalake.{ospec.table_name}", system=ospec.source.system,
+                        spec_path=link.path(link.spec_path, domain, ospec.source.system, ospec.object),
+                        repo=link.repo)
+        else:
+            try:
+                mspec, _ = modelling.load_model(settings, domain, inp.ref, prefer_draft=False)
+            except catalog.NotFound as exc:
+                raise PublishError(f"input model {inp.ref} is not published in {domain}: publish it first") from exc
+            item.update(table=f"{mspec.layer}.{mspec.table_name}", spec_path=repo.model_path("spec", inp.ref),
+                        repo=repo.repo)
+        if inp.filter and inp.filter.strip():
+            item["filter"] = True  # the condition itself is in the spec, which LUMEN reads
+        out.append(item)
+    return out
+
+
+def _model_bundle(settings: Settings, domain: str, model: str, adapter: str | None = None,
+                  repo_name: str | None = None, reason: str | None = None):
+    from prism.core import modelling
+
+    try:
+        spec, status = modelling.load_model(settings, domain, model, prefer_draft=False)
+    except catalog.NotFound as exc:
+        raise PublishError(f"model {model} has no published version yet: publish it in PRISM first") from exc
+    repo = _model_repo(settings, domain, spec, repo_name)
+    meta = next((v for v in reversed(modelling.model_versions(settings, domain, model))
+                 if v.get("version") == spec.spec_version), {})
+    try:
+        bundle = job_bundle.render_model(
+            settings, spec, modelling.dump_model(spec), repo, inputs=_model_inputs(settings, domain, spec, repo),
+            adapter=adapter or None, picked_by=lifecycle.approver_name(), reason=reason,
+            published={"by": meta.get("published_by"), "at": meta.get("published_at")},
+            lumen_version=lumen_pins.override(settings, domain, "models", model))
+    except job_bundle.BundleError as exc:
+        raise PublishError(str(exc)) from exc
+    return spec, repo, bundle, meta
+
+
+def _model_bundle_on_tree(settings: Settings, gh, repo: DomainRepo, tree: dict[str, str], bundle, domain: str,
+                          model: str, adapter: str | None, repo_name: str | None):
+    """With no runner picked, a model already in the repository keeps the runner its job config names."""
+    if adapter:
+        return bundle
+    have = _read_json(gh, repo, tree, bundle.job_path) or {}
+    kept = (have.get("routing") or {}).get("adapter")
+    if have.get("contract") != job_bundle.MODEL_CONTRACT or kept not in job_bundle.MODEL_ADAPTERS or kept == bundle.adapter:
+        return bundle
+    _, _, again, _ = _model_bundle(settings, domain, model, kept, repo_name,
+                                   reason=f"kept from the repository's job config ({kept})")
+    return again
+
+
+def model_branch_name(repo: DomainRepo, bundle: job_bundle.ModelBundle) -> str:
+    return f"{repo.branch_prefix}{bundle.domain}/models/{bundle.model}-v{bundle.version}"
+
+
+def _model_warnings(files: list[dict[str, Any]], tree: dict[str, str] | None, bundle, repo: DomainRepo) -> list[str]:
+    out = []
+    for f in files:
+        if f["kind"] in ("buildspec", "workflow") and (f.get("note") or "").startswith("edited"):
+            out.append(f"{f['path']} was edited in the repository, so PRISM leaves it alone. Check that it deploys "
+                       f"{job_bundle.MODEL_CONTRACT} job configs too, or the model's Glue job is not created.")
+    if tree is not None:
+        missing = [i["ref"] for i in bundle.job["inputs"]
+                   if i.get("repo") == repo.repo and i.get("spec_path") not in tree
+                   and i.get("spec_path") not in {f["path"] for f in files}]
+        if missing:
+            out.append(f"Not published to this repository yet: {', '.join(missing)}. Publish them too, or the "
+                       "model's job finds no input table when it runs.")
+    return out
+
+
+def model_preview(settings: Settings, domain: str, model: str, adapter: str | None = None,
+                  repo_name: str | None = None) -> dict[str, Any]:
+    spec, repo, bundle, _ = _model_bundle(settings, domain, model, adapter, repo_name)
+    tree, repo_error, repo_empty, gh = None, None, False, None
+    try:
+        gh = domain_repos.client(settings)
+        tree = gh.tree(repo.repo, _base_sha(gh, repo))
+        bundle = _model_bundle_on_tree(settings, gh, repo, tree, bundle, domain, model, adapter, repo_name)
+        keep_lumen_consistent(gh, repo, tree, bundle, {bundle.job_path: _pin(bundle)})
+        add_archive_parameter(gh, repo, tree, bundle)
+    except GitHubError as exc:
+        repo_error, repo_empty = str(exc), isinstance(exc, RepoEmpty)
+        _log.warning("Publish preview for model %s.%s could not read %s: %s", domain, model, repo.repo, exc,
+                     exc_info=not repo_empty)
+    files = _compare(bundle, tree)
+    writes = [f for f in files if f["status"] in ("new", "changed", "unknown")]
+    token_warning = _workflow_warning(gh, repo.repo, [f["path"] for f in writes])
+    latest = model_records(settings, domain, model)
+    return {
+        "domain": domain, "model": model, "layer": bundle.layer, "system": None, "version": bundle.version,
+        "digest": bundle.digest, "adapter": bundle.adapter, "reason": bundle.reason,
+        "adapters": [{"value": k, "label": v, "publishable": True} for k, v in job_bundle.MODEL_ADAPTERS.items()],
+        "lumen_version": bundle.lumen_version, "lumen_source": bundle.lumen_source, "lumen_default": repo.lumen_version,
+        "repo": repo.model_dump(), "branch": model_branch_name(repo, bundle),
+        "links": [{"name": r.name, "repo": r.repo, "default": r.default, "systems": r.systems}
+                  for r in catalog.load_domain(settings, domain).repositories],
+        "inputs": [{k: i[k] for k in ("alias", "ref", "kind", "read", "table")} for i in bundle.job["inputs"]],
+        "phases": bundle.job.get("phases"),
+        "files": files,
+        "warnings": bundle.warnings + _model_warnings(files, tree, bundle, repo),
+        "repo_error": repo_error, "repo_empty": repo_empty, "token_warning": token_warning,
+        "publishable": not repo_empty and (tree is None or bool(writes)), "up_to_date": tree is not None and not writes,
+        "last": latest[-1] if latest else None,
+    }
+
+
+def model_pr_body(bundle: job_bundle.ModelBundle, repo: DomainRepo, files: list[dict[str, Any]], published_by: str,
+                  approved_by: str | None) -> str:
+    rows = "\n".join(f"| `{f['path']}` | {f['kind']} | {f['status']} |" for f in files if f["status"] != "kept")
+    inputs = "\n".join(f"| `{i['alias']}` | {i['kind']} `{i['ref']}` | `{i['table']}` | {i['read']} |"
+                       for i in bundle.job["inputs"])
+    load = bundle.job["load"]
+    load_text = ("rebuilt in full each run" if load.get("pattern") == "rebuild" else
+                 f"`{load.get('pattern')}`, change detection `{load.get('change_detection')}`, publish "
+                 f"`{load.get('publish')}`")
+    phases = bundle.job.get("phases")
+    phase_text = (f"\n| Phases | Athena: {', '.join(phases[0]['steps'])}; then Spark: "
+                  f"{', '.join(phases[1]['steps']) or '-'} |" if phases else "")
+    if bundle.adapter == "glue_spark":
+        after = (f"After merge the repository's deploy creates one Glue job, "
+                 f"`<environment>-{bundle.job['deploy']['stack']}`, from `{bundle.job['deploy']['template']}`.")
+    else:
+        after = ("EMR Serverless: no stack is created. After merge the deploy uploads the job config, and "
+                 "`lumen-launch` starts a job run on the domain's EMR Serverless application (EmrApplicationId, "
+                 "EmrJobRoleArn).")
+    return f"""Published from PRISM: model **{bundle.domain}.{bundle.model}** ({bundle.layer}), version {bundle.version}.
+
+| | |
+| --- | --- |
+| Approved in PRISM by | {approved_by or "the repository baseline"} |
+| Published to this repository by | {published_by} |
+| Spec digest | `{bundle.digest}` |
+| Target table | `{bundle.job['target']['table']}`, key {', '.join(f'`{k}`' for k in bundle.job['target']['key'])} |
+| Build | {bundle.job['build']['mode']} |
+| Load | {load_text} |
+| LUMEN release | {_lumen_text(bundle, repo)} |
+| Runner | `{bundle.adapter}`: {bundle.reason} |{phase_text}
+
+| Input | Is | Reads table | Read |
+| --- | --- | --- | --- |
+{inputs}
+
+| File | Kind | Status |
+| --- | --- | --- |
+{rows}
+{_also_updated(files)}{_deploy_file_notes(files)}
+{after} LUMEN checks the spec digest before it runs.
+
+Generated files: do not edit them in this repository. Change the model in PRISM and publish again.
+"""
+
+
+def open_model_pull_request(settings: Settings, domain: str, model: str, adapter: str | None = None,
+                            repo_name: str | None = None) -> dict[str, Any]:
+    spec, repo, bundle, meta = _model_bundle(settings, domain, model, adapter, repo_name)
+    try:
+        gh = domain_repos.client(settings)
+        _log.info("Publishing model %s.%s v%s to %s (%s)", domain, model, bundle.version, repo.repo, repo.base_branch)
+        base_sha = _base_sha(gh, repo)
+        tree = gh.tree(repo.repo, base_sha)
+        bundle = _model_bundle_on_tree(settings, gh, repo, tree, bundle, domain, model, adapter, repo_name)
+        keep_lumen_consistent(gh, repo, tree, bundle, {bundle.job_path: _pin(bundle)})
+        add_archive_parameter(gh, repo, tree, bundle)
+        files = _compare(bundle, tree)
+        writes = {f["path"]: f["content"] for f in files if f["status"] in ("new", "changed")}
+        if not writes:
+            raise PublishError(f"{repo.repo} already has version {bundle.version} of model {model}; nothing to publish")
+        branch = model_branch_name(repo, bundle)
+        existing = gh.find_pull(repo.repo, branch)
+        if existing:
+            raise PublishError(f"Pull request #{existing['number']} for version {bundle.version} is already open: "
+                               f"{existing.get('html_url')}")
+        if gh.branch_exists(repo.repo, branch):
+            branch = f"{branch}-{datetime.now(timezone.utc):%Y%m%d%H%M%S}"
+        published_by = lifecycle.approver_name()
+        message = (f"Publish model {bundle.domain}.{bundle.model} v{bundle.version} from PRISM\n\n"
+                   f"Spec digest: {bundle.digest}\nLUMEN: {bundle.lumen_version} ({bundle.adapter})\n"
+                   f"Published-by: {published_by}\n")
+        commit = gh.commit_files(repo.repo, base_sha, writes, message)
+        gh.create_branch(repo.repo, branch, commit)
+        pull = gh.create_pull(
+            repo.repo, head=branch, base=repo.base_branch,
+            title=f"PRISM: publish model {bundle.domain}.{bundle.model} v{bundle.version}",
+            body=model_pr_body(bundle, repo, files, published_by, meta.get("published_by")))
+    except GitHubError as exc:
+        _log.error("Publish of model %s.%s to %s failed: %s", domain, model, repo.repo, exc, exc_info=True)
+        raise PublishError(str(exc)) from exc
+    _log.info("Opened pull request #%s on %s for model %s.%s v%s: %s", pull["number"], repo.repo, domain, model,
+              bundle.version, pull.get("html_url"))
+    entry = {
+        "version": bundle.version, "digest": bundle.digest, "link": repo.name, "repo": repo.repo,
+        "base_branch": repo.base_branch, "branch": branch, "commit": commit, "number": pull["number"],
+        "url": pull.get("html_url"), "adapter": bundle.adapter, "reason": bundle.reason,
+        "lumen_version": bundle.lumen_version, "lumen_source": bundle.lumen_source, "files": sorted(writes),
+        "deploy_mode": repo.deploy, "opened_by": published_by, "opened_at": _now(),
+    }
+    _model_append(settings, domain, model, entry)
+    return {"publish": entry, "status": model_status(settings, domain, model)}
+
+
+def initialize_model_repo(settings: Settings, domain: str, model: str, repo_name: str | None = None) -> dict[str, Any]:
+    """The first commit of an empty repository (D89), from a model's Publish dialog."""
+    _, repo, _, _ = _model_bundle(settings, domain, model, None, repo_name)
+    return _initialize(settings, domain, repo)
+
+
+def model_status(settings: Settings, domain: str, model: str) -> dict[str, Any]:
+    from prism.core import modelling
+
+    modelling.load_model(settings, domain, model)  # NotFound for an unknown model
+    history = model_records(settings, domain, model)
+    domain_spec = catalog.load_domain(settings, domain)
+    out: dict[str, Any] = {"configured": bool(domain_spec.repositories),
+                           "repo": (history[-1]["repo"] if history else
+                                    next((r.repo for r in domain_spec.repositories if r.default), None)),
+                           "history": list(reversed(history)), "latest": None, "error": None}
+    if not history:
+        return out
+    last = _pull_state(settings, dict(history[-1]), out)
+    try:
+        current = modelling.load_model(settings, domain, model, prefer_draft=False)[0].spec_version
+    except catalog.NotFound:
+        current = last["version"]
+    last["behind"] = current > last["version"]
+    last["current_version"] = current
+    out["latest"] = last
+    return out

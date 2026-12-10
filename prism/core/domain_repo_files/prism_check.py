@@ -13,6 +13,9 @@ Runs in GitHub Actions on every pull request, with no AWS access. For each PRISM
 For each run group job config (prism-run-group/v1) it checks the group spec's digest, every member's spec file
 against the digest the group names, the LUMEN pin and the template, the same way.
 
+For each model job config (prism-model/v1, D129) it checks the model spec's digest, the LUMEN pin and the
+template; a model on EMR Serverless has no template (lumen-launch starts its job runs).
+
 For each stack parameter file in <root>/deploy/ it checks that ArchiveUri, when set, is an s3:// location outside
 the Iceberg warehouse (D93). An empty or missing ArchiveUri is fine: files then stay in landing. When the
 repository has AppFlow jobs (D112), LandingBucket must name the bucket their flows write to.
@@ -41,6 +44,7 @@ import yaml
 
 JOB_CONTRACT = "prism-job/v1"
 GROUP_CONTRACT = "prism-run-group/v1"
+MODEL_CONTRACT = "prism-model/v1"
 PRODUCER = {"name": "prism-check", "version": "1"}
 
 
@@ -270,6 +274,45 @@ def check_group(ev: Evidence, repo: Path, job_path: Path, job: dict, lock: Lock)
     check_template(ev, repo, subject, job, rel_job)
 
 
+def check_model(ev: Evidence, repo: Path, job_path: Path, job: dict, lock: Lock) -> None:
+    """A model job config (D129): the model spec, the LUMEN pin and, on Glue, the template."""
+    spec = job.get("spec") or {}
+    subject = {"domain": job.get("domain"), "model": job.get("model"), "spec_version": spec.get("version"),
+               "digest": spec.get("digest")}
+    rel_job = job_path.relative_to(repo).as_posix()
+    spec_file = repo / str(spec.get("path") or "")
+    criterion = "The model spec named in the job config exists and matches its digest"
+    if not spec.get("path") or not spec_file.is_file():
+        ev.add(subject, "PRISM-BUNDLE-01", "spec_digest", criterion, "failed", expected=spec.get("path"),
+               actual="missing", reason=f"model spec {spec.get('path')} is missing. {REPUBLISH}")
+    else:
+        problems = []
+        actual = digest_of(spec_file)
+        if actual != spec.get("digest"):
+            problems.append("digest differs only by line endings: check the file out with LF"
+                            if crlf_only(spec_file, spec.get("digest")) else
+                            "digest differs: the model spec was edited outside PRISM")
+        try:
+            doc = yaml.safe_load(spec_file.read_text(encoding="utf-8")) or {}
+        except yaml.YAMLError as exc:
+            doc = {}
+            problems.append(f"not valid YAML: {exc}")
+        for key, want in (("domain", job.get("domain")), ("model", job.get("model")),
+                          ("spec_version", spec.get("version"))):
+            if isinstance(doc, dict) and doc.get(key) != want:
+                problems.append(f"{key} is {doc.get(key)!r}, the job config says {want!r}")
+        ev.add(subject, "PRISM-BUNDLE-01", "spec_digest", criterion, "failed" if problems else "passed",
+               expected=spec.get("digest"), actual={"digest": actual, "problems": problems},
+               reason=f"{'; '.join(problems)}. {REPUBLISH}" if problems else None)
+    check_lumen_pin(ev, repo, subject, job, rel_job, lock)
+    if (job.get("deploy") or {}).get("template"):
+        check_template(ev, repo, subject, job, rel_job)
+    else:
+        ev.add(subject, "PRISM-BUNDLE-03", "template_matches_job", "The template exists and was rendered for this "
+               "job config and spec digest", "not_applicable",
+               reason=f"no stack: runs on {(job.get('lumen') or {}).get('adapter')}, started by lumen-launch")
+
+
 def _member_drift(member: dict, ms: dict, path: Path, group) -> str:
     """Why a member's spec file no longer matches the group: usually the object was published on its own, which
     writes the shared spec file, by a PRISM from before D92 that left the group naming the older version."""
@@ -465,6 +508,8 @@ def _subject_label(subject: dict) -> str:
         return subject["parameters_file"]
     if subject.get("run_group"):
         return f"run group {subject['run_group']}"
+    if subject.get("model"):
+        return f"model {subject['model']}"
     return f"{subject.get('system')}/{subject.get('object')}"
 
 
@@ -502,13 +547,16 @@ def main(argv: list[str] | None = None) -> int:
         lock = Lock(None)
     jobs = job_configs(repo / args.jobs)
     groups = job_configs(repo / args.jobs, GROUP_CONTRACT)
-    if not jobs and not groups:
+    models = job_configs(repo / args.jobs, MODEL_CONTRACT)
+    if not jobs and not groups and not models:
         print(f"No PRISM job configs under {args.jobs}")
     for job_path, job in jobs:
         check_bundle(ev, repo, job_path, job, lock)
         check_data_tests(ev, repo, args.root, job_path, job)
     for job_path, job in groups:
         check_group(ev, repo, job_path, job, lock)
+    for job_path, job in models:
+        check_model(ev, repo, job_path, job, lock)
     appflow_jobs = [f"{j.get('system')}/{j.get('object')}" for _, j in jobs
                     if (j.get("lumen") or {}).get("adapter") == "appflow"]
     for path, params in parameter_files(repo, args.root):

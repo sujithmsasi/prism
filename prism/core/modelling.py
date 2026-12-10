@@ -24,7 +24,7 @@ import pyarrow as pa
 import yaml
 from pydantic import ValidationError
 
-from prism.core import catalog
+from prism.core import catalog, lifecycle
 from prism.core.config import Settings
 from prism.core import model_steps
 from prism.core.ledger import Ledger
@@ -113,7 +113,8 @@ def _read(path: Path) -> ModelSpec:
 def _paths(settings: Settings, domain: str, model: str) -> dict[str, Path]:
     local = _local_dir(settings, domain, model)
     return {"draft": local / "draft.yaml", "published": local / "published.yaml",
-            "baseline": _baseline_dir(settings, domain) / f"{model}.yaml", "runs": local / "runs.jsonl"}
+            "baseline": _baseline_dir(settings, domain) / f"{model}.yaml", "runs": local / "runs.jsonl",
+            "versions": local / "versions.jsonl"}
 
 
 def model_names(settings: Settings, domain: str) -> list[str]:
@@ -278,9 +279,24 @@ def publish_model(settings: Settings, domain: str, model: str) -> dict[str, Any]
         columns = target_columns(settings, spec)
     except (ModelError, catalog.NotFound) as exc:
         raise ModelError(f"cannot publish {model}: it does not build ({exc})") from exc
-    p["published"].write_text(dump_model(spec.model_copy(update={"columns": columns})), encoding="utf-8")
+    previous = next((_read(p[s]) for s in ("published", "baseline") if p[s].exists()), None)
+    # Each publish is a new version (D129): the domain repository's branch, the job config and "behind" use it.
+    version = previous.spec_version + 1 if previous is not None else spec.spec_version
+    p["published"].write_text(dump_model(spec.model_copy(update={"columns": columns, "spec_version": version})),
+                              encoding="utf-8")
     p["draft"].unlink()
+    with p["versions"].open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"version": version, "published_by": lifecycle.approver_name(),
+                             "published_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}) + "\n")
     return model_detail(settings, domain, model)
+
+
+def model_versions(settings: Settings, domain: str, model: str) -> list[dict[str, Any]]:
+    """Who published each version and when (D129); the repository baseline has no entry."""
+    path = _paths(settings, domain, model)["versions"]
+    if not path.exists():
+        return []
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
 
 
 def discard_draft(settings: Settings, domain: str, model: str) -> dict[str, Any] | None:
