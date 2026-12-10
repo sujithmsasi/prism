@@ -29,6 +29,10 @@
 | A8 | ui | a spec flag | Keep the draft's choice | flag decided with "Kept the draft's choice" |
 | A9 | test | a failing sql check | Verify, then send back | accept blocked; back in Build with the failing line in the note |
 | A10 | test | a check reading a file | Verify | refused, never run |
+| A11 | ui | a change request at Plan | Accept plan.md | the request shows What this build changed: rows before and after, by key, columns, impact, tests with the line each covers and its result, SQL and spec diffs |
+| A12 | test | a plan check `SELECT * FROM output WHERE x` | build | the model carries an active rule `NOT (x)` named after the request and line |
+| A13 | ui | a failed model run with a long engine error | open the model page | one readable line; full text behind Show details in a scrolling box |
+| A14 | ui | a model a request is building | open the model page | a link back to the request |
 
 ## Tests to write first
 - A1-A7, A9, A10: `tests/test_requests.py` (plan, build_verify_review_live, failing check, verify sql, API)

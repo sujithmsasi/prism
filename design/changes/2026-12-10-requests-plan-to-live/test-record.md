@@ -7,11 +7,11 @@
 ## make verify
 
 ```
-PRISM verify summary: commit 40e08c1 + uncommitted changes, Linux, Python 3.13.18, Node v22.23.5
-PASS          python tests                       1010 passed, 27 skipped [79s]
+PRISM verify summary: commit 0992dc7 + uncommitted changes, Linux, Python 3.13.18, Node v22.23.5
+PASS          python tests                       1014 passed, 27 skipped [78s]
 NOT OBSERVED  skipped python tests               27 skipped: 16 x Spark engine not available: PySpark is not installed; 4 x cfn-lint is not installed; 3 x could not import 'boto3'; 3 x could not import 'anthropic'; 1 x could not import 'grpc'
-PASS          web build (type check + bundle)     [10s]
-PASS          web tests                          264 passed [13s]
+PASS          web build (type check + bundle)     [11s]
+PASS          web tests                          269 passed [14s]
 PASS          line endings
 NOT OBSERVED  scrub: secrets                     gitleaks is not installed
 PASS          scrub: personal patterns
@@ -38,10 +38,17 @@ REQ-1 had been accepted at Spec before this slice, so it sat at Plan with no pla
 | A8 | PASS | Vitest (`blocks accepting the spec until the flags are decided`); the spec flags on REQ-1 had been decided before the walk |
 | A9 | PASS | pytest only (`test_failing_check_blocks_and_send_back_rebuilds`) |
 | A10 | PASS | pytest only (`test_verify_sql_cannot_read_files`) |
+| A11 | PASS | Change requests on card_transaction. REQ-5 (before the rule-based build kept the SQL) showed 20 rows before and after, columns +7 and -1 with their names, impact (workflow card_activity_daily), tests with covers and results, SQL and spec diffs folded. REQ-6 (after) showed no column change and 5 tests passing |
+| A12 | PASS | pytest only (`test_plan_sql_checks_become_model_rules_that_run_on_every_local_run`); the rule-based plan writes no SQL checks, so the running app did not show one |
+| A13 | PASS | Vitest (`RunMessage.test.tsx`) with the Spark UNRESOLVED_COLUMN message; in the running app a local failure was short and shown whole. A real Spark failure was NOT OBSERVED (no PySpark here) |
+| A14 | PASS | card_transaction's model page showed "Back to REQ-5" linking to the request |
 
 Open domain repo pull request was pressed on the live request and refused plainly because the domain links no repository; opening a real pull request was NOT OBSERVED. A real LLM drafting the plan, the model or the review was NOT OBSERVED.
 
 ## Found during the walk and fixed
+
+- With no LLM, a change request's build replaced the model's SQL with a generic draft from its inputs (REQ-5: 7 columns added, signed_amount removed). The rule-based build now keeps the SQL and adds only the tests, and says so.
+- Model tests not tied to an acceptance line showed "not run" although they ran; they now show their result.
 
 - A request accepted at Spec before this slice raised a server error on accept (no plan.md). Fixed with the Draft button and an accept block.
 - Building on payment_in_transit failed in synthetic rows for Qlik header columns (`header__change_seq`). Fixed in `sample_data`, with a regression test; a draft failure now returns a message instead of a server error.
