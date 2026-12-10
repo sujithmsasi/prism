@@ -1233,6 +1233,8 @@ export interface DomainRepoConfig {
   iac: "cloudformation";
   lumen_version: string;
   glue_version: string;
+  /** Glue worker architecture on Glue 6.0 and later (D135); older versions run x86. */
+  glue_workers: "graviton" | "x86";
   branch_prefix: string;
   /** How the repository deploys after merge (D87). */
   deploy: "codepipeline" | "github_actions";

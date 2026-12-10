@@ -26,7 +26,7 @@ afterEach(() => {
 
 const defaults = {
   base_branch: "main", root: "", spec_path: "specs/{system}/{object}.yaml", job_path: "jobs/{system}/{object}.json",
-  infra_path: "infra/{system}/{object}.yaml", iac: "cloudformation" as const, lumen_version: "0.1.0", glue_version: "5.1",
+  infra_path: "infra/{system}/{object}.yaml", iac: "cloudformation" as const, lumen_version: "0.1.0", glue_version: "5.1", glue_workers: "graviton" as const,
   branch_prefix: "prism/", deploy: "codepipeline" as const, include_workflow: true, include_checks: true, name: "default",
   default: true, systems: [] as string[],
 };

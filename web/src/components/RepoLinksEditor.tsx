@@ -25,7 +25,8 @@ export const LINK_DEFAULTS: Omit<DomainRepository, "repo"> = {
   infra_path: "generated/cloudformation/{system}/{object}.yaml",
   iac: "cloudformation",
   lumen_version: "0.1.0",
-  glue_version: "5.1",
+  glue_version: "6.1",
+  glue_workers: "graviton",
   branch_prefix: "prism/",
   deploy: "codepipeline",
   include_workflow: true,
@@ -74,6 +75,27 @@ export function archiveHint(link: RepoLink): string {
   return lumenArchives(link.lumen_version)
     ? base
     : `${base}. LUMEN moves files from ${ARCHIVE_SINCE}; this link pins ${link.lumen_version || "no release"}`;
+}
+
+/** Glue worker architectures (D135): Graviton needs Glue 6.0 or later. */
+export const GLUE_WORKERS: { value: DomainRepository["glue_workers"]; label: string }[] = [
+  { value: "graviton", label: "Graviton (arm64)" },
+  { value: "x86", label: "x86" },
+];
+
+/** True when a Glue version such as 6.1 can run Graviton workers (6.0 or later). */
+function glueRunsGraviton(version: string | undefined): boolean {
+  const m = /^(\d+)\.(\d+)/.exec(version ?? "");
+  return m ? Number(m[1]) >= 6 : false;
+}
+
+/** The hint under Glue workers: what the choice does on this link's Glue version (D135). */
+export function glueWorkerHint(link: RepoLink): string {
+  if (!glueRunsGraviton(link.glue_version))
+    return `Glue ${link.glue_version || "?"} runs x86 workers; Graviton needs Glue 6.0 or later`;
+  return (link.glue_workers ?? "graviton") === "graviton"
+    ? "Cheaper per DPU-hour; native libraries need arm64 builds"
+    : "x86 workers, for jobs with native libraries that have no arm64 build";
 }
 
 export const DEPLOY_MODES: { value: DomainRepository["deploy"]; label: string; hint: string }[] = [
@@ -336,6 +358,27 @@ export function RepoLinksEditor({
                 </Field>
                 <Field label="AWS Glue version">
                   <Input aria-label={`Repository ${i + 1} Glue version`} className="font-mono" value={l.glue_version ?? ""} onChange={(e) => set(i, { glue_version: e.target.value })} />
+                </Field>
+                <Field label="Glue workers" hint={glueWorkerHint(l)}>
+                  <div className="flex flex-wrap gap-1.5 pt-1" role="group" aria-label={`Repository ${i + 1} Glue workers`}>
+                    {GLUE_WORKERS.map((w) => {
+                      const on = (l.glue_workers ?? "graviton") === w.value;
+                      return (
+                        <button
+                          key={w.value}
+                          type="button"
+                          aria-pressed={on}
+                          onClick={() => set(i, { glue_workers: w.value })}
+                          className={cn(
+                            "rounded-md border px-2.5 py-1 text-xs transition-colors",
+                            on ? "border-primary bg-info-soft text-primary" : "text-muted-foreground hover:bg-accent",
+                          )}
+                        >
+                          {w.label}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </Field>
                 <Field label="Spec path" hint="{domain}, {system}, {object} are filled in">
                   <Input aria-label={`Repository ${i + 1} spec path`} className="font-mono" value={l.spec_path ?? ""} onChange={(e) => set(i, { spec_path: e.target.value })} />
