@@ -110,7 +110,7 @@ QLIK_CHANGE_FILE = (
 
 def test_qlik_change_file_profiles_and_names_the_object(client, settings):
     """A Qlik change-table file (header__ columns, before-images with an empty change mask) profiles at the
-    source details step, and the suggested object name leaves out __ct and the time stamp (D128)."""
+    source details step, and the suggested object name leaves out __ct and the time stamp (D130)."""
     up = client.post("/api/samples/upload?filename=adyen_receive__ct_20261208T090000.csv",
                      content=QLIK_CHANGE_FILE).json()
     profile = client.get(f"/api/samples/{up['id']}/profile").json()

@@ -34,7 +34,7 @@ def test_suggestions():
     assert onboard.suggest_file_pattern("payout_summary_batch_501.csv") == "payout_summary_batch_*.csv"
     assert onboard.suggest_file_pattern("daily.csv") == "daily*.csv"
     assert onboard.suggest_object_name("adyen", "payout_summary_batch_501.csv") == "adyen_payout_summary"
-    # dated files and Qlik change-table files (table name + __ct + a time stamp): the stamp is not the object (D128)
+    # dated files and Qlik change-table files (table name + __ct + a time stamp): the stamp is not the object (D130)
     assert onboard.suggest_object_name("adyen", "adyen_receive__ct_20261208T090000.csv") == "adyen_receive"
     assert onboard.suggest_file_pattern("adyen_receive__ct_20261208T090000.csv") == "adyen_receive__ct_*.csv"
     assert onboard.suggest_object_name("adyen", "payment_in_transit__ct_20261129T080000.csv") == \
@@ -92,7 +92,7 @@ def test_onboard_new_object_end_to_end(settings, tmp_path):
     assert spec.base.enabled is False  # onboarding ends at the datalake (D71)
     assert catalog.preview(settings, spec, "datalake")["total"] == 25
     assert catalog.preview(settings, spec, "base")["total"] == 0
-    # the same file offered again at onboarding names the object that loaded it (D128)
+    # the same file offered again at onboarding names the object that loaded it (D130)
     content = Path(onboard.get_sample(settings, sample["id"])["path"]).read_bytes()
     again = onboard.save_sample(settings, "payout_summary_copy.csv", content)
     hits = catalog.onboard_suggestions(settings, D, again["id"], "adyen")["loaded_before"]

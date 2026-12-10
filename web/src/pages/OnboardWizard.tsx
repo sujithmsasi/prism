@@ -671,7 +671,7 @@ export function ConnectorOnboarding({
   const columnsOk = !!sample || splitList(columns).length > 0;
   const fromOrg = type.connector === "salesforce" && DESCRIBE_APIS.includes(option ?? "") && !!chosenMethod && !manual;
   const ready = fromOrg ? nameOk && systemOk && !!sfPick.trim() && sfKnown : nameOk && systemOk && columnsOk && missing.length === 0;
-  // Why Create draft is greyed out, so a blank field is not mistaken for a file that did not parse (D128)
+  // Why Create draft is greyed out, so a blank field is not mistaken for a file that did not parse (D130)
   const notReady = !systemOk
     ? "Pick or name the source system first."
     : !objectName.trim()
@@ -684,7 +684,7 @@ export function ConnectorOnboarding({
             ? "Fill in the connection details above."
             : null;
   // A sample is profiled as soon as it is chosen: its columns are shown, and the object name is suggested from the
-  // file name when none is typed yet (D128). The draft is made from the same profile.
+  // file name when none is typed yet (D130). The draft is made from the same profile.
   const onSample = async (file: File) => {
     setError(null);
     setProfiling(true);
@@ -1074,7 +1074,7 @@ export function ConnectorOnboarding({
   );
 }
 
-/** Objects that already loaded a file with this content (D128): a second object over the same file is usually a
+/** Objects that already loaded a file with this content (D130): a second object over the same file is usually a
  * mistake, so onboarding names them before a draft is made. */
 export function LoadedBeforeNote({ hits }: { hits: LoadedBefore[] }) {
   if (!hits.length) return null;
@@ -1098,7 +1098,7 @@ export function LoadedBeforeNote({ hits }: { hits: LoadedBefore[] }) {
   );
 }
 
-/** The profiled columns of a sample at the source details step (D128). Qlik header__ columns are marked: they keep
+/** The profiled columns of a sample at the source details step (D130). Qlik header__ columns are marked: they keep
  * their names in the draft and the key comes from the table's own columns. */
 export function SampleColumns({ profile, qlik }: { profile: Profile; qlik: boolean }) {
   const isHeader = (h: string) => qlik && h.toLowerCase().startsWith("header__");

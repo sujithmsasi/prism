@@ -2,7 +2,7 @@
 
 - Intent: `./intent.md` (approved 2026-12-10)
 - Status: approved 2026-12-10
-- Decisions: D128 (relies on D44, D61, D108)
+- Decisions: D130 (relies on D44, D61, D108)
 
 ## Design
 - Spec fields: none.
@@ -32,7 +32,7 @@
 
 ## Standards check
 - thin-front-ends: logic in core, UI calls the API. tests-and-verify: pytest and Vitest per line, make verify.
-  decisions-log: D128. company-free: synthetic file and names.
+  decisions-log: D130. company-free: synthetic file and names.
 
 ## Risks and rollback
 - Two requests more per sample choice (profile, suggest), both read-only and fast on samples up to 20 MB.

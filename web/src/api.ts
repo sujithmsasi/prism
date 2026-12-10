@@ -755,7 +755,7 @@ export interface Profile {
   candidate_key: string[];
 }
 
-/** An object that already loaded a file with the sample's content (D128). */
+/** An object that already loaded a file with the sample's content (D130). */
 export interface LoadedBefore {
   domain: string;
   object: string;

@@ -1166,7 +1166,7 @@ def onboard_suggestions(settings: Settings, domain: str, sample_id: str, system:
 
 
 def sample_loaded_before(settings: Settings, file_hash: str) -> list[dict[str, Any]]:
-    """Objects that already loaded a file with the sample's content (D128): onboarding says so, since a second
+    """Objects that already loaded a file with the sample's content (D130): onboarding says so, since a second
     object over the same file is usually a mistake. Matched by content hash, the key of the loaded-file ledger."""
     if not file_hash:
         return []
