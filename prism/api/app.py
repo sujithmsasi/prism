@@ -1283,6 +1283,11 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
     def model_publish(domain: str, model: str) -> dict[str, Any]:
         return model_call(modelling.publish_model, settings, domain, model)
 
+    @app.delete("/api/domains/{domain}/models/{model}")
+    def model_delete(domain: str, model: str) -> dict[str, Any]:
+        user = auth.current_user.get() or {}
+        return model_call(modelling.delete_model, settings, domain, model, actor=user.get("name") or user.get("username"))
+
     @app.delete("/api/domains/{domain}/models/{model}/draft")
     def model_discard(domain: str, model: str) -> dict[str, Any]:
         return {"detail": model_call(modelling.discard_draft, settings, domain, model)}

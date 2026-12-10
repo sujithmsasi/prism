@@ -760,6 +760,15 @@ Revisit if: samples are profiled on a remote runner (D79 open question), or the 
 Why: renaming a seeded system stored the note "source system renamed" as the change, and the Versions card spread `change.breaking`, so the object page crashed for every object of that system ("breaking is not iterable"). After a delete, refreshing all queries while the object page was still open sent about ten requests for the deleted object, each retried once, which filled App logs with 404 warnings.
 Revisit if: version metadata gets a schema of its own (then validate it on write instead of on read).
 
+## D132. Models list actions, a mart layer, side-bar tooltips, and a new model that starts with the agent
+- **Side bar.** Every item carries a one-line tooltip (hover after a short delay, keyboard focus at once), written in one place (`NAV_TIPS`). "Models: base and master" becomes **Models**, with **Base**, **Master**, **Mart** and **Import existing job** under it while a Models page is open, each with a count from the side-bar response.
+- **Mart layer.** `layer: mart` joins base and master on the same model spec (as D94 planned), writing `mart.<model>`, with a `star_schema` skill (a fact or dimension at a stated grain).
+- **Models list.** A Describe what you need box opens a new model with the words as the agent's prompt. Layer tabs, a status filter and search narrow the list. Rows can be ticked (one or all shown) and run or deleted together; a row menu offers Open, Run now, Duplicate, Query output and Delete.
+- **Delete.** Core removes the model's draft, published copy and run history and records `model_deleted` in the activity log. A model in the repo is hidden in this workspace only (`hidden_models`, as seeded objects in D76); removing it from a domain repo is a publish pull request. A model that another model reads or a workflow runs is refused with the readers named. The output table is kept.
+- **Agent first.** A new model opens Build on Ask the agent, now the first tab; Visual, SQL and Steps follow under "Review as".
+Why: pages without a hint are learned by trial; a menu that names two of three layers hides one; a list that only opens rows forces one-by-one work and leaves no way to remove a model; and a model flow that starts on a form and offers the agent last puts the person in the drafter's seat instead of the reviewer's.
+Revisit if: requests (intent to evidence) replace the Describe box as the way a model starts, a model's output table should be dropped on delete, or the side bar grows past one screen and needs collapsing groups.
+
 ## Open
 - Where Spark runs: locally in-process (D64); Glue or EMR Serverless for AWS (D47). CLAUDE.md's engine line still names SDP; D63 and D64 chose our own runner on MERGE
 - LLM provider: config chooses (D29); `anthropic` with an API key, `bedrock` where only Bedrock is reachable

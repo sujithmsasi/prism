@@ -46,7 +46,7 @@ def test_mapping_compiles_to_one_select():
     ({"build": {"mode": "sql"}}, "build.sql is required"),
     ({"build": {"mode": "mapping", "mapping": {"primary": "zzz", "columns": [{"name": "a", "expr": "1"}]}}},
      "not an input alias"),
-    ({"layer": "mart"}, "layer"),
+    ({"layer": "gold"}, "layer"),
 ])
 def test_invalid_model_specs(change, message):
     with pytest.raises(ValidationError, match=message):
@@ -178,7 +178,7 @@ def test_suggest_joins_on_keys_and_stems(settings):
 
 def test_skills_are_listed_from_markdown():
     names = [s["name"] for s in model_agent.list_skills()]
-    assert names == ["conform_and_join", "latest_record", "master_golden_record", "reconcile"]
+    assert names == ["conform_and_join", "latest_record", "master_golden_record", "reconcile", "star_schema"]
     assert "LEFT JOIN" in model_agent.get_skill("conform_and_join")["instructions"]
 
 
@@ -227,7 +227,7 @@ def test_model_api_round_trip(settings, tmp_path):
     assert {m["model"] for m in client.get(base).json()} >= {"settlement_entry", "card_transaction"}
     picks = client.get(f"/api/domains/{D}/model-inputs").json()
     assert any(o["ref"] == "paninfo" and o["data"] == "synthetic" for o in picks["objects"])
-    assert len(client.get("/api/model-skills").json()) == 4
+    assert len(client.get("/api/model-skills").json()) == 5
     sugg = client.post(f"{base}/suggest", json={"model": "m1", "inputs": [{"ref": "onetimetransaction"}]}).json()
     assert client.post(f"{base}/preview", json={"spec": sugg["spec"]}).json()["ok"]
     assert client.put(f"{base}/m1", json={"spec": sugg["spec"]}).json()["status"] == "draft"
@@ -310,3 +310,70 @@ def test_sql_is_formatted_for_reading(settings):
     assert format_sql("not sql at all (") == "not sql at all ("
     spec = mapping_spec(build={"mode": "sql", "sql": "select txn.transaction_id, txn.currency_code from txn"})
     assert modelling.preview(settings, D, spec)["sql"].startswith("SELECT\n  txn.transaction_id,")
+
+
+# Delete and the mart layer (D132) ---------------------------------------------------------------
+
+def test_mart_is_a_model_layer_and_runs_into_its_own_namespace(settings):
+    spec = {"domain": D, "model": "merchant_day", "layer": "mart",
+            "inputs": [{"ref": "onetimetransaction", "alias": "txn"}],
+            "build": {"mode": "sql", "sql": "SELECT currency_code, count(*) AS txns FROM txn GROUP BY currency_code"},
+            "key": ["currency_code"], "agent": {"skill": "star_schema"}}
+    modelling.save_model(settings, D, spec)
+    assert modelling.run_model(settings, D, "merchant_day")["status"] == "passed"
+    assert modelling.model_data(settings, D, "merchant_day")["table"] == "mart.merchant_day"
+    skill = next(s for s in model_agent.list_skills() if s["name"] == "star_schema")
+    assert skill["layers"] == ["mart"]
+
+
+def test_delete_a_ui_model_removes_draft_published_and_runs(settings):
+    modelling.save_model(settings, D, mapping_spec())
+    modelling.publish_model(settings, D, "m1")
+    modelling.run_model(settings, D, "m1")
+    out = modelling.delete_model(settings, D, "m1", actor="engineer")
+    assert out == {"model": "m1", "deleted": True, "hidden_in_workspace": False}
+    assert "m1" not in modelling.model_names(settings, D)
+    assert not (settings.warehouse / "_prism" / "models" / D / "m1").exists()
+    with pytest.raises(catalog.NotFound):
+        modelling.delete_model(settings, D, "m1")
+    from prism.core import activity
+    entry = [e for e in activity._recorded(settings) if e["kind"] == "model_deleted"][-1]
+    assert entry["actor"] == "engineer" and entry["model"] == "m1"
+
+
+def test_delete_a_repo_model_hides_it_in_this_workspace_only(settings):
+    repo_file = settings.specs / D / "models" / "settlement_entry.yaml"
+    before = repo_file.read_text(encoding="utf-8")
+    out = modelling.delete_model(settings, D, "settlement_entry")
+    assert out["hidden_in_workspace"] is True
+    assert "settlement_entry" not in [m["model"] for m in modelling.list_models(settings, D)]
+    assert repo_file.read_text(encoding="utf-8") == before
+    with pytest.raises(catalog.NotFound):
+        modelling.load_model(settings, D, "settlement_entry")
+
+
+def test_delete_refuses_a_model_another_model_reads(settings):
+    reader = {"domain": D, "model": "m2", "layer": "master",
+              "inputs": [{"ref": "card_transaction", "alias": "ct", "kind": "model"}],
+              "build": {"mode": "sql", "sql": "SELECT card_scheme, count(*) AS txns FROM ct GROUP BY card_scheme"},
+              "key": ["card_scheme"]}
+    modelling.save_model(settings, D, reader)
+    with pytest.raises(modelling.ModelError, match="model m2"):
+        modelling.delete_model(settings, D, "card_transaction")
+    assert "card_transaction" in modelling.model_names(settings, D)
+
+
+def test_delete_refuses_a_model_a_workflow_runs(settings):
+    users = modelling.model_users(settings, D, "merchant_activity")
+    assert any(u.startswith("workflow ") for u in users), users
+    with pytest.raises(modelling.ModelError, match="workflow"):
+        modelling.delete_model(settings, D, "merchant_activity")
+
+
+def test_model_delete_api(settings, tmp_path):
+    client = TestClient(create_app(settings, web_dist=tmp_path / "no-dist"))
+    base = f"/api/domains/{D}/models"
+    client.put(f"{base}/m1", json={"spec": mapping_spec()})
+    assert client.delete(f"{base}/m1").json()["deleted"] is True
+    assert client.delete(f"{base}/m1").status_code == 404
+    assert client.delete(f"{base}/merchant_activity").status_code == 409

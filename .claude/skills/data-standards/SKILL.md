@@ -8,7 +8,7 @@ Source: CLAUDE.md "Data standards", D58. Code: `prism/core/config.py`, `prism/co
 
 ## Rule
 - Tables are Iceberg, merge-on-read. Names: `<layer>.<domain prefix>_<system>_<object>`.
-- Layers: landing (files) -> staging -> datalake -> base -> master. Mart later.
+- Layers: landing (files) -> staging -> datalake -> base -> master -> mart (mart on the model spec, D132).
 - Landing columns on every staged row: `batch_id`, `load_timestamp`, `record_hash`, `op_type`, `schema_version`,
   `source_file`, plus `etl_business_date`. Their names come from `landing_columns` in config.
 - Base audit columns: `created_ts`, `updated_ts`. SCD2 columns: see the datalake-scd2 skill.

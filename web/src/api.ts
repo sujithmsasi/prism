@@ -171,6 +171,8 @@ export interface DomainPage extends DomainSpec {
 export interface SidebarData {
   domain: string;
   systems: Pick<SystemCard, "name" | "methods" | "object_count" | "health">[];
+  /** Models per layer (D132); absent from older servers. */
+  models?: { base: number; master: number; mart: number; total: number };
 }
 
 export interface SourceSystemPage {
@@ -917,7 +919,7 @@ export interface ModelSpec {
   spec_version?: number;
   domain: string;
   model: string;
-  layer: "base" | "master";
+  layer: "base" | "master" | "mart";
   description?: string | null;
   owner: string;
   inputs: ModelInput[];
@@ -1630,6 +1632,8 @@ export const api = {
     request<ModelDetail>(`/api/domains/${domain}/models/${model}`, { method: "PUT", body: JSON.stringify({ spec }) }),
   publishModel: (domain: string, model: string) =>
     request<ModelDetail>(`/api/domains/${domain}/models/${model}/publish`, { method: "POST" }),
+  deleteModel: (domain: string, model: string) =>
+    request<{ model: string; deleted: boolean; hidden_in_workspace: boolean }>(`/api/domains/${domain}/models/${model}`, { method: "DELETE" }),
   discardModelDraft: (domain: string, model: string) =>
     request<{ detail: ModelDetail | null }>(`/api/domains/${domain}/models/${model}/draft`, { method: "DELETE" }),
   runModel: (domain: string, model: string, engine?: string, logId?: string, businessDate?: string) =>

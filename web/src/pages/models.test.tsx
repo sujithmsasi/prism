@@ -75,8 +75,8 @@ describe("model editing helpers", () => {
   });
 
   it("parses model routes", () => {
-    expect(parseRoute("#/models/finance_accounting")).toEqual({ page: "models", domain: "finance_accounting" });
-    expect(parseRoute("#/models/finance_accounting/new")).toEqual({ page: "model", domain: "finance_accounting", model: "new" });
+    expect(parseRoute("#/models/finance_accounting")).toEqual({ page: "models", domain: "finance_accounting", layer: null });
+    expect(parseRoute("#/models/finance_accounting/new")).toEqual({ page: "model", domain: "finance_accounting", model: "new", layer: null, prompt: null });
   });
 });
 
@@ -104,7 +104,7 @@ describe("models pages", () => {
     wrap(<ModelsPage domain="d" />);
     expect(await screen.findByText("settlement_entry")).toBeTruthy();
     expect(screen.getByText("currency")).toBeTruthy();
-    expect(screen.getByText("In repo")).toBeTruthy();
+    expect(screen.getByText("In repo", { selector: "span, div" })).toBeTruthy();
   });
 
   it("walks the wizard: target, inputs, suggest, verify with tests and a data popup, review columns", async () => {
@@ -133,7 +133,9 @@ describe("models pages", () => {
     fireEvent.click(await screen.findByLabelText("Add gl_account"));
     expect(screen.getAllByText("primary").length).toBe(1);
     fireEvent.click(next());
-    fireEvent.click(screen.getByText("Suggest joins and columns"));
+    expect(screen.getByRole("tab", { name: /Ask the agent/ }).getAttribute("aria-selected")).toBe("true"); // a new model starts with the agent
+    fireEvent.mouseDown(screen.getByRole("tab", { name: /Visual/ }));
+    fireEvent.click(await screen.findByText("Suggest joins and columns"));
     expect(await screen.findByText("gl_account joins on gjl.account_id = ga.account_id.")).toBeTruthy();
     const suggestCall = fetchMock.mock.calls.find(([u]) => String(u).includes("/suggest"));
     expect(JSON.parse(String(suggestCall?.[1]?.body)).inputs.map((i: { ref: string }) => i.ref)).toEqual(["gl_journal_line", "gl_account"]);

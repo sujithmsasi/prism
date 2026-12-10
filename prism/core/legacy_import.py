@@ -645,7 +645,7 @@ def analyse(settings: Settings, domain: str, script: str, model: str | None = No
         questions.append({"kind": "key", "line": None, "found": "",
                           "question": "No merge key was found. Which columns identify a row of the output?"})
     spec = {
-        "spec_version": 1, "domain": domain, "model": name, "layer": layer if layer in ("base", "master") else "master",
+        "spec_version": 1, "domain": domain, "model": name, "layer": layer if layer in ("base", "master", "mart") else "master",
         "description": f"Imported from an existing job ({len(steps)} steps); review the questions before publishing.",
         "owner": "domain owner", "inputs": inputs,
         "build": {"mode": "steps", "steps": steps, "output": output},
