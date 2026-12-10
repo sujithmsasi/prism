@@ -2,7 +2,7 @@
 
 - Intent: `./intent.md` (approved 2026-12-10)
 - Status: approved 2026-12-10
-- Decisions: D128 (relies on D50, D76, D94, D100, D115)
+- Decisions: D132 (relies on D50, D76, D94, D100, D115)
 
 ## Design
 - Spec fields: `layer` on a model spec takes `base`, `master` or `mart`; tables land in `<layer>.<model>`.
@@ -50,7 +50,7 @@
 - A1-A5: `tests/test_modelling.py`; A6-A11: `web/src/pages/modelsList.test.tsx`; A12: `web/src/pages/models.test.tsx`.
 
 ## Standards check
-- thin-front-ends: delete, refusals and counts in core. tests-and-verify: every line has a test. decisions-log: D128.
+- thin-front-ends: delete, refusals and counts in core. tests-and-verify: every line has a test. decisions-log: D132.
   company-free: synthetic names only. onboarding-and-models and data-standards skills updated for mart.
 
 ## Risks and rollback

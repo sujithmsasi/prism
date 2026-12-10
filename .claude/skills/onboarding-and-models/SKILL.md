@@ -13,7 +13,7 @@ Decisions: D50, D51, D53, D71, D74, D94. Code: `prism/core/onboard.py`, `prism/c
 - **Base and master** are **model specs** under `specs/<domain>/models/`, designed on the Models page from one or
   more objects: UI builder, SQL, or the modelling agent with a skill and a prompt.
 - Models run locally on DuckDB (and on Spark when chosen). Complex master jobs are multi-step models with
-  write-audit-publish on an Iceberg branch (D94). Mart is a model layer on the same spec (D128), with the `star_schema` skill.
+  write-audit-publish on an Iceberg branch (D94). Mart is a model layer on the same spec (D132), with the `star_schema` skill.
 
 ## Do
 - Put joins, conforming and golden-record logic in a model, never in an object spec.

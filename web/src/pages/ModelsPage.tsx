@@ -20,7 +20,7 @@ export const MODEL_STATUS: Record<string, { label: string; tone: "good" | "warn"
   baseline: { label: "In repo", tone: "info" },
 };
 
-/** Model layers (D50, D94, D128): what each is for, shown in the header and the side bar. */
+/** Model layers (D50, D94, D132): what each is for, shown in the header and the side bar. */
 export const MODEL_LAYERS: { value: string; label: string; title: string; description: string }[] = [
   { value: "base", label: "Base", title: "Base models", description: "Cleaned, conformed tables built from datalake objects." },
   { value: "master", label: "Master", title: "Master models", description: "One golden record per business entity, merged across sources." },
@@ -36,7 +36,7 @@ export function copyName(model: string, taken: string[]): string {
   for (let i = 2; ; i++) if (!taken.includes(`${base}_${i}`)) return `${base}_${i}`;
 }
 
-/** "Describe what you need" (D128): the agent drafts first, so a new model can start from words, not a form. */
+/** "Describe what you need" (D132): the agent drafts first, so a new model can start from words, not a form. */
 function AskBox({ domain, layer }: { domain: string; layer: string | null }) {
   const [text, setText] = useState("");
   const go = () => {
@@ -79,7 +79,7 @@ function AskBox({ domain, layer }: { domain: string; layer: string | null }) {
 
 type Pending = { action: "delete"; models: ModelListItem[] } | null;
 
-/** Base, master and mart models of a domain (D50, D128). Onboarding ends at the datalake; models are built here. */
+/** Base, master and mart models of a domain (D50, D132). Onboarding ends at the datalake; models are built here. */
 export function ModelsPage({ domain, layer = null }: { domain: string; layer?: string | null }) {
   const qc = useQueryClient();
   const models = useModels(domain);

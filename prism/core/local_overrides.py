@@ -57,7 +57,7 @@ def hide_system(settings: Settings, domain: str, system: str) -> None:
 
 
 def hide_model(settings: Settings, domain: str, model: str) -> None:
-    """Hide a model that lives in the repo (specs/<domain>/models/) in this workspace only (D128)."""
+    """Hide a model that lives in the repo (specs/<domain>/models/) in this workspace only (D132)."""
     data = load(settings, domain)
     if model not in data["hidden_models"]:
         data["hidden_models"].append(model)

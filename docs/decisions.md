@@ -725,7 +725,7 @@ Revisit if: dense tables need their own column width settings, or the table list
 Why: the native datalist renders in the browser's own style, ignores the dark theme, opens narrower than the field and offset from it, and takes two lines per object, so a 1,460-object org reads as clutter; it also cannot show whether an object is already in PRISM or has a change event channel.
 Revisit if: other pickers (AWS profiles, regions, database tables) need the same control, then it becomes a general combobox component.
 
-## D128. Models list actions, a mart layer, side-bar tooltips, and a new model that starts with the agent
+## D132. Models list actions, a mart layer, side-bar tooltips, and a new model that starts with the agent
 - **Side bar.** Every item carries a one-line tooltip (hover after a short delay, keyboard focus at once), written in one place (`NAV_TIPS`). "Models: base and master" becomes **Models**, with **Base**, **Master**, **Mart** and **Import existing job** under it while a Models page is open, each with a count from the side-bar response.
 - **Mart layer.** `layer: mart` joins base and master on the same model spec (as D94 planned), writing `mart.<model>`, with a `star_schema` skill (a fact or dimension at a stated grain).
 - **Models list.** A Describe what you need box opens a new model with the words as the agent's prompt. Layer tabs, a status filter and search narrow the list. Rows can be ticked (one or all shown) and run or deleted together; a row menu offers Open, Run now, Duplicate, Query output and Delete.

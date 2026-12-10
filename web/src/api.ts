@@ -171,7 +171,7 @@ export interface DomainPage extends DomainSpec {
 export interface SidebarData {
   domain: string;
   systems: Pick<SystemCard, "name" | "methods" | "object_count" | "health">[];
-  /** Models per layer (D128); absent from older servers. */
+  /** Models per layer (D132); absent from older servers. */
   models?: { base: number; master: number; mart: number; total: number };
 }
 

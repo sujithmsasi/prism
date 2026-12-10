@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { cn } from "@/lib/utils";
 
 /**
- * A small tooltip that shows on hover (after a short delay) and at once on keyboard focus (D128).
+ * A small tooltip that shows on hover (after a short delay) and at once on keyboard focus (D132).
  *
  * It is drawn in a portal with fixed positioning, so a scrolling side bar does not clip it, and it is linked to the
  * wrapped content with aria-describedby. The wrapper is a block element, so a disabled item (pointer-events: none)

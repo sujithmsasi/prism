@@ -6,7 +6,7 @@ Before starting any milestone, read `docs/plan.md`. Kickoff prompts are in `docs
 
 ## Prototype scope
 - Domain: `finance_accounting`. Source: the Adyen Settlement details report (a public format), as CSV.
-- Layers: landing (files) → staging → datalake → base → master → mart. Base, master and mart are built as models on one model spec (D50, D94, D128).
+- Layers: landing (files) → staging → datalake → base → master → mart. Base, master and mart are built as models on one model spec (D50, D94, D132).
 - Synthetic data only, produced by `data/synthetic/`. Never use real payment files.
 
 ## Architecture rules

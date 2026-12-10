@@ -312,7 +312,7 @@ def test_sql_is_formatted_for_reading(settings):
     assert modelling.preview(settings, D, spec)["sql"].startswith("SELECT\n  txn.transaction_id,")
 
 
-# Delete and the mart layer (D128) ---------------------------------------------------------------
+# Delete and the mart layer (D132) ---------------------------------------------------------------
 
 def test_mart_is_a_model_layer_and_runs_into_its_own_namespace(settings):
     spec = {"domain": D, "model": "merchant_day", "layer": "mart",

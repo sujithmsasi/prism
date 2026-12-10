@@ -141,7 +141,7 @@ def load_model(settings: Settings, domain: str, model: str, *, prefer_draft: boo
 
 
 def layer_counts(settings: Settings, domain: str) -> dict[str, int]:
-    """Models per layer for the side bar (D128). Reads only each spec's layer, so every page can afford it."""
+    """Models per layer for the side bar (D132). Reads only each spec's layer, so every page can afford it."""
     counts = {"base": 0, "master": 0, "mart": 0}
     hidden = set(local_overrides.load(settings, domain)["hidden_models"])
     for name in model_names(settings, domain):
@@ -341,7 +341,7 @@ def model_users(settings: Settings, domain: str, model: str) -> list[str]:
 
 
 def delete_model(settings: Settings, domain: str, model: str, actor: str | None = None) -> dict[str, Any]:
-    """Delete a model from this workspace (D128).
+    """Delete a model from this workspace (D132).
 
     The draft, the published copy and the run history go. A model that lives in the repo is hidden in this
     workspace only, as seeded objects are (D76); removing it from a domain repo is a publish pull request. A model

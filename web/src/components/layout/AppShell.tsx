@@ -116,7 +116,7 @@ function NavItem({
   disabled?: boolean;
   pill?: string;
   trailing?: ReactNode;
-  /** One sentence on what the page is for, shown on hover and keyboard focus (D128). */
+  /** One sentence on what the page is for, shown on hover and keyboard focus (D132). */
   tip?: ReactNode;
 }) {
   const cls = cn(
@@ -144,7 +144,7 @@ function NavItem({
   return tip ? <Tooltip content={tip}>{item}</Tooltip> : item;
 }
 
-/** What each side-bar page is for (D128). One place, so the tooltips read as one voice. */
+/** What each side-bar page is for (D132). One place, so the tooltips read as one voice. */
 export const NAV_TIPS = {
   home: "Every domain you can see, with its owners and load health",
   activity: "Who signed in, changed, deleted or ran what, newest first",
@@ -166,7 +166,7 @@ export const NAV_TIPS = {
   settings: "LLM connection, repositories, logging and Salesforce",
 } as const;
 
-/** Base, Master, Mart and Import under Models (D128), shown while a Models page is open. */
+/** Base, Master, Mart and Import under Models (D132), shown while a Models page is open. */
 function ModelLayerItems({ domain, route, counts }: { domain: string; route: Route; counts?: { base: number; master: number; mart: number } }) {
   const layer = route.page === "models" ? route.layer : route.page === "model" ? route.layer : null;
   const count = (n?: number) => (n != null ? <span className="text-xs tabular-nums text-muted-foreground">{n}</span> : undefined);

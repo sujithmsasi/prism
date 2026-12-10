@@ -652,7 +652,7 @@ function SqlBlock({ sql }: { sql: string }) {
   return <pre className="max-h-96 overflow-auto rounded-md bg-muted p-3 font-mono text-xs leading-5">{sql}</pre>;
 }
 
-/** A new model starts on the agent tab (D128): the agent drafts, the person reviews in Visual, SQL or Steps. */
+/** A new model starts on the agent tab (D132): the agent drafts, the person reviews in Visual, SQL or Steps. */
 function newSpec(domain: string, layer?: string | null, prompt?: string | null): ModelSpec {
   const spec = emptySpec(domain);
   const layers: ModelSpec["layer"][] = ["base", "master", "mart"];

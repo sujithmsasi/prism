@@ -110,9 +110,9 @@ export const href = {
   edit: (d: string, o: string, event?: string) =>
     `#/objects/${d}/${o}/edit${event ? `?event=${encodeURIComponent(event)}` : ""}`,
   settings: (section = "llm") => `#/settings/${section}`,
-  /** The Models list, optionally for one layer (base, master, mart; D128). */
+  /** The Models list, optionally for one layer (base, master, mart; D132). */
   models: (d: string, layer?: string | null) => `#/models/${d}${layer ? `?layer=${layer}` : ""}`,
-  /** A model; a new one can start on a layer and with the text for the agent (D128). */
+  /** A model; a new one can start on a layer and with the text for the agent (D132). */
   model: (d: string, m: string, start?: { layer?: string | null; prompt?: string | null }) => {
     const q = new URLSearchParams(Object.entries(start ?? {}).filter(([, v]) => v) as [string, string][]).toString();
     return `#/models/${d}/${m}${q ? `?${q}` : ""}`;
