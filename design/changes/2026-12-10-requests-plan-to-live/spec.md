@@ -44,6 +44,10 @@
 | A23 | ui | an action the API refuses (for example the author approving) | press it | the refusal shows as a banner just under the stage actions, sticking to the bottom of the screen while the request is in view, with Dismiss |
 | A24 | ui | the agent is working | look at the request | every button and field of the request is off until it finishes; the Timeline still pages |
 | A25 | ui | the agent is working | look at the request | "Working…" sits under the stage actions and never covers the Timeline |
+| A26 | ui | a high review finding in Review | answer "ok" or Keep | refused; the person writes a reason (Override); the reason shows beside Approve and in the approved review.md |
+| A27 | ui | a line the built model fails in Verify | open it | no It holds button; the API refuses passing it; an older confirmation does not pass it |
+| A28 | ui | a change request on a base model that describes daily totals | spec drafted | the header names the model's own layer; a high flag offers Build a new mart model instead, which redrafts the spec for a new model |
+| A29 | ui | a request went Live | open it, then the model page | Open <model> links to the model; the model page names the request, version and approver |
 
 ## Tests to write first
 - A1-A7, A9, A10: `tests/test_requests.py` (plan, build_verify_review_live, failing check, verify sql, API)

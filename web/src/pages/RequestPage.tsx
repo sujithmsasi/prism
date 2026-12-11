@@ -459,6 +459,9 @@ type Run = (fn: () => Promise<ChangeRequest>) => Promise<boolean>;
 
 const KEEP = "Kept the draft's choice";
 
+/** High findings about the built model, or a request aimed at the wrong model, need a written reason to go past. */
+const needsReason = (f: RequestFlag) => f.severity === "high" && (f.kind === "review_finding" || f.kind === "target_mismatch");
+
 /** Flags: what the agent or the rules could not decide alone. Each blocks acceptance until a person decides. */
 function FlagList({ req, run, busy }: { req: ChangeRequest; run: Run; busy: boolean }) {
   const [notes, setNotes] = useState<Record<string, string>>({});
@@ -527,18 +530,40 @@ function FlagList({ req, run, busy }: { req: ChangeRequest; run: Run; busy: bool
             ) : (
               <div className="space-y-2">
                 <div className="flex flex-wrap gap-2">
-                  <Button size="sm" variant="secondary" disabled={busy} onClick={() => decide(f, KEEP)}>
-                    <Check /> Keep the draft's choice
-                  </Button>
-                  <Button size="sm" variant="outline" disabled={busy} onClick={() => setChanging(changing === f.id ? null : f.id)}>
-                    <Sparkles /> {changeLabel}
-                  </Button>
+                  {!needsReason(f) && (
+                    <Button size="sm" variant="secondary" disabled={busy} onClick={() => decide(f, KEEP)}>
+                      <Check /> Keep the draft's choice
+                    </Button>
+                  )}
+                  {f.kind === "target_mismatch" ? (
+                    <Button size="sm" variant="outline" disabled={busy} onClick={() => run(() => requestsApi.newModel(req.domain, req.id))}>
+                      <Sparkles /> Build a new {req.target_hint?.layer ?? ""} model instead
+                    </Button>
+                  ) : (
+                    <Button size="sm" variant="outline" disabled={busy} onClick={() => setChanging(changing === f.id ? null : f.id)}>
+                      <Sparkles /> {changeLabel}
+                    </Button>
+                  )}
                 </div>
+                {needsReason(f) && (
+                  <div className="text-xs text-muted-foreground">
+                    A high finding is not kept with one click: to go on anyway, write why it is safe. The approver sees every override beside the
+                    approve button, and review.md records it.
+                  </div>
+                )}
                 <div className="flex gap-2">
                   <Input
                     value={notes[f.id] ?? ""}
                     onChange={(e) => setNotes({ ...notes, [f.id]: e.target.value })}
-                    placeholder={changing === f.id ? "What should change, e.g. use net amounts" : "Or write your decision, e.g. masked in the model"}
+                    placeholder={
+                      changing === f.id
+                        ? "What should change, e.g. use net amounts"
+                        : f.kind === "target_mismatch"
+                          ? "Why this model is the right place, e.g. the totals feed this base model's reconciliation"
+                          : needsReason(f)
+                          ? "Why it is safe to go on anyway, e.g. pan_token is a vault token, not a card number"
+                          : "Or write your decision, e.g. masked in the model"
+                    }
                     aria-label={changing === f.id ? `Change for ${f.id}` : `Decision for ${f.id}`}
                   />
                   {changing === f.id ? (
@@ -547,7 +572,7 @@ function FlagList({ req, run, busy }: { req: ChangeRequest; run: Run; busy: bool
                     </Button>
                   ) : (
                     <Button size="sm" variant="secondary" disabled={busy || !notes[f.id]?.trim()} onClick={() => decide(f, notes[f.id].trim())}>
-                      Decide
+                      {needsReason(f) ? "Override" : "Decide"}
                     </Button>
                   )}
                 </div>
@@ -601,12 +626,17 @@ function CheckRow({ req, r, run, busy }: { req: ChangeRequest; r: CheckResult; r
       {open && r.status === "not_observed" && !busy && (
         <div className="text-xs font-medium text-warning">Waiting for you: write what you looked at, then press It holds or It fails.</div>
       )}
-      {open && r.status !== "passed" && (
+      {r.how !== "person" && r.status === "failed" && (
+        <div className="text-xs font-medium text-danger">Fails on the built model: a person cannot mark it as holding. Send it back to Build with what to fix.</div>
+      )}
+      {open && r.status !== "passed" && !(r.how !== "person" && r.status === "failed") && (
         <div className="flex gap-2">
           <Input value={note} onChange={(e) => setNote(e.target.value)} placeholder="What you looked at" aria-label={`Note for ${r.id}`} />
-          <Button size="sm" variant="secondary" disabled={busy || !note.trim()} onClick={() => run(() => requestsApi.confirmCheck(req.domain, req.id, r.id, "passed", note.trim()))}>
-            <Check /> It holds
-          </Button>
+          {!(r.how !== "person" && r.status === "failed") && (
+            <Button size="sm" variant="secondary" disabled={busy || !note.trim()} onClick={() => run(() => requestsApi.confirmCheck(req.domain, req.id, r.id, "passed", note.trim()))}>
+              <Check /> It holds
+            </Button>
+          )}
           <Button size="sm" variant="outline" disabled={busy || !note.trim()} onClick={() => run(() => requestsApi.confirmCheck(req.domain, req.id, r.id, "failed", note.trim()))}>
             It fails
           </Button>
@@ -947,20 +977,31 @@ function StageActions({ req, run, busy }: { req: ChangeRequest; run: Run; busy: 
         icon={<Check />}
         title={`Live in PRISM: ${live?.model} v${live?.version ?? "?"} published by ${live?.by}.`}
         action={
-          pr ? (
-            <Button variant="outline" asChild>
-              <a href={pr.url ?? "#"} target="_blank" rel="noreferrer" className="hover:no-underline">
-                {pr.repo}#{pr.number} <ArrowRight />
-              </a>
-            </Button>
-          ) : (
-            <Button onClick={() => run(() => requestsApi.openPullRequest(d, req.id))} disabled={busy}>
-              Open domain repo pull request
-            </Button>
-          )
+          <div className="flex flex-wrap gap-2">
+            {live?.model && (
+              <Button variant="outline" asChild>
+                <a href={href.model(d, live.model)} className="hover:no-underline">
+                  Open {live.model}
+                </a>
+              </Button>
+            )}
+            {pr ? (
+              <Button variant="outline" asChild>
+                <a href={pr.url ?? "#"} target="_blank" rel="noreferrer" className="hover:no-underline">
+                  {pr.repo}#{pr.number} <ArrowRight />
+                </a>
+              </Button>
+            ) : (
+              <Button onClick={() => run(() => requestsApi.openPullRequest(d, req.id))} disabled={busy}>
+                Open domain repo pull request
+              </Button>
+            )}
+          </div>
         }
       >
-        The pull request carries the model and this request's accepted files (design/changes/). Production deployment goes through IRIS.
+        The model page shows this published version and links back here. The pull request carries the model and this request's accepted files
+        (design/changes/). Production deployment goes through IRIS.
+        {(live?.overrides?.length ?? 0) > 0 && <> Approved past {live!.overrides!.length} high finding{live!.overrides!.length === 1 ? "" : "s"} ({live!.overrides!.join(", ")}); review.md records why.</>}
       </Callout>
     );
   }
@@ -1000,6 +1041,18 @@ function StageActions({ req, run, busy }: { req: ChangeRequest; run: Run; busy: 
         <span className="text-xs text-muted-foreground">
           {req.accept_block ?? a.next} The acceptor is recorded.{others}
         </span>
+        {req.stage === "review" && (req.overrides?.length ?? 0) > 0 && (
+          <div className="basis-full rounded-md border border-warning/30 bg-warning-soft p-2 text-xs" aria-label="Overrides">
+            <div className="font-medium">Approving goes past {req.overrides!.length} high finding{req.overrides!.length === 1 ? "" : "s"}:</div>
+            <ul className="mt-1 space-y-0.5">
+              {req.overrides!.map((o) => (
+                <li key={o.id}>
+                  <Mono className="text-xs">{o.id}</Mono> {o.text} <span className="text-muted-foreground">({o.by}: {o.reason})</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
         {waiting.length > 0 && (
           <div className="basis-full text-xs text-muted-foreground" aria-label="Why Send to review is off">
             Send to review stays off until every acceptance line passes. Still open: {waiting.map((r) => `${r.id} (${r.status === "failed" ? "fails" : "not observed"})`).join(", ")}.{" "}

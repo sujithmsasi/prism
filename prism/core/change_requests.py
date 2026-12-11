@@ -165,6 +165,8 @@ def _agent_turn(settings: Settings, req: dict[str, Any], llm: llm_mod.LLMSetting
     req["layer"] = req.get("layer_set") or turn["layer"]
     if not req.get("model"):
         req["model_name"] = turn["model_name"]
+    else:
+        _check_target(settings, req, turn["layer"])
     req["inputs"] = turn["inputs"]
     if turn.get("title") and req.get("title_from") == "agent":
         req["title"] = turn["title"]
@@ -176,13 +178,39 @@ def _agent_turn(settings: Settings, req: dict[str, Any], llm: llm_mod.LLMSetting
                             "text": turn["reply"], "notice": turn["notice"], "drafter": turn["drafter"]})
 
 
+def _check_target(settings: Settings, req: dict[str, Any], said_layer: str) -> None:
+    """A change request is about the model it names, so its layer is that model's layer. When what people describe
+    reads like another layer (daily totals per merchant against a payment-grain base model), keep a hint: the spec
+    raises it as a flag with a one-click way to build a new model instead."""
+    try:
+        model_layer = modelling.load_model(settings, req["domain"], req["model"])[0].layer
+    except catalog.NotFound:
+        return
+    req["layer"] = model_layer
+    described = said_layer if said_layer != model_layer else request_agent.guess_layer(request_agent.corpus(req))
+    if described != model_layer and not req.get("target_kept"):
+        req["target_hint"] = {"layer": described, "model_name": request_agent._slug(req["title"])}
+    else:
+        req.pop("target_hint", None)
+
+
+def _target_flags(req: dict[str, Any]) -> list[dict[str, Any]]:
+    hint = req.get("target_hint")
+    if not hint or not req.get("model"):
+        return []
+    return [{"kind": "target_mismatch", "severity": "high",
+             "text": f"This request changes {req['model']} ({req['layer']}), but what it describes reads like a new "
+                     f"{hint['layer']} model. Build a new {hint['layer']} model instead, or keep changing "
+                     f"{req['model']} and say why."}]
+
+
 def _spec_turn(settings: Settings, req: dict[str, Any], llm: llm_mod.LLMSettings | None, note: str | None = None
                ) -> None:
     _with_current(settings, req)
     out = request_agent.draft_spec(settings, _llm(settings, llm), req, note)
     _write_file(settings, req, "spec", out["spec"], "agent", "agent",
                 "redrafted with the reviewer's note" if note else "drafted from the accepted intent", out["drafter"])
-    _set_flags(req, "spec", request_agent.flags(settings, req) + out["concerns"])
+    _set_flags(req, "spec", _target_flags(req) + request_agent.flags(settings, req) + out["concerns"])
     n = len(_stage_flags(req, "spec"))
     _agent_says(req, (f"I drafted spec.md from the accepted intent. {n} flag{'' if n == 1 else 's'} need a "
                       "reviewer's decision before it can be accepted.") if n else
@@ -389,6 +417,7 @@ def list_requests(settings: Settings, domain: str, model: str | None = None) -> 
             "open_questions": sum(1 for q in req["questions"] if not q.get("answer")),
             "open_flags": sum(1 for f in req["flags"] if not f.get("resolved_by")),
             "jira": next((s["ref"] for s in req["sources"] if s["kind"] == "jira"), None),
+            "live": {k: req["live"].get(k) for k in ("model", "version", "by", "time")} if req.get("live") else None,
         })
     out.sort(key=lambda r: int(r["id"].split("-")[1]), reverse=True)
     return out
@@ -420,6 +449,7 @@ def get_request(settings: Settings, domain: str, req_id: str) -> dict[str, Any]:
     req["accept_block"] = _accept_block(req)
     req["durations"] = durations(req)
     req["authors"] = sorted(authors(req))
+    req["overrides"] = overrides(req)
     return req
 
 
@@ -592,6 +622,8 @@ def accept(settings: Settings, domain: str, req_id: str, actor: str | None = Non
         if stage == "review" and who in authors(req):
             raise RequestError(f"{who} wrote this request or one of its files, so another person approves it. "
                                "Sign in as someone else (for example the data steward) to approve.")
+        if stage == "review":
+            _record_overrides(settings, req)
         name = STAGE_FILE[stage]
         version = req["files"][name][-1]["version"]
         self_accepted = who == req["created_by"]
@@ -641,15 +673,30 @@ def _refresh_build(settings: Settings, req: dict[str, Any], who: str) -> None:
                     "person", "the model draft changed on the Models page")
 
 
+def _record_overrides(settings: Settings, req: dict[str, Any]) -> None:
+    """Before approval: review.md names every override, so the version the approver accepts (and the domain repo
+    receives) carries them."""
+    over = overrides(req)
+    if not over or not req.get("review"):
+        return
+    text = request_delivery.review_markdown(req, req["review"], over)
+    now = _read_file(settings, req, "review") or ""
+    if "## Overrides" in now and all(f"| {o['id']} |" in now for o in over):
+        return
+    _write_file(settings, req, "review", text, "agent", "agent",
+                f"recorded {len(over)} override{'' if len(over) == 1 else 's'} before approval", req["review"].get("drafter"))
+
+
 def _go_live(settings: Settings, req: dict[str, Any], who: str) -> None:
     model = req["build"]["model"]
+    over = overrides(req)
     try:
         modelling.publish_model(settings, req["domain"], model, via_request=req["id"])
     except modelling.ModelError as exc:
         raise RequestError(str(exc)) from exc
     versions = modelling.model_versions(settings, req["domain"], model)
     req["live"] = {"model": model, "by": who, "time": _now(), "version": versions[-1]["version"] if versions else None,
-                   "pull_request": None}
+                   "pull_request": None, "overrides": [o["id"] for o in over]}
     _agent_says(req, f"Model {model} is published in PRISM. Open the domain repo pull request to send it, with this "
                      "request's files, towards production through IRIS.")
 
@@ -780,8 +827,12 @@ def confirm_check(settings: Settings, domain: str, req_id: str, check_id: str, r
     with _lock:
         req = _load(settings, domain, req_id)
         _need_stage(req, "verify")
-        if not any(r["id"] == check_id for r in (req.get("verify") or {}).get("results", [])):
+        line = next((r for r in (req.get("verify") or {}).get("results", []) if r["id"] == check_id), None)
+        if line is None:
             raise catalog.NotFound(f"check {check_id} not found")
+        if result == "passed" and line["how"] != "person" and line["status"] == "failed":
+            raise RequestError(f"{check_id} fails on the built model ({line['message']}); a person cannot mark a "
+                               "failing check as holding. Send it back to Build with what to fix.")
         req.setdefault("confirmed", {})[check_id] = {"result": result, "note": note, "by": who, "time": _now()}
         _event(req, who, "person", "confirmed", f"{check_id} {'passes' if result == 'passed' else 'fails'}: {note}")
         _verify_turn(settings, req, who, "person")
@@ -894,9 +945,63 @@ def resolve_flag(settings: Settings, domain: str, req_id: str, flag_id: str, res
             flag.update(resolved_by=who, resolution=f"Change: {resolution}", resolved_time=_now(), change=resolution)
             _event(req, who, "person", "change_queued", f"{flag_id}: {resolution}")
         else:
+            if flag["severity"] == "high" and flag["kind"] in OVERRIDE_KINDS:
+                resolution = _override_reason(flag, resolution)
+            if flag["kind"] == "target_mismatch":
+                req["target_kept"] = True
             flag.pop("change", None)
             flag.update(resolved_by=who, resolution=resolution, resolved_time=_now())
             _event(req, who, "person", "flag_resolved", f"{flag_id}: {resolution}")
+        _save(settings, req)
+    return get_request(settings, domain, req_id)
+
+
+# A high finding about the built model, or a request aimed at the wrong model, is not cleared with one click: the
+# person writes why it is safe to go on, and the approver sees every override beside the approve button.
+OVERRIDE_KINDS = {"review_finding", "target_mismatch"}
+MIN_OVERRIDE_CHARS = 12
+_NOT_A_REASON = re.compile(r"^(ok(ay)?|yes|fine|agreed?|approved?|kept the draft's choice|keep( it)?|accept(ed)?|"
+                           r"lgtm|done|n/?a)[.! ]*$", re.I)
+
+
+def _override_reason(flag: dict[str, Any], text: str) -> str:
+    reason = re.sub(r"^override:\s*", "", text.strip(), flags=re.I)
+    if len(reason) < MIN_OVERRIDE_CHARS or _NOT_A_REASON.match(reason):
+        what = "queue a change for the rebuild" if flag["kind"] == "review_finding" else "build a new model instead"
+        raise RequestError(f"{flag['id']} is a high finding: write why it is safe to go on anyway (at least "
+                           f"{MIN_OVERRIDE_CHARS} characters), or {what}.")
+    return f"Override: {reason}"
+
+
+def overrides(req: dict[str, Any]) -> list[dict[str, Any]]:
+    """High findings a person chose to go past, with their reason, for the approver and the evidence."""
+    return [{"id": f["id"], "text": f["text"], "by": f["resolved_by"], "reason": f["resolution"][len("Override: "):]}
+            for f in req.get("flags", []) if (f.get("resolution") or "").startswith("Override: ")]
+
+
+def build_new_model(settings: Settings, domain: str, req_id: str, actor: str | None = None, *,
+                    llm: llm_mod.LLMSettings | None = None) -> dict[str, Any]:
+    """Turn a change request into a request for a new model (the target_mismatch flag's way out). Before Build only:
+    the spec is redrafted for the new model, so the plan is drawn for it."""
+    who = _actor(actor)
+    with _lock:
+        req = _load(settings, domain, req_id)
+        _need_stage(req, "capture", "intent_review", "spec")
+        if not req.get("model"):
+            raise RequestError(f"{req_id} already builds a new model")
+        hint = req.get("target_hint") or {}
+        was = req["model"]
+        req["model"] = None
+        req["layer"] = hint.get("layer") or req.get("layer") or "base"
+        req["model_name"] = request_delivery.unique_name(settings, domain, hint.get("model_name")
+                                                         or request_agent._slug(req["title"]))
+        req.pop("target_hint", None)
+        req["flags"] = [f for f in req["flags"] if f["kind"] != "target_mismatch"]
+        _event(req, who, "person", "target_changed",
+               f"builds a new {req['layer']} model {req['model_name']} instead of changing {was}")
+        if req["stage"] == "spec":
+            _spec_turn(settings, req, llm, f"Build a new {req['layer']} model {req['model_name']} instead of "
+                                           f"changing {was}.")
         _save(settings, req)
     return get_request(settings, domain, req_id)
 
