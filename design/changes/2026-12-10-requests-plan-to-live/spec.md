@@ -36,6 +36,11 @@
 | A15 | test | a plan line with a test name the model does not have, AI connected | Write example tests | the agent's example runs, is saved in the model and observes the line; an example that does not run is dropped and named |
 | A16 | ui | a request in Verify with a line not observed | open it | the checks come first with a summary; each waiting line says what to do; the actions say why Send to review is off and link to the checks |
 | A17 | ui | a model under an open request | Publish on the model page | disabled with the request named; the API refuses with 409; the request's approval still publishes |
+| A18 | ui | a request in Review with two flags | ask for a change on one, keep the other | the change is queued (badge "change queued"), no build starts; "Send 1 queued change to Build" rebuilds once with every queued change |
+| A19 | ui | a decided flag of the current stage | Undo | the flag is open again and the timeline records the undo; a flag of an accepted earlier stage cannot be undone |
+| A20 | ui | a rebuild started from Review or Verify | wait | a "Working…" panel shows in the corner of the screen whatever the scroll position; the page moves to the top when the stage changes |
+| A21 | test | a person confirmed a line only a person can check, then the request went back to Build | rebuild and verify | the confirmation stands, marked as given before the rebuild; machine lines run again; the model's example tests are kept |
+| A22 | ui | a request with more than 20 timeline events | open it | the Timeline is a table of the 20 newest rows with Show more, Show all and Show fewer |
 
 ## Tests to write first
 - A1-A7, A9, A10: `tests/test_requests.py` (plan, build_verify_review_live, failing check, verify sql, API)

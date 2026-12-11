@@ -7,11 +7,11 @@
 ## make verify
 
 ```
-PRISM verify summary: commit 7efe9d2 + uncommitted changes, Linux, Python 3.13.18, Node v22.23.5
-PASS          python tests                       1019 passed, 27 skipped [86s]
+PRISM verify summary: commit 49a0fde + uncommitted changes, Linux, Python 3.13.18, Node v22.23.5
+PASS          python tests                       1022 passed, 27 skipped [97s]
 NOT OBSERVED  skipped python tests               27 skipped: 16 x Spark engine not available: PySpark is not installed; 4 x cfn-lint is not installed; 3 x could not import 'boto3'; 3 x could not import 'anthropic'; 1 x could not import 'grpc'
 PASS          web build (type check + bundle)     [11s]
-PASS          web tests                          270 passed [14s]
+PASS          web tests                          272 passed [16s]
 PASS          line endings
 NOT OBSERVED  scrub: secrets                     gitleaks is not installed
 PASS          scrub: personal patterns
@@ -45,6 +45,11 @@ REQ-1 had been accepted at Spec before this slice, so it sat at Plan with no pla
 | A15 | PASS | pytest with a stubbed LLM (`test_agent_writes_example_tests_for_waiting_lines_and_they_observe_them`); in the running app with no LLM, Write example tests answered "No example tests written: the AI agent is unavailable". A real LLM writing examples was NOT OBSERVED |
 | A16 | PASS | REQ-5 in Verify: "2 pass · 0 fail · 1 waiting (A3)", A3 "Waiting for you", actions "Still open: A3 (not observed)" with Go to the checks; open questions folded as "left open when the intent was accepted" |
 | A17 | PASS | card_transaction model page: Publish disabled; POST publish 409 naming REQ-5; pytest walks the request to Live and publishes |
+| A18 | PASS | REQ-5 in Review: a change on F4 showed "change queued", no build started, accept refused while queued; "Send 1 queued change to Build" rebuilt once with the F4 words as the note (Vitest covers the same) |
+| A19 | PASS | F5 kept, Undo, open again, kept again; the timeline shows "flag reopened"; pytest refuses an undo of an earlier stage's flag |
+| A20 | PASS | the "Working…" panel showed in the bottom-right corner while the rebuild ran; after the stage changed the page was at the top (scrollY 0) |
+| A21 | PASS | after the rebuild Verify showed A3 "confirmed before the rebuild; the line has not changed", A1 and A2 ran again; pytest checks the example tests are kept |
+| A22 | PASS | REQ-5 Timeline table: 20 of 33 rows with Show 13 more; Vitest walks Show more, Show all and Show fewer |
 
 Open domain repo pull request was pressed on the live request and refused plainly because the domain links no repository; opening a real pull request was NOT OBSERVED. A real LLM drafting the plan, the model or the review was NOT OBSERVED.
 
