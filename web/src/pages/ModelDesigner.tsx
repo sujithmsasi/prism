@@ -1005,7 +1005,7 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
             <Button variant="outline" onClick={() => save.mutate(spec)} disabled={save.isPending || !validName || !spec.inputs.length}>
               <Save /> Save draft
             </Button>
-            <Button variant="outline" onClick={() => publish.mutate()} disabled={isNew || dirty || status !== "draft" || publish.isPending}>
+            <Button variant="outline" onClick={() => publish.mutate()} disabled={isNew || dirty || status !== "draft" || publish.isPending || !!detail.data?.publish_blocked} title={detail.data?.publish_blocked ?? undefined}>
               <Rocket /> {publish.isPending ? "Publishing…" : "Publish"}
             </Button>
             <EngineSelect engines={engineList} value={chosenEngine} onChange={setEngine} disabled={run.isPending} />
@@ -1013,7 +1013,7 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
               <Play /> {run.isPending ? (spark ? "Running on Spark…" : "Running…") : spark ? "Run on Spark" : "Run locally"}
             </Button>
             <span className="text-xs text-muted-foreground">
-              {isNew ? "Save the draft first." : dirty ? "Save your changes before publishing or running." : status === "draft" ? "Publish makes this the version that runs." : "Run builds the table from the saved spec."}
+              {detail.data?.publish_blocked ? detail.data.publish_blocked : isNew ? "Save the draft first." : dirty ? "Save your changes before publishing or running." : status === "draft" ? "Publish makes this the version that runs." : "Run builds the table from the saved spec."}
             </span>
           </div>
           {!isNew && runs.length > 0 && (
@@ -1047,7 +1047,7 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
               </ul>
             </div>
           )}
-          {!isNew && <ModelDomainRepoPanel domain={domain} model={model} publishable={!!detail.data?.has_published} />}
+          {!isNew && <ModelDomainRepoPanel domain={domain} model={model} publishable={!!detail.data?.has_published} blocked={detail.data?.publish_blocked} />}
         </Step>
       )}
 

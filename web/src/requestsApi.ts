@@ -251,6 +251,7 @@ export const requestsApi = {
   confirmCheck: (d: string, id: string, check: string, result: "passed" | "failed", note: string) =>
     request<ChangeRequest>(`${one(d, id)}/checks/${encodeURIComponent(check)}`, post({ result, note })),
   draftStage: (d: string, id: string) => request<ChangeRequest>(`${one(d, id)}/draft`, { method: "POST" }),
+  writeExamples: (d: string, id: string) => request<ChangeRequest>(`${one(d, id)}/examples`, { method: "POST" }),
   refreshReport: (d: string, id: string) => request<ChangeRequest>(`${one(d, id)}/report`, { method: "POST" }),
   rerunVerify: (d: string, id: string) => request<ChangeRequest>(`${one(d, id)}/verify`, { method: "POST" }),
   openPullRequest: (d: string, id: string) => request<ChangeRequest>(`${one(d, id)}/pull-request`, post({})),

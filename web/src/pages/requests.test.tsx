@@ -230,6 +230,20 @@ describe("RequestPage", () => {
     expect(JSON.parse(String(post?.[1]?.body))).toEqual({ result: "passed", note: "Scheduled for 05:30 UTC" });
   });
 
+  it("in Verify, says why Send to review is off and lets the agent write example tests", async () => {
+    const v = later("verify", { questions: [{ id: "Q1", text: "Which amount?", options: ["Net"], why: "", answer: null }] } as Partial<ChangeRequest>);
+    const fetchMock = mockFetch({ "GET /api/domains/fin/requests/REQ-1": v, "POST /api/domains/fin/requests/REQ-1/examples": v });
+    wrap(<RequestPage domain="fin" id="REQ-1" />);
+    const why = await screen.findByLabelText("Why Send to review is off");
+    expect(why.textContent).toContain("A2 (not observed)");
+    expect(screen.getByLabelText("Check summary").textContent).toContain("1 waiting");
+    expect(screen.getByText(/Waiting for you/)).toBeTruthy();
+    expect(screen.getByText(/1 question left open when the intent was accepted/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Net" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /Write example tests/ }));
+    await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u).endsWith("/requests/REQ-1/examples"))).toBe(true));
+  });
+
   it("in Build, links to the model draft and shows the diff in build.md", async () => {
     mockFetch({ "GET /api/domains/fin/requests/REQ-1": later("build", { can_accept: true, accept_block: null }) });
     wrap(<RequestPage domain="fin" id="REQ-1" />);

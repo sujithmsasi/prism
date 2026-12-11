@@ -321,7 +321,20 @@ function AgentPanel({ req, run, busy }: { req: ChangeRequest; run: (fn: () => Pr
           {last?.notice && <CardDescription>{last.notice}</CardDescription>}
         </CardHeader>
         <CardContent className="space-y-4">
-          {open.length > 0 && (
+          {open.length > 0 && !capture && (
+            <details className="text-sm" aria-label="Questions left open">
+              <summary className="cursor-pointer text-xs text-muted-foreground">
+                {open.length} question{open.length === 1 ? "" : "s"} left open when the intent was accepted
+              </summary>
+              <p className="mt-1 text-xs text-muted-foreground">
+                The spec took a default for each and flagged it; those flag decisions stand. To change one now, send the request back with a note.
+              </p>
+              <ul className="mt-1 list-disc space-y-0.5 pl-5">
+                {open.map((q) => <li key={q.id}>{q.text}</li>)}
+              </ul>
+            </details>
+          )}
+          {open.length > 0 && capture && (
             <section className="space-y-2" aria-label="Open questions">
               <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Questions that change the design</h3>
               {open.map((q) => (
@@ -559,6 +572,9 @@ function CheckRow({ req, r, run, busy }: { req: ChangeRequest; r: CheckResult; r
       {r.samples && r.samples.length > 0 && (
         <pre className="max-h-32 overflow-auto rounded bg-muted/40 p-2 text-[11px]">{r.samples.map((x) => JSON.stringify(x)).join("\n")}</pre>
       )}
+      {open && r.status === "not_observed" && !busy && (
+        <div className="text-xs font-medium text-warning">Waiting for you: write what you looked at, then press It holds or It fails.</div>
+      )}
       {open && r.status !== "passed" && (
         <div className="flex gap-2">
           <Input value={note} onChange={(e) => setNote(e.target.value)} placeholder="What you looked at" aria-label={`Note for ${r.id}`} />
@@ -577,8 +593,9 @@ function CheckRow({ req, r, run, busy }: { req: ChangeRequest; r: CheckResult; r
 function VerifyCard({ req, run, busy }: { req: ChangeRequest; run: Run; busy: boolean }) {
   const v = req.verify;
   if (!v) return null;
+  const waiting = v.results.filter((r) => r.status === "not_observed");
   return (
-    <Card>
+    <Card id="acceptance-checks">
       <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-2">
         <div>
           <CardTitle className="flex items-center gap-2">
@@ -590,13 +607,31 @@ function VerifyCard({ req, run, busy }: { req: ChangeRequest; run: Run; busy: bo
           </CardDescription>
         </div>
         {req.stage === "verify" && (
-          <Button size="sm" variant="outline" disabled={busy} onClick={() => run(() => requestsApi.rerunVerify(req.domain, req.id))}>
-            Run again
-          </Button>
+          <div className="flex flex-wrap gap-2">
+            {waiting.length > 0 && (
+              <Button size="sm" disabled={busy} onClick={() => run(() => requestsApi.writeExamples(req.domain, req.id))}
+                title="The agent writes a few input rows and the output they must give for each waiting line; core runs them on the model">
+                <Sparkles /> Write example tests
+              </Button>
+            )}
+            <Button size="sm" variant="outline" disabled={busy} onClick={() => run(() => requestsApi.rerunVerify(req.domain, req.id))}>
+              Run again
+            </Button>
+          </div>
         )}
       </CardHeader>
-      <CardContent>
+      <CardContent className="space-y-3">
         {v.error && <Callout tone="bad" icon={<Flag />} title={v.error} />}
+        <div className="text-sm" aria-label="Check summary">
+          <strong>{v.results.filter((r) => r.status === "passed").length} pass</strong> · {v.results.filter((r) => r.status === "failed").length} fail ·{" "}
+          {waiting.length} waiting
+          {req.stage === "verify" && waiting.length > 0 && (
+            <span className="text-muted-foreground">
+              {" "}
+              ({waiting.map((r) => r.id).join(", ")}). For each, let the agent write example tests, or write what you looked at and press It holds or It fails.
+            </span>
+          )}
+        </div>
         <ul className="space-y-2">
           {v.results.map((r) => (
             <CheckRow key={r.id} req={req} r={r} run={run} busy={busy || req.stage !== "verify"} />
@@ -851,6 +886,7 @@ function StageActions({ req, run, busy }: { req: ChangeRequest; run: Run; busy: 
   }
   const a = ACTIONS[req.stage]!;
   const others = req.stage === "review" && req.authors?.length ? ` Approval is by someone other than ${req.authors.join(", ")}.` : "";
+  const waiting = req.stage === "verify" ? (req.verify?.results ?? []).filter((r) => r.status !== "passed") : [];
   return (
     <Card>
       <CardContent className="flex flex-wrap items-center gap-2 pt-6">
@@ -861,6 +897,15 @@ function StageActions({ req, run, busy }: { req: ChangeRequest; run: Run; busy: 
         <span className="text-xs text-muted-foreground">
           {req.accept_block ?? a.next} The acceptor is recorded.{others}
         </span>
+        {waiting.length > 0 && (
+          <div className="basis-full text-xs text-muted-foreground" aria-label="Why Send to review is off">
+            Send to review stays off until every acceptance line passes. Still open: {waiting.map((r) => `${r.id} (${r.status === "failed" ? "fails" : "not observed"})`).join(", ")}.{" "}
+            <a href="#acceptance-checks" onClick={(e) => { e.preventDefault(); document.getElementById("acceptance-checks")?.scrollIntoView({ behavior: "smooth" }); }}>
+              Go to the checks
+            </a>{" "}
+            to let the agent write example tests or confirm each line yourself; a failing line goes back to Build.
+          </div>
+        )}
       </CardContent>
     </Card>
   );
@@ -986,8 +1031,9 @@ export function RequestPage({ domain, id }: { domain: string; id: string }) {
             </div>
           )}
           {req.stage === "build" && <BuildCard req={req} run={run} busy={busy} />}
+          {req.verify && req.stage === "verify" && <VerifyCard req={req} run={run} busy={busy} />}
           <FileCard key={shown} req={req} file={shown} editable={editable} run={run} />
-          {req.verify && ["verify", "review", "live"].includes(req.stage) && <VerifyCard req={req} run={run} busy={busy} />}
+          {req.verify && ["review", "live"].includes(req.stage) && <VerifyCard req={req} run={run} busy={busy} />}
           {req.flags.length > 0 && <FlagList req={req} run={run} busy={busy} />}
           <StageActions req={req} run={run} busy={busy} />
         </div>

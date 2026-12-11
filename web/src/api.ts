@@ -1147,6 +1147,8 @@ export interface ModelDetail {
   sql: string;
   runs: ModelRun[];
   has_published: boolean;
+  /** Set while a request is changing the model: it publishes through that request only. */
+  publish_blocked?: string | null;
   target_columns: OutputColumn[];
   build_error: string | null;
 }
