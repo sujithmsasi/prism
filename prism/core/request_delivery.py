@@ -29,9 +29,17 @@ from prism.core.model_spec import ModelSpec
 HOW = ("test", "sql", "person")
 TESTS = ("key_unique", "key_not_null", "row_counts")
 # Checks core runs on a request's output that are not model tests (they read values or column names)
-REQUEST_TESTS = {"no_card_numbers": "no output value looks like a full card number (13 to 19 digits) and no column "
-                                    "has a card or personal name unless its values are masked"}
+REQUEST_TESTS = {"no_card_numbers": "no output value looks like a full card number (13 to 19 digits that pass the "
+                                    "card check digit)",
+                 "no_unmasked_personal_columns": "every column with a personal name (email, phone, card number, "
+                                                 "person's name) is blank or masked"}
 CARD_NUMBER = re.compile(r"(?<!\d)\d{13,19}(?!\d)")
+# Columns named like these hold a business's name, a token or a masked value, not a person's details.
+NOT_PERSONAL = re.compile(r"(^|_)(merchant|company|account_holder_type|product|bank|file|table|column|scheme|store|"
+                          r"shop|brand|event|report|job|model|step|region|country|currency)_name$|"
+                          r"_(token|hash|masked|mask|last4|last_four|id|ref|reference)$")
+MASKED = re.compile(r"[*xX#\u2022]{3,}")
+HASHED = re.compile(r"^[0-9a-f]{32}$|^[0-9a-f]{40}$|^[0-9a-f]{64}$")
 SIMPLE_CHECK = re.compile(r"^\s*select\s+\*\s+from\s+output\s+where\s+(.+?)\s*;?\s*$", re.I | re.S)
 MAX_REPORT_COLUMNS = 12
 ROW = re.compile(r"^\|\s*(A\d+)\s*\|(.*)\|\s*$")
@@ -42,7 +50,7 @@ the model described by the accepted spec below, from the organisation's template
 your plan. Rules:
 - Keep every template heading. Steps are short and ordered.
 - The Checks table has one row per acceptance line of the spec, same numbers. How is one of: test (Check is one of \
-key_unique, key_not_null, row_counts, no_card_numbers, or the name of a business rule the build will add), sql (Check is one SELECT \
+key_unique, key_not_null, row_counts, no_card_numbers, no_unmasked_personal_columns, or the name of a business rule the build will add), sql (Check is one SELECT \
 over the table named output, in backticks, that returns the rows breaking the line; no rows means it holds; \
 output columns only, no other tables, no files; write it as SELECT * FROM output WHERE <condition> when you can, \
 so the build turns it into a model rule that runs on every local run) or person (Check says what the person looks at).
@@ -107,7 +115,9 @@ def _rule_check(line: dict[str, str]) -> tuple[str, str]:
         return "test", "key_unique"
     if re.search(r"\b(empty key|has a key|key is not null)\b", then):
         return "test", "key_not_null"
-    if re.search(r"\b(card number|unmasked|personal column|never appears)\b", then):
+    if re.search(r"\b(personal|unmasked)\b", then):
+        return "test", "no_unmasked_personal_columns"
+    if re.search(r"\b(card number|never appears)\b", then):
         return "test", "no_card_numbers"
     if re.search(r"\b(not empty|at least one row|has rows)\b", then):
         return "test", "row_counts"
@@ -376,28 +386,77 @@ def _impact(settings: Settings, domain: str, model: str, removed: list[str], cha
                     "does not change."}
 
 
-def _check_no_card_numbers(output) -> dict[str, Any]:
-    named = [f.name for f in output.schema if request_agent.SENSITIVE.search(f.name.lower())]
+def _luhn(digits: str) -> bool:
+    """The check digit every payment card number carries; most reference numbers of the same length fail it."""
+    total = 0
+    for i, ch in enumerate(reversed(digits)):
+        d = int(ch)
+        if i % 2:
+            d = d * 2 - 9 if d > 4 else d * 2
+        total += d
+    return total % 10 == 0
+
+
+def looks_like_card_number(value: Any) -> bool:
+    text = str(value).replace(" ", "").replace("-", "")
+    return any(_luhn(m.group(0)) for m in CARD_NUMBER.finditer(text))
+
+
+def card_number_hits(output) -> dict[str, int]:
+    """How many values in each column look like a full card number."""
     hits: dict[str, int] = {}
     for f in output.schema:
-        values = output.column(f.name).to_pylist()
-        n = sum(1 for v in values if v is not None and CARD_NUMBER.search(str(v).replace(" ", "").replace("-", "")))
+        n = sum(1 for v in output.column(f.name).to_pylist() if v is not None and looks_like_card_number(v))
         if n:
             hits[f.name] = n
-    unmasked = [c for c in named if hits.get(c)]
-    problems = [f"{c}: {n} values look like full card numbers" for c, n in hits.items()]
-    if named and not unmasked:
-        detail = f"columns with personal names ({', '.join(named)}) hold no full card numbers"
-    else:
-        detail = "no column holds a full card number"
+    return hits
+
+
+def _check_no_card_numbers(output, not_card: list[str] | tuple[str, ...] = ()) -> dict[str, Any]:
+    hits = card_number_hits(output)
+    skipped = {c: n for c, n in hits.items() if c in not_card}
+    hits = {c: n for c, n in hits.items() if c not in not_card}
+    problems = [f"{c} has {n} {'value that looks like a card number' if n == 1 else 'values that look like card numbers'}"
+                for c, n in hits.items()]
+    detail = "no column holds a full card number"
+    if skipped:
+        detail += f" (not checked, marked as reference numbers: {', '.join(sorted(skipped))})"
     return {"status": "failed" if problems else "passed", "failed_rows": sum(hits.values()),
-            "message": "; ".join(problems) if problems else detail, "samples": []}
+            "message": "; ".join(problems) if problems else detail, "samples": [], "card_hits": hits}
+
+
+def personal_columns(names: list[str]) -> list[str]:
+    return [n for n in names if request_agent.SENSITIVE.search(n.lower()) and not NOT_PERSONAL.search(n.lower())]
+
+
+def _masked(value: Any) -> bool:
+    text = str(value).strip()
+    return not text or bool(MASKED.search(text)) or bool(HASHED.match(text.lower()))
+
+
+def _check_personal_columns(output) -> dict[str, Any]:
+    named = personal_columns(list(output.schema.names))
+    open_values = {}
+    for c in named:
+        n = sum(1 for v in output.column(c).to_pylist() if v is not None and not _masked(v))
+        if n:
+            open_values[c] = n
+    if open_values:
+        problems = [f"{c} shows {n} {'value' if n == 1 else 'values'} without a mask" for c, n in open_values.items()]
+        return {"status": "failed", "failed_rows": sum(open_values.values()), "message": "; ".join(problems),
+                "samples": [], "personal_open": open_values}
+    detail = (f"personal columns ({', '.join(named)}) are blank or masked" if named
+              else "no column has a personal name")
+    return {"status": "passed", "failed_rows": 0, "message": detail, "samples": []}
 
 
 def _from_test(c: dict[str, Any], t: dict[str, Any]) -> dict[str, Any]:
     status = {"passed": "passed", "failed": "failed", "error": "failed"}.get(t["status"], "not_observed")
     via = f"example {t['name']}: " if t.get("kind") == "example" and t["name"] != c["check"] else ""
-    return {**c, "status": status, "message": via + t["message"], "samples": t.get("samples") or []}
+    out = {**c, "status": status, "message": via + t["message"], "samples": t.get("samples") or []}
+    if t.get("missing_columns"):
+        out.update(missing_columns=t["missing_columns"], example=t["name"])
+    return out
 
 
 def _run_checks(output, tests: dict[str, dict[str, Any]], checks: list[dict[str, Any]],
@@ -425,8 +484,10 @@ def _run_checks(output, tests: dict[str, dict[str, Any]], checks: list[dict[str,
 def _machine_result(output, tests: dict[str, dict[str, Any]], by_cover: dict[str, dict[str, Any]],
                     c: dict[str, Any], inputs: dict[str, Any] | None = None) -> dict[str, Any]:
     """What core observes for one acceptance line on the built output, before any person's confirmation."""
+    if c["how"] == "test" and c["check"] == "no_unmasked_personal_columns":
+        return {**c, **_check_personal_columns(output)}
     if c["how"] == "test" and c["check"] in REQUEST_TESTS:
-        return {**c, **_check_no_card_numbers(output)}
+        return {**c, **_check_no_card_numbers(output, c.get("not_card_columns") or ())}
     if c["how"] == "test":
         t = tests.get(c["check"]) or by_cover.get(c["id"])
         if t is None:

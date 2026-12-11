@@ -489,9 +489,50 @@ describe("RequestPage", () => {
     mockFetch({ "GET /api/domains/fin/requests/REQ-1": v });
     wrap(<RequestPage domain="fin" id="REQ-1" />);
     const a1 = await screen.findByLabelText("Check A1");
-    expect(a1.textContent).toContain("a person cannot mark it as holding");
-    expect(a1.querySelector("button")).toBeNull();
+    expect(a1.textContent).toContain("This line failed");
+    expect(a1.textContent).not.toContain("It holds");
+    expect(screen.getByLabelText("What to do now").textContent).toContain("Fix with agent on each failed line (A1)");
     expect(screen.getByLabelText("Check A2").textContent).toContain("It holds");
+  });
+
+  it("in Verify, Fix with agent shows what it will do and changes nothing until Do it", async () => {
+    const v = later("verify");
+    v.verify!.results[0] = { ...v.verify!.results[0], how: "test", check: "no_card_numbers", status: "failed", message: "risk_profile_reference has 11 values that look like card numbers", card_hits: { risk_profile_reference: 11 } };
+    const planned = later("verify", {
+      fixes: {
+        A1: {
+          line: "A1",
+          problem: "The card number check found 11 values with 13 to 19 digits that pass the card check digit, in risk_profile_reference.",
+          time: "t",
+          options: [
+            { id: "not_card_columns", title: "These are reference numbers, not card numbers", kind: "check", recommended: true, also_fixes: ["A5"], warning: "Pick this only if these columns can never hold a real card number.", steps: ["Tell the card number check that risk_profile_reference holds reference numbers.", "Verify runs again. Nothing in the model changes."] },
+            { id: "rebuild", title: "Hide these values in the model", kind: "model", recommended: false, also_fixes: [], steps: ["The agent changes the model so risk_profile_reference shows only the last 4 digits."] },
+          ],
+        },
+      },
+    });
+    planned.verify = v.verify;
+    const fetchMock = mockFetch({
+      "GET /api/domains/fin/requests/REQ-1": v,
+      "POST /api/domains/fin/requests/REQ-1/checks/A1/fix-plan": planned,
+      "POST /api/domains/fin/requests/REQ-1/checks/A1/fix": later("verify"),
+    });
+    wrap(<RequestPage domain="fin" id="REQ-1" />);
+    fireEvent.click(await screen.findByRole("button", { name: /Fix with agent/ }));
+    const dialog = await screen.findByRole("dialog", { name: "Fix A1 with the agent" });
+    expect(dialog.textContent).toContain("What is wrong");
+    expect(dialog.textContent).toContain("Suggested");
+    expect(dialog.textContent).toContain("This also fixes A5");
+    expect(dialog.textContent).toContain("Nothing in the model changes.");
+    expect((screen.getByRole("radio", { name: "These are reference numbers, not card numbers" }) as HTMLInputElement).checked).toBe(true);
+    expect(fetchMock.mock.calls.some(([u]) => String(u).endsWith("/checks/A1/fix"))).toBe(false);
+    fireEvent.click(screen.getByRole("radio", { name: "Hide these values in the model" }));
+    expect(dialog.textContent).toContain("The request goes back to Build");
+    fireEvent.click(screen.getByRole("button", { name: /Do it/ }));
+    await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u).endsWith("/checks/A1/fix"))).toBe(true));
+    const post = fetchMock.mock.calls.find(([u]) => String(u).endsWith("/checks/A1/fix"));
+    expect(JSON.parse(String(post?.[1]?.body))).toEqual({ option: "rebuild" });
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Fix A1 with the agent" })).toBeNull());
   });
 
   it("when live, opens the model it published", async () => {

@@ -60,6 +60,10 @@ REQ-1 had been accepted at Spec before this slice, so it sat at Plan with no pla
 | A30 | PASS | REQ-6 A4 "Transactions without a card token still appear, with a blank token": ? showed "Count the rows with a blank value (pan_token) in the input and in the output..." (screenshot 35) |
 | A31 | PASS | Suggest a check (no LLM here, rules) gave a query counting blank pan_token in input `pan` and in `output`; result "holds, no rows break it"; Use this note offered (screenshot 36). An AI suggestion is pytest only with a stubbed LLM; a real LLM was NOT OBSERVED |
 | A32 | PASS | Make it automatic: A4 PASS with "query", message "check query added by Data engineer" (screenshot 37); Back to a person via pytest and Vitest |
+| A33 | PASS | Running app (walk 10): three failed lines show "This line failed" with Fix with agent, "What to do now" names A4, A5, A6 (screenshot 38); the popup lists what is wrong and each option's steps, suggested first, and the request did not change until Do it (screenshots 39, 40; pytest and Vitest too) |
+| A34 | PASS | Running app: card check hit network_transaction_reference (Luhn-valid), not risk_profile_reference (16 digits, fails the check digit); "These are reference numbers" stored card_check with the author and A5 and A6 both passed, naming the column left out. A card or pan column is never offered: pytest |
+| A35 | PASS | pytest: own check gives the line no_unmasked_personal_columns and it passes; Undo puts no_card_numbers back. Not walked in the app (A5's fix passed A6 first) |
+| A36 | PASS | Running app: A4's example expected card_token; Do it sent the request back to Build with "Add column card_token to the output..." (screenshot 41). NOT OBSERVED: the agent actually adding the column, since no LLM is set up here and the rule-based build keeps the SQL |
 
 Open domain repo pull request was pressed on the live request and refused plainly because the domain links no repository; opening a real pull request was NOT OBSERVED. A real LLM drafting the plan, the model or the review was NOT OBSERVED.
 

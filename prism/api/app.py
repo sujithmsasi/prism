@@ -352,6 +352,10 @@ class RequestCheckQuery(BaseModel):
     sql: str
 
 
+class RequestFix(BaseModel):
+    option: str
+
+
 class RequestFlagDecision(BaseModel):
     text: str
     change: bool = False  # queue the words as a change for the next rebuild (Build, Verify, Review)
@@ -1433,6 +1437,15 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
     @app.post("/api/domains/{domain}/requests/{req_id}/checks/{check_id}/manual")
     def request_check_manual(domain: str, req_id: str, check_id: str) -> dict[str, Any]:
         return request_call(change_requests.manual_check, settings, domain, req_id, check_id, actor=actor())
+
+    @app.post("/api/domains/{domain}/requests/{req_id}/checks/{check_id}/fix-plan")
+    def request_fix_plan(domain: str, req_id: str, check_id: str) -> dict[str, Any]:
+        return request_call(change_requests.fix_plan, settings, domain, req_id, check_id, actor=actor())
+
+    @app.post("/api/domains/{domain}/requests/{req_id}/checks/{check_id}/fix")
+    def request_apply_fix(domain: str, req_id: str, check_id: str, body: RequestFix) -> dict[str, Any]:
+        return request_call(change_requests.apply_fix, settings, domain, req_id, check_id, body.option,
+                            actor=actor())
 
     @app.post("/api/domains/{domain}/requests/{req_id}/check-query")
     def request_check_try(domain: str, req_id: str, body: RequestCheckQuery) -> dict[str, Any]:

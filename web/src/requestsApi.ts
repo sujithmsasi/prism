@@ -111,8 +111,33 @@ export interface CheckResult {
   samples?: Record<string, unknown>[];
   /** For a line waiting on a person: what to look at. */
   hint?: string;
-  /** Set when a person turned the line into a check query. */
+  /** Set when a person turned the line into a check query or gave it its own check. */
   automated_by?: string;
+  /** Card number check: values that look like card numbers, by column. */
+  card_hits?: Record<string, number>;
+  /** Personal column check: values without a mask, by column. */
+  personal_open?: Record<string, number>;
+  /** A worked example expects these columns and the output has none of them. */
+  missing_columns?: string[];
+}
+
+/** One way to fix a failed line, in plain words, before anything changes. */
+export interface FixOption {
+  id: string;
+  title: string;
+  /** check: the check changes and Verify runs again. model: back to Build with a note. */
+  kind: "check" | "model";
+  steps: string[];
+  recommended: boolean;
+  warning?: string | null;
+  also_fixes: string[];
+}
+
+export interface FixPlan {
+  line: string;
+  problem: string;
+  options: FixOption[];
+  time: string;
 }
 
 export interface CheckRun {
@@ -236,6 +261,8 @@ export interface ChangeRequest {
   authors?: string[];
   /** Suggestions for lines a person checks, by line id. */
   suggestions?: Record<string, CheckSuggestion>;
+  /** Fix with agent: the plan for a failed line, shown before anything changes. */
+  fixes?: Record<string, FixPlan>;
   /** High findings a person chose to go past, with their reason (shown beside Approve). */
   overrides?: RequestOverride[];
   /** A change request whose words describe another layer: the spec flags it and offers a new model. */
@@ -303,6 +330,10 @@ export const requestsApi = {
     request<ChangeRequest>(`${one(d, id)}/checks/${encodeURIComponent(check)}/automate`, post({ sql })),
   manualCheck: (d: string, id: string, check: string) =>
     request<ChangeRequest>(`${one(d, id)}/checks/${encodeURIComponent(check)}/manual`, { method: "POST" }),
+  fixPlan: (d: string, id: string, check: string) =>
+    request<ChangeRequest>(`${one(d, id)}/checks/${encodeURIComponent(check)}/fix-plan`, { method: "POST" }),
+  applyFix: (d: string, id: string, check: string, option: string) =>
+    request<ChangeRequest>(`${one(d, id)}/checks/${encodeURIComponent(check)}/fix`, post({ option })),
   tryCheck: (d: string, id: string, sql: string) => request<CheckRun>(`${one(d, id)}/check-query`, post({ sql })),
   newModel: (d: string, id: string) => request<ChangeRequest>(`${one(d, id)}/new-model`, { method: "POST" }),
   writeExamples: (d: string, id: string) => request<ChangeRequest>(`${one(d, id)}/examples`, { method: "POST" }),

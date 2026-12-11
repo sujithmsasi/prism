@@ -23,7 +23,8 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-from prism.core import activity, catalog, domain_publish, llm as llm_mod, modelling, request_agent, request_delivery, work_items
+from prism.core import (activity, catalog, domain_publish, llm as llm_mod, modelling, request_agent, request_delivery,
+                        request_fixes, work_items)
 from prism.core.config import Settings
 
 STAGES = ("capture", "intent_review", "spec", "plan", "build", "verify", "review", "live")
@@ -302,9 +303,11 @@ def _plan_checks(settings: Settings, req: dict[str, Any]) -> list[dict[str, Any]
     plan = _read_file(settings, req, "plan", accepted["version"] if accepted else None) or ""
     checks = request_delivery.parse_checks(plan)
     automated = req.get("automated") or {}
-    # A line a person turned into a check query in Verify is checked by that query from then on.
-    return [{**c, "how": "sql", "check": automated[c["id"]]["check"], "automated_by": automated[c["id"]]["by"]}
-            if c["id"] in automated else c for c in checks]
+    not_card = (req.get("card_check") or {}).get("not_card_columns") or []
+    # A line a person turned into a check query (or gave its own check) in Verify is checked that way from then on.
+    out = [{**c, "how": automated[c["id"]].get("how", "sql"), "check": automated[c["id"]]["check"],
+            "automated_by": automated[c["id"]]["by"]} if c["id"] in automated else c for c in checks]
+    return [{**c, "not_card_columns": not_card} if not_card and c["check"] == "no_card_numbers" else c for c in out]
 
 
 def _attach_report(settings: Settings, req: dict[str, Any], build: dict[str, Any],
@@ -339,6 +342,7 @@ def _verify_turn(settings: Settings, req: dict[str, Any], actor: str = "agent", 
     checks = _plan_checks(settings, req)
     result = request_delivery.verify(settings, req, checks, req.get("confirmed") or {})
     req["verify"] = result
+    req.pop("fixes", None)  # a fix plan describes the results it was made from
     _write_file(settings, req, "test-record", request_delivery.test_record(req, result), actor, kind,
                 "verified the model draft")
     counts = {k: sum(1 for r in result["results"] if r["status"] == k) for k in ("passed", "failed", "not_observed")}
@@ -925,6 +929,60 @@ def manual_check(settings: Settings, domain: str, req_id: str, line_id: str, act
         _verify_turn(settings, req, who, "person")
         _save(settings, req)
     return get_request(settings, domain, req_id)
+
+
+def fix_plan(settings: Settings, domain: str, req_id: str, line_id: str, actor: str | None = None
+             ) -> dict[str, Any]:
+    """Fix with agent, step one: what is wrong with a failed line and what the agent would do, kept on the request
+    until a person picks an option or the line changes. Nothing changes yet."""
+    _actor(actor)
+    with _lock:
+        req = _load(settings, domain, req_id)
+        _need_stage(req, "verify")
+        line = _verify_line(req, line_id)
+        if line["status"] != "failed":
+            raise RequestError(f"{line_id} has not failed, so there is nothing to fix")
+        req.setdefault("fixes", {})[line_id] = request_fixes.plan(settings, req, line)
+        _save(settings, req)
+    return get_request(settings, domain, req_id)
+
+
+def apply_fix(settings: Settings, domain: str, req_id: str, line_id: str, option_id: str, actor: str | None = None,
+              *, llm: llm_mod.LLMSettings | None = None) -> dict[str, Any]:
+    """Fix with agent, step two: do the option a person picked from the plan they saw. A check change runs Verify
+    again; a model change goes back to Build with the option's note."""
+    who = _actor(actor)
+    with _lock:
+        req = _load(settings, domain, req_id)
+        _need_stage(req, "verify")
+        fix = (req.get("fixes") or {}).get(line_id)
+        option = next((o for o in (fix or {}).get("options", []) if o["id"] == option_id), None)
+        if option is None:
+            raise RequestError(f"No fix {option_id!r} for {line_id}: press Fix with agent again")
+        action = option["action"]
+        req["fixes"].pop(line_id, None)
+        if action["type"] == "rebuild":
+            _save(settings, req)
+            note = action["note"]
+        else:
+            if action["type"] == "not_card_columns":
+                cc = req.setdefault("card_check", {})
+                cc["not_card_columns"] = sorted(set(cc.get("not_card_columns") or []) | set(action["columns"]))
+                cc.update(by=who, time=_now())
+                detail = (f"{line_id}: the card number check leaves out {', '.join(action['columns'])} "
+                          "(reference numbers, not card numbers)")
+            elif action["type"] == "own_check":
+                req.setdefault("automated", {})[action["line"]] = {"how": "test", "check": action["check"],
+                                                                   "by": who, "time": _now()}
+                detail = f"{action['line']} is checked by {action['check']}"
+            else:
+                raise RequestError(f"Unknown fix {action['type']}")
+            (req.get("confirmed") or {}).pop(line_id, None)
+            _event(req, who, "person", "fixed_check", f"Fix with agent: {option['title']}. {detail}")
+            _verify_turn(settings, req, who, "person")
+            _save(settings, req)
+            return get_request(settings, domain, req_id)
+    return send_back(settings, domain, req_id, note, who, llm=llm)
 
 
 def rerun_verify(settings: Settings, domain: str, req_id: str, actor: str | None = None) -> dict[str, Any]:
