@@ -34,6 +34,11 @@
   --table-head-foreground: oklch(0.4 0.04 250);
   --card-shadow: 0 1px 2px oklch(0.3 0.04 250 / 0.06), 0 1px 3px oklch(0.3 0.04 250 / 0.05);
   --header: oklch(1 0 0 / 0.92);
+  --kpi-1: oklch(0.52 0.1 200);
+  --kpi-2: oklch(0.5 0.13 255);
+  --kpi-3: oklch(0.52 0.12 160);
+  --kpi-4: oklch(0.56 0.12 65);
+  --kpi-5: oklch(0.53 0.17 20);
   --sidebar: oklch(0.26 0.05 255);
   --sidebar-border: oklch(0.33 0.045 255);
 }
@@ -67,6 +72,11 @@
   --table-head-foreground: oklch(0.78 0.025 245);
   --card-shadow: 0 1px 2px oklch(0 0 0 / 0.35);
   --header: oklch(0.19 0.02 255 / 0.9);
+  --kpi-1: oklch(0.76 0.1 200);
+  --kpi-2: oklch(0.74 0.11 255);
+  --kpi-3: oklch(0.76 0.12 160);
+  --kpi-4: oklch(0.8 0.12 75);
+  --kpi-5: oklch(0.74 0.14 20);
   --sidebar: oklch(0.15 0.02 255);
   --sidebar-border: oklch(0.27 0.022 255);
 }
@@ -97,6 +107,36 @@
   --accent: oklch(0.25 0.035 245);
   --primary: oklch(0.78 0.1 205);
 }
+
+/* KPI tiles (D138): each tile in a row takes the next accent (teal, blue, green, amber, rose) unless its tone sets
+   one; the accent colours the value, the icon, a soft wash towards the right and a tinted circle in the top-right
+   corner. */
+.stat-card { --stat: var(--kpi-1); }
+.stat-card:nth-child(5n + 2) { --stat: var(--kpi-2); }
+.stat-card:nth-child(5n + 3) { --stat: var(--kpi-3); }
+.stat-card:nth-child(5n + 4) { --stat: var(--kpi-4); }
+.stat-card:nth-child(5n + 5) { --stat: var(--kpi-5); }
+.stat-card[data-tone="good"] { --stat: var(--success); }
+.stat-card[data-tone="warn"] { --stat: var(--warning); }
+.stat-card[data-tone="bad"] { --stat: var(--danger); }
+.stat-card {
+  background-image: linear-gradient(115deg, var(--card) 45%, color-mix(in srgb, var(--stat) 7%, var(--card)));
+}
+.stat-card::before {
+  content: "";
+  position: absolute;
+  top: -2.5rem;
+  right: -2.5rem;
+  width: 6.5rem;
+  height: 6.5rem;
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--stat) 16%, transparent);
+  pointer-events: none;
+}
+.dark .stat-card {
+  background-image: linear-gradient(115deg, var(--card) 45%, color-mix(in srgb, var(--stat) 9%, var(--card)));
+}
+.dark .stat-card::before { background: color-mix(in srgb, var(--stat) 20%, transparent); }
 
 @theme inline {
   /* wide displays (D126): extra grid columns from 1920px */

@@ -813,6 +813,12 @@ Revisit if: roles are enforced (only a steward or product owner approves), check
 Why: near-white cards on a near-white page with faint borders gave no separation between panels, and a saturated blue accent clashed with the status colours; a tinted page, real borders and one cool palette give panels clear edges and make status colour the only loud colour on the page.
 Revisit if: the organisation's design system supplies its own tokens (replace the values in `index.css`; component classes stay).
 
+## D138. KPI tiles take an accent per position with a corner circle; serve warns about an out-of-date UI build
+- Each KPI tile (`StatCard`) in a row takes the next accent (teal, blue, green, amber, rose; `--kpi-1` to `--kpi-5`) unless its tone sets one (good, warn, bad use the status colours). The accent colours the value and the icon, a soft wash towards the right edge and a tinted circle in the top-right corner. The tile's top rule from D137 is dropped. Colours mix in sRGB: mixing with white in OKLCH drifted the wash towards pink.
+- `prism serve` compares `web/dist/index.html` with the newest UI source file and logs a warning with the rebuild command when the build is older; `index.html` is served with `Cache-Control: no-cache`, so a rebuild shows on the next page load.
+Why: tiles in one neutral colour read as a list of numbers rather than a row of distinct measures; and a pull changes `web/src` but not the build that `prism serve` serves, so the previous UI kept showing with no hint why.
+Revisit if: the UI is served from a packaged build (a wheel or an image), where the source is not next to the bundle.
+
 ## Open
 - Where Spark runs: locally in-process (D64); Glue or EMR Serverless for AWS (D47). CLAUDE.md's engine line still names SDP; D63 and D64 chose our own runner on MERGE
 - LLM provider: config chooses (D29); `anthropic` with an API key, `bedrock` where only Bedrock is reachable

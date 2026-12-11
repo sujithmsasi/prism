@@ -63,6 +63,11 @@ const TEXT_PAIRS: [string, string][] = [
   ["warning", "warning-soft"],
   ["danger", "danger-soft"],
   ["table-head-foreground", "table-head"],
+  ["kpi-1", "card"],
+  ["kpi-2", "card"],
+  ["kpi-3", "card"],
+  ["kpi-4", "card"],
+  ["kpi-5", "card"],
 ];
 
 describe("theme tokens", () => {
@@ -109,6 +114,13 @@ describe("shared components use the theme", () => {
   it("lines table edges up with the card header padding", () => {
     expect(read("components/ui/card.tsx")).toContain("px-5");
     expect(read("components/ui/table.tsx").match(/first:pl-5 last:pr-5/g)).toHaveLength(2);
+  });
+
+  it("gives KPI tiles an accent per position, a tone override and a corner circle (D138)", () => {
+    expect(read("components/page.tsx")).toContain('className="stat-card');
+    for (const n of [2, 3, 4, 5]) expect(css).toContain(`.stat-card:nth-child(5n + ${n}) { --stat: var(--kpi-${n}); }`);
+    for (const tone of ["good", "warn", "bad"]) expect(css).toContain(`.stat-card[data-tone="${tone}"]`);
+    expect(css).toMatch(/\.stat-card::before\s*\{[^}]*border-radius: 9999px/);
   });
 
   it("puts both sidebars (wide and phone) in the sidebar scope", () => {
