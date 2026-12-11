@@ -1143,8 +1143,29 @@ function PreviewError({ preview }: { preview: ModelPreview }) {
 /** A model a request is building or changing points back to that request, where its change report and tests are. */
 function OpenRequestBanner({ domain, model }: { domain: string; model: string }) {
   const list = useQuery({ queryKey: ["requests", domain, "model", model], queryFn: () => requestsApi.list(domain, model), retry: false });
-  const open = (Array.isArray(list.data) ? list.data : []).filter((r) => r.stage !== "live" && ["build", "verify", "review"].includes(r.stage));
-  if (!open.length) return null;
+  const all = Array.isArray(list.data) ? list.data : [];
+  const open = all.filter((r) => r.stage !== "live" && ["build", "verify", "review"].includes(r.stage));
+  if (!open.length) {
+    // The request that last published this model: the version shown here is the one it approved.
+    const live = all.filter((r) => r.live).sort((a, b) => (b.live!.time > a.live!.time ? 1 : -1))[0];
+    if (!live) return null;
+    return (
+      <Callout
+        tone="good"
+        icon={<ClipboardList />}
+        title={`Published by ${live.id}: ${live.title}`}
+        action={
+          <Button size="sm" variant="outline" asChild>
+            <a href={href.request(domain, live.id)} className="hover:no-underline">
+              Open {live.id} <ArrowRight />
+            </a>
+          </Button>
+        }
+      >
+        Version {live.live!.version ?? "?"} approved by {live.live!.by}. Its intent, spec, test record and review are on the request.
+      </Callout>
+    );
+  }
   const r = open[0];
   return (
     <Callout

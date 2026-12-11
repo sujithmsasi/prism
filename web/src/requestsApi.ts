@@ -20,6 +20,8 @@ export interface RequestListItem {
   open_questions: number;
   open_flags: number;
   jira: string | null;
+  /** Set once the request went live: the model version it published. */
+  live?: { model: string; version: number | null; by: string; time: string } | null;
 }
 
 export interface RequestMessage {
@@ -168,6 +170,15 @@ export interface LiveRecord {
   time: string;
   version: number | null;
   pull_request: { number: number; url: string | null; repo: string; by: string; time: string } | null;
+  /** High findings a person went past at approval. */
+  overrides?: string[];
+}
+
+export interface RequestOverride {
+  id: string;
+  text: string;
+  by: string;
+  reason: string;
 }
 
 export interface ChangeRequest {
@@ -198,6 +209,10 @@ export interface ChangeRequest {
   durations?: Partial<Record<RequestStage, number>>;
   /** People who wrote the request or its files; none of them can approve it. */
   authors?: string[];
+  /** High findings a person chose to go past, with their reason (shown beside Approve). */
+  overrides?: RequestOverride[];
+  /** A change request whose words describe another layer: the spec flags it and offers a new model. */
+  target_hint?: { layer: string; model_name: string } | null;
   flags: RequestFlag[];
   timeline: TimelineEvent[];
   stages: { id: RequestStage; title: string; built: boolean; entered: string | null }[];
@@ -255,6 +270,7 @@ export const requestsApi = {
   confirmCheck: (d: string, id: string, check: string, result: "passed" | "failed", note: string) =>
     request<ChangeRequest>(`${one(d, id)}/checks/${encodeURIComponent(check)}`, post({ result, note })),
   draftStage: (d: string, id: string) => request<ChangeRequest>(`${one(d, id)}/draft`, { method: "POST" }),
+  newModel: (d: string, id: string) => request<ChangeRequest>(`${one(d, id)}/new-model`, { method: "POST" }),
   writeExamples: (d: string, id: string) => request<ChangeRequest>(`${one(d, id)}/examples`, { method: "POST" }),
   refreshReport: (d: string, id: string) => request<ChangeRequest>(`${one(d, id)}/report`, { method: "POST" }),
   rerunVerify: (d: string, id: string) => request<ChangeRequest>(`${one(d, id)}/verify`, { method: "POST" }),
