@@ -103,7 +103,7 @@ Core (`prism/core/`):
   `job_start`, `domain_repo_files/prism_check.py` (copied into domain repos).
 - Assistant and data: `assistant`, `query`.
 - Platform: `settings_store`, `aws_profiles`, `auth`, `app_log`, `secret_store` (connection secrets encrypted at
-  rest, key outside the repo, D111).
+  rest, key outside the repo, D111), `web_bundle` (serve warns when web/dist is older than web/src, D139).
 
 Engines (`prism/engine/`): `base` (interface), `local_iceberg` (PyIceberg + SQLite catalog, default),
 `spark_iceberg` (PySpark 4.1 MERGE INTO, run control tables).

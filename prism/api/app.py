@@ -1681,6 +1681,7 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
                 raise HTTPException(status_code=404, detail="not found")
             if path in PUBLIC_FILES and (dist / path).is_file():  # files from web/public, such as the favicon
                 return FileResponse(dist / path)
-            return FileResponse(dist / "index.html")
+            # never cached: after a rebuild the browser must fetch the new index and its new hashed assets (D139)
+            return FileResponse(dist / "index.html", headers={"Cache-Control": "no-cache"})
 
     return app

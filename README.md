@@ -54,6 +54,8 @@ python -m prism serve                 # then open http://127.0.0.1:8000
 
 macOS or Linux: `make setup web-setup web-build serve`.
 
+After every pull, build the UI again (`cd web; npm ci; npm run build`, or `make web-setup web-build`): `prism serve` serves the last build, and warns at start when `web/dist` is older than the UI source (D139).
+
 Another app already on port 8000 (D73): start on another port with `python -m prism serve --port 8010`, or set it once with `PRISM_PORT=8010` in `.env` (or `$env:PRISM_PORT = "8010"` in PowerShell) and keep running `python -m prism serve`. The flag wins over the variable; `--host` and `PRISM_HOST` work the same way. For `npm run dev`, set the same `PRISM_PORT` in that terminal so Vite proxies `/api` to it.
 
 Signing in (D47): the app opens on a sign-in page. Pick a demo user (Platform admin, Data engineer, Data steward or Read-only viewer) and use the demo password `prism`, or set your own with `$env:PRISM_DEMO_PASSWORD = "..."` before `python -m prism serve` (the hint then disappears). This is a demo sign-in, not security: the API stays open on 127.0.0.1 unless `auth.enforce_api: true`, and `auth.enabled: false` in config.yaml skips the page. The signed-in name becomes the author of spec drafts. Sign out from the avatar menu.
