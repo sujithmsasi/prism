@@ -865,6 +865,16 @@ Revisit if: the organisation publishes its own glossary or style guide (replace 
 Why: a failed line told the person to "send it back to Build with what to fix", which needs someone who can name joins and masking; and the card number check failed on payment references, so the only honest way past was a rebuild that changed nothing. Rules give the same options every time and can be tested; the agent still does the rebuild.
 Revisit if: the agent should draft options for failures the rules do not know, a check change should need a second person, or the organisation's classification scheme (D140) replaces the name patterns.
 
+## D144. Fix with agent queues model changes into one rebuild, and says plainly when the AI is not working
+- A fix that changes the model no longer sends the request to Build at once. It waits in a queue on the request (`queued_fixes`, with author and time) and its line shows "fix queued" with Undo. **Send queued changes to Build** sends every queued fix (and queued flag change) as one rebuild. A fix that changes the check still runs Verify at once.
+- Every failed line offers **Tell the agent in your own words**, so a person can always say what is wrong without knowing how to fix it.
+- What is wrong shows one finding per line. A result saved before PRISM kept the details a plan needs is checked again before the plan is made.
+- When the AI cannot be reached or the provider refused PRISM's key, model fixes are shown but cannot be picked, with the reason. A check fix that works without the AI is suggested where there is one (for a worked example that expects a missing column: take the column out of the example, with a warning). PRISM remembers the last refusal until a call works again; the message says where to fix it.
+- A rebuild of a new model with a note, when only the rules are working, keeps the earlier draft and says the note was not applied. Before this, the rules wrote a fresh draft from the inputs and the same failure came back each time.
+- From Build on, the request's file takes the full width and the conversation goes below it; table cells in request files wrap.
+Why: one rebuild per fix hid the other failures until the next build and cost a build each; and without the AI the rule-based build cannot follow a note, so offering a model fix it cannot make sends people round the same loop.
+Revisit if: a check fix should also wait in the queue, or PRISM gets a health check for the AI connection that can replace the remembered refusal.
+
 ## Open
 - Where Spark runs: locally in-process (D64); Glue or EMR Serverless for AWS (D47). CLAUDE.md's engine line still names SDP; D63 and D64 chose our own runner on MERGE
 - LLM provider: config chooses (D29); `anthropic` with an API key, `bedrock` where only Bedrock is reachable

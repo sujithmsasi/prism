@@ -81,7 +81,7 @@ export function Markdown({ text, className }: { text: string; className?: string
             <tbody>
               {body.map((r, n) => (
                 <tr key={n} className="border-b last:border-0">
-                  {r.map((c, k) => <td key={k} className="px-2 py-1 align-top">{inline(c)}</td>)}
+                  {r.map((c, k) => <td key={k} className="px-2 py-1 align-top break-words [overflow-wrap:anywhere]">{inline(c)}</td>)}
                 </tr>
               ))}
             </tbody>
