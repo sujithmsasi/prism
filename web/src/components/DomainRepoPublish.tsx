@@ -129,9 +129,9 @@ export function GroupDomainRepoPanel({ domain, group, publishable }: { domain: s
 }
 
 /** The same panel for a model (D129): its spec, a model job config and a Glue job, or an EMR Serverless job run. */
-export function ModelDomainRepoPanel({ domain, model, publishable }: { domain: string; model: string; publishable: boolean }) {
+export function ModelDomainRepoPanel({ domain, model, publishable, blocked }: { domain: string; model: string; publishable: boolean; blocked?: string | null }) {
   const status = useModelDomainRepoStatus(domain, model);
-  return <RepoPanelView domain={domain} model={model} data={status.data} publishable={publishable} />;
+  return <RepoPanelView domain={domain} model={model} data={status.data} publishable={publishable && !blocked} blocked={blocked} />;
 }
 
 function RepoPanelView({
@@ -141,6 +141,7 @@ function RepoPanelView({
   model,
   data,
   publishable = true,
+  blocked,
 }: {
   domain: string;
   object?: string;
@@ -148,6 +149,8 @@ function RepoPanelView({
   model?: string;
   data: DomainPublishStatus | undefined;
   publishable?: boolean;
+  /** Why publishing waits (a request is changing the model). */
+  blocked?: string | null;
 }) {
   const [open, setOpen] = useState(false);
   if (!data) return null;
@@ -169,7 +172,7 @@ function RepoPanelView({
                     Publishing opens a pull request in <Mono className="text-xs">{data.repo}</Mono> with the model spec, a model job
                     config pinned to a LUMEN release and, on Glue, its CloudFormation template. Pick the runner (Glue or EMR
                     Serverless) when you publish.
-                    {!publishable && " Publish the model first: the domain repository gets the published version."}
+                    {blocked ? ` ${blocked}` : !publishable && " Publish the model first: the domain repository gets the published version."}
                   </>
                 ) : group ? (
                   <>

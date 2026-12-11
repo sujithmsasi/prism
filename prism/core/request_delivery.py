@@ -1,0 +1,857 @@
+"""The request agent after the spec: plan, build, verify and review (D136).
+
+- Plan: plan.md from the organisation's template, with a Checks table that says how each acceptance line of the
+  spec is checked (a model test, a query on the output, or a person). The table is the source of truth: Verify
+  reads it back from the accepted plan.md, so a person's correction counts.
+- Build: the modelling agent (D52) drafts the model from the request and saves it as a model draft; build.md
+  records what changed (the diff against the published model), the SQL and the preview.
+- Verify: core builds the draft on the local engine and runs every check. A query check runs on the output only,
+  in a DuckDB connection with external access switched off. A line a machine cannot check waits for a person.
+  test-record.md says PASS, FAIL or NOT OBSERVED per line.
+- Review: rules (and the LLM, when connected) read the model against the standards; serious findings become flags
+  a reviewer must clear, and review.md lists them with the evidence.
+
+With no LLM connection every step still runs on rules and says so.
+"""
+
+from __future__ import annotations
+
+import difflib
+import re
+from datetime import UTC, datetime
+from typing import Any
+
+from prism.core import llm as llm_mod, model_agent, model_steps, modelling, request_agent
+from prism.core.ai_draft import extract_json
+from prism.core.config import Settings
+from prism.core.model_spec import ModelSpec
+
+HOW = ("test", "sql", "person")
+TESTS = ("key_unique", "key_not_null", "row_counts")
+# Checks core runs on a request's output that are not model tests (they read values or column names)
+REQUEST_TESTS = {"no_card_numbers": "no output value looks like a full card number (13 to 19 digits) and no column "
+                                    "has a card or personal name unless its values are masked"}
+CARD_NUMBER = re.compile(r"(?<!\d)\d{13,19}(?!\d)")
+SIMPLE_CHECK = re.compile(r"^\s*select\s+\*\s+from\s+output\s+where\s+(.+?)\s*;?\s*$", re.I | re.S)
+MAX_REPORT_COLUMNS = 12
+ROW = re.compile(r"^\|\s*(A\d+)\s*\|(.*)\|\s*$")
+MAX_FAIL_ROWS = 1000
+
+PLAN_SYSTEM = """You are the delivery agent inside PRISM, an AI-native data platform. Write plan.md for building \
+the model described by the accepted spec below, from the organisation's template. A reviewer reads and accepts \
+your plan. Rules:
+- Keep every template heading. Steps are short and ordered.
+- The Checks table has one row per acceptance line of the spec, same numbers. How is one of: test (Check is one of \
+key_unique, key_not_null, row_counts, no_card_numbers, or the name of a business rule the build will add), sql (Check is one SELECT \
+over the table named output, in backticks, that returns the rows breaking the line; no rows means it holds; \
+output columns only, no other tables, no files; write it as SELECT * FROM output WHERE <condition> when you can, \
+so the build turns it into a model rule that runs on every local run) or person (Check says what the person looks at).
+- Prefer test or sql; use person only when no query on the output can show it (a schedule, a comparison with \
+another system).
+
+Template:
+{template}
+
+Reply with one JSON object and nothing else: {{"plan_markdown": "<the full plan.md>"}}"""
+
+REVIEW_SYSTEM = """You are the reviewer agent inside PRISM. Review a model built for a request against the \
+organisation's standards before a person approves it. Look for: a key that does not match the grain, amounts \
+that are not decimal, timestamps not in UTC, personal or card data in the output, business rules still to \
+confirm, columns the spec asks for that are missing, and anything the acceptance lines need that the SQL does \
+not do. Do not repeat findings already listed. Reply with one JSON object and nothing else:
+{{"findings": [{{"severity": "high|medium|low", "text": "<one sentence>"}}], "summary": "<two sentences>"}}"""
+
+
+def _now() -> str:
+    return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+def acceptance_lines(spec_md: str) -> list[dict[str, str]]:
+    """Rows of the spec's Acceptance table: {id, text} where text is 'given; when; then'."""
+    out = []
+    for line in (spec_md or "").splitlines():
+        m = ROW.match(line.strip())
+        if not m:
+            continue
+        cells = [c.strip() for c in m.group(2).split("|")]
+        text = "; ".join(c for c in cells if c) if len(cells) > 1 else cells[0]
+        out.append({"id": m.group(1), "text": text, "then": cells[-1] if cells else text})
+    return out
+
+
+def parse_checks(plan_md: str) -> list[dict[str, Any]]:
+    """The Checks table of plan.md: {id, text, how, check}. Unknown How values become person."""
+    out = []
+    section = ""
+    for line in (plan_md or "").splitlines():
+        if line.startswith("## "):
+            section = line[3:].strip().lower()
+            continue
+        m = ROW.match(line.strip())
+        if section != "checks" or not m:
+            continue
+        cells = [c.strip() for c in m.group(2).split("|")]
+        if len(cells) < 3:
+            continue
+        text, how, check = cells[0], cells[1].lower(), "|".join(cells[2:]).strip()
+        check = check[1:-1].strip() if check.startswith("`") and check.endswith("`") else check
+        out.append({"id": m.group(1), "text": text, "how": how if how in HOW else "person", "check": check})
+    return out
+
+
+# Plan -------------------------------------------------------------------------------------------------
+
+def _rule_check(line: dict[str, str]) -> tuple[str, str]:
+    then = line["then"].lower()
+    if re.search(r"\b(unique|no two rows|share the key|one row per)\b", then):
+        return "test", "key_unique"
+    if re.search(r"\b(empty key|has a key|key is not null)\b", then):
+        return "test", "key_not_null"
+    if re.search(r"\b(card number|unmasked|personal column|never appears)\b", then):
+        return "test", "no_card_numbers"
+    if re.search(r"\b(not empty|at least one row|has rows)\b", then):
+        return "test", "row_counts"
+    return "person", f"Look at the output and confirm: {line['then']}"
+
+
+def rules_plan(req: dict[str, Any]) -> str:
+    lines = acceptance_lines(req["current"].get("spec") or "")
+    layer = req.get("layer") or "base"
+    model = req.get("model") or req.get("model_name")
+    skill = request_agent.LAYER_SKILL.get(layer, "conform_and_join")
+    steps = [f"1. {'Change' if req.get('model') else 'Draft'} model `{model}` with the agent and the {skill} skill, "
+             f"from the request's words, the spec's design and its inputs ({', '.join(req.get('inputs') or []) or 'to name'}).",
+             "2. Save it as a model draft; a person can review it as Visual, SQL or Steps on the Models page.",
+             "3. Verify: build the draft on the local engine and run every check below.",
+             "4. Review: check the model against the standards, then a person who did not write it approves."]
+    rows = ["How each acceptance line is checked in Verify. How is test (a model test), sql (a query on the output "
+            "that returns the rows breaking the line; none returned means it holds) or person (someone looks and "
+            "confirms).", "", "| # | Acceptance | How | Check |", "|---|---|---|---|"]
+    for line in lines or [{"id": "A1", "text": "the key is unique", "then": "the key is unique"}]:
+        how, check = _rule_check(line)
+        shown = f"`{check}`" if how in ("test", "sql") else check
+        rows.append(f"| {line['id']} | {line['then'].replace('|', '/')} | {how} | {shown} |")
+    sections = {"Steps": steps, "Checks": rows,
+                "Risks": ["- Checks run on synthetic rows where an input has no loaded data; a person confirms "
+                          "anything a query cannot show."]}
+    accepted = (req.get("accepted") or {}).get("spec") or {}
+    meta = {"Spec": f"spec.md (accepted {str(accepted.get('time', ''))[:10] or 'not yet'})",
+            "Model": f"{model} ({layer})"}
+    return request_agent._fill("plan", req["title"], sections, meta)
+
+
+def draft_plan(settings: Settings, llm: llm_mod.LLMSettings, req: dict[str, Any], note: str | None = None
+               ) -> dict[str, Any]:
+    status = llm_mod.status(llm)
+    if status["available"]:
+        try:
+            system = PLAN_SYSTEM.format(template=request_agent.template("plan")["body"])
+            user = (f"Accepted spec.md:\n{req['current'].get('spec', '')}\n\nModel: {req.get('model') or req.get('model_name')}"
+                    f" ({req.get('layer')}), inputs: {', '.join(req.get('inputs') or [])}"
+                    + (f"\n\nReviewer note for this redraft: {note}" if note else ""))
+            reply = extract_json(llm_mod.complete(llm, system, [{"role": "user", "content": user}], max_tokens=6000))
+            plan = str(reply.get("plan_markdown") or "").strip()
+            missing = [h for h in request_agent._headings(request_agent.template("plan")["body"]) if f"## {h}" not in plan]
+            if not plan or missing:
+                raise ValueError(f"the plan misses headings: {', '.join(missing) or 'all'}")
+            if not parse_checks(plan):
+                raise ValueError("the plan has no Checks rows")
+            return {"drafter": "ai", "notice": None, "plan": plan + "\n"}
+        except (llm_mod.LLMUnavailable, ValueError, KeyError, TypeError) as exc:
+            notice = f"AI delivery agent unavailable ({str(exc).rstrip('.')}). The rule-based agent wrote this plan."
+    else:
+        notice = f"AI delivery agent unavailable: {status['reason']} The rule-based agent wrote this plan."
+    return {"drafter": "rules", "notice": notice, "plan": rules_plan(req)}
+
+
+# Build ------------------------------------------------------------------------------------------------
+
+def _prompt(req: dict[str, Any], current: ModelSpec | None, note: str | None) -> str:
+    answers = "\n".join(f"- {q['text']} {q['answer']}" for q in req.get("questions", []) if q.get("answer"))
+    parts = [f"Request {req['id']}: {req['title']}", "", "Accepted intent:", req["current"].get("intent") or "",
+             "", "Accepted spec:", req["current"].get("spec") or ""]
+    if answers:
+        parts += ["", "Answers from the originator:", answers]
+    if current is not None and current.build.mode == "sql" and current.build.sql:
+        parts += ["", "This is a change to an existing model. Its current SQL (keep what the request does not change):",
+                  current.build.sql]
+    if note:
+        parts += ["", f"Fix this in the new draft: {note}"]
+    return "\n".join(parts)
+
+
+def unique_name(settings: Settings, domain: str, name: str) -> str:
+    taken = set(modelling.model_names(settings, domain))
+    if name not in taken:
+        return name
+    n = 2
+    while f"{name}_{n}" in taken:
+        n += 1
+    return f"{name}_{n}"
+
+
+def rule_name(req: dict[str, Any], line_id: str) -> str:
+    return f"{req['id'].lower().replace('-', '')}_{line_id.lower()}"
+
+
+def request_rules(req: dict[str, Any], checks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Plan checks written as SELECT * FROM output WHERE <breaks> become active model rules NOT (<breaks>), so
+    every local run of the model checks them, not only this request's Verify."""
+    out = []
+    for c in checks:
+        m = SIMPLE_CHECK.match(c["check"]) if c["how"] == "sql" else None
+        if m and ";" not in m.group(1):
+            out.append({"name": rule_name(req, c["id"]), "rule": f"NOT ({m.group(1).strip()})", "status": "active",
+                        "description": f"{req['id']} {c['id']}: {c['text']}"})
+    return out
+
+
+def _with_request_checks(spec: dict[str, Any], req: dict[str, Any], checks: list[dict[str, Any]]) -> dict[str, Any]:
+    """Add the request's rules and the model tests its plan names; rules from an earlier build are replaced."""
+    tests = dict(spec.get("tests") or {})
+    prefix = rule_name(req, "")
+    business = [r for r in tests.get("business") or [] if not str(r.get("name", "")).startswith(prefix)]
+    business += request_rules(req, checks)
+    generated = list(tests.get("generated") or TESTS)
+    for c in checks:
+        if c["how"] == "test" and c["check"] in TESTS and c["check"] not in generated:
+            generated.append(c["check"])
+    tests["business"], tests["generated"] = business, generated
+    return {**spec, "tests": tests}
+
+
+def _keep_examples(settings: Settings, domain: str, name: str, spec: dict[str, Any]) -> dict[str, Any]:
+    """A rebuild keeps the worked examples the last build wrote: they state what the model must do, so they
+    check the new draft instead of being written again."""
+    try:
+        before, _ = modelling.load_model(settings, domain, name)
+    except Exception:  # noqa: BLE001 - a new model has nothing to keep
+        return spec
+    tests = dict(spec.get("tests") or {})
+    have = {e.get("name") for e in tests.get("examples") or []}
+    kept = [e.model_dump(exclude_none=True) for e in before.tests.examples if e.name not in have]
+    if kept:
+        tests["examples"] = list(tests.get("examples") or []) + kept
+        spec = {**spec, "tests": tests}
+    return spec
+
+
+def build_model(settings: Settings, llm: llm_mod.LLMSettings, req: dict[str, Any], note: str | None = None,
+                checks: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    """Draft the model with the modelling agent and save it as a model draft. The plan's checks go into the model
+    as tests and rules (see request_rules). Returns the build record."""
+    domain, layer = req["domain"], req.get("layer") or "base"
+    current: ModelSpec | None = None
+    if req.get("model"):
+        current = modelling.load_model(settings, domain, req["model"])[0]
+        name = current.model
+        layer = current.layer
+        if current.build.mode == "steps":
+            return {"ok": False, "model": name, "drafter": None, "notice": None, "time": _now(),
+                    "error": f"{name} is a multi-step model; change its steps on the Models page, then mark the "
+                             "build ready."}
+        inputs = [{"ref": i.ref, "alias": i.alias, "kind": i.kind} for i in current.inputs]
+    else:
+        name = req.get("built_model") or unique_name(settings, domain, req.get("model_name") or "new_model")
+        kinds = {i["ref"]: i["kind"] for i in request_agent.domain_catalog(settings, domain)}
+        inputs = [{"ref": r, "kind": kinds.get(r, "object")} for r in req.get("inputs") or [] if r in kinds]
+        if not inputs:
+            return {"ok": False, "model": name, "drafter": None, "notice": None, "time": _now(),
+                    "error": "The request names no loaded inputs; name them in a note and rebuild."}
+    skill = request_agent.LAYER_SKILL.get(layer, "conform_and_join")
+    try:
+        out = model_agent.draft_model(settings, llm, domain, name, layer, inputs, skill, _prompt(req, current, note))
+    except Exception as exc:  # noqa: BLE001 - a build problem is reported on the request, never a server error
+        return {"ok": False, "model": name, "drafter": None, "notice": None, "time": _now(),
+                "error": f"The agent could not draft the model: {exc}"}
+    spec = out["spec"]
+    notice = out["notice"]
+    if current is not None and out["drafter"] != "ai":
+        # The rule-based drafter writes a model from the inputs; it cannot edit existing SQL. Keep the model as it
+        # is, add the request's tests, and say so, rather than replace working SQL with a generic draft.
+        spec = current.model_dump(exclude_none=True)
+        notice = ((notice + " ") if notice else "") + (
+            "Without the AI agent the model's SQL is kept as it is and only the request's tests are added; make "
+            "the change on the Models page, then Refresh.")
+    elif current is not None:  # keep what the agent does not draft (owner, load, params, schedule ...)
+        spec = {**current.model_dump(exclude_none=True), **{k: v for k, v in spec.items() if k in
+                ("build", "key", "tests", "description", "agent")}}
+    spec["description"] = spec.get("description") or req["title"]
+    spec = _keep_examples(settings, domain, name, spec)
+    spec = _with_request_checks(spec, req, checks or [])
+    try:
+        modelling.save_model(settings, domain, spec)
+    except (modelling.ModelError, ValueError) as exc:
+        return {"ok": False, "model": name, "drafter": out["drafter"], "notice": notice, "time": _now(),
+                "error": f"The draft could not be saved: {exc}"}
+    preview = out["preview"]
+    return {"ok": bool(preview.get("ok")), "model": name, "drafter": out["drafter"], "notice": notice,
+            "time": _now(), "error": None if preview.get("ok") else (preview.get("error") or "the draft does not build"),
+            "yaml": modelling.dump_model(modelling.load_model(settings, domain, name)[0])}
+
+
+def _published_yaml(settings: Settings, domain: str, model: str) -> str | None:
+    try:
+        spec, status = modelling.load_model(settings, domain, model, prefer_draft=False)
+    except Exception:  # noqa: BLE001 - a new model has no published copy
+        return None
+    return modelling.dump_model(spec) if status != "draft" else None
+
+
+def _published_spec(settings: Settings, domain: str, model: str) -> ModelSpec | None:
+    try:
+        spec, status = modelling.load_model(settings, domain, model, prefer_draft=False)
+    except Exception:  # noqa: BLE001 - a new model has no published copy
+        return None
+    return spec if status != "draft" else None
+
+
+def _sql_of(settings: Settings, spec: ModelSpec | None) -> str:
+    if spec is None:
+        return ""
+    try:
+        return modelling.planned_sql(settings, spec) or ""
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _diff(before: str, after: str, a: str, b: str) -> list[str]:
+    return list(difflib.unified_diff(before.splitlines(), after.splitlines(), a, b, lineterm="", n=2))
+
+
+def _schema(table) -> list[dict[str, str]]:
+    return [{"name": f.name, "type": modelling.spec_type(f.type)} for f in table.schema]
+
+
+def _row_changes(before, after, key: list[str]) -> dict[str, Any]:
+    """Compare two outputs built from the same inputs, by key: rows only in one, rows whose values differ."""
+    names_b, names_a = set(before.schema.names), set(after.schema.names)
+    if not key or not set(key) <= names_b or not set(key) <= names_a:
+        return {"compared": False, "reason": "the key changed, so rows are not compared one to one"}
+    common = [c for c in after.schema.names if c in names_b and c not in key and c not in ("created_ts", "updated_ts")]
+    q = modelling._q
+    on = " AND ".join(f"b.{q(k)} IS NOT DISTINCT FROM a.{q(k)}" for k in key)
+    con = modelling._connect()
+    try:
+        con.register("b", before)
+        con.register("a", after)
+        con.execute("SET enable_external_access = false")
+        added = con.execute(f"SELECT count(*) FROM a WHERE NOT EXISTS (SELECT 1 FROM b WHERE {on})").fetchall()[0][0]
+        removed = con.execute(f"SELECT count(*) FROM b WHERE NOT EXISTS (SELECT 1 FROM a WHERE {on})").fetchall()[0][0]
+        per_column: dict[str, int] = {}
+        changed = 0
+        if common:
+            diffs = ", ".join(f"count(*) FILTER (WHERE CAST(b.{q(c)} AS VARCHAR) IS DISTINCT FROM CAST(a.{q(c)} AS VARCHAR))"
+                              for c in common)
+            any_diff = " OR ".join(f"CAST(b.{q(c)} AS VARCHAR) IS DISTINCT FROM CAST(a.{q(c)} AS VARCHAR)" for c in common)
+            row = con.execute(f"SELECT {diffs}, count(*) FILTER (WHERE {any_diff}) FROM b JOIN a ON {on}").fetchall()[0]
+            per_column = {c: int(n) for c, n in zip(common, row[:-1]) if n}
+            changed = int(row[-1])
+    finally:
+        con.close()
+    top = sorted(per_column.items(), key=lambda kv: -kv[1])[:MAX_REPORT_COLUMNS]
+    return {"compared": True, "added": int(added), "removed": int(removed), "changed": changed,
+            "unchanged": int(after.num_rows) - int(added) - changed,
+            "changed_columns": [{"name": c, "rows": n} for c, n in top]}
+
+
+def _impact(settings: Settings, domain: str, model: str, removed: list[str], changed: list[str]) -> dict[str, Any]:
+    """Who reads this model and which of their SQL mentions a column this build removes or changes."""
+    downstream = []
+    for user in modelling.model_users(settings, domain, model):
+        kind, _, name = user.partition(" ")
+        entry: dict[str, Any] = {"kind": kind, "name": name, "uses_removed": [], "uses_changed": []}
+        if kind == "model":
+            try:
+                spec, _ = modelling.load_model(settings, domain, name)
+                text = modelling.planned_sql(settings, spec).lower()
+            except Exception:  # noqa: BLE001
+                text = ""
+            words = set(re.findall(r"[a-z_][a-z0-9_]*", text))
+            entry["uses_removed"] = [c for c in removed if c.lower() in words]
+            entry["uses_changed"] = [c for c in changed if c.lower() in words]
+        downstream.append(entry)
+    return {"downstream": downstream,
+            "note": "Readers outside PRISM (reports, extracts) are not known to PRISM; the published table name "
+                    "does not change."}
+
+
+def _check_no_card_numbers(output) -> dict[str, Any]:
+    named = [f.name for f in output.schema if request_agent.SENSITIVE.search(f.name.lower())]
+    hits: dict[str, int] = {}
+    for f in output.schema:
+        values = output.column(f.name).to_pylist()
+        n = sum(1 for v in values if v is not None and CARD_NUMBER.search(str(v).replace(" ", "").replace("-", "")))
+        if n:
+            hits[f.name] = n
+    unmasked = [c for c in named if hits.get(c)]
+    problems = [f"{c}: {n} values look like full card numbers" for c, n in hits.items()]
+    if named and not unmasked:
+        detail = f"columns with personal names ({', '.join(named)}) hold no full card numbers"
+    else:
+        detail = "no column holds a full card number"
+    return {"status": "failed" if problems else "passed", "failed_rows": sum(hits.values()),
+            "message": "; ".join(problems) if problems else detail, "samples": []}
+
+
+def _from_test(c: dict[str, Any], t: dict[str, Any]) -> dict[str, Any]:
+    status = {"passed": "passed", "failed": "failed", "error": "failed"}.get(t["status"], "not_observed")
+    via = f"example {t['name']}: " if t.get("kind") == "example" and t["name"] != c["check"] else ""
+    return {**c, "status": status, "message": via + t["message"], "samples": t.get("samples") or []}
+
+
+def _run_checks(output, tests: dict[str, dict[str, Any]], checks: list[dict[str, Any]],
+                confirmed: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+    by_cover = {line: t for t in tests.values() if t.get("kind") == "example" for line in t.get("covers") or []}
+    results = []
+    for c in checks:
+        if c["id"] in confirmed:
+            seen = confirmed[c["id"]]
+            carried = " (confirmed before the rebuild; the line has not changed)" if seen.get("carried") else ""
+            results.append({**c, "status": seen["result"], "message": f"{seen['by']}: {seen['note']}{carried}",
+                            "by": seen["by"]})
+        elif c["how"] == "test" and c["check"] in REQUEST_TESTS:
+            results.append({**c, **_check_no_card_numbers(output)})
+        elif c["how"] == "test":
+            t = tests.get(c["check"]) or by_cover.get(c["id"])
+            if t is None:
+                results.append({**c, "status": "not_observed",
+                                "message": f"the model has no test named {c['check']} yet: let the agent write "
+                                           "example tests, or a person confirms it"})
+            else:
+                results.append(_from_test(c, t))
+        elif c["how"] == "sql":
+            r = _run_sql(output, c["check"])
+            if r["status"] == "error":
+                r = {**r, "status": "not_observed", "message": f"{r['message']}; a person confirms it"}
+            results.append({**c, **r})
+        elif c["id"] in by_cover:
+            results.append(_from_test(c, by_cover[c["id"]]))
+        else:
+            results.append({**c, "status": "not_observed", "message": "waits for a person to look and confirm"})
+    return results
+
+
+def tests_for_build(req: dict[str, Any], spec: ModelSpec, checks: list[dict[str, Any]],
+                    results: list[dict[str, Any]] | None = None,
+                    model_tests: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+    """Every test this build carries, with the acceptance lines it covers, why it exists, when it runs and its
+    latest result: the model's own tests (every Run locally), the request's rules (every Run locally), core's
+    request checks and SQL checks (Build and Verify), and the lines a person confirms."""
+    by_line = {r["id"]: r for r in results or []}
+    ran = {t["name"]: {"passed": "passed", "failed": "failed", "error": "failed", "warned": "warned"}
+           .get(t["status"], "not_observed") for t in model_tests or []}
+    lines_for: dict[str, list[str]] = {}
+    for c in checks:
+        if c["how"] == "test":
+            lines_for.setdefault(c["check"], []).append(c["id"])
+    why_generated = {"key_unique": f"one row per key ({', '.join(spec.key)})",
+                     "key_not_null": "every row has a key", "row_counts": "the model produces rows from its inputs"}
+    out: list[dict[str, Any]] = []
+    for name in spec.tests.generated:
+        covers = lines_for.get(name, [])
+        status = next((by_line[i]["status"] for i in covers if i in by_line), ran.get(name))
+        out.append({"name": name, "kind": "model test", "covers": covers, "why": why_generated.get(name, name),
+                    "runs": "every Run locally", "check": name, "status": status})
+    rule_lines = {rule_name(req, c["id"]): c for c in checks}
+    for rule in spec.tests.business:
+        c = rule_lines.get(rule.name)
+        out.append({"name": rule.name, "kind": "model rule" + (" from this request" if c else ""),
+                    "covers": [c["id"]] if c else [], "why": rule.description or rule.rule,
+                    "runs": "every Run locally" if rule.status == "active" else "every Run locally (warns only)",
+                    "check": rule.rule,
+                    "status": by_line[c["id"]]["status"] if c and c["id"] in by_line else ran.get(rule.name)})
+    example_names = set()
+    for ex in spec.tests.examples:
+        example_names.add(ex.name)
+        covers = list(ex.covers) or lines_for.get(ex.name, [])
+        status = ran.get(ex.name)
+        n_in = sum(len(v) for v in ex.inputs.values())
+        out.append({"name": ex.name, "kind": "example", "covers": covers,
+                    "why": ex.description or f"{n_in} input rows give {len(ex.expect)} expected output rows",
+                    "runs": "every Run locally", "check": ex.name, "status": status})
+    covered = {line for ex in spec.tests.examples for line in ex.covers}
+    rules = {rule_name(req, c["id"]) for c in checks} & {r.name for r in spec.tests.business}
+    for c in checks:
+        if c["how"] == "test" and (c["check"] in TESTS or c["check"] in example_names):
+            continue
+        if c["id"] in covered and c["how"] != "sql":
+            continue
+        if c["how"] == "sql" and rule_name(req, c["id"]) in rules:
+            continue
+        kind = {"test": "request check", "sql": "SQL check", "person": "person"}[c["how"]]
+        why = REQUEST_TESTS.get(c["check"], c["text"]) if c["how"] == "test" else c["text"]
+        out.append({"name": c["check"] if c["how"] == "test" else c["id"], "kind": kind, "covers": [c["id"]],
+                    "why": why, "runs": "a person, in Verify" if c["how"] == "person" else "Build and Verify",
+                    "check": c["check"], "status": by_line.get(c["id"], {}).get("status")})
+    return out
+
+
+EXAMPLES_SYSTEM = """You are the test agent inside PRISM, an AI-native data platform. Write worked examples that \
+check a model against acceptance lines: for each line, a few input rows per input alias and the output rows the \
+model must give for exactly those rows. Rules:
+- Only lines that rows can show. Skip a line about schedules, freshness or other systems; list it in skipped.
+- Use only the input columns listed, with values of their type (numbers as numbers, decimals as strings like \
+"100.00", timestamps as "2026-12-01T10:00:00"). Leave out columns the example does not need.
+- expect lists output rows with only the columns that prove the line. match is "exact" when the line is about \
+which rows appear (counts, filters), else "contains".
+- name: snake_case; when a line names a test, use that exact name. covers: the line ids.
+- Work out the expected values from the SQL by hand; do not guess.
+Reply with one JSON object and nothing else:
+{"examples": [{"name": "...", "description": "<one sentence>", "covers": ["A1"], "inputs": {"<alias>": [{...}]}, \
+"expect": [{...}], "match": "contains"}], "skipped": [{"line": "A2", "why": "<short>"}]}"""
+
+
+def lines_needing_examples(spec: ModelSpec, checks: list[dict[str, Any]],
+                           results: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+    """Plan lines no test checks yet: a test name the model does not have, or (with results) a line still not
+    observed and not confirmed by a person."""
+    known = set(TESTS) | set(REQUEST_TESTS) | {r.name for r in spec.tests.business} | \
+        {e.name for e in spec.tests.examples}
+    covered = {line for e in spec.tests.examples for line in e.covers}
+    waiting = {r["id"] for r in results or [] if r["status"] == "not_observed" and not r.get("by")}
+    out = []
+    for c in checks:
+        if c["id"] in covered:
+            continue
+        if (c["how"] == "test" and c["check"] not in known) or c["id"] in waiting:
+            out.append(c)
+    return out
+
+
+def draft_examples(settings: Settings, llm: llm_mod.LLMSettings, spec: ModelSpec, lines: list[dict[str, Any]]
+                   ) -> dict[str, Any]:
+    """Ask the agent for worked examples for these lines, run each, keep the ones that run. Returns
+    {examples: [ModelExample dicts], results, skipped, notice, drafter}."""
+    from prism.core.model_spec import ModelExample
+
+    if not lines:
+        return {"examples": [], "results": [], "skipped": [], "notice": None, "drafter": None}
+    status = llm_mod.status(llm)
+    if not status["available"]:
+        return {"examples": [], "results": [], "skipped": [], "drafter": "rules",
+                "notice": f"No example tests written: the AI agent is unavailable ({status['reason'].rstrip('.')}). "
+                          "A person confirms these lines."}
+    inputs = []
+    for inp in spec.inputs:
+        try:
+            schema = modelling._input_schema(settings, spec.domain, inp)
+            cols = ", ".join(f"{f.name} {modelling.spec_type(f.type)}" for f in schema)
+        except Exception:  # noqa: BLE001
+            cols = "(columns unknown)"
+        inputs.append(f"- {inp.alias} ({inp.ref}): {cols}")
+    wanted = "\n".join(f"- {c['id']}: {c['text']}" + (f" (test name: {c['check']})" if c["how"] == "test" else "")
+                       for c in lines)
+    user = (f"Model {spec.model}, key {', '.join(spec.key)}.\n\nInputs:\n" + "\n".join(inputs)
+            + f"\n\nModel SQL:\n{_sql_of(settings, spec)}\n\nAcceptance lines to show:\n{wanted}")
+    try:
+        reply = extract_json(llm_mod.complete(llm, EXAMPLES_SYSTEM, [{"role": "user", "content": user}],
+                                              max_tokens=8000))
+    except (llm_mod.LLMUnavailable, ValueError, KeyError, TypeError) as exc:
+        return {"examples": [], "results": [], "skipped": [], "drafter": "rules",
+                "notice": f"No example tests written: the AI agent failed ({str(exc).rstrip('.')})."}
+    kept, results, dropped = [], [], []
+    taken = {e.name for e in spec.tests.examples}
+    for raw in reply.get("examples") or []:
+        try:
+            ex = ModelExample.model_validate(raw)
+        except Exception as exc:  # noqa: BLE001 - a malformed example is dropped and said
+            dropped.append(f"{raw.get('name') if isinstance(raw, dict) else '?'} ({str(exc).splitlines()[0]})")
+            continue
+        if ex.name in taken:
+            continue
+        r = modelling.run_example(settings, spec, ex)
+        if r["status"] == "error":
+            dropped.append(f"{ex.name} ({r['message']})")
+            continue
+        taken.add(ex.name)
+        kept.append(ex.model_dump(exclude_none=True))
+        results.append(r)
+    skipped = [s for s in reply.get("skipped") or [] if isinstance(s, dict)]
+    notice = f"Dropped examples that did not run: {'; '.join(dropped)}." if dropped else None
+    return {"examples": kept, "results": results, "skipped": skipped, "notice": notice, "drafter": "ai"}
+
+
+def add_examples(settings: Settings, domain: str, model: str, examples: list[dict[str, Any]]) -> None:
+    """Save examples into the model draft; they then run with every build of the model."""
+    if not examples:
+        return
+    spec, _ = modelling.load_model(settings, domain, model)
+    data = spec.model_dump(exclude_none=True)
+    tests = dict(data.get("tests") or {})
+    names = {e["name"] for e in examples}
+    tests["examples"] = [e for e in tests.get("examples") or [] if e["name"] not in names] + examples
+    data["tests"] = tests
+    modelling.save_model(settings, domain, data)
+
+
+def change_report(settings: Settings, req: dict[str, Any], model: str, checks: list[dict[str, Any]]
+                  ) -> dict[str, Any]:
+    """What the build changed and whether it holds, before anyone opens the Models page: the spec and SQL diffs,
+    columns and rows before and after (both built on the local engine from the same inputs), who reads the
+    model, and every test with its result."""
+    domain = req["domain"]
+    spec, _ = modelling.load_model(settings, domain, model)
+    published = _published_spec(settings, domain, model)
+    report: dict[str, Any] = {"model": model, "time": _now(), "new": published is None, "error": None}
+    report["spec_diff"] = _diff(modelling.dump_model(published), modelling.dump_model(spec), "published", "draft") \
+        if published is not None else []
+    report["sql_diff"] = _diff(_sql_of(settings, published), _sql_of(settings, spec), "published", "draft") \
+        if published is not None else []
+    try:
+        after = _build_output(settings, spec)
+    except Exception as exc:  # noqa: BLE001 - reported on the request
+        report["error"] = f"The draft does not build: {exc}"
+        report["tests"] = tests_for_build(req, spec, checks)
+        return report
+    out_a = after["output"]
+    report["inputs"] = [{"alias": i.get("alias"), "rows": i.get("rows"), "source": i.get("source")}
+                        for i in after.get("inputs") or []]
+    report["after"] = {"rows": out_a.num_rows, "columns": _schema(out_a)}
+    report["before"] = None
+    report["rows"] = None
+    if published is not None:
+        try:
+            out_b = _build_output(settings, published)["output"]
+            report["before"] = {"rows": out_b.num_rows, "columns": _schema(out_b)}
+            report["rows"] = _row_changes(out_b, out_a, spec.key if spec.key == published.key else [])
+        except Exception as exc:  # noqa: BLE001
+            report["before_error"] = f"the published model does not build on these inputs: {exc}"
+    cols_b = {c["name"]: c["type"] for c in (report["before"] or {}).get("columns", [])}
+    cols_a = {c["name"]: c["type"] for c in report["after"]["columns"]}
+    report["columns"] = {
+        "added": [n for n in cols_a if report["before"] is not None and n not in cols_b],
+        "removed": [n for n in cols_b if n not in cols_a],
+        "type_changed": [{"name": n, "before": cols_b[n], "after": t} for n, t in cols_a.items()
+                         if n in cols_b and cols_b[n] != t]}
+    if published is not None and spec.key != published.key:
+        report["key_change"] = {"before": published.key, "after": spec.key}
+    changed_cols = [c["name"] for c in (report["rows"] or {}).get("changed_columns", [])] + \
+        [c["name"] for c in report["columns"]["type_changed"]]
+    report["impact"] = _impact(settings, domain, model, report["columns"]["removed"], changed_cols)
+    tests = {t["name"]: t for t in after["tests"]}
+    results = _run_checks(out_a, tests, checks, {})
+    report["checks"] = results
+    report["tests"] = tests_for_build(req, spec, checks, results, after["tests"])
+    report["model_tests"] = [{k: t.get(k) for k in ("name", "kind", "status", "message")} for t in after["tests"]]
+    return report
+
+
+def build_markdown(settings: Settings, req: dict[str, Any], build: dict[str, Any]) -> str:
+    domain, model = req["domain"], build["model"]
+    lines = [f"# Build: {req['title']}", "", f"- Model: `{model}` ({req.get('layer') or ''})",
+             f"- Built: {build['time']} by {'the agent' if build.get('drafter') else 'a person'}"
+             + (f" ({'AI' if build['drafter'] == 'ai' else 'rule-based'} draft)" if build.get("drafter") else ""),
+             f"- Status: {'builds' if build.get('ok') else 'does not build'}"]
+    if build.get("notice"):
+        lines.append(f"- Note: {build['notice']}")
+    if build.get("error"):
+        lines += ["", "## Problem", build["error"]]
+    try:
+        spec, _ = modelling.load_model(settings, domain, model)
+    except Exception:  # noqa: BLE001
+        return "\n".join(lines) + "\n"
+    report = build.get("report") or {}
+    lines += ["", "## What changed in the data"]
+    if report.get("error"):
+        lines.append(report["error"])
+    elif report:
+        after = report.get("after") or {}
+        before = report.get("before")
+        inputs = ", ".join(f"{i['alias']} {i['rows']} rows ({i.get('source') or 'local'})" for i in report.get("inputs") or [])
+        lines.append(f"Both versions built on the local engine from the same inputs: {inputs or 'none'}.")
+        lines.append("")
+        if before is None:
+            lines.append(f"- A new model: {after.get('rows', 0)} rows, {len(after.get('columns', []))} columns.")
+        else:
+            lines.append(f"- Rows: {before['rows']} before, {after.get('rows', 0)} after.")
+            rows = report.get("rows") or {}
+            if rows.get("compared"):
+                lines.append(f"- By key: {rows['added']} new, {rows['removed']} gone, {rows['changed']} changed, "
+                             f"{rows['unchanged']} unchanged.")
+                if rows["changed_columns"]:
+                    lines.append("- Values changed in: " + ", ".join(f"{c['name']} ({c['rows']} rows)"
+                                                                  for c in rows["changed_columns"]) + ".")
+            elif rows:
+                lines.append(f"- Rows not compared: {rows.get('reason')}.")
+            cols = report.get("columns") or {}
+            lines.append(f"- Columns added: {', '.join(cols.get('added') or []) or 'none'}; removed: "
+                         f"{', '.join(cols.get('removed') or []) or 'none'}; type changed: "
+                         + (", ".join(f"{c['name']} {c['before']} to {c['after']}" for c in cols.get("type_changed") or [])
+                            or "none") + ".")
+            if report.get("key_change"):
+                kc = report["key_change"]
+                lines.append(f"- Key changed: ({', '.join(kc['before'])}) to ({', '.join(kc['after'])}).")
+    lines += ["", "## Impact"]
+    impact = report.get("impact") or {"downstream": [], "note": ""}
+    if impact["downstream"]:
+        for d in impact["downstream"]:
+            risk = []
+            if d.get("uses_removed"):
+                risk.append(f"uses removed columns {', '.join(d['uses_removed'])}")
+            if d.get("uses_changed"):
+                risk.append(f"uses changed columns {', '.join(d['uses_changed'])}")
+            lines.append(f"- {d['kind']} `{d['name']}`: {'; '.join(risk) if risk else 'reads this model; no removed or changed column it names'}")
+    else:
+        lines.append("- No model or workflow in PRISM reads this model.")
+    if impact.get("note"):
+        lines.append(f"- {impact['note']}")
+    tests = report.get("tests") or tests_for_build(req, spec, [])
+    lines += ["", "## Tests for this build", "",
+              "| Test | Kind | Covers | Why | Runs | Result |", "|---|---|---|---|---|---|"]
+    for t in tests:
+        lines.append(f"| `{t['name']}` | {t['kind']} | {', '.join(t['covers']) or '-'} | {str(t['why']).replace('|', '/')} "
+                     f"| {t['runs']} | {LABEL.get(t['status'], 'not run') if t['status'] else 'not run'} |")
+    if report.get("sql_diff"):
+        lines += ["", "## SQL changes", "```diff", *report["sql_diff"], "```"]
+    elif spec.build.mode == "sql" and spec.build.sql:
+        lines += ["", "## SQL", "```sql", spec.build.sql.rstrip(), "```"]
+    before_yaml = _published_yaml(settings, domain, model)
+    if before_yaml is not None:
+        diff = report["spec_diff"] if "spec_diff" in report else _diff(before_yaml, modelling.dump_model(spec),
+                                                                         "published", "draft")
+        lines += ["", "## Spec changes"] + (["```diff", *diff, "```"] if diff else
+                                            ["Nothing changed against the published model."])
+    agent = spec.agent.model_dump() if getattr(spec, "agent", None) else {}
+    reqs = agent.get("requirements") or []
+    if reqs:
+        lines += ["", "## Requirements the agent built to", *[f"- {r}" for r in reqs]]
+    return "\n".join(lines) + "\n"
+
+
+LABEL = {"passed": "PASS", "failed": "FAIL", "not_observed": "NOT OBSERVED", "warned": "WARN"}
+
+
+# Verify -----------------------------------------------------------------------------------------------
+
+def _build_output(settings: Settings, spec: ModelSpec) -> dict[str, Any]:
+    params = model_steps.resolve_params(spec, {})
+    with modelling._model_session(settings, "local") as eng:
+        return modelling._build(settings, eng, spec, params=params)
+
+
+def _run_sql(output, sql: str) -> dict[str, Any]:
+    duckdb = modelling._duckdb()
+    try:
+        modelling.check_select(sql)
+    except modelling.ModelError as exc:
+        return {"status": "error", "message": str(exc)}
+    con = modelling._connect()
+    try:
+        con.register("output", output)
+        con.execute("SET enable_external_access = false")
+        bad = modelling._as_table(con.sql(f"SELECT * FROM ({sql}) AS __check LIMIT {MAX_FAIL_ROWS}").to_arrow_table())
+    except duckdb.Error as exc:
+        return {"status": "error", "message": f"the check does not run: {modelling._clean(exc)}"}
+    finally:
+        con.close()
+    n = bad.num_rows
+    return {"status": "failed" if n else "passed", "failed_rows": n, "samples": modelling._rows(bad.slice(0, 5)),
+            "message": f"{n}{'+' if n >= MAX_FAIL_ROWS else ''} rows break it" if n else "no rows break it"}
+
+
+def verify(settings: Settings, req: dict[str, Any], checks: list[dict[str, Any]],
+           confirmed: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    """Build the model draft and run each check. Returns {ok, error, row_count, columns, results}."""
+    model = (req.get("build") or {}).get("model") or req.get("model") or req.get("model_name")
+    try:
+        spec, status = modelling.load_model(settings, req["domain"], model)
+        built = _build_output(settings, spec)
+    except Exception as exc:  # noqa: BLE001 - every failure is reported, none raised
+        return {"ok": False, "error": f"The model does not build: {exc}", "row_count": 0, "columns": [],
+                "results": [{**c, "status": "not_observed", "message": "the model did not build"} for c in checks],
+                "time": _now(), "model": model}
+    output = built["output"]
+    tests = {t["name"]: t for t in built["tests"]}
+    results = _run_checks(output, tests, checks, confirmed)
+    return {"ok": True, "error": None, "row_count": output.num_rows,
+            "columns": [f.name for f in output.schema], "results": results, "time": _now(), "model": model,
+            "spec_status": status, "tests": [{k: t[k] for k in ("name", "status", "message")} for t in built["tests"]]}
+
+
+def test_record(req: dict[str, Any], result: dict[str, Any]) -> str:
+    counts = {k: sum(1 for r in result["results"] if r["status"] == k) for k in LABEL}
+    overall = "FAIL" if counts["failed"] or not result["ok"] else "INCOMPLETE" if counts["not_observed"] else "PASS"
+    lines = [f"# Test record: {req['title']}", "", f"- Model: `{result['model']}`, built on the local engine",
+             f"- Run: {result['time']}", f"- Output rows: {result['row_count']}",
+             f"- Result: {overall} ({counts['passed']} pass, {counts['failed']} fail, "
+             f"{counts['not_observed']} not observed)"]
+    if result.get("error"):
+        lines += ["", "## Problem", result["error"]]
+    lines += ["", "## Acceptance lines", "", "| # | Acceptance | How | Result | Evidence |", "|---|---|---|---|---|"]
+    for r in result["results"]:
+        evidence = str(r.get("message") or "").replace("|", "/")
+        lines.append(f"| {r['id']} | {r['text'].replace('|', '/')} | {r['how']} | {LABEL[r['status']]} | {evidence} |")
+    if result.get("tests"):
+        lines += ["", "## Model tests"] + [f"- {t['name']}: {t['status']} ({t['message']})" for t in result["tests"]]
+    lines += ["", "A line nobody saw run is NOT OBSERVED, never a pass."]
+    return "\n".join(lines) + "\n"
+
+
+# Review -----------------------------------------------------------------------------------------------
+
+def review_findings(settings: Settings, llm: llm_mod.LLMSettings, req: dict[str, Any]) -> dict[str, Any]:
+    model = (req.get("build") or {}).get("model") or req.get("model") or req.get("model_name")
+    findings: list[dict[str, str]] = []
+    try:
+        spec, _ = modelling.load_model(settings, req["domain"], model)
+    except Exception as exc:  # noqa: BLE001
+        return {"drafter": "rules", "notice": None, "summary": "", "model": model,
+                "findings": [{"severity": "high", "text": f"The model draft is missing: {exc}"}]}
+    columns = [c.name for c in spec.columns] or (req.get("verify") or {}).get("columns") or []
+    sensitive = [c for c in columns if request_agent.SENSITIVE.search(c.lower())]
+    if sensitive:
+        findings.append({"severity": "high", "text": f"The output has personal or card-like columns: "
+                                                     f"{', '.join(sensitive)}. Confirm they may leave the model."})
+    for rule in spec.tests.business:
+        if rule.status == "to_confirm":
+            findings.append({"severity": "medium", "text": f"Rule {rule.name} is still to confirm, so a breach only "
+                                                           "warns. Confirm it on the Models page or accept that."})
+    missing = [t for t in ("key_unique", "key_not_null") if t not in spec.tests.generated]
+    if missing:
+        findings.append({"severity": "medium", "text": f"Generated tests are off: {', '.join(missing)}."})
+    if not spec.description:
+        findings.append({"severity": "low", "text": "The model has no description."})
+    person = [r for r in (req.get("verify") or {}).get("results", []) if r.get("by")]
+    if person:
+        findings.append({"severity": "low", "text": "Confirmed by a person, not a machine: "
+                                                    + ", ".join(f"{r['id']} ({r['by']})" for r in person) + "."})
+    summary, notice, drafter = "", None, "rules"
+    status = llm_mod.status(llm)
+    if status["available"]:
+        try:
+            user = (f"Spec:\n{req['current'].get('spec', '')}\n\nModel spec:\n{modelling.dump_model(spec)}\n\n"
+                    f"Already found:\n" + "\n".join(f"- {f['text']}" for f in findings))
+            reply = extract_json(llm_mod.complete(llm, REVIEW_SYSTEM, [{"role": "user", "content": user}],
+                                                  max_tokens=4000))
+            for f in reply.get("findings") or []:
+                if isinstance(f, dict) and str(f.get("text") or "").strip():
+                    sev = f.get("severity") if f.get("severity") in ("high", "medium", "low") else "medium"
+                    findings.append({"severity": sev, "text": str(f["text"]).strip(), "by": "agent"})
+            summary, drafter = str(reply.get("summary") or ""), "ai"
+        except (llm_mod.LLMUnavailable, ValueError, KeyError, TypeError) as exc:
+            notice = f"AI reviewer unavailable ({str(exc).rstrip('.')}). The rule-based review ran alone."
+    else:
+        notice = f"AI reviewer unavailable: {status['reason']} The rule-based review ran alone."
+    return {"drafter": drafter, "notice": notice, "summary": summary, "findings": findings, "model": model}
+
+
+def review_markdown(req: dict[str, Any], review: dict[str, Any]) -> str:
+    accepted = req.get("accepted") or {}
+    lines = [f"# Review: {req['title']}", "", f"- Model: `{review['model']}`", f"- Reviewed: {_now()}",
+             f"- Reviewer: {'AI and rules' if review['drafter'] == 'ai' else 'rules'}"]
+    if review.get("summary"):
+        lines += ["", review["summary"]]
+    lines += ["", "## Findings"]
+    lines += [f"- {f['severity']}: {f['text']}" for f in review["findings"]] or ["- None."]
+    lines += ["", "## Evidence", "", "| File | Version | Accepted by |", "|---|---|---|"]
+    for name in ("intent", "spec", "plan", "build", "test-record"):
+        versions = (req.get("files") or {}).get(name) or []
+        if not versions:
+            continue
+        acc = accepted.get(name)
+        who = f"{acc['by']} ({acc['time'][:16].replace('T', ' ')})" if acc else "not accepted yet"
+        lines.append(f"| {name}.md | v{versions[-1]['version']} | {who} |")
+    lines += ["", "Approval: a person who did not write this request or its files approves it; approving publishes "
+                  "the model in PRISM. Deployment goes through IRIS."]
+    return "\n".join(lines) + "\n"

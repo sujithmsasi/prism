@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from prism.core import catalog, lifecycle, modelling, system_methods, system_renames
+from prism.core import catalog, change_requests, lifecycle, modelling, system_methods, system_renames
 from prism.core.config import Settings
 from prism.core.ledger import Ledger
 from prism.core.spec import SourceSystem
@@ -122,7 +122,8 @@ def sidebar(settings: Settings, domain: str) -> dict[str, Any]:
     keep = ("name", "methods", "object_count", "health")
     systems = [_system_card(s, by_system.get(s.name, [])) for s in spec.source_systems]
     return {"domain": domain, "systems": [{k: s[k] for k in keep} for s in systems],
-            "models": modelling.layer_counts(settings, domain)}
+            "models": modelling.layer_counts(settings, domain),
+            "requests_open": change_requests.open_count(settings, domain)}
 
 
 def source_system_page(settings: Settings, domain: str, system: str) -> dict[str, Any]:
