@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import argparse
 import sys
 from datetime import date, datetime, timezone
@@ -275,16 +276,16 @@ def cmd_serve(args, settings: Settings) -> int:
 
     from prism.api.app import create_app
 
-    from prism.core import app_log
+    from prism.core import app_log, web_bundle
 
     args.host, args.port = serve_address(args, settings)
-    dist = settings.root / "web" / "dist" / "index.html"
     log_cfg = app_log.setup(settings, console=True)
     print(f"PRISM UI and API on http://{args.host}:{args.port}")
     print(f"App log: {log_cfg['dir'] / 'prism.log'} at {log_cfg['level']} ({log_cfg['source']}); "
           f"live in the UI under App logs")
-    if not dist.exists():
-        print("web/dist not built: the API runs, the UI does not. Build it with: cd web; npm install; npm run build")
+    bundle_note = web_bundle.warning(web_bundle.bundle_status(settings.root))
+    if bundle_note:  # the app log writes to the console too
+        logging.getLogger("prism.serve").warning(bundle_note)
     uvicorn.run(create_app(settings), host=args.host, port=args.port, log_level="warning")
     return 0
 
