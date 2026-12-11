@@ -753,3 +753,60 @@ def test_keeping_the_model_with_a_reason_does_not_raise_the_mismatch_again(setti
     req = cr.resolve_flag(settings, D, req["id"], flag["id"], "The totals live in this base model", "owner")
     req = cr.send_back(settings, D, req["id"], "Mention the month-end cut-off.", "owner")
     assert not any(f["kind"] == "target_mismatch" and not f.get("resolved_by") for f in req["flags"])
+
+
+BLANK_LINE = {"id": "A9", "text": "Transactions without a card token still appear, with a blank token", "how": "person",
+              "check": "look at the output"}
+
+
+def test_waiting_lines_carry_a_hint_and_a_suggested_check_runs_on_inputs_and_output(settings):
+    from prism.core import request_delivery as rd
+    req = _to_verify_on_card_transaction(settings)
+    waiting = [r for r in req["verify"]["results"] if r["status"] == "not_observed"]
+    assert waiting and all(r.get("hint") for r in waiting)
+    assert "timing" in next(r for r in waiting if "06:00" in r["text"])["hint"]
+    # the rules see a blank-value line and compare the input with the output
+    r = cr._load(settings, D, req["id"])
+    out = rd.suggest_check(settings, cr._llm(settings, None), r, BLANK_LINE)
+    assert out["drafter"] == "rules" and "unavailable" in out["notice"]
+    assert "pan_token IS NULL" in out["query"] and "FROM output" in out["query"]
+    assert out["result"]["status"] == "passed" and out["note"].startswith("Ran the suggested check")
+    assert rd.check_hint(BLANK_LINE, ["pan_token"]).startswith("Count the rows with a blank value (pan_token)")
+
+
+def test_suggest_automate_and_back_to_a_person(settings, client):
+    req = _to_verify_on_card_transaction(settings)
+    line = next(r for r in req["verify"]["results"] if r["status"] == "not_observed")
+    base = f"/api/domains/{D}/requests/{req['id']}"
+    out = client.post(f"{base}/checks/{line['id']}/suggest").json()
+    assert out["suggestions"][line["id"]]["help"]
+    # a query that does not run is refused; one that runs is tried without recording
+    assert client.post(f"{base}/checks/{line['id']}/automate", json={"sql": "SELECT * FROM nowhere"}).status_code == 409
+    tried = client.post(f"{base}/check-query", json={"sql": "SELECT * FROM output WHERE transaction_id IS NULL"}).json()
+    assert tried["status"] == "passed"
+    out = client.post(f"{base}/checks/{line['id']}/automate",
+                      json={"sql": "SELECT * FROM output WHERE transaction_id IS NULL"}).json()
+    now = next(r for r in out["verify"]["results"] if r["id"] == line["id"])
+    assert now["how"] == "sql" and now["status"] == "passed" and "query added by" in now["message"]
+    assert line["id"] not in out.get("suggestions", {})
+    assert any(e["event"] == "check_automated" for e in out["timeline"])
+    out = client.post(f"{base}/checks/{line['id']}/manual").json()
+    assert next(r for r in out["verify"]["results"] if r["id"] == line["id"])["status"] == "not_observed"
+    assert client.post(f"{base}/checks/{line['id']}/manual").status_code == 409
+
+
+def test_the_agent_suggests_a_check_and_a_broken_query_falls_back_to_the_rules(settings, monkeypatch):
+    from prism.core import llm as llm_mod, request_delivery as rd
+    req = _to_verify_on_card_transaction(settings)
+    r = cr._load(settings, D, req["id"])
+    monkeypatch.setattr(llm_mod, "status", lambda _llm: {"available": True, "reason": ""})
+    replies = iter([
+        '{"help": "Compare blank tokens.", "query": "SELECT * FROM output WHERE pan_token IS NULL AND 1 = 0", '
+        '"why": "Rows only when a blank token is lost."}',
+        '{"help": "Compare blank tokens.", "query": "SELECT * FROM missing_table", "why": "x"}',
+    ])
+    monkeypatch.setattr(llm_mod, "complete", lambda *a, **k: next(replies))
+    out = rd.suggest_check(settings, cr._llm(settings, None), r, BLANK_LINE)
+    assert out["drafter"] == "ai" and out["help"] == "Compare blank tokens." and out["result"]["status"] == "passed"
+    out = rd.suggest_check(settings, cr._llm(settings, None), r, BLANK_LINE)
+    assert "comes from the rules" in out["notice"] and "pan_token IS NULL" in out["query"]

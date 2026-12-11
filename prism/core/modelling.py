@@ -863,7 +863,7 @@ def _build(settings: Settings, engine, spec: ModelSpec, depth: int = 0, params: 
         log(f"Test {t['name']}: {t['status']}: {t['message']}",
             "error" if t["status"] in ("failed", "error") else "warn" if t["status"] == "warned" else "info")
     return {"sql": sql, "engine_sql": engine_sql, "output": output, "inputs": info, "warnings": warnings,
-            "tests": tests, "steps": steps, "params": {k: catalog._json_value(v) for k, v in params.items()}}
+            "input_tables": inputs, "tests": tests, "steps": steps, "params": {k: catalog._json_value(v) for k, v in params.items()}}
 
 
 def _join_warnings(con, spec: ModelSpec) -> list[dict[str, Any]]:
