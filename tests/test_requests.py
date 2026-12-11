@@ -183,7 +183,7 @@ def test_stages_accept_self_accept_flags_and_spec(settings):
         "id": rid, "title": req["title"], "stage": "plan", "stage_title": "Plan", "created": None,
         "created_by": "originator", "updated": None, "model": None,
         "model_name": "settled_amount_merchant_day_reconciliation", "layer": "mart", "built_model": None, "open_questions": 2,
-        "open_flags": 0, "jira": None}
+        "open_flags": 0, "jira": None, "live": None}
     v1 = cr.file_version(settings, D, rid, "intent", 1)["content"]
     assert v1.startswith("# Intent:")
 
@@ -612,7 +612,7 @@ def test_a_model_under_an_open_request_publishes_only_through_it(settings, clien
             req = cr.confirm_check(settings, D, req["id"], line["id"], "passed", "seen", "engineer")
     req = cr.accept(settings, D, req["id"], "engineer")  # verify -> review
     for f in [f for f in req["flags"] if f["stage"] == "review" and not f.get("resolved_by")]:
-        req = cr.resolve_flag(settings, D, req["id"], f["id"], "ok", "steward")
+        req = cr.resolve_flag(settings, D, req["id"], f["id"], "Token only, allowed in base", "steward")
     req = cr.accept(settings, D, req["id"], "steward")
     assert req["stage"] == "live" and req["live"]["version"] >= 1
     assert modelling.model_detail(settings, D, "card_transaction")["publish_blocked"] is None
@@ -682,3 +682,74 @@ def test_flag_change_and_reopen_api(settings, client):
     assert earlier  # a decision that went with an accepted file is not undone here
     r = client.post(f"{base}/flags/{earlier['id']}/reopen")
     assert r.status_code == 409 and "earlier stage" in r.text
+
+
+def test_a_high_review_finding_needs_a_written_override_that_the_evidence_names(settings):
+    req = _to_review_on_card_transaction(settings)
+    high = next(f for f in req["flags"] if f["stage"] == "review" and f["severity"] == "high")
+    for lazy in ("ok", "Kept the draft's choice", "fine"):
+        with pytest.raises(cr.RequestError, match="high finding"):
+            cr.resolve_flag(settings, D, req["id"], high["id"], lazy, "steward")
+    req = cr.resolve_flag(settings, D, req["id"], high["id"], "pan_token is a vault token, not a card number",
+                          "steward")
+    assert next(f for f in req["flags"] if f["id"] == high["id"])["resolution"].startswith("Override: pan_token")
+    for f in [f for f in req["flags"] if f["stage"] == "review" and not f.get("resolved_by")]:
+        req = cr.resolve_flag(settings, D, req["id"], f["id"], "Rule stays a warning for now", "steward")
+    assert [o["id"] for o in req["overrides"]] == [high["id"]]
+    req = cr.accept(settings, D, req["id"], "steward")
+    assert req["stage"] == "live" and req["live"]["overrides"] == [high["id"]]
+    review = req["current"]["review"]
+    assert "## Overrides" in review and f"| {high['id']} |" in review and "vault token" in review
+    assert req["accepted"]["review"]["version"] == req["files"]["review"][-1]["version"]  # the approved version
+    files = cr.request_files(settings, cr._load(settings, D, req["id"]))
+    assert any("vault token" in text for path, text in files.items() if path.endswith("review.md"))
+    listed = next(r for r in cr.list_requests(settings, D) if r["id"] == req["id"])
+    assert listed["live"]["model"] == "card_transaction" and listed["live"]["by"] == "steward"
+
+
+def test_a_person_cannot_pass_a_check_the_built_model_fails(settings):
+    from prism.core import request_delivery as rd
+    checks = [{"id": "A1", "text": "one row per key", "how": "test", "check": "key_unique"}]
+    tests = {"key_unique": {"name": "key_unique", "status": "failed", "message": "3 duplicate keys"}}
+    said = {"A1": {"result": "passed", "note": "looks fine", "by": "engineer", "time": "x"}}
+    out = rd._run_checks(None, tests, checks, said)[0]
+    assert out["status"] == "failed" and "fails on this build" in out["message"]
+    # a person may still confirm a line a machine could not observe, or record a failure
+    tests = {}
+    assert rd._run_checks(None, tests, checks, said)[0]["status"] == "passed"
+    # and the API refuses the override outright
+    req = _to_verify_on_card_transaction(settings)
+    r = cr._load(settings, D, req["id"])
+    r["verify"]["results"][0] = {**r["verify"]["results"][0], "how": "test", "status": "failed", "message": "dupes"}
+    cr._save(settings, r)
+    line = r["verify"]["results"][0]["id"]
+    with pytest.raises(cr.RequestError, match="cannot mark a failing check"):
+        cr.confirm_check(settings, D, req["id"], line, "passed", "looked fine", "engineer")
+
+
+def test_a_change_request_that_describes_another_layer_offers_a_new_model(settings, client):
+    req = cr.create_request(settings, D, "Daily settled totals per merchant per day for finance.", "originator",
+                            model="card_transaction")
+    assert req["layer"] == "base" and req["target_hint"]["layer"] == "mart"  # the model's layer, with the hint
+    cr.submit_intent(settings, D, req["id"], "originator")
+    req = cr.accept(settings, D, req["id"], "owner")
+    flag = next(f for f in req["flags"] if f["kind"] == "target_mismatch")
+    assert flag["severity"] == "high" and "card_transaction (base)" in flag["text"]
+    with pytest.raises(cr.RequestError, match="build a new model instead"):
+        cr.resolve_flag(settings, D, req["id"], flag["id"], "ok", "owner")
+    out = client.post(f"/api/domains/{D}/requests/{req['id']}/new-model").json()
+    assert out["model"] is None and out["layer"] == "mart" and out["model_name"]
+    assert not any(f["kind"] == "target_mismatch" for f in out["flags"]) and out["stage"] == "spec"
+    assert any(e["event"] == "target_changed" for e in out["timeline"])
+    assert client.post(f"/api/domains/{D}/requests/{req['id']}/new-model").status_code == 409
+
+
+def test_keeping_the_model_with_a_reason_does_not_raise_the_mismatch_again(settings):
+    req = cr.create_request(settings, D, "Monthly totals look wrong in this model.", "originator",
+                            model="card_transaction")
+    cr.submit_intent(settings, D, req["id"], "originator")
+    req = cr.accept(settings, D, req["id"], "owner")
+    flag = next(f for f in req["flags"] if f["kind"] == "target_mismatch")
+    req = cr.resolve_flag(settings, D, req["id"], flag["id"], "The totals live in this base model", "owner")
+    req = cr.send_back(settings, D, req["id"], "Mention the month-end cut-off.", "owner")
+    assert not any(f["kind"] == "target_mismatch" and not f.get("resolved_by") for f in req["flags"])

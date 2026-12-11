@@ -405,31 +405,39 @@ def _run_checks(output, tests: dict[str, dict[str, Any]], checks: list[dict[str,
     by_cover = {line: t for t in tests.values() if t.get("kind") == "example" for line in t.get("covers") or []}
     results = []
     for c in checks:
-        if c["id"] in confirmed:
-            seen = confirmed[c["id"]]
+        r = _machine_result(output, tests, by_cover, c)
+        seen = confirmed.get(c["id"])
+        if seen and r["status"] == "failed" and seen["result"] == "passed":
+            # A person cannot pass a line the built model fails: the evidence would contradict the record.
+            r = {**r, "message": f"{r['message']} ({seen['by']} said it holds, but the check fails on this build: "
+                                 "send it back to Build)"}
+        elif seen:
             carried = " (confirmed before the rebuild; the line has not changed)" if seen.get("carried") else ""
-            results.append({**c, "status": seen["result"], "message": f"{seen['by']}: {seen['note']}{carried}",
-                            "by": seen["by"]})
-        elif c["how"] == "test" and c["check"] in REQUEST_TESTS:
-            results.append({**c, **_check_no_card_numbers(output)})
-        elif c["how"] == "test":
-            t = tests.get(c["check"]) or by_cover.get(c["id"])
-            if t is None:
-                results.append({**c, "status": "not_observed",
-                                "message": f"the model has no test named {c['check']} yet: let the agent write "
-                                           "example tests, or a person confirms it"})
-            else:
-                results.append(_from_test(c, t))
-        elif c["how"] == "sql":
-            r = _run_sql(output, c["check"])
-            if r["status"] == "error":
-                r = {**r, "status": "not_observed", "message": f"{r['message']}; a person confirms it"}
-            results.append({**c, **r})
-        elif c["id"] in by_cover:
-            results.append(_from_test(c, by_cover[c["id"]]))
-        else:
-            results.append({**c, "status": "not_observed", "message": "waits for a person to look and confirm"})
+            r = {**c, "status": seen["result"], "message": f"{seen['by']}: {seen['note']}{carried}", "by": seen["by"]}
+        results.append(r)
     return results
+
+
+def _machine_result(output, tests: dict[str, dict[str, Any]], by_cover: dict[str, dict[str, Any]],
+                    c: dict[str, Any]) -> dict[str, Any]:
+    """What core observes for one acceptance line on the built output, before any person's confirmation."""
+    if c["how"] == "test" and c["check"] in REQUEST_TESTS:
+        return {**c, **_check_no_card_numbers(output)}
+    if c["how"] == "test":
+        t = tests.get(c["check"]) or by_cover.get(c["id"])
+        if t is None:
+            return {**c, "status": "not_observed",
+                    "message": f"the model has no test named {c['check']} yet: let the agent write example tests, "
+                               "or a person confirms it"}
+        return _from_test(c, t)
+    if c["how"] == "sql":
+        r = _run_sql(output, c["check"])
+        if r["status"] == "error":
+            r = {**r, "status": "not_observed", "message": f"{r['message']}; a person confirms it"}
+        return {**c, **r}
+    if c["id"] in by_cover:
+        return _from_test(c, by_cover[c["id"]])
+    return {**c, "status": "not_observed", "message": "waits for a person to look and confirm"}
 
 
 def tests_for_build(req: dict[str, Any], spec: ModelSpec, checks: list[dict[str, Any]],
@@ -836,7 +844,12 @@ def review_findings(settings: Settings, llm: llm_mod.LLMSettings, req: dict[str,
     return {"drafter": drafter, "notice": notice, "summary": summary, "findings": findings, "model": model}
 
 
-def review_markdown(req: dict[str, Any], review: dict[str, Any]) -> str:
+def _cell(text: str) -> str:
+    return " ".join(str(text).split()).replace("|", "/")
+
+
+def review_markdown(req: dict[str, Any], review: dict[str, Any],
+                    overrides: list[dict[str, Any]] | None = None) -> str:
     accepted = req.get("accepted") or {}
     lines = [f"# Review: {req['title']}", "", f"- Model: `{review['model']}`", f"- Reviewed: {_now()}",
              f"- Reviewer: {'AI and rules' if review['drafter'] == 'ai' else 'rules'}"]
@@ -844,6 +857,10 @@ def review_markdown(req: dict[str, Any], review: dict[str, Any]) -> str:
         lines += ["", review["summary"]]
     lines += ["", "## Findings"]
     lines += [f"- {f['severity']}: {f['text']}" for f in review["findings"]] or ["- None."]
+    if overrides:
+        lines += ["", "## Overrides", "", "High findings a person chose to go past, with their reason:", "",
+                  "| Flag | Finding | By | Reason |", "|---|---|---|---|"]
+        lines += [f"| {o['id']} | {_cell(o['text'])} | {o['by']} | {_cell(o['reason'])} |" for o in overrides]
     lines += ["", "## Evidence", "", "| File | Version | Accepted by |", "|---|---|---|"]
     for name in ("intent", "spec", "plan", "build", "test-record"):
         versions = (req.get("files") or {}).get(name) or []
