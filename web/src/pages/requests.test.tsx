@@ -348,6 +348,50 @@ describe("RequestPage", () => {
     expect(scroll).toHaveBeenCalled();
   });
 
+  it("while the agent works, turns every request action off and shows progress under the actions", async () => {
+    const review = later("review", { authors: ["engineer"], can_accept: true, accept_block: null });
+    let release: () => void = () => {};
+    const fetchMock = mockFetch({ "GET /api/domains/fin/requests/REQ-1": review });
+    fetchMock.mockImplementation(async (input) => {
+      if (String(input).includes("/accept")) await new Promise<void>((r) => (release = r));
+      return new Response(JSON.stringify(review), { status: 200 });
+    });
+    wrap(<RequestPage domain="fin" id="REQ-1" />);
+    const approve = await screen.findByRole("button", { name: /Approve and publish/ });
+    fireEvent.click(approve);
+    const status = await screen.findByRole("status", { name: "Agent working" });
+    const changes = screen.getByRole("button", { name: /Request changes/ });
+    expect(approve.matches(":disabled")).toBe(true);
+    expect(changes.matches(":disabled")).toBe(true);
+    const area = screen.getByRole("group", { name: "Request actions" });
+    const buttons = [...area.querySelectorAll("button")];
+    expect(buttons.length).toBeGreaterThan(3);
+    expect(buttons.every((b) => b.matches(":disabled"))).toBe(true);
+    // The panel sits after the actions, not over the Timeline.
+    expect(changes.compareDocumentPosition(status) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(status.compareDocumentPosition(screen.getByRole("table", { name: "Timeline" })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    release();
+    await waitFor(() => expect(screen.queryByRole("status", { name: "Agent working" })).toBeNull());
+    expect(changes.matches(":disabled")).toBe(false);
+  });
+
+  it("shows a refused action as a banner under the actions, with Dismiss", async () => {
+    const review = later("review", { authors: ["engineer"], can_accept: true, accept_block: null });
+    mockFetch({
+      "GET /api/domains/fin/requests/REQ-1": review,
+      "POST /api/domains/fin/requests/REQ-1/accept": () => ({ status: 409, body: { detail: "engineer wrote this request or one of its files, so another person approves it." } }),
+    });
+    wrap(<RequestPage domain="fin" id="REQ-1" />);
+    const approve = await screen.findByRole("button", { name: /Approve and publish/ });
+    fireEvent.click(approve);
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("another person approves it");
+    expect(alert.closest('[aria-label="Request error"]')).toBeTruthy();
+    expect(approve.compareDocumentPosition(alert) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss the error" }));
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   it("shows the Timeline as a table of 20 rows, newest first, with Show more", async () => {
     const timeline = Array.from({ length: 45 }, (_, n) => ({
       time: `2026-12-10T10:${String(n).padStart(2, "0")}:00Z`, actor: "engineer", actor_kind: "person" as const, event: "flag_resolved", detail: `event ${n}`,
