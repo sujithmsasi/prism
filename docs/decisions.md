@@ -872,6 +872,7 @@ Revisit if: the agent should draft options for failures the rules do not know, a
 - When the AI cannot be reached or the provider refused PRISM's key, model fixes are shown but cannot be picked, with the reason. A check fix that works without the AI is suggested where there is one (for a worked example that expects a missing column: take the column out of the example, with a warning). PRISM remembers the last refusal until a call works again; the message says where to fix it.
 - A rebuild of a new model with a note, when only the rules are working, keeps the earlier draft and says the note was not applied. Before this, the rules wrote a fresh draft from the inputs and the same failure came back each time.
 - From Build on, the request's file takes the full width and the conversation goes below it; table cells in request files wrap.
+- Settings > LLM connection: when the API key comes from the computer's own environment variable, the page says so, names the unused key in `.env` by its last four characters, and gives the steps to remove the variable (Windows and Mac or Linux). Test connection sits beside the key. AI errors on a request link to this page.
 Why: one rebuild per fix hid the other failures until the next build and cost a build each; and without the AI the rule-based build cannot follow a note, so offering a model fix it cannot make sends people round the same loop.
 Revisit if: a check fix should also wait in the queue, or PRISM gets a health check for the AI connection that can replace the remembered refusal.
 

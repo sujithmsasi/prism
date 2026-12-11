@@ -532,9 +532,13 @@ export function SettingsPage() {
                 </Button>
               )}
             </div>
-            {v.api_key.source?.startsWith("env:") && (
-              <div className="text-[11px] text-muted-foreground">The key comes from the environment variable {v.api_key.env_var}; change it there.</div>
-            )}
+            {v.api_key.source?.startsWith("env:") && <SystemKeyNote envVar={v.api_key.env_var} last4={v.api_key.last4} fileLast4={v.api_key.file_last4 ?? null} />}
+            <div className="flex flex-wrap items-center gap-2">
+              <Button variant="outline" size="sm" onClick={testNow} disabled={busy !== null}>
+                {busy === "test" ? <Loader2 className="animate-spin" /> : <PlugZap />} Test connection
+              </Button>
+              <span className="text-xs text-muted-foreground">Sends one short message with this key to check that the AI answers.</span>
+            </div>
           </CardContent>
         </Card>
       )}
@@ -618,6 +622,31 @@ export function SettingsPage() {
           )}
         </CardContent>
       </Card>
+    </div>
+  );
+}
+
+/** The key in use comes from the computer's own environment variable, which wins over .env and this page. */
+function SystemKeyNote({ envVar, last4, fileLast4 }: { envVar: string; last4: string | null; fileLast4: string | null }) {
+  return (
+    <div role="note" aria-label="Key from the system" className="space-y-1.5 rounded-md border border-warning/30 bg-warning-soft p-3 text-xs">
+      <div className="font-medium">This key comes from your computer, not from this page.</div>
+      <p>
+        Your computer has an environment variable named <code>{envVar}</code>
+        {last4 ? <> (the key ending …{last4})</> : null}. It always wins over the key saved here in the .env file
+        {fileLast4 ? <> (the key ending …{fileLast4}, not used now)</> : null}. That is why the box is locked.
+      </p>
+      <p>To use a key from this page, remove the variable, then start PRISM again from a new terminal:</p>
+      <ul className="list-disc space-y-0.5 pl-5">
+        <li>
+          Windows: open Start, search for <strong>Edit environment variables for your account</strong>, select <code>{envVar}</code> and press Delete. Or run in
+          PowerShell: <code>[Environment]::SetEnvironmentVariable("{envVar}", $null, "User")</code>
+        </li>
+        <li>
+          Mac or Linux: remove the <code>export {envVar}=…</code> line from your shell profile (for example ~/.zshrc), then run <code>unset {envVar}</code>
+        </li>
+      </ul>
+      <p>Or put the right key in that variable instead. Then press Test connection.</p>
     </div>
   );
 }

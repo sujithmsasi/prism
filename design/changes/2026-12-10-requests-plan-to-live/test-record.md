@@ -68,6 +68,7 @@ REQ-1 had been accepted at Spec before this slice, so it sat at Plan with no pla
 | A38 | PASS | Running app (walk 11): What is wrong lists "network_transaction_reference: 20 values" as a bullet; Tell the agent in your own words on every plan (screenshot 42) |
 | A39 | PASS | Running app: with the AI off, A4's popup said "The AI is not working right now" with the reason, model fixes could not be picked, and Take card_token out of the worked example was suggested; Do it passed A4 (screenshot 43). The refused-key path is covered by pytest only (no key here) |
 | A40 | PASS | Running app: in Verify the checks card took the full width (1180 px at a 1500 px window) and the conversation sits below (screenshot 44) |
+| A41 | PASS | pytest (view names the unused .env key) and Vitest (note, locked box, Test connection by the key). NOT OBSERVED on Windows itself |
 
 Open domain repo pull request was pressed on the live request and refused plainly because the domain links no repository; opening a real pull request was NOT OBSERVED. A real LLM drafting the plan, the model or the review was NOT OBSERVED.
 

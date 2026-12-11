@@ -59,6 +59,7 @@
 | A38 | ui | a failed line | Fix with agent | What is wrong lists one finding per line; Tell the agent in your own words is always there |
 | A39 | ui | the AI provider refused the key | Fix with agent | the popup says the AI is not working and why; model fixes cannot be picked; a check fix is suggested where there is one |
 | A40 | ui | a request in Build, Verify, Review or Live | open it | the file takes the full width, the conversation is below, table cells wrap |
+| A41 | ui | the API key comes from a system environment variable | open Settings > LLM connection | a note says the key comes from the computer, which key in .env is not used, and how to remove the variable; Test connection is beside the key |
 
 ## Tests to write first
 - A1-A7, A9, A10: `tests/test_requests.py` (plan, build_verify_review_live, failing check, verify sql, API)

@@ -760,7 +760,8 @@ function FixDialog({ req, plan, run, busy, onClose }: { req: ChangeRequest; plan
           </div>
           {plan.ai_down && (
             <Callout tone="warn" icon={<Flag />} title="The AI is not working right now">
-              {plan.ai_down} Fixes that change the model need it, so they are off until it works again.
+              {plan.ai_down} Fixes that change the model need it, so they are off until it works again.{" "}
+              <a href={href.settings("llm")}>Open Settings &gt; LLM connection</a>
             </Callout>
           )}
           <div className="text-xs font-medium text-muted-foreground">Pick one. This is what will happen:</div>
@@ -1038,7 +1039,8 @@ function BuildCard({ req, run, busy }: { req: ChangeRequest; run: Run; busy: boo
         {(r.error || !b.ok) && <Callout tone="bad" icon={<Flag />} title={r.error ?? `The build needs attention: ${b.error}`} />}
         {b.ai_down && (
           <Callout tone="warn" icon={<Flag />} title="The AI is not working, so simple rules made this build">
-            {b.ai_down} The rules cannot follow notes or fixes. Fix the AI connection in Settings, then send the request back to Build.
+            {b.ai_down} The rules cannot follow notes or fixes. Fix the AI connection, then send the request back to Build.{" "}
+            <a href={href.settings("llm")}>Open Settings &gt; LLM connection</a>
           </Callout>
         )}
         {r.after && (
