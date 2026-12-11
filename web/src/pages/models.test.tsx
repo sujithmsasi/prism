@@ -156,6 +156,25 @@ describe("models pages", () => {
     expect(screen.getByRole("dialog").textContent).toContain("FROM gjl");
   });
 
+  it("links a published model to the request that published it", async () => {
+    mockFetch({
+      "GET /api/domains/d/models/m1": {
+        spec: mapped(), status: "published", yaml: "", sql: "SELECT 1", runs: [], has_published: true, target_columns: [], build_error: null,
+      },
+      "GET /api/engines": [{ value: "local", label: "Local", available: true, reason: "", default: true }],
+      "GET /api/domains/d/model-inputs": { objects: [LINE, ACCT], models: [] },
+      "GET /api/model-skills": [],
+      "GET /api/settings/llm/status": { state: "not_set_up" },
+      "GET /api/domains/d/requests?model=m1": [
+        { id: "REQ-1", title: "Daily totals", stage: "live", stage_title: "Live", created: "x", created_by: "e", updated: null, model: "m1", model_name: "m1", layer: "base", open_questions: 0, open_flags: 0, jira: null, live: { model: "m1", version: 3, by: "steward", time: "2026-12-11T09:40:00Z" } },
+      ],
+    });
+    wrap(<ModelDesigner domain="d" model="m1" />);
+    expect((await screen.findByRole("link", { name: /Open REQ-1/ })).getAttribute("href")).toBe("#/requests/d/REQ-1");
+    expect(screen.getByText(/Published by REQ-1: Daily totals/)).toBeTruthy();
+    expect(screen.getByText(/Version 3 approved by steward/)).toBeTruthy();
+  });
+
   it("runs a model on Spark from the review step and shows the live log and the run's log", async () => {
     const spec = mapped();
     const run = {

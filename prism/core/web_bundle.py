@@ -1,4 +1,4 @@
-"""Whether the built UI in web/dist matches the source in web/src (D138).
+"""Whether the built UI in web/dist matches the source in web/src (D139).
 
 `prism serve` serves web/dist as built; after a pull the source can be newer than the bundle and the browser shows
 the old UI. Comparing modification times is enough to warn: a rebuild writes a newer index.html.

@@ -108,7 +108,7 @@
   --primary: oklch(0.78 0.1 205);
 }
 
-/* KPI tiles (D138): each tile in a row takes the next accent (teal, blue, green, amber, rose) unless its tone sets
+/* KPI tiles (D139): each tile in a row takes the next accent (teal, blue, green, amber, rose) unless its tone sets
    one; the accent colours the value, the icon, a soft wash towards the right and a tinted circle in the top-right
    corner. */
 .stat-card { --stat: var(--kpi-1); }

@@ -1417,6 +1417,10 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
     def request_draft_stage(domain: str, req_id: str) -> dict[str, Any]:
         return request_call(change_requests.draft_stage, settings, domain, req_id, actor=actor())
 
+    @app.post("/api/domains/{domain}/requests/{req_id}/new-model")
+    def request_new_model(domain: str, req_id: str) -> dict[str, Any]:
+        return request_call(change_requests.build_new_model, settings, domain, req_id, actor=actor())
+
     @app.post("/api/domains/{domain}/requests/{req_id}/examples")
     def request_examples(domain: str, req_id: str) -> dict[str, Any]:
         return request_call(change_requests.write_examples, settings, domain, req_id, actor=actor())
@@ -1677,7 +1681,7 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
                 raise HTTPException(status_code=404, detail="not found")
             if path in PUBLIC_FILES and (dist / path).is_file():  # files from web/public, such as the favicon
                 return FileResponse(dist / path)
-            # never cached: after a rebuild the browser must fetch the new index and its new hashed assets (D138)
+            # never cached: after a rebuild the browser must fetch the new index and its new hashed assets (D139)
             return FileResponse(dist / "index.html", headers={"Cache-Control": "no-cache"})
 
     return app

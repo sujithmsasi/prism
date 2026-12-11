@@ -348,6 +348,99 @@ describe("RequestPage", () => {
     expect(scroll).toHaveBeenCalled();
   });
 
+  it("while the agent works, turns every request action off and shows progress under the actions", async () => {
+    const review = later("review", { authors: ["engineer"], can_accept: true, accept_block: null });
+    let release: () => void = () => {};
+    const fetchMock = mockFetch({ "GET /api/domains/fin/requests/REQ-1": review });
+    fetchMock.mockImplementation(async (input) => {
+      if (String(input).includes("/accept")) await new Promise<void>((r) => (release = r));
+      return new Response(JSON.stringify(review), { status: 200 });
+    });
+    wrap(<RequestPage domain="fin" id="REQ-1" />);
+    const approve = await screen.findByRole("button", { name: /Approve and publish/ });
+    fireEvent.click(approve);
+    const status = await screen.findByRole("status", { name: "Agent working" });
+    const changes = screen.getByRole("button", { name: /Request changes/ });
+    expect(approve.matches(":disabled")).toBe(true);
+    expect(changes.matches(":disabled")).toBe(true);
+    const area = screen.getByRole("group", { name: "Request actions" });
+    const buttons = [...area.querySelectorAll("button")];
+    expect(buttons.length).toBeGreaterThan(3);
+    expect(buttons.every((b) => b.matches(":disabled"))).toBe(true);
+    // The panel sits after the actions, not over the Timeline.
+    expect(changes.compareDocumentPosition(status) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(status.compareDocumentPosition(screen.getByRole("table", { name: "Timeline" })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    release();
+    await waitFor(() => expect(screen.queryByRole("status", { name: "Agent working" })).toBeNull());
+    expect(changes.matches(":disabled")).toBe(false);
+  });
+
+  it("shows a refused action as a banner under the actions, with Dismiss", async () => {
+    const review = later("review", { authors: ["engineer"], can_accept: true, accept_block: null });
+    mockFetch({
+      "GET /api/domains/fin/requests/REQ-1": review,
+      "POST /api/domains/fin/requests/REQ-1/accept": () => ({ status: 409, body: { detail: "engineer wrote this request or one of its files, so another person approves it." } }),
+    });
+    wrap(<RequestPage domain="fin" id="REQ-1" />);
+    const approve = await screen.findByRole("button", { name: /Approve and publish/ });
+    fireEvent.click(approve);
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("another person approves it");
+    expect(alert.closest('[aria-label="Request error"]')).toBeTruthy();
+    expect(approve.compareDocumentPosition(alert) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss the error" }));
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("in Review, a high finding needs a written override, and the approver sees every override", async () => {
+    const high = { id: "F6", kind: "review_finding", stage: "review" as const, severity: "high" as const, text: "Card data is still in the output.", resolved_by: null, resolution: null, resolved_time: null };
+    const open = later("review", { flags: [high], accept_block: "Clear the open flags first: F6." });
+    const overridden = later("review", {
+      flags: [{ ...high, resolved_by: "engineer", resolution: "Override: tokens only, checked with security", resolved_time: "x" }],
+      overrides: [{ id: "F6", text: high.text, by: "engineer", reason: "tokens only, checked with security" }],
+      can_accept: true, accept_block: null,
+    });
+    const fetchMock = mockFetch({ "GET /api/domains/fin/requests/REQ-1": open, "POST /api/domains/fin/requests/REQ-1/flags/F6/resolve": overridden });
+    wrap(<RequestPage domain="fin" id="REQ-1" />);
+    const flag = await screen.findByLabelText("Flag F6");
+    expect(flag.textContent).toContain("not kept with one click");
+    expect(screen.queryByRole("button", { name: /Keep the draft's choice/ })).toBeNull();
+    fireEvent.change(screen.getByLabelText("Decision for F6"), { target: { value: "tokens only, checked with security" } });
+    fireEvent.click(screen.getByRole("button", { name: "Override" }));
+    expect((await screen.findByLabelText("Overrides")).textContent).toContain("Approving goes past 1 high finding");
+    const post = fetchMock.mock.calls.find(([u]) => String(u).includes("/flags/F6/resolve"));
+    expect(JSON.parse(String(post?.[1]?.body))).toEqual({ text: "tokens only, checked with security" });
+  });
+
+  it("offers a new model when a change request describes another layer", async () => {
+    const spec = later("spec", {
+      model: "adyen_payment_base", layer: "base", target_hint: { layer: "mart", model_name: "daily_settled_totals" },
+      flags: [{ id: "F1", kind: "target_mismatch", stage: "spec", severity: "high", text: "This request changes adyen_payment_base (base), but what it describes reads like a new mart model.", resolved_by: null, resolution: null, resolved_time: null }],
+    });
+    const fetchMock = mockFetch({ "GET /api/domains/fin/requests/REQ-1": spec, "POST /api/domains/fin/requests/REQ-1/new-model": spec });
+    wrap(<RequestPage domain="fin" id="REQ-1" />);
+    fireEvent.click(await screen.findByRole("button", { name: /Build a new mart model instead/ }));
+    await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u).endsWith("/requests/REQ-1/new-model"))).toBe(true));
+  });
+
+  it("in Verify, a line the built model fails cannot be marked as holding", async () => {
+    const v = later("verify");
+    v.verify!.results[0] = { ...v.verify!.results[0], status: "failed", message: "3 duplicate keys" };
+    mockFetch({ "GET /api/domains/fin/requests/REQ-1": v });
+    wrap(<RequestPage domain="fin" id="REQ-1" />);
+    const a1 = await screen.findByLabelText("Check A1");
+    expect(a1.textContent).toContain("a person cannot mark it as holding");
+    expect(a1.querySelector("button")).toBeNull();
+    expect(screen.getByLabelText("Check A2").textContent).toContain("It holds");
+  });
+
+  it("when live, opens the model it published", async () => {
+    mockFetch({ "GET /api/domains/fin/requests/REQ-1": later("live", { live: { model: "settled_totals", by: "steward", time: "x", version: 2, pull_request: null, overrides: ["F6"] } }) });
+    wrap(<RequestPage domain="fin" id="REQ-1" />);
+    expect((await screen.findByRole("link", { name: "Open settled_totals" })).getAttribute("href")).toContain("#/models/fin/settled_totals");
+    expect(screen.getByText(/Approved past 1 high finding \(F6\)/)).toBeTruthy();
+  });
+
   it("shows the Timeline as a table of 20 rows, newest first, with Show more", async () => {
     const timeline = Array.from({ length: 45 }, (_, n) => ({
       time: `2026-12-10T10:${String(n).padStart(2, "0")}:00Z`, actor: "engineer", actor_kind: "person" as const, event: "flag_resolved", detail: `event ${n}`,

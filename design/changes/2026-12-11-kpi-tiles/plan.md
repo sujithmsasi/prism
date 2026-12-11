@@ -5,7 +5,7 @@
 
 ## Commits, in order
 1. Tests and the bundle check, no-cache index
-2. KPI tile accents, decision D138, README note, design files
+2. KPI tile accents, decision D139, README note, design files
 3. `make verify`, screenshots, test record, pull request
 
 ## Done when

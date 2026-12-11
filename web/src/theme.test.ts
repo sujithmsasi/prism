@@ -116,7 +116,7 @@ describe("shared components use the theme", () => {
     expect(read("components/ui/table.tsx").match(/first:pl-5 last:pr-5/g)).toHaveLength(2);
   });
 
-  it("gives KPI tiles an accent per position, a tone override and a corner circle (D138)", () => {
+  it("gives KPI tiles an accent per position, a tone override and a corner circle (D139)", () => {
     expect(read("components/page.tsx")).toContain('className="stat-card');
     for (const n of [2, 3, 4, 5]) expect(css).toContain(`.stat-card:nth-child(5n + ${n}) { --stat: var(--kpi-${n}); }`);
     for (const tone of ["good", "warn", "bad"]) expect(css).toContain(`.stat-card[data-tone="${tone}"]`);
