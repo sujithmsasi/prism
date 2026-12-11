@@ -1,0 +1,1161 @@
+// One request (D134): the stage bar, the file the stage is about (intent.md, then spec.md) with its versions,
+// the agent's questions, assumptions and conversation, sources, flags and the timeline. The agent drafts every
+// file; people correct, answer and accept.
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  ArrowRight,
+  Bot,
+  Check,
+  FileText,
+  Flag,
+  GitCompare,
+  History,
+  Link2,
+  ListChecks,
+  MessageSquare,
+  Pencil,
+  Send,
+  Sparkles,
+  Ticket,
+  Trash2,
+  Undo2,
+  Upload,
+  UserRound,
+} from "lucide-react";
+import { Markdown } from "@/components/Markdown";
+import { Callout, ErrorState, Meta, Mono, PageHeader, PageSkeleton } from "@/components/page";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Input, Textarea } from "@/components/ui/input";
+import { diffLines, formatTime } from "@/format";
+import { cn } from "@/lib/utils";
+import { href } from "@/router";
+import {
+  readTextFile,
+  requestsApi,
+  type ChangeRequest,
+  type CheckResult,
+  type FileName,
+  type FileVersion,
+  type RequestFlag,
+  type RequestQuestion,
+  type RequestStage,
+  type TimelineEvent,
+} from "@/requestsApi";
+import { STAGE_TONE } from "@/pages/RequestsPage";
+
+
+function StageBar({ req }: { req: ChangeRequest }) {
+  const at = req.stages.findIndex((s) => s.id === req.stage);
+  return (
+    <ol className="flex flex-wrap gap-1" aria-label="Stages">
+      {req.stages.map((s, i) => (
+        <li
+          key={s.id}
+          aria-current={s.id === req.stage ? "step" : undefined}
+          className={cn(
+            "flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs",
+            i < at && "border-success/30 bg-success-soft text-success",
+            i === at && "border-primary bg-info-soft font-medium text-primary",
+            i > at && "text-muted-foreground",
+            !s.built && i > at && "border-dashed",
+          )}
+          title={s.entered ? `Entered ${formatTime(s.entered)}${req.durations?.[s.id] != null ? `, ${formatDuration(req.durations[s.id]!)} so far` : ""}` : undefined}
+        >
+          {i < at || (s.id === "live" && i === at) ? <Check className="size-3" /> : <span className="tabular-nums">{i + 1}</span>}
+          {s.title}
+          {!s.built && i > at && <span className="text-[10px] uppercase">later</span>}
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+function Who({ kind, name }: { kind: "agent" | "person"; name: string }) {
+  return (
+    <span className="inline-flex items-center gap-1">
+      {kind === "agent" ? <Bot className="size-3.5 text-primary" /> : <UserRound className="size-3.5" />}
+      {kind === "agent" ? "Agent" : name}
+    </span>
+  );
+}
+
+function VersionLine({ v }: { v: FileVersion }) {
+  return (
+    <span className="inline-flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
+      <Badge tone="outline">v{v.version}</Badge>
+      <Who kind={v.actor_kind} name={v.author} />
+      <span>{formatTime(v.time)}</span>
+      {v.drafter && <span>{v.drafter === "ai" ? "AI draft" : "rule-based draft"}</span>}
+      {v.note && <span>· {v.note}</span>}
+    </span>
+  );
+}
+
+function FileCard({
+  req,
+  file,
+  editable,
+  run,
+}: {
+  req: ChangeRequest;
+  file: FileName;
+  editable: boolean;
+  run: (fn: () => Promise<ChangeRequest>) => Promise<boolean>;
+}) {
+  const versions = req.files[file] ?? [];
+  const latest = versions[versions.length - 1];
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState("");
+  const [note, setNote] = useState("");
+  const [compare, setCompare] = useState(false);
+  const previous = useQuery({
+    queryKey: ["request-file", req.domain, req.id, file, (latest?.version ?? 1) - 1],
+    queryFn: () => requestsApi.fileVersion(req.domain, req.id, file, latest!.version - 1),
+    enabled: compare && !!latest && latest.version > 1,
+  });
+  const content = req.current[file];
+  if (!latest || content == null) return null;
+
+  const save = async () => {
+    if (await run(() => requestsApi.editFile(req.domain, req.id, file, draft, note))) {
+      setEditing(false);
+      setNote("");
+    }
+  };
+
+  return (
+    <Card>
+      <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-2">
+        <div className="space-y-1">
+          <CardTitle className="flex items-center gap-2">
+            <FileText className="size-4 text-primary" /> <Mono>{file}.md</Mono>
+            {req.accepted[file] && (
+              <Badge tone="good">
+                <Check /> accepted v{req.accepted[file]!.version} by {req.accepted[file]!.by}
+              </Badge>
+            )}
+          </CardTitle>
+          <VersionLine v={latest} />
+        </div>
+        <div className="flex flex-wrap gap-2">
+          {latest.version > 1 && (
+            <Button variant="outline" size="sm" onClick={() => setCompare((c) => !c)} aria-pressed={compare}>
+              <GitCompare /> {compare ? "Hide changes" : `Changes from v${latest.version - 1}`}
+            </Button>
+          )}
+          {editable && !editing && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                setDraft(content);
+                setEditing(true);
+              }}
+            >
+              <Pencil /> Correct it
+            </Button>
+          )}
+        </div>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        {editing ? (
+          <div className="space-y-2">
+            <Textarea value={draft} onChange={(e) => setDraft(e.target.value)} rows={18} className="font-mono text-xs" aria-label={`Edit ${file}.md`} />
+            <Input value={note} onChange={(e) => setNote(e.target.value)} placeholder="What you changed (kept with the version)" aria-label="Change note" />
+            <div className="flex gap-2">
+              <Button size="sm" onClick={save} disabled={!draft.trim()}>
+                Save as v{latest.version + 1}
+              </Button>
+              <Button size="sm" variant="ghost" onClick={() => setEditing(false)}>
+                Cancel
+              </Button>
+            </div>
+          </div>
+        ) : compare && previous.data ? (
+          <pre className="max-h-[32rem] overflow-auto rounded-md border bg-muted/30 p-3 text-xs" aria-label="Changes">
+            {diffLines(previous.data.content, content).map((d, n) => (
+              <div key={n} className={cn(d.kind === "add" && "bg-success-soft text-success", d.kind === "del" && "bg-danger-soft text-danger line-through")}>
+                {d.kind === "add" ? "+ " : d.kind === "del" ? "- " : "  "}
+                {d.text}
+              </div>
+            ))}
+          </pre>
+        ) : (
+          <Markdown text={content} />
+        )}
+        {versions.length > 1 && (
+          <details className="text-xs">
+            <summary className="cursor-pointer text-muted-foreground">All {versions.length} versions</summary>
+            <ul className="mt-2 space-y-1">
+              {[...versions].reverse().map((v) => (
+                <li key={v.version}>
+                  <VersionLine v={v} />
+                </li>
+              ))}
+            </ul>
+          </details>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+function QuestionCard({ q, disabled, onAnswer }: { q: RequestQuestion; disabled: boolean; onAnswer: (answer: string) => void }) {
+  const [own, setOwn] = useState("");
+  return (
+    <div className="space-y-2 rounded-md border p-3">
+      <div className="text-sm font-medium">{q.text}</div>
+      {q.why && <div className="text-xs text-muted-foreground">{q.why}</div>}
+      <div className="flex flex-wrap gap-1.5">
+        {q.options.map((o) => (
+          <Button key={o} size="sm" variant="outline" disabled={disabled} onClick={() => onAnswer(o)}>
+            {o}
+          </Button>
+        ))}
+      </div>
+      <div className="flex gap-2">
+        <Input value={own} onChange={(e) => setOwn(e.target.value)} placeholder="Or your own answer" aria-label={`Answer: ${q.text}`} disabled={disabled} />
+        <Button size="sm" variant="secondary" disabled={disabled || !own.trim()} onClick={() => onAnswer(own.trim())}>
+          Answer
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+function AttachRow({ req, run }: { req: ChangeRequest; run: (fn: () => Promise<ChangeRequest>) => Promise<boolean> }) {
+  const [mode, setMode] = useState<"jira" | "confluence" | "text" | null>(null);
+  const [value, setValue] = useState("");
+  const [error, setError] = useState<unknown>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const submit = async () => {
+    if (!mode || !value.trim()) return;
+    const body = mode === "text" ? { kind: "text" as const, text: value } : { kind: mode, ref: value.trim() };
+    if (await run(() => requestsApi.addSource(req.domain, req.id, body))) {
+      setMode(null);
+      setValue("");
+    }
+  };
+  const upload = async (file: File | undefined) => {
+    if (!file) return;
+    setError(null);
+    try {
+      const text = await readTextFile(file);
+      await run(() => requestsApi.addSource(req.domain, req.id, { kind: "upload", name: file.name, text }));
+    } catch (e) {
+      setError(e);
+    } finally {
+      if (fileRef.current) fileRef.current.value = "";
+    }
+  };
+  return (
+    <div className="space-y-2">
+      <div className="flex flex-wrap gap-1.5">
+        <input ref={fileRef} type="file" accept=".md,.markdown,.txt" className="hidden" aria-label="Upload a requirement file" onChange={(e) => upload(e.target.files?.[0])} />
+        <Button size="sm" variant="outline" onClick={() => fileRef.current?.click()}>
+          <Upload /> Upload .md or .txt
+        </Button>
+        <Button size="sm" variant="outline" onClick={() => setMode(mode === "text" ? null : "text")}>
+          <FileText /> Paste notes
+        </Button>
+        <Button size="sm" variant="outline" onClick={() => setMode(mode === "jira" ? null : "jira")}>
+          <Ticket /> Link Jira
+        </Button>
+        <Button size="sm" variant="outline" onClick={() => setMode(mode === "confluence" ? null : "confluence")}>
+          <Link2 /> Link Confluence
+        </Button>
+      </div>
+      {mode && (
+        <div className="flex gap-2">
+          {mode === "text" ? (
+            <Textarea value={value} onChange={(e) => setValue(e.target.value)} rows={4} placeholder="Paste meeting notes, an email or a requirement" aria-label="Notes to add" />
+          ) : (
+            <Input
+              value={value}
+              onChange={(e) => setValue(e.target.value)}
+              placeholder={mode === "jira" ? "Jira key, e.g. FIN-101" : "Confluence page id or title, e.g. CONF-2001"}
+              aria-label={mode === "jira" ? "Jira key" : "Confluence page"}
+            />
+          )}
+          <Button size="sm" onClick={submit} disabled={!value.trim()}>
+            Add
+          </Button>
+        </div>
+      )}
+      <ErrorState error={error} stripStatus />
+    </div>
+  );
+}
+
+function AgentPanel({ req, run, busy }: { req: ChangeRequest; run: (fn: () => Promise<ChangeRequest>) => Promise<boolean>; busy: boolean }) {
+  const [text, setText] = useState("");
+  const capture = req.stage === "capture";
+  const open = req.questions.filter((q) => !q.answer);
+  const answered = req.questions.filter((q) => q.answer);
+  const send = async () => {
+    if (!text.trim()) return;
+    if (await run(() => requestsApi.message(req.domain, req.id, text.trim()))) setText("");
+  };
+  const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      void send();
+    }
+  };
+  const last = [...req.messages].reverse().find((m) => m.role === "agent");
+  const listRef = useRef<HTMLOListElement>(null);
+  useEffect(() => {
+    // Newest message in view: the conversation box scrolls on its own.
+    if (listRef.current) listRef.current.scrollTop = listRef.current.scrollHeight;
+  }, [req.messages.length]);
+  return (
+    <div className="space-y-4">
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2">
+            <Bot className="size-4 text-primary" /> The agent
+            {req.drafter && <Badge tone={req.drafter === "ai" ? "info" : "muted"}>{req.drafter === "ai" ? "AI" : "rule-based"}</Badge>}
+          </CardTitle>
+          {last?.notice && <CardDescription>{last.notice}</CardDescription>}
+        </CardHeader>
+        <CardContent className="space-y-4">
+          {open.length > 0 && !capture && (
+            <details className="text-sm" aria-label="Questions left open">
+              <summary className="cursor-pointer text-xs text-muted-foreground">
+                {open.length} question{open.length === 1 ? "" : "s"} left open when the intent was accepted
+              </summary>
+              <p className="mt-1 text-xs text-muted-foreground">
+                The spec took a default for each and flagged it; those flag decisions stand. To change one now, send the request back with a note.
+              </p>
+              <ul className="mt-1 list-disc space-y-0.5 pl-5">
+                {open.map((q) => <li key={q.id}>{q.text}</li>)}
+              </ul>
+            </details>
+          )}
+          {open.length > 0 && capture && (
+            <section className="space-y-2" aria-label="Open questions">
+              <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Questions that change the design</h3>
+              {open.map((q) => (
+                <QuestionCard key={q.id} q={q} disabled={!capture || busy} onAnswer={(a) => run(() => requestsApi.answer(req.domain, req.id, q.id, a))} />
+              ))}
+            </section>
+          )}
+          {req.assumptions.length > 0 && (
+            <section className="space-y-1" aria-label="Assumptions">
+              <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">What the agent assumed</h3>
+              <ul className="list-disc space-y-0.5 pl-5 text-sm">
+                {req.assumptions.map((a) => (
+                  <li key={a.id}>{a.text}</li>
+                ))}
+              </ul>
+              {capture && <p className="text-xs text-muted-foreground">Wrong? Say so below, or correct the intent.</p>}
+            </section>
+          )}
+          {answered.length > 0 && (
+            <details className="text-sm">
+              <summary className="cursor-pointer text-xs text-muted-foreground">{answered.length} answered</summary>
+              <ul className="mt-1 space-y-1">
+                {answered.map((q) => (
+                  <li key={q.id}>
+                    <span className="text-muted-foreground">{q.text}</span> {q.answer}
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
+        </CardContent>
+      </Card>
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2">
+            <MessageSquare className="size-4 text-primary" /> Conversation and sources
+          </CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          <ol ref={listRef} className="max-h-96 space-y-2 overflow-y-auto" aria-label="Conversation">
+            {req.messages.map((m) => (
+              <li key={m.id} className={cn("rounded-md px-3 py-2 text-sm", m.role === "agent" ? "bg-info-soft" : "bg-muted")}>
+                <div className="mb-0.5 flex items-center gap-2 text-xs text-muted-foreground">
+                  <Who kind={m.role} name={m.author} />
+                  <span>{formatTime(m.time)}</span>
+                  {m.kind === "review_note" && <Badge tone="warn">review note</Badge>}
+                </div>
+                <div className="whitespace-pre-wrap">{m.text}</div>
+              </li>
+            ))}
+          </ol>
+          {capture && (
+            <>
+              <div className="flex gap-2">
+                <Textarea
+                  value={text}
+                  onChange={(e) => setText(e.target.value)}
+                  onKeyDown={onKey}
+                  rows={2}
+                  placeholder="Tell the agent more, or correct an assumption"
+                  aria-label="Message the agent"
+                />
+                <Button size="icon" aria-label="Send" onClick={send} disabled={busy || !text.trim()}>
+                  <Send />
+                </Button>
+              </div>
+              <AttachRow req={req} run={run} />
+            </>
+          )}
+          {req.sources.length > 0 && (
+            <ul className="space-y-1 text-sm" aria-label="Sources">
+              {req.sources.map((s) => (
+                <li key={s.id} className="flex items-center gap-2">
+                  {s.kind === "jira" ? <Ticket className="size-3.5" /> : s.kind === "confluence" ? <Link2 className="size-3.5" /> : <FileText className="size-3.5" />}
+                  <span className="truncate">{s.name}</span>
+                  {s.provenance?.server === "mock" && <Badge tone="outline">mock</Badge>}
+                  <span className="ml-auto text-xs text-muted-foreground">{s.added_by === "agent" ? "read by the agent" : s.added_by}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </CardContent>
+      </Card>
+    </div>
+  );
+}
+
+function NoteAction({ label, icon, placeholder, onSubmit }: { label: string; icon: ReactNode; placeholder: string; onSubmit: (note: string) => Promise<boolean> }) {
+  const [open, setOpen] = useState(false);
+  const [note, setNote] = useState("");
+  if (!open) {
+    return (
+      <Button variant="outline" onClick={() => setOpen(true)}>
+        {icon} {label}
+      </Button>
+    );
+  }
+  return (
+    <div className="flex w-full gap-2">
+      <Input value={note} onChange={(e) => setNote(e.target.value)} placeholder={placeholder} aria-label={label} autoFocus />
+      <Button
+        disabled={!note.trim()}
+        onClick={async () => {
+          if (await onSubmit(note.trim())) {
+            setOpen(false);
+            setNote("");
+          }
+        }}
+      >
+        {label}
+      </Button>
+      <Button variant="ghost" onClick={() => setOpen(false)}>
+        Cancel
+      </Button>
+    </div>
+  );
+}
+
+type Run = (fn: () => Promise<ChangeRequest>) => Promise<boolean>;
+
+const KEEP = "Kept the draft's choice";
+
+/** Flags: what the agent or the rules could not decide alone. Each blocks acceptance until a person decides. */
+function FlagList({ req, run, busy }: { req: ChangeRequest; run: Run; busy: boolean }) {
+  const [notes, setNotes] = useState<Record<string, string>>({});
+  const [changing, setChanging] = useState<string | null>(null);
+  const stage = req.stage;
+  const flags = req.flags.filter((f) => (f.stage ?? "spec") === stage);
+  const earlier = req.flags.filter((f) => (f.stage ?? "spec") !== stage);
+  if (!flags.length && !earlier.length) return null;
+  // In Build, Verify and Review a change is queued, not built at once: "Send queued changes to Build" sends every queued change to
+  // Build in one rebuild. Earlier stages redraft a text file, which is quick, so the agent redrafts straight away.
+  const queues = stage === "build" || stage === "verify" || stage === "review";
+  const changeLabel = queues ? "Queue a change for the rebuild" : "Ask the agent to change it";
+  const decide = (f: RequestFlag, text: string) => run(() => requestsApi.resolveFlag(req.domain, req.id, f.id, text));
+  const undo = (f: RequestFlag) => run(() => requestsApi.reopenFlag(req.domain, req.id, f.id));
+  const change = async (f: RequestFlag) => {
+    const note = notes[f.id]?.trim();
+    if (!note) return;
+    const ok = queues
+      ? await run(() => requestsApi.resolveFlag(req.domain, req.id, f.id, note, true))
+      : await run(() => requestsApi.sendBack(req.domain, req.id, `${f.id} (${f.text}) ${note}`));
+    if (ok) {
+      setChanging(null);
+      setNotes({ ...notes, [f.id]: "" });
+    }
+  };
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2">
+          <Flag className="size-4 text-warning" /> Flags for the reviewer
+        </CardTitle>
+        <CardDescription>
+          A flag is a choice the agent made, or a risk the rules found, that a person has to own before this file is accepted: data that is only
+          synthetic, card or personal columns, a question nobody answered, or a concern the agent named. For each one, <strong>keep the draft's
+          choice</strong> (recorded as your decision), <strong>ask for a change</strong>, or write your own decision. A reply like "ok" keeps the
+          draft as it is. Any decision can be undone until this stage is accepted.
+          {queues && (
+            <>
+              {" "}
+              Changes asked for here are <strong>queued</strong>: decide every flag first, then <strong>Send queued changes to Build</strong> sends all of
+              them in one rebuild.
+            </>
+          )}
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-2">
+        {flags.length === 0 && <p className="text-sm text-muted-foreground">No flags at this stage.</p>}
+        {flags.map((f) => (
+          <div key={f.id} className="space-y-2 rounded-md border p-3" aria-label={`Flag ${f.id}`}>
+            <div className="flex items-start gap-2 text-sm">
+              <Badge tone={f.change ? "warn" : f.resolved_by ? "good" : f.severity === "high" ? "bad" : "warn"}>
+                {f.change ? "change queued" : f.resolved_by ? "decided" : f.severity}
+              </Badge>
+              <span className="min-w-0 flex-1">{f.text}</span>
+              <Mono className="text-xs text-muted-foreground">{f.id}</Mono>
+            </div>
+            {f.resolved_by ? (
+              <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                <span className="min-w-0 flex-1">
+                  {f.resolved_by}: {f.resolution}
+                </span>
+                <Button size="sm" variant="ghost" disabled={busy} onClick={() => undo(f)} aria-label={`Undo ${f.id}`}>
+                  <Undo2 /> Undo
+                </Button>
+              </div>
+            ) : (
+              <div className="space-y-2">
+                <div className="flex flex-wrap gap-2">
+                  <Button size="sm" variant="secondary" disabled={busy} onClick={() => decide(f, KEEP)}>
+                    <Check /> Keep the draft's choice
+                  </Button>
+                  <Button size="sm" variant="outline" disabled={busy} onClick={() => setChanging(changing === f.id ? null : f.id)}>
+                    <Sparkles /> {changeLabel}
+                  </Button>
+                </div>
+                <div className="flex gap-2">
+                  <Input
+                    value={notes[f.id] ?? ""}
+                    onChange={(e) => setNotes({ ...notes, [f.id]: e.target.value })}
+                    placeholder={changing === f.id ? "What should change, e.g. use net amounts" : "Or write your decision, e.g. masked in the model"}
+                    aria-label={changing === f.id ? `Change for ${f.id}` : `Decision for ${f.id}`}
+                  />
+                  {changing === f.id ? (
+                    <Button size="sm" disabled={busy || !notes[f.id]?.trim()} onClick={() => change(f)}>
+                      {queues ? "Queue change" : changeLabel}
+                    </Button>
+                  ) : (
+                    <Button size="sm" variant="secondary" disabled={busy || !notes[f.id]?.trim()} onClick={() => decide(f, notes[f.id].trim())}>
+                      Decide
+                    </Button>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+        ))}
+        {earlier.length > 0 && (
+          <details className="text-xs">
+            <summary className="cursor-pointer text-muted-foreground">{earlier.length} flags decided at earlier stages</summary>
+            <ul className="mt-2 space-y-1">
+              {earlier.map((f) => (
+                <li key={f.id}>
+                  <Mono className="text-xs">{f.id}</Mono> {f.text} <span className="text-muted-foreground">({f.resolved_by ?? "open"}: {f.resolution ?? ""})</span>
+                </li>
+              ))}
+            </ul>
+          </details>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+const RESULT: Record<CheckResult["status"], { label: string; tone: "good" | "bad" | "warn" }> = {
+  passed: { label: "PASS", tone: "good" },
+  failed: { label: "FAIL", tone: "bad" },
+  not_observed: { label: "NOT OBSERVED", tone: "warn" },
+};
+
+function CheckRow({ req, r, run, busy }: { req: ChangeRequest; r: CheckResult; run: Run; busy: boolean }) {
+  const [note, setNote] = useState("");
+  const open = r.status !== "passed" || !!r.by;
+  return (
+    <li className="space-y-1.5 rounded-md border p-3" aria-label={`Check ${r.id}`}>
+      <div className="flex items-start gap-2 text-sm">
+        <Badge tone={RESULT[r.status].tone}>{RESULT[r.status].label}</Badge>
+        <span className="min-w-0 flex-1">
+          <Mono className="mr-1 text-xs">{r.id}</Mono>
+          {r.text}
+        </span>
+        <Badge tone="outline">{r.how}</Badge>
+      </div>
+      <div className="text-xs text-muted-foreground">
+        {r.how !== "person" && <Mono className="mr-2 text-xs">{r.check}</Mono>}
+        {r.message}
+      </div>
+      {r.samples && r.samples.length > 0 && (
+        <pre className="max-h-32 overflow-auto rounded bg-muted/40 p-2 text-[11px]">{r.samples.map((x) => JSON.stringify(x)).join("\n")}</pre>
+      )}
+      {open && r.status === "not_observed" && !busy && (
+        <div className="text-xs font-medium text-warning">Waiting for you: write what you looked at, then press It holds or It fails.</div>
+      )}
+      {open && r.status !== "passed" && (
+        <div className="flex gap-2">
+          <Input value={note} onChange={(e) => setNote(e.target.value)} placeholder="What you looked at" aria-label={`Note for ${r.id}`} />
+          <Button size="sm" variant="secondary" disabled={busy || !note.trim()} onClick={() => run(() => requestsApi.confirmCheck(req.domain, req.id, r.id, "passed", note.trim()))}>
+            <Check /> It holds
+          </Button>
+          <Button size="sm" variant="outline" disabled={busy || !note.trim()} onClick={() => run(() => requestsApi.confirmCheck(req.domain, req.id, r.id, "failed", note.trim()))}>
+            It fails
+          </Button>
+        </div>
+      )}
+    </li>
+  );
+}
+
+function VerifyCard({ req, run, busy }: { req: ChangeRequest; run: Run; busy: boolean }) {
+  const v = req.verify;
+  if (!v) return null;
+  const waiting = v.results.filter((r) => r.status === "not_observed");
+  return (
+    <Card id="acceptance-checks">
+      <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-2">
+        <div>
+          <CardTitle className="flex items-center gap-2">
+            <ListChecks className="size-4 text-primary" /> Acceptance checks
+          </CardTitle>
+          <CardDescription>
+            Run on {v.row_count} output rows of <Mono className="text-xs">{v.model}</Mono> on the local engine, {formatTime(v.time)}. A line a machine
+            cannot check waits for a person; nobody seeing it run means NOT OBSERVED, never a pass.
+          </CardDescription>
+        </div>
+        {req.stage === "verify" && (
+          <div className="flex flex-wrap gap-2">
+            {waiting.length > 0 && (
+              <Button size="sm" disabled={busy} onClick={() => run(() => requestsApi.writeExamples(req.domain, req.id))}
+                title="The agent writes a few input rows and the output they must give for each waiting line; core runs them on the model">
+                <Sparkles /> Write example tests
+              </Button>
+            )}
+            <Button size="sm" variant="outline" disabled={busy} onClick={() => run(() => requestsApi.rerunVerify(req.domain, req.id))}>
+              Run again
+            </Button>
+          </div>
+        )}
+      </CardHeader>
+      <CardContent className="space-y-3">
+        {v.error && <Callout tone="bad" icon={<Flag />} title={v.error} />}
+        <div className="text-sm" aria-label="Check summary">
+          <strong>{v.results.filter((r) => r.status === "passed").length} pass</strong> · {v.results.filter((r) => r.status === "failed").length} fail ·{" "}
+          {waiting.length} waiting
+          {req.stage === "verify" && waiting.length > 0 && (
+            <span className="text-muted-foreground">
+              {" "}
+              ({waiting.map((r) => r.id).join(", ")}). For each, let the agent write example tests, or write what you looked at and press It holds or It fails.
+            </span>
+          )}
+        </div>
+        <ul className="space-y-2">
+          {v.results.map((r) => (
+            <CheckRow key={r.id} req={req} r={r} run={run} busy={busy || req.stage !== "verify"} />
+          ))}
+        </ul>
+      </CardContent>
+    </Card>
+  );
+}
+
+function Stat({ label, value, hint }: { label: string; value: ReactNode; hint?: string }) {
+  return (
+    <div className="min-w-[9rem] flex-1 rounded-md border px-3 py-2" title={hint}>
+      <div className="text-xs text-muted-foreground">{label}</div>
+      <div className="text-sm font-medium">{value}</div>
+    </div>
+  );
+}
+
+function BuildCard({ req, run, busy }: { req: ChangeRequest; run: Run; busy: boolean }) {
+  const b = req.build;
+  if (!b) return null;
+  const r = b.report;
+  const refresh = () => run(() => requestsApi.refreshReport(req.domain, req.id));
+  const editLink = (
+    <Button variant="ghost" size="sm" asChild>
+      <a href={href.model(req.domain, b.model)} className="hover:no-underline" title="Opens the model draft on the Models page; come back here to see the change report again">
+        Edit on the Models page <ArrowRight />
+      </a>
+    </Button>
+  );
+  if (!r) {
+    return (
+      <Callout
+        tone={b.ok ? "info" : "warn"}
+        icon={<Bot />}
+        title={b.ok ? `Model ${b.model} is drafted and builds.` : `The build needs attention: ${b.error}`}
+        action={
+          <div className="flex gap-2">
+            <Button size="sm" onClick={refresh} disabled={busy}><GitCompare /> Show what changed and run the tests</Button>
+            {editLink}
+          </div>
+        }
+      >
+        This build was made before the change report existed. The report compares the draft with the published model on the same inputs and runs every test from the plan.
+      </Callout>
+    );
+  }
+  const tests = r.tests ?? [];
+  const count = (k: string) => tests.filter((t) => t.status === k).length;
+  const cols = r.columns ?? { added: [], removed: [], type_changed: [] };
+  const rows = r.rows;
+  const downstream = r.impact?.downstream ?? [];
+  return (
+    <Card aria-label="What this build changed">
+      <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-2">
+        <div className="min-w-0">
+          <CardTitle className="flex items-center gap-2">
+            <GitCompare className="size-4 text-primary" /> What this build changed
+          </CardTitle>
+          <CardDescription>
+            <Mono className="text-xs">{b.model}</Mono> {r.new ? "is a new model" : "draft compared with the published version"}, both built on the local engine from the same
+            inputs{r.inputs?.length ? ` (${r.inputs.map((i) => `${i.alias} ${i.rows} rows${i.source ? `, ${i.source}` : ""}`).join("; ")})` : ""}.
+            {r.time ? ` Checked ${formatTime(r.time)}.` : ""}
+          </CardDescription>
+        </div>
+        <div className="flex gap-2">
+          <Button size="sm" variant="outline" onClick={refresh} disabled={busy} title="Compare again and rerun the tests, for example after an edit on the Models page">
+            Refresh
+          </Button>
+          {editLink}
+        </div>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        {(r.error || !b.ok) && <Callout tone="bad" icon={<Flag />} title={r.error ?? `The build needs attention: ${b.error}`} />}
+        {r.after && (
+          <div className="flex flex-wrap gap-2">
+            <Stat label="Rows" value={r.before ? `${r.before.rows} before, ${r.after.rows} after` : `${r.after.rows} (new)`} />
+            {rows?.compared && (
+              <Stat label="By key" value={`${rows.added} new · ${rows.removed} gone · ${rows.changed} changed · ${rows.unchanged} same`} hint="Rows matched on the model key" />
+            )}
+            <Stat
+              label="Columns"
+              value={r.before ? `+${cols.added.length} · −${cols.removed.length} · ${cols.type_changed.length} type` : `${r.after.columns.length}`}
+            />
+            <Stat label="Tests" value={`${count("passed")} pass · ${count("failed")} fail${count("warned") ? ` · ${count("warned")} warn` : ""} · ${tests.filter((t) => !t.status || t.status === "not_observed").length} waiting`} />
+          </div>
+        )}
+        {r.before_error && <div className="text-xs text-muted-foreground">{r.before_error}</div>}
+        {rows && !rows.compared && rows.reason && <div className="text-xs text-muted-foreground">Rows not compared: {rows.reason}.</div>}
+        {r.key_change && (
+          <Callout tone="warn" icon={<Flag />} title={`The key changed: (${r.key_change.before.join(", ")}) to (${r.key_change.after.join(", ")}).`} />
+        )}
+        {(cols.added.length > 0 || cols.removed.length > 0 || cols.type_changed.length > 0 || (rows?.changed_columns?.length ?? 0) > 0) && (
+          <div className="space-y-1.5 text-sm">
+            <div className="font-medium">Columns</div>
+            <div className="flex flex-wrap gap-1.5">
+              {cols.added.map((c) => <Badge key={`a-${c}`} tone="good">+ {c}</Badge>)}
+              {cols.removed.map((c) => <Badge key={`r-${c}`} tone="bad">− {c}</Badge>)}
+              {cols.type_changed.map((c) => <Badge key={`t-${c.name}`} tone="warn">{c.name}: {c.before} to {c.after}</Badge>)}
+            </div>
+            {(rows?.changed_columns?.length ?? 0) > 0 && (
+              <div className="text-xs text-muted-foreground">
+                Values changed in {rows!.changed_columns!.map((c) => `${c.name} (${c.rows} rows)`).join(", ")}.
+              </div>
+            )}
+          </div>
+        )}
+        <div className="space-y-1.5 text-sm">
+          <div className="font-medium">Impact</div>
+          {downstream.length === 0 ? (
+            <div className="text-xs text-muted-foreground">No model or workflow in PRISM reads {b.model}.</div>
+          ) : (
+            <ul className="space-y-1">
+              {downstream.map((d) => (
+                <li key={`${d.kind}-${d.name}`} className="flex flex-wrap items-center gap-2 text-xs">
+                  <Badge tone="outline">{d.kind}</Badge>
+                  <Mono className="text-xs">{d.name}</Mono>
+                  {d.uses_removed.length > 0 && <Badge tone="bad">uses removed {d.uses_removed.join(", ")}</Badge>}
+                  {d.uses_changed.length > 0 && <Badge tone="warn">uses changed {d.uses_changed.join(", ")}</Badge>}
+                  {d.uses_removed.length === 0 && d.uses_changed.length === 0 && <span className="text-muted-foreground">names no removed or changed column</span>}
+                </li>
+              ))}
+            </ul>
+          )}
+          {r.impact?.note && <div className="text-xs text-muted-foreground">{r.impact.note}</div>}
+        </div>
+        <div className="space-y-1.5 text-sm">
+          <div className="font-medium">Tests for this build</div>
+          <div className="text-xs text-muted-foreground">
+            Each test says which acceptance line it covers and when it runs. Model tests and rules run on every Run locally; request and SQL checks run here and in Verify.
+          </div>
+          <div className="overflow-x-auto rounded-md border">
+            <table className="w-full text-xs" aria-label="Tests for this build">
+              <thead className="bg-muted/40 text-left">
+                <tr>
+                  <th className="px-2 py-1.5 font-medium">Result</th>
+                  <th className="px-2 py-1.5 font-medium">Test</th>
+                  <th className="px-2 py-1.5 font-medium">Covers</th>
+                  <th className="px-2 py-1.5 font-medium">Why</th>
+                  <th className="px-2 py-1.5 font-medium">Runs</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y">
+                {tests.map((t) => (
+                  <tr key={`${t.kind}-${t.name}`}>
+                    <td className="px-2 py-1.5">
+                      {t.status === "warned" ? <Badge tone="warn">WARN</Badge> : t.status ? <Badge tone={RESULT[t.status].tone}>{RESULT[t.status].label}</Badge> : <span className="text-muted-foreground">not run</span>}
+                    </td>
+                    <td className="px-2 py-1.5">
+                      <Mono className="text-xs">{t.name}</Mono>
+                      <div className="text-muted-foreground">{t.kind}</div>
+                    </td>
+                    <td className="px-2 py-1.5">{t.covers.join(", ") || "-"}</td>
+                    <td className="px-2 py-1.5">
+                      {t.why}
+                      {t.kind.startsWith("model rule") && <div className="text-muted-foreground"><Mono className="text-[11px]">{t.check}</Mono></div>}
+                    </td>
+                    <td className="px-2 py-1.5 text-muted-foreground">{t.runs}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+        {(r.sql_diff?.length ?? 0) > 0 && (
+          <details className="rounded-md border p-2 text-sm">
+            <summary className="cursor-pointer font-medium">SQL changes ({r.sql_diff!.filter((l) => /^[+-][^+-]/.test(l)).length} lines)</summary>
+            <Markdown text={"```diff\n" + r.sql_diff!.join("\n") + "\n```"} />
+          </details>
+        )}
+        {(r.spec_diff?.length ?? 0) > 0 && (
+          <details className="rounded-md border p-2 text-sm">
+            <summary className="cursor-pointer font-medium">Spec changes</summary>
+            <Markdown text={"```diff\n" + r.spec_diff!.join("\n") + "\n```"} />
+          </details>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+const ACTIONS: Partial<Record<RequestStage, { accept: string; next: string; back: string; backHint: string }>> = {
+  intent_review: { accept: "Accept intent.md", next: "Accepting asks the agent to draft spec.md.", back: "Send back", backHint: "What the originator should clarify" },
+  spec: { accept: "Accept spec.md", next: "Accepting asks the agent to draft plan.md.", back: "Redraft with a note", backHint: "What the agent should change" },
+  plan: { accept: "Accept plan.md", next: "Accepting starts the build: the agent drafts the model.", back: "Redraft with a note", backHint: "What the agent should change" },
+  build: { accept: "Mark build ready", next: "Runs Verify on the model draft.", back: "Rebuild with a note", backHint: "What the agent should fix" },
+  verify: { accept: "Send to review", next: "The agent reviews the model against the standards.", back: "Send back to Build", backHint: "What to fix" },
+  review: { accept: "Approve and publish", next: "Publishes the model in PRISM.", back: "Request changes", backHint: "What to change; it goes back to Build" },
+};
+
+const TIMELINE_PAGE = 20;
+
+/** Newest first, 20 rows at a time: a long request keeps the page short. */
+function Timeline({ events }: { events: TimelineEvent[] }) {
+  const [shown, setShown] = useState(TIMELINE_PAGE);
+  const rows = [...events].reverse();
+  const more = rows.length - shown;
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2">
+          <History className="size-4 text-primary" /> Timeline
+        </CardTitle>
+        <CardDescription>
+          Who did what, and when, newest first ({rows.length} {rows.length === 1 ? "event" : "events"}). Stage times feed the turnaround measures.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-2">
+        <div className="overflow-x-auto rounded-md border">
+          <table className="w-full text-sm" aria-label="Timeline">
+            <thead className="bg-muted/40 text-left text-xs">
+              <tr>
+                <th className="w-40 px-2 py-1.5 font-medium">When</th>
+                <th className="w-36 px-2 py-1.5 font-medium">Who</th>
+                <th className="w-36 px-2 py-1.5 font-medium">What</th>
+                <th className="px-2 py-1.5 font-medium">Detail</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y">
+              {rows.slice(0, shown).map((e, n) => (
+                <tr key={n} className="align-top">
+                  <td className="whitespace-nowrap px-2 py-1.5 text-xs text-muted-foreground">{formatTime(e.time)}</td>
+                  <td className="px-2 py-1.5 text-xs">
+                    <Who kind={e.actor_kind} name={e.actor} />
+                  </td>
+                  <td className="px-2 py-1.5 text-xs text-muted-foreground">{e.event.replace(/_/g, " ")}</td>
+                  <td className="px-2 py-1.5 text-xs">
+                    <span className="line-clamp-2" title={e.detail}>
+                      {e.detail}
+                    </span>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        {(more > 0 || shown > TIMELINE_PAGE) && (
+          <div className="flex items-center gap-2 text-xs text-muted-foreground">
+            Showing {Math.min(shown, rows.length)} of {rows.length}.
+            {more > 0 && (
+              <Button size="sm" variant="ghost" onClick={() => setShown(shown + TIMELINE_PAGE)}>
+                Show {Math.min(more, TIMELINE_PAGE)} more
+              </Button>
+            )}
+            {more > TIMELINE_PAGE && (
+              <Button size="sm" variant="ghost" onClick={() => setShown(rows.length)}>
+                Show all
+              </Button>
+            )}
+            {shown > TIMELINE_PAGE && (
+              <Button size="sm" variant="ghost" onClick={() => setShown(TIMELINE_PAGE)}>
+                Show fewer
+              </Button>
+            )}
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+function StageActions({ req, run, busy }: { req: ChangeRequest; run: Run; busy: boolean }) {
+  const d = req.domain;
+  if (req.stage === "capture") {
+    return (
+      <Callout
+        tone="info"
+        icon={<ListChecks />}
+        title="When intent.md says what you mean, submit it."
+        action={
+          <Button onClick={() => run(() => requestsApi.submit(d, req.id))} disabled={busy}>
+            Submit for review <ArrowRight />
+          </Button>
+        }
+      >
+        A product owner reads it next and accepts it or sends it back with a note. Open questions can stay open; they show in the intent.
+      </Callout>
+    );
+  }
+  if (req.stage === "live") {
+    const live = req.live;
+    const pr = live?.pull_request;
+    return (
+      <Callout
+        tone="good"
+        icon={<Check />}
+        title={`Live in PRISM: ${live?.model} v${live?.version ?? "?"} published by ${live?.by}.`}
+        action={
+          pr ? (
+            <Button variant="outline" asChild>
+              <a href={pr.url ?? "#"} target="_blank" rel="noreferrer" className="hover:no-underline">
+                {pr.repo}#{pr.number} <ArrowRight />
+              </a>
+            </Button>
+          ) : (
+            <Button onClick={() => run(() => requestsApi.openPullRequest(d, req.id))} disabled={busy}>
+              Open domain repo pull request
+            </Button>
+          )
+        }
+      >
+        The pull request carries the model and this request's accepted files (design/changes/). Production deployment goes through IRIS.
+      </Callout>
+    );
+  }
+  const missing = STAGE_FILE[req.stage];
+  if (missing && !req.files[missing]?.length) {
+    return (
+      <Callout
+        tone="info"
+        icon={<Sparkles />}
+        title={`The agent has not written ${missing}.md for this stage yet.`}
+        action={
+          <Button onClick={() => run(() => requestsApi.draftStage(d, req.id))} disabled={busy}>
+            <Sparkles /> Draft {missing}.md
+          </Button>
+        }
+      >
+        This request reached {req.stages.find((s) => s.id === req.stage)?.title} before the stage was built. The agent drafts the file now.
+      </Callout>
+    );
+  }
+  const a = ACTIONS[req.stage]!;
+  const others = req.stage === "review" && req.authors?.length ? ` Approval is by someone other than ${req.authors.join(", ")}.` : "";
+  const waiting = req.stage === "verify" ? (req.verify?.results ?? []).filter((r) => r.status !== "passed") : [];
+  const queued = req.flags.filter((f) => (f.stage ?? "spec") === req.stage && f.change);
+  return (
+    <Card>
+      <CardContent className="flex flex-wrap items-center gap-2 pt-6">
+        <Button onClick={() => run(() => requestsApi.accept(d, req.id))} disabled={busy || !req.can_accept}>
+          <Check /> {a.accept}
+        </Button>
+        {queued.length > 0 && (
+          <Button onClick={() => run(() => requestsApi.sendBack(d, req.id, ""))} disabled={busy}>
+            <Sparkles /> Send {queued.length} queued {queued.length === 1 ? "change" : "changes"} to Build
+          </Button>
+        )}
+        <NoteAction label={a.back} icon={req.stage === "intent_review" ? <Undo2 /> : <Sparkles />} placeholder={a.backHint} onSubmit={(n) => run(() => requestsApi.sendBack(d, req.id, n))} />
+        <span className="text-xs text-muted-foreground">
+          {req.accept_block ?? a.next} The acceptor is recorded.{others}
+        </span>
+        {waiting.length > 0 && (
+          <div className="basis-full text-xs text-muted-foreground" aria-label="Why Send to review is off">
+            Send to review stays off until every acceptance line passes. Still open: {waiting.map((r) => `${r.id} (${r.status === "failed" ? "fails" : "not observed"})`).join(", ")}.{" "}
+            <a href="#acceptance-checks" onClick={(e) => { e.preventDefault(); document.getElementById("acceptance-checks")?.scrollIntoView({ behavior: "smooth" }); }}>
+              Go to the checks
+            </a>{" "}
+            to let the agent write example tests or confirm each line yourself; a failing line goes back to Build.
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+const BUSY_TEXT: Partial<Record<RequestStage, string>> = {
+  build: "The agent builds the model on the local engine and runs its tests. This can take a minute; the page moves to the result.",
+  verify: "The agent runs the checks, or rebuilds with your changes. This can take a minute; the page moves to the result.",
+  review: "The agent rebuilds with your changes and runs the checks again. This can take a minute; the page moves to the result.",
+};
+
+const FILE_ORDER: FileName[] = ["review", "test-record", "build", "plan", "spec", "intent"];
+const STAGE_FILE: Partial<Record<RequestStage, FileName>> = {
+  capture: "intent",
+  intent_review: "intent",
+  spec: "spec",
+  plan: "plan",
+  build: "build",
+  verify: "test-record",
+  review: "review",
+};
+const EDITABLE: Partial<Record<FileName, RequestStage[]>> = { intent: ["capture", "intent_review"], spec: ["spec"], plan: ["plan"] };
+
+export function formatDuration(secs: number): string {
+  if (secs < 60) return `${Math.round(secs)}s`;
+  if (secs < 3600) return `${Math.round(secs / 60)}m`;
+  if (secs < 86400) return `${Math.floor(secs / 3600)}h ${Math.round((secs % 3600) / 60)}m`;
+  return `${Math.floor(secs / 86400)}d ${Math.round((secs % 86400) / 3600)}h`;
+}
+
+/** A request page (D134). */
+export function RequestPage({ domain, id }: { domain: string; id: string }) {
+  const qc = useQueryClient();
+  const key = ["request", domain, id];
+  const query = useQuery({ queryKey: key, queryFn: () => requestsApi.get(domain, id) });
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  const [tab, setTab] = useState<FileName | null>(null);
+
+  const run = async (fn: () => Promise<ChangeRequest>) => {
+    setBusy(true);
+    setError(null);
+    try {
+      const before = qc.getQueryData<ChangeRequest>(key)?.stage;
+      const next = await fn();
+      qc.setQueryData(key, next);
+      // The stage bar and the new stage's card sit at the top: move there so the result is in view.
+      if (before && next.stage !== before) window.scrollTo({ top: 0, behavior: "smooth" });
+      void qc.invalidateQueries({ queryKey: ["requests", domain] });
+      void qc.invalidateQueries({ queryKey: ["domain", domain, "sidebar"] });
+      return true;
+    } catch (e) {
+      setError(e);
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (query.error) return <ErrorState error={query.error} />;
+  if (!query.data) return <PageSkeleton />;
+  const req = query.data;
+  const files = FILE_ORDER.filter((f) => req.files[f]?.length);
+  const preferred = STAGE_FILE[req.stage];
+  const shown = tab && files.includes(tab) ? tab : preferred && files.includes(preferred) ? preferred : files[0];
+  const editable = (EDITABLE[shown] ?? []).includes(req.stage);
+  const spent = Object.entries(req.durations ?? {}) as [RequestStage, number][];
+  const story = req.sources.find((s) => s.kind === "jira");
+
+  const remove = async () => {
+    setBusy(true);
+    try {
+      await requestsApi.remove(domain, id);
+      void qc.invalidateQueries({ queryKey: ["requests", domain] });
+      window.location.hash = href.requests(domain);
+    } catch (e) {
+      setError(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="space-y-5">
+      <PageHeader
+        eyebrow={`Request ${req.id}`}
+        title={
+          <>
+            {req.title} <Badge tone={STAGE_TONE[req.stage]}>{req.stages.find((s) => s.id === req.stage)?.title}</Badge>
+          </>
+        }
+        meta={
+          <>
+            <Meta icon={<UserRound />} label="Originator">
+              {req.created_by}
+            </Meta>
+            <Meta label="Started">{formatTime(req.created)}</Meta>
+            <Meta label={req.model ? "Changes" : "New model"}>
+              <Mono className="text-xs">{req.model ?? req.model_name}</Mono> {req.layer && `(${req.layer})`}
+            </Meta>
+            {story && <Meta icon={<Ticket />} label="Jira">{story.ref}</Meta>}
+            {req.inputs.length > 0 && <Meta label="Inputs">{req.inputs.join(", ")}</Meta>}
+            {spent.length > 0 && (
+              <Meta label="Time in stages">
+                {spent.map(([st, secs]) => `${req.stages.find((x) => x.id === st)?.title ?? st} ${formatDuration(secs)}`).join(" · ")}
+              </Meta>
+            )}
+          </>
+        }
+        actions={
+          <Button variant="ghost" size="sm" onClick={remove} disabled={busy} aria-label="Delete request">
+            <Trash2 /> Delete
+          </Button>
+        }
+      />
+      <StageBar req={req} />
+      <ErrorState error={error} stripStatus />
+      {busy && (
+        // Fixed to the corner of the screen, so it shows wherever the button that started the work sits.
+        <div role="status" aria-label="Agent working" className="fixed bottom-4 right-4 z-50 w-80 max-w-[calc(100vw-2rem)] shadow-lg">
+          <Callout tone="info" icon={<Sparkles className="animate-pulse" />} title="Working…">
+            {BUSY_TEXT[req.stage] ?? "The agent reads everything in the request and updates the files."}
+          </Callout>
+        </div>
+      )}
+      {files.length > 1 && (
+        <div className="flex gap-1" role="tablist" aria-label="Files">
+          {files.map((f) => (
+            <Button key={f} role="tab" aria-selected={shown === f} size="sm" variant={shown === f ? "secondary" : "ghost"} onClick={() => setTab(f)}>
+              <Mono className="text-xs">{f}.md</Mono>
+            </Button>
+          ))}
+        </div>
+      )}
+      <div className="grid gap-5 xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
+        <div className="min-w-0 space-y-4">
+          {req.stage === "build" && <BuildCard req={req} run={run} busy={busy} />}
+          {req.verify && req.stage === "verify" && <VerifyCard req={req} run={run} busy={busy} />}
+          <FileCard key={shown} req={req} file={shown} editable={editable} run={run} />
+          {req.verify && ["review", "live"].includes(req.stage) && <VerifyCard req={req} run={run} busy={busy} />}
+          {req.flags.length > 0 && <FlagList req={req} run={run} busy={busy} />}
+          <StageActions req={req} run={run} busy={busy} />
+        </div>
+        <div className="min-w-0">
+          <AgentPanel req={req} run={run} busy={busy} />
+        </div>
+      </div>
+      <Timeline events={req.timeline} />
+    </div>
+  );
+}

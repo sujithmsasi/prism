@@ -117,13 +117,24 @@ describe("models list", () => {
     expect(screen.getByText("fee_totals")).toBeTruthy();
   });
 
-  it("opens a new model with the words for the agent", async () => {
+  it("Quick draft opens a new model with the words for the agent", async () => {
     mockFetch({ "GET /api/domains/fin/models": LIST });
     wrap(<ModelsPage domain="fin" layer="mart" />);
     const box = await screen.findByLabelText("Describe what you need");
     fireEvent.change(box, { target: { value: "daily totals per merchant" } });
-    fireEvent.keyDown(box, { key: "Enter" });
+    fireEvent.click(screen.getByRole("button", { name: /Quick draft/ }));
     expect(parseRoute(window.location.hash)).toEqual({ page: "model", domain: "fin", model: "new", layer: "mart", prompt: "daily totals per merchant" });
+  });
+
+  it("Enter starts a request on the layer and opens it (D134)", async () => {
+    const fetchMock = mockFetch({ "GET /api/domains/fin/models": LIST, "POST /api/domains/fin/requests": { id: "REQ-4" } });
+    wrap(<ModelsPage domain="fin" layer="mart" />);
+    const box = await screen.findByLabelText("Describe what you need");
+    fireEvent.change(box, { target: { value: "daily totals per merchant" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() => expect(window.location.hash).toBe("#/requests/fin/REQ-4"));
+    const post = fetchMock.mock.calls.find(([, init]) => init?.method === "POST");
+    expect(JSON.parse(String(post?.[1]?.body))).toEqual({ text: "daily totals per merchant", layer: "mart" });
   });
 
   it("selects rows, confirms and deletes them, and reports a refused delete", async () => {

@@ -179,9 +179,11 @@ describe("models pages", () => {
       "GET /api/domains/d/model-inputs": { objects: [LINE, ACCT], models: [] },
       "GET /api/model-skills": [],
       "GET /api/settings/llm/status": { state: "not_set_up" },
+      "GET /api/domains/d/requests?model=m1": [{ id: "REQ-3", title: "t", stage: "build", stage_title: "Build", created: "x", created_by: "e", updated: null, model: "m1", model_name: "m1", layer: "base", open_questions: 0, open_flags: 0, jira: null }],
     });
     wrap(<ModelDesigner domain="d" model="m1" />);
     expect(await screen.findByText("Wrote 2 rows to base.m1")).toBeTruthy();
+    expect((await screen.findByRole("link", { name: /Back to REQ-3/ })).getAttribute("href")).toBe("#/requests/d/REQ-3");
     expect(screen.getByText("Spark")).toBeTruthy(); // the run's engine badge
     const select = (await screen.findByLabelText("Engine")) as HTMLSelectElement;
     fireEvent.change(select, { target: { value: "spark" } });

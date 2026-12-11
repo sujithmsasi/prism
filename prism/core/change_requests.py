@@ -1,0 +1,922 @@
+"""Requests: building or changing a model from a requirement, stage by stage (D134).
+
+A request follows the delivery loop: the originator describes the need in their own words, the request agent
+brainstorms and drafts intent.md, the originator corrects it and submits it, a product owner accepts it, the
+agent drafts spec.md with acceptance lines, and a reviewer clears the flags and accepts it. Later stages (plan,
+build, verify, review and evidence, live) are named here so the page can show the whole path; this slice
+builds capture, intent review and spec.
+
+Every file version is kept with who wrote it (the agent or a person) and when. Accepting records the acceptor,
+and an originator accepting their own intent is recorded as a self-accept. Stored under
+warehouse/_prism/requests/<domain>/<id>/ (request.json plus intent.vN.md and spec.vN.md); the files go to the
+domain repo's design/changes/ folder when the request is published, in a later slice.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import shutil
+import threading
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from prism.core import activity, catalog, domain_publish, llm as llm_mod, modelling, request_agent, request_delivery, work_items
+from prism.core.config import Settings
+
+STAGES = ("capture", "intent_review", "spec", "plan", "build", "verify", "review", "live")
+STAGE_TITLES = {"capture": "Capture", "intent_review": "Intent review", "spec": "Spec", "plan": "Plan",
+                "build": "Build", "verify": "Verify", "review": "Review and evidence", "live": "Live"}
+BUILT = STAGES
+FILES = ("intent", "spec", "plan", "build", "test-record", "review")
+# People correct the files that say what to build; build, test-record and review are evidence the agent writes
+# from the model and its runs, so they change only by changing the model or confirming a check.
+EDITABLE = {"intent": ("capture", "intent_review"), "spec": ("spec",), "plan": ("plan",)}
+STAGE_FILE = {"intent_review": "intent", "spec": "spec", "plan": "plan", "build": "build", "verify": "test-record",
+              "review": "review"}
+ID = re.compile(r"^REQ-\d{1,6}$")
+MAX_SOURCE_CHARS = 200_000
+MAX_MESSAGE_CHARS = 20_000
+UPLOAD_SUFFIXES = (".md", ".txt", ".markdown")
+_lock = threading.RLock()
+
+
+class RequestError(ValueError):
+    """A step that cannot be taken in the request's current state; the message is safe to show."""
+
+
+def _now() -> str:
+    return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+def _root(settings: Settings, domain: str) -> Path:
+    return settings.warehouse / "_prism" / "requests" / domain
+
+
+def _dir(settings: Settings, domain: str, req_id: str) -> Path:
+    if not ID.match(req_id):
+        raise catalog.NotFound(f"request {req_id!r} not found")
+    return _root(settings, domain) / req_id
+
+
+def _load(settings: Settings, domain: str, req_id: str) -> dict[str, Any]:
+    path = _dir(settings, domain, req_id) / "request.json"
+    if not path.exists():
+        raise catalog.NotFound(f"request {req_id} not found")
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _save(settings: Settings, req: dict[str, Any]) -> None:
+    req["updated"] = _now()
+    folder = _dir(settings, req["domain"], req["id"])
+    folder.mkdir(parents=True, exist_ok=True)
+    tmp = folder / "request.json.tmp"
+    tmp.write_text(json.dumps({k: v for k, v in req.items() if k != "current"}, indent=1), encoding="utf-8",
+                   newline="\n")
+    tmp.replace(folder / "request.json")
+
+
+def _next_id(settings: Settings, domain: str) -> str:
+    root = _root(settings, domain)
+    nums = [int(p.name.split("-")[1]) for p in root.glob("REQ-*") if ID.match(p.name)] if root.exists() else []
+    return f"REQ-{max(nums, default=0) + 1}"
+
+
+def _event(req: dict[str, Any], actor: str, kind: str, event: str, detail: str = "") -> None:
+    req["timeline"].append({"time": _now(), "actor": actor, "actor_kind": kind, "event": event, "detail": detail})
+
+
+def _actor(actor: str | None) -> str:
+    return actor or "anonymous"
+
+
+def _llm(settings: Settings, llm: llm_mod.LLMSettings | None) -> llm_mod.LLMSettings:
+    return llm or llm_mod.load_llm_settings(settings)
+
+
+def _read_file(settings: Settings, req: dict[str, Any], name: str, version: int | None = None) -> str | None:
+    versions = req["files"].get(name) or []
+    if not versions:
+        return None
+    meta = versions[-1] if version is None else next((v for v in versions if v["version"] == version), None)
+    if meta is None:
+        raise catalog.NotFound(f"{name}.md version {version} not found")
+    return (_dir(settings, req["domain"], req["id"]) / f"{name}.v{meta['version']}.md").read_text(encoding="utf-8")
+
+
+def _write_file(settings: Settings, req: dict[str, Any], name: str, content: str, actor: str, kind: str,
+                note: str = "", drafter: str | None = None) -> dict[str, Any]:
+    versions = req["files"].setdefault(name, [])
+    version = (versions[-1]["version"] + 1) if versions else 1
+    folder = _dir(settings, req["domain"], req["id"])
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / f"{name}.v{version}.md").write_text(content, encoding="utf-8", newline="\n")
+    meta = {"version": version, "author": actor, "actor_kind": kind, "time": _now(), "note": note,
+            "drafter": drafter}
+    versions.append(meta)
+    _event(req, actor, kind, f"{name}_v{version}", note or f"wrote {name}.md version {version}")
+    return meta
+
+
+def _with_current(settings: Settings, req: dict[str, Any]) -> dict[str, Any]:
+    req["current"] = {name: _read_file(settings, req, name) for name in FILES}
+    return req
+
+
+def _stage(req: dict[str, Any], stage: str, actor: str, kind: str) -> None:
+    req["stage"] = stage
+    req["stage_entered"][stage] = _now()
+    _event(req, actor, kind, "stage", f"moved to {STAGE_TITLES[stage]}")
+
+
+def _need_stage(req: dict[str, Any], *stages: str) -> None:
+    if req["stage"] not in stages:
+        names = " or ".join(STAGE_TITLES[s] for s in stages)
+        raise RequestError(f"{req['id']} is at {STAGE_TITLES[req['stage']]}; this step needs {names}")
+
+
+def _clean_text(text: str, limit: int, what: str) -> str:
+    text = (text or "").replace("\r\n", "\n").strip()
+    if not text:
+        raise RequestError(f"{what} is empty")
+    if len(text) > limit:
+        raise RequestError(f"{what} is {len(text):,} characters; the limit is {limit:,}")
+    return text
+
+
+# Agent turns --------------------------------------------------------------------------------------
+
+def _agent_turn(settings: Settings, req: dict[str, Any], llm: llm_mod.LLMSettings | None) -> None:
+    """The analyst reads everything and updates the intent, questions and assumptions."""
+    _with_current(settings, req)
+    latest = (req["files"].get("intent") or [None])[-1]
+    person_edited = req["current"]["intent"] if latest and latest["actor_kind"] == "person" else None
+    turn = request_agent.brainstorm(settings, _llm(settings, llm), req, req["created_by"], person_edited)
+    answered = [q for q in req["questions"] if q.get("answer")]
+    fresh = []
+    for q in turn["questions"]:
+        n = len(answered) + len(fresh) + 1
+        while any(x["id"] == f"Q{n}" for x in answered):
+            n += 1
+        fresh.append({**q, "id": f"Q{n}", "answer": None, "answered_by": None, "time": None})
+    req["questions"] = answered + fresh
+    req["assumptions"] = [{"id": f"S{i}", "text": a} for i, a in enumerate(turn["assumptions"], 1)]
+    req["layer"] = req.get("layer_set") or turn["layer"]
+    if not req.get("model"):
+        req["model_name"] = turn["model_name"]
+    req["inputs"] = turn["inputs"]
+    if turn.get("title") and req.get("title_from") == "agent":
+        req["title"] = turn["title"]
+    req["drafter"] = turn["drafter"]
+    if turn["intent"] is not None:
+        _write_file(settings, req, "intent", turn["intent"], "agent", "agent",
+                    "drafted by the request agent", turn["drafter"])
+    req["messages"].append({"id": len(req["messages"]) + 1, "role": "agent", "author": "agent", "time": _now(),
+                            "text": turn["reply"], "notice": turn["notice"], "drafter": turn["drafter"]})
+
+
+def _spec_turn(settings: Settings, req: dict[str, Any], llm: llm_mod.LLMSettings | None, note: str | None = None
+               ) -> None:
+    _with_current(settings, req)
+    out = request_agent.draft_spec(settings, _llm(settings, llm), req, note)
+    _write_file(settings, req, "spec", out["spec"], "agent", "agent",
+                "redrafted with the reviewer's note" if note else "drafted from the accepted intent", out["drafter"])
+    _set_flags(req, "spec", request_agent.flags(settings, req) + out["concerns"])
+    n = len(_stage_flags(req, "spec"))
+    _agent_says(req, (f"I drafted spec.md from the accepted intent. {n} flag{'' if n == 1 else 's'} need a "
+                      "reviewer's decision before it can be accepted.") if n else
+                "I drafted spec.md from the accepted intent. Nothing needs a decision.", out["drafter"], out["notice"])
+
+
+def _agent_says(req: dict[str, Any], text: str, drafter: str | None = None, notice: str | None = None) -> None:
+    req["messages"].append({"id": len(req["messages"]) + 1, "role": "agent", "author": "agent", "time": _now(),
+                            "text": text, "drafter": drafter, "notice": notice})
+
+
+def _stage_flags(req: dict[str, Any], stage: str) -> list[dict[str, Any]]:
+    return [f for f in req.get("flags", []) if f.get("stage", "spec") == stage]
+
+
+def _set_flags(req: dict[str, Any], stage: str, flags: list[dict[str, Any]]) -> None:
+    """Replace one stage's flags. A flag of the same kind (or, for findings, the same text) that a person
+    already cleared stays cleared; numbers continue after the other stages' flags."""
+    def same(f: dict[str, Any]) -> str:
+        return f["kind"] if f["kind"] not in ("agent_concern", "review_finding") else f"{f['kind']}:{f['text']}"
+
+    # A decision carries to the same flag on a redraft; a change a person asked for does not (the new draft
+    # must show it was made, so the flag is open again if the finding comes back).
+    old = {same(f): f for f in _stage_flags(req, stage) if f.get("resolved_by") and not f.get("change")}
+    others = [f for f in req.get("flags", []) if f.get("stage", "spec") != stage]
+    start = max((int(f["id"][1:]) for f in others), default=0)
+    fresh = []
+    for i, f in enumerate(flags, start + 1):
+        kept = old.get(same(f)) if f["kind"] != "agent_concern" else None
+        fresh.append({**f, "stage": stage, "id": f"F{i}", "resolved_by": kept and kept["resolved_by"],
+                      "resolution": kept and kept["resolution"], "resolved_time": kept and kept["resolved_time"]})
+    req["flags"] = others + fresh
+
+
+def _plan_turn(settings: Settings, req: dict[str, Any], llm: llm_mod.LLMSettings | None, note: str | None = None
+               ) -> None:
+    _with_current(settings, req)
+    out = request_delivery.draft_plan(settings, _llm(settings, llm), req, note)
+    _write_file(settings, req, "plan", out["plan"], "agent", "agent",
+                "redrafted with the reviewer's note" if note else "drafted from the accepted spec", out["drafter"])
+    checks = request_delivery.parse_checks(out["plan"])
+    people = sum(1 for c in checks if c["how"] == "person")
+    _agent_says(req, f"I drafted plan.md: {len(checks)} acceptance line{'' if len(checks) == 1 else 's'} to check, "
+                     f"{len(checks) - people} by machine and {people} by a person. Accepting it starts the build.",
+                out["drafter"], out["notice"])
+
+
+def _build_turn(settings: Settings, req: dict[str, Any], llm: llm_mod.LLMSettings | None, note: str | None = None
+                ) -> None:
+    _with_current(settings, req)
+    checks = _plan_checks(settings, req)
+    build = request_delivery.build_model(settings, _llm(settings, llm), req, note, checks)
+    if not req.get("model"):
+        req["built_model"] = build["model"]
+    if build["ok"]:
+        _examples_into_build(settings, req, build, checks, None, llm)
+    _attach_report(settings, req, build, checks)
+    req["build"] = build
+    _write_file(settings, req, "build", request_delivery.build_markdown(settings, req, build), "agent", "agent",
+                "rebuilt with the note" if note else "built from the accepted plan", build.get("drafter"))
+    if build["ok"]:
+        report = build.get("report") or {}
+        results = report.get("checks") or []
+        counts = {k: sum(1 for r in results if r["status"] == k) for k in ("passed", "failed", "not_observed")}
+        text = (f"I {'changed' if req.get('model') else 'drafted'} model {build['model']} and saved it as a draft. "
+                f"build.md shows what changed, who reads the model and {len(report.get('tests') or [])} tests: "
+                f"{counts['passed']} pass, {counts['failed']} fail, {counts['not_observed']} wait for a person. "
+                "Mark the build ready to verify it.")
+    else:
+        text = f"The build needs attention: {build['error']}"
+    _agent_says(req, text, build.get("drafter"), build.get("notice"))
+
+
+def _plan_checks(settings: Settings, req: dict[str, Any]) -> list[dict[str, Any]]:
+    """The Checks table of the accepted plan.md (a person's correction counts)."""
+    accepted = (req.get("accepted") or {}).get("plan")
+    plan = _read_file(settings, req, "plan", accepted["version"] if accepted else None) or ""
+    return request_delivery.parse_checks(plan)
+
+
+def _attach_report(settings: Settings, req: dict[str, Any], build: dict[str, Any],
+                   checks: list[dict[str, Any]]) -> None:
+    try:
+        build["report"] = request_delivery.change_report(settings, req, build["model"], checks)
+    except Exception as exc:  # noqa: BLE001 - a missing draft is already the build's error
+        build["report"] = {"model": build["model"], "error": f"No change report: {exc}", "tests": []}
+
+
+def _examples_into_build(settings: Settings, req: dict[str, Any], build: dict[str, Any],
+                         checks: list[dict[str, Any]], results: list[dict[str, Any]] | None,
+                         llm: llm_mod.LLMSettings | None) -> dict[str, Any]:
+    """Have the agent write worked examples for plan lines no test checks yet, and save them into the model
+    draft so every run checks them. Returns the agent's answer (examples, skipped, notice)."""
+    try:
+        spec, _ = modelling.load_model(settings, req["domain"], build["model"])
+    except catalog.NotFound:
+        return {"examples": [], "skipped": [], "notice": None}
+    lines = request_delivery.lines_needing_examples(spec, checks, results)
+    out = request_delivery.draft_examples(settings, _llm(settings, llm), spec, lines)
+    request_delivery.add_examples(settings, req["domain"], build["model"], out["examples"])
+    spec, _ = modelling.load_model(settings, req["domain"], build["model"])
+    build["yaml"] = modelling.dump_model(spec)
+    build["examples"] = {"written": [e["name"] for e in out["examples"]], "skipped": out["skipped"],
+                         "notice": out["notice"], "asked": [c["id"] for c in lines]}
+    return out
+
+
+def _verify_turn(settings: Settings, req: dict[str, Any], actor: str = "agent", kind: str = "agent") -> None:
+    _with_current(settings, req)
+    checks = _plan_checks(settings, req)
+    result = request_delivery.verify(settings, req, checks, req.get("confirmed") or {})
+    req["verify"] = result
+    _write_file(settings, req, "test-record", request_delivery.test_record(req, result), actor, kind,
+                "verified the model draft")
+    counts = {k: sum(1 for r in result["results"] if r["status"] == k) for k in ("passed", "failed", "not_observed")}
+    _agent_says(req, (f"Verify ran on {result['row_count']} output rows: {counts['passed']} pass, {counts['failed']} "
+                      f"fail, {counts['not_observed']} wait for a person.") if result["ok"] else result["error"])
+
+
+def _review_turn(settings: Settings, req: dict[str, Any], llm: llm_mod.LLMSettings | None) -> None:
+    _with_current(settings, req)
+    review = request_delivery.review_findings(settings, _llm(settings, llm), req)
+    req["review"] = {k: review[k] for k in ("drafter", "summary", "findings", "model")}
+    _set_flags(req, "review", [{"kind": "review_finding", "severity": f["severity"], "text": f["text"]}
+                               for f in review["findings"] if f["severity"] in ("high", "medium")])
+    _write_file(settings, req, "review", request_delivery.review_markdown(req, review), "agent", "agent",
+                "reviewed against the standards", review["drafter"])
+    n = len(_stage_flags(req, "review"))
+    _agent_says(req, (f"I reviewed the model against the standards: {len(review['findings'])} finding"
+                      f"{'' if len(review['findings']) == 1 else 's'}, {n} to clear before approval. A person who "
+                      "did not write this request approves it."), review["drafter"], review["notice"])
+
+
+# Public functions ----------------------------------------------------------------------------------
+
+def create_request(settings: Settings, domain: str, text: str, actor: str | None = None, *,
+                   model: str | None = None, story: str | None = None, layer: str | None = None,
+                   llm: llm_mod.LLMSettings | None = None) -> dict[str, Any]:
+    catalog.load_domain(settings, domain)
+    if model:
+        from prism.core import modelling
+
+        modelling.load_model(settings, domain, model)  # NotFound for an unknown model
+    if layer is not None and layer not in request_agent.LAYERS:
+        raise RequestError(f"layer must be one of {', '.join(request_agent.LAYERS)}")
+    who = _actor(actor)
+    story_item = work_items.fetch_story(settings, story) if story else None
+    text = (text or "").strip()
+    if not text and story_item:
+        text = story_item["description"]
+    text = _clean_text(text, MAX_MESSAGE_CHARS, "The description")
+    with _lock:
+        req_id = _next_id(settings, domain)
+        req: dict[str, Any] = {
+            "id": req_id, "domain": domain, "title": request_agent._title(story_item["summary"] if story_item else text),
+            "title_from": "story" if story_item else "agent", "stage": "capture", "created": _now(),
+            "created_by": who, "model": model, "model_name": model, "layer": layer, "layer_set": layer,
+            "inputs": [], "messages": [], "sources": [], "questions": [], "assumptions": [], "files": {},
+            "accepted": {}, "flags": [], "timeline": [], "stage_entered": {"capture": _now()},
+        }
+        _event(req, who, "person", "created", f"for model {model}" if model else "new model")
+        req["messages"].append({"id": 1, "role": "person", "author": who, "time": _now(), "text": text})
+        if story_item:
+            _attach_story(settings, req, story_item, who)
+        _agent_turn(settings, req, llm)
+        _save(settings, req)
+    activity.record(settings, "request_created", who, f"Request {req_id}: {req['title']}", domain=domain,
+                    request=req_id)
+    return get_request(settings, domain, req_id)
+
+
+def _attach_story(settings: Settings, req: dict[str, Any], story: dict[str, Any], actor: str) -> None:
+    req["sources"].append({"id": len(req["sources"]) + 1, "kind": "jira", "ref": story["key"],
+                           "name": f"{story['key']} {story['summary']}", "summary": story["summary"],
+                           "acceptance_criteria": story.get("acceptance_criteria") or [],
+                           "text": work_items.story_text(story), "added_by": actor, "time": _now(),
+                           "provenance": story["source"]})
+    _event(req, actor, "person", "source", f"linked Jira {story['key']}")
+    for page_id in story.get("pages") or []:
+        try:
+            page = work_items.fetch_page(settings, page_id)
+        except (work_items.WorkItemsError, work_items.WorkItemsUnavailable):
+            continue
+        if any(s["kind"] == "confluence" and s["ref"] == page["id"] for s in req["sources"]):
+            continue
+        req["sources"].append({"id": len(req["sources"]) + 1, "kind": "confluence", "ref": page["id"],
+                               "name": page["title"], "text": page["body"], "added_by": "agent", "time": _now(),
+                               "provenance": page["source"]})
+        _event(req, "agent", "agent", "source", f"read the linked Confluence page {page['title']}")
+
+
+def list_requests(settings: Settings, domain: str, model: str | None = None) -> list[dict[str, Any]]:
+    root = _root(settings, domain)
+    out = []
+    for path in sorted(root.glob("REQ-*/request.json")) if root.exists() else []:
+        req = json.loads(path.read_text(encoding="utf-8"))
+        if model and model not in (req.get("model"), req.get("built_model")):
+            continue
+        out.append({
+            "id": req["id"], "title": req["title"], "stage": req["stage"], "stage_title": STAGE_TITLES[req["stage"]],
+            "created": req["created"], "created_by": req["created_by"], "updated": req.get("updated"),
+            "model": req.get("model"), "model_name": req.get("model_name"), "layer": req.get("layer"),
+            "built_model": req.get("built_model"),
+            "open_questions": sum(1 for q in req["questions"] if not q.get("answer")),
+            "open_flags": sum(1 for f in req["flags"] if not f.get("resolved_by")),
+            "jira": next((s["ref"] for s in req["sources"] if s["kind"] == "jira"), None),
+        })
+    out.sort(key=lambda r: int(r["id"].split("-")[1]), reverse=True)
+    return out
+
+
+def open_request_for(settings: Settings, domain: str, model: str) -> dict[str, Any] | None:
+    """The request still changing or building this model (past Spec, not yet Live), if any. While it is open, the
+    model publishes only through that request's approval (D136)."""
+    for r in list_requests(settings, domain, model=model):
+        if r["stage"] in ("plan", "build", "verify", "review"):
+            return r
+    return None
+
+
+def publish_refusal(settings: Settings, domain: str, model: str) -> str | None:
+    r = open_request_for(settings, domain, model)
+    if r is None:
+        return None
+    return (f"{r['id']} is changing {model} (stage {r['stage_title']}). It publishes when a person who did not "
+            f"write the request approves it in Review; publishing here would skip its checks. Finish or delete "
+            f"{r['id']} first.")
+
+
+def get_request(settings: Settings, domain: str, req_id: str) -> dict[str, Any]:
+    req = _with_current(settings, _load(settings, domain, req_id))
+    req["stages"] = [{"id": s, "title": STAGE_TITLES[s], "built": s in BUILT, "entered": req["stage_entered"].get(s)}
+                     for s in STAGES]
+    req["can_accept"] = _accept_block(req) is None
+    req["accept_block"] = _accept_block(req)
+    req["durations"] = durations(req)
+    req["authors"] = sorted(authors(req))
+    return req
+
+
+def durations(req: dict[str, Any]) -> dict[str, float]:
+    """Seconds spent in each stage so far (the current one up to now), for the turnaround measures."""
+    entered = sorted(((t, s) for s, t in req.get("stage_entered", {}).items()), key=lambda x: x[0])
+    out: dict[str, float] = {}
+    now = datetime.now(UTC)
+    for i, (t, stage) in enumerate(entered):
+        if stage == "live":
+            continue
+        end = datetime.fromisoformat(entered[i + 1][0]) if i + 1 < len(entered) else now
+        out[stage] = max(0.0, (end - datetime.fromisoformat(t)).total_seconds())
+    return out
+
+
+def file_version(settings: Settings, domain: str, req_id: str, name: str, version: int) -> dict[str, Any]:
+    if name not in FILES:
+        raise catalog.NotFound(f"file {name!r} not found")
+    req = _load(settings, domain, req_id)
+    return {"file": name, "version": version, "content": _read_file(settings, req, name, version)}
+
+
+def send_message(settings: Settings, domain: str, req_id: str, text: str, actor: str | None = None, *,
+                 llm: llm_mod.LLMSettings | None = None) -> dict[str, Any]:
+    who = _actor(actor)
+    text = _clean_text(text, MAX_MESSAGE_CHARS, "The message")
+    with _lock:
+        req = _load(settings, domain, req_id)
+        _need_stage(req, "capture")
+        req["messages"].append({"id": len(req["messages"]) + 1, "role": "person", "author": who, "time": _now(),
+                                "text": text})
+        _agent_turn(settings, req, llm)
+        _save(settings, req)
+    return get_request(settings, domain, req_id)
+
+
+def answer_question(settings: Settings, domain: str, req_id: str, question_id: str, answer: str,
+                    actor: str | None = None, *, llm: llm_mod.LLMSettings | None = None) -> dict[str, Any]:
+    who = _actor(actor)
+    answer = _clean_text(answer, 2000, "The answer")
+    with _lock:
+        req = _load(settings, domain, req_id)
+        _need_stage(req, "capture")
+        q = next((q for q in req["questions"] if q["id"] == question_id), None)
+        if q is None:
+            raise catalog.NotFound(f"question {question_id} not found")
+        q.update(answer=answer, answered_by=who, time=_now())
+        _event(req, who, "person", "answer", f"{q['text']} {answer}")
+        _agent_turn(settings, req, llm)
+        _save(settings, req)
+    return get_request(settings, domain, req_id)
+
+
+def add_source(settings: Settings, domain: str, req_id: str, kind: str, actor: str | None = None, *,
+               name: str | None = None, text: str | None = None, ref: str | None = None,
+               llm: llm_mod.LLMSettings | None = None) -> dict[str, Any]:
+    who = _actor(actor)
+    with _lock:
+        req = _load(settings, domain, req_id)
+        _need_stage(req, "capture")
+        if kind == "jira":
+            story = work_items.fetch_story(settings, ref or "")
+            if any(s["kind"] == "jira" and s["ref"] == story["key"] for s in req["sources"]):
+                raise RequestError(f"{story['key']} is already linked")
+            _attach_story(settings, req, story, who)
+        elif kind == "confluence":
+            page = work_items.fetch_page(settings, ref or "")
+            req["sources"].append({"id": len(req["sources"]) + 1, "kind": "confluence", "ref": page["id"],
+                                   "name": page["title"], "text": page["body"], "added_by": who, "time": _now(),
+                                   "provenance": page["source"]})
+            _event(req, who, "person", "source", f"linked Confluence {page['title']}")
+        elif kind in ("upload", "text"):
+            label = (name or "").strip() or "Pasted notes"
+            if kind == "upload" and not label.lower().endswith(UPLOAD_SUFFIXES):
+                raise RequestError(f"{label}: upload a .md or .txt file; Word and PDF need a reader that is "
+                                   "not installed")
+            body = _clean_text(text or "", MAX_SOURCE_CHARS, label)
+            req["sources"].append({"id": len(req["sources"]) + 1, "kind": kind, "ref": None, "name": label,
+                                   "text": body, "added_by": who, "time": _now()})
+            _event(req, who, "person", "source", f"added {label}")
+        else:
+            raise RequestError(f"unknown source kind {kind!r}")
+        _agent_turn(settings, req, llm)
+        _save(settings, req)
+    return get_request(settings, domain, req_id)
+
+
+def edit_file(settings: Settings, domain: str, req_id: str, name: str, content: str, actor: str | None = None,
+              note: str = "") -> dict[str, Any]:
+    who = _actor(actor)
+    if name not in FILES:
+        raise catalog.NotFound(f"file {name!r} not found")
+    content = _clean_text(content, MAX_SOURCE_CHARS, f"{name}.md")
+    with _lock:
+        req = _load(settings, domain, req_id)
+        if name not in EDITABLE:
+            raise RequestError(f"{name}.md is evidence the agent writes; change the model or confirm a check instead")
+        _need_stage(req, *EDITABLE[name])
+        if (_read_file(settings, req, name) or "").strip() == content.strip():
+            raise RequestError(f"{name}.md has no changes")
+        _write_file(settings, req, name, content.rstrip() + "\n", who, "person", note.strip() or "edited by a person")
+        _save(settings, req)
+    return get_request(settings, domain, req_id)
+
+
+def submit_intent(settings: Settings, domain: str, req_id: str, actor: str | None = None) -> dict[str, Any]:
+    who = _actor(actor)
+    with _lock:
+        req = _load(settings, domain, req_id)
+        _need_stage(req, "capture")
+        if not req["files"].get("intent"):
+            raise RequestError("there is no intent.md to submit yet")
+        _stage(req, "intent_review", who, "person")
+        _save(settings, req)
+    return get_request(settings, domain, req_id)
+
+
+def authors(req: dict[str, Any]) -> set[str]:
+    """People who wrote the request, or a version of what gets built (intent, spec, plan, build): none of them
+    approves it. Confirming a check in Verify is reviewing, not writing, so it does not count."""
+    people = {req["created_by"]}
+    for name in ("intent", "spec", "plan", "build"):
+        people |= {v["author"] for v in req["files"].get(name) or [] if v["actor_kind"] == "person"}
+    return people
+
+
+def _accept_block(req: dict[str, Any]) -> str | None:
+    stage = req["stage"]
+    if stage == "capture":
+        return "Submit the intent for review first."
+    if stage == "live":
+        return "The request is live; nothing is left to accept."
+    if STAGE_FILE.get(stage) and not req["files"].get(STAGE_FILE[stage]):
+        return f"The agent has not written {STAGE_FILE[stage]}.md for this stage yet."
+    queued = [f["id"] for f in _stage_flags(req, stage) if f.get("change")]
+    if queued:
+        return (f"Changes are queued on {', '.join(queued)}: 'Send queued changes to Build' sends them in one rebuild, "
+                "or undo them.")
+    open_flags = [f["id"] for f in _stage_flags(req, stage) if not f.get("resolved_by")]
+    if open_flags:
+        return f"Clear the open flags first: {', '.join(open_flags)}."
+    if stage == "build" and not (req.get("build") or {}).get("model"):
+        return "The build has no model yet; rebuild with a note."
+    if stage == "verify":
+        results = (req.get("verify") or {}).get("results") or []
+        if not (req.get("verify") or {}).get("ok"):
+            return "The model did not build in Verify; send it back to Build."
+        failed = [r["id"] for r in results if r["status"] == "failed"]
+        if failed:
+            return f"Lines fail: {', '.join(failed)}. Send it back to Build with what to fix."
+        waiting = [r["id"] for r in results if r["status"] == "not_observed"]
+        if waiting:
+            return f"A person confirms {', '.join(waiting)} first."
+    return None
+
+
+def accept(settings: Settings, domain: str, req_id: str, actor: str | None = None, *,
+           llm: llm_mod.LLMSettings | None = None) -> dict[str, Any]:
+    """Accept the current stage's file and move on; the agent starts the next stage's work at once."""
+    who = _actor(actor)
+    with _lock:
+        req = _load(settings, domain, req_id)
+        block = _accept_block(req)
+        if block:
+            raise RequestError(block)
+        stage = req["stage"]
+        if stage == "build":
+            _refresh_build(settings, req, who)
+        if stage == "review" and who in authors(req):
+            raise RequestError(f"{who} wrote this request or one of its files, so another person approves it. "
+                               "Sign in as someone else (for example the data steward) to approve.")
+        name = STAGE_FILE[stage]
+        version = req["files"][name][-1]["version"]
+        self_accepted = who == req["created_by"]
+        req["accepted"][name] = {"by": who, "time": _now(), "version": version, "self_accepted": self_accepted}
+        _event(req, who, "person", "accepted", f"{'approved' if stage == 'review' else 'accepted'} {name}.md "
+               f"version {version}" + (" (self-accept: the originator accepted their own request)"
+                                       if self_accepted else ""))
+        nxt = STAGES[STAGES.index(stage) + 1]
+        _stage(req, nxt, who, "person")
+        if nxt == "spec":
+            _spec_turn(settings, req, llm)
+        elif nxt == "plan":
+            _plan_turn(settings, req, llm)
+        elif nxt == "build":
+            _build_turn(settings, req, llm)
+        elif nxt == "verify":
+            _verify_turn(settings, req)
+        elif nxt == "review":
+            _review_turn(settings, req, llm)
+        elif nxt == "live":
+            _go_live(settings, req, who)
+        _save(settings, req)
+    activity.record(settings, "request_live" if req["stage"] == "live" else "request_accepted", who,
+                    f"{'Approved' if stage == 'review' else 'Accepted'} {name}.md of {req_id}", domain=domain,
+                    request=req_id)
+    return get_request(settings, domain, req_id)
+
+
+def _refresh_build(settings: Settings, req: dict[str, Any], who: str) -> None:
+    """Before Verify: the model draft must exist and build; record a person's edits made on the Models page."""
+    model = req["build"]["model"]
+    try:
+        spec, status = modelling.load_model(settings, req["domain"], model)
+    except catalog.NotFound as exc:
+        raise RequestError(f"model {model} is gone; rebuild with a note") from exc
+    if status != "draft":
+        raise RequestError(f"model {model} has no draft to verify; change it on the Models page or rebuild")
+    result = modelling.preview(settings, req["domain"], spec.model_dump(exclude_none=True), limit=1)
+    if not result.get("ok"):
+        raise RequestError(f"model {model} does not build: {result.get('error') or result.get('errors')}")
+    yaml_now = modelling.dump_model(spec)
+    if yaml_now != req["build"].get("yaml"):
+        req["build"] = {**req["build"], "ok": True, "error": None, "yaml": yaml_now, "time": _now(), "drafter": None,
+                        "notice": None}
+        _attach_report(settings, req, req["build"], _plan_checks(settings, req))
+        _write_file(settings, req, "build", request_delivery.build_markdown(settings, req, req["build"]), who,
+                    "person", "the model draft changed on the Models page")
+
+
+def _go_live(settings: Settings, req: dict[str, Any], who: str) -> None:
+    model = req["build"]["model"]
+    try:
+        modelling.publish_model(settings, req["domain"], model, via_request=req["id"])
+    except modelling.ModelError as exc:
+        raise RequestError(str(exc)) from exc
+    versions = modelling.model_versions(settings, req["domain"], model)
+    req["live"] = {"model": model, "by": who, "time": _now(), "version": versions[-1]["version"] if versions else None,
+                   "pull_request": None}
+    _agent_says(req, f"Model {model} is published in PRISM. Open the domain repo pull request to send it, with this "
+                     "request's files, towards production through IRIS.")
+
+
+def request_files(settings: Settings, req: dict[str, Any]) -> dict[str, str]:
+    """The accepted version of each file, at design/changes/<date>-<slug>/ in the domain repo."""
+    slug = (req.get("build") or {}).get("model", req.get("model_name") or req["id"]).replace("_", "-")
+    folder = f"design/changes/{req['created'][:10]}-{slug}"
+    out = {}
+    for name in FILES:
+        acc = (req.get("accepted") or {}).get(name)
+        if req["files"].get(name):
+            out[f"{folder}/{name}.md"] = _read_file(settings, req, name, acc["version"] if acc else None) or ""
+    return out
+
+
+def open_pull_request(settings: Settings, domain: str, req_id: str, actor: str | None = None,
+                      adapter: str | None = None, repo: str | None = None) -> dict[str, Any]:
+    who = _actor(actor)
+    with _lock:
+        req = _load(settings, domain, req_id)
+        _need_stage(req, "live")
+        try:
+            out = domain_publish.open_model_pull_request(settings, domain, req["live"]["model"], adapter, repo,
+                                                         extra_files=request_files(settings, req))
+        except (domain_publish.PublishError, catalog.NotFound) as exc:
+            raise RequestError(f"The pull request was not opened: {exc}") from exc
+        pull = out["publish"]
+        req["live"]["pull_request"] = {"number": pull["number"], "url": pull.get("url"), "repo": pull["repo"],
+                                       "by": who, "time": _now()}
+        _event(req, who, "person", "pull_request", f"opened {pull['repo']}#{pull['number']}")
+        _save(settings, req)
+    return get_request(settings, domain, req_id)
+
+
+def draft_stage(settings: Settings, domain: str, req_id: str, actor: str | None = None, *,
+                llm: llm_mod.LLMSettings | None = None) -> dict[str, Any]:
+    """Let the agent write the current stage's file when it is missing (a request that reached the stage before
+    the stage was built)."""
+    who = _actor(actor)
+    with _lock:
+        req = _load(settings, domain, req_id)
+        stage = req["stage"]
+        name = STAGE_FILE.get(stage)
+        if not name or req["files"].get(name):
+            raise RequestError(f"{STAGE_TITLES[stage]} already has its file")
+        if stage == "build" and not req["files"].get("plan"):
+            raise RequestError("there is no plan.md to build from")
+        _event(req, who, "person", "draft", f"asked the agent for {name}.md")
+        turn = {"spec": lambda: _spec_turn(settings, req, llm), "plan": lambda: _plan_turn(settings, req, llm),
+                "build": lambda: _build_turn(settings, req, llm), "verify": lambda: _verify_turn(settings, req),
+                "review": lambda: _review_turn(settings, req, llm)}.get(stage)
+        if turn is None:
+            raise RequestError(f"{STAGE_TITLES[stage]} has no agent draft")
+        turn()
+        _save(settings, req)
+    return get_request(settings, domain, req_id)
+
+
+def write_examples(settings: Settings, domain: str, req_id: str, actor: str | None = None, *,
+                   llm: llm_mod.LLMSettings | None = None) -> dict[str, Any]:
+    """Build or Verify: the agent writes worked examples for the lines still waiting, core runs them, and the
+    checks run again, so a line is observed by a machine where rows can show it."""
+    who = _actor(actor)
+    with _lock:
+        req = _load(settings, domain, req_id)
+        if req["stage"] not in ("build", "verify") or not req.get("build"):
+            raise RequestError("example tests are written in Build or Verify")
+        _with_current(settings, req)
+        checks = _plan_checks(settings, req)
+        results = (req.get("verify") or {}).get("results") if req["stage"] == "verify" else None
+        _event(req, who, "person", "examples", "asked the agent for example tests")
+        build = dict(req["build"])
+        out = _examples_into_build(settings, req, build, checks, results, llm)
+        if req["stage"] == "verify":
+            req["build"] = build
+            _verify_turn(settings, req, "agent", "agent")
+        else:
+            _attach_report(settings, req, build, checks)
+            req["build"] = build
+            _write_file(settings, req, "build", request_delivery.build_markdown(settings, req, build), "agent",
+                        "agent", "example tests added", build.get("drafter"))
+        written = out["examples"]
+        skipped = ", ".join(f"{x.get('line')} ({x.get('why')})" for x in out["skipped"] if x.get("line"))
+        if written:
+            text = (f"I wrote {len(written)} example test{'s' if len(written) != 1 else ''} into the model "
+                    f"({', '.join(e['name'] for e in written)}) and ran the checks again.")
+        else:
+            text = "I wrote no example tests."
+        if skipped:
+            text += f" Rows cannot show {skipped}: a person confirms those."
+        _agent_says(req, text, out.get("drafter"), out.get("notice"))
+        _save(settings, req)
+    return get_request(settings, domain, req_id)
+
+
+def refresh_report(settings: Settings, domain: str, req_id: str, actor: str | None = None) -> dict[str, Any]:
+    """Build: compare the model draft as it stands with the published model and run every test again, without
+    redrafting it (a person may have changed it on the Models page)."""
+    who = _actor(actor)
+    with _lock:
+        req = _load(settings, domain, req_id)
+        if req["stage"] != "build" or not req.get("build"):
+            raise RequestError("the change report belongs to the Build stage")
+        _with_current(settings, req)
+        model = req["build"]["model"]
+        try:
+            spec, _ = modelling.load_model(settings, domain, model)
+        except catalog.NotFound as exc:
+            raise RequestError(f"model {model} is gone; rebuild with a note") from exc
+        build = {**req["build"], "yaml": modelling.dump_model(spec)}
+        _attach_report(settings, req, build, _plan_checks(settings, req))
+        req["build"] = build
+        _event(req, who, "person", "report", "compared the draft with the published model and ran the tests")
+        _write_file(settings, req, "build", request_delivery.build_markdown(settings, req, build), "agent", "agent",
+                    "change report and tests", build.get("drafter"))
+        _save(settings, req)
+    return get_request(settings, domain, req_id)
+
+
+def confirm_check(settings: Settings, domain: str, req_id: str, check_id: str, result: str, note: str,
+                  actor: str | None = None) -> dict[str, Any]:
+    """A person looked at a line a machine could not check (or overrides one) and says pass or fail."""
+    who = _actor(actor)
+    if result not in ("passed", "failed"):
+        raise RequestError("result must be passed or failed")
+    note = _clean_text(note, 2000, "The note")
+    with _lock:
+        req = _load(settings, domain, req_id)
+        _need_stage(req, "verify")
+        if not any(r["id"] == check_id for r in (req.get("verify") or {}).get("results", [])):
+            raise catalog.NotFound(f"check {check_id} not found")
+        req.setdefault("confirmed", {})[check_id] = {"result": result, "note": note, "by": who, "time": _now()}
+        _event(req, who, "person", "confirmed", f"{check_id} {'passes' if result == 'passed' else 'fails'}: {note}")
+        _verify_turn(settings, req, who, "person")
+        _save(settings, req)
+    return get_request(settings, domain, req_id)
+
+
+def rerun_verify(settings: Settings, domain: str, req_id: str, actor: str | None = None) -> dict[str, Any]:
+    who = _actor(actor)
+    with _lock:
+        req = _load(settings, domain, req_id)
+        _need_stage(req, "verify")
+        _event(req, who, "person", "verify", "ran Verify again")
+        _verify_turn(settings, req)
+        _save(settings, req)
+    return get_request(settings, domain, req_id)
+
+
+def send_back(settings: Settings, domain: str, req_id: str, note: str, actor: str | None = None, *,
+              llm: llm_mod.LLMSettings | None = None) -> dict[str, Any]:
+    """Intent review: back to the originator. Spec and plan: the agent redrafts with the note. Build: the agent
+    rebuilds. Verify and review: back to Build, and the agent rebuilds with the note."""
+    who = _actor(actor)
+    with _lock:
+        req = _load(settings, domain, req_id)
+        _need_stage(req, "intent_review", "spec", "plan", "build", "verify", "review")
+        stage = req["stage"]
+        queued = [f for f in _stage_flags(req, stage) if f.get("change")]
+        changes = " ".join(f"{f['id']} ({f['text']}): {f['change']}." for f in queued)
+        if (note or "").strip() or not changes:
+            note = _clean_text(note, 4000, "The note")
+            note = f"{note} {changes}".strip() if changes else note
+        else:
+            note = changes
+        req["messages"].append({"id": len(req["messages"]) + 1, "role": "person", "author": who, "time": _now(),
+                                "text": note, "kind": "review_note"})
+        if stage == "intent_review":
+            _event(req, who, "person", "sent_back", note)
+            _stage(req, "capture", who, "person")
+        elif stage == "spec":
+            _event(req, who, "person", "redraft", note)
+            _spec_turn(settings, req, llm, note)
+        elif stage == "plan":
+            _event(req, who, "person", "redraft", note)
+            _plan_turn(settings, req, llm, note)
+        else:
+            if stage == "verify":
+                failed = [f"{r['id']} ({r['message']})" for r in (req.get("verify") or {}).get("results", [])
+                          if r["status"] == "failed"]
+                if failed:
+                    note = f"{note} Failing lines: {'; '.join(failed)}."
+            _event(req, who, "person", "sent_back" if stage != "build" else "redraft", note)
+            if stage != "build":
+                _stage(req, "build", who, "person")
+            _carry_confirmations(settings, req)
+            _build_turn(settings, req, llm, note)
+        _save(settings, req)
+    return get_request(settings, domain, req_id)
+
+
+def _carry_confirmations(settings: Settings, req: dict[str, Any]) -> None:
+    """Before a rebuild: a person's confirmation of a line only a person can check (a schedule, another system)
+    still stands, since the plan line has not changed; a confirmation of a machine line is dropped because the
+    machine checks the new build."""
+    people = {c["id"] for c in _plan_checks(settings, req) if c["how"] == "person"}
+    kept = {k: {**v, "carried": True} for k, v in (req.get("confirmed") or {}).items() if k in people}
+    if kept:
+        req["confirmed"] = kept
+    else:
+        req.pop("confirmed", None)
+
+
+def reopen_flag(settings: Settings, domain: str, req_id: str, flag_id: str, actor: str | None = None
+                ) -> dict[str, Any]:
+    """Undo a decision on a flag of the current stage (a decision of an earlier stage went with its accepted file)."""
+    who = _actor(actor)
+    with _lock:
+        req = _load(settings, domain, req_id)
+        flag = next((f for f in req["flags"] if f["id"] == flag_id), None)
+        if flag is None:
+            raise catalog.NotFound(f"flag {flag_id} not found")
+        if flag.get("stage", "spec") != req["stage"]:
+            raise RequestError(f"{flag_id} was decided at an earlier stage whose file is accepted; send the request "
+                               "back with a note to change it")
+        if not flag.get("resolved_by"):
+            raise RequestError(f"{flag_id} is not decided")
+        was = flag.get("resolution")
+        flag.update(resolved_by=None, resolution=None, resolved_time=None)
+        flag.pop("change", None)
+        _event(req, who, "person", "flag_reopened", f"{flag_id}: undid \"{was}\"")
+        _save(settings, req)
+    return get_request(settings, domain, req_id)
+
+
+def resolve_flag(settings: Settings, domain: str, req_id: str, flag_id: str, resolution: str,
+                 actor: str | None = None, change: bool = False) -> dict[str, Any]:
+    """Decide a flag. change=True (Build, Verify, Review) queues the words as a change for the next rebuild
+    instead of starting one: send_back sends every queued change to Build together."""
+    who = _actor(actor)
+    resolution = _clean_text(resolution, 2000, "The resolution")
+    with _lock:
+        req = _load(settings, domain, req_id)
+        flag = next((f for f in req["flags"] if f["id"] == flag_id), None)
+        if flag is None:
+            raise catalog.NotFound(f"flag {flag_id} not found")
+        _need_stage(req, flag.get("stage", "spec"))
+        if change:
+            if req["stage"] not in ("build", "verify", "review"):
+                raise RequestError("changes are queued only in Build, Verify and Review; redraft with a note")
+            flag.update(resolved_by=who, resolution=f"Change: {resolution}", resolved_time=_now(), change=resolution)
+            _event(req, who, "person", "change_queued", f"{flag_id}: {resolution}")
+        else:
+            flag.pop("change", None)
+            flag.update(resolved_by=who, resolution=resolution, resolved_time=_now())
+            _event(req, who, "person", "flag_resolved", f"{flag_id}: {resolution}")
+        _save(settings, req)
+    return get_request(settings, domain, req_id)
+
+
+def delete_request(settings: Settings, domain: str, req_id: str) -> dict[str, Any]:
+    with _lock:
+        _load(settings, domain, req_id)
+        shutil.rmtree(_dir(settings, domain, req_id))
+    return {"id": req_id, "deleted": True}
+
+
+def open_count(settings: Settings, domain: str) -> int:
+    """Requests not yet live, for the side menu."""
+    root = _root(settings, domain)
+    if not root.exists():
+        return 0
+    count = 0
+    for path in root.glob("REQ-*/request.json"):
+        try:
+            count += json.loads(path.read_text(encoding="utf-8")).get("stage") != "live"
+        except (OSError, ValueError):
+            continue
+    return count

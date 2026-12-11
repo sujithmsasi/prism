@@ -21,7 +21,9 @@ export type Route =
   | { page: "run-groups"; domain: string }
   | { page: "run-group"; domain: string; group: string; tab: string; run: string | null }
   | { page: "run-group-edit"; domain: string; group: string; add: string[] }
-  | { page: "query"; domain: string; params: QueryParams };
+  | { page: "query"; domain: string; params: QueryParams }
+  | { page: "requests"; domain: string; model: string | null; story: string | null }
+  | { page: "request"; domain: string; id: string };
 
 /** Model names are snake_case, so a leading underscore never clashes with one (D116). */
 const IMPORT_SEGMENT = "_import";
@@ -66,6 +68,10 @@ export function parseRoute(hash: string): Route {
       domain: parts[1],
       params: { object: get("object"), model: get("model"), batch: get("batch"), layer: get("layer"), saved: get("saved"), sql: get("sql") },
     };
+  }
+  if (parts[0] === "requests" && parts[1] && parts[2]) return { page: "request", domain: parts[1], id: parts[2] };
+  if (parts[0] === "requests" && parts[1]) {
+    return { page: "requests", domain: parts[1], model: params.get("model"), story: params.get("story") };
   }
   if (parts[0] === "workflows" && parts[1] && parts[2]) return { page: "workflow", domain: parts[1], workflow: parts[2] };
   if (parts[0] === "workflows" && parts[1]) return { page: "workflows", domain: parts[1] };
@@ -118,6 +124,12 @@ export const href = {
     return `#/models/${d}/${m}${q ? `?${q}` : ""}`;
   },
   modelImport: (d: string) => `#/models/${d}/${IMPORT_SEGMENT}`,
+  /** Requests of a domain (D134); `model` starts a change to that model, `story` starts from a Jira key. */
+  requests: (d: string, start?: { model?: string | null; story?: string | null }) => {
+    const q = new URLSearchParams(Object.entries(start ?? {}).filter(([, v]) => v) as [string, string][]).toString();
+    return `#/requests/${d}${q ? `?${q}` : ""}`;
+  },
+  request: (d: string, id: string) => `#/requests/${d}/${id}`,
   workflows: (d: string) => `#/workflows/${d}`,
   workflow: (d: string, w: string) => `#/workflows/${d}/${w}`,
   runGroups: (d: string) => `#/run-groups/${d}`,
