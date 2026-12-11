@@ -102,6 +102,8 @@ Core (`prism/core/`):
 - Publish: `domain_publish`, `job_bundle`, `github_client`, `domain_repos`, `repo_link`, `lumen_pins`,
   `job_start`, `domain_repo_files/prism_check.py` (copied into domain repos).
 - Assistant and data: `assistant`, `query`.
+- Wording (D142): `plain_language` (hard-word list, writing rules added to every LLM call, the checker behind
+  `scripts/plain_language.py`).
 - Platform: `settings_store`, `aws_profiles`, `auth`, `app_log`, `secret_store` (connection secrets encrypted at
   rest, key outside the repo, D111), `web_bundle` (serve warns when web/dist is older than web/src, D139).
 
