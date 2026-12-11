@@ -348,6 +348,11 @@ class RequestText(BaseModel):
     text: str
 
 
+class RequestFlagDecision(BaseModel):
+    text: str
+    change: bool = False  # queue the words as a change for the next rebuild (Build, Verify, Review)
+
+
 class RequestAnswer(BaseModel):
     answer: str
 
@@ -1395,9 +1400,13 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
         return request_call(change_requests.send_back, settings, domain, req_id, req.text, actor=actor())
 
     @app.post("/api/domains/{domain}/requests/{req_id}/flags/{flag_id}/resolve")
-    def request_resolve_flag(domain: str, req_id: str, flag_id: str, req: RequestText) -> dict[str, Any]:
+    def request_resolve_flag(domain: str, req_id: str, flag_id: str, req: RequestFlagDecision) -> dict[str, Any]:
         return request_call(change_requests.resolve_flag, settings, domain, req_id, flag_id,
-                            req.text, actor=actor())
+                            req.text, actor=actor(), change=req.change)
+
+    @app.post("/api/domains/{domain}/requests/{req_id}/flags/{flag_id}/reopen")
+    def request_reopen_flag(domain: str, req_id: str, flag_id: str) -> dict[str, Any]:
+        return request_call(change_requests.reopen_flag, settings, domain, req_id, flag_id, actor=actor())
 
     @app.post("/api/domains/{domain}/requests/{req_id}/checks/{check_id}")
     def request_confirm_check(domain: str, req_id: str, check_id: str, req: RequestCheck) -> dict[str, Any]:

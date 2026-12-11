@@ -220,6 +220,22 @@ def _with_request_checks(spec: dict[str, Any], req: dict[str, Any], checks: list
     return {**spec, "tests": tests}
 
 
+def _keep_examples(settings: Settings, domain: str, name: str, spec: dict[str, Any]) -> dict[str, Any]:
+    """A rebuild keeps the worked examples the last build wrote: they state what the model must do, so they
+    check the new draft instead of being written again."""
+    try:
+        before, _ = modelling.load_model(settings, domain, name)
+    except Exception:  # noqa: BLE001 - a new model has nothing to keep
+        return spec
+    tests = dict(spec.get("tests") or {})
+    have = {e.get("name") for e in tests.get("examples") or []}
+    kept = [e.model_dump(exclude_none=True) for e in before.tests.examples if e.name not in have]
+    if kept:
+        tests["examples"] = list(tests.get("examples") or []) + kept
+        spec = {**spec, "tests": tests}
+    return spec
+
+
 def build_model(settings: Settings, llm: llm_mod.LLMSettings, req: dict[str, Any], note: str | None = None,
                 checks: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     """Draft the model with the modelling agent and save it as a model draft. The plan's checks go into the model
@@ -261,6 +277,7 @@ def build_model(settings: Settings, llm: llm_mod.LLMSettings, req: dict[str, Any
         spec = {**current.model_dump(exclude_none=True), **{k: v for k, v in spec.items() if k in
                 ("build", "key", "tests", "description", "agent")}}
     spec["description"] = spec.get("description") or req["title"]
+    spec = _keep_examples(settings, domain, name, spec)
     spec = _with_request_checks(spec, req, checks or [])
     try:
         modelling.save_model(settings, domain, spec)
@@ -390,7 +407,8 @@ def _run_checks(output, tests: dict[str, dict[str, Any]], checks: list[dict[str,
     for c in checks:
         if c["id"] in confirmed:
             seen = confirmed[c["id"]]
-            results.append({**c, "status": seen["result"], "message": f"{seen['by']}: {seen['note']}",
+            carried = " (confirmed before the rebuild; the line has not changed)" if seen.get("carried") else ""
+            results.append({**c, "status": seen["result"], "message": f"{seen['by']}: {seen['note']}{carried}",
                             "by": seen["by"]})
         elif c["how"] == "test" and c["check"] in REQUEST_TESTS:
             results.append({**c, **_check_no_card_numbers(output)})

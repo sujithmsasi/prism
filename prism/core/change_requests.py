@@ -204,7 +204,9 @@ def _set_flags(req: dict[str, Any], stage: str, flags: list[dict[str, Any]]) -> 
     def same(f: dict[str, Any]) -> str:
         return f["kind"] if f["kind"] not in ("agent_concern", "review_finding") else f"{f['kind']}:{f['text']}"
 
-    old = {same(f): f for f in _stage_flags(req, stage) if f.get("resolved_by")}
+    # A decision carries to the same flag on a redraft; a change a person asked for does not (the new draft
+    # must show it was made, so the flag is open again if the finding comes back).
+    old = {same(f): f for f in _stage_flags(req, stage) if f.get("resolved_by") and not f.get("change")}
     others = [f for f in req.get("flags", []) if f.get("stage", "spec") != stage]
     start = max((int(f["id"][1:]) for f in others), default=0)
     fresh = []
@@ -553,6 +555,10 @@ def _accept_block(req: dict[str, Any]) -> str | None:
         return "The request is live; nothing is left to accept."
     if STAGE_FILE.get(stage) and not req["files"].get(STAGE_FILE[stage]):
         return f"The agent has not written {STAGE_FILE[stage]}.md for this stage yet."
+    queued = [f["id"] for f in _stage_flags(req, stage) if f.get("change")]
+    if queued:
+        return (f"Changes are queued on {', '.join(queued)}: 'Send queued changes to Build' sends them in one rebuild, "
+                "or undo them.")
     open_flags = [f["id"] for f in _stage_flags(req, stage) if not f.get("resolved_by")]
     if open_flags:
         return f"Clear the open flags first: {', '.join(open_flags)}."
@@ -799,13 +805,19 @@ def send_back(settings: Settings, domain: str, req_id: str, note: str, actor: st
     """Intent review: back to the originator. Spec and plan: the agent redrafts with the note. Build: the agent
     rebuilds. Verify and review: back to Build, and the agent rebuilds with the note."""
     who = _actor(actor)
-    note = _clean_text(note, 4000, "The note")
     with _lock:
         req = _load(settings, domain, req_id)
         _need_stage(req, "intent_review", "spec", "plan", "build", "verify", "review")
+        stage = req["stage"]
+        queued = [f for f in _stage_flags(req, stage) if f.get("change")]
+        changes = " ".join(f"{f['id']} ({f['text']}): {f['change']}." for f in queued)
+        if (note or "").strip() or not changes:
+            note = _clean_text(note, 4000, "The note")
+            note = f"{note} {changes}".strip() if changes else note
+        else:
+            note = changes
         req["messages"].append({"id": len(req["messages"]) + 1, "role": "person", "author": who, "time": _now(),
                                 "text": note, "kind": "review_note"})
-        stage = req["stage"]
         if stage == "intent_review":
             _event(req, who, "person", "sent_back", note)
             _stage(req, "capture", who, "person")
@@ -824,14 +836,50 @@ def send_back(settings: Settings, domain: str, req_id: str, note: str, actor: st
             _event(req, who, "person", "sent_back" if stage != "build" else "redraft", note)
             if stage != "build":
                 _stage(req, "build", who, "person")
-            req.pop("confirmed", None)
+            _carry_confirmations(settings, req)
             _build_turn(settings, req, llm, note)
         _save(settings, req)
     return get_request(settings, domain, req_id)
 
 
+def _carry_confirmations(settings: Settings, req: dict[str, Any]) -> None:
+    """Before a rebuild: a person's confirmation of a line only a person can check (a schedule, another system)
+    still stands, since the plan line has not changed; a confirmation of a machine line is dropped because the
+    machine checks the new build."""
+    people = {c["id"] for c in _plan_checks(settings, req) if c["how"] == "person"}
+    kept = {k: {**v, "carried": True} for k, v in (req.get("confirmed") or {}).items() if k in people}
+    if kept:
+        req["confirmed"] = kept
+    else:
+        req.pop("confirmed", None)
+
+
+def reopen_flag(settings: Settings, domain: str, req_id: str, flag_id: str, actor: str | None = None
+                ) -> dict[str, Any]:
+    """Undo a decision on a flag of the current stage (a decision of an earlier stage went with its accepted file)."""
+    who = _actor(actor)
+    with _lock:
+        req = _load(settings, domain, req_id)
+        flag = next((f for f in req["flags"] if f["id"] == flag_id), None)
+        if flag is None:
+            raise catalog.NotFound(f"flag {flag_id} not found")
+        if flag.get("stage", "spec") != req["stage"]:
+            raise RequestError(f"{flag_id} was decided at an earlier stage whose file is accepted; send the request "
+                               "back with a note to change it")
+        if not flag.get("resolved_by"):
+            raise RequestError(f"{flag_id} is not decided")
+        was = flag.get("resolution")
+        flag.update(resolved_by=None, resolution=None, resolved_time=None)
+        flag.pop("change", None)
+        _event(req, who, "person", "flag_reopened", f"{flag_id}: undid \"{was}\"")
+        _save(settings, req)
+    return get_request(settings, domain, req_id)
+
+
 def resolve_flag(settings: Settings, domain: str, req_id: str, flag_id: str, resolution: str,
-                 actor: str | None = None) -> dict[str, Any]:
+                 actor: str | None = None, change: bool = False) -> dict[str, Any]:
+    """Decide a flag. change=True (Build, Verify, Review) queues the words as a change for the next rebuild
+    instead of starting one: send_back sends every queued change to Build together."""
     who = _actor(actor)
     resolution = _clean_text(resolution, 2000, "The resolution")
     with _lock:
@@ -840,8 +888,15 @@ def resolve_flag(settings: Settings, domain: str, req_id: str, flag_id: str, res
         if flag is None:
             raise catalog.NotFound(f"flag {flag_id} not found")
         _need_stage(req, flag.get("stage", "spec"))
-        flag.update(resolved_by=who, resolution=resolution, resolved_time=_now())
-        _event(req, who, "person", "flag_resolved", f"{flag_id}: {resolution}")
+        if change:
+            if req["stage"] not in ("build", "verify", "review"):
+                raise RequestError("changes are queued only in Build, Verify and Review; redraft with a note")
+            flag.update(resolved_by=who, resolution=f"Change: {resolution}", resolved_time=_now(), change=resolution)
+            _event(req, who, "person", "change_queued", f"{flag_id}: {resolution}")
+        else:
+            flag.pop("change", None)
+            flag.update(resolved_by=who, resolution=resolution, resolved_time=_now())
+            _event(req, who, "person", "flag_resolved", f"{flag_id}: {resolution}")
         _save(settings, req)
     return get_request(settings, domain, req_id)
 

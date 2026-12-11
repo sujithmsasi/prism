@@ -616,3 +616,69 @@ def test_a_model_under_an_open_request_publishes_only_through_it(settings, clien
     req = cr.accept(settings, D, req["id"], "steward")
     assert req["stage"] == "live" and req["live"]["version"] >= 1
     assert modelling.model_detail(settings, D, "card_transaction")["publish_blocked"] is None
+
+
+# Review: queued changes, undo, one rebuild that keeps what still holds ---------------------------------------
+
+def _to_review_on_card_transaction(settings):
+    req = _to_verify_on_card_transaction(settings)
+    for line in req["verify"]["results"]:
+        if line["status"] != "passed":
+            req = cr.confirm_check(settings, D, req["id"], line["id"], "passed", "looked at the schedule", "engineer")
+    return cr.accept(settings, D, req["id"], "engineer")
+
+
+def test_review_changes_are_queued_and_sent_to_build_in_one_rebuild(settings):
+    from prism.core import modelling
+    req = _to_review_on_card_transaction(settings)
+    assert req["stage"] == "review"
+    flags = [f for f in req["flags"] if f["stage"] == "review"]
+    assert len(flags) >= 2
+    a, b = flags[0], flags[1]
+    builds = len(req["files"]["build"])
+    req = cr.resolve_flag(settings, D, req["id"], a["id"], "drop pan_token", "steward", change=True)
+    req = cr.resolve_flag(settings, D, req["id"], b["id"], "ok", "steward")
+    assert req["stage"] == "review" and len(req["files"]["build"]) == builds  # nothing rebuilt yet
+    assert req["accept_block"].startswith(f"Changes are queued on {a['id']}")
+    # undo an accidental decision
+    req = cr.reopen_flag(settings, D, req["id"], b["id"], "steward")
+    assert not next(f for f in req["flags"] if f["id"] == b["id"])["resolved_by"]
+    req = cr.resolve_flag(settings, D, req["id"], b["id"], "ok", "steward")
+    with pytest.raises(cr.RequestError, match="earlier stage"):
+        cr.reopen_flag(settings, D, req["id"], next(f for f in req["flags"] if f["stage"] == "spec")["id"], "steward")
+    # an example from the first build survives the rebuild
+    request_delivery.add_examples(settings, D, "card_transaction", [
+        {"name": "refund_is_negative", "covers": [],
+         "inputs": {"txn": [{"transaction_id": 1, "transaction_type": "refund", "amount": "2.00"}]},
+         "expect": [{"transaction_id": 1, "signed_amount": "-2.00"}]}])
+    req = cr.send_back(settings, D, req["id"], "", "steward")  # no extra words: the queued changes are the note
+    assert req["stage"] == "build" and len(req["files"]["build"]) == builds + 1
+    note = [m for m in req["messages"] if m.get("kind") == "review_note"][-1]["text"]
+    assert f"{a['id']} (" in note and "drop pan_token" in note
+    spec, _ = modelling.load_model(settings, D, "card_transaction")
+    assert "refund_is_negative" in [e.name for e in spec.tests.examples]
+    # the person's confirmation of a person line is carried; it says so
+    req = cr.accept(settings, D, req["id"], "engineer")
+    carried = [r for r in req["verify"]["results"] if r["how"] == "person"]
+    assert carried and all(r["status"] == "passed" and "before the rebuild" in r["message"] for r in carried)
+
+
+def test_send_back_without_words_or_queued_changes_is_refused(settings):
+    req = _to_review_on_card_transaction(settings)
+    with pytest.raises(cr.RequestError, match="empty"):
+        cr.send_back(settings, D, req["id"], "  ", "steward")
+
+
+def test_flag_change_and_reopen_api(settings, client):
+    req = _to_review_on_card_transaction(settings)
+    base = f"/api/domains/{D}/requests/{req['id']}"
+    fid = next(f for f in req["flags"] if f["stage"] == "review")["id"]
+    out = client.post(f"{base}/flags/{fid}/resolve", json={"text": "drop it", "change": True}).json()
+    assert next(f for f in out["flags"] if f["id"] == fid)["change"] == "drop it"
+    out = client.post(f"{base}/flags/{fid}/reopen").json()
+    assert not next(f for f in out["flags"] if f["id"] == fid)["resolved_by"]
+    assert client.post(f"{base}/flags/{fid}/reopen").status_code == 409
+    earlier = next((f for f in out["flags"] if f["stage"] != "review" and f["resolved_by"]), None)
+    assert earlier  # a decision that went with an accepted file is not undone here
+    r = client.post(f"{base}/flags/{earlier['id']}/reopen")
+        assert r.status_code == 409 and "earlier stage" in r.text
