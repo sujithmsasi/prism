@@ -33,6 +33,9 @@
 | A12 | test | a plan check `SELECT * FROM output WHERE x` | build | the model carries an active rule `NOT (x)` named after the request and line |
 | A13 | ui | a failed model run with a long engine error | open the model page | one readable line; full text behind Show details in a scrolling box |
 | A14 | ui | a model a request is building | open the model page | a link back to the request |
+| A15 | test | a plan line with a test name the model does not have, AI connected | Write example tests | the agent's example runs, is saved in the model and observes the line; an example that does not run is dropped and named |
+| A16 | ui | a request in Verify with a line not observed | open it | the checks come first with a summary; each waiting line says what to do; the actions say why Send to review is off and link to the checks |
+| A17 | ui | a model under an open request | Publish on the model page | disabled with the request named; the API refuses with 409; the request's approval still publishes |
 
 ## Tests to write first
 - A1-A7, A9, A10: `tests/test_requests.py` (plan, build_verify_review_live, failing check, verify sql, API)

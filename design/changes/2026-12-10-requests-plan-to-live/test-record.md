@@ -7,11 +7,11 @@
 ## make verify
 
 ```
-PRISM verify summary: commit 0992dc7 + uncommitted changes, Linux, Python 3.13.18, Node v22.23.5
-PASS          python tests                       1014 passed, 27 skipped [78s]
+PRISM verify summary: commit 7efe9d2 + uncommitted changes, Linux, Python 3.13.18, Node v22.23.5
+PASS          python tests                       1019 passed, 27 skipped [86s]
 NOT OBSERVED  skipped python tests               27 skipped: 16 x Spark engine not available: PySpark is not installed; 4 x cfn-lint is not installed; 3 x could not import 'boto3'; 3 x could not import 'anthropic'; 1 x could not import 'grpc'
 PASS          web build (type check + bundle)     [11s]
-PASS          web tests                          269 passed [14s]
+PASS          web tests                          270 passed [14s]
 PASS          line endings
 NOT OBSERVED  scrub: secrets                     gitleaks is not installed
 PASS          scrub: personal patterns
@@ -42,6 +42,9 @@ REQ-1 had been accepted at Spec before this slice, so it sat at Plan with no pla
 | A12 | PASS | pytest only (`test_plan_sql_checks_become_model_rules_that_run_on_every_local_run`); the rule-based plan writes no SQL checks, so the running app did not show one |
 | A13 | PASS | Vitest (`RunMessage.test.tsx`) with the Spark UNRESOLVED_COLUMN message; in the running app a local failure was short and shown whole. A real Spark failure was NOT OBSERVED (no PySpark here) |
 | A14 | PASS | card_transaction's model page showed "Back to REQ-5" linking to the request |
+| A15 | PASS | pytest with a stubbed LLM (`test_agent_writes_example_tests_for_waiting_lines_and_they_observe_them`); in the running app with no LLM, Write example tests answered "No example tests written: the AI agent is unavailable". A real LLM writing examples was NOT OBSERVED |
+| A16 | PASS | REQ-5 in Verify: "2 pass · 0 fail · 1 waiting (A3)", A3 "Waiting for you", actions "Still open: A3 (not observed)" with Go to the checks; open questions folded as "left open when the intent was accepted" |
+| A17 | PASS | card_transaction model page: Publish disabled; POST publish 409 naming REQ-5; pytest walks the request to Live and publishes |
 
 Open domain repo pull request was pressed on the live request and refused plainly because the domain links no repository; opening a real pull request was NOT OBSERVED. A real LLM drafting the plan, the model or the review was NOT OBSERVED.
 
