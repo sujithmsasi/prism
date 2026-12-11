@@ -993,9 +993,12 @@ def run_example(settings: Settings, spec: ModelSpec, example: Any) -> dict[str, 
     finally:
         con.close()
     actual = output.to_pylist()
+    # Samples are stored on requests and sent to the browser, so they hold JSON values (ISO strings for
+    # timestamps, strings for decimals); the comparison keeps the raw values.
+    shown = [{k: catalog._json_value(v) for k, v in r.items()} for r in actual[:FAIL_SAMPLES]]
     missing_cols = sorted({c for e in example.expect for c in e} - set(output.schema.names))
     if missing_cols:
-        return {**base, "status": "failed", "samples": actual[:FAIL_SAMPLES],
+        return {**base, "status": "failed", "samples": shown,
                 "message": f"the output has no column {', '.join(missing_cols)}"}
     unmatched = [e for e in example.expect if not any(all(_same(v, a.get(k)) for k, v in e.items()) for a in actual)]
     extra = example.match == "exact" and len(actual) != len(example.expect)
@@ -1006,7 +1009,7 @@ def run_example(settings: Settings, spec: ModelSpec, example: Any) -> dict[str, 
         if extra:
             why.append(f"the output has {len(actual)} rows, expected exactly {len(example.expect)}")
         return {**base, "status": "failed", "failed_rows": len(unmatched),
-                "samples": [{"expected": e} for e in unmatched[:3]] + [{"actual": a} for a in actual[:3]],
+                "samples": [{"expected": e} for e in unmatched[:3]] + [{"actual": a} for a in shown[:3]],
                 "message": "; ".join(why)}
     return {**base, "status": "passed", "samples": [],
             "message": f"{len(example.expect)} expected rows found in the output of {sum(len(v) for v in example.inputs.values())} input rows"}

@@ -755,6 +755,47 @@ def test_keeping_the_model_with_a_reason_does_not_raise_the_mismatch_again(setti
     assert not any(f["kind"] == "target_mismatch" and not f.get("resolved_by") for f in req["flags"])
 
 
+def test_send_back_saves_when_a_failing_example_returned_timestamps(settings):
+    """A failing worked example keeps sample output rows; with timestamp columns those rows held datetime values,
+    and saving the request after Send back failed with "Object of type datetime is not JSON serializable"."""
+    import json
+
+    from prism.core import modelling
+    req = _to_verify_on_card_transaction(settings)
+    spec, _ = modelling.load_model(settings, D, "card_transaction")
+    out = modelling.preview(settings, D, spec.model_dump(exclude_none=True), limit=1)
+    stamp = next(c["name"] for c in out["columns"] if "TIMESTAMP" in c["type"].upper())
+    # an example that cannot match, so it fails and keeps the output rows as samples
+    request_delivery.add_examples(settings, D, "card_transaction", [
+        {"name": "never_matches", "covers": [],
+         "inputs": {"txn": [{"transaction_id": 1, "transaction_type": "sale", "amount": "2.00",
+                             stamp: "2026-12-01T10:00:00"}]},
+         "expect": [{"transaction_id": 999}]}])
+    failing = modelling.run_example(settings, modelling.load_model(settings, D, "card_transaction")[0],
+                                    modelling.load_model(settings, D, "card_transaction")[0].tests.examples[-1])
+    actual = next(x["actual"] for x in failing["samples"] if "actual" in x)
+    assert failing["status"] == "failed" and actual[stamp]
+    json.dumps(failing)  # the samples are JSON values (ISO strings), not datetime objects
+    req = cr.send_back(settings, D, req["id"], "Keep refunds negative.", "steward")
+    assert req["stage"] == "build"
+    req = cr.rerun_verify(settings, D, req["id"]) if req["stage"] == "verify" else cr.accept(settings, D, req["id"], "engineer")
+    assert req["stage"] == "verify"
+
+
+def test_saving_a_request_turns_dates_and_decimals_into_text(settings):
+    """Saving is the last guard: a date, time or decimal that reaches a request (a check result, a build report)
+    is written as text instead of failing the whole action."""
+    import json
+    from datetime import date, datetime, timezone
+    from decimal import Decimal
+    req = cr.create_request(settings, D, "Daily totals per merchant.", "engineer")
+    req["extra_values"] = {"when": datetime(2026, 12, 1, 10, 0, tzinfo=timezone.utc), "day": date(2026, 12, 1),
+                           "amount": Decimal("2.50")}
+    cr._save(settings, req)
+    saved = json.loads((cr._dir(settings, D, req["id"]) / "request.json").read_text(encoding="utf-8"))
+    assert saved["extra_values"] == {"when": "2026-12-01T10:00:00+00:00", "day": "2026-12-01", "amount": "2.50"}
+
+
 BLANK_LINE = {"id": "A9", "text": "Transactions without a card token still appear, with a blank token", "how": "person",
               "check": "look at the output"}
 

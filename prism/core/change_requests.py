@@ -18,7 +18,8 @@ import json
 import re
 import shutil
 import threading
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, time as clock
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -67,13 +68,24 @@ def _load(settings: Settings, domain: str, req_id: str) -> dict[str, Any]:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def _json_default(value: Any) -> Any:
+    """Last guard for values a build or check result may carry: dates and times as ISO text, decimals as text."""
+    if isinstance(value, (datetime, date, clock)):
+        return value.isoformat()
+    if isinstance(value, Decimal):
+        return str(value)
+    if isinstance(value, (bytes, bytearray)):
+        return value.hex()
+    raise TypeError(f"Object of type {type(value).__name__} is not JSON serializable")
+
+
 def _save(settings: Settings, req: dict[str, Any]) -> None:
     req["updated"] = _now()
     folder = _dir(settings, req["domain"], req["id"])
     folder.mkdir(parents=True, exist_ok=True)
     tmp = folder / "request.json.tmp"
-    tmp.write_text(json.dumps({k: v for k, v in req.items() if k != "current"}, indent=1), encoding="utf-8",
-                   newline="\n")
+    tmp.write_text(json.dumps({k: v for k, v in req.items() if k != "current"}, indent=1, default=_json_default),
+                   encoding="utf-8", newline="\n")
     tmp.replace(folder / "request.json")
 
 
