@@ -50,6 +50,9 @@ REQ-1 had been accepted at Spec before this slice, so it sat at Plan with no pla
 | A20 | PASS | the "Working…" panel showed in the bottom-right corner while the rebuild ran; after the stage changed the page was at the top (scrollY 0) |
 | A21 | PASS | after the rebuild Verify showed A3 "confirmed before the rebuild; the line has not changed", A1 and A2 ran again; pytest checks the example tests are kept |
 | A22 | PASS | REQ-5 Timeline table: 20 of 33 rows with Show 13 more; Vitest walks Show more, Show all and Show fewer |
+| A23 | PASS | REQ-5 in Review as its author: Approve and publish showed the refusal under the actions (y 529 of 900) with the App logs link; Dismiss cleared it (screenshot 29); Vitest covers the same |
+| A24 | PASS | Request changes with a note: 11 of 11 buttons in the request were off while the rebuild ran; Vitest checks every button in the request |
+| A25 | PASS | "Working…" bottom edge at 661, Timeline top at 736 (screenshot 30) |
 
 Open domain repo pull request was pressed on the live request and refused plainly because the domain links no repository; opening a real pull request was NOT OBSERVED. A real LLM drafting the plan, the model or the review was NOT OBSERVED.
 

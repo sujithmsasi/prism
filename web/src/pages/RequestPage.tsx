@@ -22,6 +22,7 @@ import {
   Undo2,
   Upload,
   UserRound,
+  X,
 } from "lucide-react";
 import { Markdown } from "@/components/Markdown";
 import { Callout, ErrorState, Meta, Mono, PageHeader, PageSkeleton } from "@/components/page";
@@ -1013,6 +1014,32 @@ function StageActions({ req, run, busy }: { req: ChangeRequest; run: Run; busy: 
   );
 }
 
+/**
+ * What the agent is doing, or what went wrong, shown where the person acts: it sits under the stage actions and
+ * sticks to the bottom of the screen while the request's cards are in view, so it never covers the Timeline.
+ */
+function StatusBar({ busy, error, stage, onDismiss }: { busy: boolean; error: unknown; stage: RequestStage; onDismiss: () => void }) {
+  if (!busy && !error) return null;
+  return (
+    <div className="sticky bottom-3 z-30 rounded-lg bg-card shadow-lg">
+      {busy ? (
+        <div role="status" aria-label="Agent working">
+          <Callout tone="info" icon={<Sparkles className="animate-pulse" />} title="Working…">
+            {BUSY_TEXT[stage] ?? "The agent reads everything in the request and updates the files."} The actions come back when it finishes.
+          </Callout>
+        </div>
+      ) : (
+        <div className="relative [&>div]:pr-12" aria-label="Request error">
+          <ErrorState error={error} stripStatus />
+          <Button size="sm" variant="ghost" className="absolute right-2 top-1.5" onClick={onDismiss} aria-label="Dismiss the error">
+            <X />
+          </Button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 const BUSY_TEXT: Partial<Record<RequestStage, string>> = {
   build: "The agent builds the model on the local engine and runs its tests. This can take a minute; the page moves to the result.",
   verify: "The agent runs the checks, or rebuilds with your changes. This can take a minute; the page moves to the result.",
@@ -1124,15 +1151,8 @@ export function RequestPage({ domain, id }: { domain: string; id: string }) {
         }
       />
       <StageBar req={req} />
-      <ErrorState error={error} stripStatus />
-      {busy && (
-        // Fixed to the corner of the screen, so it shows wherever the button that started the work sits.
-        <div role="status" aria-label="Agent working" className="fixed bottom-4 right-4 z-50 w-80 max-w-[calc(100vw-2rem)] shadow-lg">
-          <Callout tone="info" icon={<Sparkles className="animate-pulse" />} title="Working…">
-            {BUSY_TEXT[req.stage] ?? "The agent reads everything in the request and updates the files."}
-          </Callout>
-        </div>
-      )}
+      {/* While the agent works every control in the request is off, so a second action cannot start on a stale page. */}
+      <fieldset disabled={busy} aria-busy={busy} aria-label="Request actions" className="m-0 min-w-0 space-y-5 border-0 p-0">
       {files.length > 1 && (
         <div className="flex gap-1" role="tablist" aria-label="Files">
           {files.map((f) => (
@@ -1150,11 +1170,13 @@ export function RequestPage({ domain, id }: { domain: string; id: string }) {
           {req.verify && ["review", "live"].includes(req.stage) && <VerifyCard req={req} run={run} busy={busy} />}
           {req.flags.length > 0 && <FlagList req={req} run={run} busy={busy} />}
           <StageActions req={req} run={run} busy={busy} />
+          <StatusBar busy={busy} error={error} stage={req.stage} onDismiss={() => setError(null)} />
         </div>
         <div className="min-w-0">
           <AgentPanel req={req} run={run} busy={busy} />
         </div>
       </div>
+      </fieldset>
       <Timeline events={req.timeline} />
     </div>
   );
