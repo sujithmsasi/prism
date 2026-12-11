@@ -775,6 +775,13 @@ Revisit if: requests (intent to evidence) replace the Describe box as the way a 
 Why: a grid with no column template, or a bare `1fr` track, is at least as wide as its widest content; a 116-column step preview made the model Steps tab, its form fields and the preview several thousand pixels wide in both page widths (D126), and the object Spec tab spilled below 1536px the same way.
 Revisit if: a page needs a grid track sized to its content on purpose (use `auto` or `max-content` there explicitly).
 
+## D137. Light theme: tinted page, bordered cards, one navy and steel-teal palette, navy sidebar
+- The light theme puts white cards with a visible border and a soft shadow (`shadow-card`) on a cool tinted page. Text is navy, the primary accent is steel-teal, and the sidebar is navy in both themes: `.sidebar-scope` gives the shared tokens sidebar values, so nav items, the domain picker and the environment box follow without their own colours. The active nav item has a teal inset rule; the header bar is white (`--header`).
+- Status tones (success, warning, danger, info) keep a soft fill and gain a matching border on badges. Table headers get their own tint and text token (`--table-head`, `--table-head-foreground`), and the first and last cells are padded like the card header, so a table's edge lines up with its card's title. KPI tiles (`StatCard`) carry a coloured top rule, a soft wash, a tinted icon chip and a coloured value per tone.
+- Dark mode uses the same hues on a navy-black page, with a calmer primary and lower-chroma soft fills. A test (`web/src/theme.test.ts`) keeps the two token sets in step, text pairs at WCAG AA contrast and light borders visible.
+Why: near-white cards on a near-white page with faint borders gave no separation between panels, and a saturated blue accent clashed with the status colours; a tinted page, real borders and one cool palette give panels clear edges and make status colour the only loud colour on the page.
+Revisit if: the organisation's design system supplies its own tokens (replace the values in `index.css`; component classes stay).
+
 ## Open
 - Where Spark runs: locally in-process (D64); Glue or EMR Serverless for AWS (D47). CLAUDE.md's engine line still names SDP; D63 and D64 chose our own runner on MERGE
 - LLM provider: config chooses (D29); `anthropic` with an API key, `bedrock` where only Bedrock is reachable

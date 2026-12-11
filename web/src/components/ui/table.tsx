@@ -18,12 +18,12 @@ export const TableRow = ({ className, ...props }: React.HTMLAttributes<HTMLTable
 export const TableHead = ({ className, ...props }: React.ThHTMLAttributes<HTMLTableCellElement>) => (
   <th
     className={cn(
-      "h-9 px-3 text-left align-middle text-[11px] font-semibold uppercase tracking-wide text-table-head-foreground whitespace-nowrap",
+      "h-9 px-3 first:pl-5 last:pr-5 text-left align-middle text-[11px] font-semibold uppercase tracking-wide text-table-head-foreground whitespace-nowrap",
       className,
     )}
     {...props}
   />
 );
 export const TableCell = ({ className, ...props }: React.TdHTMLAttributes<HTMLTableCellElement>) => (
-  <td className={cn("px-3 py-2.5 align-middle", className)} {...props} />
+  <td className={cn("px-3 py-2.5 align-middle first:pl-5 last:pr-5", className)} {...props} />
 );

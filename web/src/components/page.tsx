@@ -72,10 +72,10 @@ export function StatCard({
 
 /** KPI tile colours (D137): a top rule, a soft wash under it, a tinted icon chip and a coloured value per tone. */
 const STAT_TONES = {
-  info: { top: "border-t-primary/70", wash: "from-info-soft", chip: "bg-info-soft text-primary", value: "text-foreground" },
-  good: { top: "border-t-success/70", wash: "from-success-soft", chip: "bg-success-soft text-success", value: "text-success" },
-  bad: { top: "border-t-danger/70", wash: "from-danger-soft", chip: "bg-danger-soft text-danger", value: "text-danger" },
-  warn: { top: "border-t-warning/70", wash: "from-warning-soft", chip: "bg-warning-soft text-warning", value: "text-warning" },
+  info: { top: "border-t-primary/70", wash: "from-info-soft/70 dark:from-info-soft/40", chip: "bg-info-soft text-primary", value: "text-foreground" },
+  good: { top: "border-t-success/70", wash: "from-success-soft/70 dark:from-success-soft/40", chip: "bg-success-soft text-success", value: "text-success" },
+  bad: { top: "border-t-danger/70", wash: "from-danger-soft/70 dark:from-danger-soft/40", chip: "bg-danger-soft text-danger", value: "text-danger" },
+  warn: { top: "border-t-warning/70", wash: "from-warning-soft/70 dark:from-warning-soft/40", chip: "bg-warning-soft text-warning", value: "text-warning" },
 } as const;
 
 export function EmptyState({ title, children, icon }: { title: string; children?: ReactNode; icon?: ReactNode }) {
