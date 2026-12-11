@@ -668,7 +668,7 @@ function CheckRow({ req, r, run, busy }: { req: ChangeRequest; r: CheckResult; r
       )}
       {open && waiting && !busy && (
         <div className="text-xs font-medium text-warning">
-          Waiting for you: check it yourself and press It holds or It fails, or let the agent suggest a check it can run.
+          Waiting for you. Check it yourself and press It holds or It fails. Or let the agent suggest a check.
         </div>
       )}
       {failed && req.stage === "verify" && (
@@ -886,7 +886,7 @@ function VerifyCard({ req, run, busy }: { req: ChangeRequest; run: Run; busy: bo
           <div className="flex flex-wrap gap-2">
             {waiting.length > 0 && (
               <Button size="sm" disabled={busy} onClick={() => run(() => requestsApi.writeExamples(req.domain, req.id))}
-                title="The agent writes a few input rows and the output they must give for each waiting line; core runs them on the model">
+                title="For each waiting line, the agent writes a few input rows and the output they must give. PRISM runs them on the model.">
                 <Sparkles /> Write example tests
               </Button>
             )}
