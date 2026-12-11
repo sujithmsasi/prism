@@ -540,10 +540,10 @@ def get_session(settings: Settings):
                                        "AbstractMethodError", "IncompatibleClassChangeError")):
                 first = next((ln.strip(" :") for ln in text.splitlines() if "Error" in ln or "Exception" in ln), "")
                 raise SparkUnavailable(
-                    f"Spark could not load the Iceberg runtime ({source}) into Spark {spark_runtime()['version']}: "
-                    f"the jar is built for another Spark or Scala version. Run: pip install "
-                    f'"pyspark=={pinned_pyspark()}", check that SPARK_HOME is not set, run '
-                    f"python -m prism engines, then restart PRISM. Java said: {first[:300]}") from exc
+                    f"Spark could not load the Iceberg runtime ({source}) into Spark {spark_runtime()['version']}. "
+                    f"The jar is built for another Spark or Scala version. To fix it, run pip install "
+                    f'"pyspark=={pinned_pyspark()}" and check that SPARK_HOME is not set. Then run '
+                    f"python -m prism engines and restart PRISM. Java said: {first[:300]}") from exc
             raise
         log(f"Spark {_session.version} ready in {time.time() - started:.0f}s; Iceberg catalog on "
             f"{spark_warehouse(settings)}")

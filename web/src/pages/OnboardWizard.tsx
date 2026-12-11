@@ -147,7 +147,7 @@ export function FileOnboarding({ domain, system: initialSystem = null }: { domai
       <PageHeader
         eyebrow={<>Onboard a source object · {domain}{initialSystem ? ` · ${initialSystem}` : ""}</>}
         title="Onboard a source object"
-        description="Upload a sample file. PRISM profiles it and drafts a spec with AI (or by rules); you review it in the spec editor, approve and publish, then run it."
+        description="Upload a sample file. PRISM reads it and writes a draft spec for you. Check the draft in the spec editor, approve and publish it, then run it."
       />
       <Stepper at={profile ? 2 : 1} />
       <ChangeType domain={domain} label="File based" system={initialSystem} />
@@ -260,7 +260,7 @@ export function FileOnboarding({ domain, system: initialSystem = null }: { domai
             <CardHeader>
               <div>
                 <CardTitle>3. Profile</CardTitle>
-                <CardDescription>Types are inferred with the same parser staging uses. The draft starts from these.</CardDescription>
+                <CardDescription>PRISM guessed each column's type (text, number, date) from the sample. The draft starts from these.</CardDescription>
               </div>
             </CardHeader>
             <Table>
@@ -429,7 +429,7 @@ export function SourceTypeStep({
         description={
           system
             ? `Pick how this object's data arrives. A method ${system} does not have yet is added to it with its own settings; files and database tables run end to end today.`
-            : "Pick how the data arrives. Files and database tables run end to end today; the other types are specified, reviewed and published now, and run when their engine support lands."
+            : "Pick how the data arrives. Files and database tables fully work today. You can set up, review and publish the other types now. They run once PRISM supports them."
         }
       />
       <Stepper at={0} />
@@ -530,7 +530,7 @@ export function JdbcOnboarding({ domain, system = null }: { domain: string; syst
         <PageHeader
           eyebrow={<>Onboard a source object · {domain} · {target.name}</>}
           title="Onboard database tables"
-          description="Database tables are imported from their source system: connect it (database type, server and sign-in), list its tables, pick the ones you want, and PRISM drafts a spec for each."
+          description="Connect to the database (type, server and sign-in) and list its tables. Pick the tables you want, and PRISM writes a draft spec for each one."
         />
         <Stepper at={1} />
         <ChangeType domain={domain} label="JDBC" system={system} />
@@ -561,7 +561,7 @@ export function JdbcOnboarding({ domain, system = null }: { domain: string; syst
       <PageHeader
         eyebrow={<>Onboard a source object · {domain}</>}
         title="Onboard database tables"
-        description="Database tables are imported from their source system: connect it (database type, server and sign-in), list its tables, pick the ones you want, and PRISM drafts a spec for each."
+        description="Connect to the database (type, server and sign-in) and list its tables. Pick the tables you want, and PRISM writes a draft spec for each one."
       />
       <Stepper at={1} />
       <ChangeType domain={domain} label="JDBC" system={system} />
@@ -600,7 +600,7 @@ export function JdbcOnboarding({ domain, system = null }: { domain: string; syst
 const CDC_HINT: Record<string, string> = {
   qlik: "header__change_oper (I, U, D) and header__change_seq are added as columns.",
   aws_dms:
-    "Op (I, U, D) goes first, then the timestamp column if the endpoint sets one, then your columns, then transact_seq ($AR_H_CHANGE_SEQ). Files without a header row are read in that order.",
+    "Column order: first Op (I insert, U update, D delete), then the time column if any. Then your columns, then transact_seq ($AR_H_CHANGE_SEQ). Files without a header row are read in this order.",
 };
 
 const splitList = (text: string) =>
@@ -792,38 +792,38 @@ export function ConnectorOnboarding({
       <PageHeader
         eyebrow={<>Onboard a source object · {domain}{initialSystem ? ` · ${initialSystem}` : ""}</>}
         title={`Onboard a ${label} source`}
-        description="Give the connection details and the columns. PRISM saves them in a draft spec that you review, approve and publish like any other."
+        description="Give the connection details and the columns. PRISM saves them in a draft spec. You review, approve and publish it like any other spec."
       />
       <Stepper at={1} />
       <ChangeType domain={domain} label={label} system={initialSystem} />
       <ErrorState error={error} />
       {type.connector === "salesforce" && option === "appflow" ? (
         <Callout tone="info" icon={<Plug />} title="PRISM generates the flow, then loads what it writes">
-          Publishing writes an Amazon AppFlow flow into the object's stack, next to its load: each finished flow run is loaded from landing as one batch.
-          Here, Run now writes simulated AppFlow output, so you can try the load before AWS is set up.
+          When you publish, PRISM adds an Amazon AppFlow flow next to the object's load. Each finished flow run is loaded as one batch. On your computer,
+          Run now makes sample AppFlow output. So you can try the load before AWS is set up.
         </Callout>
       ) : type.connector === "salesforce" && (option === "bulk_api" || option === "rest_api") ? (
         <Callout tone="info" icon={<Plug />} title="Run now pulls the records from the org">
-          Run now signs in with this system's Salesforce connection and reads the object with the {option === "bulk_api" ? "Bulk API 2.0" : "REST API"}: the whole
-          object the first time, then only records changed since the last pull, deletes included. Set up the connection on the source system's Connection and
-          objects tab, or import objects from there to have their columns drafted for you.
+          Run now signs in to Salesforce and reads the object with the {option === "bulk_api" ? "Bulk API 2.0" : "REST API"}. The first run reads every record.
+          Later runs read only records that changed since the last run, deletes included. Set up the connection on the source system's Connection and
+          objects tab. You can also import objects from there, and PRISM fills in their columns for you.
         </Callout>
       ) : type.connector === "salesforce" && option === "pubsub_api" ? (
         <Callout tone="info" icon={<Plug />} title="Run now listens to the change event channel">
-          Run now pulls the whole object once, then listens to its change event channel for a few minutes: edit records in Salesforce while it listens
-          and the changes load. Select the object in Salesforce Setup under Change Data Capture first. Listening needs the optional install
+          Run now reads the whole object once. Then it listens for changes for a few minutes. Edit records in Salesforce while it listens, and the
+          changes load. First, select the object in Salesforce Setup under Change Data Capture. Listening needs an extra install:
           <code className="mx-1">pip install -e ".[salesforce-pubsub]"</code>.
         </Callout>
       ) : type.runs ? (
         <Callout tone="info" icon={<Plug />} title="Runs from change files">
-          {connectorLabel(type.connector, type.cdc_tool)} change files dropped in the object's landing folder run like files: inserts, updates and
-          deletes apply to the SCD2 datalake in sequence order
-          {type.cdc_tool === "aws_dms" ? ", with the full-load files loaded first as inserts." : ", and before-images are skipped."}
+          {connectorLabel(type.connector, type.cdc_tool)} change files in the object's landing folder run like other files. Inserts, updates and
+          deletes apply to the datalake in order, and the datalake keeps every old version of a row
+          {type.cdc_tool === "aws_dms" ? ". The full-load files load first, as inserts." : ". The \"before\" copy of each updated row is skipped."}
         </Callout>
       ) : (
         <Callout tone="info" icon={<Plug />} title="Run not available yet">
-          {connectorLabel(type.connector, type.cdc_tool)} objects can be specified, reviewed and published in the prototype. Running them needs engine
-          support that is not built yet, so the object page will not offer Run now.
+          You can set up, review and publish {connectorLabel(type.connector, type.cdc_tool)} objects now. PRISM cannot run them yet, so the object
+          page will not show Run now.
         </Callout>
       )}
 
@@ -928,8 +928,8 @@ export function ConnectorOnboarding({
             {type.connector === "salesforce" && chosenMethod && !fromOrg && option === "appflow" && (
               <div className="md:col-span-2">
                 <Callout tone="info" icon={<Plug />} title={`Import from the org instead of typing the object`}>
-                  Save {chosen?.name}'s Salesforce connection once, then pick objects from the list: each one is drafted from its describe, with typed
-                  columns, key and watermark.{" "}
+                  Save {chosen?.name}'s Salesforce connection once, then pick objects from the list. PRISM fills in each one's columns, types and key
+                  for you.{" "}
                   <a href={href.system(domain, sys, "salesforce")} className="font-medium">
                     Open Connection and objects
                   </a>
@@ -991,7 +991,8 @@ export function ConnectorOnboarding({
             <div>
               <CardTitle>3. Columns from the org</CardTitle>
               <CardDescription>
-                The object's describe gives the typed columns, key <Mono>Id</Mono>, the <Mono>SystemModstamp</Mono> watermark and the delete mode it supports. Refine them in the spec editor.
+                Salesforce tells PRISM the object's columns and types. The key is <Mono>Id</Mono>, and <Mono>SystemModstamp</Mono> shows which records
+                changed. You can adjust them in the spec editor.
               </CardDescription>
             </div>
           </CardHeader>
@@ -1254,8 +1255,8 @@ function SalesforceObjectPicker({
           </NativeSelect>
           <span className="text-xs text-muted-foreground">
             {extract === "incremental"
-              ? "Changes are found by SystemModstamp, with a 10-minute overlap; deletes come through queryAll or an Id comparison."
-              : "Every run reads the whole object, and records missing from it are closed in the datalake."}
+              ? "PRISM finds changed records by SystemModstamp, looking 10 minutes back to be safe. Deleted records are found too."
+              : "Every run reads the whole object. Records that are no longer there are marked as ended in the datalake."}
           </span>
         </label>
       )}

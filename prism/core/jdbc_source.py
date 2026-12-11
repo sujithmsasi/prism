@@ -75,7 +75,7 @@ def connection_url(settings: Settings, system: SourceSystem) -> str | None:
 def _require_url(settings: Settings, system: SourceSystem) -> str:
     url = connection_url(settings, system)
     if not url:
-        raise SourceError(f"the connection for {system.name} is not set: add it on the source system's Connection "
+        raise SourceError(f"the connection for {system.name} is not set. Add it on the source system's Connection "
                           f"tab, or set {_ref(system)} in .env")
     if url == sample_url():
         ensure_sample(settings)

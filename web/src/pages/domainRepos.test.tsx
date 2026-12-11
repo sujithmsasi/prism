@@ -211,7 +211,7 @@ describe("Publish to domain repo", () => {
     expect(await screen.findByText(preview.branch)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /Open pull request/ }));
     expect(await screen.findByText(/GitHub refused to write to example-org\/fin-aws/)).toBeTruthy();
-    const link = screen.getByText(/Request r123/).closest("a") as HTMLAnchorElement;
+    const link = screen.getByText(/request r123/).closest("a") as HTMLAnchorElement;
     expect(link.getAttribute("href")).toBe("#/logs?request=r123");
   });
 

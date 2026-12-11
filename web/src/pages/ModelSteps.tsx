@@ -194,15 +194,15 @@ function StepForm({ spec, index, step, onChange }: { spec: ModelSpec; index: num
 
       {step.type === "join" && (
         <div className="space-y-3">
-          <Field label="Primary (sets the grain)"><SourceSelect value={step.primary ?? ""} sources={sources} onChange={(v) => set({ primary: v })} label="Primary" /></Field>
+          <Field label="Primary (one output row per row of this input)"><SourceSelect value={step.primary ?? ""} sources={sources} onChange={(v) => set({ primary: v })} label="Primary" /></Field>
           {(step.joins ?? []).map((j, ji) => {
             const setJoin = (patch: Partial<typeof j>) => set({ joins: (step.joins ?? []).map((x, k) => (k === ji ? { ...x, ...patch } : x)) });
             return (
               <div key={ji} className="space-y-2 rounded-lg border p-3">
                 <div className="flex flex-wrap items-center gap-2">
                   <NativeSelect value={j.how} onChange={(e) => setJoin({ how: e.target.value as "left" | "inner" })} className="h-8 w-32" aria-label="Join type">
-                    <option value="left">LEFT JOIN</option>
-                    <option value="inner">INNER JOIN</option>
+                    <option value="left">Keep all rows, even with no match (left join)</option>
+                    <option value="inner">Keep only matching rows (inner join)</option>
                   </NativeSelect>
                   <div className="w-56"><SourceSelect value={j.input} sources={sources} onChange={(v) => setJoin({ input: v })} label="Joined step or input" /></div>
                   <Button size="icon" variant="ghost" className="ml-auto" onClick={() => set({ joins: (step.joins ?? []).filter((_, k) => k !== ji) })} aria-label="Remove join"><Trash2 /></Button>
@@ -309,7 +309,7 @@ function StepForm({ spec, index, step, onChange }: { spec: ModelSpec; index: num
       <details className="rounded-md border px-3 py-2 text-sm">
         <summary className="cursor-pointer text-muted-foreground">Run options</summary>
         <div className="mt-3 grid gap-3 md:grid-cols-3">
-          <Field label="Run only when (optional)" hint="SQL condition over parameters, e.g. :is_month_end. When false the step is empty.">
+          <Field label="Run only when (optional)" hint="A SQL condition on the run settings, for example :is_month_end. When it is false, the step gives no rows.">
             <Input value={step.when ?? ""} onChange={(e) => set({ when: e.target.value || null })} aria-label="Run only when" className="font-mono text-xs" />
           </Field>
           <Field label="Compute" hint="Athena steps run first in AWS and write scratch tables (D103); locally every step runs on the chosen engine.">
@@ -442,7 +442,7 @@ function StepPreviewPanel({ name, preview, stale, onVerify, verifying }: { name:
           <FlaskConical /> {verifying ? "Running…" : "Preview steps"}
         </Button>
       </div>
-      {!preview && <p className="text-xs text-muted-foreground">Preview runs every step on the inputs' data (synthetic where an input has none) and shows rows and a sample per step.</p>}
+      {!preview && <p className="text-xs text-muted-foreground">Preview runs every step on the input data, or on made-up rows where there is none. It shows the row count and some rows for each step.</p>}
       {preview && !preview.ok && <p className="text-sm text-danger">{preview.error ?? "The model has errors; see Verify."}</p>}
       {stale && preview?.ok && <p className="text-xs text-muted-foreground">This step is not in the last preview. Preview again.</p>}
       {st?.error && <p className="text-sm text-danger">{st.error}</p>}

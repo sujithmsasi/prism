@@ -151,7 +151,7 @@ def test_kafka_and_salesforce_objects(settings):
 
 
 def test_draft_refusals(settings):
-    with pytest.raises(source_types.SourceTypeError, match="sample file or by importing"):
+    with pytest.raises(source_types.SourceTypeError, match="sample file or from importing"):
         source_types.draft_object(settings, D, "adyen", "x_obj", {}, columns=["a"])
     with pytest.raises(source_types.SourceTypeError, match="columns"):
         source_types.draft_object(settings, D, "fin", "x_obj", {}, columns=[])

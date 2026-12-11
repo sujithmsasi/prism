@@ -224,8 +224,8 @@ def draft_object(settings: Settings, domain: str, system: str, obj: str, source:
     if connector is None:
         options = [c for c in sys.connectors if c not in ("file_csv", "jdbc")]
         if not options:
-            raise SourceTypeError(f"{system!r} has no CDC, Kafka or Salesforce method: add one to the system first; "
-                                  "file and jdbc objects are onboarded from a sample file or by importing tables")
+            raise SourceTypeError(f"{system!r} has no CDC, Kafka or Salesforce method. Add one to the system first. "
+                                  "File and jdbc objects come from a sample file or from importing tables")
         if len(options) != 1:
             raise SourceTypeError(f"say which method of {system!r} the object uses (source.connector)")
         connector = options[0]

@@ -145,7 +145,7 @@ export function methodOnlyName(name: string): boolean {
   return parts.length > 0 && parts.every((p) => METHOD_WORDS.has(p));
 }
 
-export const METHOD_NAME_HINT = "Name the business system (for example erp_core), not how it is ingested; pick the method separately";
+export const METHOD_NAME_HINT = "Name the business system (for example erp_core), not how its data arrives. Pick the method separately";
 
 /** Client-side checks for the domain form, so mistakes show before the server preview. */
 export function domainFormErrors(d: NewDomain): Record<string, string> {

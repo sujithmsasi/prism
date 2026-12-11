@@ -20,7 +20,7 @@ export function RunGroupsPage({ domain }: { domain: string }) {
       <PageHeader
         eyebrow="Run groups"
         title="Run groups"
-        description="Club small objects into one execution: one Glue job run in AWS instead of one per object, so the per-run minimum and start-up time are paid once. Every member keeps its own run, counts, checks and log."
+        description="Run small objects together as one Glue job in AWS, not one job per object. You pay the minimum charge and start-up time once. Every member keeps its own run, counts, checks and log."
         actions={
           <Button asChild>
             <a href={href.editRunGroup(domain, "new")} className="hover:no-underline">

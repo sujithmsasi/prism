@@ -27,6 +27,7 @@ STANDARD_SKILLS = [
     "data-standards",
     "engines-and-providers",
     "tests-and-verify",
+    "plain-language",
 ]
 STAGE_SKILLS = ["comprehend", "intent", "spec"]
 

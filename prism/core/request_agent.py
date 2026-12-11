@@ -38,7 +38,7 @@ SENSITIVE = re.compile(r"(^|_)(pan|iban|email|phone|ssn|dob|birth|card_number|ac
 TOPICS: dict[str, dict[str, Any]] = {
     "grain": {"answered": re.compile(r"\b(one row|per [a-z]+|grain)\b", re.I),
               "text": "What is one row of the table?",
-              "why": "The grain decides the key and the uniqueness test."},
+              "why": "This decides which columns identify a row, and the test that no row repeats."},
     "timing": {"answered": re.compile(r"\b(daily|hourly|weekly|every|by \d{1,2}(:\d\d)?|morning|real.?time|"
                                       r"on arrival|end of day)\b", re.I),
                "text": "How fresh must it be?",
@@ -50,8 +50,8 @@ TOPICS: dict[str, dict[str, Any]] = {
                  "options": ["Finance reporting dashboard", "A reconciliation check", "Another model reads it"]},
     "history": {"answered": re.compile(r"\b(history|historic\w*|scd2|latest|current|as of|over time)\b", re.I),
                 "text": "Keep history of changes, or only the current state?",
-                "why": "History changes the table shape (SCD2 columns) and the storage cost.",
-                "options": ["Current state only", "Full history of changes (SCD2)"]},
+                "why": "Keeping history adds date columns to the table and uses more storage.",
+                "options": ["Current state only", "Full history: keep every old version (SCD2)"]},
 }
 GRAIN_OPTIONS = {
     "mart": ["One row per merchant per day", "One row per merchant per month", "One row per transaction"],
@@ -315,7 +315,7 @@ def _assumptions(analysis: dict[str, Any]) -> list[str]:
         named = ", ".join(f"{i['ref']} (matched {', '.join(i['matched'][:3])})" for i in analysis["inputs"])
         out.append(f"Starts from {named}.")
     out.append(f"It is a {analysis['layer']} table named {analysis['model_name']}.")
-    for topic, label in (("grain", "Grain"), ("timing", "Freshness")):
+    for topic, label in (("grain", "Rows"), ("timing", "Freshness")):
         if topic in analysis["answers"]:
             out.append(f"{label}: {analysis['answers'][topic]}.")
     if analysis["sensitive"]:
@@ -451,7 +451,7 @@ def flags(settings: Settings, req: dict[str, Any]) -> list[dict[str, Any]]:
                             "Confirm they are masked or left out."})
     if "grain" not in analysis["answers"]:
         out.append({"kind": "no_grain", "severity": "medium",
-                    "text": "Nobody chose the grain, so the key is the agent's guess."})
+                    "text": "Nobody said what one row of the table is, so the agent guessed the key."})
     open_q = [q["text"] for q in req.get("questions", []) if not q.get("answer")]
     if open_q:
         out.append({"kind": "open_questions", "severity": "medium",
@@ -466,10 +466,10 @@ def rules_spec(settings: Settings, req: dict[str, Any], note: str | None = None)
     answers = analysis["answers"]
     layer = req.get("layer") or analysis["layer"]
     skill = model_agent.get_skill(LAYER_SKILL[layer])
-    grain = answers.get("grain") or "Grain to confirm (see flags)"
+    grain = answers.get("grain") or "Still to confirm what one row is (see flags)"
     named = ", ".join(f"{i['ref']} ({i['system']}, data: {i['data']})" for i in chosen) or "to name"
     design = [f"- Inputs: {named}.",
-              f"- Grain and key: {grain}. The key is exactly the grain's columns.",
+              f"- Rows and key: {grain}. The key is the columns that tell one row from another.",
               f"- Build: the agent drafts the SQL on the Models page with the {skill['name']} skill; a person "
               "reviews it as Visual, SQL or Steps.",
               f"- Output: the {layer} table `{req.get('model_name') or analysis['model_name']}` with audit columns."]

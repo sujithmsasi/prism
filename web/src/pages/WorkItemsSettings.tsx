@@ -132,7 +132,7 @@ export function WorkItemsSettingsPage() {
       <PageHeader
         eyebrow="Settings"
         title="Jira and Confluence"
-        description="Where requests read stories and pages. PRISM's agent is a client of your organisation's Jira and Confluence MCP servers and uses only their read tools; it never writes to Jira or Confluence."
+        description="Where requests read stories and pages. PRISM's agent connects to your organisation's Jira and Confluence MCP servers. It only reads; it never writes to Jira or Confluence."
       />
       <Callout tone="info" icon={<Ticket />} title="The mock server is on until a server URL and sign-in are set.">
         It answers with synthetic stories (FIN-101 to FIN-103) and two Confluence pages, so requests can be tried end to end. Tokens are never stored

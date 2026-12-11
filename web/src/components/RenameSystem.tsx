@@ -78,8 +78,8 @@ export function RenameSystem({
         </p>
         {check?.seeded && (
           <p>
-            This system comes from the repo (specs/). The new name applies to this workspace only: the repo files are
-            not changed, and Reset local data brings the repo name back.
+            This system comes from the repo (specs/). The new name applies to this workspace only. The repo files do not
+            change, and Reset local data brings the repo name back.
           </p>
         )}
         <Input

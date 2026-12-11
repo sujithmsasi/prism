@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { AlertCircle, Inbox } from "lucide-react";
 import { requestIdOf } from "@/api";
+import { plainError } from "@/format";
 import { cn } from "@/lib/utils";
 import { href } from "@/router";
 import { Card } from "@/components/ui/card";
@@ -78,19 +79,22 @@ export function EmptyState({ title, children, icon }: { title: string; children?
   );
 }
 
-/** An error message; an API error also links to its request's lines on the App logs page (D89). */
-export function ErrorState({ error, stripStatus = false }: { error: unknown; stripStatus?: boolean }) {
+/**
+ * An error message in plain words (D142); an API error also links to its request's lines on the App logs page (D89).
+ * The "500:" status prefix is always dropped, so `stripStatus` is kept only for older callers.
+ */
+export function ErrorState({ error }: { error: unknown; stripStatus?: boolean }) {
   if (!error) return null;
-  const text = error instanceof Error ? error.message : String(error);
+  const text = plainError(error);
   const rid = requestIdOf(error);
   return (
     <div role="alert" className="flex items-start gap-3 rounded-lg border border-danger/30 bg-danger-soft px-4 py-3 text-sm text-danger">
       <AlertCircle className="mt-0.5 size-4 shrink-0" />
       <span className="min-w-0 flex-1">
-        {stripStatus ? text.replace(/^\d+: /, "") : text}
+        {text}
         {rid && (
           <a href={href.logs({ request: rid })} className="ml-2 whitespace-nowrap text-xs text-danger underline underline-offset-2">
-            Request {rid} · view in App logs
+            Details in App logs (request {rid})
           </a>
         )}
       </span>

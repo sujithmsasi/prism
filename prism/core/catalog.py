@@ -563,9 +563,9 @@ def start_draft(settings: Settings, domain: str, obj: str, source_event: str | N
         if event is not None and not event.get("added"):  # nothing to add: never open an empty draft (D106)
             raise lifecycle.LifecycleError(
                 f"{event.get('file')} has no new columns, only missing ones "
-                f"({', '.join(event.get('missing') or [])}), so there is nothing to add to the spec. Use Load "
-                "with blanks or Dismiss on the Schema changes tab, or edit the spec if it should stop expecting "
-                "those columns.")
+                f"({', '.join(event.get('missing') or [])}), so there is nothing to add to the spec. Press Load "
+                "with blanks or Dismiss on the Schema changes tab. Or edit the spec if those columns are gone for "
+                "good.")
     if existing and source_event and _untouched(existing) and existing.get("source_event") != source_event:
         # The editor was opened and left without edits; reviewing a schema change replaces that draft.
         lifecycle.discard_draft(settings, existing["id"])

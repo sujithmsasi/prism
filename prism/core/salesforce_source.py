@@ -136,7 +136,7 @@ def saved_credentials(settings: Settings, system: SourceSystem) -> Credentials |
 def _require(settings: Settings, system: SourceSystem) -> Credentials:
     creds = saved_credentials(settings, system)
     if creds is None:
-        raise SalesforceSourceError(f"the connection for {system.name} is not set: add it on the source system's "
+        raise SalesforceSourceError(f"the connection for {system.name} is not set. Add it on the source system's "
                                     f"Connection and objects tab, or set {_ref(system)} in .env")
     return creds
 
@@ -383,7 +383,7 @@ def start_sign_in(settings: Settings, domain: str, system: str, instance_url: st
     if not client_id and instance_url != DEMO_HOST:
         raise SalesforceSourceError(
             "No consumer key for Sign in with Salesforce. A Salesforce admin creates one external client app for "
-            "PRISM in the org; put its consumer key in config.yaml under salesforce.oauth.client_id, or enter it "
+            "PRISM in the org. Put its consumer key in config.yaml under salesforce.oauth.client_id, or enter it "
             "under Advanced on this form.")
     client_id = client_id or "demo-consumer-key"
     callback = redirect_uri(settings, base_url)

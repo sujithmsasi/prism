@@ -57,7 +57,7 @@ export function DomainReposPage() {
       <PageHeader
         eyebrow="Settings"
         title="Domain repositories"
-        description="Each domain owns GitHub repositories with its AWS assets. Publish to domain repo opens a pull request there with the spec, a job config pinned to a LUMEN release and a CloudFormation template; the repository deploys it after merge. Link repositories on the domain itself with Edit domain."
+        description="Each domain owns GitHub repositories with its AWS assets. Publish to domain repo opens a pull request there. It carries the spec, a job config tied to a LUMEN release, and a CloudFormation template. The repository deploys it after merge. Link repositories on the domain itself with Edit domain."
       />
       {!v.editable && (
         <Callout tone="info" icon={<Lock />} title="Read-only here">
@@ -75,8 +75,8 @@ export function DomainReposPage() {
               {v.token.set ? <Badge tone="good">Token set</Badge> : <Badge tone="warn">No token</Badge>}
             </CardTitle>
             <CardDescription>
-              A fine-grained token with Contents and Pull requests (read and write) on the domain repositories, plus Workflows to add
-              the deploy workflow. Stored in .env as <Mono className="text-xs">{v.token.env_var}</Mono> and never shown again. API:{" "}
+              A fine-grained token with Contents and Pull requests (read and write) on the domain repositories. Add Workflows too, to
+              add the deploy workflow. Stored in .env as <Mono className="text-xs">{v.token.env_var}</Mono> and never shown again. API:{" "}
               <Mono className="text-xs">{v.api_url}</Mono>
             </CardDescription>
           </div>

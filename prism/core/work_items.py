@@ -113,7 +113,7 @@ def _validate(service: str, values: dict[str, Any]) -> dict[str, Any]:
     if cfg["token_env"] in ("", None):
         cfg["token_env"] = None
     elif not ENV_NAME.match(str(cfg["token_env"])):
-        raise WorkItemsError(f"{service}: the token variable must be an environment variable name, e.g. JIRA_MCP_TOKEN")
+        raise WorkItemsError(f"{service}: the token variable must be an environment variable name, for example JIRA_MCP_TOKEN")
     if cfg["mode"] == "mcp" and not cfg["server_url"]:
         raise WorkItemsError(f"{service}: an MCP server URL is needed when the mode is MCP server")
     if cfg["mode"] == "mcp" and cfg["auth"] == "token" and not cfg["token_env"]:

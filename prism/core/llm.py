@@ -14,6 +14,7 @@ from typing import Any
 import yaml
 
 from prism.core.config import Settings
+from prism.core.plain_language import with_writing_rules
 
 DEFAULT_MODELS = {"anthropic": "claude-opus-5-5", "bedrock": "anthropic.claude-opus-5-5"}
 PROVIDERS = set(DEFAULT_MODELS)
@@ -219,6 +220,8 @@ def _create(llm: LLMSettings, **params: Any):
         raise LLMUnavailable(check["reason"])
     import anthropic
 
+    if "system" in params:  # every agent writes in the same plain English as the screens (D142)
+        params["system"] = with_writing_rules(params["system"])
     try:
         return _client(llm).messages.create(model=llm.model_id, output_config={"effort": llm.effort}, **params)
     except (anthropic.AuthenticationError, anthropic.PermissionDeniedError) as exc:

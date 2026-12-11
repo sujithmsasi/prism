@@ -282,7 +282,7 @@ function AttachRow({ req, run }: { req: ChangeRequest; run: (fn: () => Promise<C
             <Input
               value={value}
               onChange={(e) => setValue(e.target.value)}
-              placeholder={mode === "jira" ? "Jira key, e.g. FIN-101" : "Confluence page id or title, e.g. CONF-2001"}
+              placeholder={mode === "jira" ? "Jira key, for example FIN-101" : "Confluence page id or title, for example CONF-2001"}
               aria-label={mode === "jira" ? "Jira key" : "Confluence page"}
             />
           )}
@@ -334,7 +334,7 @@ function AgentPanel({ req, run, busy }: { req: ChangeRequest; run: (fn: () => Pr
                 {open.length} question{open.length === 1 ? "" : "s"} left open when the intent was accepted
               </summary>
               <p className="mt-1 text-xs text-muted-foreground">
-                The spec took a default for each and flagged it; those flag decisions stand. To change one now, send the request back with a note.
+                The agent picked an answer for each and raised a flag, and those decisions stand. To change one now, send the request back with a note.
               </p>
               <ul className="mt-1 list-disc space-y-0.5 pl-5">
                 {open.map((q) => <li key={q.id}>{q.text}</li>)}
@@ -429,7 +429,7 @@ function AgentPanel({ req, run, busy }: { req: ChangeRequest; run: (fn: () => Pr
   );
 }
 
-function NoteAction({ label, icon, placeholder, onSubmit }: { label: string; icon: ReactNode; placeholder: string; onSubmit: (note: string) => Promise<boolean> }) {
+function NoteAction({ label, icon, placeholder, help, onSubmit }: { label: string; icon: ReactNode; placeholder: string; help?: string; onSubmit: (note: string) => Promise<boolean> }) {
   const [open, setOpen] = useState(false);
   const [note, setNote] = useState("");
   if (!open) {
@@ -440,8 +440,8 @@ function NoteAction({ label, icon, placeholder, onSubmit }: { label: string; ico
     );
   }
   return (
-    <div className="flex w-full gap-2">
-      <Input value={note} onChange={(e) => setNote(e.target.value)} placeholder={placeholder} aria-label={label} autoFocus />
+    <div className="flex w-full flex-wrap gap-2">
+      <Input className="min-w-0 flex-1" value={note} onChange={(e) => setNote(e.target.value)} placeholder={placeholder} aria-label={label} autoFocus />
       <Button
         disabled={!note.trim()}
         onClick={async () => {
@@ -456,6 +456,7 @@ function NoteAction({ label, icon, placeholder, onSubmit }: { label: string; ico
       <Button variant="ghost" onClick={() => setOpen(false)}>
         Cancel
       </Button>
+      {help && <p className="basis-full text-xs text-muted-foreground">{help}</p>}
     </div>
   );
 }
@@ -499,15 +500,15 @@ function FlagList({ req, run, busy }: { req: ChangeRequest; run: Run; busy: bool
           <Flag className="size-4 text-warning" /> Flags for the reviewer
         </CardTitle>
         <CardDescription>
-          A flag is a choice the agent made, or a risk the rules found, that a person has to own before this file is accepted: data that is only
-          synthetic, card or personal columns, a question nobody answered, or a concern the agent named. For each one, <strong>keep the draft's
-          choice</strong> (recorded as your decision), <strong>ask for a change</strong>, or write your own decision. A reply like "ok" keeps the
-          draft as it is. Any decision can be undone until this stage is accepted.
+          A flag is something a person must decide before this file is accepted. It can be a choice the agent made, a risk such as card
+          numbers, or a question nobody answered. For each flag, <strong>keep the draft's choice</strong>,{" "}
+          <strong>ask for a change</strong>, or write your own decision. A reply like "ok" keeps the draft as it is. You can undo a decision
+          until this stage is accepted.
           {queues && (
             <>
               {" "}
-              Changes asked for here are <strong>queued</strong>: decide every flag first, then <strong>Send queued changes to Build</strong> sends all of
-              them in one rebuild.
+              Changes you ask for here wait in a <strong>queue</strong>. Decide every flag first. Then <strong>Send queued changes to Build</strong> makes
+              all of them in one rebuild.
             </>
           )}
         </CardDescription>
@@ -552,8 +553,8 @@ function FlagList({ req, run, busy }: { req: ChangeRequest; run: Run; busy: bool
                 </div>
                 {needsReason(f) && (
                   <div className="text-xs text-muted-foreground">
-                    A high finding is not kept with one click: to go on anyway, write why it is safe. The approver sees every override beside the
-                    approve button, and review.md records it.
+                    A serious finding needs a written reason. To go on anyway, write why it is safe. The approver sees your reason next to the
+                    approve button, and review.md keeps a copy.
                   </div>
                 )}
                 <div className="flex gap-2">
@@ -562,12 +563,12 @@ function FlagList({ req, run, busy }: { req: ChangeRequest; run: Run; busy: bool
                     onChange={(e) => setNotes({ ...notes, [f.id]: e.target.value })}
                     placeholder={
                       changing === f.id
-                        ? "What should change, e.g. use net amounts"
+                        ? "What should change? For example: use net amounts"
                         : f.kind === "target_mismatch"
-                          ? "Why this model is the right place, e.g. the totals feed this base model's reconciliation"
+                          ? "Why is this model the right place? For example: these totals feed this model's daily check"
                           : needsReason(f)
-                          ? "Why it is safe to go on anyway, e.g. pan_token is a vault token, not a card number"
-                          : "Or write your decision, e.g. masked in the model"
+                          ? "Why is it safe to go on? For example: pan_token is a safe token, not a card number"
+                          : "Or write your decision. For example: hide it in the model"
                     }
                     aria-label={changing === f.id ? `Change for ${f.id}` : `Decision for ${f.id}`}
                   />
@@ -958,7 +959,7 @@ function BuildCard({ req, run, busy }: { req: ChangeRequest; run: Run; busy: boo
           </div>
         }
       >
-        This build was made before the change report existed. The report compares the draft with the published model on the same inputs and runs every test from the plan.
+        This build is older than the change report. The report compares the new draft with the published model on the same data. It also runs every test from the plan.
       </Callout>
     );
   }
@@ -975,8 +976,8 @@ function BuildCard({ req, run, busy }: { req: ChangeRequest; run: Run; busy: boo
             <GitCompare className="size-4 text-primary" /> What this build changed
           </CardTitle>
           <CardDescription>
-            <Mono className="text-xs">{b.model}</Mono> {r.new ? "is a new model" : "draft compared with the published version"}, both built on the local engine from the same
-            inputs{r.inputs?.length ? ` (${r.inputs.map((i) => `${i.alias} ${i.rows} rows${i.source ? `, ${i.source}` : ""}`).join("; ")})` : ""}.
+            <Mono className="text-xs">{b.model}</Mono> {r.new ? "is a new model" : "draft compared with the published version"}. Both were built on this computer from the
+            same input data{r.inputs?.length ? ` (${r.inputs.map((i) => `${i.alias} ${i.rows} rows${i.source ? `, ${i.source}` : ""}`).join("; ")})` : ""}.
             {r.time ? ` Checked ${formatTime(r.time)}.` : ""}
           </CardDescription>
         </div>
@@ -993,7 +994,7 @@ function BuildCard({ req, run, busy }: { req: ChangeRequest; run: Run; busy: boo
           <div className="flex flex-wrap gap-2">
             <Stat label="Rows" value={r.before ? `${r.before.rows} before, ${r.after.rows} after` : `${r.after.rows} (new)`} />
             {rows?.compared && (
-              <Stat label="By key" value={`${rows.added} new · ${rows.removed} gone · ${rows.changed} changed · ${rows.unchanged} same`} hint="Rows matched on the model key" />
+              <Stat label="By key" value={`${rows.added} new · ${rows.removed} gone · ${rows.changed} changed · ${rows.unchanged} same`} hint="Rows matched on the model's key columns" />
             )}
             <Stat
               label="Columns"
@@ -1023,7 +1024,7 @@ function BuildCard({ req, run, busy }: { req: ChangeRequest; run: Run; busy: boo
           </div>
         )}
         <div className="space-y-1.5 text-sm">
-          <div className="font-medium">Impact</div>
+          <div className="font-medium">Who uses this model</div>
           {downstream.length === 0 ? (
             <div className="text-xs text-muted-foreground">No model or workflow in PRISM reads {b.model}.</div>
           ) : (
@@ -1034,7 +1035,7 @@ function BuildCard({ req, run, busy }: { req: ChangeRequest; run: Run; busy: boo
                   <Mono className="text-xs">{d.name}</Mono>
                   {d.uses_removed.length > 0 && <Badge tone="bad">uses removed {d.uses_removed.join(", ")}</Badge>}
                   {d.uses_changed.length > 0 && <Badge tone="warn">uses changed {d.uses_changed.join(", ")}</Badge>}
-                  {d.uses_removed.length === 0 && d.uses_changed.length === 0 && <span className="text-muted-foreground">names no removed or changed column</span>}
+                  {d.uses_removed.length === 0 && d.uses_changed.length === 0 && <span className="text-muted-foreground">does not use a removed or changed column</span>}
                 </li>
               ))}
             </ul>
@@ -1044,7 +1045,7 @@ function BuildCard({ req, run, busy }: { req: ChangeRequest; run: Run; busy: boo
         <div className="space-y-1.5 text-sm">
           <div className="font-medium">Tests for this build</div>
           <div className="text-xs text-muted-foreground">
-            Each test says which acceptance line it covers and when it runs. Model tests and rules run on every Run locally; request and SQL checks run here and in Verify.
+            Each test shows which check (A1, A2 and so on) it covers and when it runs. Model tests run on every Run locally. Request checks run here and in Verify.
           </div>
           <div className="overflow-x-auto rounded-md border">
             <table className="w-full text-xs" aria-label="Tests for this build">
@@ -1096,13 +1097,18 @@ function BuildCard({ req, run, busy }: { req: ChangeRequest; run: Run; busy: boo
   );
 }
 
+/** Help under the note box when a model goes back to Build: plain words are enough, the agent works out the change. */
+export const SEND_BACK_HELP =
+  "Write what is wrong as you would tell a colleague. For example: \"Payments without a card are missing. Please keep them.\" " +
+  "The agent works out the change and rebuilds. Lines you already confirmed stay confirmed.";
+
 const ACTIONS: Partial<Record<RequestStage, { accept: string; next: string; back: string; backHint: string }>> = {
-  intent_review: { accept: "Accept intent.md", next: "Accepting asks the agent to draft spec.md.", back: "Send back", backHint: "What the originator should clarify" },
-  spec: { accept: "Accept spec.md", next: "Accepting asks the agent to draft plan.md.", back: "Redraft with a note", backHint: "What the agent should change" },
-  plan: { accept: "Accept plan.md", next: "Accepting starts the build: the agent drafts the model.", back: "Redraft with a note", backHint: "What the agent should change" },
-  build: { accept: "Mark build ready", next: "Runs Verify on the model draft.", back: "Rebuild with a note", backHint: "What the agent should fix" },
-  verify: { accept: "Send to review", next: "The agent reviews the model against the standards.", back: "Send back to Build", backHint: "What to fix" },
-  review: { accept: "Approve and publish", next: "Publishes the model in PRISM.", back: "Request changes", backHint: "What to change; it goes back to Build" },
+  intent_review: { accept: "Accept intent.md", next: "Next, the agent writes spec.md.", back: "Send back", backHint: "What is not clear? The person who asked will reply" },
+  spec: { accept: "Accept spec.md", next: "Next, the agent writes plan.md.", back: "Redraft with a note", backHint: "What should the agent change?" },
+  plan: { accept: "Accept plan.md", next: "Next, the agent builds the model.", back: "Redraft with a note", backHint: "What should the agent change?" },
+  build: { accept: "Mark build ready", next: "Next, PRISM runs the checks on the model.", back: "Rebuild with a note", backHint: "What is wrong? Say it in your own words" },
+  verify: { accept: "Send to review", next: "Next, the agent checks the model against the team's rules.", back: "Send back to Build", backHint: "What is wrong? Say it in your own words" },
+  review: { accept: "Approve and publish", next: "This publishes the model in PRISM.", back: "Request changes", backHint: "What should change? It goes back to Build" },
 };
 
 const TIMELINE_PAGE = 20;
@@ -1190,7 +1196,7 @@ function StageActions({ req, run, busy }: { req: ChangeRequest; run: Run; busy: 
           </Button>
         }
       >
-        A product owner reads it next and accepts it or sends it back with a note. Open questions can stay open; they show in the intent.
+        A product owner reads it next. They accept it or send it back with a note. Questions can stay open; they show in the intent.
       </Callout>
     );
   }
@@ -1225,9 +1231,9 @@ function StageActions({ req, run, busy }: { req: ChangeRequest; run: Run; busy: 
           </div>
         }
       >
-        The model page shows this published version and links back here. The pull request carries the model and this request's accepted files
-        (design/changes/). Production deployment goes through IRIS.
-        {(live?.overrides?.length ?? 0) > 0 && <> Approved past {live!.overrides!.length} high finding{live!.overrides!.length === 1 ? "" : "s"} ({live!.overrides!.join(", ")}); review.md records why.</>}
+        The model page shows this version and links back here. The pull request carries the model and this request's accepted files
+        (design/changes/). Release to production goes through IRIS.
+        {(live?.overrides?.length ?? 0) > 0 && <> Approved past {live!.overrides!.length} serious finding{live!.overrides!.length === 1 ? "" : "s"} ({live!.overrides!.join(", ")}); review.md records why.</>}
       </Callout>
     );
   }
@@ -1244,7 +1250,7 @@ function StageActions({ req, run, busy }: { req: ChangeRequest; run: Run; busy: 
           </Button>
         }
       >
-        This request reached {req.stages.find((s) => s.id === req.stage)?.title} before the stage was built. The agent drafts the file now.
+        This request reached {req.stages.find((s) => s.id === req.stage)?.title} before PRISM had this step. Press the button and the agent writes the file now.
       </Callout>
     );
   }
@@ -1263,13 +1269,13 @@ function StageActions({ req, run, busy }: { req: ChangeRequest; run: Run; busy: 
             <Sparkles /> Send {queued.length} queued {queued.length === 1 ? "change" : "changes"} to Build
           </Button>
         )}
-        <NoteAction label={a.back} icon={req.stage === "intent_review" ? <Undo2 /> : <Sparkles />} placeholder={a.backHint} onSubmit={(n) => run(() => requestsApi.sendBack(d, req.id, n))} />
+        <NoteAction label={a.back} icon={req.stage === "intent_review" ? <Undo2 /> : <Sparkles />} placeholder={a.backHint} help={["build", "verify", "review"].includes(req.stage) ? SEND_BACK_HELP : undefined} onSubmit={(n) => run(() => requestsApi.sendBack(d, req.id, n))} />
         <span className="text-xs text-muted-foreground">
-          {req.accept_block ?? a.next} The acceptor is recorded.{others}
+          {req.accept_block ?? a.next} PRISM records who accepted it.{others}
         </span>
         {req.stage === "review" && (req.overrides?.length ?? 0) > 0 && (
           <div className="basis-full rounded-md border border-warning/30 bg-warning-soft p-2 text-xs" aria-label="Overrides">
-            <div className="font-medium">Approving goes past {req.overrides!.length} high finding{req.overrides!.length === 1 ? "" : "s"}:</div>
+            <div className="font-medium">Approving goes past {req.overrides!.length} serious finding{req.overrides!.length === 1 ? "" : "s"}:</div>
             <ul className="mt-1 space-y-0.5">
               {req.overrides!.map((o) => (
                 <li key={o.id}>
@@ -1281,11 +1287,12 @@ function StageActions({ req, run, busy }: { req: ChangeRequest; run: Run; busy: 
         )}
         {waiting.length > 0 && (
           <div className="basis-full text-xs text-muted-foreground" aria-label="Why Send to review is off">
-            Send to review stays off until every acceptance line passes. Still open: {waiting.map((r) => `${r.id} (${r.status === "failed" ? "fails" : "not observed"})`).join(", ")}.{" "}
+            Send to review stays off until every check passes. Still open: {waiting.map((r) => `${r.id} (${r.status === "failed" ? "fails" : "not checked yet"})`).join(", ")}.{" "}
             <a href="#acceptance-checks" onClick={(e) => { e.preventDefault(); document.getElementById("acceptance-checks")?.scrollIntoView({ behavior: "smooth" }); }}>
               Go to the checks
             </a>{" "}
-            to let the agent write example tests or confirm each line yourself; a failing line goes back to Build.
+            to let the agent write test examples, or check each line yourself. If a line fails, press Send back to Build and say what is wrong in
+            your own words. You do not need to know SQL: the agent works out the change.
           </div>
         )}
       </CardContent>
@@ -1304,7 +1311,7 @@ function StatusBar({ busy, error, stage, onDismiss }: { busy: boolean; error: un
       {busy ? (
         <div role="status" aria-label="Agent working">
           <Callout tone="info" icon={<Sparkles className="animate-pulse" />} title="Working…">
-            {BUSY_TEXT[stage] ?? "The agent reads everything in the request and updates the files."} The actions come back when it finishes.
+            {BUSY_TEXT[stage] ?? "The agent reads everything in the request and updates the files."} The buttons come back when it finishes.
           </Callout>
         </div>
       ) : (
@@ -1320,9 +1327,9 @@ function StatusBar({ busy, error, stage, onDismiss }: { busy: boolean; error: un
 }
 
 const BUSY_TEXT: Partial<Record<RequestStage, string>> = {
-  build: "The agent builds the model on the local engine and runs its tests. This can take a minute; the page moves to the result.",
-  verify: "The agent runs the checks, or rebuilds with your changes. This can take a minute; the page moves to the result.",
-  review: "The agent rebuilds with your changes and runs the checks again. This can take a minute; the page moves to the result.",
+  build: "The agent builds the model on this computer and runs its tests. This can take a minute. The page moves to the result.",
+  verify: "The agent runs the checks, or rebuilds with your changes. This can take a minute. The page moves to the result.",
+  review: "The agent rebuilds with your changes and runs the checks again. This can take a minute. The page moves to the result.",
 };
 
 const FILE_ORDER: FileName[] = ["review", "test-record", "build", "plan", "spec", "intent"];

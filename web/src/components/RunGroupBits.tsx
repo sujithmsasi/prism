@@ -75,7 +75,7 @@ export function triggerText(g: Pick<RunGroupSpec, "trigger" | "schedule" | "wait
   if (g.trigger === "on_inputs") {
     return `When every member's input has arrived${g.wait_limit_minutes ? ` (or after ${g.wait_limit_minutes} min, the ready ones)` : ""}`;
   }
-  return "Manually, from Run group now or the orchestrator";
+  return "Manually, from Run group now or the scheduler (Control-M)";
 }
 
 export function SizeBadge({ size }: { size: RunGroupCandidate["size"] }) {

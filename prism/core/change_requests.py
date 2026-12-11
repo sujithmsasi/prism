@@ -77,7 +77,7 @@ def _json_default(value: Any) -> Any:
         return str(value)
     if isinstance(value, (bytes, bytearray)):
         return value.hex()
-    raise TypeError(f"Object of type {type(value).__name__} is not JSON serializable")
+    raise TypeError(f"a value of type {type(value).__name__} cannot be saved in a request")
 
 
 def _save(settings: Settings, req: dict[str, Any]) -> None:
@@ -1060,8 +1060,8 @@ def reopen_flag(settings: Settings, domain: str, req_id: str, flag_id: str, acto
         if flag is None:
             raise catalog.NotFound(f"flag {flag_id} not found")
         if flag.get("stage", "spec") != req["stage"]:
-            raise RequestError(f"{flag_id} was decided at an earlier stage whose file is accepted; send the request "
-                               "back with a note to change it")
+            raise RequestError(f"{flag_id} was decided at an earlier stage, and that file is accepted. To change "
+                               "it, send the request back with a note")
         if not flag.get("resolved_by"):
             raise RequestError(f"{flag_id} is not decided")
         was = flag.get("resolution")

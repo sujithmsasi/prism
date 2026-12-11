@@ -253,7 +253,7 @@ export function TablesCard({ domain, system }: { domain: string; system: string 
             {all.length > 0 && <Badge tone="muted">{all.length}</Badge>}
           </CardTitle>
           <CardDescription>
-            Pick tables to import. Each one gets a drafted spec from its columns, types, nullability and primary key, ready to review in the spec editor.
+            Pick tables to import. PRISM writes a draft spec for each one from its columns, types, blank rules and key. Review it in the spec editor.
           </CardDescription>
         </div>
         {configured && (
