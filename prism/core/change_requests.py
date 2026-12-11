@@ -288,7 +288,11 @@ def _plan_checks(settings: Settings, req: dict[str, Any]) -> list[dict[str, Any]
     """The Checks table of the accepted plan.md (a person's correction counts)."""
     accepted = (req.get("accepted") or {}).get("plan")
     plan = _read_file(settings, req, "plan", accepted["version"] if accepted else None) or ""
-    return request_delivery.parse_checks(plan)
+    checks = request_delivery.parse_checks(plan)
+    automated = req.get("automated") or {}
+    # A line a person turned into a check query in Verify is checked by that query from then on.
+    return [{**c, "how": "sql", "check": automated[c["id"]]["check"], "automated_by": automated[c["id"]]["by"]}
+            if c["id"] in automated else c for c in checks]
 
 
 def _attach_report(settings: Settings, req: dict[str, Any], build: dict[str, Any],
@@ -835,6 +839,77 @@ def confirm_check(settings: Settings, domain: str, req_id: str, check_id: str, r
                                "failing check as holding. Send it back to Build with what to fix.")
         req.setdefault("confirmed", {})[check_id] = {"result": result, "note": note, "by": who, "time": _now()}
         _event(req, who, "person", "confirmed", f"{check_id} {'passes' if result == 'passed' else 'fails'}: {note}")
+        _verify_turn(settings, req, who, "person")
+        _save(settings, req)
+    return get_request(settings, domain, req_id)
+
+
+def _verify_line(req: dict[str, Any], line_id: str) -> dict[str, Any]:
+    line = next((r for r in (req.get("verify") or {}).get("results", []) if r["id"] == line_id), None)
+    if line is None:
+        raise catalog.NotFound(f"check {line_id} not found")
+    return line
+
+
+def suggest_check(settings: Settings, domain: str, req_id: str, line_id: str, actor: str | None = None, *,
+                  llm: llm_mod.LLMSettings | None = None) -> dict[str, Any]:
+    """Help for a line a person checks: what to look at, a check query with its result on the built model, and a
+    note to accept. Kept on the request so it survives a reload; nothing counts until a person acts."""
+    _actor(actor)
+    with _lock:
+        req = _load(settings, domain, req_id)
+        _need_stage(req, "verify")
+        line = _verify_line(req, line_id)
+        try:
+            out = request_delivery.suggest_check(settings, _llm(settings, llm), req, line)
+        except Exception as exc:  # noqa: BLE001 - a model that does not build is said, not raised
+            raise RequestError(f"No suggestion for {line_id}: {exc}") from exc
+        req.setdefault("suggestions", {})[line_id] = out
+        _save(settings, req)
+    return get_request(settings, domain, req_id)
+
+
+def try_check(settings: Settings, domain: str, req_id: str, sql: str) -> dict[str, Any]:
+    """Run a check query on the built model and return its result; nothing is recorded."""
+    sql = _clean_text(sql, 8000, "The query")
+    req = _load(settings, domain, req_id)
+    _need_stage(req, "verify")
+    return request_delivery.try_check(settings, req, sql)
+
+
+def automate_check(settings: Settings, domain: str, req_id: str, line_id: str, sql: str,
+                   actor: str | None = None) -> dict[str, Any]:
+    """Turn a line a person would check into a check query that Verify runs every time (rows back = it breaks).
+    The query must run on the built model; any confirmation of the line is dropped, since the query decides."""
+    who = _actor(actor)
+    sql = _clean_text(sql, 8000, "The query").rstrip(";")
+    with _lock:
+        req = _load(settings, domain, req_id)
+        _need_stage(req, "verify")
+        _verify_line(req, line_id)
+        result = request_delivery.try_check(settings, req, sql)
+        if result["status"] == "error":
+            raise RequestError(f"The query for {line_id} does not run: {result['message']}")
+        req.setdefault("automated", {})[line_id] = {"check": sql, "by": who, "time": _now()}
+        (req.get("confirmed") or {}).pop(line_id, None)
+        (req.get("suggestions") or {}).pop(line_id, None)
+        _event(req, who, "person", "check_automated", f"{line_id} is checked by a query: {sql}")
+        _verify_turn(settings, req, who, "person")
+        _save(settings, req)
+    return get_request(settings, domain, req_id)
+
+
+def manual_check(settings: Settings, domain: str, req_id: str, line_id: str, actor: str | None = None
+                 ) -> dict[str, Any]:
+    """Undo automate_check: the line goes back to a person."""
+    who = _actor(actor)
+    with _lock:
+        req = _load(settings, domain, req_id)
+        _need_stage(req, "verify")
+        if line_id not in (req.get("automated") or {}):
+            raise RequestError(f"{line_id} has no check query to remove")
+        was = req["automated"].pop(line_id)
+        _event(req, who, "person", "check_manual", f"{line_id} goes back to a person (query was: {was['check']})")
         _verify_turn(settings, req, who, "person")
         _save(settings, req)
     return get_request(settings, domain, req_id)

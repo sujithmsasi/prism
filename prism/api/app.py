@@ -348,6 +348,10 @@ class RequestText(BaseModel):
     text: str
 
 
+class RequestCheckQuery(BaseModel):
+    sql: str
+
+
 class RequestFlagDecision(BaseModel):
     text: str
     change: bool = False  # queue the words as a change for the next rebuild (Build, Verify, Review)
@@ -1416,6 +1420,23 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
     @app.post("/api/domains/{domain}/requests/{req_id}/draft")
     def request_draft_stage(domain: str, req_id: str) -> dict[str, Any]:
         return request_call(change_requests.draft_stage, settings, domain, req_id, actor=actor())
+
+    @app.post("/api/domains/{domain}/requests/{req_id}/checks/{check_id}/suggest")
+    def request_check_suggest(domain: str, req_id: str, check_id: str) -> dict[str, Any]:
+        return request_call(change_requests.suggest_check, settings, domain, req_id, check_id, actor=actor())
+
+    @app.post("/api/domains/{domain}/requests/{req_id}/checks/{check_id}/automate")
+    def request_check_automate(domain: str, req_id: str, check_id: str, body: RequestCheckQuery) -> dict[str, Any]:
+        return request_call(change_requests.automate_check, settings, domain, req_id, check_id, body.sql,
+                            actor=actor())
+
+    @app.post("/api/domains/{domain}/requests/{req_id}/checks/{check_id}/manual")
+    def request_check_manual(domain: str, req_id: str, check_id: str) -> dict[str, Any]:
+        return request_call(change_requests.manual_check, settings, domain, req_id, check_id, actor=actor())
+
+    @app.post("/api/domains/{domain}/requests/{req_id}/check-query")
+    def request_check_try(domain: str, req_id: str, body: RequestCheckQuery) -> dict[str, Any]:
+        return request_call(change_requests.try_check, settings, domain, req_id, body.sql)
 
     @app.post("/api/domains/{domain}/requests/{req_id}/new-model")
     def request_new_model(domain: str, req_id: str) -> dict[str, Any]:

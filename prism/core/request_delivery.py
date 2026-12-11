@@ -401,11 +401,15 @@ def _from_test(c: dict[str, Any], t: dict[str, Any]) -> dict[str, Any]:
 
 
 def _run_checks(output, tests: dict[str, dict[str, Any]], checks: list[dict[str, Any]],
-                confirmed: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+                confirmed: dict[str, dict[str, Any]], inputs: dict[str, Any] | None = None
+                ) -> list[dict[str, Any]]:
     by_cover = {line: t for t in tests.values() if t.get("kind") == "example" for line in t.get("covers") or []}
+    columns = list(output.schema.names) if output is not None else []
     results = []
     for c in checks:
-        r = _machine_result(output, tests, by_cover, c)
+        r = _machine_result(output, tests, by_cover, c, inputs)
+        if r["status"] == "not_observed":
+            r = {**r, "hint": check_hint(c, columns)}
         seen = confirmed.get(c["id"])
         if seen and r["status"] == "failed" and seen["result"] == "passed":
             # A person cannot pass a line the built model fails: the evidence would contradict the record.
@@ -419,7 +423,7 @@ def _run_checks(output, tests: dict[str, dict[str, Any]], checks: list[dict[str,
 
 
 def _machine_result(output, tests: dict[str, dict[str, Any]], by_cover: dict[str, dict[str, Any]],
-                    c: dict[str, Any]) -> dict[str, Any]:
+                    c: dict[str, Any], inputs: dict[str, Any] | None = None) -> dict[str, Any]:
     """What core observes for one acceptance line on the built output, before any person's confirmation."""
     if c["how"] == "test" and c["check"] in REQUEST_TESTS:
         return {**c, **_check_no_card_numbers(output)}
@@ -431,9 +435,11 @@ def _machine_result(output, tests: dict[str, dict[str, Any]], by_cover: dict[str
                                "or a person confirms it"}
         return _from_test(c, t)
     if c["how"] == "sql":
-        r = _run_sql(output, c["check"])
+        r = _run_sql(output, c["check"], inputs)
         if r["status"] == "error":
             r = {**r, "status": "not_observed", "message": f"{r['message']}; a person confirms it"}
+        if c.get("automated_by"):
+            r = {**r, "message": f"check query added by {c['automated_by']}: {r['message']}"}
         return {**c, **r}
     if c["id"] in by_cover:
         return _from_test(c, by_cover[c["id"]])
@@ -738,7 +744,9 @@ def _build_output(settings: Settings, spec: ModelSpec) -> dict[str, Any]:
         return modelling._build(settings, eng, spec, params=params)
 
 
-def _run_sql(output, sql: str) -> dict[str, Any]:
+def _run_sql(output, sql: str, inputs: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Run a check query: it returns the rows that break the line, so no rows is a pass. It reads `output` and,
+    when given, the model's inputs by alias, with external access off."""
     duckdb = modelling._duckdb()
     try:
         modelling.check_select(sql)
@@ -747,6 +755,9 @@ def _run_sql(output, sql: str) -> dict[str, Any]:
     con = modelling._connect()
     try:
         con.register("output", output)
+        for alias, table in (inputs or {}).items():
+            if alias != "output":
+                con.register(alias, table)
         con.execute("SET enable_external_access = false")
         bad = modelling._as_table(con.sql(f"SELECT * FROM ({sql}) AS __check LIMIT {MAX_FAIL_ROWS}").to_arrow_table())
     except duckdb.Error as exc:
@@ -771,7 +782,7 @@ def verify(settings: Settings, req: dict[str, Any], checks: list[dict[str, Any]]
                 "time": _now(), "model": model}
     output = built["output"]
     tests = {t["name"]: t for t in built["tests"]}
-    results = _run_checks(output, tests, checks, confirmed)
+    results = _run_checks(output, tests, checks, confirmed, built.get("input_tables"))
     return {"ok": True, "error": None, "row_count": output.num_rows,
             "columns": [f.name for f in output.schema], "results": results, "time": _now(), "model": model,
             "spec_status": status, "tests": [{k: t[k] for k in ("name", "status", "message")} for t in built["tests"]]}
@@ -794,6 +805,137 @@ def test_record(req: dict[str, Any], result: dict[str, Any]) -> str:
         lines += ["", "## Model tests"] + [f"- {t['name']}: {t['status']} ({t['message']})" for t in result["tests"]]
     lines += ["", "A line nobody saw run is NOT OBSERVED, never a pass."]
     return "\n".join(lines) + "\n"
+
+
+# Help with lines a person checks ---------------------------------------------------------------------
+
+_WORD = re.compile(r"[a-z][a-z0-9]+")
+_BLANK = re.compile(r"\b(blank|null|empty|missing|without)\b", re.I)
+_UNIQUE = re.compile(r"\b(unique|one row per|duplicates?)\b", re.I)
+_TIMING = re.compile(r"\b(ready by|by \d{1,2}:\d{2}|schedule[ds]?|fresh(ness)?|on time|daily run|every (day|morning)|"
+                     r"\d{1,2}:\d{2} ?utc)\b", re.I)
+_OTHER_SYSTEM = re.compile(r"\b(jira|confluence|dashboard|report in|email|teams|control-m|downstream|consumer)\b",
+                           re.I)
+_SAME_COUNT = re.compile(r"\b(still appear|no rows? (are )?(lost|dropped)|every (row|transaction|payment)|all rows|"
+                         r"same (number|count)|nothing (is )?(lost|dropped))\b", re.I)
+
+
+def _named_columns(text: str, columns: list[str]) -> list[str]:
+    """Output columns the line names, by whole name or by a word of the name (token -> pan_token)."""
+    words = set(_WORD.findall(text.lower()))
+    whole = [c for c in columns if c.lower() in text.lower()]
+    if whole:
+        return whole
+    # The last part of a name is its noun (pan_token is a token, card_scheme is a scheme): match on it first.
+    by_noun = [c for c in columns if c.lower().split("_")[-1] in words and len(c.split("_")[-1]) > 3]
+    return by_noun or [c for c in columns if any(part in words and len(part) > 3 for part in c.lower().split("_"))]
+
+
+def check_hint(c: dict[str, Any], columns: list[str]) -> str:
+    """What a person looks at for a line no machine checks yet, in a sentence or two (rules, no LLM)."""
+    text = c.get("text") or ""
+    named = _named_columns(text, columns)
+    col = f" ({', '.join(named[:3])})" if named else ""
+    if _TIMING.search(text):
+        return ("This line is about timing, which the output alone cannot show. Look at the schedule or the last runs "
+                "(the workflow's run history, or the orchestrator) and write the time you saw.")
+    if _OTHER_SYSTEM.search(text):
+        return ("This line names another system. Look there, and write what you saw and where, for example a "
+                "dashboard name and its figure.")
+    if _BLANK.search(text):
+        return (f"Count the rows with a blank value{col} in the input and in the output, for example in Query data. "
+                "The line holds when the output keeps them. Suggest a check writes that query for you.")
+    if _UNIQUE.search(text):
+        return ("Look for keys that appear more than once in the output. Suggest a check writes the query.")
+    if _SAME_COUNT.search(text):
+        return ("Compare row counts between the input and the output. Suggest a check writes the query.")
+    return ("Open the output in Query data and look for rows that break this line, or ask for a suggested check. "
+            "Write what you looked at, then press It holds or It fails.")
+
+
+def _rule_query(c: dict[str, Any], output_cols: list[str], inputs: dict[str, list[str]], key: list[str]
+                ) -> str | None:
+    """A check query from the line's words, when the rules can see one. Returns rows that break the line."""
+    text = c.get("text") or ""
+    named = _named_columns(text, output_cols)
+    if _BLANK.search(text) and named:
+        col = named[0]
+        src = next((a for a, cols in inputs.items() if col in cols), None)
+        if src:
+            return (f"SELECT source_blank, output_blank FROM (SELECT (SELECT count(*) FROM {src} WHERE {col} IS NULL "
+                    f"OR CAST({col} AS VARCHAR) = '') AS source_blank, (SELECT count(*) FROM output WHERE {col} IS NULL "
+                    f"OR CAST({col} AS VARCHAR) = '') AS output_blank) WHERE output_blank < source_blank")
+        return None
+    if _UNIQUE.search(text) and key:
+        cols = ", ".join(key)
+        return f"SELECT {cols}, count(*) AS n FROM output GROUP BY {cols} HAVING count(*) > 1"
+    if _SAME_COUNT.search(text) and len(inputs) == 1:
+        src = next(iter(inputs))
+        return (f"SELECT source_rows, output_rows FROM (SELECT (SELECT count(*) FROM {src}) AS source_rows, "
+                "(SELECT count(*) FROM output) AS output_rows) WHERE output_rows < source_rows")
+    return None
+
+
+SUGGEST_SYSTEM = """You are the test agent inside PRISM, an AI-native data platform. A person must confirm an \
+acceptance line that no test covers yet. Help them: say in one or two sentences what to look at, and when the data \
+can show it, write one DuckDB SELECT that returns the rows that BREAK the line (no rows means it holds). The query may \
+read `output` (the model's output) and the model's inputs by alias; nothing else. Count comparisons go in one row \
+with a WHERE that keeps the row only when the line breaks. When the line is about schedules, other systems or anything \
+the data cannot show, set query to null. Reply with one JSON object and nothing else:
+{"help": "<what to look at>", "query": "<SELECT ...>" or null, "why": "<one sentence: what the query shows>"}"""
+
+
+def suggest_check(settings: Settings, llm: llm_mod.LLMSettings, req: dict[str, Any], line: dict[str, Any]
+                  ) -> dict[str, Any]:
+    """Help for one line a person checks: what to look at, a check query when the data can show it (the agent's,
+    else the rules'), its result on the built model, and a note the person can accept. Nothing is recorded."""
+    model = (req.get("build") or {}).get("model") or req.get("model") or req.get("model_name")
+    spec, _ = modelling.load_model(settings, req["domain"], model)
+    built = _build_output(settings, spec)
+    output, tables = built["output"], built.get("input_tables") or {}
+    out_cols = list(output.schema.names)
+    in_cols = {a: list(t.schema.names) for a, t in tables.items()}
+    help_text, query, why, drafter, notice = check_hint(line, out_cols), None, None, "rules", None
+    status = llm_mod.status(llm)
+    if status["available"]:
+        user = (f"Model {spec.model}, key {', '.join(spec.key)}.\n\nOutput columns: {', '.join(out_cols)}\n\nInputs:\n"
+                + "\n".join(f"- {a}: {', '.join(cols)}" for a, cols in in_cols.items())
+                + f"\n\nModel SQL:\n{_sql_of(settings, spec)}\n\nAcceptance line {line['id']}: {line['text']}")
+        try:
+            reply = extract_json(llm_mod.complete(llm, SUGGEST_SYSTEM, [{"role": "user", "content": user}],
+                                                  max_tokens=1500))
+            help_text = str(reply.get("help") or help_text)
+            query = (str(reply["query"]).strip().rstrip(";") or None) if reply.get("query") else None
+            why = str(reply.get("why") or "") or None
+            drafter = "ai"
+        except (llm_mod.LLMUnavailable, ValueError, KeyError, TypeError) as exc:
+            notice = f"The AI agent failed ({str(exc).rstrip('.')}); this suggestion comes from the rules."
+    else:
+        notice = f"The AI agent is unavailable ({status['reason'].rstrip('.')}); this suggestion comes from the rules."
+    if query is None and drafter == "rules":
+        query = _rule_query(line, out_cols, in_cols, list(spec.key))
+        why = why or ("Rows come back only when the line breaks." if query else None)
+    result = _run_sql(output, query, tables) if query else None
+    if result and result["status"] == "error" and drafter == "ai":
+        fallback = _rule_query(line, out_cols, in_cols, list(spec.key))
+        if fallback:
+            query, result, why = fallback, _run_sql(output, fallback, tables), "Rows come back only when the line breaks."
+            notice = "The agent's query did not run, so this one comes from the rules."
+    note = None
+    if result and result["status"] in ("passed", "failed"):
+        verdict = "no rows break it" if result["status"] == "passed" else result["message"]
+        note = f"Ran the suggested check on {output.num_rows} output rows: {verdict}."
+    return {"line": line["id"], "help": help_text, "query": query, "why": why, "drafter": drafter,
+            "notice": notice, "result": result, "note": note,
+            "inputs": sorted(tables), "time": _now()}
+
+
+def try_check(settings: Settings, req: dict[str, Any], sql: str) -> dict[str, Any]:
+    """Run a check query a person wrote or edited on the built model, without recording anything."""
+    model = (req.get("build") or {}).get("model") or req.get("model") or req.get("model_name")
+    spec, _ = modelling.load_model(settings, req["domain"], model)
+    built = _build_output(settings, spec)
+    return _run_sql(built["output"], sql, built.get("input_tables") or {})
 
 
 # Review -----------------------------------------------------------------------------------------------

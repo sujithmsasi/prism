@@ -57,6 +57,9 @@ REQ-1 had been accepted at Spec before this slice, so it sat at Plan with no pla
 | A27 | PASS | pytest (`test_a_person_cannot_pass_a_check_the_built_model_fails`) and Vitest; the walk had no failing machine line, so the running app did not show one |
 | A28 | PASS | change request on card_transaction "Daily settled totals per merchant per day": layer base, flag F1 high (screenshot 31); Build a new mart model instead gave a new-model request, layer mart, spec redrafted, no mismatch flag |
 | A29 | PASS | live REQ-5: Open card_transaction went to the model page, which showed "Published by REQ-5" (screenshots 33, 34) |
+| A30 | PASS | REQ-6 A4 "Transactions without a card token still appear, with a blank token": ? showed "Count the rows with a blank value (pan_token) in the input and in the output..." (screenshot 35) |
+| A31 | PASS | Suggest a check (no LLM here, rules) gave a query counting blank pan_token in input `pan` and in `output`; result "holds, no rows break it"; Use this note offered (screenshot 36). An AI suggestion is pytest only with a stubbed LLM; a real LLM was NOT OBSERVED |
+| A32 | PASS | Make it automatic: A4 PASS with "query", message "check query added by Data engineer" (screenshot 37); Back to a person via pytest and Vitest |
 
 Open domain repo pull request was pressed on the live request and refused plainly because the domain links no repository; opening a real pull request was NOT OBSERVED. A real LLM drafting the plan, the model or the review was NOT OBSERVED.
 
