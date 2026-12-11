@@ -49,7 +49,7 @@ export function DataTable({ columns, rows, systemColumns = [] }: { columns: stri
                   <th
                     key={h.id}
                     className={cn(
-                      "border-b bg-muted px-3 py-2 text-left font-mono text-xs font-semibold whitespace-nowrap",
+                      "border-b bg-table-head px-3 py-2 text-left font-mono text-xs font-semibold whitespace-nowrap",
                       sys.has(h.id) ? "text-muted-foreground" : "text-foreground",
                     )}
                   >
@@ -65,7 +65,7 @@ export function DataTable({ columns, rows, systemColumns = [] }: { columns: stri
         </thead>
         <tbody>
           {table.getRowModel().rows.map((r) => (
-            <tr key={r.id} className="hover:bg-muted/40">
+            <tr key={r.id} className="hover:bg-accent/50">
               {r.getVisibleCells().map((cell) => {
                 const text = formatCell(cell.getValue());
                 return (

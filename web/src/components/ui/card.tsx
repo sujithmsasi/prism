@@ -2,7 +2,7 @@ import * as React from "react";
 import { cn } from "@/lib/utils";
 
 export const Card = ({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) => (
-  <div className={cn("rounded-xl border bg-card text-card-foreground shadow-xs", className)} {...props} />
+  <div className={cn("rounded-xl border bg-card text-card-foreground shadow-card", className)} {...props} />
 );
 // The title block takes the free room but never less than 16rem, so its description wraps and the actions stay
 // top-right; only a card too narrow for both moves the actions under the title. Works for flex-col headers too (D133).

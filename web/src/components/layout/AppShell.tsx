@@ -123,7 +123,9 @@ function NavItem({
   const cls = cn(
     "group flex items-center gap-2.5 rounded-md px-2 py-1.5 text-sm transition-colors [&_svg]:size-4 [&_svg]:shrink-0",
     depth > 0 && "pl-7",
-    active ? "bg-accent font-medium text-foreground" : "text-muted-foreground hover:bg-accent/60 hover:text-foreground",
+    active
+      ? "bg-accent font-medium text-foreground shadow-[inset_2px_0_0_var(--primary)]"
+      : "text-muted-foreground hover:bg-accent/60 hover:text-foreground",
     disabled && "pointer-events-none opacity-55",
   );
   const inner = (
@@ -525,13 +527,13 @@ export function AppShell({
 
   return (
     <div className="min-h-screen bg-background">
-      <aside className="fixed inset-y-0 left-0 z-30 hidden w-64 border-r border-sidebar-border bg-sidebar lg:block">
+      <aside className="sidebar-scope fixed inset-y-0 left-0 z-30 hidden w-64 border-r border-sidebar-border lg:block">
         <Sidebar route={route} activeSystem={activeSystem} />
       </aside>
       {open && (
         <div className="fixed inset-0 z-40 lg:hidden">
           <div className="absolute inset-0 bg-black/40" onClick={() => setOpen(false)} />
-          <aside className="absolute inset-y-0 left-0 w-64 border-r border-sidebar-border bg-sidebar shadow-xl">
+          <aside className="sidebar-scope absolute inset-y-0 left-0 w-64 border-r border-sidebar-border shadow-xl">
             <Button variant="ghost" size="icon" className="absolute right-2 top-3" onClick={() => setOpen(false)} aria-label="Close menu">
               <X />
             </Button>
@@ -542,7 +544,7 @@ export function AppShell({
       <CommandPalette open={palette} onClose={() => setPalette(false)} domain={domain} />
       <AssistantPanel open={assistant} onClose={() => setAssistant(false)} context={routeContext(route)} />
       <div className={cn("lg:pl-64 transition-[padding] duration-200", assistant && "xl:pr-[420px]")}>
-        <header className="sticky top-0 z-20 flex h-14 items-center gap-3 border-b bg-background/85 px-4 backdrop-blur sm:px-6">
+        <header className="sticky top-0 z-20 flex h-14 items-center gap-3 border-b bg-header px-4 shadow-xs backdrop-blur sm:px-6">
           <Button variant="ghost" size="icon" className="lg:hidden" onClick={() => setOpen(true)} aria-label="Open menu">
             <Menu />
           </Button>
