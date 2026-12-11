@@ -827,6 +827,14 @@ Revisit if: roles are enforced (only a steward may override), the reviewer agent
 Why: tiles in one neutral colour read as a list of numbers rather than a row of distinct measures; and a pull changes `web/src` but not the build that `prism serve` serves, so the previous UI kept showing with no hint why.
 Revisit if: the UI is served from a packaged build (a wheel or an image), where the source is not next to the bundle.
 
+## D141. Help for lines a person checks: a hint on each line, a suggested check query, and "Make it automatic"
+- Every acceptance line still waiting on a person carries a hint (rules, no LLM): what to look at, by the kind of line (a blank value, a unique key, a row count, a schedule, another system). The request page shows it in a help balloon.
+- **Suggest a check** asks the agent (or, without one, the rules) for one DuckDB SELECT that returns the rows that break the line, reading `output` and the model's inputs by alias with external access off. Core runs it on the built model and offers a note with the result; the person can edit and **Try it** (`POST .../check-query`, nothing recorded), accept the note and still press It holds or It fails, or **Make it automatic**.
+- Make it automatic stores the query on the request (`automated`, with author and time); the plan's line is then checked by that query in every Verify and the test record says who added it. The query must run before it is kept; a confirmation of that line is dropped, since the query decides. **Back to a person** undoes it. Check queries may now read the model's inputs as well as the output (open item from D136).
+- A line about timing or another system gets no query: the suggestion says what a person looks at instead.
+Why: a line marked "person" gave no clue what to check or how, so people typed a token note and pressed It holds; most such lines (blank values kept, counts preserved, no duplicates) are data questions a query answers better than a person, and turning them into checks is the agent's job in an AI-first loop.
+Revisit if: check queries should become model rules that run on every Run locally (today they run in Verify), or a line needs data from outside the model's inputs.
+
 ## Open
 - Where Spark runs: locally in-process (D64); Glue or EMR Serverless for AWS (D47). CLAUDE.md's engine line still names SDP; D63 and D64 chose our own runner on MERGE
 - LLM provider: config chooses (D29); `anthropic` with an API key, `bedrock` where only Bedrock is reachable
@@ -835,7 +843,7 @@ Revisit if: the UI is served from a packaged build (a wheel or an image), where 
 - Editor dependencies: approved; Tailwind, shadcn/ui, TanStack Query and TanStack Table are in (D26); React Hook Form, React Flow, Monaco and openapi-typescript come with week 3
 - Raw YAML editing in the UI: read-only preview for now
 - Role-based permissions: roles are shown (D47) but not enforced; requests record the acceptor and flag a self-accept (D134)
-- Requests (D134, D136): the MCP client for the organisation's Jira and Confluence servers, Word and PDF uploads (python-docx, pypdf not approved), checks that read the inputs as well as the output, turnaround measures across requests
+- Requests (D134, D136): the MCP client for the organisation's Jira and Confluence servers, Word and PDF uploads (python-docx, pypdf not approved), turnaround measures across requests
 - Engines for Kafka and Salesforce sources (D53): proposed adapters in D79 (EMR Serverless Spark streaming for Kafka, AppFlow through CloudFormation); Salesforce Bulk API and Pub/Sub API designed in D107, AppFlow built in D112; CDC files run (Qlik D61, AWS DMS D98)
 - AWS DMS (D98): where the endpoint's timestamp column sits in real files, and whether LUMEN's first DMS reader covers Parquet as well as CSV
 - Run control and controls (D63): metadata database choice, backfill replay, late-arriving versions, whether `header__timestamp` is UTC in the real Qlik files
