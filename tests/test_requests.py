@@ -681,4 +681,4 @@ def test_flag_change_and_reopen_api(settings, client):
     earlier = next((f for f in out["flags"] if f["stage"] != "review" and f["resolved_by"]), None)
     assert earlier  # a decision that went with an accepted file is not undone here
     r = client.post(f"{base}/flags/{earlier['id']}/reopen")
-        assert r.status_code == 409 and "earlier stage" in r.text
+    assert r.status_code == 409 and "earlier stage" in r.text
