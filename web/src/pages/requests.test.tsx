@@ -423,6 +423,57 @@ describe("RequestPage", () => {
     await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u).endsWith("/requests/REQ-1/new-model"))).toBe(true));
   });
 
+  it("in Verify, a waiting line has a help balloon, a suggested check to try, automate or turn into a note", async () => {
+    const v = later("verify");
+    v.verify!.results[1] = { ...v.verify!.results[1], text: "Transactions without a card token still appear, with a blank token", hint: "Count the rows with a blank value (pan_token) in the input and in the output." };
+    const query = "SELECT source_blank, output_blank FROM (SELECT 1 AS source_blank, 1 AS output_blank) WHERE output_blank < source_blank";
+    const suggested = later("verify", {
+      verify: v.verify,
+      suggestions: {
+        A2: {
+          line: "A2", help: "Compare blank tokens in the input and the output.", query, why: "Rows come back only when a blank token is lost.",
+          drafter: "rules", notice: null, result: { status: "passed", message: "no rows break it", failed_rows: 0, samples: [] },
+          note: "Ran the suggested check on 20 output rows: no rows break it.", inputs: ["card_transaction"], time: "t1",
+        },
+      },
+    });
+    const fetchMock = mockFetch({
+      "GET /api/domains/fin/requests/REQ-1": v,
+      "POST /api/domains/fin/requests/REQ-1/checks/A2/suggest": suggested,
+      "POST /api/domains/fin/requests/REQ-1/check-query": { status: "failed", message: "1 rows break it", failed_rows: 1, samples: [{ n: 1 }] },
+      "POST /api/domains/fin/requests/REQ-1/checks/A2/automate": suggested,
+    });
+    wrap(<RequestPage domain="fin" id="REQ-1" />);
+    fireEvent.click(await screen.findByRole("button", { name: "How to check A2" }));
+    expect(screen.getByRole("note", { name: "Help for A2" }).textContent).toContain("blank value (pan_token)");
+    fireEvent.click(screen.getByRole("button", { name: /Suggest a check/ }));
+    const box = await screen.findByLabelText("Suggested check for A2");
+    expect((screen.getByLabelText("Check query for A2") as HTMLTextAreaElement).value).toBe(query);
+    expect(screen.getByLabelText("Query result for A2").textContent).toContain("holds");
+    expect(screen.getByRole("note", { name: "Help for A2" }).textContent).toContain("Compare blank tokens");
+    fireEvent.click(screen.getByRole("button", { name: "Use this note" }));
+    expect((screen.getByLabelText("Note for A2") as HTMLInputElement).value).toBe("Ran the suggested check on 20 output rows: no rows break it.");
+    fireEvent.change(screen.getByLabelText("Check query for A2"), { target: { value: "SELECT * FROM output WHERE x" } });
+    expect(screen.queryByRole("button", { name: "Use this note" })).toBeNull(); // the note was for the suggested query
+    fireEvent.click(screen.getByRole("button", { name: "Try it" }));
+    expect((await screen.findByLabelText("Query result for A2")).textContent).toContain("breaks");
+    fireEvent.click(screen.getByRole("button", { name: /Make it automatic/ }));
+    await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u).includes("/checks/A2/automate"))).toBe(true));
+    const post = fetchMock.mock.calls.find(([u]) => String(u).includes("/checks/A2/automate"));
+    expect(JSON.parse(String(post?.[1]?.body))).toEqual({ sql: "SELECT * FROM output WHERE x" });
+    expect(box).toBeTruthy();
+  });
+
+  it("in Verify, a line turned into a query can go back to a person", async () => {
+    const v = later("verify");
+    v.verify!.results[1] = { ...v.verify!.results[1], how: "sql", check: "SELECT 1 WHERE false", status: "passed", message: "check query added by engineer: no rows break it", automated_by: "engineer" };
+    const fetchMock = mockFetch({ "GET /api/domains/fin/requests/REQ-1": v, "POST /api/domains/fin/requests/REQ-1/checks/A2/manual": later("verify") });
+    wrap(<RequestPage domain="fin" id="REQ-1" />);
+    expect((await screen.findByLabelText("Check A2")).textContent).toContain("query");
+    fireEvent.click(screen.getByRole("button", { name: /Back to a person/ }));
+    await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u).includes("/checks/A2/manual"))).toBe(true));
+  });
+
   it("in Verify, a line the built model fails cannot be marked as holding", async () => {
     const v = later("verify");
     v.verify!.results[0] = { ...v.verify!.results[0], status: "failed", message: "3 duplicate keys" };

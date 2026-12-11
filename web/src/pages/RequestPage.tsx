@@ -10,6 +10,7 @@ import {
   FileText,
   Flag,
   GitCompare,
+  HelpCircle,
   History,
   Link2,
   ListChecks,
@@ -38,6 +39,8 @@ import {
   requestsApi,
   type ChangeRequest,
   type CheckResult,
+  type CheckRun,
+  type CheckSuggestion,
   type FileName,
   type FileVersion,
   type RequestFlag,
@@ -605,7 +608,12 @@ const RESULT: Record<CheckResult["status"], { label: string; tone: "good" | "bad
 
 function CheckRow({ req, r, run, busy }: { req: ChangeRequest; r: CheckResult; run: Run; busy: boolean }) {
   const [note, setNote] = useState("");
+  const [help, setHelp] = useState(false);
   const open = r.status !== "passed" || !!r.by;
+  const failing = r.how !== "person" && r.status === "failed";
+  const waiting = r.status === "not_observed" && !r.by;
+  const suggestion = req.suggestions?.[r.id];
+  const hint = suggestion?.help ?? r.hint;
   return (
     <li className="space-y-1.5 rounded-md border p-3" aria-label={`Check ${r.id}`}>
       <div className="flex items-start gap-2 text-sm">
@@ -614,8 +622,26 @@ function CheckRow({ req, r, run, busy }: { req: ChangeRequest; r: CheckResult; r
           <Mono className="mr-1 text-xs">{r.id}</Mono>
           {r.text}
         </span>
-        <Badge tone="outline">{r.how}</Badge>
+        {hint && (
+          <Button
+            size="icon"
+            variant="ghost"
+            className="size-6"
+            aria-label={`How to check ${r.id}`}
+            aria-expanded={help}
+            onClick={() => setHelp((h) => !h)}
+          >
+            <HelpCircle />
+          </Button>
+        )}
+        <Badge tone="outline">{r.automated_by ? "query" : r.how}</Badge>
       </div>
+      {help && hint && (
+        <div role="note" aria-label={`Help for ${r.id}`} className="relative ml-auto max-w-xl rounded-lg border border-primary/25 bg-info-soft px-3 py-2 text-xs shadow-sm">
+          <span className="absolute -top-1.5 right-10 size-3 rotate-45 border-l border-t border-primary/25 bg-info-soft" aria-hidden />
+          {hint}
+        </div>
+      )}
       <div className="text-xs text-muted-foreground">
         {r.how !== "person" && <Mono className="mr-2 text-xs">{r.check}</Mono>}
         {r.message}
@@ -623,26 +649,124 @@ function CheckRow({ req, r, run, busy }: { req: ChangeRequest; r: CheckResult; r
       {r.samples && r.samples.length > 0 && (
         <pre className="max-h-32 overflow-auto rounded bg-muted/40 p-2 text-[11px]">{r.samples.map((x) => JSON.stringify(x)).join("\n")}</pre>
       )}
-      {open && r.status === "not_observed" && !busy && (
-        <div className="text-xs font-medium text-warning">Waiting for you: write what you looked at, then press It holds or It fails.</div>
+      {r.automated_by && req.stage === "verify" && (
+        <Button size="sm" variant="ghost" disabled={busy} onClick={() => run(() => requestsApi.manualCheck(req.domain, req.id, r.id))}>
+          <Undo2 /> Back to a person
+        </Button>
       )}
-      {r.how !== "person" && r.status === "failed" && (
+      {open && waiting && !busy && (
+        <div className="text-xs font-medium text-warning">
+          Waiting for you: check it yourself and press It holds or It fails, or let the agent suggest a check it can run.
+        </div>
+      )}
+      {failing && (
         <div className="text-xs font-medium text-danger">Fails on the built model: a person cannot mark it as holding. Send it back to Build with what to fix.</div>
       )}
-      {open && r.status !== "passed" && !(r.how !== "person" && r.status === "failed") && (
+      {waiting && req.stage === "verify" && (
+        <SuggestedCheck req={req} r={r} suggestion={suggestion} run={run} busy={busy} onNote={setNote} />
+      )}
+      {open && r.status !== "passed" && !failing && (
         <div className="flex gap-2">
           <Input value={note} onChange={(e) => setNote(e.target.value)} placeholder="What you looked at" aria-label={`Note for ${r.id}`} />
-          {!(r.how !== "person" && r.status === "failed") && (
-            <Button size="sm" variant="secondary" disabled={busy || !note.trim()} onClick={() => run(() => requestsApi.confirmCheck(req.domain, req.id, r.id, "passed", note.trim()))}>
-              <Check /> It holds
-            </Button>
-          )}
+          <Button size="sm" variant="secondary" disabled={busy || !note.trim()} onClick={() => run(() => requestsApi.confirmCheck(req.domain, req.id, r.id, "passed", note.trim()))}>
+            <Check /> It holds
+          </Button>
           <Button size="sm" variant="outline" disabled={busy || !note.trim()} onClick={() => run(() => requestsApi.confirmCheck(req.domain, req.id, r.id, "failed", note.trim()))}>
             It fails
           </Button>
         </div>
       )}
     </li>
+  );
+}
+
+const RUN_TONE: Record<CheckRun["status"], "good" | "bad" | "warn"> = { passed: "good", failed: "bad", error: "warn" };
+
+/** The agent's (or the rules') check for a line a person would otherwise check by hand. */
+function SuggestedCheck({
+  req,
+  r,
+  suggestion,
+  run,
+  busy,
+  onNote,
+}: {
+  req: ChangeRequest;
+  r: CheckResult;
+  suggestion: CheckSuggestion | undefined;
+  run: Run;
+  busy: boolean;
+  onNote: (note: string) => void;
+}) {
+  const [sql, setSql] = useState(suggestion?.query ?? "");
+  const [tried, setTried] = useState<CheckRun | null>(null);
+  const [trying, setTrying] = useState(false);
+  useEffect(() => {
+    setSql(suggestion?.query ?? "");
+    setTried(null);
+  }, [suggestion?.time, suggestion?.query]);
+  if (!suggestion) {
+    return (
+      <Button size="sm" variant="outline" disabled={busy} onClick={() => run(() => requestsApi.suggestCheck(req.domain, req.id, r.id))}>
+        <Sparkles /> Suggest a check
+      </Button>
+    );
+  }
+  const result = tried ?? (sql === (suggestion.query ?? "") ? suggestion.result : null);
+  const tryIt = async () => {
+    setTrying(true);
+    try {
+      setTried(await requestsApi.tryCheck(req.domain, req.id, sql));
+    } catch (e) {
+      setTried({ status: "error", message: e instanceof Error ? e.message.replace(/^\d+: /, "") : String(e) });
+    } finally {
+      setTrying(false);
+    }
+  };
+  return (
+    <div className="space-y-2 rounded-md border border-primary/20 bg-muted/30 p-2.5 text-xs" aria-label={`Suggested check for ${r.id}`}>
+      <div className="flex items-center gap-2 font-medium">
+        <Sparkles className="size-3.5 text-primary" /> Suggested check
+        <Badge tone="outline">{suggestion.drafter === "ai" ? "AI" : "rules"}</Badge>
+      </div>
+      {suggestion.notice && <div className="text-muted-foreground">{suggestion.notice}</div>}
+      {suggestion.query || sql ? (
+        <>
+          <div className="text-muted-foreground">
+            {suggestion.why ?? "Rows come back only when the line breaks."} It reads <Mono className="text-[11px]">output</Mono>
+            {suggestion.inputs.length > 0 && <> and the inputs {suggestion.inputs.join(", ")}</>}.
+          </div>
+          <Textarea value={sql} onChange={(e) => setSql(e.target.value)} rows={4} className="font-mono text-[11px]" aria-label={`Check query for ${r.id}`} />
+          {result && (
+            <div className="flex flex-wrap items-center gap-2" aria-label={`Query result for ${r.id}`}>
+              <Badge tone={RUN_TONE[result.status]}>{result.status === "passed" ? "holds" : result.status === "failed" ? "breaks" : "does not run"}</Badge>
+              <span>{result.message}</span>
+            </div>
+          )}
+          {result?.samples && result.samples.length > 0 && (
+            <pre className="max-h-28 overflow-auto rounded bg-muted/40 p-2 text-[11px]">{result.samples.map((x) => JSON.stringify(x)).join("\n")}</pre>
+          )}
+          <div className="flex flex-wrap gap-2">
+            <Button size="sm" variant="outline" disabled={busy || trying || !sql.trim()} onClick={tryIt}>
+              {trying ? "Running…" : "Try it"}
+            </Button>
+            <Button size="sm" disabled={busy || !sql.trim()} onClick={() => run(() => requestsApi.automateCheck(req.domain, req.id, r.id, sql.trim()))}>
+              <ListChecks /> Make it automatic
+            </Button>
+            {suggestion.note && sql === (suggestion.query ?? "") && (
+              <Button size="sm" variant="ghost" disabled={busy} onClick={() => onNote(suggestion.note!)}>
+                Use this note
+              </Button>
+            )}
+          </div>
+          <div className="text-muted-foreground">
+            Make it automatic: Verify runs this query every time instead of asking a person. Use this note: fills the note below, and you still press It holds or It fails.
+          </div>
+        </>
+      ) : (
+        <div>The data cannot show this line, so a person checks it: {suggestion.help}</div>
+      )}
+    </div>
   );
 }
 
@@ -684,7 +808,7 @@ function VerifyCard({ req, run, busy }: { req: ChangeRequest; run: Run; busy: bo
           {req.stage === "verify" && waiting.length > 0 && (
             <span className="text-muted-foreground">
               {" "}
-              ({waiting.map((r) => r.id).join(", ")}). For each, let the agent write example tests, or write what you looked at and press It holds or It fails.
+              ({waiting.map((r) => r.id).join(", ")}). For each, press ? for what to look at, Suggest a check to get a query you can make automatic, or write what you looked at and press It holds or It fails.
             </span>
           )}
         </div>
