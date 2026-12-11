@@ -998,7 +998,7 @@ def run_example(settings: Settings, spec: ModelSpec, example: Any) -> dict[str, 
     shown = [{k: catalog._json_value(v) for k, v in r.items()} for r in actual[:FAIL_SAMPLES]]
     missing_cols = sorted({c for e in example.expect for c in e} - set(output.schema.names))
     if missing_cols:
-        return {**base, "status": "failed", "samples": shown,
+        return {**base, "status": "failed", "samples": shown, "missing_columns": missing_cols,
                 "message": f"the output has no column {', '.join(missing_cols)}"}
     unmatched = [e for e in example.expect if not any(all(_same(v, a.get(k)) for k, v in e.items()) for a in actual)]
     extra = example.match == "exact" and len(actual) != len(example.expect)

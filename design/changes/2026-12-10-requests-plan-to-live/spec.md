@@ -51,6 +51,10 @@
 | A30 | ui | a line waiting on a person in Verify | press ? | a balloon says what to look at for that kind of line |
 | A31 | ui | a line about blank values | Suggest a check | a query comparing the input with the output, its result on the built model, and a note to accept; Try it runs an edited query |
 | A32 | ui | a suggested query | Make it automatic | the line is checked by the query in Verify (PASS or FAIL), the test record names who added it; Back to a person undoes it |
+| A33 | ui | a failed line in Verify | press Fix with agent | a popup says what is wrong and what the agent will do, option by option, suggested one first; nothing changes until Do it |
+| A34 | core | card number check hits on reference columns | pick "These are reference numbers" | the check leaves those columns out, Verify runs again, other lines on the same check pass too; a column named card or pan is never offered |
+| A35 | core | a line about personal columns on the card number check | pick "Give it its own check" | the line is checked by no_unmasked_personal_columns; Undo puts the plan's check back |
+| A36 | core | a worked example expects a column the output lacks | pick the suggested option | back to Build with a note naming the column and the input it comes from; confirmed lines stay confirmed |
 
 ## Tests to write first
 - A1-A7, A9, A10: `tests/test_requests.py` (plan, build_verify_review_live, failing check, verify sql, API)
