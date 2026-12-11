@@ -76,6 +76,8 @@ export interface RequestFlag {
   resolved_by: string | null;
   resolution: string | null;
   resolved_time: string | null;
+  /** A change queued for the next rebuild; "Send queued changes to Build" sends every queued change at once. */
+  change?: string | null;
 }
 
 export interface TimelineEvent {
@@ -246,8 +248,10 @@ export const requestsApi = {
   submit: (d: string, id: string) => request<ChangeRequest>(`${one(d, id)}/submit`, { method: "POST" }),
   accept: (d: string, id: string) => request<ChangeRequest>(`${one(d, id)}/accept`, { method: "POST" }),
   sendBack: (d: string, id: string, text: string) => request<ChangeRequest>(`${one(d, id)}/send-back`, post({ text })),
-  resolveFlag: (d: string, id: string, flag: string, text: string) =>
-    request<ChangeRequest>(`${one(d, id)}/flags/${encodeURIComponent(flag)}/resolve`, post({ text })),
+  resolveFlag: (d: string, id: string, flag: string, text: string, change = false) =>
+    request<ChangeRequest>(`${one(d, id)}/flags/${encodeURIComponent(flag)}/resolve`, post(change ? { text, change } : { text })),
+  reopenFlag: (d: string, id: string, flag: string) =>
+    request<ChangeRequest>(`${one(d, id)}/flags/${encodeURIComponent(flag)}/reopen`, { method: "POST" }),
   confirmCheck: (d: string, id: string, check: string, result: "passed" | "failed", note: string) =>
     request<ChangeRequest>(`${one(d, id)}/checks/${encodeURIComponent(check)}`, post({ result, note })),
   draftStage: (d: string, id: string) => request<ChangeRequest>(`${one(d, id)}/draft`, { method: "POST" }),

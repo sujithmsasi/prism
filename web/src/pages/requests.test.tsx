@@ -301,6 +301,74 @@ describe("RequestPage", () => {
     await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u).endsWith("/requests/REQ-1/draft"))).toBe(true));
   });
 
+  it("in Review, queues flag changes, undoes a decision and sends every queued change to Build at once", async () => {
+    const flags = [
+      { id: "F3", kind: "review_finding", stage: "review" as const, severity: "medium" as const, text: "Totals use gross amounts.", resolved_by: null, resolution: null, resolved_time: null },
+      { id: "F4", kind: "review_finding", stage: "review" as const, severity: "medium" as const, text: "No test for refunds.", resolved_by: "engineer", resolution: "Kept the draft's choice", resolved_time: "x" },
+    ];
+    const open = later("review", { flags, accept_block: "Clear the open flags first: F3." });
+    const queued = later("review", {
+      flags: [{ ...flags[0], resolved_by: "engineer", resolution: "Change: use net amounts", change: "use net amounts" }, flags[1]],
+      accept_block: "Changes are queued on F3: 'Send queued changes to Build' sends them in one rebuild, or undo them.",
+    });
+    let release: () => void = () => {};
+    const fetchMock = mockFetch({
+      "GET /api/domains/fin/requests/REQ-1": open,
+      "POST /api/domains/fin/requests/REQ-1/flags/F3/resolve": queued,
+      "POST /api/domains/fin/requests/REQ-1/flags/F4/reopen": open,
+    });
+    wrap(<RequestPage domain="fin" id="REQ-1" />);
+    expect(await screen.findByText(/decide every flag first/)).toBeTruthy();
+    // A decided flag can be undone until the stage is accepted.
+    fireEvent.click(screen.getByRole("button", { name: "Undo F4" }));
+    await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u).includes("/flags/F4/reopen"))).toBe(true));
+    // A change in Review is queued, not built straight away.
+    fireEvent.click(screen.getByRole("button", { name: /Queue a change for the rebuild/ }));
+    fireEvent.change(screen.getByLabelText("Change for F3"), { target: { value: "use net amounts" } });
+    fireEvent.click(screen.getByRole("button", { name: "Queue change" }));
+    await waitFor(() => expect(screen.getByLabelText("Flag F3").textContent).toContain("change queued"));
+    const resolve = fetchMock.mock.calls.find(([u]) => String(u).includes("/flags/F3/resolve"));
+    expect(JSON.parse(String(resolve?.[1]?.body))).toEqual({ text: "use net amounts", change: true });
+    expect(fetchMock.mock.calls.some(([u]) => String(u).includes("/send-back"))).toBe(false);
+    // One button sends all queued changes; progress shows in the corner while the rebuild runs.
+    fetchMock.mockImplementation(async (input) => {
+      if (String(input).includes("/send-back")) {
+        await new Promise<void>((r) => (release = r));
+        return new Response(JSON.stringify(later("build")), { status: 200 });
+      }
+      return new Response(JSON.stringify(queued), { status: 200 });
+    });
+    const scroll = vi.spyOn(window, "scrollTo").mockImplementation(() => {});
+    fireEvent.click(screen.getByRole("button", { name: /Send 1 queued change to Build/ }));
+    expect(await screen.findByRole("status", { name: "Agent working" })).toBeTruthy();
+    const back = fetchMock.mock.calls.find(([u]) => String(u).includes("/send-back"));
+    expect(JSON.parse(String(back?.[1]?.body))).toEqual({ text: "" });
+    release();
+    await waitFor(() => expect(screen.queryByRole("status", { name: "Agent working" })).toBeNull());
+    expect(scroll).toHaveBeenCalled();
+  });
+
+  it("shows the Timeline as a table of 20 rows, newest first, with Show more", async () => {
+    const timeline = Array.from({ length: 45 }, (_, n) => ({
+      time: `2026-12-10T10:${String(n).padStart(2, "0")}:00Z`, actor: "engineer", actor_kind: "person" as const, event: "flag_resolved", detail: `event ${n}`,
+    }));
+    mockFetch({ "GET /api/domains/fin/requests/REQ-1": req({ timeline }) });
+    wrap(<RequestPage domain="fin" id="REQ-1" />);
+    const table = await screen.findByRole("table", { name: "Timeline" });
+    const rows = () => table.querySelectorAll("tbody tr");
+    expect(rows().length).toBe(20);
+    expect(rows()[0].textContent).toContain("event 44");
+    expect(screen.getByText(/Showing 20 of 45/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Show 20 more" }));
+    expect(rows().length).toBe(40);
+    fireEvent.click(screen.getByRole("button", { name: "Show 5 more" }));
+    expect(rows().length).toBe(45);
+    fireEvent.click(screen.getByRole("button", { name: "Show fewer" }));
+    expect(rows().length).toBe(20);
+    fireEvent.click(screen.getByRole("button", { name: "Show all" }));
+    expect(rows().length).toBe(45);
+  });
+
   it("in Review, names who cannot approve; when live, opens the domain repo pull request", async () => {
     mockFetch({ "GET /api/domains/fin/requests/REQ-1": later("review", { authors: ["engineer"], can_accept: true, accept_block: null }) });
     wrap(<RequestPage domain="fin" id="REQ-1" />);

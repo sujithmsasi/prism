@@ -42,6 +42,7 @@ import {
   type RequestFlag,
   type RequestQuestion,
   type RequestStage,
+  type TimelineEvent,
 } from "@/requestsApi";
 import { STAGE_TONE } from "@/pages/RequestsPage";
 
@@ -465,12 +466,22 @@ function FlagList({ req, run, busy }: { req: ChangeRequest; run: Run; busy: bool
   const flags = req.flags.filter((f) => (f.stage ?? "spec") === stage);
   const earlier = req.flags.filter((f) => (f.stage ?? "spec") !== stage);
   if (!flags.length && !earlier.length) return null;
-  const changeLabel = stage === "review" ? "Send back to Build" : "Ask the agent to change it";
+  // In Build, Verify and Review a change is queued, not built at once: "Send queued changes to Build" sends every queued change to
+  // Build in one rebuild. Earlier stages redraft a text file, which is quick, so the agent redrafts straight away.
+  const queues = stage === "build" || stage === "verify" || stage === "review";
+  const changeLabel = queues ? "Queue a change for the rebuild" : "Ask the agent to change it";
   const decide = (f: RequestFlag, text: string) => run(() => requestsApi.resolveFlag(req.domain, req.id, f.id, text));
+  const undo = (f: RequestFlag) => run(() => requestsApi.reopenFlag(req.domain, req.id, f.id));
   const change = async (f: RequestFlag) => {
     const note = notes[f.id]?.trim();
     if (!note) return;
-    if (await run(() => requestsApi.sendBack(req.domain, req.id, `${f.id} (${f.text}) ${note}`))) setChanging(null);
+    const ok = queues
+      ? await run(() => requestsApi.resolveFlag(req.domain, req.id, f.id, note, true))
+      : await run(() => requestsApi.sendBack(req.domain, req.id, `${f.id} (${f.text}) ${note}`));
+    if (ok) {
+      setChanging(null);
+      setNotes({ ...notes, [f.id]: "" });
+    }
   };
   return (
     <Card>
@@ -481,8 +492,15 @@ function FlagList({ req, run, busy }: { req: ChangeRequest; run: Run; busy: bool
         <CardDescription>
           A flag is a choice the agent made, or a risk the rules found, that a person has to own before this file is accepted: data that is only
           synthetic, card or personal columns, a question nobody answered, or a concern the agent named. For each one, <strong>keep the draft's
-          choice</strong> (recorded as your decision), <strong>ask the agent to change it</strong> (it redrafts with your words), or write your own
-          decision. A reply like "ok" keeps the draft as it is.
+          choice</strong> (recorded as your decision), <strong>ask for a change</strong>, or write your own decision. A reply like "ok" keeps the
+          draft as it is. Any decision can be undone until this stage is accepted.
+          {queues && (
+            <>
+              {" "}
+              Changes asked for here are <strong>queued</strong>: decide every flag first, then <strong>Send queued changes to Build</strong> sends all of
+              them in one rebuild.
+            </>
+          )}
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-2">
@@ -490,13 +508,20 @@ function FlagList({ req, run, busy }: { req: ChangeRequest; run: Run; busy: bool
         {flags.map((f) => (
           <div key={f.id} className="space-y-2 rounded-md border p-3" aria-label={`Flag ${f.id}`}>
             <div className="flex items-start gap-2 text-sm">
-              <Badge tone={f.resolved_by ? "good" : f.severity === "high" ? "bad" : "warn"}>{f.resolved_by ? "decided" : f.severity}</Badge>
+              <Badge tone={f.change ? "warn" : f.resolved_by ? "good" : f.severity === "high" ? "bad" : "warn"}>
+                {f.change ? "change queued" : f.resolved_by ? "decided" : f.severity}
+              </Badge>
               <span className="min-w-0 flex-1">{f.text}</span>
               <Mono className="text-xs text-muted-foreground">{f.id}</Mono>
             </div>
             {f.resolved_by ? (
-              <div className="text-xs text-muted-foreground">
-                {f.resolved_by}: {f.resolution}
+              <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                <span className="min-w-0 flex-1">
+                  {f.resolved_by}: {f.resolution}
+                </span>
+                <Button size="sm" variant="ghost" disabled={busy} onClick={() => undo(f)} aria-label={`Undo ${f.id}`}>
+                  <Undo2 /> Undo
+                </Button>
               </div>
             ) : (
               <div className="space-y-2">
@@ -517,7 +542,7 @@ function FlagList({ req, run, busy }: { req: ChangeRequest; run: Run; busy: bool
                   />
                   {changing === f.id ? (
                     <Button size="sm" disabled={busy || !notes[f.id]?.trim()} onClick={() => change(f)}>
-                      {changeLabel}
+                      {queues ? "Queue change" : changeLabel}
                     </Button>
                   ) : (
                     <Button size="sm" variant="secondary" disabled={busy || !notes[f.id]?.trim()} onClick={() => decide(f, notes[f.id].trim())}>
@@ -823,6 +848,77 @@ const ACTIONS: Partial<Record<RequestStage, { accept: string; next: string; back
   review: { accept: "Approve and publish", next: "Publishes the model in PRISM.", back: "Request changes", backHint: "What to change; it goes back to Build" },
 };
 
+const TIMELINE_PAGE = 20;
+
+/** Newest first, 20 rows at a time: a long request keeps the page short. */
+function Timeline({ events }: { events: TimelineEvent[] }) {
+  const [shown, setShown] = useState(TIMELINE_PAGE);
+  const rows = [...events].reverse();
+  const more = rows.length - shown;
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2">
+          <History className="size-4 text-primary" /> Timeline
+        </CardTitle>
+        <CardDescription>
+          Who did what, and when, newest first ({rows.length} {rows.length === 1 ? "event" : "events"}). Stage times feed the turnaround measures.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-2">
+        <div className="overflow-x-auto rounded-md border">
+          <table className="w-full text-sm" aria-label="Timeline">
+            <thead className="bg-muted/40 text-left text-xs">
+              <tr>
+                <th className="w-40 px-2 py-1.5 font-medium">When</th>
+                <th className="w-36 px-2 py-1.5 font-medium">Who</th>
+                <th className="w-36 px-2 py-1.5 font-medium">What</th>
+                <th className="px-2 py-1.5 font-medium">Detail</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y">
+              {rows.slice(0, shown).map((e, n) => (
+                <tr key={n} className="align-top">
+                  <td className="whitespace-nowrap px-2 py-1.5 text-xs text-muted-foreground">{formatTime(e.time)}</td>
+                  <td className="px-2 py-1.5 text-xs">
+                    <Who kind={e.actor_kind} name={e.actor} />
+                  </td>
+                  <td className="px-2 py-1.5 text-xs text-muted-foreground">{e.event.replace(/_/g, " ")}</td>
+                  <td className="px-2 py-1.5 text-xs">
+                    <span className="line-clamp-2" title={e.detail}>
+                      {e.detail}
+                    </span>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        {(more > 0 || shown > TIMELINE_PAGE) && (
+          <div className="flex items-center gap-2 text-xs text-muted-foreground">
+            Showing {Math.min(shown, rows.length)} of {rows.length}.
+            {more > 0 && (
+              <Button size="sm" variant="ghost" onClick={() => setShown(shown + TIMELINE_PAGE)}>
+                Show {Math.min(more, TIMELINE_PAGE)} more
+              </Button>
+            )}
+            {more > TIMELINE_PAGE && (
+              <Button size="sm" variant="ghost" onClick={() => setShown(rows.length)}>
+                Show all
+              </Button>
+            )}
+            {shown > TIMELINE_PAGE && (
+              <Button size="sm" variant="ghost" onClick={() => setShown(TIMELINE_PAGE)}>
+                Show fewer
+              </Button>
+            )}
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
 function StageActions({ req, run, busy }: { req: ChangeRequest; run: Run; busy: boolean }) {
   const d = req.domain;
   if (req.stage === "capture") {
@@ -887,12 +983,18 @@ function StageActions({ req, run, busy }: { req: ChangeRequest; run: Run; busy: 
   const a = ACTIONS[req.stage]!;
   const others = req.stage === "review" && req.authors?.length ? ` Approval is by someone other than ${req.authors.join(", ")}.` : "";
   const waiting = req.stage === "verify" ? (req.verify?.results ?? []).filter((r) => r.status !== "passed") : [];
+  const queued = req.flags.filter((f) => (f.stage ?? "spec") === req.stage && f.change);
   return (
     <Card>
       <CardContent className="flex flex-wrap items-center gap-2 pt-6">
         <Button onClick={() => run(() => requestsApi.accept(d, req.id))} disabled={busy || !req.can_accept}>
           <Check /> {a.accept}
         </Button>
+        {queued.length > 0 && (
+          <Button onClick={() => run(() => requestsApi.sendBack(d, req.id, ""))} disabled={busy}>
+            <Sparkles /> Send {queued.length} queued {queued.length === 1 ? "change" : "changes"} to Build
+          </Button>
+        )}
         <NoteAction label={a.back} icon={req.stage === "intent_review" ? <Undo2 /> : <Sparkles />} placeholder={a.backHint} onSubmit={(n) => run(() => requestsApi.sendBack(d, req.id, n))} />
         <span className="text-xs text-muted-foreground">
           {req.accept_block ?? a.next} The acceptor is recorded.{others}
@@ -910,6 +1012,12 @@ function StageActions({ req, run, busy }: { req: ChangeRequest; run: Run; busy: 
     </Card>
   );
 }
+
+const BUSY_TEXT: Partial<Record<RequestStage, string>> = {
+  build: "The agent builds the model on the local engine and runs its tests. This can take a minute; the page moves to the result.",
+  verify: "The agent runs the checks, or rebuilds with your changes. This can take a minute; the page moves to the result.",
+  review: "The agent rebuilds with your changes and runs the checks again. This can take a minute; the page moves to the result.",
+};
 
 const FILE_ORDER: FileName[] = ["review", "test-record", "build", "plan", "spec", "intent"];
 const STAGE_FILE: Partial<Record<RequestStage, FileName>> = {
@@ -943,8 +1051,11 @@ export function RequestPage({ domain, id }: { domain: string; id: string }) {
     setBusy(true);
     setError(null);
     try {
+      const before = qc.getQueryData<ChangeRequest>(key)?.stage;
       const next = await fn();
       qc.setQueryData(key, next);
+      // The stage bar and the new stage's card sit at the top: move there so the result is in view.
+      if (before && next.stage !== before) window.scrollTo({ top: 0, behavior: "smooth" });
       void qc.invalidateQueries({ queryKey: ["requests", domain] });
       void qc.invalidateQueries({ queryKey: ["domain", domain, "sidebar"] });
       return true;
@@ -1015,21 +1126,24 @@ export function RequestPage({ domain, id }: { domain: string; id: string }) {
       <StageBar req={req} />
       <ErrorState error={error} stripStatus />
       {busy && (
-        <Callout tone="info" icon={<Sparkles />} title="Working…">
-          The agent reads everything in the request and updates the files.
-        </Callout>
+        // Fixed to the corner of the screen, so it shows wherever the button that started the work sits.
+        <div role="status" aria-label="Agent working" className="fixed bottom-4 right-4 z-50 w-80 max-w-[calc(100vw-2rem)] shadow-lg">
+          <Callout tone="info" icon={<Sparkles className="animate-pulse" />} title="Working…">
+            {BUSY_TEXT[req.stage] ?? "The agent reads everything in the request and updates the files."}
+          </Callout>
+        </div>
+      )}
+      {files.length > 1 && (
+        <div className="flex gap-1" role="tablist" aria-label="Files">
+          {files.map((f) => (
+            <Button key={f} role="tab" aria-selected={shown === f} size="sm" variant={shown === f ? "secondary" : "ghost"} onClick={() => setTab(f)}>
+              <Mono className="text-xs">{f}.md</Mono>
+            </Button>
+          ))}
+        </div>
       )}
       <div className="grid gap-5 xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
         <div className="min-w-0 space-y-4">
-          {files.length > 1 && (
-            <div className="flex gap-1" role="tablist" aria-label="Files">
-              {files.map((f) => (
-                <Button key={f} role="tab" aria-selected={shown === f} size="sm" variant={shown === f ? "secondary" : "ghost"} onClick={() => setTab(f)}>
-                  <Mono className="text-xs">{f}.md</Mono>
-                </Button>
-              ))}
-            </div>
-          )}
           {req.stage === "build" && <BuildCard req={req} run={run} busy={busy} />}
           {req.verify && req.stage === "verify" && <VerifyCard req={req} run={run} busy={busy} />}
           <FileCard key={shown} req={req} file={shown} editable={editable} run={run} />
@@ -1041,25 +1155,7 @@ export function RequestPage({ domain, id }: { domain: string; id: string }) {
           <AgentPanel req={req} run={run} busy={busy} />
         </div>
       </div>
-      <Card>
-        <CardHeader>
-          <CardTitle className="flex items-center gap-2">
-            <History className="size-4 text-primary" /> Timeline
-          </CardTitle>
-          <CardDescription>Who did what, and when. Stage times feed the turnaround measures.</CardDescription>
-        </CardHeader>
-        <CardContent>
-          <ol className="space-y-1 text-sm" aria-label="Timeline">
-            {[...req.timeline].reverse().map((e, n) => (
-              <li key={n} className="flex flex-wrap items-baseline gap-x-3">
-                <span className="w-36 shrink-0 text-xs text-muted-foreground">{formatTime(e.time)}</span>
-                <Who kind={e.actor_kind} name={e.actor} />
-                <span className="text-muted-foreground">{e.detail}</span>
-              </li>
-            ))}
-          </ol>
-        </CardContent>
-      </Card>
+      <Timeline events={req.timeline} />
     </div>
   );
 }
