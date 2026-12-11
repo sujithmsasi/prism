@@ -780,3 +780,17 @@ def test_send_back_saves_when_a_failing_example_returned_timestamps(settings):
     assert req["stage"] == "build"
     req = cr.rerun_verify(settings, D, req["id"]) if req["stage"] == "verify" else cr.accept(settings, D, req["id"], "engineer")
     assert req["stage"] == "verify"
+
+
+def test_saving_a_request_turns_dates_and_decimals_into_text(settings):
+    """Saving is the last guard: a date, time or decimal that reaches a request (a check result, a build report)
+    is written as text instead of failing the whole action."""
+    import json
+    from datetime import date, datetime, timezone
+    from decimal import Decimal
+    req = cr.create_request(settings, D, "Daily totals per merchant.", "engineer")
+    req["extra_values"] = {"when": datetime(2026, 12, 1, 10, 0, tzinfo=timezone.utc), "day": date(2026, 12, 1),
+                           "amount": Decimal("2.50")}
+    cr._save(settings, req)
+    saved = json.loads((cr._dir(settings, D, req["id"]) / "request.json").read_text(encoding="utf-8"))
+    assert saved["extra_values"] == {"when": "2026-12-01T10:00:00+00:00", "day": "2026-12-01", "amount": "2.50"}
