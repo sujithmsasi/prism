@@ -753,3 +753,30 @@ def test_keeping_the_model_with_a_reason_does_not_raise_the_mismatch_again(setti
     req = cr.resolve_flag(settings, D, req["id"], flag["id"], "The totals live in this base model", "owner")
     req = cr.send_back(settings, D, req["id"], "Mention the month-end cut-off.", "owner")
     assert not any(f["kind"] == "target_mismatch" and not f.get("resolved_by") for f in req["flags"])
+
+
+def test_send_back_saves_when_a_failing_example_returned_timestamps(settings):
+    """A failing worked example keeps sample output rows; with timestamp columns those rows held datetime values,
+    and saving the request after Send back failed with "Object of type datetime is not JSON serializable"."""
+    import json
+
+    from prism.core import modelling
+    req = _to_verify_on_card_transaction(settings)
+    spec, _ = modelling.load_model(settings, D, "card_transaction")
+    out = modelling.preview(settings, D, spec.model_dump(exclude_none=True), limit=1)
+    stamp = next(c["name"] for c in out["columns"] if "TIMESTAMP" in c["type"].upper())
+    # an example that cannot match, so it fails and keeps the output rows as samples
+    request_delivery.add_examples(settings, D, "card_transaction", [
+        {"name": "never_matches", "covers": [],
+         "inputs": {"txn": [{"transaction_id": 1, "transaction_type": "sale", "amount": "2.00",
+                             stamp: "2026-12-01T10:00:00"}]},
+         "expect": [{"transaction_id": 999}]}])
+    failing = modelling.run_example(settings, modelling.load_model(settings, D, "card_transaction")[0],
+                                    modelling.load_model(settings, D, "card_transaction")[0].tests.examples[-1])
+    actual = next(x["actual"] for x in failing["samples"] if "actual" in x)
+    assert failing["status"] == "failed" and actual[stamp]
+    json.dumps(failing)  # the samples are JSON values (ISO strings), not datetime objects
+    req = cr.send_back(settings, D, req["id"], "Keep refunds negative.", "steward")
+    assert req["stage"] == "build"
+    req = cr.rerun_verify(settings, D, req["id"]) if req["stage"] == "verify" else cr.accept(settings, D, req["id"], "engineer")
+    assert req["stage"] == "verify"
