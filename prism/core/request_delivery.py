@@ -377,8 +377,15 @@ def _check_no_card_numbers(output) -> dict[str, Any]:
             "message": "; ".join(problems) if problems else detail, "samples": []}
 
 
+def _from_test(c: dict[str, Any], t: dict[str, Any]) -> dict[str, Any]:
+    status = {"passed": "passed", "failed": "failed", "error": "failed"}.get(t["status"], "not_observed")
+    via = f"example {t['name']}: " if t.get("kind") == "example" and t["name"] != c["check"] else ""
+    return {**c, "status": status, "message": via + t["message"], "samples": t.get("samples") or []}
+
+
 def _run_checks(output, tests: dict[str, dict[str, Any]], checks: list[dict[str, Any]],
                 confirmed: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+    by_cover = {line: t for t in tests.values() if t.get("kind") == "example" for line in t.get("covers") or []}
     results = []
     for c in checks:
         if c["id"] in confirmed:
@@ -388,19 +395,20 @@ def _run_checks(output, tests: dict[str, dict[str, Any]], checks: list[dict[str,
         elif c["how"] == "test" and c["check"] in REQUEST_TESTS:
             results.append({**c, **_check_no_card_numbers(output)})
         elif c["how"] == "test":
-            t = tests.get(c["check"])
+            t = tests.get(c["check"]) or by_cover.get(c["id"])
             if t is None:
                 results.append({**c, "status": "not_observed",
-                                "message": f"the model has no test named {c['check']}; a person confirms it"})
+                                "message": f"the model has no test named {c['check']} yet: let the agent write "
+                                           "example tests, or a person confirms it"})
             else:
-                status = {"passed": "passed", "failed": "failed", "error": "failed"}.get(t["status"], "not_observed")
-                results.append({**c, "status": status, "message": t["message"],
-                                "samples": t.get("samples") or []})
+                results.append(_from_test(c, t))
         elif c["how"] == "sql":
             r = _run_sql(output, c["check"])
             if r["status"] == "error":
                 r = {**r, "status": "not_observed", "message": f"{r['message']}; a person confirms it"}
             results.append({**c, **r})
+        elif c["id"] in by_cover:
+            results.append(_from_test(c, by_cover[c["id"]]))
         else:
             results.append({**c, "status": "not_observed", "message": "waits for a person to look and confirm"})
     return results
@@ -435,9 +443,21 @@ def tests_for_build(req: dict[str, Any], spec: ModelSpec, checks: list[dict[str,
                     "runs": "every Run locally" if rule.status == "active" else "every Run locally (warns only)",
                     "check": rule.rule,
                     "status": by_line[c["id"]]["status"] if c and c["id"] in by_line else ran.get(rule.name)})
+    example_names = set()
+    for ex in spec.tests.examples:
+        example_names.add(ex.name)
+        covers = list(ex.covers) or lines_for.get(ex.name, [])
+        status = ran.get(ex.name)
+        n_in = sum(len(v) for v in ex.inputs.values())
+        out.append({"name": ex.name, "kind": "example", "covers": covers,
+                    "why": ex.description or f"{n_in} input rows give {len(ex.expect)} expected output rows",
+                    "runs": "every Run locally", "check": ex.name, "status": status})
+    covered = {line for ex in spec.tests.examples for line in ex.covers}
     rules = {rule_name(req, c["id"]) for c in checks} & {r.name for r in spec.tests.business}
     for c in checks:
-        if c["how"] == "test" and c["check"] in TESTS:
+        if c["how"] == "test" and (c["check"] in TESTS or c["check"] in example_names):
+            continue
+        if c["id"] in covered and c["how"] != "sql":
             continue
         if c["how"] == "sql" and rule_name(req, c["id"]) in rules:
             continue
@@ -447,6 +467,104 @@ def tests_for_build(req: dict[str, Any], spec: ModelSpec, checks: list[dict[str,
                     "why": why, "runs": "a person, in Verify" if c["how"] == "person" else "Build and Verify",
                     "check": c["check"], "status": by_line.get(c["id"], {}).get("status")})
     return out
+
+
+EXAMPLES_SYSTEM = """You are the test agent inside PRISM, an AI-native data platform. Write worked examples that \
+check a model against acceptance lines: for each line, a few input rows per input alias and the output rows the \
+model must give for exactly those rows. Rules:
+- Only lines that rows can show. Skip a line about schedules, freshness or other systems; list it in skipped.
+- Use only the input columns listed, with values of their type (numbers as numbers, decimals as strings like \
+"100.00", timestamps as "2026-12-01T10:00:00"). Leave out columns the example does not need.
+- expect lists output rows with only the columns that prove the line. match is "exact" when the line is about \
+which rows appear (counts, filters), else "contains".
+- name: snake_case; when a line names a test, use that exact name. covers: the line ids.
+- Work out the expected values from the SQL by hand; do not guess.
+Reply with one JSON object and nothing else:
+{"examples": [{"name": "...", "description": "<one sentence>", "covers": ["A1"], "inputs": {"<alias>": [{...}]}, \
+"expect": [{...}], "match": "contains"}], "skipped": [{"line": "A2", "why": "<short>"}]}"""
+
+
+def lines_needing_examples(spec: ModelSpec, checks: list[dict[str, Any]],
+                           results: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+    """Plan lines no test checks yet: a test name the model does not have, or (with results) a line still not
+    observed and not confirmed by a person."""
+    known = set(TESTS) | set(REQUEST_TESTS) | {r.name for r in spec.tests.business} | \
+        {e.name for e in spec.tests.examples}
+    covered = {line for e in spec.tests.examples for line in e.covers}
+    waiting = {r["id"] for r in results or [] if r["status"] == "not_observed" and not r.get("by")}
+    out = []
+    for c in checks:
+        if c["id"] in covered:
+            continue
+        if (c["how"] == "test" and c["check"] not in known) or c["id"] in waiting:
+            out.append(c)
+    return out
+
+
+def draft_examples(settings: Settings, llm: llm_mod.LLMSettings, spec: ModelSpec, lines: list[dict[str, Any]]
+                   ) -> dict[str, Any]:
+    """Ask the agent for worked examples for these lines, run each, keep the ones that run. Returns
+    {examples: [ModelExample dicts], results, skipped, notice, drafter}."""
+    from prism.core.model_spec import ModelExample
+
+    if not lines:
+        return {"examples": [], "results": [], "skipped": [], "notice": None, "drafter": None}
+    status = llm_mod.status(llm)
+    if not status["available"]:
+        return {"examples": [], "results": [], "skipped": [], "drafter": "rules",
+                "notice": f"No example tests written: the AI agent is unavailable ({status['reason'].rstrip('.')}). "
+                          "A person confirms these lines."}
+    inputs = []
+    for inp in spec.inputs:
+        try:
+            schema = modelling._input_schema(settings, spec.domain, inp)
+            cols = ", ".join(f"{f.name} {modelling.spec_type(f.type)}" for f in schema)
+        except Exception:  # noqa: BLE001
+            cols = "(columns unknown)"
+        inputs.append(f"- {inp.alias} ({inp.ref}): {cols}")
+    wanted = "\n".join(f"- {c['id']}: {c['text']}" + (f" (test name: {c['check']})" if c["how"] == "test" else "")
+                       for c in lines)
+    user = (f"Model {spec.model}, key {', '.join(spec.key)}.\n\nInputs:\n" + "\n".join(inputs)
+            + f"\n\nModel SQL:\n{_sql_of(settings, spec)}\n\nAcceptance lines to show:\n{wanted}")
+    try:
+        reply = extract_json(llm_mod.complete(llm, EXAMPLES_SYSTEM, [{"role": "user", "content": user}],
+                                              max_tokens=8000))
+    except (llm_mod.LLMUnavailable, ValueError, KeyError, TypeError) as exc:
+        return {"examples": [], "results": [], "skipped": [], "drafter": "rules",
+                "notice": f"No example tests written: the AI agent failed ({str(exc).rstrip('.')})."}
+    kept, results, dropped = [], [], []
+    taken = {e.name for e in spec.tests.examples}
+    for raw in reply.get("examples") or []:
+        try:
+            ex = ModelExample.model_validate(raw)
+        except Exception as exc:  # noqa: BLE001 - a malformed example is dropped and said
+            dropped.append(f"{raw.get('name') if isinstance(raw, dict) else '?'} ({str(exc).splitlines()[0]})")
+            continue
+        if ex.name in taken:
+            continue
+        r = modelling.run_example(settings, spec, ex)
+        if r["status"] == "error":
+            dropped.append(f"{ex.name} ({r['message']})")
+            continue
+        taken.add(ex.name)
+        kept.append(ex.model_dump(exclude_none=True))
+        results.append(r)
+    skipped = [s for s in reply.get("skipped") or [] if isinstance(s, dict)]
+    notice = f"Dropped examples that did not run: {'; '.join(dropped)}." if dropped else None
+    return {"examples": kept, "results": results, "skipped": skipped, "notice": notice, "drafter": "ai"}
+
+
+def add_examples(settings: Settings, domain: str, model: str, examples: list[dict[str, Any]]) -> None:
+    """Save examples into the model draft; they then run with every build of the model."""
+    if not examples:
+        return
+    spec, _ = modelling.load_model(settings, domain, model)
+    data = spec.model_dump(exclude_none=True)
+    tests = dict(data.get("tests") or {})
+    names = {e["name"] for e in examples}
+    tests["examples"] = [e for e in tests.get("examples") or [] if e["name"] not in names] + examples
+    data["tests"] = tests
+    modelling.save_model(settings, domain, data)
 
 
 def change_report(settings: Settings, req: dict[str, Any], model: str, checks: list[dict[str, Any]]

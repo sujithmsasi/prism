@@ -235,6 +235,8 @@ def _build_turn(settings: Settings, req: dict[str, Any], llm: llm_mod.LLMSetting
     build = request_delivery.build_model(settings, _llm(settings, llm), req, note, checks)
     if not req.get("model"):
         req["built_model"] = build["model"]
+    if build["ok"]:
+        _examples_into_build(settings, req, build, checks, None, llm)
     _attach_report(settings, req, build, checks)
     req["build"] = build
     _write_file(settings, req, "build", request_delivery.build_markdown(settings, req, build), "agent", "agent",
@@ -265,6 +267,25 @@ def _attach_report(settings: Settings, req: dict[str, Any], build: dict[str, Any
         build["report"] = request_delivery.change_report(settings, req, build["model"], checks)
     except Exception as exc:  # noqa: BLE001 - a missing draft is already the build's error
         build["report"] = {"model": build["model"], "error": f"No change report: {exc}", "tests": []}
+
+
+def _examples_into_build(settings: Settings, req: dict[str, Any], build: dict[str, Any],
+                         checks: list[dict[str, Any]], results: list[dict[str, Any]] | None,
+                         llm: llm_mod.LLMSettings | None) -> dict[str, Any]:
+    """Have the agent write worked examples for plan lines no test checks yet, and save them into the model
+    draft so every run checks them. Returns the agent's answer (examples, skipped, notice)."""
+    try:
+        spec, _ = modelling.load_model(settings, req["domain"], build["model"])
+    except catalog.NotFound:
+        return {"examples": [], "skipped": [], "notice": None}
+    lines = request_delivery.lines_needing_examples(spec, checks, results)
+    out = request_delivery.draft_examples(settings, _llm(settings, llm), spec, lines)
+    request_delivery.add_examples(settings, req["domain"], build["model"], out["examples"])
+    spec, _ = modelling.load_model(settings, req["domain"], build["model"])
+    build["yaml"] = modelling.dump_model(spec)
+    build["examples"] = {"written": [e["name"] for e in out["examples"]], "skipped": out["skipped"],
+                         "notice": out["notice"], "asked": [c["id"] for c in lines]}
+    return out
 
 
 def _verify_turn(settings: Settings, req: dict[str, Any], actor: str = "agent", kind: str = "agent") -> None:
@@ -369,6 +390,24 @@ def list_requests(settings: Settings, domain: str, model: str | None = None) -> 
         })
     out.sort(key=lambda r: int(r["id"].split("-")[1]), reverse=True)
     return out
+
+
+def open_request_for(settings: Settings, domain: str, model: str) -> dict[str, Any] | None:
+    """The request still changing or building this model (past Spec, not yet Live), if any. While it is open, the
+    model publishes only through that request's approval (D136)."""
+    for r in list_requests(settings, domain, model=model):
+        if r["stage"] in ("plan", "build", "verify", "review"):
+            return r
+    return None
+
+
+def publish_refusal(settings: Settings, domain: str, model: str) -> str | None:
+    r = open_request_for(settings, domain, model)
+    if r is None:
+        return None
+    return (f"{r['id']} is changing {model} (stage {r['stage_title']}). It publishes when a person who did not "
+            f"write the request approves it in Review; publishing here would skip its checks. Finish or delete "
+            f"{r['id']} first.")
 
 
 def get_request(settings: Settings, domain: str, req_id: str) -> dict[str, Any]:
@@ -599,7 +638,7 @@ def _refresh_build(settings: Settings, req: dict[str, Any], who: str) -> None:
 def _go_live(settings: Settings, req: dict[str, Any], who: str) -> None:
     model = req["build"]["model"]
     try:
-        modelling.publish_model(settings, req["domain"], model)
+        modelling.publish_model(settings, req["domain"], model, via_request=req["id"])
     except modelling.ModelError as exc:
         raise RequestError(str(exc)) from exc
     versions = modelling.model_versions(settings, req["domain"], model)
@@ -660,6 +699,43 @@ def draft_stage(settings: Settings, domain: str, req_id: str, actor: str | None 
         if turn is None:
             raise RequestError(f"{STAGE_TITLES[stage]} has no agent draft")
         turn()
+        _save(settings, req)
+    return get_request(settings, domain, req_id)
+
+
+def write_examples(settings: Settings, domain: str, req_id: str, actor: str | None = None, *,
+                   llm: llm_mod.LLMSettings | None = None) -> dict[str, Any]:
+    """Build or Verify: the agent writes worked examples for the lines still waiting, core runs them, and the
+    checks run again, so a line is observed by a machine where rows can show it."""
+    who = _actor(actor)
+    with _lock:
+        req = _load(settings, domain, req_id)
+        if req["stage"] not in ("build", "verify") or not req.get("build"):
+            raise RequestError("example tests are written in Build or Verify")
+        _with_current(settings, req)
+        checks = _plan_checks(settings, req)
+        results = (req.get("verify") or {}).get("results") if req["stage"] == "verify" else None
+        _event(req, who, "person", "examples", "asked the agent for example tests")
+        build = dict(req["build"])
+        out = _examples_into_build(settings, req, build, checks, results, llm)
+        if req["stage"] == "verify":
+            req["build"] = build
+            _verify_turn(settings, req, "agent", "agent")
+        else:
+            _attach_report(settings, req, build, checks)
+            req["build"] = build
+            _write_file(settings, req, "build", request_delivery.build_markdown(settings, req, build), "agent",
+                        "agent", "example tests added", build.get("drafter"))
+        written = out["examples"]
+        skipped = ", ".join(f"{x.get('line')} ({x.get('why')})" for x in out["skipped"] if x.get("line"))
+        if written:
+            text = (f"I wrote {len(written)} example test{'s' if len(written) != 1 else ''} into the model "
+                    f"({', '.join(e['name'] for e in written)}) and ran the checks again.")
+        else:
+            text = "I wrote no example tests."
+        if skipped:
+            text += f" Rows cannot show {skipped}: a person confirms those."
+        _agent_says(req, text, out.get("drafter"), out.get("notice"))
         _save(settings, req)
     return get_request(settings, domain, req_id)
 

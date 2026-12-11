@@ -530,3 +530,89 @@ def test_build_stage_carries_the_change_report(settings):
     assert any(t["covers"] for t in report["tests"])
     assert "## Tests for this build" in req["current"]["build"]
     assert [r["id"] for r in cr.list_requests(settings, D, model=req["build"]["model"])] == [req["id"]]
+
+
+# Example tests for lines no machine checked yet ----------------------------------------------------------
+
+def _to_verify_on_card_transaction(settings):
+    req = cr.create_request(settings, D, "Refunds show as negative amounts; one row per transaction; ready by "
+                                         "06:00 UTC.", "originator", model="card_transaction")
+    cr.submit_intent(settings, D, req["id"], "originator")
+    req = cr.accept(settings, D, req["id"], "owner")
+    for f in req["flags"]:
+        req = cr.resolve_flag(settings, D, req["id"], f["id"], "ok", "owner")
+    cr.accept(settings, D, req["id"], "owner")  # spec -> plan
+    cr.accept(settings, D, req["id"], "owner")  # plan -> build
+    return cr.accept(settings, D, req["id"], "owner")  # build -> verify
+
+
+def test_agent_writes_example_tests_for_waiting_lines_and_they_observe_them(settings, monkeypatch):
+    req = _to_verify_on_card_transaction(settings)
+    assert req["stage"] == "verify"
+    waiting = [r for r in req["verify"]["results"] if r["status"] == "not_observed"]
+    assert waiting
+    first, rest = waiting[0]["id"], [r["id"] for r in waiting[1:]]
+    reply = {"examples": [{"name": "refund_is_negative", "description": "A refund of 25.50 gives -25.50.",
+                           "covers": [first],
+                           "inputs": {"txn": [{"transaction_id": 1, "transaction_type": "refund", "amount": "25.50"}]},
+                           "expect": [{"transaction_id": 1, "signed_amount": "-25.50"}], "match": "exact"},
+                          {"name": "broken", "covers": [first], "inputs": {"txn": [{"nope": 1}]},
+                           "expect": [{"transaction_id": 1}]}],
+             "skipped": [{"line": x, "why": "a schedule"} for x in rest]}
+    seen = []
+    monkeypatch.setattr(llm, "status", lambda _l: {"available": True, "reason": None})
+    monkeypatch.setattr(llm, "complete", lambda _l, system, messages, max_tokens=0: (seen.append(messages[-1]["content"]),
+                                                                                     json.dumps(reply))[1])
+    req = cr.write_examples(settings, D, req["id"], "engineer")
+    assert first in seen[0] and "Model SQL" in seen[0]
+    line = next(r for r in req["verify"]["results"] if r["id"] == first)
+    assert line["status"] == "passed" and "refund_is_negative" in line["message"]
+    from prism.core import modelling
+    spec, _ = modelling.load_model(settings, D, "card_transaction")
+    assert [e.name for e in spec.tests.examples] == ["refund_is_negative"]  # the broken one was dropped
+    assert req["build"]["examples"]["written"] == ["refund_is_negative"]
+    said = req["messages"][-1]
+    assert "refund_is_negative" in said["text"] and "Dropped examples" in said["notice"]
+    if rest:
+        assert "a person confirms those" in said["text"]
+
+
+def test_without_the_agent_no_examples_are_written_and_it_says_so(settings):
+    req = _to_verify_on_card_transaction(settings)
+    req = cr.write_examples(settings, D, req["id"], "engineer")
+    assert req["stage"] == "verify" and "No example tests written" in req["messages"][-1]["notice"]
+
+
+def test_lines_needing_examples_names_unknown_tests_and_waiting_lines(settings):
+    from prism.core import modelling
+    spec, _ = modelling.load_model(settings, D, "card_transaction")
+    checks = [{"id": "A1", "text": "t", "how": "test", "check": "key_unique"},
+              {"id": "A2", "text": "t", "how": "test", "check": "fixture_merchant_total"},
+              {"id": "A3", "text": "t", "how": "person", "check": "look"},
+              {"id": "A4", "text": "t", "how": "person", "check": "look"}]
+    results = [{"id": "A3", "status": "not_observed"}, {"id": "A4", "status": "passed", "by": "x"}]
+    assert [c["id"] for c in request_delivery.lines_needing_examples(spec, checks, results)] == ["A2", "A3"]
+
+
+def test_a_model_under_an_open_request_publishes_only_through_it(settings, client):
+    from prism.core import domain_publish, modelling
+    req = _to_verify_on_card_transaction(settings)
+    with pytest.raises(modelling.ModelError, match=f"{req['id']} is changing card_transaction"):
+        modelling.publish_model(settings, D, "card_transaction")
+    with pytest.raises(domain_publish.PublishError, match="publishes when a person who did not write"):
+        domain_publish.open_model_pull_request(settings, D, "card_transaction")
+    assert modelling.model_detail(settings, D, "card_transaction")["publish_blocked"].startswith(req["id"])
+    r = client.post(f"/api/domains/{D}/models/card_transaction/publish")
+    assert r.status_code == 409 and req["id"] in r.json()["detail"]
+    r = client.post(f"/api/domains/{D}/models/card_transaction/domain-repo/publish", json={})
+    assert r.status_code == 409
+    # the request's own approval still publishes
+    for line in req["verify"]["results"]:
+        if line["status"] != "passed":
+            req = cr.confirm_check(settings, D, req["id"], line["id"], "passed", "seen", "engineer")
+    req = cr.accept(settings, D, req["id"], "engineer")  # verify -> review
+    for f in [f for f in req["flags"] if f["stage"] == "review" and not f.get("resolved_by")]:
+        req = cr.resolve_flag(settings, D, req["id"], f["id"], "ok", "steward")
+    req = cr.accept(settings, D, req["id"], "steward")
+    assert req["stage"] == "live" and req["live"]["version"] >= 1
+    assert modelling.model_detail(settings, D, "card_transaction")["publish_blocked"] is None
