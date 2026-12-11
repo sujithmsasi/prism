@@ -17,7 +17,8 @@ import re
 import shutil
 import uuid
 from contextlib import contextmanager, nullcontext
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
@@ -219,8 +220,11 @@ def model_detail(settings: Settings, domain: str, model: str) -> dict[str, Any]:
             columns = [c.model_dump() for c in target_columns(settings, spec)]
         except (ModelError, catalog.NotFound) as exc:
             build_error = str(exc)
+    from prism.core import change_requests  # it imports this module
+
     p = _paths(settings, domain, model)
     return {"spec": spec.model_dump(mode="json"), "status": status, "yaml": dump_model(spec),
+            "publish_blocked": change_requests.publish_refusal(settings, domain, model),
             "sql": _display_sql(planned_sql(settings, spec)), "runs": _runs(settings, domain, model),
             "target_columns": columns, "build_error": build_error,
             "has_published": p["published"].exists() or p["baseline"].exists()}
@@ -293,8 +297,14 @@ def save_model(settings: Settings, domain: str, data: dict[str, Any]) -> dict[st
     return model_detail(settings, domain, spec.model)
 
 
-def publish_model(settings: Settings, domain: str, model: str) -> dict[str, Any]:
-    """Publish the draft. It must build: the published spec always carries its target columns."""
+def publish_model(settings: Settings, domain: str, model: str, via_request: str | None = None) -> dict[str, Any]:
+    """Publish the draft. It must build: the published spec always carries its target columns. While a request
+    is changing the model, only that request's approval publishes it (via_request)."""
+    from prism.core import change_requests  # it imports this module
+
+    open_req = change_requests.open_request_for(settings, domain, model)
+    if open_req is not None and open_req["id"] != via_request:
+        raise ModelError(change_requests.publish_refusal(settings, domain, model) or "")
     p = _paths(settings, domain, model)
     if not p["draft"].exists():
         raise ModelError(f"model {domain}.{model} has no draft to publish")
@@ -847,6 +857,8 @@ def _build(settings: Settings, engine, spec: ModelSpec, depth: int = 0, params: 
         tests = _tests(con, spec, output, info)
     finally:
         con.close()
+    if depth == 0:
+        tests += [run_example(settings, spec, ex) for ex in spec.tests.examples]
     for t in tests:
         log(f"Test {t['name']}: {t['status']}: {t['message']}",
             "error" if t["status"] in ("failed", "error") else "warn" if t["status"] == "warned" else "info")
@@ -921,6 +933,83 @@ def _tests(con, spec: ModelSpec, output: pa.Table, inputs: list[dict[str, Any]])
                         "rule": rule.rule, "samples": _rows(samples),
                         "message": f"{n} rows break the rule" if n else "every row meets the rule"})
     return results
+
+
+def _same(expected: Any, actual: Any) -> bool:
+    """An example's expected value against the output's: numbers compare as numbers, times by their ISO text."""
+    if expected is None or actual is None:
+        return expected is None and actual is None
+    if isinstance(actual, bool) or isinstance(expected, bool):
+        return str(expected).lower() == str(actual).lower()
+    if isinstance(actual, (int, float, Decimal)):
+        try:
+            return Decimal(str(expected)) == Decimal(str(actual))
+        except (InvalidOperation, ValueError):
+            return False
+    if isinstance(actual, (datetime, date)):
+        text = actual.isoformat().replace("+00:00", "")
+        want = str(expected).replace("Z", "").replace(" ", "T").replace("+00:00", "")
+        return text == want or text.startswith(want) or text.rstrip("0").rstrip(".") == want.rstrip("0").rstrip(".")
+    return str(expected) == str(actual)
+
+
+def run_example(settings: Settings, spec: ModelSpec, example: Any) -> dict[str, Any]:
+    """Run the model SQL on DuckDB over the example's input rows only and compare the expected rows. Columns an
+    input row leaves out are empty; a column the input does not have is an error that names it."""
+    duckdb = _duckdb()
+    base = {"name": example.name, "kind": "example", "covers": list(example.covers), "failed_rows": 0,
+            "description": example.description}
+    unknown_aliases = sorted(set(example.inputs) - {i.alias for i in spec.inputs})
+    if unknown_aliases:
+        return {**base, "status": "error", "samples": [],
+                "message": f"the example names inputs the model does not have: {', '.join(unknown_aliases)}"}
+    con = _connect()
+    try:
+        for inp in spec.inputs:
+            schema = _input_schema(settings, spec.domain, inp)
+            rows = example.inputs.get(inp.alias) or []
+            bad = sorted({c for r in rows for c in r} - set(schema.names))
+            if bad:
+                return {**base, "status": "error", "samples": [],
+                        "message": f"input {inp.alias} has no column {', '.join(bad)}"}
+            table = f"__ex_{inp.alias}"
+            con.register("__schema", schema.empty_table())
+            con.execute(f"CREATE TEMP TABLE {_q(table)} AS SELECT * FROM __schema")
+            con.unregister("__schema")
+            for r in rows:
+                if not r:
+                    continue
+                cols = list(r)
+                con.execute(f"INSERT INTO {_q(table)} BY NAME SELECT " + ", ".join(f"? AS {_q(c)}" for c in cols),
+                            [r[c] if r[c] is None or isinstance(r[c], (int, float, bool)) else str(r[c]) for c in cols])
+            con.register(inp.alias, _as_table(con.sql(f"SELECT * FROM {_q(table)}").to_arrow_table()))
+        _lock(con)
+        params = model_steps.resolve_params(spec)
+        sql = _compile_steps(con, spec, params)["sql"] if spec.build.mode == "steps" else model_sql(spec)
+        duck, bound = model_steps.bind(sql, params)
+        output = _as_table(con.sql(duck, params=bound or None).to_arrow_table())
+    except (duckdb.Error, ModelError, model_steps.StepError, catalog.NotFound) as exc:
+        return {**base, "status": "error", "samples": [], "message": f"the example does not run: {_clean(exc)}"}
+    finally:
+        con.close()
+    actual = output.to_pylist()
+    missing_cols = sorted({c for e in example.expect for c in e} - set(output.schema.names))
+    if missing_cols:
+        return {**base, "status": "failed", "samples": actual[:FAIL_SAMPLES],
+                "message": f"the output has no column {', '.join(missing_cols)}"}
+    unmatched = [e for e in example.expect if not any(all(_same(v, a.get(k)) for k, v in e.items()) for a in actual)]
+    extra = example.match == "exact" and len(actual) != len(example.expect)
+    if unmatched or extra:
+        why = []
+        if unmatched:
+            why.append(f"{len(unmatched)} of {len(example.expect)} expected rows not in the output")
+        if extra:
+            why.append(f"the output has {len(actual)} rows, expected exactly {len(example.expect)}")
+        return {**base, "status": "failed", "failed_rows": len(unmatched),
+                "samples": [{"expected": e} for e in unmatched[:3]] + [{"actual": a} for a in actual[:3]],
+                "message": "; ".join(why)}
+    return {**base, "status": "passed", "samples": [],
+            "message": f"{len(example.expect)} expected rows found in the output of {sum(len(v) for v in example.inputs.values())} input rows"}
 
 
 STEP_SAMPLE_ROWS = 20

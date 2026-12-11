@@ -55,7 +55,7 @@ def _value(name: str, type_name: str, idx: int | None, rng: random.Random, row: 
         if "currency" in name or (pattern or "") == "^[A-Z]{3}$":
             return CURRENCIES[(ref - 1) % len(CURRENCIES)]
         if idx is not None or _is_code(name):
-            stem = "".join(p[0] for p in name.split("_")[:-1]).upper() or name[:3].upper()
+            stem = "".join(p[0] for p in name.split("_")[:-1] if p).upper() or name[:3].upper()
             return f"{stem}{ref:04d}"
         if "status" in name:
             return rng.choice(["open", "closed", "posted"])

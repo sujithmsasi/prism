@@ -71,6 +71,15 @@ def test_sample_rows_are_seeded_with_unique_keys(settings):
     assert len({r["pan_id"] for r in pans}) == len(pans)
 
 
+def test_sample_value_handles_double_underscore_names():
+    """Qlik CDC header columns such as header__change_seq have empty name parts."""
+    import random
+
+    from prism.core.sample_data import _value
+
+    value = _value("header__change_seq", "string", 3, random.Random(1), 0, None)
+    assert value == "HC0003"
+
 # Preview and run -------------------------------------------------------------------------------
 
 def test_preview_on_synthetic_inputs_has_rows_and_tests(settings):
@@ -377,3 +386,30 @@ def test_model_delete_api(settings, tmp_path):
     assert client.delete(f"{base}/m1").json()["deleted"] is True
     assert client.delete(f"{base}/m1").status_code == 404
     assert client.delete(f"{base}/merchant_activity").status_code == 409
+
+
+# Worked examples (D136) ------------------------------------------------------------------------------
+
+def test_examples_run_on_their_own_rows_and_compare_expected_output(settings):
+    spec, _ = modelling.load_model(settings, D, "card_transaction")
+    data = spec.model_dump(exclude_none=True)
+    data["tests"]["examples"] = [
+        {"name": "refund_is_negative", "covers": ["A1"],
+         "inputs": {"txn": [{"transaction_id": 1, "transaction_type": "refund", "amount": "25.50"},
+                            {"transaction_id": 2, "transaction_type": "sale", "amount": 10}]},
+         "expect": [{"transaction_id": 1, "signed_amount": "-25.50"}, {"transaction_id": 2, "signed_amount": 10}],
+         "match": "exact"},
+        {"name": "wrong_expectation", "inputs": {"txn": [{"transaction_id": 1, "transaction_type": "sale", "amount": 5}]},
+         "expect": [{"transaction_id": 1, "signed_amount": 6}]},
+        {"name": "bad_column", "inputs": {"txn": [{"no_such_column": 1}]}, "expect": [{"transaction_id": "x"}]},
+    ]
+    spec = ModelSpec.model_validate(data)
+    results = {r["name"]: r for r in (modelling.run_example(settings, spec, ex) for ex in spec.tests.examples)}
+    assert results["refund_is_negative"]["status"] == "passed", results["refund_is_negative"]
+    assert results["refund_is_negative"]["covers"] == ["A1"]
+    assert results["wrong_expectation"]["status"] == "failed"
+    assert results["wrong_expectation"]["samples"][0] == {"expected": {"transaction_id": 1, "signed_amount": 6}}
+    assert results["bad_column"]["status"] == "error" and "no_such_column" in results["bad_column"]["message"]
+    modelling.save_model(settings, D, data)  # examples survive save and run with every build
+    out = modelling.preview(settings, D, modelling.load_model(settings, D, "card_transaction")[0].model_dump(exclude_none=True))
+    assert {t["name"] for t in out["tests"] if t.get("kind") == "example"} == {"refund_is_negative", "wrong_expectation", "bad_column"}

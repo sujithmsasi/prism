@@ -173,6 +173,8 @@ export interface SidebarData {
   systems: Pick<SystemCard, "name" | "methods" | "object_count" | "health">[];
   /** Models per layer (D132); absent from older servers. */
   models?: { base: number; master: number; mart: number; total: number };
+  /** Requests not yet live (D134); absent from older servers. */
+  requests_open?: number;
 }
 
 export interface SourceSystemPage {
@@ -1145,6 +1147,8 @@ export interface ModelDetail {
   sql: string;
   runs: ModelRun[];
   has_published: boolean;
+  /** Set while a request is changing the model: it publishes through that request only. */
+  publish_blocked?: string | null;
   target_columns: OutputColumn[];
   build_error: string | null;
 }

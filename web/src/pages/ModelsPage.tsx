@@ -1,6 +1,6 @@
 import { useMemo, useState, type KeyboardEvent } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { Copy, FileInput, Layers, MoreHorizontal, Play, Plus, Search, Sparkles, SquareTerminal, Trash2, X } from "lucide-react";
+import { ClipboardList, Copy, FileInput, Layers, MoreHorizontal, Play, Plus, Search, Sparkles, SquareTerminal, Trash2, X } from "lucide-react";
 import { api, type ModelListItem } from "@/api";
 import { Callout, EmptyState, ErrorState, Mono, PageHeader, PageSkeleton } from "@/components/page";
 import { Badge } from "@/components/ui/badge";
@@ -12,6 +12,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { formatTime } from "@/format";
 import { cn } from "@/lib/utils";
 import { useModels } from "@/queries";
+import { requestsApi } from "@/requestsApi";
 import { href } from "@/router";
 
 export const MODEL_STATUS: Record<string, { label: string; tone: "good" | "warn" | "muted" | "info" }> = {
@@ -39,14 +40,30 @@ export function copyName(model: string, taken: string[]): string {
 /** "Describe what you need" (D132): the agent drafts first, so a new model can start from words, not a form. */
 function AskBox({ domain, layer }: { domain: string; layer: string | null }) {
   const [text, setText] = useState("");
-  const go = () => {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  // A request follows the delivery stages (D134); Quick draft opens a model draft straight away for small changes.
+  const start = async () => {
+    if (!text.trim() || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const req = await requestsApi.create(domain, { text: text.trim(), layer });
+      window.location.hash = href.request(domain, req.id);
+    } catch (e) {
+      setError(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const quick = () => {
     if (!text.trim()) return;
     window.location.hash = href.model(domain, "new", { layer, prompt: text.trim() });
   };
   const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
-      go();
+      void start();
     }
   };
   return (
@@ -63,12 +80,17 @@ function AskBox({ domain, layer }: { domain: string; layer: string | null }) {
             placeholder="Describe what you need, in your own words. For example: one row per merchant per day with settled, refunded and fee totals."
             aria-label="Describe what you need"
           />
-          <div className="flex flex-wrap items-center gap-3">
-            <Button size="sm" onClick={go} disabled={!text.trim()}>
-              <Sparkles /> Draft with the agent
+          <ErrorState error={error} stripStatus />
+          <div className="flex flex-wrap items-center gap-2">
+            <Button size="sm" onClick={start} disabled={!text.trim() || busy}>
+              <ClipboardList /> {busy ? "The agent is reading…" : "Start a request"}
+            </Button>
+            <Button size="sm" variant="outline" onClick={quick} disabled={!text.trim()}>
+              <Sparkles /> Quick draft
             </Button>
             <span className="text-xs text-muted-foreground">
-              Opens a new {layer ? `${layer} ` : ""}model with your words for the agent. Pick its inputs, and it drafts the requirements, SQL and checks for you to review.
+              A request: the agent drafts the intent and spec for review, then the model. Quick draft opens a new {layer ? `${layer} ` : ""}model
+              straight away, for small changes.
             </span>
           </div>
         </div>

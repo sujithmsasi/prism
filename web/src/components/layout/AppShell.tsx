@@ -5,6 +5,7 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  ClipboardList,
   Clock,
   Database,
   FileInput,
@@ -122,7 +123,9 @@ function NavItem({
   const cls = cn(
     "group flex items-center gap-2.5 rounded-md px-2 py-1.5 text-sm transition-colors [&_svg]:size-4 [&_svg]:shrink-0",
     depth > 0 && "pl-7",
-    active ? "bg-accent font-medium text-foreground" : "text-muted-foreground hover:bg-accent/60 hover:text-foreground",
+    active
+      ? "bg-accent font-medium text-foreground shadow-[inset_2px_0_0_var(--primary)]"
+      : "text-muted-foreground hover:bg-accent/60 hover:text-foreground",
     disabled && "pointer-events-none opacity-55",
   );
   const inner = (
@@ -154,6 +157,7 @@ export const NAV_TIPS = {
   recent: "An object you opened recently",
   newDomain: "Create a domain with its owners, source systems and repositories",
   onboard: "Add a file, database, CDC, Kafka or Salesforce object to the datalake",
+  requests: "Build or change a model from a requirement: the agent drafts the intent and spec, people correct and accept",
   models: "Build base, master and mart tables from datalake objects, with the agent, steps or SQL",
   base: "Cleaned, conformed tables built from datalake objects",
   master: "One golden record per business entity, merged across sources",
@@ -163,7 +167,7 @@ export const NAV_TIPS = {
   workflows: "Order, waits and branches between jobs",
   query: "Read-only SQL over your local test tables",
   lineage: "Column lineage from specs and model SQL; not built yet",
-  settings: "LLM connection, repositories, logging and Salesforce",
+  settings: "LLM connection, repositories, logging, Jira and Confluence",
 } as const;
 
 /** Base, Master, Mart and Import under Models (D132), shown while a Models page is open. */
@@ -339,6 +343,16 @@ function Sidebar({ route, activeSystem, onNavigate }: { route: Route; activeSyst
             <NavItem icon={<Plus />} href={href.newDomain()} active={route.page === "new-domain"} tip={NAV_TIPS.newDomain}>
               New domain
             </NavItem>
+            <NavItem
+              icon={<ClipboardList />}
+              href={domain ? href.requests(domain) : undefined}
+              active={route.page === "requests" || route.page === "request"}
+              disabled={!domain}
+              tip={NAV_TIPS.requests}
+              trailing={side.data?.requests_open ? <span className="text-xs tabular-nums text-muted-foreground">{side.data.requests_open}</span> : undefined}
+            >
+              Requests
+            </NavItem>
             <NavItem icon={<Upload />} href={domain ? href.onboard(domain) : undefined} active={route.page === "onboard"} disabled={!domain} tip={NAV_TIPS.onboard}>
               Onboard a source
             </NavItem>
@@ -513,13 +527,13 @@ export function AppShell({
 
   return (
     <div className="min-h-screen bg-background">
-      <aside className="fixed inset-y-0 left-0 z-30 hidden w-64 border-r border-sidebar-border bg-sidebar lg:block">
+      <aside className="sidebar-scope fixed inset-y-0 left-0 z-30 hidden w-64 border-r border-sidebar-border lg:block">
         <Sidebar route={route} activeSystem={activeSystem} />
       </aside>
       {open && (
         <div className="fixed inset-0 z-40 lg:hidden">
           <div className="absolute inset-0 bg-black/40" onClick={() => setOpen(false)} />
-          <aside className="absolute inset-y-0 left-0 w-64 border-r border-sidebar-border bg-sidebar shadow-xl">
+          <aside className="sidebar-scope absolute inset-y-0 left-0 w-64 border-r border-sidebar-border shadow-xl">
             <Button variant="ghost" size="icon" className="absolute right-2 top-3" onClick={() => setOpen(false)} aria-label="Close menu">
               <X />
             </Button>
@@ -530,7 +544,7 @@ export function AppShell({
       <CommandPalette open={palette} onClose={() => setPalette(false)} domain={domain} />
       <AssistantPanel open={assistant} onClose={() => setAssistant(false)} context={routeContext(route)} />
       <div className={cn("lg:pl-64 transition-[padding] duration-200", assistant && "xl:pr-[420px]")}>
-        <header className="sticky top-0 z-20 flex h-14 items-center gap-3 border-b bg-background/85 px-4 backdrop-blur sm:px-6">
+        <header className="sticky top-0 z-20 flex h-14 items-center gap-3 border-b bg-header px-4 shadow-xs backdrop-blur sm:px-6">
           <Button variant="ghost" size="icon" className="lg:hidden" onClick={() => setOpen(true)} aria-label="Open menu">
             <Menu />
           </Button>

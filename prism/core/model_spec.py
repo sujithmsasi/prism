@@ -8,7 +8,7 @@ columns) that compiles to SQL, or one SQL SELECT written by a person or drafted 
 from __future__ import annotations
 
 import re
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import ConfigDict, Field, field_validator, model_validator
 
@@ -310,9 +310,26 @@ class ModelRule(_Model):
         return _check_snake(v, "rule name")
 
 
+class ModelExample(_Model):
+    """A worked example (D101, D136): a few input rows per alias and the output rows they must give. It runs on
+    DuckDB over exactly these rows, so it checks the model's logic, not the data that happens to be loaded."""
+    name: str
+    description: str | None = None
+    covers: list[str] = Field(default_factory=list, description="Acceptance lines it shows, for example A1")
+    inputs: dict[str, list[dict[str, Any]]] = Field(default_factory=dict, description="Input alias -> rows")
+    expect: list[dict[str, Any]] = Field(min_length=1, description="Output rows; only the columns given are compared")
+    match: Literal["contains", "exact"] = Field("contains", description="exact: the output has these rows only")
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, v: str) -> str:
+        return _check_snake(v, "example name")
+
+
 class ModelTests(_Model):
     generated: list[ModelTest] = Field(default_factory=lambda: ["key_unique", "key_not_null", "row_counts"])
     business: list[ModelRule] = Field(default_factory=list)
+    examples: list[ModelExample] = Field(default_factory=list)
 
 
 class AgentNote(_Model):

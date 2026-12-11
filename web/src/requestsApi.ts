@@ -1,0 +1,275 @@
+// Requests (D134): building or changing a model from a requirement, stage by stage, with the request agent.
+import { request } from "@/api";
+
+export type RequestStage = "capture" | "intent_review" | "spec" | "plan" | "build" | "verify" | "review" | "live";
+export type ActorKind = "agent" | "person";
+
+export interface RequestListItem {
+  id: string;
+  title: string;
+  stage: RequestStage;
+  stage_title: string;
+  created: string;
+  created_by: string;
+  updated: string | null;
+  model: string | null;
+  model_name: string | null;
+  layer: string | null;
+  /** The new model a request built (a change request names its model in model). */
+  built_model?: string | null;
+  open_questions: number;
+  open_flags: number;
+  jira: string | null;
+}
+
+export interface RequestMessage {
+  id: number;
+  role: ActorKind;
+  author: string;
+  time: string;
+  text: string;
+  notice?: string | null;
+  drafter?: "ai" | "rules" | null;
+  kind?: string;
+}
+
+export interface RequestSource {
+  id: number;
+  kind: "text" | "upload" | "jira" | "confluence";
+  ref: string | null;
+  name: string;
+  text: string;
+  added_by: string;
+  time: string;
+  summary?: string;
+  acceptance_criteria?: string[];
+  provenance?: { service: string; server: string; tool: string };
+}
+
+export interface RequestQuestion {
+  id: string;
+  topic: string | null;
+  text: string;
+  options: string[];
+  why: string;
+  answer: string | null;
+  answered_by: string | null;
+  time: string | null;
+}
+
+export interface FileVersion {
+  version: number;
+  author: string;
+  actor_kind: ActorKind;
+  time: string;
+  note: string;
+  drafter: "ai" | "rules" | null;
+}
+
+export interface RequestFlag {
+  id: string;
+  kind: string;
+  /** The stage whose acceptance the flag blocks (spec when absent, from older requests). */
+  stage?: RequestStage;
+  severity: "high" | "medium";
+  text: string;
+  resolved_by: string | null;
+  resolution: string | null;
+  resolved_time: string | null;
+  /** A change queued for the next rebuild; "Send queued changes to Build" sends every queued change at once. */
+  change?: string | null;
+}
+
+export interface TimelineEvent {
+  time: string;
+  actor: string;
+  actor_kind: ActorKind;
+  event: string;
+  detail: string;
+}
+
+export interface Acceptance {
+  by: string;
+  time: string;
+  version: number;
+  self_accepted: boolean;
+}
+
+export type FileName = "intent" | "spec" | "plan" | "build" | "test-record" | "review";
+
+export interface CheckResult {
+  id: string;
+  text: string;
+  how: "test" | "sql" | "person";
+  check: string;
+  status: "passed" | "failed" | "not_observed";
+  message: string;
+  by?: string;
+  failed_rows?: number;
+  samples?: Record<string, unknown>[];
+}
+
+export interface BuildTest {
+  name: string;
+  /** model test | model rule | model rule from this request | request check | SQL check | person */
+  kind: string;
+  covers: string[];
+  why: string;
+  runs: string;
+  check: string;
+  /** warned: a rule still to confirm found rows, or the model produced none. */
+  status: CheckResult["status"] | "warned" | null;
+}
+
+export interface ChangeReport {
+  model: string;
+  time?: string;
+  new?: boolean;
+  error: string | null;
+  spec_diff?: string[];
+  sql_diff?: string[];
+  inputs?: { alias: string; rows: number; source: string | null }[];
+  before?: { rows: number; columns: { name: string; type: string }[] } | null;
+  after?: { rows: number; columns: { name: string; type: string }[] };
+  before_error?: string;
+  rows?: { compared: boolean; reason?: string; added?: number; removed?: number; changed?: number; unchanged?: number;
+    changed_columns?: { name: string; rows: number }[] } | null;
+  columns?: { added: string[]; removed: string[]; type_changed: { name: string; before: string; after: string }[] };
+  key_change?: { before: string[]; after: string[] };
+  impact?: { downstream: { kind: string; name: string; uses_removed: string[]; uses_changed: string[] }[]; note: string };
+  checks?: CheckResult[];
+  tests: BuildTest[];
+}
+
+export interface BuildRecord {
+  ok: boolean;
+  model: string;
+  drafter: "ai" | "rules" | null;
+  notice: string | null;
+  error: string | null;
+  time: string;
+  /** What the build changed, who reads the model, and every test with its result. */
+  report?: ChangeReport;
+}
+
+export interface VerifyRecord {
+  ok: boolean;
+  error: string | null;
+  row_count: number;
+  columns: string[];
+  results: CheckResult[];
+  time: string;
+  model: string;
+}
+
+export interface LiveRecord {
+  model: string;
+  by: string;
+  time: string;
+  version: number | null;
+  pull_request: { number: number; url: string | null; repo: string; by: string; time: string } | null;
+}
+
+export interface ChangeRequest {
+  id: string;
+  domain: string;
+  title: string;
+  stage: RequestStage;
+  created: string;
+  created_by: string;
+  updated: string;
+  model: string | null;
+  model_name: string | null;
+  layer: string | null;
+  inputs: string[];
+  drafter?: "ai" | "rules";
+  messages: RequestMessage[];
+  sources: RequestSource[];
+  questions: RequestQuestion[];
+  assumptions: { id: string; text: string }[];
+  files: Partial<Record<FileName, FileVersion[]>>;
+  current: Partial<Record<FileName, string | null>>;
+  accepted: Partial<Record<FileName, Acceptance>>;
+  build?: BuildRecord;
+  verify?: VerifyRecord;
+  review?: { drafter: string; summary: string; findings: { severity: string; text: string }[]; model: string };
+  live?: LiveRecord;
+  /** Seconds spent in each stage so far. */
+  durations?: Partial<Record<RequestStage, number>>;
+  /** People who wrote the request or its files; none of them can approve it. */
+  authors?: string[];
+  flags: RequestFlag[];
+  timeline: TimelineEvent[];
+  stages: { id: RequestStage; title: string; built: boolean; entered: string | null }[];
+  can_accept: boolean;
+  accept_block: string | null;
+}
+
+export interface WorkItemService {
+  mode: "mock" | "mcp";
+  server_url: string | null;
+  auth: "oauth" | "token";
+  token_env: string | null;
+  token_set: boolean;
+}
+
+export interface WorkItemsView {
+  editable: boolean;
+  jira: WorkItemService;
+  confluence: WorkItemService;
+}
+
+export interface StoryHit {
+  key: string;
+  summary: string;
+  status: string;
+}
+
+const base = (d: string) => `/api/domains/${encodeURIComponent(d)}/requests`;
+const one = (d: string, id: string) => `${base(d)}/${encodeURIComponent(id)}`;
+const post = (body: unknown) => ({ method: "POST", body: JSON.stringify(body) });
+
+export const requestsApi = {
+  list: (d: string, model?: string | null) =>
+    request<RequestListItem[]>(`${base(d)}${model ? `?model=${encodeURIComponent(model)}` : ""}`),
+  create: (d: string, body: { text: string; model?: string | null; story?: string | null; layer?: string | null }) =>
+    request<ChangeRequest>(base(d), post(body)),
+  get: (d: string, id: string) => request<ChangeRequest>(one(d, id)),
+  remove: (d: string, id: string) => request<{ id: string; deleted: boolean }>(one(d, id), { method: "DELETE" }),
+  message: (d: string, id: string, text: string) => request<ChangeRequest>(`${one(d, id)}/messages`, post({ text })),
+  answer: (d: string, id: string, question: string, answer: string) =>
+    request<ChangeRequest>(`${one(d, id)}/questions/${encodeURIComponent(question)}`, post({ answer })),
+  addSource: (d: string, id: string, source: { kind: RequestSource["kind"]; name?: string; text?: string; ref?: string }) =>
+    request<ChangeRequest>(`${one(d, id)}/sources`, post(source)),
+  editFile: (d: string, id: string, file: FileName, content: string, note = "") =>
+    request<ChangeRequest>(`${one(d, id)}/files/${file}`, { method: "PUT", body: JSON.stringify({ content, note }) }),
+  fileVersion: (d: string, id: string, file: string, version: number) =>
+    request<{ file: string; version: number; content: string }>(`${one(d, id)}/files/${file}/${version}`),
+  submit: (d: string, id: string) => request<ChangeRequest>(`${one(d, id)}/submit`, { method: "POST" }),
+  accept: (d: string, id: string) => request<ChangeRequest>(`${one(d, id)}/accept`, { method: "POST" }),
+  sendBack: (d: string, id: string, text: string) => request<ChangeRequest>(`${one(d, id)}/send-back`, post({ text })),
+  resolveFlag: (d: string, id: string, flag: string, text: string, change = false) =>
+    request<ChangeRequest>(`${one(d, id)}/flags/${encodeURIComponent(flag)}/resolve`, post(change ? { text, change } : { text })),
+  reopenFlag: (d: string, id: string, flag: string) =>
+    request<ChangeRequest>(`${one(d, id)}/flags/${encodeURIComponent(flag)}/reopen`, { method: "POST" }),
+  confirmCheck: (d: string, id: string, check: string, result: "passed" | "failed", note: string) =>
+    request<ChangeRequest>(`${one(d, id)}/checks/${encodeURIComponent(check)}`, post({ result, note })),
+  draftStage: (d: string, id: string) => request<ChangeRequest>(`${one(d, id)}/draft`, { method: "POST" }),
+  writeExamples: (d: string, id: string) => request<ChangeRequest>(`${one(d, id)}/examples`, { method: "POST" }),
+  refreshReport: (d: string, id: string) => request<ChangeRequest>(`${one(d, id)}/report`, { method: "POST" }),
+  rerunVerify: (d: string, id: string) => request<ChangeRequest>(`${one(d, id)}/verify`, { method: "POST" }),
+  openPullRequest: (d: string, id: string) => request<ChangeRequest>(`${one(d, id)}/pull-request`, post({})),
+  stories: (q: string) => request<StoryHit[]>(`/api/work-items/stories?q=${encodeURIComponent(q)}`),
+  settings: () => request<WorkItemsView>("/api/settings/work-items"),
+  saveSettings: (values: Partial<Record<"jira" | "confluence", Omit<WorkItemService, "token_set">>>) =>
+    request<WorkItemsView>("/api/settings/work-items", { method: "PUT", body: JSON.stringify(values) }),
+  testConnection: (service: "jira" | "confluence") =>
+    request<{ ok: boolean; mode: string; message: string }>(`/api/settings/work-items/${service}/test`, { method: "POST" }),
+};
+
+/** A .md or .txt file's text, read in the browser (Word and PDF need a reader that is not installed). */
+export async function readTextFile(file: File): Promise<string> {
+  if (!/\.(md|markdown|txt)$/i.test(file.name)) throw new Error(`${file.name}: upload a .md or .txt file`);
+  if (file.size > 200_000) throw new Error(`${file.name} is larger than 200 KB`);
+  return file.text();
+}
