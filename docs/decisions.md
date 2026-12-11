@@ -845,6 +845,16 @@ Revisit if: the organisation publishes its classification scheme (a config chang
 Why: a line marked "person" gave no clue what to check or how, so people typed a token note and pressed It holds; most such lines (blank values kept, counts preserved, no duplicates) are data questions a query answers better than a person, and turning them into checks is the agent's job in an AI-first loop.
 Revisit if: check queries should become model rules that run on every Run locally (today they run in Verify), or a line needs data from outside the model's inputs.
 
+## D142. Every word PRISM shows a person is plain English: short sentences, common words, Indian English spelling, checked by a guard
+- **Standard.** Labels, help, errors, flags and agent replies are written for a reader who is not a data expert and may read English as a second language. One idea per sentence, under 20 words. A data term is replaced with what it does ("keep every row from the first table, even with no match") or explained in brackets the first time ("Keep all rows, even with no match (left join)"). British spelling, as used in India. Messages say what happened, why, and which button to press next. The `plain-language` skill states the rules.
+- **One word list.** `prism/core/plain_language.py` holds the hard words with their plain swaps (`JARGON`), the writing rules for agents (`WRITING_RULES`) and the checker (`check_text`).
+- **Agents.** `prism.core.llm` adds `WRITING_RULES` to the system prompt of every LLM call, so the analyst, design, delivery, test, review and assistant agents write the same way as the screens. Column, table and file names stay exact.
+- **Errors.** The web app shows errors through `plainError`: no "500:" prefix, and developer messages ("Failed to fetch", "Internal Server Error", a 422 field list) become plain sentences. Messages raised in core are written plainly at the source.
+- **Sending a model back.** The Send back box asks "What is wrong? Say it in your own words" and shows an example in plain words; the agent turns the note into the change, so a person never needs SQL or join types to ask for a fix.
+- **Guard.** `scripts/plain_language.py` scans the UI text in `web/src` and the messages raised in `prism/`; `tests/test_plain_language.py` fails when a file has more long sentences or hard words than `tests/plain_language_baseline.json` allows (no entry means none). The baseline only shrinks.
+Why: PRISM's users include business owners and stewards who accept requests, and many readers use English as a second language; text such as "keep unmatched payments, left join" or "Types are inferred with the same parser staging uses" assumes engineering knowledge and slows or blocks them. A single list shared by the checker, the agents and the skill keeps the three in step, and a guard stops new jargon from coming back.
+Revisit if: the organisation publishes its own glossary or style guide (replace the word list), PRISM needs other languages (move the text into message catalogues), or the 20-word limit blocks text that cannot be split.
+
 ## Open
 - Where Spark runs: locally in-process (D64); Glue or EMR Serverless for AWS (D47). CLAUDE.md's engine line still names SDP; D63 and D64 chose our own runner on MERGE
 - LLM provider: config chooses (D29); `anthropic` with an API key, `bedrock` where only Bedrock is reachable

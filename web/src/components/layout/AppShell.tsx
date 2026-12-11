@@ -161,7 +161,7 @@ export const NAV_TIPS = {
   models: "Build base, master and mart tables from datalake objects, with the agent, steps or SQL",
   base: "Cleaned, conformed tables built from datalake objects",
   master: "One golden record per business entity, merged across sources",
-  mart: "Facts and dimensions at a stated grain, ready for reporting",
+  mart: "Tables ready for reports: facts (numbers) and dimensions (who, what, when)",
   importJob: "Turn an existing PySpark or SQL job into a draft multi-step model",
   runGroups: "Objects that load together in one job",
   workflows: "Order, waits and branches between jobs",

@@ -735,8 +735,8 @@ def save_proposal_as_draft(settings: Settings, domain: str, obj: str, spec_yaml:
     existing = lifecycle.open_draft(settings, domain, obj)
     if existing and not catalog._untouched(existing):  # noqa: SLF001 - same rule the editor uses
         raise lifecycle.LifecycleError(
-            f"{obj} already has an open draft with edits; open it in the editor and make the change there, "
-            "or discard that draft first")
+            f"{obj} already has an open draft with edits. Make the change in that draft in the editor, "
+            "or discard the draft first")
     draft = catalog.start_draft(settings, domain, obj)
     try:
         saved = catalog.save_draft(settings, draft["id"], yaml.safe_load(proposal["yaml"]))

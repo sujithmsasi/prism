@@ -44,9 +44,9 @@ const STEPS = [
 ];
 
 const TRIGGERS: { value: RunGroupTrigger; label: string; hint: string; icon: typeof Hand }[] = [
-  { value: "schedule", label: "On a schedule", hint: "A cron the orchestrator runs the group on", icon: CalendarClock },
+  { value: "schedule", label: "On a schedule", hint: "A cron schedule; the scheduler (Control-M) runs the group then", icon: CalendarClock },
   { value: "on_inputs", label: "When inputs arrive", hint: "Once every member's input is there, or the ready ones after a wait limit", icon: Workflow },
-  { value: "manual", label: "Manually", hint: "Run group now here, or started by the orchestrator", icon: Hand },
+  { value: "manual", label: "Manually", hint: "Run group now here, or started by the scheduler (Control-M)", icon: Hand },
 ];
 
 const SCHEDULES = [
@@ -540,7 +540,7 @@ function OrderAndSettings({
         <Field label="Member timeout (minutes)" htmlFor="rg-timeout" error={fieldError("member_timeout_minutes")} hint="LUMEN cancels just that member when it overruns">
           <Input id="rg-timeout" type="number" min={1} value={spec.member_timeout_minutes} onChange={(e) => set({ member_timeout_minutes: num(e.target.value, 1) })} />
         </Field>
-        <Field label="Job reports failure" htmlFor="rg-fails" hint="What the orchestrator sees, so it can alert and rerun failed members">
+        <Field label="Job reports failure" htmlFor="rg-fails" hint="What the scheduler sees, so it can alert and rerun failed members">
           <NativeSelect id="rg-fails" value={spec.job_fails_on} onChange={(e) => set({ job_fails_on: e.target.value as RunGroupSpec["job_fails_on"] })}>
             <option value="partial">When any member fails</option>
             <option value="failed">Only when every member fails</option>

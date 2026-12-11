@@ -89,7 +89,7 @@ export function ImportJobPage({ domain }: { domain: string }) {
       <PageHeader
         eyebrow="Models"
         title="Import an existing job"
-        description="Bring a hand-written PySpark or SQL job into PRISM as a draft multi-step model. Each temporary view becomes a step, physical tables are matched to the catalog, boilerplate becomes declarations, and anything that needs a decision is listed for you. Nothing in the script runs."
+        description="Bring a hand-written PySpark or SQL job into PRISM as a draft multi-step model. Each temporary view becomes a step, and each table is matched to the catalog. Set-up code is replaced by settings. Anything that needs your decision is listed. Nothing in the script runs."
         actions={<Button variant="outline" asChild><a href={href.models(domain)} className="hover:no-underline">Back to models</a></Button>}
       />
 
@@ -243,7 +243,7 @@ export function ImportJobPage({ domain }: { domain: string }) {
             </div>
             {unmapped.length > 0 && <Callout tone="warn" icon={<XCircle />} title={`Map ${unmapped.length} table${unmapped.length > 1 ? "s" : ""} to the catalog first`}>{unmapped.map((t) => t.table).join(", ")}</Callout>}
             <ErrorState error={create.error} />
-            <p className="text-xs text-muted-foreground">The draft opens in the model designer on its steps, where every step can be previewed on the inputs' data before you publish.</p>
+            <p className="text-xs text-muted-foreground">The draft opens in the model designer. You can preview every step on the input data before you publish.</p>
           </Card>
         </>
       )}

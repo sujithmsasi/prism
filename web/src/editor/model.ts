@@ -59,7 +59,7 @@ export function toggleGenerated(spec: ObjectSpec, test: string): ObjectSpec {
 export function keyUniqueNote(spec: ObjectSpec): string | null {
   if (spec.source.connector !== "cdc" || !spec.tests.generated.includes("key_unique")) return null;
   const seq = spec.source.sequence_column || "the sequence column";
-  return `On change files, key_unique checks the key plus ${seq} in staging (before-images left out), then one current row per key in the datalake after the changes apply.`;
+  return `On change files, key_unique checks the key plus ${seq} in staging, leaving out the "before" copies. After the changes apply, it checks one current row per key in the datalake.`;
 }
 
 /** A new, empty business test with a free snake_case name (rule_1, rule_2, ...); the rule is filled in by hand. */

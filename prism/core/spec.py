@@ -343,7 +343,7 @@ class SalesforceSource(_SourceBase):
                     raise ValueError("AppFlow reads incrementally only on a schedule: use trigger scheduled, or a "
                                      "full extract for an on-demand flow")
                 if af.trigger == "on_demand" and af.schedule:
-                    raise ValueError("an on-demand flow has no schedule: an orchestrator starts it")
+                    raise ValueError("an on-demand flow has no schedule: a scheduler such as Control-M starts it")
         return self
 
 

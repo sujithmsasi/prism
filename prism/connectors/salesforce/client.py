@@ -155,8 +155,8 @@ def exchange_code(instance_url: str, client_id: str, code: str, redirect_uri: st
     refresh = str(body.get("refresh_token") or "")
     if not refresh:
         raise SalesforceAuthError(
-            "Salesforce signed you in but sent no refresh token. In the external client app's OAuth settings, add "
-            "the scope 'Perform requests at any time (refresh_token, offline_access)' and sign in again.")
+            "Salesforce signed you in but sent no refresh token. Open the external client app's OAuth settings. Add "
+            "the scope 'Perform requests at any time (refresh_token, offline_access)', then sign in again.")
     app_log.register_secret(refresh)
     username = ""
     identity = str(body.get("id") or "")

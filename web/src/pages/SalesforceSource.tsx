@@ -668,8 +668,8 @@ export function SalesforceObjectsCard({ domain, system, connection = "default" }
             {all.length > 0 && <Badge tone="muted">{all.length}</Badge>}
           </CardTitle>
           <CardDescription>
-            Pick objects to import. Each one gets a drafted spec from its describe: typed columns, key Id, the SystemModstamp watermark and the delete modes the
-            object supports, ready to review in the spec editor.
+            Pick objects to import. PRISM writes a draft spec for each one from what Salesforce reports. It fills in the columns and types,
+            the key Id, SystemModstamp to find changes, and how deletes work. Review it in the spec editor.
           </CardDescription>
         </div>
         {configured && objects.data && (

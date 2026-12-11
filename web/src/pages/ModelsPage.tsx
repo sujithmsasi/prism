@@ -9,7 +9,7 @@ import { Card } from "@/components/ui/card";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Checkbox, Input, NativeSelect, Textarea } from "@/components/ui/input";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { formatTime } from "@/format";
+import { formatTime, plainError } from "@/format";
 import { cn } from "@/lib/utils";
 import { useModels } from "@/queries";
 import { requestsApi } from "@/requestsApi";
@@ -25,10 +25,10 @@ export const MODEL_STATUS: Record<string, { label: string; tone: "good" | "warn"
 export const MODEL_LAYERS: { value: string; label: string; title: string; description: string }[] = [
   { value: "base", label: "Base", title: "Base models", description: "Cleaned, conformed tables built from datalake objects." },
   { value: "master", label: "Master", title: "Master models", description: "One golden record per business entity, merged across sources." },
-  { value: "mart", label: "Mart", title: "Mart models", description: "Facts and dimensions at a stated grain, ready for reporting." },
+  { value: "mart", label: "Mart", title: "Mart models", description: "Tables ready for reports: facts (numbers) and dimensions (who, what, when)." },
 ];
 
-const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e)).replace(/^\d+: /, "");
+const errorText = (e: unknown) => plainError(e);
 
 /** A free name for a copy: <model>_copy, then <model>_copy_2 and so on. */
 export function copyName(model: string, taken: string[]): string {
@@ -202,7 +202,7 @@ export function ModelsPage({ domain, layer = null }: { domain: string; layer?: s
         description={
           layerInfo
             ? `${layerInfo.description} Describe what you need and the agent drafts it, or design it in steps or SQL; preview on the inputs' test data and run it locally.`
-            : "A model builds a base, master or mart table from catalog objects and other models. Describe what you need and the agent drafts it, or design it in steps or SQL; preview on the inputs' test data and run it locally."
+            : "A model builds a base, master or mart table from catalog objects and other models. Describe what you need and the agent drafts it. Or design it yourself in steps or SQL. Preview it on test data and run it on this computer."
         }
         actions={
           <>
@@ -290,8 +290,8 @@ export function ModelsPage({ domain, layer = null }: { domain: string; layer?: s
             <p>The draft, the published copy and the run history are removed. The output table is left as it is.</p>
             {pending.models.some((m) => m.status === "baseline") && (
               <p>
-                Models marked In repo come from specs/: they are hidden in this workspace only, and Reset local data brings them back. Removing one from a
-                domain repo is a publish pull request.
+                Models marked In repo come from specs/. They are hidden in this workspace only, and Reset local data brings them back. To remove one
+                from a domain repo, publish a pull request.
               </p>
             )}
             <p>A model that another model or a workflow reads is refused, with the reader named.</p>
@@ -404,8 +404,8 @@ export function ModelsPage({ domain, layer = null }: { domain: string; layer?: s
         </Card>
       )}
       <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
-        <Sparkles className="size-3.5" /> Inputs with no loaded data use a seeded synthetic sample made from their spec, so every
-        object can be modelled before its connector runs.
+        <Sparkles className="size-3.5" /> An input with no loaded data uses made-up sample rows that fit its spec. So you can build a
+        model before any real data is loaded.
       </p>
     </div>
   );

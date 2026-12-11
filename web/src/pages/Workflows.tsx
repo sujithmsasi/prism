@@ -179,7 +179,7 @@ export function WorkflowsPage({ domain }: { domain: string }) {
       <PageHeader
         eyebrow="Workflows"
         title="Workflows"
-        description="Chain object loads, run groups and base or master models into one graph. PRISM works out the order from what each step reads and writes, audits every model before it publishes, and records each run node by node."
+        description="Chain object loads, run groups and base or master models into one graph. PRISM works out the order from what each step reads and writes. It checks every model before it publishes, and records each run step by step."
         actions={
           <Button asChild>
             <a href={href.workflow(domain, "new")} className="hover:no-underline">
@@ -754,7 +754,7 @@ function NodeInspector({
               />
             </div>
           )}
-          <p className="text-xs text-muted-foreground">Applied by the orchestrator; a local run tries each step once.</p>
+          <p className="text-xs text-muted-foreground">Applied by the scheduler (Control-M). A local run tries each step once.</p>
         </div>
         <label className="flex items-center gap-2 text-sm">
           <Checkbox checked={node.run_on === "any_finish"} onChange={(e) => set({ run_on: e.target.checked ? "any_finish" : "success" })} />
@@ -1167,7 +1167,7 @@ export function WorkflowPage({ domain, workflow }: { domain: string; workflow: s
             <Card>
               <CardHeader className="pb-3">
                 <CardTitle className="text-base">Steps</CardTitle>
-                <CardDescription>Solid lines are declared order, dashed lines are worked out from what each step reads and writes, dotted lines come from a branch.</CardDescription>
+                <CardDescription>Solid lines are the order you set. Dashed lines come from what each step reads and writes. Dotted lines come from a branch.</CardDescription>
               </CardHeader>
               <CardContent className="space-y-4">
                 <div className="flex flex-wrap gap-1.5" aria-label="Add a step">

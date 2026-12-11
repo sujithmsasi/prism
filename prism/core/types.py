@@ -79,7 +79,7 @@ def parse_value(raw: str | None, type_name: str, tz_name: str | None = None):
             return True
         if low in FALSE_VALUES:
             return False
-        raise ParseError(f"not a boolean: {text!r}")
+        raise ParseError(f"not a yes or no value (true or false): {text!r}")
     if kind == "date":
         try:
             return date.fromisoformat(text)

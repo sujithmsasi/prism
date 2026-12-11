@@ -978,8 +978,8 @@ def _model_repo(settings: Settings, domain: str, spec, name: str | None) -> Doma
         if repo is not None:
             links[repo.name] = repo
     if len(links) != 1:
-        raise PublishError(f"{domain} has no default repository link, and this model's inputs go to "
-                           f"{'several' if links else 'no'} linked repositories: pick one link for the model")
+        raise PublishError(f"{domain} has no default repository link. This model's inputs go to "
+                           f"{'several' if links else 'no'} linked repositories, so pick one link for the model")
     return next(iter(links.values()))
 
 

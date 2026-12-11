@@ -41,6 +41,7 @@ Each change moves through plan, design, build, test, deploy and maintain, and ea
 - Plan first for anything bigger than a small fix, and wait for approval before large changes.
 - Tests first. Every change ships with pytest tests (Vitest for `web/`). For bugs, commit the failing test first, then the fix.
 - Before saying done, run `make verify` (without make, e.g. on Windows: `python scripts/verify.py`) and paste the output: the summary block from `PRISM verify summary` to `RESULT:`. Only `RESULT: PASS` is done. A check nobody saw run is "not observed", never a pass; say so plainly.
+- Every word a person reads in PRISM (labels, help, errors, agent prompts) is plain English: short sentences, common words, Indian English spelling (skill `plain-language`, D142).
 - Ask before adding a dependency, and say why it is needed.
 - Small commits with clear messages; one pull request per slice, on a `feature/` branch.
 - Never commit secrets, `.env`, `config.yaml`, or anything under `warehouse/` or `landing/`.

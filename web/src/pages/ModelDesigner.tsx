@@ -184,7 +184,7 @@ function VisualBuilder({ spec, setSpec, columnsOf, onSuggest, suggesting }: {
     <div className="space-y-5">
       <div className="flex flex-wrap items-end gap-3">
         <div>
-          <Label>Primary input (sets the grain)</Label>
+          <Label>Primary input (one output row per row of this input)</Label>
           <NativeSelect value={m.primary} onChange={(e) => setMapping({ primary: e.target.value })} aria-label="Primary input" className="mt-1 w-56">
             {spec.inputs.map((i) => (
               <option key={i.alias} value={i.alias}>{i.alias} ({i.ref})</option>
@@ -206,8 +206,8 @@ function VisualBuilder({ spec, setSpec, columnsOf, onSuggest, suggesting }: {
             <div key={j.input} className="rounded-lg border p-3">
               <div className="flex flex-wrap items-center gap-2 text-sm">
                 <NativeSelect value={j.how} onChange={(e) => setJoin({ how: e.target.value as "left" | "inner" })} className="h-8 w-32" aria-label={`Join type for ${j.input}`}>
-                  <option value="left">LEFT JOIN</option>
-                  <option value="inner">INNER JOIN</option>
+                  <option value="left">Keep all rows, even with no match (left join)</option>
+                  <option value="inner">Keep only matching rows (inner join)</option>
                 </NativeSelect>
                 <Mono className="font-medium">{j.input}</Mono>
                 <span className="text-xs text-muted-foreground">({ref})</span>
@@ -218,12 +218,12 @@ function VisualBuilder({ spec, setSpec, columnsOf, onSuggest, suggesting }: {
               {j.on.map((k, ki) => (
                 <div key={ki} className="mt-2 flex flex-wrap items-center gap-2 text-sm">
                   <span className="w-6 text-xs text-muted-foreground">{ki === 0 ? "on" : "and"}</span>
-                  <NativeSelect value={k.left} onChange={(e) => setJoin({ on: j.on.map((x, y) => (y === ki ? { ...x, left: e.target.value } : x)) })} className="h-8 w-60 font-mono text-xs" aria-label="Left join column">
+                  <NativeSelect value={k.left} onChange={(e) => setJoin({ on: j.on.map((x, y) => (y === ki ? { ...x, left: e.target.value } : x)) })} className="h-8 w-60 font-mono text-xs" aria-label="Column in the primary input">
                     {!lefts.includes(k.left) && <option value={k.left}>{k.left}</option>}
                     {lefts.map((c) => <option key={c} value={c}>{c}</option>)}
                   </NativeSelect>
                   <span>=</span>
-                  <NativeSelect value={k.right} onChange={(e) => setJoin({ on: j.on.map((x, y) => (y === ki ? { ...x, right: e.target.value } : x)) })} className="h-8 w-56 font-mono text-xs" aria-label="Right join column">
+                  <NativeSelect value={k.right} onChange={(e) => setJoin({ on: j.on.map((x, y) => (y === ki ? { ...x, right: e.target.value } : x)) })} className="h-8 w-56 font-mono text-xs" aria-label="Column in the joined input">
                     {!columnsOf(ref).includes(k.right) && <option value={k.right}>{k.right}</option>}
                     {columnsOf(ref).map((c) => <option key={c} value={c}>{j.input}.{c}</option>)}
                   </NativeSelect>
@@ -844,7 +844,7 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
       )}
 
       {current.id === "inputs" && (
-        <Step n={2} title="Inputs" description="Catalog objects from any source system, or other models. The first one sets the grain.">
+        <Step n={2} title="Inputs" description="Catalog objects from any source system, or other models. The output has one row per row of the first input.">
           <div className="grid gap-5 lg:grid-cols-2">
             <div className="space-y-2">
               <div className="text-sm font-medium">Selected ({spec.inputs.length})</div>
@@ -865,7 +865,7 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
       )}
 
       {current.id === "build" && (
-        <Step n={3} title="Build" description="The agent drafts the requirements, SQL and checks from your words; review and correct them as visual mapping, SQL or steps.">
+        <Step n={3} title="Build" description="The agent writes the requirements, SQL and checks from your words. Review and correct them as a visual mapping, SQL or steps.">
           {notes.length > 0 && (
             <Callout tone="info" icon={<Wand2 />} title="Suggested from the inputs">
               <ul className="list-disc pl-4">{notes.map((n) => <li key={n}>{n}</li>)}</ul>

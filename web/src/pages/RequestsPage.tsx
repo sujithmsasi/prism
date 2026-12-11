@@ -97,7 +97,7 @@ function StartBox({ domain, model, story: startStory }: { domain: string; model:
             placeholder={
               model
                 ? `What should change in ${model}, and why? In your own words.`
-                : "What do you need, and who needs it? In your own words, e.g. finance needs settled totals per merchant per day to reconcile payouts each morning."
+                : "What do you need, and who needs it? Use your own words. For example: Finance needs settled totals per merchant per day, to match payouts each morning."
             }
           />
           {story && (
@@ -126,7 +126,7 @@ function StartBox({ domain, model, story: startStory }: { domain: string; model:
               <Ticket /> {picking ? "Close Jira" : "Start from Jira"}
             </Button>
             <span className="text-xs text-muted-foreground">
-              The agent drafts intent.md, asks only what changes the design, and you correct it. Upload notes or link Confluence on the next page.
+              The agent writes intent.md and asks only the questions that matter. You correct it. You can add notes or Confluence pages on the next page.
             </span>
           </div>
         </div>
@@ -173,7 +173,7 @@ export function RequestsPage({ domain, model = null, story = null }: { domain: s
       <PageHeader
         eyebrow={domain}
         title={model ? `Change ${model}` : "Requests"}
-        description="Build or change a model from a requirement, from intent to live. The agent drafts each file (intent, spec, plan), builds and verifies the model and reviews it against the standards; people correct, decide flags and accept, someone who did not write it approves, and every version keeps who wrote it and when."
+        description="Ask for a new model, or a change to one, in your own words. The agent writes each file (intent, spec, plan), builds the model and tests it. People correct and accept each step. Someone who did not write it gives the final approval. PRISM keeps every version with who wrote it and when."
         actions={
           model ? (
             <Button variant="outline" size="sm" asChild>
@@ -201,7 +201,7 @@ export function RequestsPage({ domain, model = null, story = null }: { domain: s
                 <TableHead>Title</TableHead>
                 <TableHead>Stage</TableHead>
                 <TableHead>Open</TableHead>
-                <TableHead>Originator</TableHead>
+                <TableHead>Asked by</TableHead>
                 <TableHead>Updated</TableHead>
               </TableRow>
             </TableHeader>
@@ -211,7 +211,7 @@ export function RequestsPage({ domain, model = null, story = null }: { domain: s
       )}
       {!model && (
         <Callout tone="info" icon={<Sparkles />} title="Small change? Use Quick draft on the Models page.">
-          A request is for work that needs an agreed intent and spec. A one-line fix can still go straight to a model draft.
+          A request is for work where people must agree on what is needed first. A one-line fix can go straight to a model draft.
         </Callout>
       )}
     </div>

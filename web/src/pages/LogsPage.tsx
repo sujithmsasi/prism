@@ -146,7 +146,7 @@ export function LogsPage({ level, request, q }: { level: string | null; request:
       <PageHeader
         eyebrow="Operations"
         title="App logs"
-        description="What the PRISM server is doing, live: every request with its id, GitHub calls, runs and any error with its full traceback. Tokens, keys and passwords are masked before a line is written."
+        description="What the PRISM server is doing, live. You see every request with its id, GitHub calls, runs and errors in full. Tokens, keys and passwords are hidden before a line is written."
         actions={
           <>
             <Button variant="outline" size="sm" onClick={() => setPaused((p) => !p)} aria-pressed={paused}>
@@ -274,7 +274,7 @@ export function LoggingSettingsPage() {
       <PageHeader
         eyebrow="Settings"
         title="Logging"
-        description="PRISM writes an app log with every request, GitHub call, run and error, so a problem can be traced from the browser. Watch it live under App logs."
+        description="PRISM writes an app log with every request, GitHub call, run and error. Use it to find out what went wrong. Watch it live under App logs."
         actions={
           <Button variant="outline" size="sm" asChild>
             <a href={href.logs()} className="hover:no-underline">

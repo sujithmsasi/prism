@@ -38,7 +38,7 @@ export function AddSourceSystem({
 
   const picker = (
     <label className="flex flex-col gap-1.5">
-      <span className="text-xs font-medium text-muted-foreground">Source type (how it is ingested)</span>
+      <span className="text-xs font-medium text-muted-foreground">Source type (how the data arrives)</span>
       <NativeSelect aria-label="Source type" value={typeId} onChange={(e) => setTypeId(e.target.value)}>
         {(types.data ?? []).map((t) => (
           <option key={t.id} value={t.id}>

@@ -93,3 +93,43 @@ export function changeKind(change: unknown): string {
   }
   return changeLines(change).length > 0 ? "compatible" : "none";
 }
+
+/**
+ * An error as a person should read it (D142): no "500:" prefix, and the few errors that only a developer
+ * understands ("Failed to fetch", "Internal Server Error", a field list from the API) said in plain words.
+ * Messages written in core are already plain and pass through unchanged.
+ */
+export function plainError(error: unknown): string {
+  const raw = error instanceof Error ? error.message : String(error ?? "");
+  const status = Number(/^(\d{3}): /.exec(raw)?.[1] ?? 0);
+  const text = raw.replace(/^\d{3}: /, "").trim();
+  if (/failed to fetch|networkerror|load failed|network request failed/i.test(text)) {
+    return "PRISM cannot reach its server. Check that PRISM is running, then try again.";
+  }
+  if (/^internal server error$/i.test(text) || (status >= 500 && !text)) {
+    return "Something went wrong inside PRISM. The details are on the App logs page.";
+  }
+  if (/^not found$/i.test(text)) return "PRISM could not find this. It may have been renamed or deleted.";
+  if (/^unauthorized$/i.test(text) || status === 401) return "Please sign in again.";
+  if (/^forbidden$/i.test(text)) return "You do not have permission to do this.";
+  if (/is not JSON serializable/i.test(text)) return "PRISM could not save this. The details are on the App logs page.";
+  const fields = fieldProblems(text);
+  if (fields) return fields;
+  return text || "Something went wrong. Please try again.";
+}
+
+/** FastAPI's 422 body, a JSON list of {loc, msg}, as one plain sentence per field. */
+function fieldProblems(text: string): string | null {
+  if (!text.startsWith("[")) return null;
+  try {
+    const items = JSON.parse(text) as { loc?: (string | number)[]; msg?: string }[];
+    if (!Array.isArray(items) || !items.length) return null;
+    const lines = items.map((i) => {
+      const field = String((i.loc ?? []).filter((p) => p !== "body").slice(-1)[0] ?? "a field").replace(/_/g, " ");
+      return /field required|missing/i.test(i.msg ?? "") ? `${field} is missing` : `${field}: ${String(i.msg ?? "is not valid").replace(/^Value error, /, "")}`;
+    });
+    return `Please check the form. ${lines.join("; ")}.`;
+  } catch {
+    return null;
+  }
+}

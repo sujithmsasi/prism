@@ -246,8 +246,8 @@ export function SpecEditor({ domain, object, event }: Props) {
             </div>
           }
         >
-          Removes the spec, its drafts and versions, its tables on the local and Spark engines, its run records and load
-          state. Landed files are kept.
+          Removes the spec with its drafts and versions, its tables, its run records and load state. Files in landing
+          are kept.
         </Callout>
       )}
 
@@ -659,7 +659,7 @@ export function SpecEditor({ domain, object, event }: Props) {
               )}
             </Section>
 
-            <Section title="Datalake" description="How rows are kept in the datalake. The platform standard is SCD2: every version of every row, with record_effective_date, record_expiration_date and latest_row_indicator (Y or N).">
+            <Section title="Datalake" description="How rows are kept in the datalake. The standard is SCD2 (keep every old version of every row). Each version has record_effective_date, record_expiration_date and latest_row_indicator (Y or N).">
               <div className="grid gap-4 sm:grid-cols-2">
                 <Field label="History" errors={errorsAt(errors, ["datalake", "history"])}>
                   <NativeSelect
@@ -726,7 +726,7 @@ export function SpecEditor({ domain, object, event }: Props) {
 
             <Section
               title="1:1 base table"
-              description="Onboarding ends at the datalake. Base tables are normally built on the Models page; tick this only to also keep a base table that mirrors the datalake one to one."
+              description="Onboarding ends at the datalake. Base tables are normally built on the Models page. Tick this only if you also want a base table that copies the datalake one to one."
             >
               <label className="inline-flex cursor-pointer items-center gap-2 text-sm">
                 <Checkbox

@@ -176,7 +176,7 @@ describe("RequestPage", () => {
     wrap(<RequestPage domain="fin" id="REQ-1" />);
     expect((await screen.findAllByText("spec.md")).length).toBeGreaterThan(0);
     expect(screen.getByRole("cell", { name: "key unique" })).toBeTruthy();
-    expect(screen.getByText(/A flag is a choice the agent made/)).toBeTruthy();
+    expect(screen.getByText(/A flag is something a person must decide/)).toBeTruthy();
     expect((screen.getByRole("button", { name: /Accept spec.md/ }) as HTMLButtonElement).disabled).toBe(true);
     expect(screen.getByText(/Clear the open flags first: F1./)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /Keep the draft's choice/ }));
@@ -235,13 +235,22 @@ describe("RequestPage", () => {
     const fetchMock = mockFetch({ "GET /api/domains/fin/requests/REQ-1": v, "POST /api/domains/fin/requests/REQ-1/examples": v });
     wrap(<RequestPage domain="fin" id="REQ-1" />);
     const why = await screen.findByLabelText("Why Send to review is off");
-    expect(why.textContent).toContain("A2 (not observed)");
+    expect(why.textContent).toContain("A2 (not checked yet)");
     expect(screen.getByLabelText("Check summary").textContent).toContain("1 waiting");
     expect(screen.getByText(/Waiting for you/)).toBeTruthy();
     expect(screen.getByText(/1 question left open when the intent was accepted/)).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Net" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: /Write example tests/ }));
     await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u).endsWith("/requests/REQ-1/examples"))).toBe(true));
+  });
+
+  it("in Verify, Send back to Build asks for plain words with an example, not SQL", async () => {
+    mockFetch({ "GET /api/domains/fin/requests/REQ-1": later("verify") });
+    wrap(<RequestPage domain="fin" id="REQ-1" />);
+    expect((await screen.findByLabelText("Why Send to review is off")).textContent).toContain("You do not need to know SQL");
+    fireEvent.click(screen.getByRole("button", { name: /Send back to Build/ }));
+    expect((screen.getByLabelText("Send back to Build") as HTMLInputElement).placeholder).toBe("What is wrong? Say it in your own words");
+    expect(screen.getByText(/as you would tell a colleague/).textContent).toContain("Payments without a card are missing");
   });
 
   it("in Build, links to the model draft and shows the diff in build.md", async () => {
@@ -318,7 +327,7 @@ describe("RequestPage", () => {
       "POST /api/domains/fin/requests/REQ-1/flags/F4/reopen": open,
     });
     wrap(<RequestPage domain="fin" id="REQ-1" />);
-    expect(await screen.findByText(/decide every flag first/)).toBeTruthy();
+    expect(await screen.findByText(/Decide every flag first/)).toBeTruthy();
     // A decided flag can be undone until the stage is accepted.
     fireEvent.click(screen.getByRole("button", { name: "Undo F4" }));
     await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u).includes("/flags/F4/reopen"))).toBe(true));
@@ -403,11 +412,11 @@ describe("RequestPage", () => {
     const fetchMock = mockFetch({ "GET /api/domains/fin/requests/REQ-1": open, "POST /api/domains/fin/requests/REQ-1/flags/F6/resolve": overridden });
     wrap(<RequestPage domain="fin" id="REQ-1" />);
     const flag = await screen.findByLabelText("Flag F6");
-    expect(flag.textContent).toContain("not kept with one click");
+    expect(flag.textContent).toContain("needs a written reason");
     expect(screen.queryByRole("button", { name: /Keep the draft's choice/ })).toBeNull();
     fireEvent.change(screen.getByLabelText("Decision for F6"), { target: { value: "tokens only, checked with security" } });
     fireEvent.click(screen.getByRole("button", { name: "Override" }));
-    expect((await screen.findByLabelText("Overrides")).textContent).toContain("Approving goes past 1 high finding");
+    expect((await screen.findByLabelText("Overrides")).textContent).toContain("Approving goes past 1 serious finding");
     const post = fetchMock.mock.calls.find(([u]) => String(u).includes("/flags/F6/resolve"));
     expect(JSON.parse(String(post?.[1]?.body))).toEqual({ text: "tokens only, checked with security" });
   });
@@ -489,7 +498,7 @@ describe("RequestPage", () => {
     mockFetch({ "GET /api/domains/fin/requests/REQ-1": later("live", { live: { model: "settled_totals", by: "steward", time: "x", version: 2, pull_request: null, overrides: ["F6"] } }) });
     wrap(<RequestPage domain="fin" id="REQ-1" />);
     expect((await screen.findByRole("link", { name: "Open settled_totals" })).getAttribute("href")).toContain("#/models/fin/settled_totals");
-    expect(screen.getByText(/Approved past 1 high finding \(F6\)/)).toBeTruthy();
+    expect(screen.getByText(/Approved past 1 serious finding \(F6\)/)).toBeTruthy();
   });
 
   it("shows the Timeline as a table of 20 rows, newest first, with Show more", async () => {
