@@ -109,6 +109,31 @@ export interface CheckResult {
   by?: string;
   failed_rows?: number;
   samples?: Record<string, unknown>[];
+  /** For a line waiting on a person: what to look at. */
+  hint?: string;
+  /** Set when a person turned the line into a check query. */
+  automated_by?: string;
+}
+
+export interface CheckRun {
+  status: "passed" | "failed" | "error";
+  message: string;
+  failed_rows?: number;
+  samples?: Record<string, unknown>[];
+}
+
+/** Help for a line a person checks: what to look at, a check query and its result, and a note to accept. */
+export interface CheckSuggestion {
+  line: string;
+  help: string;
+  query: string | null;
+  why: string | null;
+  drafter: "ai" | "rules";
+  notice: string | null;
+  result: CheckRun | null;
+  note: string | null;
+  inputs: string[];
+  time: string;
 }
 
 export interface BuildTest {
@@ -209,6 +234,8 @@ export interface ChangeRequest {
   durations?: Partial<Record<RequestStage, number>>;
   /** People who wrote the request or its files; none of them can approve it. */
   authors?: string[];
+  /** Suggestions for lines a person checks, by line id. */
+  suggestions?: Record<string, CheckSuggestion>;
   /** High findings a person chose to go past, with their reason (shown beside Approve). */
   overrides?: RequestOverride[];
   /** A change request whose words describe another layer: the spec flags it and offers a new model. */
@@ -270,6 +297,13 @@ export const requestsApi = {
   confirmCheck: (d: string, id: string, check: string, result: "passed" | "failed", note: string) =>
     request<ChangeRequest>(`${one(d, id)}/checks/${encodeURIComponent(check)}`, post({ result, note })),
   draftStage: (d: string, id: string) => request<ChangeRequest>(`${one(d, id)}/draft`, { method: "POST" }),
+  suggestCheck: (d: string, id: string, check: string) =>
+    request<ChangeRequest>(`${one(d, id)}/checks/${encodeURIComponent(check)}/suggest`, { method: "POST" }),
+  automateCheck: (d: string, id: string, check: string, sql: string) =>
+    request<ChangeRequest>(`${one(d, id)}/checks/${encodeURIComponent(check)}/automate`, post({ sql })),
+  manualCheck: (d: string, id: string, check: string) =>
+    request<ChangeRequest>(`${one(d, id)}/checks/${encodeURIComponent(check)}/manual`, { method: "POST" }),
+  tryCheck: (d: string, id: string, sql: string) => request<CheckRun>(`${one(d, id)}/check-query`, post({ sql })),
   newModel: (d: string, id: string) => request<ChangeRequest>(`${one(d, id)}/new-model`, { method: "POST" }),
   writeExamples: (d: string, id: string) => request<ChangeRequest>(`${one(d, id)}/examples`, { method: "POST" }),
   refreshReport: (d: string, id: string) => request<ChangeRequest>(`${one(d, id)}/report`, { method: "POST" }),

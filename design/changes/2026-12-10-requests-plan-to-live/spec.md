@@ -48,6 +48,9 @@
 | A27 | ui | a line the built model fails in Verify | open it | no It holds button; the API refuses passing it; an older confirmation does not pass it |
 | A28 | ui | a change request on a base model that describes daily totals | spec drafted | the header names the model's own layer; a high flag offers Build a new mart model instead, which redrafts the spec for a new model |
 | A29 | ui | a request went Live | open it, then the model page | Open <model> links to the model; the model page names the request, version and approver |
+| A30 | ui | a line waiting on a person in Verify | press ? | a balloon says what to look at for that kind of line |
+| A31 | ui | a line about blank values | Suggest a check | a query comparing the input with the output, its result on the built model, and a note to accept; Try it runs an edited query |
+| A32 | ui | a suggested query | Make it automatic | the line is checked by the query in Verify (PASS or FAIL), the test record names who added it; Back to a person undoes it |
 
 ## Tests to write first
 - A1-A7, A9, A10: `tests/test_requests.py` (plan, build_verify_review_live, failing check, verify sql, API)
