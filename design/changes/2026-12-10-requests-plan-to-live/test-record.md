@@ -53,6 +53,10 @@ REQ-1 had been accepted at Spec before this slice, so it sat at Plan with no pla
 | A23 | PASS | REQ-5 in Review as its author: Approve and publish showed the refusal under the actions (y 529 of 900) with the App logs link; Dismiss cleared it (screenshot 29); Vitest covers the same |
 | A24 | PASS | Request changes with a note: 11 of 11 buttons in the request were off while the rebuild ran; Vitest checks every button in the request |
 | A25 | PASS | "Working…" bottom edge at 661, Timeline top at 736 (screenshot 30) |
+| A26 | PASS | REQ-5 Review: "ok" on F4 (high) refused 409; Override with a reason showed "Approving goes past 1 high finding" (screenshot 32); after approval by another person review.md had the Overrides table and live.overrides = F4 |
+| A27 | PASS | pytest (`test_a_person_cannot_pass_a_check_the_built_model_fails`) and Vitest; the walk had no failing machine line, so the running app did not show one |
+| A28 | PASS | change request on card_transaction "Daily settled totals per merchant per day": layer base, flag F1 high (screenshot 31); Build a new mart model instead gave a new-model request, layer mart, spec redrafted, no mismatch flag |
+| A29 | PASS | live REQ-5: Open card_transaction went to the model page, which showed "Published by REQ-5" (screenshots 33, 34) |
 
 Open domain repo pull request was pressed on the live request and refused plainly because the domain links no repository; opening a real pull request was NOT OBSERVED. A real LLM drafting the plan, the model or the review was NOT OBSERVED.
 

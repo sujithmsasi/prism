@@ -813,6 +813,14 @@ Revisit if: roles are enforced (only a steward or product owner approves), check
 Why: near-white cards on a near-white page with faint borders gave no separation between panels, and a saturated blue accent clashed with the status colours; a tinted page, real borders and one cool palette give panels clear edges and make status colour the only loud colour on the page.
 Revisit if: the organisation's design system supplies its own tokens (replace the values in `index.css`; component classes stay).
 
+## D138. A request's approval cannot hide a wrong model: high findings need a written override, a failing check cannot be passed by a person, and a change request aimed at the wrong model is flagged
+- **Overrides.** A high review finding, or a request aimed at the wrong model, is not cleared with one click. The person writes why it is safe to go on (at least 12 characters; "ok", "fine" and "Kept the draft's choice" are refused) or asks for a change. Every override shows beside Approve with its author and reason; before approval, review.md gets an Overrides table, so the version the approver accepts and the domain repo receives names them. The live record lists the overridden flags.
+- **Failing checks.** A person can confirm a line no machine observed, or record that a line fails, but cannot mark a line the built model fails as holding: the API refuses it and Verify keeps the line failed even with an older confirmation on record. A failing line goes back to Build.
+- **Target.** A change request takes the layer of the model it names. When what people describe reads like another layer (a mart word such as daily totals against a base model, or the AI analyst choosing another layer), the spec raises a high `target_mismatch` flag with "Build a new <layer> model instead", which turns the request into a new-model request and redrafts the spec, or an override that keeps the model.
+- **Link.** A live request opens the model it published, and the model page names the request that published its current version, with the version and approver.
+Why: a request reached Live with the old SQL of the base model it named while its spec asked for a new mart; every check had been passed by hand and every high finding kept with one click, so the evidence trail recorded approval of a model that did not meet the spec. Making the rules refuse those shortcuts keeps the record and the model in step.
+Revisit if: roles are enforced (only a steward may override), the reviewer agent's severity proves too noisy for a written reason per finding, or the layer guess misfires on change requests often enough to need a model-shape comparison instead of words.
+
 ## Open
 - Where Spark runs: locally in-process (D64); Glue or EMR Serverless for AWS (D47). CLAUDE.md's engine line still names SDP; D63 and D64 chose our own runner on MERGE
 - LLM provider: config chooses (D29); `anthropic` with an API key, `bedrock` where only Bedrock is reachable
