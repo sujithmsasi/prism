@@ -23,6 +23,13 @@ DEPLOY_MODES = ("codepipeline", "github_actions")  # how the domain repository d
 S3_URI = re.compile(r"^s3://[a-z0-9][a-z0-9.-]{1,61}[a-z0-9](/[A-Za-z0-9!_.*'()/=+-]*)?$")
 ARCHIVE_SINCE = (0, 1, 1)  # the first LUMEN release that archives landing files (D93)
 JDBC_SINCE = (0, 4, 0)  # the LUMEN release planned to run JDBC extracts on Glue (LUMEN roadmap; D99)
+# Glue 6.1 runs Spark 4.1.3, Python 3.14 and Iceberg 1.11.0, the lines PRISM's Spark engine runs (D135).
+DEFAULT_GLUE_VERSION = "6.1"
+GRAVITON_SINCE = (6, 0)  # Graviton (arm64) worker types need Glue 6.0 or later
+GLUE_WORKERS = ("graviton", "x86")
+# The first LUMEN release planned to run on Glue 6 (Spark 4.1 with ANSI mode on, Python 3.14); 0.1.x is tested on
+# Glue 5.1 (D135).
+GLUE6_LUMEN_SINCE = (0, 2, 0)
 # An AWS Glue connection name, optionally with ${Environment} where the environment name goes (D99).
 GLUE_CONNECTION = re.compile(r"^(?:[A-Za-z0-9_.-]|\$\{Environment\})+$")
 SYSTEM_NAME = re.compile(r"^[a-z][a-z0-9_]*$")
@@ -32,6 +39,12 @@ def lumen_release(version: str) -> tuple[int, int, int]:
     """The release number of a LUMEN version, for comparisons: 0.1.1-rc1 is (0, 1, 1)."""
     m = re.match(r"^(\d+)\.(\d+)\.(\d+)", version or "")
     return (int(m.group(1)), int(m.group(2)), int(m.group(3))) if m else (0, 0, 0)
+
+
+def glue_release(version: str) -> tuple[int, int]:
+    """An AWS Glue version as numbers, for comparisons: 6.1 is (6, 1)."""
+    m = re.match(r"^(\d+)\.(\d+)", version or "")
+    return (int(m.group(1)), int(m.group(2))) if m else (0, 0)
 
 
 class DomainRepo(BaseModel):
@@ -47,7 +60,12 @@ class DomainRepo(BaseModel):
     infra_path: str = Field(default="generated/cloudformation/{system}/{object}.yaml")
     iac: Literal["cloudformation"] = "cloudformation"
     lumen_version: str = Field(default="0.1.0", description="LUMEN release every job of this domain is pinned to")
-    glue_version: str = Field(default="5.1", description="AWS Glue version for glue_spark jobs")
+    glue_version: str = Field(default=DEFAULT_GLUE_VERSION, description="AWS Glue version for glue_spark jobs (D135)")
+    glue_workers: Literal["graviton", "x86"] = Field(
+        default="graviton",
+        description="Worker architecture of this link's Glue jobs on Glue 6.0 and later (D135): Graviton (arm64, "
+                    "the Glue 6.1 default and cheaper per DPU-hour) or x86 for jobs whose native libraries have no "
+                    "arm64 build. Older Glue versions run x86 workers whatever this says")
     branch_prefix: str = Field(default="prism/", description="Prefix of the branches PRISM pushes")
     deploy: Literal["codepipeline", "github_actions"] = Field(
         default="codepipeline",
@@ -137,7 +155,7 @@ class DomainRepo(BaseModel):
     def _glue(cls, v: str) -> str:
         v = v.strip()
         if not re.fullmatch(r"\d+\.\d+", v):
-            raise ValueError("the Glue version looks like 5.1")
+            raise ValueError("the Glue version looks like 6.1")
         return v
 
     @field_validator("root")
@@ -165,6 +183,15 @@ class DomainRepo(BaseModel):
     def archives(self) -> bool:
         """True when the pinned LUMEN release moves landing files to the archive location (D93)."""
         return lumen_release(self.lumen_version) >= ARCHIVE_SINCE
+
+    def graviton(self) -> bool:
+        """True when this link's Glue jobs run on Graviton workers (D135)."""
+        return self.glue_workers == "graviton" and glue_release(self.glue_version) >= GRAVITON_SINCE
+
+    def glue_worker_type(self, size: str) -> str:
+        """The WorkerType for a worker size such as G.1X on this link: G.1X.GRAVITON on Graviton, else G.1X."""
+        base = size.removesuffix(".GRAVITON")
+        return f"{base}.GRAVITON" if self.graviton() else base
 
     def runs_jdbc(self, version: str | None = None) -> bool:
         """True when the LUMEN release (the job's own, else the link's) runs JDBC extracts on Glue (D99)."""

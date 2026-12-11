@@ -32,7 +32,7 @@ import yaml
 from prism.core import appflow, lifecycle
 from prism.core.config import Settings
 from prism.core.domain_repos import _config
-from prism.core.repo_link import JDBC_SINCE, DomainRepo, lumen_release
+from prism.core.repo_link import GLUE6_LUMEN_SINCE, GRAVITON_SINCE, JDBC_SINCE, DomainRepo, glue_release, lumen_release
 from prism.core.spec import ObjectSpec
 from prism.core.spec_io import dump_object_spec
 
@@ -400,7 +400,7 @@ def job_config(settings: Settings, spec: ObjectSpec, repo: DomainRepo, *, spec_p
                                      "catch_up_minutes": split_settings(settings)["catch_up_minutes"],
                                      "alerts": {"topic_parameter": "AlertTopicArn"}}
         extra["appflow"] = appflow.job_block(spec, repo)
-    resources = RESOURCES.get(adapter, {})
+    resources = glue_resources(RESOURCES.get(adapter, {}), repo)
     connection = connection_block(spec, repo, refs if refs is not None else connection_refs(settings, spec.domain))
     salesforce = salesforce_block(settings, spec, connection_refs(settings, spec.domain, "salesforce"))
     return {
@@ -517,6 +517,44 @@ REQUIRED_PARAMETERS = ["JobRoleArn", "DomainArtifactUri", "WarehouseUri"]
 # The Glue job passes --archive_uri only when ArchiveUri is set, so a job without it runs exactly as before (D93).
 ARCHIVE_CONDITIONS = {"HasArchiveUri": {"Fn::Not": [{"Fn::Equals": [{"Ref": "ArchiveUri"}, ""]}]}}
 ARCHIVE_ARGUMENT = {"Fn::If": ["HasArchiveUri", {"Ref": "ArchiveUri"}, {"Ref": "AWS::NoValue"}]}
+
+
+# What each Glue 6 version runs, for the publish note (AWS Glue migration guides, checked 2026-12-10).
+GLUE_RUNTIMES = {"6.0": "Spark 4.1.1, Python 3.13", "6.1": "Spark 4.1.3, Python 3.14"}
+
+
+def glue_resources(resources: dict[str, Any], repo: DomainRepo) -> dict[str, Any]:
+    """A copy of a job's resources with every Glue worker size (also the split's nested `glue` block) written as the
+    link's WorkerType, so the job config and the template agree: G.1X.GRAVITON on Glue 6.0+ Graviton links (D135)."""
+    out: dict[str, Any] = {}
+    for key, value in resources.items():
+        if isinstance(value, dict):
+            out[key] = glue_resources(value, repo)
+        elif key == "worker_type" and isinstance(value, str):
+            out[key] = repo.glue_worker_type(value)
+        else:
+            out[key] = value
+    return out
+
+
+def glue_notes(repo: DomainRepo, adapter: str, lumen_version: str | None = None) -> list[str]:
+    """What the publish preview says about the Glue version (D135): LUMEN 0.1.x is tested on Glue 5.1, and Glue 6
+    runs Spark 4.1 with ANSI mode on and Python 3.14. `lumen_version` is the job's own release when it has one."""
+    runs_glue = adapter in ("glue_spark", GROUP_ADAPTER, *SPLIT_LIKE)
+    if not runs_glue or glue_release(repo.glue_version) < GRAVITON_SINCE:
+        return []
+    version = lumen_version or repo.lumen_version
+    if lumen_release(version) >= GLUE6_LUMEN_SINCE:
+        return []
+    since = ".".join(str(n) for n in GLUE6_LUMEN_SINCE)
+    workers = (" on Graviton (arm64) workers; set Glue workers to x86 on the link if a library has no arm64 build"
+               if repo.graviton() else "")
+    runtime = GLUE_RUNTIMES.get(repo.glue_version)
+    return [f"This link runs Glue {repo.glue_version}{f' ({runtime})' if runtime else ''}{workers}. LUMEN {version} is tested "
+            f"on Glue 5.1; LUMEN {since} is the first release planned for Glue 6. Pin {since} or later once it "
+            f"ships, or set the link's Glue version to 5.1 until then."]
+
+
 LANDING_CONDITIONS = {"HasLandingBucket": {"Fn::Not": [{"Fn::Equals": [{"Ref": "LandingBucket"}, ""]}]}}
 ALERT_CONDITIONS = {"HasAlertTopic": {"Fn::Not": [{"Fn::Equals": [{"Ref": "AlertTopicArn"}, ""]}]}}
 
@@ -1249,7 +1287,7 @@ def group_job_config(settings: Settings, group: Any, members: list[ObjectSpec], 
             "landing_columns": dict(settings.landing_columns),
             "scd2": {"columns": dict(settings.scd2_columns), "flags": dict(settings.scd2_flags), "open_end": open_end},
         },
-        "resources": group_resources(group),
+        "resources": glue_resources(group_resources(group), repo),
         "deploy": {"iac": repo.iac, "template": infra_path, "stack": stack, "resource_name": stack},
         "schedule": {"orchestrator": "external", "trigger": group.trigger},
         "published": {"spec_version": group.spec_version, **published},
@@ -1463,7 +1501,7 @@ def model_job_config(spec: Any, repo: DomainRepo, *, spec_path: str, infra_path:
         "params": [p.model_dump(mode="json", exclude_none=True) for p in spec.params],
         "requires": model_requires(spec, adapter),
         "settings": {"audit_columns": dict(MODEL_AUDIT_COLUMNS)},
-        "resources": json.loads(json.dumps(MODEL_RESOURCES[adapter])),
+        "resources": glue_resources(MODEL_RESOURCES[adapter], repo),
         "deploy": deploy,
         "schedule": {"orchestrator": "external"},
         "published": {"spec_version": spec.spec_version, **published},

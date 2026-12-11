@@ -6,6 +6,7 @@ import type { DomainPublishStatus, DomainReposView, PublishPreview } from "../ap
 import { DomainRepoPanel, fileStatusLabel, prState, PublishDialog } from "../components/DomainRepoPublish";
 import {
   archiveHint,
+  glueWorkerHint,
   lumenArchives,
   makeDefault,
   newLink,
@@ -25,7 +26,7 @@ afterEach(() => {
 
 const defaults = {
   base_branch: "main", root: "", spec_path: "specs/{system}/{object}.yaml", job_path: "jobs/{system}/{object}.json",
-  infra_path: "infra/{system}/{object}.yaml", iac: "cloudformation" as const, lumen_version: "0.1.0", glue_version: "5.1",
+  infra_path: "infra/{system}/{object}.yaml", iac: "cloudformation" as const, lumen_version: "0.1.0", glue_version: "5.1", glue_workers: "graviton" as const,
   branch_prefix: "prism/", deploy: "codepipeline" as const, include_workflow: true, include_checks: true, name: "default",
   default: true, systems: [] as string[],
 };
@@ -260,6 +261,25 @@ describe("RepoLinksEditor deploy mode", () => {
     expect(changes[0][0].deploy).toBe("github_actions");
     fireEvent.click(screen.getByLabelText("Repository 1 pull request checks"));
     expect(changes[1][0].include_checks).toBe(false);
+  });
+});
+
+describe("RepoLinksEditor Glue version and workers (D135)", () => {
+  it("defaults a new link to Glue 6.1 on Graviton and switches its workers to x86", () => {
+    expect(newLink([])).toMatchObject({ glue_version: "6.1", glue_workers: "graviton" });
+    const changes: RepoLink[][] = [];
+    wrap(<RepoLinksEditor links={[{ ...newLink([]), repo: "example-org/fin-aws" }]} systems={[]} onChange={(n) => changes.push(n)} />);
+    expect((screen.getByLabelText("Repository 1 Glue version") as HTMLInputElement).value).toBe("6.1");
+    expect(screen.getByRole("button", { name: "Graviton (arm64)" }).getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(screen.getByRole("button", { name: "x86" }));
+    expect(changes[0][0].glue_workers).toBe("x86");
+  });
+
+  it("explains the workers for the link's Glue version", () => {
+    expect(glueWorkerHint({ glue_version: "6.1", glue_workers: "graviton" })).toMatch(/arm64/);
+    expect(glueWorkerHint({ glue_version: "6.1", glue_workers: "x86" })).toMatch(/x86/);
+    expect(glueWorkerHint({ glue_version: "5.1", glue_workers: "graviton" })).toMatch(/Glue 6.0 or later/);
+    expect(glueWorkerHint({ glue_version: "10.0" })).toMatch(/arm64/);
   });
 });
 

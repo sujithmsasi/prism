@@ -38,7 +38,7 @@ The two split adapters share one job config section (`split`, D97), whose `datal
 | What is deployed per job | An `AWS::Glue::Job` per object or run group (D86) | Nothing per job: an `AWS::EMRServerless::Application` per domain unit (D81), owned with the other units, and a job run per execution |
 | Start-up | Per run | Faster with pre-initialised workers on the application, which bill while they are up |
 | Billing | Per DPU-second, 1-minute minimum (D79) | Per vCPU-hour and GB-hour per worker, rounded up to the second with a 1-minute minimum; a Flex rate for executors (EMR pricing page, checked 2026-12-06) |
-| Spark version | The Glue version's (Glue 5.1: Spark 3.5.6, D79) | The EMR release label chosen for the application |
+| Spark version | The Glue version's (Glue 6.1: Spark 4.1.3, the default for new links, D135; Glue 5.1: Spark 3.5.6) | The EMR release label chosen for the application |
 | Sizing | Worker type and count, auto scaling | Per-worker vCPU, memory and disk; dynamic allocation |
 
 So Glue is the default for the Spark side. EMR Serverless is for a domain that wants it, for very large runs where its per-vCPU price and sizing pay off, or for a newer Spark than Glue ships.

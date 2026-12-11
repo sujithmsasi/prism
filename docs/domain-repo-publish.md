@@ -44,7 +44,8 @@ A domain links one or more GitHub repositories (`repositories` in the domain spe
 | `root` | `prism` | The folder PRISM owns in the repository (D83) |
 | `spec_path`, `job_path`, `infra_path` | see below | Paths inside `root`; `{domain}`, `{system}`, `{object}` are filled in, `{object}` is required |
 | `iac` | `cloudformation` | The template renderer; Terraform or LUMEN's CDK building block can be added as other renderers |
-| `glue_version` | `5.1` | For `glue_spark` jobs |
+| `glue_version` | `6.1` | For Glue jobs: objects, the split's datalake job, run groups and models. Links saved before D135 keep the version they were saved with |
+| `glue_workers` | `graviton` | Worker architecture on Glue 6.0 and later: `graviton` writes `G.1X.GRAVITON`, `x86` writes `G.1X` for jobs whose native libraries have no arm64 build. Older Glue versions run x86 (D135) |
 | `branch_prefix` | `prism/` | Prefix of every branch PRISM pushes (a ruleset can restrict PRISM to it) |
 | `deploy` | `codepipeline` | How the repository deploys after merge: `codepipeline` (an AWS CodePipeline on the base branch runs PRISM's buildspec) or `github_actions` (a workflow with OIDC), D87 |
 | `include_workflow` | true | Add the deploy files for that mode when the repository has none: the buildspec and parameter file, or the deploy workflow |

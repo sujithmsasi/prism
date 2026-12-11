@@ -225,7 +225,8 @@ def preview(settings: Settings, domain: str, obj: str, adapter: str | None = Non
                                      + job_bundle.split_notes(repo, bundle.adapter, bundle.job)
                                      + job_bundle.connection_notes(repo, bundle.adapter, [bundle.job],
                                                                    bundle.lumen_version)
-                                     + job_bundle.salesforce_notes([bundle.job])),
+                                     + job_bundle.salesforce_notes([bundle.job])
+                                     + job_bundle.glue_notes(repo, bundle.adapter, bundle.lumen_version)),
         "repo_error": repo_error, "repo_empty": repo_empty,
         "token_warning": token_warning,
         "publishable": bundle.publishable and not repo_empty and (tree is None or bool(writes)),
@@ -640,6 +641,8 @@ def keep_lumen_consistent(gh, repo: DomainRepo, tree: dict[str, str], bundle,
             continue
         contract = job.get("contract")
         job["lumen"] = {**(job.get("lumen") or {}), "version": want}
+        if isinstance(job.get("resources"), dict):  # the link's current Glue version and workers (D135)
+            job["resources"] = job_bundle.glue_resources(job["resources"], repo)
         try:
             template_path = job["deploy"].get("template")  # none for an EMR Serverless model (D129)
             if contract != job_bundle.MODEL_CONTRACT or template_path:
@@ -784,7 +787,8 @@ def group_preview(settings: Settings, domain: str, group: str, repo_name: str | 
                                      + job_bundle.archive_notes(repo, bundle.adapter, bundle.lumen_version)
                                      + job_bundle.connection_notes(repo, bundle.adapter, bundle.job["members"],
                                                                    bundle.lumen_version)
-                                     + job_bundle.salesforce_notes(bundle.job["members"])),
+                                     + job_bundle.salesforce_notes(bundle.job["members"])
+                                     + job_bundle.glue_notes(repo, bundle.adapter, bundle.lumen_version)),
         "repo_error": repo_error,
         "repo_empty": repo_empty, "token_warning": token_warning,
         "publishable": not repo_empty and (tree is None or bool(writes)), "up_to_date": tree is not None and not writes,
@@ -1094,7 +1098,8 @@ def model_preview(settings: Settings, domain: str, model: str, adapter: str | No
         "inputs": [{k: i[k] for k in ("alias", "ref", "kind", "read", "table")} for i in bundle.job["inputs"]],
         "phases": bundle.job.get("phases"),
         "files": files,
-        "warnings": bundle.warnings + _model_warnings(files, tree, bundle, repo),
+        "warnings": (bundle.warnings + _model_warnings(files, tree, bundle, repo)
+                     + job_bundle.glue_notes(repo, bundle.adapter, bundle.lumen_version)),
         "repo_error": repo_error, "repo_empty": repo_empty, "token_warning": token_warning,
         "publishable": not repo_empty and (tree is None or bool(writes)), "up_to_date": tree is not None and not writes,
         "last": latest[-1] if latest else None,

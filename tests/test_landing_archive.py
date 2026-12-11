@@ -202,7 +202,7 @@ def test_preview_explains_when_files_will_not_move_yet(settings, fake):
     link(settings, {**REPO, "lumen_version": "0.1.0", "archive_uri": ARCHIVE})
     warnings = " ".join(domain_publish.preview(settings, DOMAIN, OBJ)["warnings"])
     assert "LUMEN 0.1.0 does not archive" in warnings
-    link(settings, {**REPO, "lumen_version": "0.1.1", "archive_uri": ARCHIVE})
+    link(settings, {**REPO, "lumen_version": "0.1.1", "archive_uri": ARCHIVE, "glue_version": "5.1"})  # no Glue 6 note (D135)
     assert not domain_publish.preview(settings, DOMAIN, OBJ)["warnings"]
     notes = job_bundle.archive_notes(DomainRepo(repo="a/b", lumen_version="0.1.1", archive_uri=ARCHIVE,
                                                 deploy="github_actions"), "lambda_pyiceberg")

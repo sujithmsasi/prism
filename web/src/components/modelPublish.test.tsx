@@ -13,7 +13,7 @@ afterEach(() => {
 const repo = {
   repo: "example-org/fin-aws", base_branch: "main", root: "prism", spec_path: "specs/{system}/{object}.yaml",
   job_path: "generated/jobs/{system}/{object}.json", infra_path: "generated/cloudformation/{system}/{object}.yaml",
-  iac: "cloudformation" as const, lumen_version: "0.3.1", glue_version: "5.1", branch_prefix: "prism/",
+  iac: "cloudformation" as const, lumen_version: "0.3.1", glue_version: "5.1", glue_workers: "x86" as const, branch_prefix: "prism/",
   deploy: "codepipeline" as const, include_workflow: true, include_checks: true, name: "default", default: true,
   systems: [] as string[],
 };
