@@ -56,18 +56,27 @@ export function StatCard({
   icon?: ReactNode;
   tone?: "good" | "bad" | "warn";
 }) {
-  const toneClass = tone === "good" ? "text-success" : tone === "bad" ? "text-danger" : tone === "warn" ? "text-warning" : "";
+  const t = STAT_TONES[tone ?? "info"];
   return (
-    <Card className="p-4">
-      <div className="flex items-center justify-between text-xs font-medium text-muted-foreground [&_svg]:size-4">
+    <Card className={cn("relative overflow-hidden border-t-[3px] p-4", t.top)}>
+      <div aria-hidden className={cn("pointer-events-none absolute inset-x-0 top-0 h-16 bg-gradient-to-b to-transparent", t.wash)} />
+      <div className="relative flex items-center justify-between gap-2 text-xs font-medium text-muted-foreground">
         {label}
-        {icon}
+        {icon && <span className={cn("grid size-7 place-items-center rounded-md [&_svg]:size-4", t.chip)}>{icon}</span>}
       </div>
-      <div className={cn("mt-2 text-2xl font-semibold tabular-nums tracking-tight", toneClass)}>{value}</div>
-      {hint && <div className="mt-0.5 text-xs text-muted-foreground">{hint}</div>}
+      <div className={cn("relative mt-1.5 text-2xl font-semibold tabular-nums tracking-tight", t.value)}>{value}</div>
+      {hint && <div className="relative mt-0.5 text-xs text-muted-foreground">{hint}</div>}
     </Card>
   );
 }
+
+/** KPI tile colours (D137): a top rule, a soft wash under it, a tinted icon chip and a coloured value per tone. */
+const STAT_TONES = {
+  info: { top: "border-t-primary/70", wash: "from-info-soft", chip: "bg-info-soft text-primary", value: "text-foreground" },
+  good: { top: "border-t-success/70", wash: "from-success-soft", chip: "bg-success-soft text-success", value: "text-success" },
+  bad: { top: "border-t-danger/70", wash: "from-danger-soft", chip: "bg-danger-soft text-danger", value: "text-danger" },
+  warn: { top: "border-t-warning/70", wash: "from-warning-soft", chip: "bg-warning-soft text-warning", value: "text-warning" },
+} as const;
 
 export function EmptyState({ title, children, icon }: { title: string; children?: ReactNode; icon?: ReactNode }) {
   return (

@@ -7,11 +7,11 @@ const badgeVariants = cva(
   {
     variants: {
       tone: {
-        good: "border-transparent bg-success-soft text-success",
-        bad: "border-transparent bg-danger-soft text-danger",
-        warn: "border-transparent bg-warning-soft text-warning",
-        info: "border-transparent bg-info-soft text-primary",
-        muted: "border-transparent bg-muted text-muted-foreground",
+        good: "border-success/25 bg-success-soft text-success",
+        bad: "border-danger/25 bg-danger-soft text-danger",
+        warn: "border-warning/30 bg-warning-soft text-warning",
+        info: "border-primary/25 bg-info-soft text-primary",
+        muted: "border-border bg-muted text-muted-foreground",
         outline: "border-border text-muted-foreground",
       },
     },
