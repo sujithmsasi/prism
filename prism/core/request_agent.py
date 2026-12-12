@@ -513,10 +513,22 @@ def rules_spec(settings: Settings, req: dict[str, Any], note: str | None = None)
                                "removes it. A change to an existing model shows its diff before publish."],
         "Not in this spec": ["- Plan, build, verify and publish are the next stages of this request."],
     }
-    accepted = (req.get("accepted") or {}).get("intent") or {}
-    meta = {"Intent": f"intent.md (accepted {str(accepted.get('time', ''))[:10] or 'not yet'})", "Layer": layer,
+    meta = {"Intent": accepted_line(req, "intent"), "Layer": layer,
             "Model": req.get("model_name") or analysis["model_name"]}
     return _fill("spec", req["title"], sections, meta)
+
+
+def accepted_line(req: dict[str, Any], name: str) -> str:
+    """The header line naming the accepted file before this one, with the real date it was accepted."""
+    accepted = (req.get("accepted") or {}).get(name) or {}
+    return f"{name}.md (accepted {str(accepted.get('time', ''))[:10] or 'not yet'})"
+
+
+def set_meta(text: str, label: str, value: str) -> str:
+    """Put PRISM's own value on a header line ("- Intent: ...") of an AI draft. The agent does not know when a
+    file was accepted and may invent a date, so the facts PRISM records win."""
+    line = re.compile(rf"^(\s*[-*]\s*)(\*\*)?{re.escape(label)}(\*\*)?\s*:.*$", re.MULTILINE)
+    return line.sub(lambda m: f"{m.group(1)}{label}: {value}", text, count=1)
 
 
 def draft_spec(settings: Settings, llm: llm_mod.LLMSettings, req: dict[str, Any], note: str | None = None
@@ -543,6 +555,7 @@ def draft_spec(settings: Settings, llm: llm_mod.LLMSettings, req: dict[str, Any]
                 ai_log.result("used")
             concerns = [{"kind": "agent_concern", "severity": "medium", "text": str(c)}
                         for c in reply.get("concerns") or [] if str(c).strip()][:5]
+            spec = set_meta(spec, "Intent", accepted_line(req, "intent"))
             return {"drafter": "ai", "notice": None, "spec": spec + "\n", "concerns": concerns}
         except (llm_mod.LLMUnavailable, ValueError, KeyError, TypeError) as exc:
             notice = f"AI design agent unavailable ({str(exc).rstrip('.')}). The rule-based agent wrote this spec."
