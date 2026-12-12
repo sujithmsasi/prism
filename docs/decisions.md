@@ -912,6 +912,14 @@ Why: publishing overwrote `published.yaml` and `versions.jsonl` held only the ve
 Not in this slice: Iceberg snapshot rollback of the data, rolling back several versions at once, a version list on the model page.
 Revisit if: a rebuild is too slow or too costly for a large model (add snapshot rollback), or people need to go back more than one version.
 
+## D148. The person who starts a request does not accept its intent or spec, and spec changes are queued like Review
+- **Who accepts each stage.** Capture: the starter writes with the agent and submits. Intent review and Spec: someone other than the starter accepts (a product owner, or the data steward), and decides the spec flags. Plan, Build and Verify: the data engineer, who may be the starter. Review: someone who wrote nothing in the request (D136). `OTHERS_ACCEPT` in `change_requests` holds the rule; accept, resolve_flag and reopen_flag refuse the starter on the server, and `for_viewer` sets `viewer_waits` so the page shows "Waiting for another person to accept <file>.md" and locks the flags and Accept. The starter can still read, correct the draft and answer questions. Without sign-in everyone is "anonymous", so the rule does not apply.
+- **Spec and Plan changes are queued.** "Ask for a change" on a spec or plan flag waits in the queue; "Send N queued changes to the agent" asks for one redraft with every change, as Build, Verify and Review already do with one rebuild (D136). A spec flag raised by a rule on the inputs (personal columns, sample-only data) comes back after any redraft, so the change sent for it is carried as "Change sent to the agent: ..." with Undo, instead of opening the same point again.
+- **Real dates in drafts.** The header line naming the accepted file before (spec.md: intent, plan.md: spec) always carries the acceptance date PRISM recorded; a date the agent wrote is replaced.
+- **A new model is never its own input.** A draft or preview of the same name can show in the catalog, so the request drops it from the inputs.
+Why: the starter could decide the spec flags and accept their own spec, so the ask was never read by a second person before the build; and each "Ask for a change" at Spec started its own redraft while Review queued changes, so the two stages behaved differently for the same button.
+Revisit if: roles are enforced from the sign-in (a product owner role exists), or a team allows the starter to accept small changes on its own.
+
 ## Open
 - Where Spark runs: locally in-process (D64); Glue or EMR Serverless for AWS (D47). CLAUDE.md's engine line still names SDP; D63 and D64 chose our own runner on MERGE
 - LLM provider: config chooses (D29); `anthropic` with an API key, `bedrock` where only Bedrock is reachable
@@ -919,7 +927,7 @@ Revisit if: a rebuild is too slow or too costly for a large model (add snapshot 
 - Payout-balance rule: confirm on the first realistic sample
 - Editor dependencies: approved; Tailwind, shadcn/ui, TanStack Query and TanStack Table are in (D26); React Hook Form, React Flow, Monaco and openapi-typescript come with week 3
 - Raw YAML editing in the UI: read-only preview for now
-- Role-based permissions: roles are shown (D47) but not enforced; requests record the acceptor and flag a self-accept (D134)
+- Role-based permissions: roles are shown (D47) but not enforced; requests keep the starter from accepting the intent and spec (D148) and authors from approving Review (D136)
 - Requests (D134, D136, D147): data snapshot rollback, the MCP client for the organisation's Jira and Confluence servers, Word and PDF uploads (python-docx, pypdf not approved), turnaround measures across requests
 - Engines for Kafka and Salesforce sources (D53): proposed adapters in D79 (EMR Serverless Spark streaming for Kafka, AppFlow through CloudFormation); Salesforce Bulk API and Pub/Sub API designed in D107, AppFlow built in D112; CDC files run (Qlik D61, AWS DMS D98)
 - AWS DMS (D98): where the endpoint's timestamp column sits in real files, and whether LUMEN's first DMS reader covers Parquet as well as CSV

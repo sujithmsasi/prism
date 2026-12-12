@@ -159,9 +159,10 @@ def test_stages_accept_self_accept_flags_and_spec(settings):
     req = cr.send_back(settings, D, rid, "Say which currency", "owner")
     assert req["stage"] == "capture"
     req = cr.submit_intent(settings, D, rid, "originator")
-    req = cr.accept(settings, D, rid, "originator")
-    assert req["accepted"]["intent"]["self_accepted"] is True
-    assert any("self-accept" in e["detail"] for e in req["timeline"])
+    with pytest.raises(cr.RequestError, match="someone else accepts intent.md"):
+        cr.accept(settings, D, rid, "originator")
+    req = cr.accept(settings, D, rid, "owner")
+    assert req["accepted"]["intent"]["self_accepted"] is False
     assert req["stage"] == "spec" and req["current"]["spec"]
     for heading in request_agent._headings(request_agent.template("spec")["body"]):
         assert f"## {heading}" in req["current"]["spec"]
@@ -209,7 +210,7 @@ def test_change_request_for_an_existing_model(settings):
 
 def test_ai_analyst_and_design_agent(settings, monkeypatch):
     intent_md = request_agent.template("intent")["body"].replace("<outcome in a few words>", "Settled totals")
-    spec_md = request_agent.template("spec")["body"]
+    spec_md = request_agent.template("spec")["body"].replace("<YYYY-MM-DD>", "2025-01-15")  # a made-up date
     replies = [json.dumps({"title": "Settled totals per merchant", "layer": "mart", "model_name": "Settled Totals",
                            "reply": "Got it.", "intent_markdown": intent_md,
                            "questions": [{"text": "Which currency?", "options": ["Settlement", "EUR"], "why": "Sums"}],
@@ -232,6 +233,8 @@ def test_ai_analyst_and_design_agent(settings, monkeypatch):
     req = cr.accept(settings, D, req["id"], "owner")
     assert any(f["kind"] == "agent_concern" and "double count" in f["text"] for f in req["flags"])
     assert "star_schema" in seen[1][0]  # the standards list reaches the design agent
+    real = req["accepted"]["intent"]["time"][:10]
+    assert f"- Intent: intent.md (accepted {real})" in req["current"]["spec"] and "2025-01-15" not in req["current"]["spec"]
 
 
 def test_ai_reply_missing_headings_falls_back_to_rules(settings, monkeypatch):
@@ -1096,3 +1099,67 @@ def test_deleting_a_roll_back_frees_the_original_request(settings):
     assert not original.get("rolled_back_by")
     assert original["timeline"][-1]["event"] == "rollback_deleted"
     assert cr.rollback_plan(settings, D, live["id"])["allowed"] is True
+
+
+
+# Who accepts each stage -------------------------------------------------------------------------------------------
+
+def test_the_person_who_started_a_request_does_not_accept_its_intent_or_spec(settings):
+    req = cr.create_request(settings, D, TEXT, "originator")
+    rid = req["id"]
+    req = cr.submit_intent(settings, D, rid, "originator")
+    seen = cr.for_viewer(cr.get_request(settings, D, rid), "originator")
+    assert seen["viewer_waits"] is True and seen["can_accept"] is False
+    assert "someone else accepts intent.md" in seen["accept_block"]
+    assert cr.for_viewer(cr.get_request(settings, D, rid), "owner")["viewer_waits"] is False
+    req = cr.accept(settings, D, rid, "owner")
+    assert req["stage"] == "spec"
+    seen = cr.for_viewer(req, "originator")
+    assert seen["viewer_waits"] is True and "someone else accepts spec.md" in seen["accept_block"]
+    flag = req["flags"][0]
+    with pytest.raises(cr.RequestError, match="someone else decides"):
+        cr.resolve_flag(settings, D, rid, flag["id"], "ok", "originator")
+    for f in req["flags"]:
+        req = cr.resolve_flag(settings, D, rid, f["id"], "ok", "owner")
+    with pytest.raises(cr.RequestError, match="someone else accepts spec.md"):
+        cr.accept(settings, D, rid, "originator")
+    req = cr.accept(settings, D, rid, "owner")
+    assert req["stage"] == "plan"
+    assert cr.for_viewer(req, "originator")["viewer_waits"] is False  # a data engineer may accept the plan
+
+
+def test_spec_changes_queue_and_go_to_the_agent_in_one_redraft(settings):
+    req = cr.create_request(settings, D, "", "originator", story="FIN-102")
+    rid = req["id"]
+    cr.submit_intent(settings, D, rid, "originator")
+    req = cr.accept(settings, D, rid, "owner")
+    sensitive = next(f for f in req["flags"] if f["kind"] == "sensitive_columns")
+    other = next(f for f in req["flags"] if f["id"] != sensitive["id"])
+    req = cr.resolve_flag(settings, D, rid, sensitive["id"], "mask every personal column", "owner", change=True)
+    req = cr.resolve_flag(settings, D, rid, other["id"], "say which table is the full list", "owner", change=True)
+    assert len(req["files"]["spec"]) == 1  # nothing redrafted yet
+    assert "Send queued changes to the agent" in req["accept_block"]
+    req = cr.send_back(settings, D, rid, "", "owner")
+    assert len(req["files"]["spec"]) == 2  # one redraft for both changes
+    note = req["messages"][-2]["text"] if req["messages"][-1]["role"] == "agent" else req["messages"][-1]["text"]
+    assert "mask every personal column" in note and "say which table is the full list" in note
+    # The personal columns are still in the inputs, so the rule raises the point again; the change sent for it is
+    # carried, not asked again.
+    again = next(f for f in req["flags"] if f["kind"] == "sensitive_columns")
+    assert again["resolved_by"] == "owner" and again["sent"] is True
+    assert again["resolution"] == "Change sent to the agent: mask every personal column"
+
+
+def test_a_new_model_is_never_its_own_input(settings, monkeypatch):
+    intent_md = request_agent.template("intent")["body"]
+    reply = {"title": "Card tokens for disputes", "layer": "base", "model_name": "card_transaction_disputes",
+             "reply": "Got it.", "intent_markdown": intent_md, "questions": [], "assumptions": [],
+             "inputs": ["card_transaction_disputes", "card_transaction"]}
+    monkeypatch.setattr(llm, "status", lambda _l: {"available": True, "reason": None})
+    monkeypatch.setattr(llm, "complete", lambda *_a, **_k: json.dumps(reply))
+    monkeypatch.setattr(request_agent, "domain_catalog", lambda s, d: [
+        {"ref": "card_transaction", "kind": "model", "layer": "base", "data": "synthetic", "columns": []},
+        {"ref": "card_transaction_disputes", "kind": "model", "layer": "base", "data": "preview", "columns": []}])
+    req = cr.create_request(settings, D, "Card transactions with the card token, for disputes.", "originator")
+    assert req["model_name"] == "card_transaction_disputes"
+    assert req["inputs"] == ["card_transaction"]

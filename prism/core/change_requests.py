@@ -42,6 +42,8 @@ MAX_SOURCE_CHARS = 200_000
 MAX_MESSAGE_CHARS = 20_000
 UPLOAD_SUFFIXES = (".md", ".txt", ".markdown")
 _lock = threading.RLock()
+# Stages whose file the agent redrafts (quick, text only); queued flag changes go to the agent in one redraft.
+REDRAFT_STAGES = ("spec", "plan")
 
 
 class RequestError(ValueError):
@@ -195,7 +197,9 @@ def _agent_turn(settings: Settings, req: dict[str, Any], llm: llm_mod.LLMSetting
         req["model_name"] = turn["model_name"]
     else:
         _check_target(settings, req, turn["layer"])
-    req["inputs"] = turn["inputs"]
+    # A new model never reads itself (a draft or preview of the same name can show in the catalog).
+    own = None if req.get("model") else req.get("model_name")
+    req["inputs"] = [i for i in turn["inputs"] if i != own]
     if turn.get("title") and req.get("title_from") == "agent":
         req["title"] = turn["title"]
     req["drafter"] = turn["drafter"]
@@ -266,18 +270,25 @@ def _flag_key(f: dict[str, Any]) -> str:
 def _set_flags(req: dict[str, Any], stage: str, flags: list[dict[str, Any]]) -> None:
     """Replace one stage's flags. A flag about the same point that a person already cleared stays cleared
     (marked carried); numbers continue after every flag the request has had, earlier review rounds included."""
-    # A decision carries to the same flag on a redraft; a change a person asked for does not (the new draft
-    # must show it was made, so the flag is open again if the finding comes back).
-    old = {_flag_key(f): f for f in _stage_flags(req, stage) if f.get("resolved_by") and not f.get("change")}
+    # A decision carries to the same flag on a redraft. After a rebuild, a change a person asked for does not: the
+    # new build must show it was made, so the finding is open again if it comes back. A spec or plan flag raised by
+    # a rule on the inputs comes back after any redraft, so there the change sent is carried as sent.
+    sent = stage in REDRAFT_STAGES
+    old = {_flag_key(f): f for f in _stage_flags(req, stage)
+           if f.get("resolved_by") and (sent or not f.get("change"))}
     others = [f for f in req.get("flags", []) if f.get("stage", "spec") != stage]
     used = others + [f for r in req.get("review_rounds") or [] for f in r.get("flags") or []]
     start = max((int(f["id"][1:]) for f in used), default=0)
     fresh = []
     for i, f in enumerate(flags, start + 1):
         kept = old.get(_flag_key(f)) if f["kind"] != "agent_concern" else None
+        resolution = kept and kept["resolution"]
+        if kept and kept.get("change"):
+            resolution = f"Change sent to the agent: {kept['change']}"
         fresh.append({**f, "stage": stage, "id": f"F{i}", "resolved_by": kept and kept["resolved_by"],
-                      "resolution": kept and kept["resolution"], "resolved_time": kept and kept["resolved_time"],
-                      "carried": bool(kept)})
+                      "resolution": resolution, "resolved_time": kept and kept["resolved_time"],
+                      "carried": bool(kept), **({"sent": True} if kept and (kept.get("change") or kept.get("sent"))
+                                                else {})})
     req["flags"] = others + fresh
 
 
@@ -511,19 +522,49 @@ def get_request(settings: Settings, domain: str, req_id: str) -> dict[str, Any]:
 AUTHOR_WAITS = ("You wrote this request or one of its files, so another person reviews and approves it. Review is "
                 "pending. Ask someone else, for example the data steward, to sign in and review it.")
 
+# Who accepts each stage. The person who started a request says what they need and corrects the drafts; someone
+# else accepts the intent and the spec (a product owner, or the data steward), so nobody signs off their own ask.
+# Plan, Build and Verify are the data engineer's work and may be accepted by the starter. Review is approved by
+# someone who wrote nothing in the request (authors()).
+OTHERS_ACCEPT = ("intent_review", "spec")
+
+
+def _starter(req: dict[str, Any], who: str | None) -> bool:
+    """Whether this person started the request. Without sign-in everyone is "anonymous", so nobody is told apart
+    and the stage stays open to them."""
+    return bool(who) and who != "anonymous" and who == req.get("created_by")
+
+
+def _waits(req: dict[str, Any], who: str | None) -> str | None:
+    """Why this person cannot decide the flags of the current stage or accept it, or None if they can."""
+    stage = req.get("stage")
+    if not who:
+        return None
+    if stage in OTHERS_ACCEPT and _starter(req, who):
+        name = STAGE_FILE[stage]
+        return (f"You started this request, so someone else accepts {name}.md. Ask a product owner or the data "
+                "steward to sign in and accept it. You can still read it, correct it and answer questions.")
+    if stage == "review" and who in set(req.get("authors") or authors(req)):
+        return AUTHOR_WAITS
+    return None
+
 
 def for_viewer(req: dict[str, Any], viewer: str | None) -> dict[str, Any]:
-    """What the signed-in person may do on this request. In Review an author only waits: the reviewer decides
-    the flags and approves, so the page locks the Review screen for them."""
-    mine = bool(viewer) and viewer in set(req.get("authors") or authors(req))
-    req["viewer_is_author"] = mine
-    if mine and req.get("stage") == "review":
+    """What the signed-in person may do on this request. Where someone else accepts the stage (OTHERS_ACCEPT, and
+    Review for every author), the page shows the stage as waiting and locks its flags and Accept for them."""
+    req["viewer_is_author"] = bool(viewer) and viewer in set(req.get("authors") or authors(req))
+    why = _waits(req, viewer)
+    req["viewer_waits"] = why is not None
+    if why:
         req["can_accept"] = False
-        req["accept_block"] = AUTHOR_WAITS
+        req["accept_block"] = why
     return req
 
 
 def _reviewer_only(req: dict[str, Any], who: str) -> None:
+    if req["stage"] in OTHERS_ACCEPT and _starter(req, who):
+        raise RequestError(f"{who} started this request, so someone else decides these flags. Ask a product owner "
+                           "or the data steward to sign in.")
     if req["stage"] == "review" and who in authors(req):
         raise RequestError(f"{who} wrote this request or one of its files, so a reviewer decides the Review flags. "
                            "Ask someone else, for example the data steward, to sign in and review it.")
@@ -663,8 +704,10 @@ def _accept_block(req: dict[str, Any]) -> str | None:
         return f"The agent has not written {STAGE_FILE[stage]}.md for this stage yet."
     queued = [f["id"] for f in _stage_flags(req, stage) if f.get("change")]
     if queued:
-        return (f"Changes are queued on {', '.join(queued)}. Press Send queued changes to Build to make them in one "
-                "build, or undo them.")
+        where = "to the agent" if stage in REDRAFT_STAGES else "to Build"
+        what = "one redraft" if stage in REDRAFT_STAGES else "one build"
+        return (f"Changes are queued on {', '.join(queued)}. Press Send queued changes {where} to make them in "
+                f"{what}, or undo them.")
     open_flags = [f["id"] for f in _stage_flags(req, stage) if not f.get("resolved_by")]
     if open_flags:
         return f"Clear the open flags first: {', '.join(open_flags)}."
@@ -695,6 +738,9 @@ def accept(settings: Settings, domain: str, req_id: str, actor: str | None = Non
         stage = req["stage"]
         if stage == "build":
             _refresh_build(settings, req, who)
+        if stage in OTHERS_ACCEPT and _starter(req, who):
+            raise RequestError(f"{who} started this request, so someone else accepts {STAGE_FILE[stage]}.md. Sign in "
+                               "as someone else (a product owner or the data steward) to accept it.")
         if stage == "review" and who in authors(req):
             raise RequestError(f"{who} wrote this request or one of its files, so another person approves it. "
                                "Sign in as someone else (for example the data steward) to approve.")
@@ -1230,8 +1276,8 @@ def reopen_flag(settings: Settings, domain: str, req_id: str, flag_id: str, acto
 
 def resolve_flag(settings: Settings, domain: str, req_id: str, flag_id: str, resolution: str,
                  actor: str | None = None, change: bool = False) -> dict[str, Any]:
-    """Decide a flag. change=True (Build, Verify, Review) queues the words as a change for the next rebuild
-    instead of starting one: send_back sends every queued change to Build together."""
+    """Decide a flag. change=True queues the words as a change instead of acting at once: send_back sends every
+    queued change together, to the agent for one redraft (Spec, Plan) or to Build for one rebuild."""
     who = _actor(actor)
     resolution = _clean_text(resolution, 2000, "The resolution")
     with _lock:
@@ -1242,8 +1288,8 @@ def resolve_flag(settings: Settings, domain: str, req_id: str, flag_id: str, res
         _need_stage(req, flag.get("stage", "spec"))
         _reviewer_only(req, who)
         if change:
-            if req["stage"] not in ("build", "verify", "review"):
-                raise RequestError("changes are queued only in Build, Verify and Review; redraft with a note")
+            if req["stage"] not in REDRAFT_STAGES + ("build", "verify", "review"):
+                raise RequestError("changes are queued from Spec to Review; at this stage send it back with a note")
             flag.update(resolved_by=who, resolution=f"Change: {resolution}", resolved_time=_now(), change=resolution)
             _event(req, who, "person", "change_queued", f"{flag_id}: {resolution}")
         else:

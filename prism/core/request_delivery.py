@@ -162,8 +162,7 @@ def rules_plan(req: dict[str, Any]) -> str:
     sections = {"Steps": steps, "Checks": rows,
                 "Risks": ["- Checks run on synthetic rows where an input has no loaded data; a person confirms "
                           "anything a query cannot show."]}
-    accepted = (req.get("accepted") or {}).get("spec") or {}
-    meta = {"Spec": f"spec.md (accepted {str(accepted.get('time', ''))[:10] or 'not yet'})",
+    meta = {"Spec": request_agent.accepted_line(req, "spec"),
             "Model": f"{model} ({layer})"}
     return request_agent._fill("plan", req["title"], sections, meta)
 
@@ -198,6 +197,7 @@ def draft_plan(settings: Settings, llm: llm_mod.LLMSettings, req: dict[str, Any]
                              for w in grounding.table_problems(c["check"].strip("` "), ["output"], "The check")]
                     if not wrong:
                         ai_log.result("used")
+                        plan = request_agent.set_meta(plan, "Spec", request_agent.accepted_line(req, "spec"))
                         return {"drafter": "ai", "notice": None, "plan": plan + "\n"}
                     if attempt == 2:
                         ai_log.result("dropped", "; ".join(wrong))
