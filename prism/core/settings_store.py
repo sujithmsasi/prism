@@ -349,7 +349,7 @@ def run_connection_test(settings: Settings, overrides: dict[str, Any] | None = N
     try:
         with ai_log.scope(feature="connection_test"):
             text = llm.complete(cfg, "You are a connection test. Reply with the single word OK.",
-                                [{"role": "user", "content": "Reply with OK."}], max_tokens=256)
+                                [{"role": "user", "content": "Reply with OK."}], max_tokens=1024)
     except llm.LLMUnavailable as exc:
         step("call", False, str(exc))
         return finish(False)
