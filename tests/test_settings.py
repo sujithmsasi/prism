@@ -192,7 +192,7 @@ def test_connection_test_steps_and_status_pill(settings, monkeypatch):
     monkeypatch.setattr(llm, "complete", fake_complete)
     result = settings_store.run_connection_test(settings)
     assert result["ok"] and [s["name"] for s in result["steps"]] == ["sdk", "credentials", "call"]
-    assert calls == [("anthropic", "claude-opus-5-5", 256)]
+    assert calls == [("anthropic", "claude-opus-5-5", 1024)]
     status = settings_store.connection_status(settings)
     assert status["state"] == "connected" and status["tested_at"]
 

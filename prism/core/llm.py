@@ -316,12 +316,59 @@ def _create(llm: LLMSettings, **params: Any):
 def _send(llm: LLMSettings, **params: Any):
     if "system" in params:  # every agent writes in the same plain English as the screens (D142)
         params["system"] = prepared_system(params["system"], llm.prompt_cache)
-    try:
-        out = _client(llm).messages.create(model=llm.model_id, output_config={"effort": llm.effort}, **params)
-    except Exception as exc:  # noqa: BLE001 - mapped to a plain LLMUnavailable below
-        raise _plain_error(llm, exc) from exc
+    extra: dict[str, Any] = {"output_config": {"effort": llm.effort}}
+    for _ in range(3):  # at most two parts dropped: the cache marks and the effort setting
+        try:
+            out = _client(llm).messages.create(model=llm.model_id, **extra, **params)
+            break
+        except Exception as exc:  # noqa: BLE001 - mapped to a plain LLMUnavailable below
+            dropped = _without_refused_part(exc, params, extra)
+            if dropped is None:
+                raise _plain_error(llm, exc) from exc
+            params, extra = dropped
+    else:  # pragma: no cover - the loop always breaks or raises
+        raise LLMUnavailable("The AI call failed.")
     _REJECTED.pop((llm.provider, llm.model_id), None)
     return out
+
+
+def provider_reason(exc: BaseException) -> str | None:
+    """The provider's own words from an error response (Anthropic API or Bedrock), on one line."""
+    body = getattr(exc, "body", None)
+    msg = None
+    if isinstance(body, dict):
+        err = body.get("error")
+        msg = err.get("message") if isinstance(err, dict) else None
+        msg = msg or body.get("message") or body.get("Message")
+    if not msg:
+        return None
+    return " ".join(str(msg).split())[:300]
+
+
+def _no_cache_marks(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {k: _no_cache_marks(v) for k, v in value.items() if k != "cache_control"}
+    if isinstance(value, list):
+        return [_no_cache_marks(v) for v in value]
+    return value
+
+
+def _without_refused_part(exc: BaseException, params: dict[str, Any],
+                          extra: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]] | None:
+    """When the provider refuses a part some models or endpoints do not take (prompt-cache marks, the effort
+    setting), the same call without that part. None when the refusal is about anything else."""
+    if getattr(exc, "status_code", None) != 400:
+        return None
+    reason = (provider_reason(exc) or "").lower()
+    if "cache_control" in reason and "cache_control" in str(params):
+        return _no_cache_marks(params), extra
+    if ("effort" in reason or "output_config" in reason) and extra:
+        return params, {}
+    return None
+
+
+NO_CREDIT = ("Your Anthropic account has no credit left, so the AI service refused the call. Add credit in the "
+             "Anthropic Console (Plans and Billing), or use a key from an account that has credit.")
 
 
 def _plain_error(llm: LLMSettings, exc: Exception) -> LLMUnavailable:
@@ -330,6 +377,11 @@ def _plain_error(llm: LLMSettings, exc: Exception) -> LLMUnavailable:
         import anthropic
     except ImportError:  # a client that is not the SDK (tests, a stand-in) failed
         return LLMUnavailable(f"The AI call failed: {type(exc).__name__}.")
+    reason = provider_reason(exc)
+    if isinstance(exc, anthropic.PermissionDeniedError) and reason and llm.provider != "bedrock":
+        why = f"The AI service did not allow this call. It said: {reason}"
+        _REJECTED[(llm.provider, llm.model_id)] = why
+        return LLMUnavailable(why)
     if isinstance(exc, (anthropic.AuthenticationError, anthropic.PermissionDeniedError)):
         if llm.provider == "bedrock":
             why = ("AWS did not let PRISM use the AI model. Check that your AWS role may call Bedrock for this "
@@ -345,7 +397,11 @@ def _plain_error(llm: LLMSettings, exc: Exception) -> LLMUnavailable:
     if isinstance(exc, anthropic.RateLimitError):
         return LLMUnavailable("The provider is rate limiting requests; try again in a minute.")
     if isinstance(exc, anthropic.APIStatusError):
-        return LLMUnavailable(f"The provider returned an error ({exc.status_code}).")
+        if reason and "credit balance" in reason.lower():
+            _REJECTED[(llm.provider, llm.model_id)] = NO_CREDIT
+            return LLMUnavailable(NO_CREDIT)
+        said = f" It said: {reason}" if reason else ""
+        return LLMUnavailable(f"The AI service refused the call (error {exc.status_code}).{said}")
     aws = _aws_problem(exc, llm) if llm.provider == "bedrock" else None
     if isinstance(exc, anthropic.APIConnectionError):
         return LLMUnavailable(aws or "Could not reach the provider (network error or timeout).")
