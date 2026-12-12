@@ -106,6 +106,9 @@ Core (`prism/core/`):
 - Assistant and data: `assistant`, `query`.
 - Wording (D142): `plain_language` (hard-word list, writing rules added to every LLM call, the checker behind
   `scripts/plain_language.py`).
+- AI use (D145): `ai_log` (AI action log: tokens, cache, cost, latency, what became of each answer, per request),
+  `grounding` (names in agent SQL, worked examples and checks against the real schema), `context_budget`
+  (compact inputs, trimmed rows, catalog in focus). `llm` marks the fixed prompt for the provider's cache.
 - Platform: `settings_store`, `aws_profiles`, `auth`, `app_log`, `secret_store` (connection secrets encrypted at
   rest, key outside the repo, D111), `web_bundle` (serve warns when web/dist is older than web/src, D139).
 
