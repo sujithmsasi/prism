@@ -1,5 +1,5 @@
 // Requests (D134): building or changing a model from a requirement, stage by stage, with the request agent.
-import { request } from "@/api";
+import { request, type AiTotals } from "@/api";
 
 export type RequestStage = "capture" | "intent_review" | "spec" | "plan" | "build" | "verify" | "review" | "live";
 export type ActorKind = "agent" | "person";
@@ -265,6 +265,8 @@ export interface ChangeRequest {
   fixes?: Record<string, FixPlan>;
   /** High findings a person chose to go past, with their reason (shown beside Approve). */
   overrides?: RequestOverride[];
+  /** AI calls made for this request (D145): tokens, cache share and estimated cost. */
+  ai_use?: AiTotals;
   /** A change request whose words describe another layer: the spec flags it and offers a new model. */
   target_hint?: { layer: string; model_name: string } | null;
   flags: RequestFlag[];

@@ -1,0 +1,250 @@
+// AI use (D145): every call PRISM made to the AI model, from the AI action log. It shows how much each call
+// cost, how much came from the cache, how long it took, and what became of the answer. No prompt or reply text is
+// kept, so nothing here shows data.
+import { useQuery } from "@tanstack/react-query";
+import { Bot, Coins, DatabaseZap, Timer } from "lucide-react";
+import { api, type AiCall, type AiTotals } from "@/api";
+import { Callout, ErrorState, PageHeader, PageSkeleton, StatCard } from "@/components/page";
+import { Badge } from "@/components/ui/badge";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { NativeSelect } from "@/components/ui/input";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { formatTime } from "@/format";
+import { href } from "@/router";
+
+/** Plain names for the parts of PRISM that call the AI. */
+export const FEATURE_LABEL: Record<string, string> = {
+  intent: "Request intent",
+  spec: "Request spec",
+  plan: "Request plan",
+  model_draft: "Model draft",
+  examples: "Worked examples",
+  suggest_check: "Check help",
+  review: "Review",
+  object_draft: "Object draft",
+  assistant: "Ask PRISM",
+  connection_test: "Test connection",
+  other: "Other",
+};
+
+/** The request stage a call belongs to, by the file it writes. */
+const STAGE_LABEL: Record<string, string> = {
+  intent: "Intent", spec: "Spec", plan: "Plan", build: "Build", "test-record": "Verify", review: "Review",
+};
+
+export function featureLabel(feature: string | undefined | null): string {
+  return FEATURE_LABEL[feature || "other"] ?? feature ?? "Other";
+}
+
+/** 1234 -> "1,234"; 1234567 -> "1.2M". */
+export function tokens(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+  return n.toLocaleString("en-IN");
+}
+
+/** Estimated cost in US dollars; "no price" when the model's price is not known. */
+export function cost(usd: number | null | undefined, complete = true): string {
+  if (usd === null || usd === undefined) return "no price";
+  const text = usd < 0.01 ? `$${usd.toFixed(4)}` : `$${usd.toFixed(2)}`;
+  return complete ? text : `${text}+`;
+}
+
+export function seconds(ms: number): string {
+  return ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(1)} s`;
+}
+
+/** One line for a request page: "6 AI calls, 41,200 tokens, 63% from cache, about $0.21". */
+export function usageLine(t: AiTotals): string {
+  const parts = [`${t.calls} AI call${t.calls === 1 ? "" : "s"}`, `${tokens(t.input_tokens + t.cache_read_tokens + t.cache_write_tokens + t.output_tokens)} tokens`];
+  if (t.cache_read_tokens) parts.push(`${Math.round(t.cache_share * 100)}% from cache`);
+  if (t.cost_usd !== null) parts.push(`about ${cost(t.cost_usd, t.cost_complete)}`);
+  return parts.join(", ");
+}
+
+function ResultBadge({ call }: { call: AiCall }) {
+  if (call.status !== "ok") {
+    return (
+      <Badge tone="bad" title={call.error ?? undefined}>
+        Call failed
+      </Badge>
+    );
+  }
+  if (!call.result) return <span className="text-muted-foreground">-</span>;
+  const tone = call.result === "used" ? "good" : call.result === "retried" ? "warn" : "bad";
+  const label = call.result === "used" ? "Used" : call.result === "retried" ? "Asked again" : "Not used";
+  return (
+    <Badge tone={tone} title={call.reason ?? undefined}>
+      {label}
+    </Badge>
+  );
+}
+
+function OutcomeBadge({ call }: { call: AiCall }) {
+  if (!call.outcome) return <span className="text-muted-foreground">-</span>;
+  return (
+    <Badge tone={call.outcome === "accepted" ? "good" : "warn"} title={call.outcome_by ? `By ${call.outcome_by}` : undefined}>
+      {call.outcome === "accepted" ? "Accepted" : "Sent back"}
+    </Badge>
+  );
+}
+
+export function AiUsePage({ feature, request }: { feature: string | null; request: string | null }) {
+  const q = useQuery({
+    queryKey: ["ai-use", feature, request],
+    queryFn: () => api.aiUse({ feature, request, limit: 300 }),
+    refetchInterval: 10_000,
+  });
+  if (q.isLoading) return <PageSkeleton />;
+  if (q.error) return <ErrorState error={q.error} />;
+  const data = q.data!;
+  const t = data.totals;
+  const go = (next: { feature?: string | null; request?: string | null }) =>
+    (window.location.hash = href.aiUse({ feature: next.feature === undefined ? feature : next.feature, request: next.request === undefined ? request : next.request }));
+
+  return (
+    <div className="flex flex-col gap-4">
+      <PageHeader
+        eyebrow="Operations"
+        title="AI use"
+        description="Every call PRISM made to the AI model. Tokens are small pieces of text the AI reads and writes. See the tokens each call used and how many came from the cache. You also see the cost estimate, the time taken and what became of the answer. No question or answer text is kept here."
+        actions={
+          <NativeSelect aria-label="Part of PRISM" value={feature ?? ""} onChange={(e) => go({ feature: e.target.value || null })}>
+            <option value="">All parts of PRISM</option>
+            {Object.entries(FEATURE_LABEL)
+              .filter(([k]) => k !== "other")
+              .map(([k, label]) => (
+                <option key={k} value={k}>
+                  {label}
+                </option>
+              ))}
+          </NativeSelect>
+        }
+      />
+      {request && (
+        <Callout tone="info" title={`Only request ${request}`}>
+          <button type="button" className="text-primary hover:underline" onClick={() => go({ request: null })}>
+            Show all requests
+          </button>
+        </Callout>
+      )}
+      <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,13rem),1fr))] gap-3">
+        <StatCard label="AI calls" icon={<Bot />} value={t.calls} hint={t.failed ? `${t.failed} failed` : "None failed"} tone={t.failed ? "warn" : undefined} />
+        <StatCard
+          label="Tokens sent and received"
+          icon={<DatabaseZap />}
+          value={tokens(t.input_tokens + t.cache_read_tokens + t.cache_write_tokens + t.output_tokens)}
+          hint={`${tokens(t.output_tokens)} written by the AI`}
+        />
+        <StatCard
+          label="From the cache"
+          icon={<DatabaseZap />}
+          value={`${Math.round(t.cache_share * 100)}%`}
+          hint="Prompt tokens read again at a lower price"
+          tone={t.cache_share >= 0.3 ? "good" : undefined}
+        />
+        <StatCard label="Cost estimate" icon={<Coins />} value={cost(t.cost_usd, t.cost_complete)} hint="At list prices, in US dollars" />
+        <StatCard label="Time taken" icon={<Timer />} value={seconds(t.latency_ms)} hint={`${t.used} used, ${t.retried} asked again, ${t.dropped} not used`} />
+      </div>
+      {t.calls === 0 ? (
+        <Callout tone="info" title="No AI calls yet">
+          Calls appear here once an agent drafts something, for example a request or a model.
+        </Callout>
+      ) : (
+        <>
+          <Card>
+            <CardHeader>
+              <CardTitle>By part of PRISM</CardTitle>
+              <CardDescription>Which parts use the AI most. Click a row to see only its calls.</CardDescription>
+            </CardHeader>
+            <CardContent className="overflow-x-auto">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Part</TableHead>
+                    <TableHead className="text-right">Calls</TableHead>
+                    <TableHead className="text-right">Tokens</TableHead>
+                    <TableHead className="text-right">From cache</TableHead>
+                    <TableHead className="text-right">Cost</TableHead>
+                    <TableHead className="text-right">Asked again</TableHead>
+                    <TableHead className="text-right">Accepted</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {data.features.map((f) => (
+                    <TableRow key={f.feature} className="cursor-pointer" onClick={() => go({ feature: f.feature })}>
+                      <TableCell>{featureLabel(f.feature)}</TableCell>
+                      <TableCell className="text-right tabular-nums">{f.calls}</TableCell>
+                      <TableCell className="text-right tabular-nums">{tokens(f.input_tokens + f.cache_read_tokens + f.cache_write_tokens + f.output_tokens)}</TableCell>
+                      <TableCell className="text-right tabular-nums">{Math.round(f.cache_share * 100)}%</TableCell>
+                      <TableCell className="text-right tabular-nums">{cost(f.cost_usd, f.cost_complete)}</TableCell>
+                      <TableCell className="text-right tabular-nums">{f.retried}</TableCell>
+                      <TableCell className="text-right tabular-nums">{f.accepted}</TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </CardContent>
+          </Card>
+          <Card>
+            <CardHeader>
+              <CardTitle>Latest calls</CardTitle>
+              <CardDescription>Newest first. Point at a badge to see the reason.</CardDescription>
+            </CardHeader>
+            <CardContent className="overflow-x-auto">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>When</TableHead>
+                    <TableHead>Part</TableHead>
+                    <TableHead>Request</TableHead>
+                    <TableHead>Model</TableHead>
+                    <TableHead className="text-right">Tokens in</TableHead>
+                    <TableHead className="text-right">From cache</TableHead>
+                    <TableHead className="text-right">Tokens out</TableHead>
+                    <TableHead className="text-right">Cost</TableHead>
+                    <TableHead className="text-right">Time</TableHead>
+                    <TableHead>Answer</TableHead>
+                    <TableHead>Person</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {data.calls.map((c) => (
+                    <TableRow key={c.id} data-status={c.status}>
+                      <TableCell className="whitespace-nowrap" title={c.time}>
+                        {formatTime(c.time)}
+                      </TableCell>
+                      <TableCell>{featureLabel(c.feature)}</TableCell>
+                      <TableCell className="whitespace-nowrap">
+                        {c.request ? (
+                          <button type="button" className="text-primary hover:underline" onClick={() => go({ request: c.request ?? null })}>
+                            {c.request.split("/").pop()}
+                            {c.stage ? ` (${STAGE_LABEL[c.stage] ?? c.stage})` : ""}
+                          </button>
+                        ) : (
+                          <span className="text-muted-foreground">-</span>
+                        )}
+                      </TableCell>
+                      <TableCell className="whitespace-nowrap font-mono text-xs">{c.model}</TableCell>
+                      <TableCell className="text-right tabular-nums">{tokens(c.input_tokens + c.cache_write_tokens)}</TableCell>
+                      <TableCell className="text-right tabular-nums">{tokens(c.cache_read_tokens)}</TableCell>
+                      <TableCell className="text-right tabular-nums">{tokens(c.output_tokens)}</TableCell>
+                      <TableCell className="text-right tabular-nums">{c.status === "ok" ? cost(c.cost_usd) : "-"}</TableCell>
+                      <TableCell className="whitespace-nowrap text-right tabular-nums">{seconds(c.latency_ms)}</TableCell>
+                      <TableCell>
+                        <ResultBadge call={c} />
+                      </TableCell>
+                      <TableCell>
+                        <OutcomeBadge call={c} />
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </CardContent>
+          </Card>
+          {data.file && <p className="text-xs text-muted-foreground">Kept in {data.file.replace(/\\/g, "/").split("/").slice(-2).join("/")} on this computer.</p>}
+        </>
+      )}
+    </div>
+  );
+}

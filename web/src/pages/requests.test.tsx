@@ -147,6 +147,16 @@ describe("RequestPage", () => {
     expect(JSON.parse(String(post?.[1]?.body))).toEqual({ answer: "Hourly" });
   });
 
+  it("shows the request's AI use and links to its calls (D145)", async () => {
+    const ai_use = { calls: 4, failed: 0, input_tokens: 2000, output_tokens: 1000, cache_read_tokens: 7000, cache_write_tokens: 0,
+                     cache_share: 0.778, cost_usd: 0.031, cost_complete: true, latency_ms: 9000, used: 3, retried: 1, dropped: 0,
+                     accepted: 3, sent_back: 0 };
+    mockFetch({ "GET /api/domains/fin/requests/REQ-1": req({ ai_use }) });
+    wrap(<RequestPage domain="fin" id="REQ-1" />);
+    const link = await screen.findByText("4 AI calls, 10,000 tokens, 78% from cache, about $0.03");
+    expect(link.closest("a")?.getAttribute("href")).toBe("#/ai-use?request=fin%2FREQ-1");
+  });
+
   it("lets a person correct the intent as a new version", async () => {
     const fetchMock = mockFetch({ "GET /api/domains/fin/requests/REQ-1": req(), "PUT /api/domains/fin/requests/REQ-1/files/intent": req() });
     wrap(<RequestPage domain="fin" id="REQ-1" />);

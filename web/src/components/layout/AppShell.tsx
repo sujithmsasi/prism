@@ -10,6 +10,7 @@ import {
   Database,
   FileInput,
   FolderTree,
+  Gauge,
   GitBranch,
   History,
   Laptop,
@@ -152,6 +153,7 @@ export const NAV_TIPS = {
   home: "Every domain you can see, with its owners and load health",
   activity: "Who signed in, changed, deleted or ran what, newest first",
   logs: "PRISM's own warnings and errors, for troubleshooting",
+  aiUse: "Every AI call: tokens, cache, cost estimate and whether the answer was used",
   overview: "This domain's source systems, objects and load health",
   system: (name: string, count: number) => `${name}: ${count} object${count === 1 ? "" : "s"}, their ingestion methods and last loads`,
   recent: "An object you opened recently",
@@ -290,6 +292,9 @@ function Sidebar({ route, activeSystem, onNavigate }: { route: Route; activeSyst
           </NavItem>
           <NavItem href={href.logs()} icon={<ScrollText />} active={route.page === "logs"} tip={NAV_TIPS.logs}>
             App logs
+          </NavItem>
+          <NavItem href={href.aiUse()} icon={<Gauge />} active={route.page === "ai-use"} tip={NAV_TIPS.aiUse}>
+            AI use
           </NavItem>
         </div>
         <div>

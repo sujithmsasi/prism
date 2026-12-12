@@ -13,6 +13,7 @@ export type Route =
   | { page: "new-domain" }
   | { page: "activity"; kind: string | null }
   | { page: "logs"; level: string | null; request: string | null; q: string | null }
+  | { page: "ai-use"; feature: string | null; request: string | null }
   | { page: "models"; domain: string; layer: string | null }
   | { page: "model"; domain: string; model: string; layer: string | null; prompt: string | null }
   | { page: "model-import"; domain: string }
@@ -47,6 +48,7 @@ export function parseRoute(hash: string): Route {
   if (parts[0] === "logs") {
     return { page: "logs", level: params.get("level"), request: params.get("request"), q: params.get("q") };
   }
+  if (parts[0] === "ai-use") return { page: "ai-use", feature: params.get("feature"), request: params.get("request") };
   if (parts[0] === "settings") return { page: "settings", section: parts[1] ?? "llm" };
   if (parts[0] === "domains" && parts[1] && parts[2] === "sources" && parts[3]) {
     return { page: "system", domain: parts[1], system: parts[3], tab: parts[4] ?? "objects", query: params };
@@ -101,6 +103,11 @@ export const href = {
   logs: (params?: { level?: string | null; request?: string | null; q?: string | null }) => {
     const q = new URLSearchParams(Object.entries(params ?? {}).filter(([, v]) => v) as [string, string][]).toString();
     return `#/logs${q ? `?${q}` : ""}`;
+  },
+  /** AI use (D145): the AI action log, optionally for one part of PRISM or one request ("domain/REQ-1"). */
+  aiUse: (params?: { feature?: string | null; request?: string | null }) => {
+    const q = new URLSearchParams(Object.entries(params ?? {}).filter(([, v]) => v) as [string, string][]).toString();
+    return `#/ai-use${q ? `?${q}` : ""}`;
   },
   domain: (d: string) => `#/domains/${d}`,
   system: (d: string, s: string, tab = "objects", params?: Record<string, string>) => {
