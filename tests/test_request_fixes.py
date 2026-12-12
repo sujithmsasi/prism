@@ -397,3 +397,60 @@ def test_a_rebuild_keeps_the_checks_already_decided_instead_of_renaming_them(set
     assert rules["psp_reference_not_blank"].status == "active"  # kept, with the status a person chose
     assert "psp_reference_present" not in rules  # the same check under a new name is not added again
     assert "amount_is_set" in rules
+
+
+def test_a_change_the_agent_says_it_made_but_is_not_in_the_model_is_reported_as_not_made(settings, monkeypatch):
+    from prism.core import llm, modelling
+    from prism.core.model_spec import model_sql
+    req = _new_model_in_build(settings)
+    earlier = modelling.load_model(settings, D, req["built_model"])[0]
+    prompts = []
+
+    def reply(_l, system, messages, max_tokens=0):
+        prompts.append(llm.text_of(messages[0]["content"]))
+        return json.dumps({"requirements": ["one row per key"], "sql": model_sql(earlier), "key": list(earlier.key),
+                           "description": "Daily totals", "business_rules": [], "rationale": ["kept"],
+                           "changes": [{"change": "Add `has_bcmc_iban_bic` as a boolean", "done": "yes",
+                                        "how": "Added it."},
+                                       {"change": "Remove the unused input `old_preview`", "done": "yes",
+                                        "how": "Removed it."}]})
+
+    monkeypatch.setattr(llm, "status", lambda _l: {"available": True, "reason": None})
+    monkeypatch.setattr(llm, "complete", reply)
+    req = cr.send_back(settings, D, req["id"], "Add `has_bcmc_iban_bic` as a boolean. Remove the unused input "
+                                               "`old_preview`.", "steward")
+    build_prompt = next(p for p in prompts if "Changes to make" in p)
+    assert "Do not add new checks" in build_prompt  # the agent keeps the checks it has unless a change asks
+    added, removed = req["build"]["changes"]
+    assert added["done"] == "no" and "has_bcmc_iban_bic" in added["how"] and "not in the new model" in added["how"]
+    assert removed["done"] == "yes"  # a removal is not looked for in the model
+
+
+def test_a_later_review_links_a_finding_to_the_change_asked_before_and_groups_new_agent_checks():
+    last = [{"id": "F14", "kind": "review_finding", "text": "has_bcmc_iban_bic is missing.",
+             "change": "Add `has_bcmc_iban_bic` from `adyen_payment_base` as a boolean"},
+            {"id": "F13", "kind": "review_finding", "key": "rule:card_found", "rule": "card_found",
+             "text": "The check card_found ...", "resolution": "Kept it as a warning", "resolved_by": "steward"}]
+    changes = [{"change": "Add `has_bcmc_iban_bic` from `adyen_payment_base` as a boolean", "done": "no",
+                "how": "The agent said it made this, but `has_bcmc_iban_bic` is not in the new model."}]
+    findings = [
+        {"severity": "high", "text": "The spec lists `has_bcmc_iban_bic` as an output column, but the SQL does not "
+                                     "produce it.", "by": "agent"},
+        {"severity": "medium", "rule": "card_found", "key": "rule:card_found", "text": "The check card_found ...",
+         "agent_rule": True},
+        {"severity": "medium", "rule": "card_token_is_a_token", "key": "rule:card_token_is_a_token",
+         "text": "The check card_token_is_a_token makes sure: the token is not a card number. The agent added it.",
+         "agent_rule": True},
+        {"severity": "medium", "rule": "payment_columns_blank", "key": "rule:payment_columns_blank",
+         "text": "The check payment_columns_blank makes sure: blank Adyen columns. The agent added it.",
+         "agent_rule": True},
+    ]
+    out = cr._later_round(findings, last, changes)
+    linked = out[0]
+    assert linked["asked_before"] == "F14"
+    assert linked["asked_result"] == "Not made: The agent said it made this, but `has_bcmc_iban_bic` is not in the new model."
+    assert any(f.get("rule") == "card_found" for f in out)  # seen last round: stays as it was, its decision carries
+    grouped = [f for f in out if f.get("key", "").startswith("rule:added:")]
+    assert len(grouped) == 1 and len(out) == 3
+    assert "2 new checks" in grouped[0]["text"] and "card_token_is_a_token" in grouped[0]["text"]
+    assert grouped[0]["rules"] == ["card_token_is_a_token", "payment_columns_blank"]

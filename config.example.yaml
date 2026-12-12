@@ -49,7 +49,7 @@ llm:                                     # the Settings page saves changes to se
   aws_profile_env: PRISM_AWS_PROFILE     # env var holding the AWS (SSO) profile name, never the profile itself
   api_key_env: ANTHROPIC_API_KEY         # anthropic only
   prompt_cache: true                     # mark the fixed part of each prompt for the provider's cache (D145)
-  light_model_id: "<small model id>"     # light steps use it (D150); default claude-haiku-5-5 (bedrock: anthropic.claude-haiku-5-5); none = main model only
+  light_model_id: "<small model id>"     # light steps use it (D151); default claude-haiku-5-5 (bedrock: anthropic.claude-haiku-5-5); none = main model only
   light_steps: suggest_check,review      # steps that use the small model: intent, spec, plan, model_draft, examples, suggest_check, review, assistant, object_draft
   # prices:                              # $ per million tokens for the AI use page; list prices are built in (D145)
   #   anthropic.claude-opus-5-5: {input: 4.0, output: 20.0, cache_read: 0.20}

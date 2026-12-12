@@ -193,12 +193,53 @@ describe("RequestPage", () => {
     await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u).includes("/flags/F1/resolve"))).toBe(true));
     const resolve = fetchMock.mock.calls.find(([u]) => String(u).includes("/flags/F1/resolve"));
     expect(JSON.parse(String(resolve?.[1]?.body))).toEqual({ text: "Kept as it is" });
+    // A change at Spec waits in the queue, like Review: nothing goes to the agent until Send queued changes.
     fireEvent.click(screen.getByRole("button", { name: /Ask for a change/ }));
     fireEvent.change(screen.getByLabelText("Change for F1"), { target: { value: "drop the token" } });
-    fireEvent.click(screen.getByRole("button", { name: "Send to the agent" }));
+    fireEvent.click(screen.getByRole("button", { name: "Add to queue" }));
+    await waitFor(() => expect(fetchMock.mock.calls.filter(([u]) => String(u).includes("/flags/F1/resolve")).length).toBe(2));
+    const queued = fetchMock.mock.calls.filter(([u]) => String(u).includes("/flags/F1/resolve"))[1];
+    expect(JSON.parse(String(queued?.[1]?.body))).toEqual({ text: "drop the token", change: true });
+    expect(fetchMock.mock.calls.some(([u]) => String(u).includes("/send-back"))).toBe(false);
+  });
+
+  it("at Spec, sends every queued change to the agent in one redraft, and marks a change sent with the last redraft", async () => {
+    const files = { ...req().files, spec: [{ version: 2, author: "agent", actor_kind: "agent" as const, time: "2026-12-10T11:00:00Z", note: "redrafted with the reviewer's note", drafter: "rules" as const }] };
+    const spec = req({
+      stage: "spec", files, accepted: { intent: { by: "steward", time: "2026-12-10T11:00:00Z", version: 1, self_accepted: false } },
+      current: { intent: req().current.intent, spec: "# Spec: x" },
+      flags: [
+        { id: "F1", kind: "sensitive_columns", stage: "spec", severity: "high", text: "Columns that look personal.", resolved_by: "steward", resolution: "Change sent to the agent: mask them", resolved_time: "x", carried: true, sent: true },
+        { id: "F2", kind: "open_questions", stage: "spec", severity: "medium", text: "2 questions have no answer yet.", resolved_by: "steward", resolution: "Change: say which table", resolved_time: "x", change: "say which table" },
+      ],
+      accept_block: "Changes are queued on F2. Press Send queued changes to the agent to make them in one redraft, or undo them.",
+    });
+    const fetchMock = mockFetch({ "GET /api/domains/fin/requests/REQ-1": spec, "POST /api/domains/fin/requests/REQ-1/send-back": spec });
+    wrap(<RequestPage domain="fin" id="REQ-1" />);
+    expect((await screen.findByLabelText("Flag F1")).textContent).toContain("sent with the last redraft");
+    expect(screen.getByText(/All queued changes go to the agent together/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Send 1 queued change to the agent" }));
     await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u).includes("/send-back"))).toBe(true));
-    const back = fetchMock.mock.calls.find(([u]) => String(u).includes("/send-back"));
-    expect(JSON.parse(String(back?.[1]?.body)).text).toBe("F1 (Columns that look personal: paninfo.pan_token.) drop the token");
+  });
+
+  it("at Spec, the person who started the request waits for someone else to accept it", async () => {
+    mockFetch({
+      "GET /api/domains/fin/requests/REQ-1": req({
+        stage: "spec", viewer_waits: true, can_accept: false,
+        files: { ...req().files, spec: [{ version: 1, author: "agent", actor_kind: "agent", time: "2026-12-10T11:00:00Z", note: "drafted from the accepted intent", drafter: "rules" }] },
+        current: { intent: req().current.intent, spec: "# Spec: x" },
+        flags: [{ id: "F1", kind: "sensitive_columns", stage: "spec", severity: "high", text: "Columns that look personal.", resolved_by: null, resolution: null, resolved_time: null }],
+        accept_block: "You started this request, so someone else accepts spec.md. Ask a product owner or the data steward to sign in and accept it.",
+      }),
+    });
+    wrap(<RequestPage domain="fin" id="REQ-1" />);
+    const note = await screen.findByLabelText("Waiting for another person");
+    expect(note.textContent).toContain("Waiting for another person to accept spec.md");
+    expect(note.textContent).toContain("someone else accepts spec.md");
+    expect(screen.getByText("Another person decides these flags. You can read them here.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Accept spec.md/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Keep as it is/ })).toBeNull();
+    expect(screen.getByRole("button", { name: /Correct it/ })).toBeTruthy(); // the starter can still correct the draft
   });
 
   const later = (stage: ChangeRequest["stage"], over: Partial<ChangeRequest> = {}) =>
@@ -422,6 +463,30 @@ describe("RequestPage", () => {
     expect(screen.getByLabelText("Flag F9").textContent).toContain("steward decided: Kept it as a warning (kept from the last time)");
     expect(screen.getByLabelText("Flag F10").textContent).toContain("new");
     expect(screen.getByLabelText("Flag F9").textContent).not.toContain("new");
+  });
+
+  it("in a later review, says which asked changes the build did not make and links the finding to the change", async () => {
+    const asked = { id: "F14", kind: "review_finding", stage: "review" as const, severity: "high" as const, text: "has_bcmc_iban_bic is missing.", resolved_by: "steward", resolution: "Change: Add `has_bcmc_iban_bic`", resolved_time: "x", change: "Add `has_bcmc_iban_bic`" };
+    const base = later("review");
+    mockFetch({
+      "GET /api/domains/fin/requests/REQ-1": later("review", {
+        build: { ...base.build!, changes: [
+          { change: "Add `has_bcmc_iban_bic`", done: "no", how: "The agent said it made this, but `has_bcmc_iban_bic` is not in the new model." },
+          { change: "Keep one row per pan_id", done: "yes", how: "Changed the window." },
+        ] },
+        flags: [
+          { id: "F30", kind: "review_finding", stage: "review" as const, severity: "high" as const, text: "The SQL does not produce has_bcmc_iban_bic.", resolved_by: null, resolution: null, resolved_time: null, new: true, asked_before: "F14", asked_result: "Not made: The agent said it made this, but `has_bcmc_iban_bic` is not in the new model." },
+          { id: "F31", kind: "review_finding", stage: "review" as const, severity: "medium" as const, text: "In this build the agent added 2 new checks that only warn: a; b.", resolved_by: null, resolution: null, resolved_time: null, new: true, rules: ["a", "b"] },
+        ],
+        review_rounds: [{ round: 1, time: "2026-12-12T07:00:00+00:00", by: "steward", changes: ["F14: Add `has_bcmc_iban_bic`", "F16: Keep one row per pan_id"], flags: [asked] }],
+      }),
+    });
+    wrap(<RequestPage domain="fin" id="REQ-1" />);
+    const box = await screen.findByLabelText("Back in review");
+    expect(box.textContent).toContain("every change is reviewed before it goes live");
+    expect(screen.getByLabelText("What the build did").textContent).toContain("1 of 2 changes were not made or not sure");
+    expect(screen.getByLabelText("F30 asked before").textContent).toContain("You asked for this in the last round (F14). The build says: Not made");
+    expect(screen.getByLabelText("Flag F31").textContent).toContain("2 new checks");
   });
 
   it("asks before deleting, says what goes and can remove the model draft too", async () => {
@@ -656,6 +721,7 @@ describe("RequestPage", () => {
           line: "A2", help: "Compare blank tokens in the input and the output.", query, why: "Rows come back only when a blank token is lost.",
           drafter: "rules", notice: null, result: { status: "passed", message: "no rows break it", failed_rows: 0, samples: [] },
           note: "Ran the suggested check on 20 output rows: no rows break it.", inputs: ["card_transaction"], time: "t1",
+          new: "settled_totals__new", published: "settled_totals__published",
         },
       },
     });
@@ -672,6 +738,9 @@ describe("RequestPage", () => {
     const box = await screen.findByLabelText("Suggested check for A2");
     expect((screen.getByLabelText("Check query for A2") as HTMLTextAreaElement).value).toBe(query);
     expect(screen.getByLabelText("Query result for A2").textContent).toContain("holds");
+    // It says, by name, which tables a query reads, and that it all runs here in PRISM
+    expect(box.textContent).toContain("settled_totals__new (this build), settled_totals__published (the version live now)");
+    expect(box.textContent).toContain("you do not need AWS");
     expect(screen.getByRole("note", { name: "Help for A2" }).textContent).toContain("Compare blank tokens");
     fireEvent.click(screen.getByRole("button", { name: "Use this note" }));
     expect((screen.getByLabelText("Note for A2") as HTMLInputElement).value).toBe("Ran the suggested check on 20 output rows: no rows break it.");

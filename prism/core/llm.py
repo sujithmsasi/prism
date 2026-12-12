@@ -21,7 +21,7 @@ from prism.core.plain_language import WRITING_RULES
 
 DEFAULT_MODELS = {"anthropic": "claude-opus-5-5", "bedrock": "anthropic.claude-opus-5-5"}
 PROVIDERS = set(DEFAULT_MODELS)
-# A small, cheap model for steps that need little reasoning (D150). "none" sends every step to the main model.
+# A small, cheap model for steps that need little reasoning (D151). "none" sends every step to the main model.
 DEFAULT_LIGHT_MODELS = {"anthropic": "claude-haiku-5-5", "bedrock": "anthropic.claude-haiku-5-5"}
 NO_LIGHT_MODEL = "none"
 # The AI steps, by the feature name they log under (ai_log.scope), with the words the Settings page shows.
@@ -54,7 +54,7 @@ class LLMSettings:
     prompt_cache: bool = True  # mark the fixed part of each prompt for the provider's prompt cache (D145)
     prices: dict[str, Any] = field(default_factory=dict)  # llm.prices in config.yaml: $ per million tokens (D145)
     log_dir: Path | None = None  # where the AI action log goes (the app log's folder); None keeps it in memory
-    light_model_id: str | None = None  # the small model for light steps (D150); None sends every step to model_id
+    light_model_id: str | None = None  # the small model for light steps (D151); None sends every step to model_id
     light_steps: tuple[str, ...] = DEFAULT_LIGHT_STEPS
 
     @property
@@ -347,7 +347,7 @@ def text_of(content: Any) -> str:
 
 
 def prepared_messages(messages: list[dict[str, Any]], cache: bool = True) -> list[dict[str, Any]]:
-    """The conversation as sent (D150). Caching off: every mark is taken off. Caching on: the caller's marks are
+    """The conversation as sent (D151). Caching off: every mark is taken off. Caching on: the caller's marks are
     kept (the last MAX_MESSAGE_MARKS of them), and a conversation that has gone back and forth (a retry with the
     reason) also gets a mark on its last block, so the next retry reads all of it from the cache."""
     if not cache:

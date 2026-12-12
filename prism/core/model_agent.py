@@ -165,7 +165,7 @@ def draft_model(settings: Settings, llm: llm_mod.LLMSettings, domain: str, model
             "Inputs (columns as name and type; sample rows as a table, values in the order of sample.columns):\n"
             f"{context_budget.json_text(shown)}")
     known = {c["alias"]: [col["name"] for col in c["columns"]] for c in context}
-    # The whole first message is cached (D150): a retry sends it again with the reason, and reads it from the cache.
+    # The whole first message is cached (D151): a retry sends it again with the reason, and reads it from the cache.
     messages: list[dict[str, Any]] = [{"role": "user", "content": [llm_mod.cached(user)]}]
     problem = ""
     with ai_log.scope(feature="model_draft"):

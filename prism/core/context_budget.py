@@ -86,7 +86,7 @@ def catalog_lines(items: list[dict[str, Any]], focus: set[str] | None = None,
 
 
 def compact_input(item: dict[str, Any]) -> dict[str, Any]:
-    """One model input for a prompt in fewer tokens (D150): each column as "name type" (with its description
+    """One model input for a prompt in fewer tokens (D151): each column as "name type" (with its description
     when it has one), and the sample rows as a table, the column names once and then one list of values per row.
     Empty fields are left out."""
     out = {k: v for k, v in item.items() if k not in ("columns", "rows") and v not in (None, "", [], {})}

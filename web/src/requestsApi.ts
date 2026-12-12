@@ -100,8 +100,15 @@ export interface RequestFlag {
   suggestion?: string | null;
   /** The decision came over from the last time this point was raised. */
   carried?: boolean;
+  /** A change asked on this point went to the agent with the last redraft; the point came back from the rules. */
+  sent?: boolean;
   /** A later review round raised this point for the first time. */
   new?: boolean;
+  /** The flag of the last review round whose asked change this finding is about, and what the build did with it. */
+  asked_before?: string | null;
+  asked_result?: string | null;
+  /** Checks the agent added in this build, decided together as one point. */
+  rules?: string[];
 }
 
 /** A review round that ended with changes sent to Build; the next Review is round + 1. */
@@ -195,6 +202,9 @@ export interface CheckSuggestion {
   result: CheckRun | null;
   note: string | null;
   inputs: string[];
+  /** The new build's name in a check query, and the version live now (none for a new model). */
+  new?: string;
+  published?: string | null;
   time: string;
 }
 
@@ -323,6 +333,8 @@ export interface ChangeRequest {
   authors?: string[];
   /** The signed-in person wrote this request or one of its files: in Review they wait for another person. */
   viewer_is_author?: boolean;
+  /** Someone else accepts this stage (intent and spec: not the starter; review: not an author), so it is locked for the viewer. */
+  viewer_waits?: boolean;
   /** Suggestions for lines a person checks, by line id. */
   suggestions?: Record<string, CheckSuggestion>;
   /** Fix with agent: the plan for a failed line, shown before anything changes. */

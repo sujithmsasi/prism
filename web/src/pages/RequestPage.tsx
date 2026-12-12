@@ -481,14 +481,16 @@ const needsReason = (f: RequestFlag) => f.severity === "high" && (f.kind === "re
 
 /** Flags: what the agent or the rules could not decide alone. Each blocks acceptance until a person decides. */
 /** Why the request is in Review again: the last round's changes, and what carries over. */
-function BackInReview({ rounds }: { rounds: ReviewRound[] }) {
+function BackInReview({ rounds, made }: { rounds: ReviewRound[]; made?: BuildChange[] }) {
   const last = rounds[rounds.length - 1];
   const n = last.changes.length;
+  const missed = (made ?? []).filter((c) => c.done === "no" || c.done === "unknown");
   return (
     <div className="space-y-2 rounded-md border border-primary/25 bg-info-soft p-3 text-sm" aria-label="Back in review">
       <div className="font-medium">
         Back in review, round {last.round + 1}. In round {last.round}, {last.by} sent {n} {n === 1 ? "change" : "changes"} to Build
-        {last.time ? ` (${formatTime(last.time)})` : ""}. The model changed, so it is checked again.
+        {last.time ? ` (${formatTime(last.time)})` : ""}. The model changed, so it is checked again. This is expected: every
+        change is reviewed before it goes live.
       </div>
       {n > 0 && (
         <ul className="list-disc space-y-0.5 pl-5 text-muted-foreground">
@@ -496,6 +498,27 @@ function BackInReview({ rounds }: { rounds: ReviewRound[] }) {
             <li key={i}>{c}</li>
           ))}
         </ul>
+      )}
+      {(made?.length ?? 0) > 0 && (
+        <div aria-label="What the build did">
+          {missed.length === 0 ? (
+            <span>The build says every change was made. The points below are about the new model.</span>
+          ) : (
+            <>
+              <span className="font-medium text-danger">
+                {missed.length} of {made!.length} {made!.length === 1 ? "change was" : "changes were"} not made or not sure:
+              </span>
+              <ul className="list-disc space-y-0.5 pl-5">
+                {missed.map((c, i) => (
+                  <li key={i}>
+                    {c.change} <Badge tone={CHANGE_RESULT[c.done].tone}>{CHANGE_RESULT[c.done].label}</Badge>{" "}
+                    <span className="text-muted-foreground">{c.how}</span>
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+        </div>
       )}
       <div className="text-muted-foreground">
         Decisions from the last round are kept where the point did not change. Points raised for the first time are marked{" "}
@@ -521,6 +544,8 @@ function BackInReview({ rounds }: { rounds: ReviewRound[] }) {
   );
 }
 
+const SENT_NOTE = " (sent with the last redraft. Check the new draft, and press Undo if the change is not there)";
+
 function FlagList({ req, run, busy, locked = false }: { req: ChangeRequest; run: Run; busy: boolean; locked?: boolean }) {
   const [notes, setNotes] = useState<Record<string, string>>({});
   const [changing, setChanging] = useState<string | null>(null);
@@ -528,9 +553,10 @@ function FlagList({ req, run, busy, locked = false }: { req: ChangeRequest; run:
   const flags = req.flags.filter((f) => (f.stage ?? "spec") === stage);
   const earlier = req.flags.filter((f) => (f.stage ?? "spec") !== stage);
   if (!flags.length && !earlier.length) return null;
-  // In Build, Verify and Review a change is queued, not built at once: "Send queued changes to Build" sends every queued change to
-  // Build in one rebuild. Earlier stages redraft a text file, which is quick, so the agent redrafts straight away.
-  const queues = stage === "build" || stage === "verify" || stage === "review";
+  // From Spec on a change is queued, not made at once. "Send queued changes" sends every queued change together: to the agent
+  // for one redraft (Spec, Plan) or to Build for one rebuild (Build, Verify, Review).
+  const queues = ["spec", "plan", "build", "verify", "review"].includes(stage);
+  const redraft = stage === "spec" || stage === "plan";
   const changeLabel = "Ask for a change";
   const decide = (f: RequestFlag, text: string) => run(() => requestsApi.resolveFlag(req.domain, req.id, f.id, text));
   const undo = (f: RequestFlag) => run(() => requestsApi.reopenFlag(req.domain, req.id, f.id));
@@ -553,9 +579,11 @@ function FlagList({ req, run, busy, locked = false }: { req: ChangeRequest; run:
         </CardTitle>
       </CardHeader>
       <CardContent className="space-y-2">
-        {stage === "review" && (req.review_rounds?.length ?? 0) > 0 && <BackInReview rounds={req.review_rounds!} />}
+        {stage === "review" && (req.review_rounds?.length ?? 0) > 0 && <BackInReview rounds={req.review_rounds!} made={req.build?.changes} />}
         {locked ? (
-          <p className="text-sm text-muted-foreground">The reviewer decides these flags. You can read them here.</p>
+          <p className="text-sm text-muted-foreground">
+            {stage === "review" ? "The reviewer decides these flags." : "Another person decides these flags."} You can read them here.
+          </p>
         ) : (
         <div className="space-y-1 text-sm text-muted-foreground">
           <p>A flag is a point a person must decide before this step is accepted. For each flag, pick one:</p>
@@ -565,7 +593,11 @@ function FlagList({ req, run, busy, locked = false }: { req: ChangeRequest; run:
             </li>
             <li>
               <strong>Ask for a change</strong>: write what to change.{" "}
-              {queues ? "It waits in a queue. All queued changes are made together in one build." : "The agent redoes this file."}
+              {redraft
+                ? "It waits in a queue. All queued changes go to the agent together, and it redoes this file once."
+                : queues
+                  ? "It waits in a queue. All queued changes are made together in one build."
+                  : "The agent redoes this file."}
             </li>
             <li>
               Or write your own answer and press <strong>Save my answer</strong>.
@@ -576,7 +608,7 @@ function FlagList({ req, run, busy, locked = false }: { req: ChangeRequest; run:
             {queues && (
               <>
                 {" "}
-                When every flag is decided, press <strong>Send queued changes to Build</strong>.
+                When every flag is decided, press <strong>Send queued changes {redraft ? "to the agent" : "to Build"}</strong>.
               </>
             )}
           </p>
@@ -603,18 +635,24 @@ function FlagList({ req, run, busy, locked = false }: { req: ChangeRequest; run:
               </span>
               <Mono className="text-xs text-muted-foreground">{f.id}</Mono>
             </div>
+            {f.asked_before && (
+              <div className="rounded border border-warning/30 bg-warning-soft px-2 py-1 text-xs" aria-label={`${f.id} asked before`}>
+                You asked for this in the last round ({f.asked_before}).
+                {f.asked_result ? ` The build says: ${f.asked_result}` : " The build did not say what it did with it."}
+              </div>
+            )}
             {locked ? (
               f.resolved_by && (
                 <div className="text-xs text-muted-foreground">
                   {f.resolved_by} decided: {shownResolution(f.resolution)}
-                  {f.carried && " (kept from the last time)"}
+                  {f.carried && (f.sent ? SENT_NOTE : " (kept from the last time)")}
                 </div>
               )
             ) : f.resolved_by ? (
               <div className="flex items-center gap-2 text-xs text-muted-foreground">
                 <span className="min-w-0 flex-1">
                   {f.resolved_by} decided: {shownResolution(f.resolution)}
-                  {f.carried && " (kept from the last time)"}
+                  {f.carried && (f.sent ? SENT_NOTE : " (kept from the last time)")}
                 </span>
                 <Button size="sm" variant="ghost" disabled={busy} onClick={() => undo(f)} aria-label={`Undo ${f.id}`}>
                   <Undo2 /> Undo
@@ -693,7 +731,7 @@ function FlagList({ req, run, busy, locked = false }: { req: ChangeRequest; run:
               {earlier.map((f) => (
                 <li key={f.id}>
                   <Mono className="text-xs">{f.id}</Mono> {f.text} <span className="text-muted-foreground">({f.resolved_by ?? "open"}: {shownResolution(f.resolution) ?? ""})</span>
-                  {f.change && <Badge tone="info" className="ml-1">sent to Build</Badge>}
+                  {f.change && <Badge tone="info" className="ml-1">{f.stage === "spec" || f.stage === "plan" ? "sent to the agent" : "sent to Build"}</Badge>}
                 </li>
               ))}
             </ul>
@@ -1166,8 +1204,14 @@ function SuggestedCheck({
       {suggestion.query || sql ? (
         <>
           <div className="text-muted-foreground">
-            {suggestion.why ?? "Rows come back only when the line breaks."} It reads <Mono className="text-[11px]">output</Mono>
-            {suggestion.inputs.length > 0 && <> and the inputs {suggestion.inputs.join(", ")}</>}.
+            {suggestion.why ?? "Rows come back only when the line breaks."} A query here can read{" "}
+            <Mono className="text-[11px]">{suggestion.new ?? "output"}</Mono> (this build)
+            {suggestion.published && (
+              <>
+                , <Mono className="text-[11px]">{suggestion.published}</Mono> (the version live now)
+              </>
+            )}
+            {suggestion.inputs.length > 0 && <> and the inputs {suggestion.inputs.join(", ")}</>}. It runs here in PRISM; you do not need AWS.
           </div>
           <Textarea value={sql} onChange={(e) => setSql(e.target.value)} rows={4} className="font-mono text-[11px]" aria-label={`Check query for ${r.id}`} />
           {result && (
@@ -1581,7 +1625,7 @@ function StageActions({ req, run, busy }: { req: ChangeRequest; run: Run; busy: 
   const d = req.domain;
   const [rollback, setRollback] = useState<RollbackPlan | null>(null);
   const [planError, setPlanError] = useState<unknown>(null);
-  if (req.stage === "review" && req.viewer_is_author) return null; // the Review pending banner says why
+  if (req.viewer_waits || (req.stage === "review" && req.viewer_is_author)) return null; // the waiting banner says why
   if (req.stage === "capture") {
     return (
       <Callout
@@ -1674,6 +1718,8 @@ function StageActions({ req, run, busy }: { req: ChangeRequest; run: Run; busy: 
   const queuedFlags = req.flags.filter((f) => (f.stage ?? "spec") === req.stage && f.change);
   const queuedFixes = req.stage === "verify" ? Object.keys(req.queued_fixes ?? {}) : [];
   const queued = [...queuedFlags.map((f) => f.id), ...queuedFixes];
+  const redraft = req.stage === "spec" || req.stage === "plan";
+  const toWhom = redraft ? "to the agent" : "to Build";
   return (
     <Card>
       <CardContent className="flex flex-wrap items-center gap-2 pt-6">
@@ -1682,7 +1728,7 @@ function StageActions({ req, run, busy }: { req: ChangeRequest; run: Run; busy: 
         </Button>
         {queued.length > 0 && (
           <Button onClick={() => run(() => requestsApi.sendBack(d, req.id, ""))} disabled={busy}>
-            <Sparkles /> Send {queued.length} queued {queued.length === 1 ? "change" : "changes"} to Build
+            <Sparkles /> Send {queued.length} queued {queued.length === 1 ? "change" : "changes"} {toWhom}
           </Button>
         )}
         {queued.length > 0 ? (
@@ -1690,8 +1736,8 @@ function StageActions({ req, run, busy }: { req: ChangeRequest; run: Run; busy: 
             label="Add a note to these changes"
             submitLabel={`Send ${queued.length} queued ${queued.length === 1 ? "change" : "changes"} and my note`}
             icon={<Sparkles />}
-            placeholder="Anything else to change? It goes to Build with the queued changes"
-            help={SEND_BACK_HELP}
+            placeholder={`Anything else to change? It goes ${toWhom} with the queued changes`}
+            help={redraft ? undefined : SEND_BACK_HELP}
             onSubmit={(n) => run(() => requestsApi.sendBack(d, req.id, n))}
           />
         ) : (
@@ -1824,7 +1870,7 @@ export function RequestPage({ domain, id }: { domain: string; id: string }) {
   const preferred = STAGE_FILE[req.stage];
   const shown = tab && files.includes(tab) ? tab : preferred && files.includes(preferred) ? preferred : files[0];
   const editable = (EDITABLE[shown] ?? []).includes(req.stage);
-  const pending = req.stage === "review" && !!req.viewer_is_author;
+  const pending = !!req.viewer_waits || (req.stage === "review" && !!req.viewer_is_author);
   const spent = Object.entries(req.durations ?? {}) as [RequestStage, number][];
   const story = req.sources.find((s) => s.kind === "jira");
 
@@ -1908,14 +1954,21 @@ export function RequestPage({ domain, id }: { domain: string; id: string }) {
       {deleting && <DeleteDialog plan={deleting} busy={busy} onDelete={(m) => void remove(m)} onArchive={() => void archive()} onClose={() => setDeleting(null)} />}
       <StageBar req={req} />
       <RollbackNotes req={req} />
-      {pending && (
-        <div aria-label="Review pending">
-          <Callout tone="info" icon={<Lock />} title="Review pending">
-            You wrote this request, so another person reviews and approves it. Review is locked for you. Ask someone else, for
-            example the data steward, to sign in and review it. You can still read every file and flag.
-          </Callout>
-        </div>
-      )}
+      {pending &&
+        (req.stage === "review" ? (
+          <div aria-label="Review pending">
+            <Callout tone="info" icon={<Lock />} title="Review pending">
+              You wrote this request, so another person reviews and approves it. Review is locked for you. Ask someone else, for
+              example the data steward, to sign in and review it. You can still read every file and flag.
+            </Callout>
+          </div>
+        ) : (
+          <div aria-label="Waiting for another person">
+            <Callout tone="info" icon={<Lock />} title={`Waiting for another person to accept ${STAGE_FILE[req.stage]}.md`}>
+              {req.accept_block}
+            </Callout>
+          </div>
+        ))}
       {/* While the agent works every control in the request is off, so a second action cannot start on a stale page. */}
       <fieldset disabled={busy} aria-busy={busy} aria-label="Request actions" className="m-0 min-w-0 space-y-5 border-0 p-0">
       {files.length > 1 && (
