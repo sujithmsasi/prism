@@ -7,6 +7,7 @@ they can show to a person, so a missing key or a failed call never breaks the fl
 from __future__ import annotations
 
 import os
+import re
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -20,6 +21,14 @@ from prism.core.plain_language import WRITING_RULES
 
 DEFAULT_MODELS = {"anthropic": "claude-opus-5-5", "bedrock": "anthropic.claude-opus-5-5"}
 PROVIDERS = set(DEFAULT_MODELS)
+# A small, cheap model for steps that need little reasoning (D151). "none" sends every step to the main model.
+DEFAULT_LIGHT_MODELS = {"anthropic": "claude-haiku-5-5", "bedrock": "anthropic.claude-haiku-5-5"}
+NO_LIGHT_MODEL = "none"
+# The AI steps, by the feature name they log under (ai_log.scope), with the words the Settings page shows.
+STEPS = {"intent": "Intent", "spec": "Spec", "plan": "Plan", "model_draft": "Build the model",
+         "examples": "Worked examples", "suggest_check": "Suggested checks", "review": "Review",
+         "assistant": "Ask PRISM", "object_draft": "Object drafts"}
+DEFAULT_LIGHT_STEPS = ("suggest_check", "review")
 
 
 class LLMUnavailable(RuntimeError):
@@ -45,6 +54,8 @@ class LLMSettings:
     prompt_cache: bool = True  # mark the fixed part of each prompt for the provider's prompt cache (D145)
     prices: dict[str, Any] = field(default_factory=dict)  # llm.prices in config.yaml: $ per million tokens (D145)
     log_dir: Path | None = None  # where the AI action log goes (the app log's folder); None keeps it in memory
+    light_model_id: str | None = None  # the small model for light steps (D151); None sends every step to model_id
+    light_steps: tuple[str, ...] = DEFAULT_LIGHT_STEPS
 
     @property
     def aws_profile(self) -> str | None:
@@ -89,7 +100,8 @@ def _yaml_llm(path: Path) -> dict[str, Any]:
 
 # Fields a person can set, with the env var that overrides each (aws_profile's var comes from aws_profile_env).
 FIELD_ENV = {"provider": "PRISM_LLM_PROVIDER", "model_id": "PRISM_LLM_MODEL", "region": "PRISM_LLM_REGION",
-             "aws_profile": None, "effort": None, "timeout_seconds": None, "bedrock_api": None}
+             "aws_profile": None, "effort": None, "timeout_seconds": None, "bedrock_api": None,
+             "light_model_id": "PRISM_LLM_LIGHT_MODEL", "light_steps": None}
 
 
 def resolve_llm_fields(settings: Settings) -> dict[str, dict[str, Any]]:
@@ -145,7 +157,41 @@ def load_llm_settings(settings: Settings) -> LLMSettings:
         timeout_seconds=timeout,
         bedrock_api="invoke" if (v["bedrock_api"] or "").lower() == "invoke" else "mantle",
         aws_profile_name=None if fields["aws_profile"]["source"].startswith("env:") else v["aws_profile"],
+        light_model_id=_light_model(v["light_model_id"], provider),
+        light_steps=parse_steps(v["light_steps"]),
     )
+
+
+def _light_model(value: str | None, provider: str) -> str | None:
+    if value is None:
+        return DEFAULT_LIGHT_MODELS[provider]
+    return None if value.strip().lower() == NO_LIGHT_MODEL else value.strip()
+
+
+def parse_steps(value: Any) -> tuple[str, ...]:
+    """light_steps from config or the Settings page: a list or a comma-separated text of step names."""
+    if value is None:
+        return DEFAULT_LIGHT_STEPS
+    items = value if isinstance(value, (list, tuple)) else re.findall(r"[A-Za-z_]+", str(value))
+    names = [str(i).strip() for i in items]
+    if names == [NO_LIGHT_MODEL]:
+        return ()
+    return tuple(n for n in STEPS if n in names)
+
+
+# Light models the provider refused (not found, not allowed): those steps use the main model until a restart.
+_LIGHT_FAILED: dict[tuple[str, str], str] = {}
+
+
+def model_for(llm: LLMSettings, feature: str | None = None) -> str:
+    """The model for the step that is asking (its ai_log feature): the light model for light steps, else the main
+    one. A light model the provider refused before is not tried again until a restart."""
+    feature = feature if feature is not None else ai_log.current_scope().get("feature")
+    light = llm.light_model_id
+    if light and light != llm.model_id and feature in llm.light_steps \
+            and (llm.provider, light) not in _LIGHT_FAILED:
+        return light
+    return llm.model_id
 
 
 def bedrock_region(llm: LLMSettings) -> str | None:
@@ -284,6 +330,50 @@ def _cache_tail(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
+MAX_MESSAGE_MARKS = 2  # with the one on the system prompt, under the provider's limit of four
+
+
+def cached(text: str) -> dict[str, Any]:
+    """A text block with a cache mark: callers put the context that the next calls repeat (the model, its
+    columns, the inputs) in one, so a retry or the next line of the same request reads it from the cache."""
+    return {"type": "text", "text": text, "cache_control": dict(CACHE)}
+
+
+def text_of(content: Any) -> str:
+    """The text of a message's content, whether a plain string or a list of blocks."""
+    if isinstance(content, list):
+        return "\n".join(str(b.get("text", "")) for b in content if isinstance(b, dict) and b.get("type") == "text")
+    return str(content or "")
+
+
+def prepared_messages(messages: list[dict[str, Any]], cache: bool = True) -> list[dict[str, Any]]:
+    """The conversation as sent (D151). Caching off: every mark is taken off. Caching on: the caller's marks are
+    kept (the last MAX_MESSAGE_MARKS of them), and a conversation that has gone back and forth (a retry with the
+    reason) also gets a mark on its last block, so the next retry reads all of it from the cache."""
+    if not cache:
+        return [{**m, "content": _strip_marks(m.get("content"))} for m in messages]
+    out = _cache_tail(messages) if len(messages) > 1 else [dict(m) for m in messages]
+    if len(messages) > 1:  # _cache_tail kept only the tail mark: put the caller's back
+        for i, m in enumerate(messages[:-1]):
+            if isinstance(m.get("content"), list) and any(isinstance(b, dict) and b.get("cache_control")
+                                                          for b in m["content"]):
+                out[i] = dict(m)
+    marks = [(i, j) for i, m in enumerate(out) if isinstance(m.get("content"), list)
+             for j, b in enumerate(m["content"]) if isinstance(b, dict) and b.get("cache_control")]
+    for i, j in marks[:-MAX_MESSAGE_MARKS]:
+        content = list(out[i]["content"])
+        content[j] = {k: v for k, v in content[j].items() if k != "cache_control"}
+        out[i] = {**out[i], "content": content}
+    return out
+
+
+def _strip_marks(content: Any) -> Any:
+    if isinstance(content, list):
+        return [({k: v for k, v in b.items() if k != "cache_control"} if isinstance(b, dict) else b)
+                for b in content]
+    return content
+
+
 # The last time the provider refused PRISM's key or role, by provider and model: what to tell a person until a call
 # works again. Held in memory only; a restart or a working call clears it.
 _REJECTED: dict[tuple[str, str], str] = {}
@@ -300,9 +390,34 @@ def _create(llm: LLMSettings, **params: Any):
     check = status(llm)
     if not check["available"]:
         raise LLMUnavailable(check["reason"])
+    model = model_for(llm)
     started = time.monotonic()
     try:
-        response = _send(llm, **params)
+        response = _send(llm, model, **params)
+    except LLMUnavailable as exc:
+        ai_log.record_call(llm.log_dir, provider=llm.provider, model=model, started=started, usage=None,
+                           status="error", error=str(exc), prices=llm.prices)
+        if model == llm.model_id:
+            raise
+        # The light model failed: the step runs on the main model. Unless the failure was passing (network, rate
+        # limit), the light one is not tried again once the main one works (a wrong id, a model not allowed).
+        response = _create_on_main(llm, params)
+        if not str(exc).startswith(PASSING_FAILURES):
+            _LIGHT_FAILED[(llm.provider, model)] = str(exc)
+        return response
+    ai_log.record_call(llm.log_dir, provider=llm.provider, model=model, started=started,
+                       usage=ai_log.usage_of(response), status="ok", prices=llm.prices,
+                       stop_reason=getattr(response, "stop_reason", None))
+    return response
+
+
+PASSING_FAILURES = ("The provider is rate limiting", "Could not reach the provider")
+
+
+def _create_on_main(llm: LLMSettings, params: dict[str, Any]):
+    started = time.monotonic()
+    try:
+        response = _send(llm, llm.model_id, **params)
     except LLMUnavailable as exc:
         ai_log.record_call(llm.log_dir, provider=llm.provider, model=llm.model_id, started=started, usage=None,
                            status="error", error=str(exc), prices=llm.prices)
@@ -313,13 +428,16 @@ def _create(llm: LLMSettings, **params: Any):
     return response
 
 
-def _send(llm: LLMSettings, **params: Any):
+def _send(llm: LLMSettings, model: str | None = None, **params: Any):
+    model = model or llm.model_id
     if "system" in params:  # every agent writes in the same plain English as the screens (D142)
         params["system"] = prepared_system(params["system"], llm.prompt_cache)
+    if "messages" in params:
+        params["messages"] = prepared_messages(params["messages"], llm.prompt_cache)
     extra: dict[str, Any] = {"output_config": {"effort": llm.effort}}
     for _ in range(3):  # at most two parts dropped: the cache marks and the effort setting
         try:
-            out = _client(llm).messages.create(model=llm.model_id, **extra, **params)
+            out = _client(llm).messages.create(model=model, **extra, **params)
             break
         except Exception as exc:  # noqa: BLE001 - mapped to a plain LLMUnavailable below
             dropped = _without_refused_part(exc, params, extra)
@@ -328,7 +446,7 @@ def _send(llm: LLMSettings, **params: Any):
             params, extra = dropped
     else:  # pragma: no cover - the loop always breaks or raises
         raise LLMUnavailable("The AI call failed.")
-    _REJECTED.pop((llm.provider, llm.model_id), None)
+    _REJECTED.pop((llm.provider, model), None)
     return out
 
 

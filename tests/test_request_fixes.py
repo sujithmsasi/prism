@@ -346,7 +346,7 @@ def test_a_rebuild_shows_the_agent_the_earlier_draft_and_records_what_it_did_wit
     prompts = []
 
     def reply(_l, system, messages, max_tokens=0):
-        prompts.append(messages[0]["content"])
+        prompts.append(llm.text_of(messages[0]["content"]))
         return json.dumps({"requirements": ["one row per key"], "sql": model_sql(earlier), "key": list(earlier.key),
                            "description": "Daily totals", "business_rules": [], "rationale": ["kept"],
                            "changes": [{"change": "cast created_at as timestamp_ntz", "done": "already",
@@ -407,7 +407,7 @@ def test_a_change_the_agent_says_it_made_but_is_not_in_the_model_is_reported_as_
     prompts = []
 
     def reply(_l, system, messages, max_tokens=0):
-        prompts.append(messages[0]["content"])
+        prompts.append(llm.text_of(messages[0]["content"]))
         return json.dumps({"requirements": ["one row per key"], "sql": model_sql(earlier), "key": list(earlier.key),
                            "description": "Daily totals", "business_rules": [], "rationale": ["kept"],
                            "changes": [{"change": "Add `has_bcmc_iban_bic` as a boolean", "done": "yes",

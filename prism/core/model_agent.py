@@ -160,10 +160,13 @@ def draft_model(settings: Settings, llm: llm_mod.LLMSettings, domain: str, model
         return fallback(f"AI draft unavailable: {status['reason']}")
     context = _inputs_for_prompt(settings, domain, picked, prompt)
     system = SYSTEM_PROMPT.format(layer=layer, skill_title=skill["title"], skill_body=skill["instructions"])
+    shown = [context_budget.compact_input(c) for c in context]
     user = (f"Model name: {model}\nLayer: {layer}\nWhat the engineer wants:\n{prompt.strip() or '(no prompt)'}\n\n"
-            f"Inputs:\n{context_budget.json_text(context)}")
+            "Inputs (columns as name and type; sample rows as a table, values in the order of sample.columns):\n"
+            f"{context_budget.json_text(shown)}")
     known = {c["alias"]: [col["name"] for col in c["columns"]] for c in context}
-    messages: list[dict[str, Any]] = [{"role": "user", "content": user}]
+    # The whole first message is cached (D151): a retry sends it again with the reason, and reads it from the cache.
+    messages: list[dict[str, Any]] = [{"role": "user", "content": [llm_mod.cached(user)]}]
     problem = ""
     with ai_log.scope(feature="model_draft"):
         for attempt in range(1, MAX_TRIES + 1):

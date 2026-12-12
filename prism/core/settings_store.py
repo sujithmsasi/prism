@@ -19,7 +19,8 @@ import yaml
 from prism.core import ai_log, aws_profiles, llm
 from prism.core.config import Settings
 
-EDITABLE = ("provider", "model_id", "region", "aws_profile", "effort", "timeout_seconds", "bedrock_api")
+EDITABLE = ("provider", "model_id", "region", "aws_profile", "effort", "timeout_seconds", "bedrock_api",
+            "light_model_id", "light_steps")
 REGION = re.compile(r"^[a-z]{2}(-[a-z]+)+-\d{1,2}$")
 PROFILE = re.compile(r"^[A-Za-z0-9_.@+=,-]{1,128}$")
 MODEL = re.compile(r"^[A-Za-z0-9._:/@-]{1,200}$")
@@ -102,7 +103,9 @@ def llm_view(settings: Settings) -> dict[str, Any]:
     current = llm.load_llm_settings(settings)
     effective = {"provider": current.provider, "model_id": current.model_id, "region": current.region,
                  "aws_profile": current.aws_profile, "effort": current.effort,
-                 "timeout_seconds": current.timeout_seconds, "bedrock_api": current.bedrock_api}
+                 "timeout_seconds": current.timeout_seconds, "bedrock_api": current.bedrock_api,
+                 "light_model_id": current.light_model_id or llm.NO_LIGHT_MODEL,
+                 "light_steps": ",".join(current.light_steps)}
     out_fields = {}
     for name, f in fields.items():
         out_fields[name] = {
@@ -112,7 +115,9 @@ def llm_view(settings: Settings) -> dict[str, Any]:
     return {
         "editable": ui_editable(settings),
         "fields": out_fields,
-        "defaults": {"model_id": llm.DEFAULT_MODELS, "effort": "low", "timeout_seconds": 120},
+        "defaults": {"model_id": llm.DEFAULT_MODELS, "effort": "low", "timeout_seconds": 120,
+                     "light_model_id": llm.DEFAULT_LIGHT_MODELS, "light_steps": ",".join(llm.DEFAULT_LIGHT_STEPS)},
+        "steps": [{"id": k, "label": v} for k, v in llm.STEPS.items()],
         "options": {"provider": sorted(llm.PROVIDERS), "effort": list(llm.EFFORTS),
                     "bedrock_api": list(llm.BEDROCK_APIS), "regions": COMMON_REGIONS},
         "api_key": api_key_view(settings, keys["api_key_env"]),
@@ -134,7 +139,14 @@ def _validate(name: str, value: Any) -> Any:
         if not 5 <= number <= 900:
             raise SettingsError("timeout_seconds must be between 5 and 900")
         return int(number) if number.is_integer() else number
+    if name == "light_steps":
+        steps = llm.parse_steps(value)
+        if not steps and str(value).strip().lower() != llm.NO_LIGHT_MODEL and value not in ([], ()):
+            raise SettingsError(f"light steps must be names from: {', '.join(llm.STEPS)}")
+        return ",".join(steps) or llm.NO_LIGHT_MODEL
     text = str(value).strip()
+    if name == "light_model_id" and text.lower() == llm.NO_LIGHT_MODEL:
+        return llm.NO_LIGHT_MODEL
     checks = {
         "provider": (lambda t: t in llm.PROVIDERS, f"provider must be one of {sorted(llm.PROVIDERS)}"),
         "effort": (lambda t: t in llm.EFFORTS, f"effort must be one of {list(llm.EFFORTS)}"),
@@ -142,6 +154,7 @@ def _validate(name: str, value: Any) -> Any:
         "region": (REGION.match, "region must look like eu-west-1"),
         "aws_profile": (PROFILE.match, "AWS profile names use letters, digits and _.@+=,- only"),
         "model_id": (MODEL.match, "model id must not contain spaces"),
+        "light_model_id": (MODEL.match, "model id must not contain spaces"),
     }
     ok, message = checks[name]
     if not ok(text):

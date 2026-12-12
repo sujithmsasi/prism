@@ -35,13 +35,21 @@ import { Callout, ErrorState, Mono, PageHeader, PageSkeleton } from "@/component
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Input, NativeSelect } from "@/components/ui/input";
+import { Checkbox, Input, NativeSelect } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import { useAwsProfiles, useLlmSettings } from "@/queries";
 
 type Form = Partial<Record<LlmFieldName, string>>;
 
-const FIELDS: LlmFieldName[] = ["provider", "model_id", "region", "aws_profile", "effort", "timeout_seconds", "bedrock_api"];
+const FIELDS: LlmFieldName[] = [
+  "provider", "model_id", "region", "aws_profile", "effort", "timeout_seconds", "bedrock_api", "light_model_id", "light_steps",
+];
+
+/** The steps that use the small model: the saved choice, else what PRISM uses now. */
+export function lightSteps(view: LlmSettingsView, form: Form): string[] {
+  const raw = form.light_steps || String(view.fields.light_steps?.effective ?? view.defaults.light_steps ?? "");
+  return raw === "none" ? [] : raw.split(",").map((x) => x.trim()).filter(Boolean);
+}
 
 /** Where a value comes from, in words a person can act on. */
 export function sourceLabel(field: SettingField): string {
@@ -54,7 +62,7 @@ export function sourceLabel(field: SettingField): string {
 export function formFrom(view: LlmSettingsView): Form {
   const out: Form = {};
   for (const f of FIELDS) {
-    const v = view.fields[f].value;
+    const v = view.fields[f]?.value;
     out[f] = v === null || v === undefined ? "" : String(v);
   }
   if (!out.provider) out.provider = String(view.fields.provider.effective ?? "anthropic");
@@ -66,7 +74,7 @@ export function changedValues(view: LlmSettingsView, form: Form): Partial<Record
   const base = formFrom(view);
   const out: Partial<Record<LlmFieldName, string | null>> = {};
   for (const f of FIELDS) {
-    if (view.fields[f].locked) continue;
+    if (!view.fields[f] || view.fields[f].locked) continue;
     if ((form[f] ?? "") !== (base[f] ?? "")) out[f] = form[f] ? form[f] : null;
   }
   return out;
@@ -594,6 +602,59 @@ export function SettingsPage() {
           )}
         </CardContent>
       </Card>
+
+      {f.light_model_id && f.light_steps && (
+        <Card>
+          <CardHeader>
+            <div>
+              <CardTitle>Small model for light steps</CardTitle>
+              <CardDescription>
+                Simple steps, such as suggested checks and the review, can use a smaller model. It costs much less
+                and answers faster. If it fails, PRISM uses the main model for that step.
+              </CardDescription>
+            </div>
+          </CardHeader>
+          <CardContent className="grid gap-4 md:grid-cols-2">
+            <FieldRow
+              label="Small model id"
+              field={f.light_model_id}
+              onReset={() => resetField("light_model_id")}
+              hint={`Default: ${v.defaults.light_model_id?.[provider] ?? ""}. Write none to use the main model for every step.`}
+            >
+              <Input
+                className="font-mono text-xs"
+                value={form.light_model_id ?? ""}
+                placeholder={v.defaults.light_model_id?.[provider] ?? ""}
+                onChange={(e) => set("light_model_id", e.target.value)}
+                disabled={!editable || f.light_model_id.locked}
+                aria-label="Small model id"
+              />
+            </FieldRow>
+            <FieldRow label="Steps that use it" field={f.light_steps} onReset={() => resetField("light_steps")} hint="The other steps use the main model.">
+              <div className="grid grid-cols-2 gap-1 text-sm">
+                {(v.steps ?? []).map((step) => {
+                  const picked = lightSteps(v, form);
+                  const on = picked.includes(step.id);
+                  return (
+                    <label key={step.id} className="flex items-center gap-2">
+                      <Checkbox
+                        checked={on}
+                        disabled={!editable}
+                        aria-label={`Small model for ${step.label}`}
+                        onChange={() => {
+                          const next = on ? picked.filter((x) => x !== step.id) : [...picked, step.id];
+                          set("light_steps", next.length ? next.join(",") : "none");
+                        }}
+                      />
+                      {step.label}
+                    </label>
+                  );
+                })}
+              </div>
+            </FieldRow>
+          </CardContent>
+        </Card>
+      )}
 
       <Card>
         <CardHeader>

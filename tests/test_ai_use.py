@@ -316,7 +316,7 @@ def test_worked_examples_go_back_to_the_agent_until_their_names_match(settings, 
     monkeypatch.setattr(llm, "complete", complete)
     out = rd.draft_examples(settings, llm.LLMSettings(), spec, lines)
     assert [e["name"] for e in out["examples"]] == ["refund_is_negative"] and out["notice"] is None
-    first, second = seen[0][0]["content"], seen[1][-1]["content"]
+    first, second = llm.text_of(seen[0][0]["content"]), seen[1][-1]["content"]
     listed = first.split("Inputs:")[1].split("Output columns")[0]
     assert "columns the model reads" in listed and "load_timestamp" not in listed  # only what the SQL reads
     assert "Output columns: transaction_id" in first

@@ -207,7 +207,9 @@ export interface SettingField {
   locked: boolean;
 }
 
-export type LlmFieldName = "provider" | "model_id" | "region" | "aws_profile" | "effort" | "timeout_seconds" | "bedrock_api";
+export type LlmFieldName =
+  | "provider" | "model_id" | "region" | "aws_profile" | "effort" | "timeout_seconds" | "bedrock_api"
+  | "light_model_id" | "light_steps";
 
 export type ConnectionState = "not_set_up" | "sso_expired" | "connected" | "failed" | "untested";
 
@@ -230,7 +232,15 @@ export interface ConnectionStatus {
 export interface LlmSettingsView {
   editable: boolean;
   fields: Record<LlmFieldName, SettingField>;
-  defaults: { model_id: Record<string, string>; effort: string; timeout_seconds: number };
+  defaults: {
+    model_id: Record<string, string>;
+    effort: string;
+    timeout_seconds: number;
+    light_model_id?: Record<string, string>;
+    light_steps?: string;
+  };
+  /** The AI steps, for choosing which ones use the small model. */
+  steps?: { id: string; label: string }[];
   options: { provider: string[]; effort: string[]; bedrock_api: string[]; regions: string[] };
   api_key: { env_var: string; set: boolean; last4: string | null; source: string | null; file_last4?: string | null };
   aws_profile_env: string;

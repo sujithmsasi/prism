@@ -204,7 +204,7 @@ def test_agent_draft_retries_with_the_engine_error(settings, monkeypatch):
                       "LEFT JOIN pan ON pan.pan_id = txn.pan_id", ["transaction_id"])]
 
     def complete(_llm, system, messages, max_tokens=0):
-        calls.append(messages[-1]["content"])
+        calls.append(llm.text_of(messages[-1]["content"]))
         return replies.pop(0)
 
     monkeypatch.setattr(llm, "status", lambda _l: {"available": True, "reason": None})

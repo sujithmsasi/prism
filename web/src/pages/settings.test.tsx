@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { LlmSettingsView, SettingField } from "../api";
-import { changedValues, formFrom, sessionText, SettingsPage, sourceLabel } from "./SettingsPage";
+import { changedValues, formFrom, lightSteps, sessionText, SettingsPage, sourceLabel } from "./SettingsPage";
 
 afterEach(() => {
   cleanup();
@@ -25,8 +25,14 @@ function view(provider: string): LlmSettingsView {
       effort: field("low", "config.example.yaml"),
       timeout_seconds: field(null),
       bedrock_api: field(null),
+      light_model_id: { ...field(null), effective: provider === "bedrock" ? "anthropic.claude-haiku-5-5" : "claude-haiku-5-5" },
+      light_steps: { ...field(null), effective: "suggest_check,review" },
     },
-    defaults: { model_id: { anthropic: "claude-opus-5-5", bedrock: "anthropic.claude-opus-5-5" }, effort: "low", timeout_seconds: 120 },
+    defaults: {
+      model_id: { anthropic: "claude-opus-5-5", bedrock: "anthropic.claude-opus-5-5" }, effort: "low", timeout_seconds: 120,
+      light_model_id: { anthropic: "claude-haiku-5-5", bedrock: "anthropic.claude-haiku-5-5" }, light_steps: "suggest_check,review",
+    },
+    steps: [{ id: "spec", label: "Spec" }, { id: "suggest_check", label: "Suggested checks" }, { id: "review", label: "Review" }],
     options: { provider: ["anthropic", "bedrock"], effort: ["low", "medium", "high", "max"], bedrock_api: ["mantle", "invoke"], regions: ["eu-west-1"] },
     api_key: { env_var: "ANTHROPIC_API_KEY", set: true, last4: "WXYZ", source: ".env" },
     aws_profile_env: "PRISM_AWS_PROFILE",
@@ -82,6 +88,18 @@ describe("settings helpers", () => {
 });
 
 describe("SettingsPage", () => {
+  it("lets a person pick the steps that use the small model", async () => {
+    mockApi(view("anthropic"));
+    renderPage();
+    const box = (await screen.findByLabelText("Small model for Spec")) as HTMLInputElement;
+    expect(box.checked).toBe(false);
+    expect((screen.getByLabelText("Small model for Review") as HTMLInputElement).checked).toBe(true);
+    expect((screen.getByLabelText("Small model id") as HTMLInputElement).placeholder).toBe("claude-haiku-5-5");
+    fireEvent.click(box);
+    expect((screen.getByLabelText("Small model for Spec") as HTMLInputElement).checked).toBe(true);
+    expect(lightSteps(view("anthropic"), { light_steps: "none" })).toEqual([]);
+  });
+
   it("shows the masked API key only for anthropic, and env-locked fields as read-only", async () => {
     mockApi(view("anthropic"));
     renderPage();
