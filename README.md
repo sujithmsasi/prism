@@ -99,6 +99,8 @@ Salesforce sources (D110, D111, `docs/salesforce-ingestion.md`): on a source sys
 
 Query data (D102, `docs/query-panel.md`): after a local run, "Query data" in the side bar (or on an object, run or model page) runs read-only SQL in DuckDB over that domain's staging, datalake, base and model tables, with a table browser, row limits, a result grid and saved queries per object or model. Only SELECT runs. The assistant can run queries and check the data against a requirement.
 
+VS Code and Cursor extension (D146, `docs/vscode-extension.md`): a plan, not built yet. Data engineers would get the domain tree, spec checks and autocomplete, Run now and Query inside their editor, against the same PRISM server the web app uses. Analysts and stewards keep using the web app.
+
 ## Full demo walkthrough (about 20 minutes)
 Everything below runs on one machine with synthetic data. Start the app as in "The UI demo" above and open http://127.0.0.1:8000. For a clean start, open any object, ⋯ menu, "Reset local data" (or restart from a fresh checkout).
 
