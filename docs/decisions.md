@@ -888,6 +888,17 @@ Why: a worked example left out `updated_ts`, which the model reads, so the examp
 Not in this slice: per-feature off switches, the user and prompt version on each call, and tables touched (rest of slice B in D140); masking of data sent to the model (slice A); memory across requests and saved assistant chats.
 Revisit if: the organisation's Bedrock prices differ from list prices (set `llm.prices`), a check is too strict for a real model (the example rule can drop to logic columns only), or prompts grow past the model's minimum for the one-hour cache.
 
+## D147. Roll back a Live request through a new request that puts back the previous published spec
+- **Every published spec is kept.** `publish_model` writes each published version's spec to `versions/<n>.yaml` beside `published.yaml` (the version before it too, when it was not kept yet). `modelling.model_version_spec()` reads one back. Versions published before this change have no saved spec, so they cannot be rolled back.
+- **Live keeps the version it replaced.** Going Live records `live.previous_version` (none for a new model).
+- **Roll back is a request.** "Roll back" on a Live request shows what will happen and asks why (a few words). It starts a new request at Build with `rollback: {of, model, from_version, to_version, reason}`. The old spec becomes the model draft exactly as it was; nothing is redrafted. intent.md, spec.md and plan.md are written from a fixed template (key checks plus one line a person reads in What this build changed). From there it goes Build, Verify and Review like any request, and someone who did not start it approves it. Live publishes the old logic as a new version and the domain repo pull request goes through IRIS (D86, D78).
+- **The original stays as the record.** It shows "REQ-m rolls back this request" with a link, and gets a `rolled_back` mark when the roll back goes Live. Deleting the roll back request frees the original again.
+- **Refused when:** the request is not Live; a roll back is already open; it made a new model (delete the model instead); the earlier spec was not kept; the model has moved to a later version (roll back from the latest request); or another request is changing the model.
+- **Data:** the model is rebuilt from its inputs with the old logic. Iceberg snapshot rollback is not used.
+Why: publishing overwrote `published.yaml` and `versions.jsonl` held only the version number, author and time, so a published change could not be undone inside PRISM. A request keeps the same checks, approver rule and audit trail as the change it undoes.
+Not in this slice: Iceberg snapshot rollback of the data, rolling back several versions at once, a version list on the model page.
+Revisit if: a rebuild is too slow or too costly for a large model (add snapshot rollback), or people need to go back more than one version.
+
 ## Open
 - Where Spark runs: locally in-process (D64); Glue or EMR Serverless for AWS (D47). CLAUDE.md's engine line still names SDP; D63 and D64 chose our own runner on MERGE
 - LLM provider: config chooses (D29); `anthropic` with an API key, `bedrock` where only Bedrock is reachable
@@ -896,7 +907,7 @@ Revisit if: the organisation's Bedrock prices differ from list prices (set `llm.
 - Editor dependencies: approved; Tailwind, shadcn/ui, TanStack Query and TanStack Table are in (D26); React Hook Form, React Flow, Monaco and openapi-typescript come with week 3
 - Raw YAML editing in the UI: read-only preview for now
 - Role-based permissions: roles are shown (D47) but not enforced; requests record the acceptor and flag a self-accept (D134)
-- Requests (D134, D136): the MCP client for the organisation's Jira and Confluence servers, Word and PDF uploads (python-docx, pypdf not approved), turnaround measures across requests
+- Requests (D134, D136, D147): data snapshot rollback, the MCP client for the organisation's Jira and Confluence servers, Word and PDF uploads (python-docx, pypdf not approved), turnaround measures across requests
 - Engines for Kafka and Salesforce sources (D53): proposed adapters in D79 (EMR Serverless Spark streaming for Kafka, AppFlow through CloudFormation); Salesforce Bulk API and Pub/Sub API designed in D107, AppFlow built in D112; CDC files run (Qlik D61, AWS DMS D98)
 - AWS DMS (D98): where the endpoint's timestamp column sits in real files, and whether LUMEN's first DMS reader covers Parquet as well as CSV
 - Run control and controls (D63): metadata database choice, backfill replay, late-arriving versions, whether `header__timestamp` is UTC in the real Qlik files

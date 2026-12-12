@@ -463,6 +463,61 @@ describe("RequestPage", () => {
     await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u).includes("/archive"))).toBe(true));
   });
 
+  it("rolls back a Live request through a new request, after saying what happens and asking why", async () => {
+    const live = { model: "settled_totals", by: "steward", time: "x", version: 3, pull_request: null, overrides: [] };
+    const fetchMock = mockFetch({
+      "GET /api/domains/fin/requests/REQ-1": later("live", { live } as never),
+      "GET /api/domains/fin/requests/REQ-1/rollback-plan": { id: "REQ-1", model: "settled_totals", from_version: 3, to_version: 2, allowed: true, reason: null },
+      "POST /api/domains/fin/requests/REQ-1/rollback": req({ id: "REQ-2", stage: "build" }),
+    });
+    wrap(<RequestPage domain="fin" id="REQ-1" />);
+    fireEvent.click(await screen.findByRole("button", { name: "Roll back" }));
+    const box = await screen.findByRole("dialog", { name: "Roll back REQ-1?" });
+    expect(box.textContent).toContain("puts back version 2 of settled_totals");
+    expect(box.textContent).toContain("Someone who did not start the roll back approves it.");
+    const start = screen.getByRole("button", { name: /Start the roll back/ }) as HTMLButtonElement;
+    expect(start.disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText("Why roll back"), { target: { value: "refund totals went wrong" } });
+    fireEvent.click(start);
+    await waitFor(() => expect(window.location.hash).toBe("#/requests/fin/REQ-2"));
+    const call = fetchMock.mock.calls.find(([u, i]) => i?.method === "POST" && String(u).endsWith("/rollback"));
+    expect(JSON.parse(String(call?.[1]?.body))).toEqual({ text: "refund totals went wrong" });
+  });
+
+  it("says plainly when a Live request cannot be rolled back", async () => {
+    mockFetch({
+      "GET /api/domains/fin/requests/REQ-1": later("live", { live: { model: "card_daily", by: "steward", time: "x", version: 1, pull_request: null } } as never),
+      "GET /api/domains/fin/requests/REQ-1/rollback-plan": {
+        id: "REQ-1", model: "card_daily", from_version: 1, to_version: null, allowed: false,
+        reason: "This request made a new model, so there is no earlier version.",
+      },
+    });
+    wrap(<RequestPage domain="fin" id="REQ-1" />);
+    fireEvent.click(await screen.findByRole("button", { name: "Roll back" }));
+    const box = await screen.findByRole("dialog", { name: "Roll back REQ-1?" });
+    expect(box.textContent).toContain("no earlier version");
+    expect(screen.queryByRole("button", { name: /Start the roll back/ })).toBeNull();
+  });
+
+  it("a roll back request says what it puts back, and the original points to it", async () => {
+    mockFetch({
+      "GET /api/domains/fin/requests/REQ-2": req({ id: "REQ-2", stage: "build", rollback: { of: "REQ-1", model: "settled_totals", from_version: 3, to_version: 2, reason: "refund totals went wrong" } }),
+    });
+    const first = wrap(<RequestPage domain="fin" id="REQ-2" />);
+    const note = await screen.findByLabelText("Roll back request");
+    expect(note.textContent).toContain("settled_totals goes from version 3 back to version 2");
+    expect(note.textContent).toContain("refund totals went wrong");
+    expect(screen.getByRole("link", { name: "Open REQ-1" }).getAttribute("href")).toBe("#/requests/fin/REQ-1");
+    first.unmount();
+    vi.restoreAllMocks();
+    mockFetch({
+      "GET /api/domains/fin/requests/REQ-1": later("live", { rolled_back_by: "REQ-2", live: { model: "settled_totals", by: "steward", time: "x", version: 3, pull_request: null } } as never),
+    });
+    wrap(<RequestPage domain="fin" id="REQ-1" />);
+    expect((await screen.findByLabelText("Rolled back")).textContent).toContain("REQ-2 rolls back this request.");
+    expect(screen.queryByRole("button", { name: "Roll back" })).toBeNull();
+  });
+
   it("in Review, queues flag changes, undoes a decision and sends every queued change to Build at once", async () => {
     const flags = [
       { id: "F3", kind: "review_finding", stage: "review" as const, severity: "medium" as const, text: "Totals use gross amounts.", resolved_by: null, resolution: null, resolved_time: null },
