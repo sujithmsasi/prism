@@ -19,7 +19,7 @@ from typing import Any
 
 import yaml
 
-from prism.core import catalog, llm as llm_mod, model_agent, modelling
+from prism.core import ai_log, catalog, context_budget, llm as llm_mod, model_agent, modelling
 from prism.core.ai_draft import extract_json
 from prism.core.config import Settings
 
@@ -254,12 +254,10 @@ def inferred(text: str) -> dict[str, str]:
     return out
 
 
-def _catalog_for_prompt(items: list[dict[str, Any]]) -> str:
-    lines = []
-    for i in items[:60]:
-        cols = ", ".join(c["name"] for c in i["columns"][:25])
-        lines.append(f"- {i['ref']} ({i['system']}, data: {i['data']}): {cols}")
-    return "\n".join(lines) or "(no loaded data)"
+def _catalog_for_prompt(items: list[dict[str, Any]], focus: set[str] | None = None) -> str:
+    """The domain's objects for a prompt, within the context budget (D145): the ones in focus with every column
+    and type, the rest with a few column names, then names only."""
+    return context_budget.catalog_lines(items, focus)
 
 
 def _transcript(req: dict[str, Any]) -> str:
@@ -405,17 +403,21 @@ def brainstorm(settings: Settings, llm: llm_mod.LLMSettings, req: dict[str, Any]
 def _brainstorm_ai(llm: llm_mod.LLMSettings, req: dict[str, Any], analysis: dict[str, Any],
                    person_edited: str | None) -> dict[str, Any]:
     system = BRAINSTORM_SYSTEM.format(layer_hint=analysis["layer"], domain=req["domain"], max_q=MAX_QUESTIONS,
-                                      template=template("intent")["body"], catalog=_catalog_for_prompt(analysis["catalog"]))
+                                      template=template("intent")["body"], catalog=_catalog_for_prompt(analysis["catalog"],
+                                                                   {i["ref"] for i in analysis["inputs"]}))
     current = person_edited if person_edited is not None else req.get("current", {}).get("intent")
     user = _transcript(req)
     if current:
         who = "a person (keep their wording)" if person_edited is not None else "you"
         user += f"\n\nLatest intent.md, written by {who}:\n{current}"
-    reply = extract_json(llm_mod.complete(llm, system, [{"role": "user", "content": user}], max_tokens=6000))
-    intent = str(reply.get("intent_markdown") or "").strip()
-    missing = [h for h in _headings(template("intent")["body"]) if f"## {h}" not in intent]
-    if not intent or missing:
-        raise ValueError(f"the intent misses headings: {', '.join(missing) or 'all'}")
+    with ai_log.scope(feature="intent"):
+        reply = extract_json(llm_mod.complete(llm, system, [{"role": "user", "content": user}], max_tokens=6000))
+        intent = str(reply.get("intent_markdown") or "").strip()
+        missing = [h for h in _headings(template("intent")["body"]) if f"## {h}" not in intent]
+        if not intent or missing:
+            ai_log.result("dropped", f"the intent misses headings: {', '.join(missing) or 'all'}")
+            raise ValueError(f"the intent misses headings: {', '.join(missing) or 'all'}")
+        ai_log.result("used")
     known = {i["ref"] for i in analysis["catalog"]}
     questions = []
     for q in reply.get("questions") or []:
@@ -516,14 +518,19 @@ def draft_spec(settings: Settings, llm: llm_mod.LLMSettings, req: dict[str, Any]
             skills = "\n".join(f"- {s['name']}: {s['title']}. {s['description']}" for s in model_agent.list_skills())
             skills += "\n- data-standards: snake_case, decimal amounts, UTC timestamps, audit columns."
             system = SPEC_SYSTEM.format(template=template("spec")["body"], skills=skills,
-                                        catalog=_catalog_for_prompt(domain_catalog(settings, req["domain"])))
+                                        catalog=_catalog_for_prompt(domain_catalog(settings, req["domain"]),
+                                                                    set(req.get("inputs") or [])))
             user = (f"Accepted intent.md:\n{req['current'].get('intent', '')}\n\nConversation:\n{_transcript(req)}"
                     + (f"\n\nReviewer note for this redraft: {note}" if note else ""))
-            reply = extract_json(llm_mod.complete(llm, system, [{"role": "user", "content": user}], max_tokens=8000))
-            spec = str(reply.get("spec_markdown") or "").strip()
-            missing = [h for h in _headings(template("spec")["body"]) if f"## {h}" not in spec]
-            if not spec or missing:
-                raise ValueError(f"the spec misses headings: {', '.join(missing) or 'all'}")
+            with ai_log.scope(feature="spec"):
+                reply = extract_json(llm_mod.complete(llm, system, [{"role": "user", "content": user}],
+                                                      max_tokens=8000))
+                spec = str(reply.get("spec_markdown") or "").strip()
+                missing = [h for h in _headings(template("spec")["body"]) if f"## {h}" not in spec]
+                if not spec or missing:
+                    ai_log.result("dropped", f"the spec misses headings: {', '.join(missing) or 'all'}")
+                    raise ValueError(f"the spec misses headings: {', '.join(missing) or 'all'}")
+                ai_log.result("used")
             concerns = [{"kind": "agent_concern", "severity": "medium", "text": str(c)}
                         for c in reply.get("concerns") or [] if str(c).strip()][:5]
             return {"drafter": "ai", "notice": None, "spec": spec + "\n", "concerns": concerns}

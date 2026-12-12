@@ -554,7 +554,8 @@ def test_agent_writes_example_tests_for_waiting_lines_and_they_observe_them(sett
     first, rest = waiting[0]["id"], [r["id"] for r in waiting[1:]]
     reply = {"examples": [{"name": "refund_is_negative", "description": "A refund of 25.50 gives -25.50.",
                            "covers": [first],
-                           "inputs": {"txn": [{"transaction_id": 1, "transaction_type": "refund", "amount": "25.50"}]},
+                           "inputs": {"txn": [{"transaction_id": 1, "transaction_type": "refund", "amount": "25.50",
+                                               "pan_id": None}]},
                            "expect": [{"transaction_id": 1, "signed_amount": "-25.50"}], "match": "exact"},
                           {"name": "broken", "covers": [first], "inputs": {"txn": [{"nope": 1}]},
                            "expect": [{"transaction_id": 1}]}],
@@ -845,9 +846,15 @@ def test_the_agent_suggests_a_check_and_a_broken_query_falls_back_to_the_rules(s
         '{"help": "Compare blank tokens.", "query": "SELECT * FROM output WHERE pan_token IS NULL AND 1 = 0", '
         '"why": "Rows only when a blank token is lost."}',
         '{"help": "Compare blank tokens.", "query": "SELECT * FROM missing_table", "why": "x"}',
+        '{"help": "Compare blank tokens.", "query": "SELECT * FROM missing_table", "why": "x"}',
     ])
-    monkeypatch.setattr(llm_mod, "complete", lambda *a, **k: next(replies))
+    seen = []
+    monkeypatch.setattr(llm_mod, "complete", lambda _l, system, messages, **k: (seen.append(messages[-1]["content"]),
+                                                                                next(replies))[1])
     out = rd.suggest_check(settings, cr._llm(settings, None), r, BLANK_LINE)
     assert out["drafter"] == "ai" and out["help"] == "Compare blank tokens." and out["result"]["status"] == "passed"
     out = rd.suggest_check(settings, cr._llm(settings, None), r, BLANK_LINE)
-    assert "comes from the rules" in out["notice"] and "pan_token IS NULL" in out["query"]
+    # Grounding (D145): the unknown table goes back to the agent once, then the rules take over and say why.
+    assert "missing_table" in seen[-1] and "does not match the tables" in seen[-1]
+    assert "comes from the rules" in out["notice"] and "missing_table" in out["notice"]
+    assert "pan_token IS NULL" in out["query"]

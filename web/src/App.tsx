@@ -20,6 +20,7 @@ import { RequestsPage } from "@/pages/RequestsPage";
 import { WorkItemsSettingsPage } from "@/pages/WorkItemsSettings";
 import { OnboardWizard } from "@/pages/OnboardWizard";
 import { DomainReposPage } from "@/pages/DomainReposPage";
+import { AiUsePage } from "@/pages/AiUsePage";
 import { LoggingSettingsPage, LogsPage } from "@/pages/LogsPage";
 import { SettingsPage } from "@/pages/SettingsPage";
 import { SettingsNav } from "@/components/SettingsNav";
@@ -33,6 +34,7 @@ export function crumbsFor(route: Route, objectSystem: string | null): Crumb[] {
   if (route.page === "new-domain") return [{ label: "All domains", href: href.home() }, { label: "New domain" }];
   if (route.page === "activity") return [{ label: "Activity log" }];
   if (route.page === "logs") return [{ label: "App logs" }];
+  if (route.page === "ai-use") return [{ label: "AI use" }];
   if (route.page === "settings") {
     const label =
       { "domain-repos": "Domain repositories", logging: "Logging", "jira-confluence": "Jira and Confluence" }[route.section] ?? "LLM connection";
@@ -93,6 +95,7 @@ export function App() {
       {route.page === "new-domain" && <NewDomainPage />}
       {route.page === "activity" && <ActivityPage kind={route.kind} />}
       {route.page === "logs" && <LogsPage level={route.level} request={route.request} q={route.q} />}
+      {route.page === "ai-use" && <AiUsePage feature={route.feature} request={route.request} />}
       {route.page === "domain" && <DomainHome key={route.domain} domain={route.domain} />}
       {route.page === "system" && (
         <SourceSystemPage key={`${route.domain}/${route.system}`} domain={route.domain} system={route.system} tab={route.tab} query={route.query} />

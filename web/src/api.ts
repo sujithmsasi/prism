@@ -1404,6 +1404,58 @@ export interface AppLogTail {
   server_level: AppLogLevel | string;
 }
 
+/** Sums over AI calls (D145): tokens, cache share, estimated cost and what became of the answers. */
+export interface AiTotals {
+  calls: number;
+  failed: number;
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_tokens: number;
+  cache_write_tokens: number;
+  /** Share of prompt tokens read from the cache, 0 to 1. */
+  cache_share: number;
+  /** Estimated US dollars at list prices; null when no model price is known. */
+  cost_usd: number | null;
+  /** False when some calls used a model with no known price. */
+  cost_complete: boolean;
+  latency_ms: number;
+  used: number;
+  retried: number;
+  dropped: number;
+  accepted: number;
+  sent_back: number;
+}
+
+/** One AI call in the AI action log; no prompt or reply text is kept. */
+export interface AiCall {
+  id: string;
+  time: string;
+  feature?: string;
+  request?: string;
+  stage?: string;
+  provider: string;
+  model: string;
+  status: "ok" | "error";
+  error: string | null;
+  latency_ms: number;
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_tokens: number;
+  cache_write_tokens: number;
+  cost_usd: number | null;
+  result: "used" | "retried" | "dropped" | null;
+  reason: string | null;
+  outcome: "accepted" | "sent back" | null;
+  outcome_by: string | null;
+}
+
+export interface AiUse {
+  totals: AiTotals;
+  features: (AiTotals & { feature: string })[];
+  calls: AiCall[];
+  file: string | null;
+}
+
 export interface LoggingView {
   level: AppLogLevel;
   source: string;
@@ -1917,6 +1969,8 @@ export const api = {
     }),
   appLogs: (p: { after?: number; level?: string; q?: string; request_id?: string; logger?: string; limit?: number }) =>
     request<AppLogTail>(`/api/logs${query(p)}`),
+  aiUse: (p: { request?: string | null; feature?: string | null; limit?: number } = {}) =>
+    request<AiUse>(`/api/ai-use${query(p)}`),
   loggingSettings: () => request<LoggingView>("/api/settings/logging"),
   saveLogLevel: (level: string | null) =>
     request<LoggingView>("/api/settings/logging", { method: "PUT", body: JSON.stringify({ level }) }),

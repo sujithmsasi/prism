@@ -21,7 +21,7 @@ import re
 from datetime import UTC, datetime
 from typing import Any
 
-from prism.core import llm as llm_mod, model_agent, model_steps, modelling, request_agent
+from prism.core import ai_log, grounding, llm as llm_mod, model_agent, model_steps, modelling, request_agent
 from prism.core.ai_draft import extract_json
 from prism.core.config import Settings
 from prism.core.model_spec import ModelSpec
@@ -44,6 +44,7 @@ SIMPLE_CHECK = re.compile(r"^\s*select\s+\*\s+from\s+output\s+where\s+(.+?)\s*;?
 MAX_REPORT_COLUMNS = 12
 ROW = re.compile(r"^\|\s*(A\d+)\s*\|(.*)\|\s*$")
 MAX_FAIL_ROWS = 1000
+EXAMPLE_TRIES = 3  # one draft and at most two corrections (D145)
 
 PLAN_SYSTEM = """You are the delivery agent inside PRISM, an AI-native data platform. Write plan.md for building \
 the model described by the accepted spec below, from the organisation's template. A reviewer reads and accepts \
@@ -159,14 +160,35 @@ def draft_plan(settings: Settings, llm: llm_mod.LLMSettings, req: dict[str, Any]
             user = (f"Accepted spec.md:\n{req['current'].get('spec', '')}\n\nModel: {req.get('model') or req.get('model_name')}"
                     f" ({req.get('layer')}), inputs: {', '.join(req.get('inputs') or [])}"
                     + (f"\n\nReviewer note for this redraft: {note}" if note else ""))
-            reply = extract_json(llm_mod.complete(llm, system, [{"role": "user", "content": user}], max_tokens=6000))
-            plan = str(reply.get("plan_markdown") or "").strip()
-            missing = [h for h in request_agent._headings(request_agent.template("plan")["body"]) if f"## {h}" not in plan]
-            if not plan or missing:
-                raise ValueError(f"the plan misses headings: {', '.join(missing) or 'all'}")
-            if not parse_checks(plan):
-                raise ValueError("the plan has no Checks rows")
-            return {"drafter": "ai", "notice": None, "plan": plan + "\n"}
+            messages: list[dict[str, Any]] = [{"role": "user", "content": user}]
+            with ai_log.scope(feature="plan"):
+                for attempt in (1, 2):
+                    text = llm_mod.complete(llm, system, messages, max_tokens=6000)
+                    reply = extract_json(text)
+                    plan = str(reply.get("plan_markdown") or "").strip()
+                    missing = [h for h in request_agent._headings(request_agent.template("plan")["body"])
+                               if f"## {h}" not in plan]
+                    if not plan or missing:
+                        ai_log.result("dropped", f"the plan misses headings: {', '.join(missing) or 'all'}")
+                        raise ValueError(f"the plan misses headings: {', '.join(missing) or 'all'}")
+                    checks = parse_checks(plan)
+                    if not checks:
+                        ai_log.result("dropped", "the plan has no Checks rows")
+                        raise ValueError("the plan has no Checks rows")
+                    # Grounding (D145): a check query reads the output only. Its columns are checked once the
+                    # build has made the output.
+                    wrong = [f"{c['id']}: {w}" for c in checks if c["how"] == "sql"
+                             for w in grounding.table_problems(c["check"].strip("` "), ["output"], "The check")]
+                    if not wrong:
+                        ai_log.result("used")
+                        return {"drafter": "ai", "notice": None, "plan": plan + "\n"}
+                    if attempt == 2:
+                        ai_log.result("dropped", "; ".join(wrong))
+                        raise ValueError("its checks read other tables: " + "; ".join(wrong))
+                    ai_log.result("retried", "; ".join(wrong))
+                    messages += [{"role": "assistant", "content": text},
+                                 {"role": "user", "content": "These checks do not match the rules: " + "; ".join(wrong)
+                                  + " Reply with the corrected JSON object only."}]
         except (llm_mod.LLMUnavailable, ValueError, KeyError, TypeError) as exc:
             notice = f"AI delivery agent unavailable ({str(exc).rstrip('.')}). The rule-based agent wrote this plan."
     else:
@@ -303,9 +325,21 @@ def build_model(settings: Settings, llm: llm_mod.LLMSettings, req: dict[str, Any
         return {"ok": False, "model": name, "drafter": out["drafter"], "notice": notice, "time": _now(),
                 "error": f"The draft could not be saved: {exc}"}
     preview = out["preview"]
+    notice = " ".join(x for x in (notice, _rule_names_notice(req, spec, preview)) if x) or None
     return {"ok": bool(preview.get("ok")), "model": name, "drafter": out["drafter"], "notice": notice, "ai_down": ai_down,
             "time": _now(), "error": None if preview.get("ok") else (preview.get("error") or "the draft does not build"),
             "yaml": modelling.dump_model(modelling.load_model(settings, domain, name)[0])}
+
+
+def _rule_names_notice(req: dict[str, Any], spec: dict[str, Any], preview: dict[str, Any]) -> str | None:
+    """Grounding (D145): the plan's check queries became model rules; say plainly when one names a column the
+    built output does not have, so a person fixes the plan line instead of reading an engine error later."""
+    if not preview.get("ok"):
+        return None
+    prefix = rule_name(req, "")
+    rules = [r for r in (spec.get("tests") or {}).get("business") or [] if str(r.get("name", "")).startswith(prefix)]
+    wrong = grounding.model_problems([], rules, [c["name"] for c in preview.get("columns") or []])
+    return ("Some plan checks name columns the model does not give: " + " ".join(wrong)) if wrong else None
 
 
 def ai_down_reason(out: dict[str, Any]) -> str | None:
@@ -594,7 +628,10 @@ check a model against acceptance lines: for each line, a few input rows per inpu
 model must give for exactly those rows. Rules:
 - Only lines that rows can show. Skip a line about schedules, freshness or other systems; list it in skipped.
 - Use only the input columns listed, with values of their type (numbers as numbers, decimals as strings like \
-"100.00", timestamps as "2026-12-01T10:00:00"). Leave out columns the example does not need.
+"100.00", timestamps as "2026-12-01T10:00:00"). In every input row, give each column the SQL uses in a filter, \
+join, order, window or expression, and each column whose output the example checks: a left-out column is read as \
+blank. Write null for a blank on purpose. Leave out other columns.
+- expect uses only the output columns listed.
 - expect lists output rows with only the columns that prove the line. match is "exact" when the line is about \
 which rows appear (counts, filters), else "contains".
 - name: snake_case; when a line names a test, use that exact name. covers: the line ids.
@@ -621,10 +658,21 @@ def lines_needing_examples(spec: ModelSpec, checks: list[dict[str, Any]],
     return out
 
 
+def _output_columns(settings: Settings, spec: ModelSpec) -> list[str] | None:
+    """The model's output columns as the local engine builds them, or None when it does not build."""
+    try:
+        built = _build_output(settings, spec)
+    except Exception:  # noqa: BLE001 - the example checks then skip the output side
+        return None
+    output = built.get("output") if isinstance(built, dict) else None
+    return list(output.schema.names) if output is not None else None
+
+
 def draft_examples(settings: Settings, llm: llm_mod.LLMSettings, spec: ModelSpec, lines: list[dict[str, Any]]
                    ) -> dict[str, Any]:
-    """Ask the agent for worked examples for these lines, run each, keep the ones that run. Returns
-    {examples: [ModelExample dicts], results, skipped, notice, drafter}."""
+    """Ask the agent for worked examples for these lines, check every name against the real schema, run each,
+    keep the ones that run. An example with a wrong or missing name goes back to the agent with the reason, at
+    most twice; then it is dropped and said (D145). Returns {examples, results, skipped, notice, drafter}."""
     from prism.core.model_spec import ModelExample
 
     if not lines:
@@ -634,43 +682,84 @@ def draft_examples(settings: Settings, llm: llm_mod.LLMSettings, spec: ModelSpec
         return {"examples": [], "results": [], "skipped": [], "drafter": "rules",
                 "notice": f"No example tests written: the AI agent is unavailable ({status['reason'].rstrip('.')}). "
                           "A person confirms these lines."}
-    inputs = []
+    sql = _sql_of(settings, spec)
+    schemas: dict[str, list[tuple[str, str]]] = {}
     for inp in spec.inputs:
         try:
-            schema = modelling._input_schema(settings, spec.domain, inp)
-            cols = ", ".join(f"{f.name} {modelling.spec_type(f.type)}" for f in schema)
+            schemas[inp.alias] = [(f.name, modelling.spec_type(f.type)) for f in
+                                  modelling._input_schema(settings, spec.domain, inp)]
         except Exception:  # noqa: BLE001
-            cols = "(columns unknown)"
-        inputs.append(f"- {inp.alias} ({inp.ref}): {cols}")
-    wanted = "\n".join(f"- {c['id']}: {c['text']}" + (f" (test name: {c['check']})" if c["how"] == "test" else "")
-                       for c in lines)
+            schemas[inp.alias] = []
+    input_cols = {a: [n for n, _ in cols] for a, cols in schemas.items()}
+    read = grounding.columns_read(sql, input_cols)
+    output_cols = _output_columns(settings, spec)
+    inputs = []
+    for inp in spec.inputs:
+        # Only the columns the model reads (context budget): the agent needs no others. When the SQL cannot be
+        # read, every column is listed.
+        wanted = set(read.get(inp.alias) or input_cols[inp.alias])
+        cols = ", ".join(f"{n} {t}" for n, t in schemas[inp.alias] if n in wanted) or "(columns unknown)"
+        inputs.append(f"- {inp.alias} ({inp.ref}), columns the model reads: {cols}")
+    wanted_lines = "\n".join(f"- {c['id']}: {c['text']}" + (f" (test name: {c['check']})" if c["how"] == "test" else "")
+                             for c in lines)
     user = (f"Model {spec.model}, key {', '.join(spec.key)}.\n\nInputs:\n" + "\n".join(inputs)
-            + f"\n\nModel SQL:\n{_sql_of(settings, spec)}\n\nAcceptance lines to show:\n{wanted}")
-    try:
-        reply = extract_json(llm_mod.complete(llm, EXAMPLES_SYSTEM, [{"role": "user", "content": user}],
-                                              max_tokens=8000))
-    except (llm_mod.LLMUnavailable, ValueError, KeyError, TypeError) as exc:
-        return {"examples": [], "results": [], "skipped": [], "drafter": "rules",
-                "notice": f"No example tests written: the AI agent failed ({str(exc).rstrip('.')})."}
-    kept, results, dropped = [], [], []
+            + (f"\n\nOutput columns: {', '.join(output_cols)}" if output_cols else "")
+            + f"\n\nModel SQL:\n{sql}\n\nAcceptance lines to show:\n{wanted_lines}")
+    messages: list[dict[str, Any]] = [{"role": "user", "content": user}]
+    kept, results, dropped, skipped = [], [], [], []
+    problems: list[str] = []
     taken = {e.name for e in spec.tests.examples}
-    for raw in reply.get("examples") or []:
-        try:
-            ex = ModelExample.model_validate(raw)
-        except Exception as exc:  # noqa: BLE001 - a malformed example is dropped and said
-            dropped.append(f"{raw.get('name') if isinstance(raw, dict) else '?'} ({str(exc).splitlines()[0]})")
-            continue
-        if ex.name in taken:
-            continue
-        r = modelling.run_example(settings, spec, ex)
-        if r["status"] == "error":
-            dropped.append(f"{ex.name} ({r['message']})")
-            continue
-        taken.add(ex.name)
-        kept.append(ex.model_dump(exclude_none=True))
-        results.append(r)
-    skipped = [s for s in reply.get("skipped") or [] if isinstance(s, dict)]
-    notice = f"Dropped examples that did not run: {'; '.join(dropped)}." if dropped else None
+    with ai_log.scope(feature="examples"):
+        for attempt in range(1, EXAMPLE_TRIES + 1):
+            try:
+                text = llm_mod.complete(llm, EXAMPLES_SYSTEM, messages, max_tokens=8000)
+                reply = extract_json(text)
+            except (llm_mod.LLMUnavailable, ValueError, KeyError, TypeError) as exc:
+                if isinstance(exc, (ValueError, KeyError, TypeError)):
+                    ai_log.result("dropped", f"the reply was not the JSON asked for: {exc}")
+                if kept:
+                    dropped = problems  # the examples the agent could not correct are still dropped, and said
+                    break
+                return {"examples": [], "results": [], "skipped": [], "drafter": "rules",
+                        "notice": f"No example tests written: the AI agent failed ({str(exc).rstrip('.')})."}
+            problems = []
+            kept_now = 0
+            for raw in reply.get("examples") or []:
+                label = raw.get("name") if isinstance(raw, dict) else "?"
+                try:
+                    ex = ModelExample.model_validate(raw)
+                except Exception as exc:  # noqa: BLE001 - a malformed example is sent back or dropped, and said
+                    problems.append(f"{label}: {str(exc).splitlines()[0]}")
+                    continue
+                if ex.name in taken:
+                    continue
+                found = grounding.example_problems(ex.model_dump(), input_cols, output_cols, sql)
+                if found:
+                    problems += found
+                    continue
+                r = modelling.run_example(settings, spec, ex)
+                if r["status"] == "error":
+                    problems.append(f"{ex.name}: {r['message']}")
+                    continue
+                taken.add(ex.name)
+                kept_now += 1
+                kept.append(ex.model_dump(exclude_none=True))
+                results.append(r)
+            skipped += [x for x in reply.get("skipped") or [] if isinstance(x, dict)]
+            if not problems:
+                ai_log.result("used")
+                break
+            if attempt == EXAMPLE_TRIES:
+                dropped = problems
+                ai_log.result("used" if kept_now else "dropped", "; ".join(problems))
+                break
+            ai_log.result("retried", "; ".join(problems))
+            messages += [{"role": "assistant", "content": text},
+                         {"role": "user", "content": "These examples do not match the model, so they were not kept:\n"
+                          + "\n".join(f"- {x}" for x in problems)
+                          + "\nReply with the same JSON shape, holding only the corrected examples (the others are "
+                            "kept already)."}]
+    notice = f"Dropped examples that did not match the model: {'; '.join(dropped)}." if dropped else None
     return {"examples": kept, "results": results, "skipped": skipped, "notice": notice, "drafter": "ai"}
 
 
@@ -989,15 +1078,34 @@ def suggest_check(settings: Settings, llm: llm_mod.LLMSettings, req: dict[str, A
         user = (f"Model {spec.model}, key {', '.join(spec.key)}.\n\nOutput columns: {', '.join(out_cols)}\n\nInputs:\n"
                 + "\n".join(f"- {a}: {', '.join(cols)}" for a, cols in in_cols.items())
                 + f"\n\nModel SQL:\n{_sql_of(settings, spec)}\n\nAcceptance line {line['id']}: {line['text']}")
+        messages: list[dict[str, Any]] = [{"role": "user", "content": user}]
+        known = {"output": out_cols, **in_cols}
         try:
-            reply = extract_json(llm_mod.complete(llm, SUGGEST_SYSTEM, [{"role": "user", "content": user}],
-                                                  max_tokens=1500))
-            help_text = str(reply.get("help") or help_text)
-            query = (str(reply["query"]).strip().rstrip(";") or None) if reply.get("query") else None
-            why = str(reply.get("why") or "") or None
-            drafter = "ai"
+            with ai_log.scope(feature="suggest_check"):
+                for attempt in (1, 2):  # one correction when the query names something that is not there (D145)
+                    text = llm_mod.complete(llm, SUGGEST_SYSTEM, messages, max_tokens=1500)
+                    reply = extract_json(text)
+                    help_text = str(reply.get("help") or help_text)
+                    query = (str(reply["query"]).strip().rstrip(";") or None) if reply.get("query") else None
+                    why = str(reply.get("why") or "") or None
+                    drafter = "ai"
+                    wrong = grounding.sql_problems(query, known) if query else []
+                    if not wrong:
+                        ai_log.result("used")
+                        break
+                    if attempt == 2:
+                        ai_log.result("dropped", "; ".join(wrong))
+                        query, why, drafter = None, None, "rules"
+                        notice = f"The agent's query named things that are not there ({' '.join(wrong)}), so this " \
+                                 "suggestion comes from the rules."
+                        break
+                    ai_log.result("retried", "; ".join(wrong))
+                    messages += [{"role": "assistant", "content": text},
+                                 {"role": "user", "content": "That query does not match the tables: " + " ".join(wrong)
+                                  + " Reply with the corrected JSON object only."}]
         except (llm_mod.LLMUnavailable, ValueError, KeyError, TypeError) as exc:
             notice = f"The AI agent failed ({str(exc).rstrip('.')}); this suggestion comes from the rules."
+            query, why, drafter = None, None, "rules"
     else:
         notice = f"The AI agent is unavailable ({status['reason'].rstrip('.')}); this suggestion comes from the rules."
     if query is None and drafter == "rules":
@@ -1058,10 +1166,12 @@ def review_findings(settings: Settings, llm: llm_mod.LLMSettings, req: dict[str,
     status = llm_mod.status(llm)
     if status["available"]:
         try:
-            user = (f"Spec:\n{req['current'].get('spec', '')}\n\nModel spec:\n{modelling.dump_model(spec)}\n\n"
+            user = (f"Spec:\n{req['current'].get('spec', '')}\n\nModel spec:\n{_model_for_review(spec)}\n\n"
                     f"Already found:\n" + "\n".join(f"- {f['text']}" for f in findings))
-            reply = extract_json(llm_mod.complete(llm, REVIEW_SYSTEM, [{"role": "user", "content": user}],
-                                                  max_tokens=4000))
+            with ai_log.scope(feature="review"):
+                reply = extract_json(llm_mod.complete(llm, REVIEW_SYSTEM, [{"role": "user", "content": user}],
+                                                      max_tokens=4000))
+                ai_log.result("used")
             for f in reply.get("findings") or []:
                 if isinstance(f, dict) and str(f.get("text") or "").strip():
                     sev = f.get("severity") if f.get("severity") in ("high", "medium", "low") else "medium"
@@ -1072,6 +1182,20 @@ def review_findings(settings: Settings, llm: llm_mod.LLMSettings, req: dict[str,
     else:
         notice = f"AI reviewer unavailable: {status['reason']} The rule-based review ran alone."
     return {"drafter": drafter, "notice": notice, "summary": summary, "findings": findings, "model": model}
+
+
+def _model_for_review(spec: ModelSpec) -> str:
+    """The model spec for the reviewer, within the context budget (D145): worked examples keep their name, what
+    they show and how many rows they use; their rows are left out (Verify has already run them)."""
+    import yaml
+
+    data = spec.model_dump(exclude_none=True)
+    tests = data.get("tests") or {}
+    if tests.get("examples"):
+        tests["examples"] = [{"name": e["name"], "description": e.get("description"), "covers": e.get("covers"),
+                              "input_rows": sum(len(v) for v in (e.get("inputs") or {}).values()),
+                              "expected_rows": len(e.get("expect") or [])} for e in tests["examples"]]
+    return yaml.safe_dump(data, sort_keys=False, allow_unicode=True)
 
 
 def _cell(text: str) -> str:

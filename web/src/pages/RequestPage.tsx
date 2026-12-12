@@ -52,6 +52,7 @@ import {
   type RequestStage,
   type TimelineEvent,
 } from "@/requestsApi";
+import { usageLine } from "@/pages/AiUsePage";
 import { STAGE_TONE } from "@/pages/RequestsPage";
 
 
@@ -1524,6 +1525,13 @@ export function RequestPage({ domain, id }: { domain: string; id: string }) {
             {spent.length > 0 && (
               <Meta label="Time in stages">
                 {spent.map(([st, secs]) => `${req.stages.find((x) => x.id === st)?.title ?? st} ${formatDuration(secs)}`).join(" · ")}
+              </Meta>
+            )}
+            {req.ai_use && req.ai_use.calls > 0 && (
+              <Meta label="AI use">
+                <a href={href.aiUse({ request: `${domain}/${req.id}` })} className="text-primary hover:underline">
+                  {usageLine(req.ai_use)}
+                </a>
               </Meta>
             )}
           </>

@@ -16,7 +16,7 @@ from typing import Any
 
 import yaml
 
-from prism.core import aws_profiles, llm
+from prism.core import ai_log, aws_profiles, llm
 from prism.core.config import Settings
 
 EDITABLE = ("provider", "model_id", "region", "aws_profile", "effort", "timeout_seconds", "bedrock_api")
@@ -347,8 +347,9 @@ def run_connection_test(settings: Settings, overrides: dict[str, Any] | None = N
 
     started = time.monotonic()
     try:
-        text = llm.complete(cfg, "You are a connection test. Reply with the single word OK.",
-                            [{"role": "user", "content": "Reply with OK."}], max_tokens=256)
+        with ai_log.scope(feature="connection_test"):
+            text = llm.complete(cfg, "You are a connection test. Reply with the single word OK.",
+                                [{"role": "user", "content": "Reply with OK."}], max_tokens=256)
     except llm.LLMUnavailable as exc:
         step("call", False, str(exc))
         return finish(False)

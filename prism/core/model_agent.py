@@ -2,7 +2,7 @@
 
 A skill is a markdown file in prism/core/model_skills/ (front matter: name, title, layers, description; body:
 instructions for the model). The agent sees the inputs' columns, types, keys and descriptions and a few rows
-of each input as the local engine sees them (synthetic data only). Core runs the proposed SQL on the inputs
+of each input as the local engine sees them (synthetic data only), within the context budget (D145). Core runs the proposed SQL on the inputs
 with DuckDB and sends any error back, at most three tries. Without an LLM connection the caller gets the
 rule-based suggestion with a notice.
 """
@@ -10,13 +10,14 @@ rule-based suggestion with a notice.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 
 import yaml
 from pydantic import ValidationError
 
-from prism.core import catalog, llm as llm_mod, modelling
+from prism.core import ai_log, catalog, context_budget, grounding, llm as llm_mod, modelling
 from prism.core.ai_draft import extract_json
 from prism.core.config import Settings
 from prism.core.model_spec import ModelInput, format_sql
@@ -74,9 +75,12 @@ def get_skill(name: str) -> dict[str, Any]:
     raise catalog.NotFound(f"skill {name!r} not found")
 
 
-def _inputs_for_prompt(settings: Settings, domain: str, inputs: list[ModelInput]) -> list[dict[str, Any]]:
-    """Columns, key and a few rows of each input, as the local engine sees them."""
-    out = []
+def _inputs_for_prompt(settings: Settings, domain: str, inputs: list[ModelInput], prompt: str = ""
+                       ) -> list[dict[str, Any]]:
+    """Columns, key and a few rows of each input, as the local engine sees them. Every column is listed with its
+    type; the rows leave out PRISM's own audit columns unless the prompt names one, and long values are cut, so
+    the sample stays within the context budget (D145)."""
+    out, rows = [], {}
     with catalog.engine_session(settings) as engine:
         con = modelling._connect()
         try:
@@ -87,11 +91,20 @@ def _inputs_for_prompt(settings: Settings, domain: str, inputs: list[ModelInput]
                 if inp.kind == "object":
                     desc = catalog.load_object(settings, domain, inp.ref).description
                 out.append({"alias": inp.alias, "object": inp.ref, "kind": inp.kind, "description": desc,
-                            "key": key, "columns": cols, "data": source,
-                            "rows": modelling._rows(table.slice(0, ROWS_FOR_MODEL))})
+                            "key": key, "columns": cols, "data": source})
+                rows[inp.alias] = modelling._rows(table.slice(0, ROWS_FOR_MODEL))
         finally:
             con.close()
+    named = {w.lower() for w in re.findall(r"[A-Za-z_][A-Za-z0-9_]*", prompt or "")}
+    shaped = context_budget.sample_rows(rows, drop=context_budget.audit_columns(settings), keep=named,
+                                        max_rows=ROWS_FOR_MODEL)
+    for item in out:
+        item["rows"] = shaped.get(item["alias"], [])
     return out
+
+
+def _output_names(result: dict[str, Any]) -> list[str]:
+    return [c["name"] for c in result.get("columns") or []]
 
 
 def _spec_from(proposal: dict[str, Any], base: dict[str, Any], skill: dict[str, Any], prompt: str) -> dict[str, Any]:
@@ -136,33 +149,43 @@ def draft_model(settings: Settings, llm: llm_mod.LLMSettings, domain: str, model
     status = llm_mod.status(llm)
     if not status["available"]:
         return fallback(f"AI draft unavailable: {status['reason']}")
-    context = _inputs_for_prompt(settings, domain, picked)
+    context = _inputs_for_prompt(settings, domain, picked, prompt)
     system = SYSTEM_PROMPT.format(layer=layer, skill_title=skill["title"], skill_body=skill["instructions"])
     user = (f"Model name: {model}\nLayer: {layer}\nWhat the engineer wants:\n{prompt.strip() or '(no prompt)'}\n\n"
-            f"Inputs:\n{json.dumps(context, indent=1, default=str)}")
+            f"Inputs:\n{context_budget.json_text(context)}")
+    known = {c["alias"]: [col["name"] for col in c["columns"]] for c in context}
     messages: list[dict[str, Any]] = [{"role": "user", "content": user}]
     problem = ""
-    for attempt in range(1, MAX_TRIES + 1):
-        info["tries"] = attempt
-        try:
-            reply = llm_mod.complete(llm, system, messages, max_tokens=8000)
-        except llm_mod.LLMUnavailable as exc:
-            return fallback(f"AI draft unavailable: {exc}")
-        try:
-            spec = _spec_from(extract_json(reply), base, skill, prompt)
-            result = modelling.preview(settings, domain, spec)
-            if not result["ok"]:
-                raise ValueError(result["error"] or "; ".join(f"{e['path']}: {e['message']}" for e in result["errors"]))
-            broken = [t for t in result["tests"] if t["status"] == "error"]
-            if broken:
-                raise ValueError("; ".join(f"rule {t['name']}: {t['message']}" for t in broken))
-        except (ValueError, KeyError, TypeError, ValidationError) as exc:
-            problem = str(exc)
-        else:
-            return {**info, "spec": spec, "drafter": "ai", "notice": None, "preview": result}
-        messages += [{"role": "assistant", "content": reply},
-                     {"role": "user", "content": f"That draft does not run: {problem}. Reply with the corrected JSON "
-                                                 "object only."}]
+    with ai_log.scope(feature="model_draft"):
+        for attempt in range(1, MAX_TRIES + 1):
+            info["tries"] = attempt
+            try:
+                reply = llm_mod.complete(llm, system, messages, max_tokens=8000)
+            except llm_mod.LLMUnavailable as exc:
+                return fallback(f"AI draft unavailable: {exc}")
+            try:
+                spec = _spec_from(extract_json(reply), base, skill, prompt)
+                # Grounding (D145): names first, so the agent hears which name is wrong, not only the engine's error.
+                wrong = grounding.sql_problems(spec["build"]["sql"], known, what="The SQL")
+                result = modelling.preview(settings, domain, spec)
+                if not result["ok"]:
+                    error = result["error"] or "; ".join(f"{e['path']}: {e['message']}" for e in result["errors"])
+                    raise ValueError(" ".join([*wrong, error]).strip())
+                wrong = grounding.model_problems(spec["key"], spec["tests"]["business"], _output_names(result))
+                if wrong:
+                    raise ValueError(" ".join(wrong))
+                broken = [t for t in result["tests"] if t["status"] == "error"]
+                if broken:
+                    raise ValueError("; ".join(f"rule {t['name']}: {t['message']}" for t in broken))
+            except (ValueError, KeyError, TypeError, ValidationError) as exc:
+                problem = str(exc)
+                ai_log.result("retried" if attempt < MAX_TRIES else "dropped", problem)
+            else:
+                ai_log.result("used")
+                return {**info, "spec": spec, "drafter": "ai", "notice": None, "preview": result}
+            messages += [{"role": "assistant", "content": reply},
+                         {"role": "user", "content": f"That draft does not run: {problem}. Reply with the corrected "
+                                                     "JSON object only."}]
     return fallback(f"The AI draft did not run after {MAX_TRIES} tries ({problem}).")
 
 
