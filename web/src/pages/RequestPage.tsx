@@ -44,6 +44,7 @@ import {
   type BuildChange,
   type ChangeRequest,
   type DeletePlan,
+  type RollbackPlan,
   type CheckResult,
   type CheckRun,
   type CheckSuggestion,
@@ -828,6 +829,105 @@ function readSide(): "open" | "closed" | null {
 const FIX_KIND: Record<"check" | "model", string> = { check: "Changes the check", model: "Changes the model" };
 
 /** Fix with agent: what is wrong and what the agent will do, in plain words; nothing changes until Do it. */
+/** Roll back a Live request: a new request puts back the version before it, and goes through Review again. */
+function RollbackDialog({ req, plan, onClose }: { req: ChangeRequest; plan: RollbackPlan; onClose: () => void }) {
+  const [why, setWhy] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  useEffect(() => {
+    const onKey = (e: globalThis.KeyboardEvent) => e.key === "Escape" && onClose();
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+  const start = async () => {
+    setBusy(true);
+    try {
+      const back = await requestsApi.rollback(req.domain, req.id, why.trim());
+      window.location.hash = href.request(req.domain, back.id);
+      onClose();
+    } catch (e) {
+      setError(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-label={`Roll back ${req.id}?`}>
+      <div className="absolute inset-0 bg-black/50" onClick={onClose} />
+      <div className="relative w-full max-w-lg space-y-4 rounded-xl border bg-background p-5 text-sm shadow-2xl">
+        <div className="flex items-center justify-between gap-3">
+          <div className="text-base font-semibold">Roll back {req.id}?</div>
+          <Button size="icon" variant="ghost" onClick={onClose} aria-label="Close">
+            <X />
+          </Button>
+        </div>
+        {plan.allowed ? (
+          <>
+            <ol className="list-decimal space-y-1 pl-5">
+              <li>
+                A new request puts back version {plan.to_version} of <Mono className="text-xs">{plan.model}</Mono>, exactly as it was. Nothing is
+                redrafted.
+              </li>
+              <li>It goes through Build, Verify and Review. Someone who did not start the roll back approves it.</li>
+              <li>Live publishes the old logic as a new version. The domain repo pull request goes through IRIS as usual.</li>
+              <li>{req.id} stays as it is, as the record.</li>
+            </ol>
+            <Textarea value={why} onChange={(e) => setWhy(e.target.value)} placeholder="Why roll back? For example: refund totals went wrong in the daily report" aria-label="Why roll back" rows={3} />
+            <ErrorState error={error} />
+            <div className="flex justify-end gap-2">
+              <Button variant="ghost" onClick={onClose}>
+                Cancel
+              </Button>
+              <Button disabled={busy || why.trim().length < 8} onClick={() => void start()}>
+                <Undo2 /> Start the roll back
+              </Button>
+            </div>
+          </>
+        ) : (
+          <>
+            <p>{plan.reason}</p>
+            <div className="flex justify-end">
+              <Button variant="ghost" onClick={onClose}>
+                Close
+              </Button>
+            </div>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** A roll back request says what it puts back; a rolled back request points to the request that undoes it. */
+function RollbackNotes({ req }: { req: ChangeRequest }) {
+  const rb = req.rollback;
+  return (
+    <>
+      {rb && (
+        <div aria-label="Roll back request">
+          <Callout tone="info" icon={<Undo2 />} title={`This request rolls back ${rb.of}: ${rb.model} goes from version ${rb.from_version ?? "?"} back to version ${rb.to_version}.`}>
+            Version {rb.to_version} is put back exactly as it was, so there is no intent, spec or plan to write. Check the build, then
+            someone who did not start the roll back reviews and approves it. Reason: “{rb.reason}”.{" "}
+            <a href={href.request(req.domain, rb.of)} className="underline underline-offset-2">
+              Open {rb.of}
+            </a>
+          </Callout>
+        </div>
+      )}
+      {req.rolled_back_by && (
+        <div aria-label="Rolled back">
+          <Callout tone="warn" icon={<Undo2 />} title={`${req.rolled_back_by} rolls back this request.`}>
+            This request stays as it was, as the record.{" "}
+            <a href={href.request(req.domain, req.rolled_back_by)} className="underline underline-offset-2">
+              Open {req.rolled_back_by}
+            </a>
+          </Callout>
+        </div>
+      )}
+    </>
+  );
+}
+
 /** Before a request goes: what is removed and what stays. A Live request is archived, never deleted. */
 function DeleteDialog({ plan, busy, onDelete, onArchive, onClose }: { plan: DeletePlan; busy: boolean; onDelete: (modelDraft: "keep" | "remove") => void; onArchive: () => void; onClose: () => void }) {
   const [draft, setDraft] = useState<"keep" | "remove">("keep");
@@ -1479,6 +1579,8 @@ function Timeline({ events }: { events: TimelineEvent[] }) {
 
 function StageActions({ req, run, busy }: { req: ChangeRequest; run: Run; busy: boolean }) {
   const d = req.domain;
+  const [rollback, setRollback] = useState<RollbackPlan | null>(null);
+  const [planError, setPlanError] = useState<unknown>(null);
   if (req.stage === "review" && req.viewer_is_author) return null; // the Review pending banner says why
   if (req.stage === "capture") {
     return (
@@ -1500,6 +1602,7 @@ function StageActions({ req, run, busy }: { req: ChangeRequest; run: Run; busy: 
     const live = req.live;
     const pr = live?.pull_request;
     return (
+      <>
       <Callout
         tone="good"
         icon={<Check />}
@@ -1524,6 +1627,18 @@ function StageActions({ req, run, busy }: { req: ChangeRequest; run: Run; busy: 
                 Open domain repo pull request
               </Button>
             )}
+            {!req.rolled_back_by && (
+              <Button
+                variant="outline"
+                disabled={busy}
+                onClick={() => {
+                  setPlanError(null);
+                  requestsApi.rollbackPlan(d, req.id).then(setRollback, setPlanError);
+                }}
+              >
+                <Undo2 /> Roll back
+              </Button>
+            )}
           </div>
         }
       >
@@ -1531,6 +1646,9 @@ function StageActions({ req, run, busy }: { req: ChangeRequest; run: Run; busy: 
         (design/changes/). Release to production goes through IRIS.
         {(live?.overrides?.length ?? 0) > 0 && <> Approved past {live!.overrides!.length} serious finding{live!.overrides!.length === 1 ? "" : "s"} ({live!.overrides!.join(", ")}); review.md records why.</>}
       </Callout>
+      {planError != null && <ErrorState error={planError} />}
+      {rollback && <RollbackDialog req={req} plan={rollback} onClose={() => setRollback(null)} />}
+      </>
     );
   }
   const missing = STAGE_FILE[req.stage];
@@ -1789,6 +1907,7 @@ export function RequestPage({ domain, id }: { domain: string; id: string }) {
       />
       {deleting && <DeleteDialog plan={deleting} busy={busy} onDelete={(m) => void remove(m)} onArchive={() => void archive()} onClose={() => setDeleting(null)} />}
       <StageBar req={req} />
+      <RollbackNotes req={req} />
       {pending && (
         <div aria-label="Review pending">
           <Callout tone="info" icon={<Lock />} title="Review pending">

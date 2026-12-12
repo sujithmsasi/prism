@@ -768,12 +768,22 @@ def _go_live(settings: Settings, req: dict[str, Any], who: str) -> None:
     model = req["build"]["model"]
     over = overrides(req)
     try:
+        previous = modelling.load_model(settings, req["domain"], model, prefer_draft=False)[0].spec_version
+    except catalog.NotFound:
+        previous = None  # a new model: nothing to go back to
+    try:
         modelling.publish_model(settings, req["domain"], model, via_request=req["id"])
     except modelling.ModelError as exc:
         raise RequestError(str(exc)) from exc
     versions = modelling.model_versions(settings, req["domain"], model)
     req["live"] = {"model": model, "by": who, "time": _now(), "version": versions[-1]["version"] if versions else None,
-                   "pull_request": None, "overrides": [o["id"] for o in over]}
+                   "pull_request": None, "overrides": [o["id"] for o in over], "previous_version": previous}
+    if req.get("rollback"):
+        original = _load(settings, req["domain"], req["rollback"]["of"])
+        original["rolled_back"] = {"by": req["id"], "time": _now(), "version": req["live"]["version"]}
+        _event(original, who, "person", "rolled_back", f"{req['id']} published version "
+               f"{req['rollback']['to_version']} again as version {req['live']['version']}")
+        _save(settings, original)
     _agent_says(req, f"Model {model} is published in PRISM. Open the domain repo pull request to send it, with this "
                      "request's files, towards production through IRIS.")
 
@@ -1344,11 +1354,133 @@ def delete_request(settings: Settings, domain: str, req_id: str, actor: str | No
         if draft:
             modelling.discard_draft(settings, domain, draft["model"])
         shutil.rmtree(_dir(settings, domain, req_id))
+        of = (req.get("rollback") or {}).get("of")
+        if of and _dir(settings, domain, of).exists():
+            original = _load(settings, domain, of)
+            if original.get("rolled_back_by") == req_id:
+                original.pop("rolled_back_by")
+                _event(original, who, "person", "rollback_deleted", f"{req_id} was deleted, so this request can be "
+                                                                    "rolled back again")
+                _save(settings, original)
     activity.record(settings, "request_deleted", who,
                     f"deleted {req_id} at {STAGE_TITLES[req['stage']]}"
                     + (f" and removed the model draft {draft['model']}" if draft else ""),
                     domain=domain, request=req_id)
     return {"id": req_id, "deleted": True, "model_draft_removed": bool(draft)}
+
+
+ROLLBACK_PLAN = """# Plan: roll back {model} to version {to}
+
+## Approach
+Restore the spec of version {to} exactly, as it was published. Nothing is redrafted by the agent.
+
+## Checks
+| Line | What we check | How | Check |
+|---|---|---|---|
+| A1 | No two rows share the key | test | key_unique |
+| A2 | Every row has a key | test | key_not_null |
+| A3 | The build report shows the logic going back to version {to} | person | Read What this build changed |
+"""
+
+
+def rollback_plan(settings: Settings, domain: str, req_id: str) -> dict[str, Any]:
+    """Whether a Live request can be rolled back, and to which version: the one before it was published."""
+    req = _load(settings, domain, req_id)
+    live = req.get("live") or {}
+    model, to = live.get("model"), live.get("previous_version")
+    out = {"id": req_id, "model": model, "from_version": live.get("version"), "to_version": to, "allowed": False,
+           "reason": None}
+    if req["stage"] != "live":
+        out["reason"] = "Only a Live request can be rolled back."
+    elif req.get("rolled_back_by"):
+        out["reason"] = f"{req['rolled_back_by']} already rolls this request back."
+    elif to is None:
+        out["reason"] = ("This request made a new model, so there is no earlier version. To take the model away, "
+                         "delete it on the Models page.")
+    elif modelling.model_version_spec(settings, domain, model, to) is None:
+        out["reason"] = (f"PRISM did not keep version {to} of {model}; it was published before versions were kept. "
+                         "Start a change request instead and describe the old logic.")
+    else:
+        try:
+            now = modelling.load_model(settings, domain, model, prefer_draft=False)[0].spec_version
+        except catalog.NotFound:
+            now = None
+        busy = open_request_for(settings, domain, model)
+        if now != live.get("version"):
+            out["reason"] = (f"{model} is now at version {now}, later than this request's version "
+                             f"{live.get('version')}. Roll back from the latest request instead.")
+        elif busy is not None:
+            out["reason"] = f"{busy['id']} is changing {model} now. Finish or delete it first."
+        else:
+            out["allowed"] = True
+    return out
+
+
+def rollback_request(settings: Settings, domain: str, req_id: str, reason: str, actor: str | None = None
+                     ) -> dict[str, Any]:
+    """Start a new request that puts back the spec this Live request replaced. It goes through Build, Verify and
+    Review like any request, and someone who did not start it approves it; the original request stays as it is."""
+    who = _actor(actor)
+    reason = (reason or "").strip()
+    if len(reason) < 8:
+        raise RequestError("Write why it is rolled back, in a few words.")
+    reason = _clean_text(reason, MAX_MESSAGE_CHARS, "The reason")
+    with _lock:
+        plan = rollback_plan(settings, domain, req_id)
+        if not plan["allowed"]:
+            raise RequestError(plan["reason"])
+        model, to, frm = plan["model"], plan["to_version"], plan["from_version"]
+        old = modelling.model_version_spec(settings, domain, model, to)
+        original = _load(settings, domain, req_id)
+        new_id = _next_id(settings, domain)
+        now = _now()
+        req: dict[str, Any] = {
+            "id": new_id, "domain": domain, "title": f"Roll back {model} to version {to}", "title_from": "agent",
+            "stage": "build", "created": now, "created_by": who, "model": model, "model_name": model,
+            "layer": old.layer, "layer_set": old.layer, "inputs": [i.ref for i in old.inputs], "messages": [],
+            "sources": [], "questions": [], "assumptions": [], "files": {}, "accepted": {}, "flags": [],
+            "timeline": [], "stage_entered": {s: now for s in ("capture", "intent_review", "spec", "plan", "build")},
+            "rollback": {"of": req_id, "model": model, "from_version": frm, "to_version": to, "reason": reason},
+        }
+        _event(req, who, "person", "created", f"roll back of {req_id}: {model} version {frm} back to {to}")
+        req["messages"].append({"id": 1, "role": "person", "author": who, "time": now, "text": reason})
+        files = {
+            "intent": (f"# Intent: roll back {model}\n\n## What and why\n{reason}\n\n## Outcome\n{model} works as "
+                       f"it did at version {to}, before {req_id} changed it.\n"),
+            "spec": (f"# Spec: roll back {model} to version {to}\n\nPut back the spec of version {to} exactly. "
+                     f"{req_id} published version {frm}; this request publishes the old logic as a new version.\n\n"
+                     "## Acceptance\n| Line | Given | When | Then |\n|---|---|---|---|\n"
+                     f"| A1 | {model} at version {to} | it runs | no two rows share the key |\n"
+                     f"| A2 | {model} at version {to} | it runs | every row has a key |\n"
+                     f"| A3 | the build report | a person reads it | the logic goes back to version {to} |\n"),
+            "plan": ROLLBACK_PLAN.format(model=model, to=to),
+        }
+        for name, text in files.items():
+            _write_file(settings, req, name, text, "agent", "agent", f"roll back of {req_id}")
+            req["accepted"][name] = {"by": who, "time": now, "version": 1, "self_accepted": True}
+        data = old.model_dump(exclude_none=True)
+        try:
+            modelling.save_model(settings, domain, data)
+        except (modelling.ModelError, ValueError) as exc:
+            raise RequestError(f"Version {to} could not be restored: {exc}") from exc
+        result = modelling.preview(settings, domain, data, limit=1)
+        build = {"ok": bool(result.get("ok")), "model": model, "drafter": None, "time": now, "ai_down": None,
+                 "changes": [], "error": None if result.get("ok") else (result.get("error") or "it does not build"),
+                 "notice": f"Version {to} of {model} is restored exactly. Nothing was redrafted.",
+                 "yaml": modelling.dump_model(modelling.load_model(settings, domain, model)[0])}
+        _attach_report(settings, req, build, _plan_checks(settings, req))
+        req["build"] = build
+        _write_file(settings, req, "build", request_delivery.build_markdown(settings, req, build), "agent", "agent",
+                    f"restored version {to}")
+        _agent_says(req, f"I put back version {to} of {model} as a draft. build.md shows what goes back. Mark the "
+                         "build ready to verify it. Someone who did not start this roll back approves it.", None, None)
+        _save(settings, req)
+        original["rolled_back_by"] = new_id
+        _event(original, who, "person", "rollback_started", f"{new_id} rolls {model} back to version {to}: {reason}")
+        _save(settings, original)
+    activity.record(settings, "request_created", who, f"Request {new_id}: roll back of {req_id}", domain=domain,
+                    request=new_id)
+    return get_request(settings, domain, new_id)
 
 
 def archive_request(settings: Settings, domain: str, req_id: str, actor: str | None = None) -> dict[str, Any]:

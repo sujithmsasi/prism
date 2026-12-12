@@ -279,6 +279,16 @@ export interface RequestOverride {
   reason: string;
 }
 
+/** Whether a Live request can be rolled back, and to which version (D147). */
+export interface RollbackPlan {
+  id: string;
+  model: string | null;
+  from_version: number | null;
+  to_version: number | null;
+  allowed: boolean;
+  reason: string | null;
+}
+
 export interface ChangeRequest {
   id: string;
   domain: string;
@@ -303,6 +313,10 @@ export interface ChangeRequest {
   verify?: VerifyRecord;
   review?: { drafter: string; summary: string; findings: { severity: string; text: string }[]; model: string };
   live?: LiveRecord;
+  /** This request puts back an earlier version of the model (D147). */
+  rollback?: { of: string; model: string; from_version: number | null; to_version: number; reason: string } | null;
+  /** The request that rolls this one back, once started. */
+  rolled_back_by?: string | null;
   /** Seconds spent in each stage so far. */
   durations?: Partial<Record<RequestStage, number>>;
   /** People who wrote the request or its files; none of them can approve it. */
@@ -362,6 +376,8 @@ export const requestsApi = {
   remove: (d: string, id: string, modelDraft: "keep" | "remove" = "keep") =>
     request<{ id: string; deleted: boolean }>(`${one(d, id)}?model_draft=${modelDraft}`, { method: "DELETE" }),
   deletePlan: (d: string, id: string) => request<DeletePlan>(`${one(d, id)}/delete-plan`),
+  rollbackPlan: (d: string, id: string) => request<RollbackPlan>(`${one(d, id)}/rollback-plan`),
+  rollback: (d: string, id: string, text: string) => request<ChangeRequest>(`${one(d, id)}/rollback`, post({ text })),
   archive: (d: string, id: string) => request<ChangeRequest>(`${one(d, id)}/archive`, post({})),
   message: (d: string, id: string, text: string) => request<ChangeRequest>(`${one(d, id)}/messages`, post({ text })),
   answer: (d: string, id: string, question: string, answer: string) =>
