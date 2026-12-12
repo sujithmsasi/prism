@@ -889,6 +889,18 @@ Not in this slice: per-feature off switches, the user and prompt version on each
 Revisit if: the organisation's Bedrock prices differ from list prices (set `llm.prices`), a check is too strict for a real model (the example rule can drop to logic columns only), or prompts grow past the model's minimum for the one-hour cache.
 - **Refused calls** (fix, 2026-12-12). When the provider refuses a call, the person sees the provider's own reason in plain words, not only the error number; no credit left on the account is named as such and remembered like a refused key. A 400 that names the cache marks or the effort setting is sent once more without that part, since some models and endpoints do not take them. The connection test allows 1,024 reply tokens, because current models always think first.
 
+## D146. A VS Code and Cursor extension for data engineers, as a thin front end on the same PRISM API
+Design in `docs/vscode-extension.md`; nothing is built yet.
+- One extension for VS Code and Cursor, kept in `editors/vscode/` with its own build and CI job. It is not part of `make verify`, so its work never holds up the app's.
+- It calls the PRISM server on `localhost` (or a shared URL later), and can start `python -m prism serve` with the repo's Python when none is running. It never reads the warehouse, DuckDB, Spark or the LLM itself.
+- Native only where the editor adds something: side bar tree (domain > source system > object, plus models, workflows, run groups, requests), spec checks and autocomplete, drafts as `prism:` files with the editor's diff, Run now, Query, Format SQL, hover on model SQL (lineage after D101), problems list, status bar. Requests, object tabs, onboarding, model designer, workflow and run group graphs, publish, settings and AI use open the server's own web pages in editor tabs with `embed=1`.
+- Spec checks use JSON schema through the Red Hat YAML extension first, with domain-wide rules checked by the server on save; a language server only if that proves too slow.
+- A spec change is always a PRISM draft (author, approve, publish, IRIS), never a saved repo file; repo `specs/` files get checks and a notice when PRISM has a newer version.
+- Sign-in: bearer token kept in the editor's secret storage (demo sign-in now, a local editor token for a server the extension starts, OIDC later). AI stays in the server, so Bedrock works unchanged and every call stays in the AI use log.
+- Shipped as a `.vsix` on a release first; a private marketplace or Open VSX registry later. Six slices, about six weeks.
+Why: engineers write specs and SQL in an editor and get no checks there until a spec reaches PRISM; a second copy of PRISM's pages or rules in the editor would drift from the web app, while the API and hash routes already let both share one server.
+Revisit if: the org laptop blocks side-loaded extensions or the YAML extension, checks through the server are too slow on Windows, other editors need the same checks (a language server), or engineers need git to be the approval path.
+
 ## Open
 - Where Spark runs: locally in-process (D64); Glue or EMR Serverless for AWS (D47). CLAUDE.md's engine line still names SDP; D63 and D64 chose our own runner on MERGE
 - LLM provider: config chooses (D29); `anthropic` with an API key, `bedrock` where only Bedrock is reachable
@@ -924,3 +936,4 @@ Revisit if: the organisation's Bedrock prices differ from list prices (set `llm.
 - Salesforce AppFlow (D112): whether AppFlow's own Salesforce app is allowed for connector profiles, who owns the landing bucket policy for `appflow.amazonaws.com`, weekly or daily keys flows for `query_all` objects, whether AppFlow run history also goes into the central control tables; LUMEN's `appflow` adapter is proposed for 0.4.0
 - Wide layout (D126): whether the page width choice moves to Settings with the other preferences once settings are per user
 - AI readiness (D140): the organisation's classification levels and tags (the default scheme stands until then), the directory group behind the admin role
+- VS Code and Cursor extension (D146): whether the org laptop allows `.vsix` installs, Cursor and the Red Hat YAML extension; which private marketplace; whether engineers may save straight to repo files; when single sign-on lets it use a shared server; the publisher id
