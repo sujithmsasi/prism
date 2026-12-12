@@ -40,7 +40,7 @@ NOT_PERSONAL = re.compile(r"(^|_)(merchant|company|account_holder_type|product|b
                           r"_(token|hash|masked|mask|last4|last_four|id|ref|reference)$")
 MASKED = re.compile(r"[*xX#\u2022]{3,}")
 HASHED = re.compile(r"^[0-9a-f]{32}$|^[0-9a-f]{40}$|^[0-9a-f]{64}$")
-SIMPLE_CHECK = re.compile(r"^\s*select\s+\*\s+from\s+output\s+where\s+(.+?)\s*;?\s*$", re.I | re.S)
+SIMPLE_CHECK = re.compile(r"^\s*select\s+\*\s+from\s+(?:output|\w+__new)\s+where\s+(.+?)\s*;?\s*$", re.I | re.S)
 MAX_REPORT_COLUMNS = 12
 ROW = re.compile(r"^\|\s*(A\d+)\s*\|(.*)\|\s*$")
 MAX_FAIL_ROWS = 1000
@@ -53,10 +53,10 @@ your plan. Rules:
 - The Checks table has one row per acceptance line of the spec, same numbers. How is one of: test (Check is one of \
 key_unique, key_not_null, row_counts, no_card_numbers, no_unmasked_personal_columns, or the name of a business rule the build will add), sql (Check is one SELECT \
 over the table named output, in backticks, that returns the rows breaking the line; no rows means it holds; \
-output columns only, no other tables, no files; write it as SELECT * FROM output WHERE <condition> when you can, \
-so the build turns it into a model rule that runs on every local run) or person (Check says what the person looks at).
-- Prefer test or sql; use person only when no query on the output can show it (a schedule, a comparison with \
-another system).
+output columns only, no files; write it as SELECT * FROM output WHERE <condition> when you can, so the build turns \
+it into a model rule that runs on every local run. For a change to a model that is live, the query may also read \
+<model>__published, the version live now, to compare old and new) or person (Check says what the person looks at).
+- Prefer test or sql; use person only when no query can show it (a schedule, a comparison with another system).
 
 Template:
 {template}
@@ -173,6 +173,8 @@ def draft_plan(settings: Settings, llm: llm_mod.LLMSettings, req: dict[str, Any]
     if status["available"]:
         try:
             system = PLAN_SYSTEM.format(template=request_agent.template("plan")["body"])
+            name = req.get("model") or req.get("model_name") or "model"
+            plan_tables = ["output", f"{name}__new"] + ([f"{name}__published"] if req.get("model") else [])
             user = (f"Accepted spec.md:\n{req['current'].get('spec', '')}\n\nModel: {req.get('model') or req.get('model_name')}"
                     f" ({req.get('layer')}), inputs: {', '.join(req.get('inputs') or [])}"
                     + (f"\n\nReviewer note for this redraft: {note}" if note else ""))
@@ -194,7 +196,7 @@ def draft_plan(settings: Settings, llm: llm_mod.LLMSettings, req: dict[str, Any]
                     # Grounding (D145): a check query reads the output only. Its columns are checked once the
                     # build has made the output.
                     wrong = [f"{c['id']}: {w}" for c in checks if c["how"] == "sql"
-                             for w in grounding.table_problems(c["check"].strip("` "), ["output"], "The check")]
+                             for w in grounding.table_problems(c["check"].strip("` "), plan_tables, "The check")]
                     if not wrong:
                         ai_log.result("used")
                         plan = request_agent.set_meta(plan, "Spec", request_agent.accepted_line(req, "spec"))
@@ -601,11 +603,14 @@ def _run_checks(output, tests: dict[str, dict[str, Any]], checks: list[dict[str,
                 ) -> list[dict[str, Any]]:
     by_cover = {line: t for t in tests.values() if t.get("kind") == "example" for line in t.get("covers") or []}
     columns = list(output.schema.names) if output is not None else []
+    names = _table_names(inputs or {})
     results = []
     for c in checks:
         r = _machine_result(output, tests, by_cover, c, inputs)
+        if r["status"] == "not_observed" and names:
+            r = _compare_columns(r, inputs or {}, names) or r
         if r["status"] == "not_observed":
-            r = {**r, "hint": check_hint(c, columns)}
+            r = {**r, "hint": check_hint(c, columns, names)}
         seen = confirmed.get(c["id"])
         if seen and r["status"] == "failed" and seen["result"] == "passed":
             # A person cannot pass a line the built model fails: the evidence would contradict the record.
@@ -1005,6 +1010,70 @@ def _build_output(settings: Settings, spec: ModelSpec) -> dict[str, Any]:
         return modelling._build(settings, eng, spec, params=params)
 
 
+def check_names(model: str) -> tuple[str, str]:
+    """What a check query calls the new build and the version live now. `output` stays a second name for the new
+    build, so checks written before keep working."""
+    return f"{model}__new", f"{model}__published"
+
+
+def show_sql(sql: str, model: str) -> str:
+    """A check query as a person reads it: the new build by its own name, not `output`. Both names run."""
+    return re.sub(r"(?<![\w.'\"])output(?![\w'\"])", check_names(model)[0], sql or "")
+
+
+def check_tables(settings: Settings, spec: ModelSpec, built: dict[str, Any]) -> dict[str, Any]:
+    """The tables a check query may read: the model's inputs by alias, the new build (<model>__new) and, for a model
+    that is live, the version live now (<model>__published), built here on the same inputs. All local, no AWS."""
+    new, live = check_names(spec.model)
+    tables = {**(built.get("input_tables") or {}), new: built["output"]}
+    try:
+        published, status = modelling.load_model(settings, spec.domain, spec.model, prefer_draft=False)
+        tables[live] = _build_output(settings, published)["output"]
+    except Exception:  # noqa: BLE001 - a new model has no live version; one that does not build is left out
+        pass
+    return tables
+
+
+def _table_names(tables: dict[str, Any]) -> tuple[str, str] | None:
+    new = next((t for t in tables if t.endswith("__new")), None)
+    return (new, new[:-5] + "__published") if new else None
+
+
+_SAME_COLUMNS = re.compile(r"\b(same column(s| names)?|column (names|order)|same order)\b", re.I)
+
+
+def _columns_query(new_cols: list[str], live_cols: list[str]) -> str:
+    """Rows only where the two tables differ: position, the new build's column and the live version's column."""
+    q = lambda v: "NULL" if v is None else "'" + v.replace("'", "''") + "'"  # noqa: E731
+    rows = [f"({i}, {q(new_cols[i - 1] if i <= len(new_cols) else None)}, "
+            f"{q(live_cols[i - 1] if i <= len(live_cols) else None)})"
+            for i in range(1, max(len(new_cols), len(live_cols)) + 1)]
+    return ("SELECT position, new_column, published_column FROM (VALUES " + ", ".join(rows)
+            + ") AS t(position, new_column, published_column) WHERE new_column IS DISTINCT FROM published_column")
+
+
+def _compare_columns(c: dict[str, Any], tables: dict[str, Any], names: tuple[str, str]) -> dict[str, Any] | None:
+    """A line about the same columns as before is a fact PRISM can see: compare the new build with the live version,
+    and say plainly what differs."""
+    new, live = names
+    if not _SAME_COLUMNS.search(c.get("text") or "") or live not in tables:
+        return None
+    now, before = list(tables[new].schema.names), list(tables[live].schema.names)
+    missing = [x for x in before if x not in now]
+    added = [x for x in now if x not in before]
+    moved = not missing and not added and now != before
+    rows = [{"position": i, "new_column": a, "published_column": b}
+            for i, (a, b) in enumerate(zip(now + [None] * (len(before) - len(now)),
+                                           before + [None] * (len(now) - len(before))), 1) if a != b]
+    parts = ([f"missing in this build: {', '.join(missing)}"] if missing else []) + \
+            ([f"new in this build: {', '.join(added)}"] if added else []) + \
+            (["same names, but in a different order"] if moved else [])
+    said = (f"PRISM compared the columns of {new} with {live}: "
+            + ("same names, same order" if not rows else "; ".join(parts)))
+    return {**c, "how": "sql", "check": f"Compare the columns of {new} with {live}, names and order", "auto": True,
+            "status": "failed" if rows else "passed", "failed_rows": len(rows), "samples": rows[:5], "message": said}
+
+
 def _run_sql(output, sql: str, inputs: dict[str, Any] | None = None) -> dict[str, Any]:
     """Run a check query: it returns the rows that break the line, so no rows is a pass. It reads `output` and,
     when given, the model's inputs by alias, with external access off."""
@@ -1043,7 +1112,10 @@ def verify(settings: Settings, req: dict[str, Any], checks: list[dict[str, Any]]
                 "time": _now(), "model": model}
     output = built["output"]
     tests = {t["name"]: t for t in built["tests"]}
-    results = _run_checks(output, tests, checks, confirmed, built.get("input_tables"))
+    results = _run_checks(output, tests, checks, confirmed, check_tables(settings, spec, built))
+    for r in results:
+        if r.get("how") == "sql":
+            r["check"] = show_sql(r["check"], spec.model)
     return {"ok": True, "error": None, "row_count": output.num_rows,
             "columns": [f.name for f in output.schema], "results": results, "time": _now(), "model": model,
             "spec_status": status, "tests": [{k: t[k] for k in ("name", "status", "message")} for t in built["tests"]]}
@@ -1092,9 +1164,16 @@ def _named_columns(text: str, columns: list[str]) -> list[str]:
     return by_noun or [c for c in columns if any(part in words and len(part) > 3 for part in c.lower().split("_"))]
 
 
-def check_hint(c: dict[str, Any], columns: list[str]) -> str:
+_OLD = re.compile(r"\b(old|before|earlier|previous|published|live now|current version)\b", re.I)
+
+
+def check_hint(c: dict[str, Any], columns: list[str], names: tuple[str, str] | None = None) -> str:
     """What a person looks at for a line no machine checks yet, in a sentence or two (rules, no LLM)."""
     text = c.get("text") or ""
+    if names and _OLD.search(text):
+        new, live = names
+        return (f"You can check this here in PRISM, no AWS needed. A check query can read {live} (the version live "
+                f"now) and {new} (this build). Press Suggest a check, or write a query and press Try it.")
     named = _named_columns(text, columns)
     col = f" ({', '.join(named[:3])})" if named else ""
     if _TIMING.search(text):
@@ -1114,10 +1193,12 @@ def check_hint(c: dict[str, Any], columns: list[str]) -> str:
             "Write what you looked at, then press It holds or It fails.")
 
 
-def _rule_query(c: dict[str, Any], output_cols: list[str], inputs: dict[str, list[str]], key: list[str]
-                ) -> str | None:
+def _rule_query(c: dict[str, Any], output_cols: list[str], inputs: dict[str, list[str]], key: list[str],
+                live_cols: list[str] | None = None) -> str | None:
     """A check query from the line's words, when the rules can see one. Returns rows that break the line."""
     text = c.get("text") or ""
+    if _SAME_COLUMNS.search(text) and live_cols is not None:
+        return _columns_query(output_cols, live_cols)
     named = _named_columns(text, output_cols)
     if _BLANK.search(text) and named:
         col = named[0]
@@ -1140,7 +1221,8 @@ def _rule_query(c: dict[str, Any], output_cols: list[str], inputs: dict[str, lis
 SUGGEST_SYSTEM = """You are the test agent inside PRISM, an AI-native data platform. A person must confirm an \
 acceptance line that no test covers yet. Help them: say in one or two sentences what to look at, and when the data \
 can show it, write one DuckDB SELECT that returns the rows that BREAK the line (no rows means it holds). The query may \
-read `output` (the model's output) and the model's inputs by alias; nothing else. Count comparisons go in one row \
+read the new build and, for a model that is live, the version live now, by the names given, and the model's inputs \
+by alias; nothing else. A comparison of old and new reads both. Everything runs inside PRISM. Count comparisons go in one row \
 with a WHERE that keeps the row only when the line breaks. When the line is about schedules, other systems or anything \
 the data cannot show, set query to null. Reply with one JSON object and nothing else:
 {"help": "<what to look at>", "query": "<SELECT ...>" or null, "why": "<one sentence: what the query shows>"}"""
@@ -1153,17 +1235,21 @@ def suggest_check(settings: Settings, llm: llm_mod.LLMSettings, req: dict[str, A
     model = (req.get("build") or {}).get("model") or req.get("model") or req.get("model_name")
     spec, _ = modelling.load_model(settings, req["domain"], model)
     built = _build_output(settings, spec)
-    output, tables = built["output"], built.get("input_tables") or {}
+    output, tables = built["output"], check_tables(settings, spec, built)
+    new, live = check_names(spec.model)
     out_cols = list(output.schema.names)
-    in_cols = {a: list(t.schema.names) for a, t in tables.items()}
-    help_text, query, why, drafter, notice = check_hint(line, out_cols), None, None, "rules", None
+    in_cols = {a: list(t.schema.names) for a, t in tables.items() if a not in (new, live)}
+    live_cols = list(tables[live].schema.names) if live in tables else None
+    help_text, query, why, drafter, notice = check_hint(line, out_cols, (new, live) if live_cols else None), None, None, "rules", None
     status = llm_mod.status(llm)
     if status["available"]:
-        user = (f"Model {spec.model}, key {', '.join(spec.key)}.\n\nOutput columns: {', '.join(out_cols)}\n\nInputs:\n"
-                + "\n".join(f"- {a}: {', '.join(cols)}" for a, cols in in_cols.items())
+        user = (f"Model {spec.model}, key {', '.join(spec.key)}.\n\nThe new build is {new}: {', '.join(out_cols)}\n"
+                + (f"The version live now is {live}: {', '.join(live_cols)}\n" if live_cols else
+                   "There is no live version yet.\n")
+                + "\nInputs:\n" + "\n".join(f"- {a}: {', '.join(cols)}" for a, cols in in_cols.items())
                 + f"\n\nModel SQL:\n{_sql_of(settings, spec)}\n\nAcceptance line {line['id']}: {line['text']}")
         messages: list[dict[str, Any]] = [{"role": "user", "content": user}]
-        known = {"output": out_cols, **in_cols}
+        known = {"output": out_cols, new: out_cols, **({live: live_cols} if live_cols else {}), **in_cols}
         try:
             with ai_log.scope(feature="suggest_check"):
                 for attempt in (1, 2):  # one correction when the query names something that is not there (D145)
@@ -1193,11 +1279,11 @@ def suggest_check(settings: Settings, llm: llm_mod.LLMSettings, req: dict[str, A
     else:
         notice = f"The AI agent is unavailable ({status['reason'].rstrip('.')}); this suggestion comes from the rules."
     if query is None and drafter == "rules":
-        query = _rule_query(line, out_cols, in_cols, list(spec.key))
+        query = _rule_query(line, out_cols, in_cols, list(spec.key), live_cols)
         why = why or ("Rows come back only when the line breaks." if query else None)
     result = _run_sql(output, query, tables) if query else None
     if result and result["status"] == "error" and drafter == "ai":
-        fallback = _rule_query(line, out_cols, in_cols, list(spec.key))
+        fallback = _rule_query(line, out_cols, in_cols, list(spec.key), live_cols)
         if fallback:
             query, result, why = fallback, _run_sql(output, fallback, tables), "Rows come back only when the line breaks."
             notice = "The agent's query did not run, so this one comes from the rules."
@@ -1205,9 +1291,12 @@ def suggest_check(settings: Settings, llm: llm_mod.LLMSettings, req: dict[str, A
     if result and result["status"] in ("passed", "failed"):
         verdict = "no rows break it" if result["status"] == "passed" else result["message"]
         note = f"Ran the suggested check on {output.num_rows} output rows: {verdict}."
+    query = show_sql(query, spec.model) if query else query
+    help_text = show_sql(help_text, spec.model).replace("`output`", f"`{new}`")
     return {"line": line["id"], "help": help_text, "query": query, "why": why, "drafter": drafter,
             "notice": notice, "result": result, "note": note,
-            "inputs": sorted(tables), "time": _now()}
+            "inputs": sorted(a for a in tables if a not in (new, live)), "new": new,
+            "published": live if live_cols else None, "time": _now()}
 
 
 def try_check(settings: Settings, req: dict[str, Any], sql: str) -> dict[str, Any]:
@@ -1215,7 +1304,7 @@ def try_check(settings: Settings, req: dict[str, Any], sql: str) -> dict[str, An
     model = (req.get("build") or {}).get("model") or req.get("model") or req.get("model_name")
     spec, _ = modelling.load_model(settings, req["domain"], model)
     built = _build_output(settings, spec)
-    return _run_sql(built["output"], sql, built.get("input_tables") or {})
+    return _run_sql(built["output"], sql, check_tables(settings, spec, built))
 
 
 # Review -----------------------------------------------------------------------------------------------

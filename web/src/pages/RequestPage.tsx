@@ -1204,8 +1204,14 @@ function SuggestedCheck({
       {suggestion.query || sql ? (
         <>
           <div className="text-muted-foreground">
-            {suggestion.why ?? "Rows come back only when the line breaks."} It reads <Mono className="text-[11px]">output</Mono>
-            {suggestion.inputs.length > 0 && <> and the inputs {suggestion.inputs.join(", ")}</>}.
+            {suggestion.why ?? "Rows come back only when the line breaks."} A query here can read{" "}
+            <Mono className="text-[11px]">{suggestion.new ?? "output"}</Mono> (this build)
+            {suggestion.published && (
+              <>
+                , <Mono className="text-[11px]">{suggestion.published}</Mono> (the version live now)
+              </>
+            )}
+            {suggestion.inputs.length > 0 && <> and the inputs {suggestion.inputs.join(", ")}</>}. It runs here in PRISM; you do not need AWS.
           </div>
           <Textarea value={sql} onChange={(e) => setSql(e.target.value)} rows={4} className="font-mono text-[11px]" aria-label={`Check query for ${r.id}`} />
           {result && (

@@ -815,7 +815,7 @@ def test_waiting_lines_carry_a_hint_and_a_suggested_check_runs_on_inputs_and_out
     r = cr._load(settings, D, req["id"])
     out = rd.suggest_check(settings, cr._llm(settings, None), r, BLANK_LINE)
     assert out["drafter"] == "rules" and "unavailable" in out["notice"]
-    assert "pan_token IS NULL" in out["query"] and "FROM output" in out["query"]
+    assert "pan_token IS NULL" in out["query"] and "FROM card_transaction__new" in out["query"]  # the new build by its own name
     assert out["result"]["status"] == "passed" and out["note"].startswith("Ran the suggested check")
     assert rd.check_hint(BLANK_LINE, ["pan_token"]).startswith("Count the rows with a blank value (pan_token)")
 

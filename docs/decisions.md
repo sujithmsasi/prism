@@ -928,6 +928,14 @@ Revisit if: roles are enforced from the sign-in (a product owner role exists), o
 Why: a reviewer sent eight changes to Build and the next round raised a column one of them had asked for, as a new high finding, with no word that the change was skipped; and each rebuild added warn-only checks, each a new flag, so the review did not converge.
 Revisit if: changes are recorded as structured edits the build can apply and test one by one, or reviewers want each new check as its own flag again.
 
+## D150. Verify reads the version live now, names the new build, and checks "same columns as before" itself
+- **Two names a check can read.** In Verify, Suggest a check and Try it, a check query can read `<model>__new` (this build) and, for a model that is live, `<model>__published` (the version live now, built here from its spec on the same inputs), besides the inputs by alias. All of it runs in PRISM on the local engine; nothing needs AWS. `output` stays a second name for the new build, so earlier checks still run, and a shown check written as `SELECT * FROM <model>__new WHERE ...` still becomes a model rule.
+- **Shown by name.** Check queries are shown with `<model>__new` in place of `output`, and the suggestion card says which tables a query can read.
+- **Same columns as before.** A line about the same column names or order is checked by PRISM: it compares the new build's columns with the live version's and says what is missing, new or moved. No person is asked.
+- **Help says where.** A line about old and new values points the person to a query here, with the two table names, not to another system.
+Why: a line comparing old and new was left to a person because a check could read only the output and the inputs, so the person had to guess whether to look in AWS or in PRISM; and check queries said `FROM output`, which names no real table.
+Revisit if: the live version should be read from the real table in the lake instead of being rebuilt, or a check needs older versions than the one live now.
+
 ## Open
 - Where Spark runs: locally in-process (D64); Glue or EMR Serverless for AWS (D47). CLAUDE.md's engine line still names SDP; D63 and D64 chose our own runner on MERGE
 - LLM provider: config chooses (D29); `anthropic` with an API key, `bedrock` where only Bedrock is reachable
