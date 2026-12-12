@@ -387,6 +387,45 @@ def _verify_turn(settings: Settings, req: dict[str, Any], actor: str = "agent", 
                       f"fail, {counts['not_observed']} wait for a person.") if result["ok"] else result["error"])
 
 
+def _names(text: str) -> set[str]:
+    return set(request_delivery._NAME.findall(text or ""))
+
+
+def _later_round(findings: list[dict[str, Any]], last_flags: list[dict[str, Any]],
+                 changes: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """A later review round looks at what the last round asked for. A finding about a change asked last time says
+    so, with what the build did with it (Made, Not made and why). Checks the agent added in this build are one
+    point, not one flag each: they only warn, and the reviewer decides them together."""
+    asked = [(f["id"], _names(f["change"])) for f in last_flags if f.get("change")]
+    seen = {f.get("key") for f in last_flags if f.get("key")}
+    out, added = [], []
+    for f in findings:
+        if f.get("agent_rule") and f.get("key") not in seen:
+            added.append(f)
+            continue
+        names = _names(f"{f.get('text', '')} {f.get('suggestion') or ''}")
+        hit = next((fid for fid, wanted in asked if wanted & names), None)
+        if hit:
+            wanted = dict(asked)[hit]
+            done = next((c for c in changes if _names(c.get("change") or "") & wanted), None)
+            f = {**f, "asked_before": hit}
+            if done:
+                f["asked_result"] = (f"{request_delivery.CHANGE_RESULT.get(done['done'], done['done'])}: "
+                                     f"{done.get('how') or ''}").strip().rstrip(":")
+        out.append(f)
+    if added:
+        names = [f["rule"] for f in added]
+        said = "; ".join(f"{f['rule']}" + (f" ({f['description']})" if f.get("description") else "") for f in added)
+        n = len(added)
+        out.append({"severity": "medium", "key": "rule:added:" + ",".join(sorted(names)), "rules": names,
+                    "model": added[0].get("model"),
+                    "text": f"In this build the agent added {n} new check{'' if n == 1 else 's'} that only "
+                            f"warn{'s' if n == 1 else ''}: {said}. {'It is' if n == 1 else 'They are'} not in your "
+                            "request. Keep them as warnings, or ask to make them stop the run.",
+                    "suggestion": f"Make these checks stop the run: {', '.join(names)}."})
+    return out
+
+
 def _review_turn(settings: Settings, req: dict[str, Any], llm: llm_mod.LLMSettings | None) -> None:
     _with_current(settings, req)
     with _ai_scope(req):
@@ -394,9 +433,13 @@ def _review_turn(settings: Settings, req: dict[str, Any], llm: llm_mod.LLMSettin
     req["review"] = {k: review[k] for k in ("drafter", "summary", "findings", "model")}
     rounds = req.get("review_rounds") or []
     before = {_flag_key(f) for f in (rounds[-1].get("flags") or [])} if rounds else set()
+    found = [f for f in review["findings"] if f["severity"] in ("high", "medium")]
+    if rounds:
+        found = _later_round(found, rounds[-1].get("flags") or [], (req.get("build") or {}).get("changes") or [])
     _set_flags(req, "review", [{"kind": "review_finding", "severity": f["severity"], "text": f["text"],
-                                **{k: f[k] for k in ("rule", "model", "suggestion", "key") if f.get(k)}}
-                               for f in review["findings"] if f["severity"] in ("high", "medium")])
+                                **{k: f[k] for k in ("rule", "rules", "model", "suggestion", "key", "asked_before",
+                                                     "asked_result") if f.get(k)}}
+                               for f in found])
     if rounds:  # a later round: mark what was not raised last time
         for f in _stage_flags(req, "review"):
             f["new"] = _flag_key(f) not in before

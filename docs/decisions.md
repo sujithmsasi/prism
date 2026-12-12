@@ -920,6 +920,14 @@ Revisit if: a rebuild is too slow or too costly for a large model (add snapshot 
 Why: the starter could decide the spec flags and accept their own spec, so the ask was never read by a second person before the build; and each "Ask for a change" at Spec started its own redraft while Review queued changes, so the two stages behaved differently for the same button.
 Revisit if: roles are enforced from the sign-in (a product owner role exists), or a team allows the starter to accept small changes on its own.
 
+## D149. A later review round checks the asked changes and groups checks the agent added
+- **A change is checked against the model.** After a rebuild, each change the agent calls made (or already in place) that names a column in backticks is looked for in the new SQL and output. If the name is nowhere, the change is recorded as Not made, with the name (`request_delivery.check_changes`). Removals and table names are not looked for.
+- **Back in review says what the build did.** The note explains that every change is reviewed again before it goes live, and lists the changes the build did not make (or is not sure about), with the reason.
+- **A finding links to the change asked last round.** When a finding names a column a change of the last round asked for, it shows "You asked for this in the last round (F14)" and what the build said about it.
+- **Checks the agent added are one point.** In a later round, warn-only checks the agent added in this build, which the last round did not have, become one flag listing them all, with one choice: keep them as warnings or make them stop the run. The rebuild prompt also tells the agent to keep the checks it has and add one only when a change asks for it.
+Why: a reviewer sent eight changes to Build and the next round raised a column one of them had asked for, as a new high finding, with no word that the change was skipped; and each rebuild added warn-only checks, each a new flag, so the review did not converge.
+Revisit if: changes are recorded as structured edits the build can apply and test one by one, or reviewers want each new check as its own flag again.
+
 ## Open
 - Where Spark runs: locally in-process (D64); Glue or EMR Serverless for AWS (D47). CLAUDE.md's engine line still names SDP; D63 and D64 chose our own runner on MERGE
 - LLM provider: config chooses (D29); `anthropic` with an API key, `bedrock` where only Bedrock is reachable
