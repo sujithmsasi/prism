@@ -1387,6 +1387,14 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
     def request_delete_plan(domain: str, req_id: str) -> dict[str, Any]:
         return request_call(change_requests.delete_plan, settings, domain, req_id)
 
+    @app.get("/api/domains/{domain}/requests/{req_id}/rollback-plan")
+    def request_rollback_plan(domain: str, req_id: str) -> dict[str, Any]:
+        return request_call(change_requests.rollback_plan, settings, domain, req_id)
+
+    @app.post("/api/domains/{domain}/requests/{req_id}/rollback")
+    def request_rollback(domain: str, req_id: str, req: RequestText) -> dict[str, Any]:
+        return request_call(change_requests.rollback_request, settings, domain, req_id, req.text, actor=actor())
+
     @app.post("/api/domains/{domain}/requests/{req_id}/archive")
     def request_archive(domain: str, req_id: str) -> dict[str, Any]:
         return request_call(change_requests.archive_request, settings, domain, req_id, actor=actor())

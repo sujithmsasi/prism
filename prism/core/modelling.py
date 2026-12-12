@@ -116,7 +116,7 @@ def _paths(settings: Settings, domain: str, model: str) -> dict[str, Path]:
     local = _local_dir(settings, domain, model)
     return {"draft": local / "draft.yaml", "published": local / "published.yaml",
             "baseline": _baseline_dir(settings, domain) / f"{model}.yaml", "runs": local / "runs.jsonl",
-            "versions": local / "versions.jsonl"}
+            "versions": local / "versions.jsonl", "specs": local / "versions"}
 
 
 def model_names(settings: Settings, domain: str) -> list[str]:
@@ -316,8 +316,13 @@ def publish_model(settings: Settings, domain: str, model: str, via_request: str 
     previous = next((_read(p[s]) for s in ("published", "baseline") if p[s].exists()), None)
     # Each publish is a new version (D129): the domain repository's branch, the job config and "behind" use it.
     version = previous.spec_version + 1 if previous is not None else spec.spec_version
-    p["published"].write_text(dump_model(spec.model_copy(update={"columns": columns, "spec_version": version})),
-                              encoding="utf-8")
+    # Every published spec is kept by version, so a Live request can be rolled back exactly (D147).
+    p["specs"].mkdir(parents=True, exist_ok=True)
+    if previous is not None and not (p["specs"] / f"{previous.spec_version}.yaml").exists():
+        (p["specs"] / f"{previous.spec_version}.yaml").write_text(dump_model(previous), encoding="utf-8")
+    text = dump_model(spec.model_copy(update={"columns": columns, "spec_version": version}))
+    p["published"].write_text(text, encoding="utf-8")
+    (p["specs"] / f"{version}.yaml").write_text(text, encoding="utf-8")
     p["draft"].unlink()
     with p["versions"].open("a", encoding="utf-8") as fh:
         fh.write(json.dumps({"version": version, "published_by": lifecycle.approver_name(),
@@ -331,6 +336,12 @@ def model_versions(settings: Settings, domain: str, model: str) -> list[dict[str
     if not path.exists():
         return []
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+
+def model_version_spec(settings: Settings, domain: str, model: str, version: int) -> ModelSpec | None:
+    """The spec as it was published at this version, if PRISM kept it (D147)."""
+    path = _paths(settings, domain, model)["specs"] / f"{int(version)}.yaml"
+    return _read(path) if path.exists() else None
 
 
 def discard_draft(settings: Settings, domain: str, model: str) -> dict[str, Any] | None:
