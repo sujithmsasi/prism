@@ -104,6 +104,11 @@ export interface RequestFlag {
   sent?: boolean;
   /** A later review round raised this point for the first time. */
   new?: boolean;
+  /** The flag of the last review round whose asked change this finding is about, and what the build did with it. */
+  asked_before?: string | null;
+  asked_result?: string | null;
+  /** Checks the agent added in this build, decided together as one point. */
+  rules?: string[];
 }
 
 /** A review round that ended with changes sent to Build; the next Review is round + 1. */

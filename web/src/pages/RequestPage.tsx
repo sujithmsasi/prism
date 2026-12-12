@@ -481,14 +481,16 @@ const needsReason = (f: RequestFlag) => f.severity === "high" && (f.kind === "re
 
 /** Flags: what the agent or the rules could not decide alone. Each blocks acceptance until a person decides. */
 /** Why the request is in Review again: the last round's changes, and what carries over. */
-function BackInReview({ rounds }: { rounds: ReviewRound[] }) {
+function BackInReview({ rounds, made }: { rounds: ReviewRound[]; made?: BuildChange[] }) {
   const last = rounds[rounds.length - 1];
   const n = last.changes.length;
+  const missed = (made ?? []).filter((c) => c.done === "no" || c.done === "unknown");
   return (
     <div className="space-y-2 rounded-md border border-primary/25 bg-info-soft p-3 text-sm" aria-label="Back in review">
       <div className="font-medium">
         Back in review, round {last.round + 1}. In round {last.round}, {last.by} sent {n} {n === 1 ? "change" : "changes"} to Build
-        {last.time ? ` (${formatTime(last.time)})` : ""}. The model changed, so it is checked again.
+        {last.time ? ` (${formatTime(last.time)})` : ""}. The model changed, so it is checked again. This is expected: every
+        change is reviewed before it goes live.
       </div>
       {n > 0 && (
         <ul className="list-disc space-y-0.5 pl-5 text-muted-foreground">
@@ -496,6 +498,27 @@ function BackInReview({ rounds }: { rounds: ReviewRound[] }) {
             <li key={i}>{c}</li>
           ))}
         </ul>
+      )}
+      {(made?.length ?? 0) > 0 && (
+        <div aria-label="What the build did">
+          {missed.length === 0 ? (
+            <span>The build says every change was made. The points below are about the new model.</span>
+          ) : (
+            <>
+              <span className="font-medium text-danger">
+                {missed.length} of {made!.length} {made!.length === 1 ? "change was" : "changes were"} not made or not sure:
+              </span>
+              <ul className="list-disc space-y-0.5 pl-5">
+                {missed.map((c, i) => (
+                  <li key={i}>
+                    {c.change} <Badge tone={CHANGE_RESULT[c.done].tone}>{CHANGE_RESULT[c.done].label}</Badge>{" "}
+                    <span className="text-muted-foreground">{c.how}</span>
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+        </div>
       )}
       <div className="text-muted-foreground">
         Decisions from the last round are kept where the point did not change. Points raised for the first time are marked{" "}
@@ -556,7 +579,7 @@ function FlagList({ req, run, busy, locked = false }: { req: ChangeRequest; run:
         </CardTitle>
       </CardHeader>
       <CardContent className="space-y-2">
-        {stage === "review" && (req.review_rounds?.length ?? 0) > 0 && <BackInReview rounds={req.review_rounds!} />}
+        {stage === "review" && (req.review_rounds?.length ?? 0) > 0 && <BackInReview rounds={req.review_rounds!} made={req.build?.changes} />}
         {locked ? (
           <p className="text-sm text-muted-foreground">
             {stage === "review" ? "The reviewer decides these flags." : "Another person decides these flags."} You can read them here.
@@ -612,6 +635,12 @@ function FlagList({ req, run, busy, locked = false }: { req: ChangeRequest; run:
               </span>
               <Mono className="text-xs text-muted-foreground">{f.id}</Mono>
             </div>
+            {f.asked_before && (
+              <div className="rounded border border-warning/30 bg-warning-soft px-2 py-1 text-xs" aria-label={`${f.id} asked before`}>
+                You asked for this in the last round ({f.asked_before}).
+                {f.asked_result ? ` The build says: ${f.asked_result}` : " The build did not say what it did with it."}
+              </div>
+            )}
             {locked ? (
               f.resolved_by && (
                 <div className="text-xs text-muted-foreground">

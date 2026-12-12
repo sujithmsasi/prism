@@ -465,6 +465,30 @@ describe("RequestPage", () => {
     expect(screen.getByLabelText("Flag F9").textContent).not.toContain("new");
   });
 
+  it("in a later review, says which asked changes the build did not make and links the finding to the change", async () => {
+    const asked = { id: "F14", kind: "review_finding", stage: "review" as const, severity: "high" as const, text: "has_bcmc_iban_bic is missing.", resolved_by: "steward", resolution: "Change: Add `has_bcmc_iban_bic`", resolved_time: "x", change: "Add `has_bcmc_iban_bic`" };
+    const base = later("review");
+    mockFetch({
+      "GET /api/domains/fin/requests/REQ-1": later("review", {
+        build: { ...base.build!, changes: [
+          { change: "Add `has_bcmc_iban_bic`", done: "no", how: "The agent said it made this, but `has_bcmc_iban_bic` is not in the new model." },
+          { change: "Keep one row per pan_id", done: "yes", how: "Changed the window." },
+        ] },
+        flags: [
+          { id: "F30", kind: "review_finding", stage: "review" as const, severity: "high" as const, text: "The SQL does not produce has_bcmc_iban_bic.", resolved_by: null, resolution: null, resolved_time: null, new: true, asked_before: "F14", asked_result: "Not made: The agent said it made this, but `has_bcmc_iban_bic` is not in the new model." },
+          { id: "F31", kind: "review_finding", stage: "review" as const, severity: "medium" as const, text: "In this build the agent added 2 new checks that only warn: a; b.", resolved_by: null, resolution: null, resolved_time: null, new: true, rules: ["a", "b"] },
+        ],
+        review_rounds: [{ round: 1, time: "2026-12-12T07:00:00+00:00", by: "steward", changes: ["F14: Add `has_bcmc_iban_bic`", "F16: Keep one row per pan_id"], flags: [asked] }],
+      }),
+    });
+    wrap(<RequestPage domain="fin" id="REQ-1" />);
+    const box = await screen.findByLabelText("Back in review");
+    expect(box.textContent).toContain("every change is reviewed before it goes live");
+    expect(screen.getByLabelText("What the build did").textContent).toContain("1 of 2 changes were not made or not sure");
+    expect(screen.getByLabelText("F30 asked before").textContent).toContain("You asked for this in the last round (F14). The build says: Not made");
+    expect(screen.getByLabelText("Flag F31").textContent).toContain("2 new checks");
+  });
+
   it("asks before deleting, says what goes and can remove the model draft too", async () => {
     const fetchMock = mockFetch({
       "GET /api/domains/fin/requests/REQ-1": later("verify"),

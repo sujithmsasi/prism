@@ -230,8 +230,32 @@ def _prompt(req: dict[str, Any], current: ModelSpec | None, note: str | None,
                   model_sql(earlier)]
     if note:
         parts += ["", "Changes to make. Fix this in the new draft, and say in \"changes\" what you did with each "
-                      f"one: {note}"]
+                      f"one: {note}",
+                  "Keep the checks (business rules) the model already has. Do not add new checks unless a change "
+                  "asks for one: each new check is one more point the reviewer must decide."]
     return "\n".join(parts)
+
+
+_NAME = re.compile(r"`([a-z_][a-z0-9_]*)`")
+_REMOVAL = re.compile(r"\b(remove|removes|removed|drop|drops|delete|leave out|take out|without|no longer|stop)\b", re.I)
+
+
+def check_changes(changes: list[dict[str, Any]], sql: str, columns: list[str], tables: set[str]
+                  ) -> list[dict[str, Any]]:
+    """The agent's word on each change, checked against the model it saved: a change it calls made (or already in
+    place) that names a column in backticks which is nowhere in the new SQL or output is Not made, with the name.
+    Removals are not looked for, and table names are skipped."""
+    text = f"{sql}\n{' '.join(columns)}".lower()
+    out = []
+    for c in changes:
+        names = [n for n in dict.fromkeys(_NAME.findall(c.get("change") or "")) if n not in tables]
+        if c.get("done") in ("yes", "already") and names and not _REMOVAL.search(c.get("change") or ""):
+            gone = [n for n in names if not re.search(rf"\b{re.escape(n)}\b", text)]
+            if gone:
+                c = {**c, "done": "no", "how": "The agent said it made this, but "
+                     + ", ".join(f"`{n}`" for n in gone) + " is not in the new model."}
+        out.append(c)
+    return out
 
 
 def unique_name(settings: Settings, domain: str, name: str) -> str:
@@ -371,6 +395,11 @@ def build_model(settings: Settings, llm: llm_mod.LLMSettings, req: dict[str, Any
         return {"ok": False, "model": name, "drafter": out["drafter"], "notice": notice, "time": _now(),
                 "error": f"The draft could not be saved: {exc}"}
     preview = out["preview"]
+    if changes:
+        saved = modelling.load_model(settings, domain, name)[0]
+        tables = {i.ref for i in saved.inputs} | {i.alias for i in saved.inputs if i.alias}
+        changes = check_changes(changes, model_sql(saved) if saved.build.mode != "steps" else "",
+                                [c["name"] for c in preview.get("columns") or []], tables)
     notice = " ".join(x for x in (notice, _rule_names_notice(req, spec, preview)) if x) or None
     return {"ok": bool(preview.get("ok")), "model": name, "drafter": out["drafter"], "notice": notice, "ai_down": ai_down,
             "changes": changes,
@@ -1212,6 +1241,8 @@ def review_findings(settings: Settings, llm: llm_mod.LLMSettings, req: dict[str,
     for rule in spec.tests.business:
         if rule.status == "to_confirm":
             findings.append({"severity": "medium", "rule": rule.name, "model": model, "key": f"rule:{rule.name}",
+                             "agent_rule": not rule.name.startswith(prefix),
+                             "description": (rule.description or "").strip().rstrip("."),
                              "text": _warn_only_text(rule, rule.name.startswith(prefix)),
                              "suggestion": f"Make the check {rule.name} stop the run, so a row that breaks it is "
                                            "never published."})
