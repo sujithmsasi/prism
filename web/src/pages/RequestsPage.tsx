@@ -143,6 +143,11 @@ function RequestRow({ domain, r }: { domain: string; r: RequestListItem }) {
         <a href={href.request(domain, r.id)} className="font-mono text-xs" onClick={(e) => e.stopPropagation()}>
           {r.id}
         </a>
+        {r.archived && (
+          <Badge tone="muted" className="ml-1">
+            archived
+          </Badge>
+        )}
       </TableCell>
       <TableCell className="max-w-md">
         <div className="truncate font-medium">{r.title}</div>
@@ -168,6 +173,9 @@ function RequestRow({ domain, r }: { domain: string; r: RequestListItem }) {
 /** A domain's requests and the box that starts one (D134). */
 export function RequestsPage({ domain, model = null, story = null }: { domain: string; model?: string | null; story?: string | null }) {
   const list = useQuery({ queryKey: ["requests", domain, model], queryFn: () => requestsApi.list(domain, model) });
+  const [showArchived, setShowArchived] = useState(false);
+  const archived = list.data?.filter((r) => r.archived).length ?? 0;
+  const rows = list.data?.filter((r) => showArchived || !r.archived);
   return (
     <div className="space-y-6">
       <PageHeader
@@ -205,8 +213,15 @@ export function RequestsPage({ domain, model = null, story = null }: { domain: s
                 <TableHead>Updated</TableHead>
               </TableRow>
             </TableHeader>
-            <TableBody>{list.data?.map((r) => <RequestRow key={r.id} domain={domain} r={r} />)}</TableBody>
+            <TableBody>{rows?.map((r) => <RequestRow key={r.id} domain={domain} r={r} />)}</TableBody>
           </Table>
+          {archived > 0 && (
+            <div className="border-t p-2 text-xs">
+              <Button size="sm" variant="ghost" onClick={() => setShowArchived(!showArchived)}>
+                {showArchived ? "Hide archived requests" : `Show ${archived} archived ${archived === 1 ? "request" : "requests"}`}
+              </Button>
+            </div>
+          )}
         </Card>
       )}
       {!model && (

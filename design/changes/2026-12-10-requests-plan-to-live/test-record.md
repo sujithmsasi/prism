@@ -76,6 +76,7 @@ REQ-1 had been accepted at Spec before this slice, so it sat at Plan with no pla
 | A46 | PASS (tests) | pytest: the rebuild prompt carries the earlier draft SQL, the build record and build.md carry the change results, without AI every change is Not made; Vitest for the list and the sent to Build mark. A real AI rebuild was not observed (no AI here): NOT OBSERVED in the running app |
 | A47 | PASS | Running app (walk 13): REQ-9 written by Data engineer, signed in as engineer: Review pending note, flags read only, no Approve button (screenshots 51, 52); pytest for the server refusals and viewer_is_author on the API; Vitest for the locked page |
 | A48 | PASS | Running app (walk 13): REQ-10 round 2 showed the back-in-review note with the one change, two decisions kept from round 1, the unmade change open again (screenshot 53); pytest for rounds, carried decisions, new marks, numbering, yes/no columns and kept rules; Vitest for the note and marks. A real AI rebuild was not observed |
+| A49 | PASS | Running app (walk 13): Delete on REQ-10 (Review) showed what goes, what stays and the model draft choice; Cancel kept it (screenshot 54); pytest for the plan, Live refusal, archive, draft keep/remove and activity lines; Vitest for the box, draft choice and Archive. Archive in the running app not observed |
 
 Open domain repo pull request was pressed on the live request and refused plainly because the domain links no repository; opening a real pull request was NOT OBSERVED. A real LLM drafting the plan, the model or the review was NOT OBSERVED.
 

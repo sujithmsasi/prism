@@ -22,6 +22,19 @@ export interface RequestListItem {
   jira: string | null;
   /** Set once the request went live: the model version it published. */
   live?: { model: string; version: number | null; by: string; time: string } | null;
+  /** Hidden from the list; every file is kept. */
+  archived?: boolean;
+}
+
+/** What deleting a request removes and keeps, for the confirm box. A Live request is archived instead. */
+export interface DeletePlan {
+  id: string;
+  stage: RequestStage;
+  allowed: boolean;
+  reason: string | null;
+  model_draft: { model: string; new: boolean } | null;
+  removes: string[];
+  keeps: string[];
 }
 
 export interface RequestMessage {
@@ -346,7 +359,10 @@ export const requestsApi = {
   create: (d: string, body: { text: string; model?: string | null; story?: string | null; layer?: string | null }) =>
     request<ChangeRequest>(base(d), post(body)),
   get: (d: string, id: string) => request<ChangeRequest>(one(d, id)),
-  remove: (d: string, id: string) => request<{ id: string; deleted: boolean }>(one(d, id), { method: "DELETE" }),
+  remove: (d: string, id: string, modelDraft: "keep" | "remove" = "keep") =>
+    request<{ id: string; deleted: boolean }>(`${one(d, id)}?model_draft=${modelDraft}`, { method: "DELETE" }),
+  deletePlan: (d: string, id: string) => request<DeletePlan>(`${one(d, id)}/delete-plan`),
+  archive: (d: string, id: string) => request<ChangeRequest>(`${one(d, id)}/archive`, post({})),
   message: (d: string, id: string, text: string) => request<ChangeRequest>(`${one(d, id)}/messages`, post({ text })),
   answer: (d: string, id: string, question: string, answer: string) =>
     request<ChangeRequest>(`${one(d, id)}/questions/${encodeURIComponent(question)}`, post({ answer })),

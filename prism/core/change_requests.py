@@ -471,6 +471,7 @@ def list_requests(settings: Settings, domain: str, model: str | None = None) -> 
             "open_flags": sum(1 for f in req["flags"] if not f.get("resolved_by")),
             "jira": next((s["ref"] for s in req["sources"] if s["kind"] == "jira"), None),
             "live": {k: req["live"].get(k) for k in ("model", "version", "by", "time")} if req.get("live") else None,
+            "archived": bool(req.get("archived")),
         })
     out.sort(key=lambda r: int(r["id"].split("-")[1]), reverse=True)
     return out
@@ -1297,11 +1298,69 @@ def build_new_model(settings: Settings, domain: str, req_id: str, actor: str | N
     return get_request(settings, domain, req_id)
 
 
-def delete_request(settings: Settings, domain: str, req_id: str) -> dict[str, Any]:
+def _model_draft(settings: Settings, req: dict[str, Any]) -> dict[str, Any] | None:
+    """The model draft this request built, if it is still an unpublished draft."""
+    model = req.get("built_model") or ((req.get("build") or {}).get("model") if req.get("build") else None)
+    if not model:
+        return None
+    try:
+        _, status = modelling.load_model(settings, req["domain"], model)
+    except Exception:  # noqa: BLE001 - nothing left to keep or remove
+        return None
+    return {"model": model, "new": not req.get("model")} if status == "draft" else None
+
+
+def delete_plan(settings: Settings, domain: str, req_id: str) -> dict[str, Any]:
+    """What deleting a request removes and keeps, said plainly, for the confirm box. A Live request is the record
+    of what was published, so it is archived instead of deleted."""
+    req = _load(settings, domain, req_id)
+    if req["stage"] == "live":
+        return {"id": req_id, "stage": "live", "allowed": False, "model_draft": None, "removes": [], "keeps": [],
+                "reason": f"{req_id} is live. Its files are the record of what was published, so it cannot be "
+                          "deleted. Archive it to hide it from the list. The files stay."}
+    files = [f"{name}.md" for name in FILES if req["files"].get(name)]
+    removes = [f"The request {req_id}, its conversation and its timeline.",
+               f"Its files: {', '.join(files)}." if files else "It has no files yet."]
+    draft = _model_draft(settings, req)
+    keeps = ["Published models and anything already in a domain repo.",
+             "A line in the Activity log that says who deleted it."]
+    if draft:
+        keeps.insert(0, f"The model draft {draft['model']}, unless you choose to remove it.")
+    return {"id": req_id, "stage": req["stage"], "allowed": True, "reason": None, "model_draft": draft,
+            "removes": removes, "keeps": keeps}
+
+
+def delete_request(settings: Settings, domain: str, req_id: str, actor: str | None = None, *,
+                   model_draft: str = "keep") -> dict[str, Any]:
+    """Delete a request that is not Live. model_draft="remove" also drops the unpublished model draft it built (a
+    new model goes; a changed model goes back to its published version)."""
+    who = _actor(actor)
     with _lock:
-        _load(settings, domain, req_id)
+        req = _load(settings, domain, req_id)
+        if req["stage"] == "live":
+            raise RequestError(f"{req_id} is live, so it cannot be deleted. Archive it instead; its files stay as "
+                               "the record of what was published.")
+        draft = _model_draft(settings, req) if model_draft == "remove" else None
+        if draft:
+            modelling.discard_draft(settings, domain, draft["model"])
         shutil.rmtree(_dir(settings, domain, req_id))
-    return {"id": req_id, "deleted": True}
+    activity.record(settings, "request_deleted", who,
+                    f"deleted {req_id} at {STAGE_TITLES[req['stage']]}"
+                    + (f" and removed the model draft {draft['model']}" if draft else ""),
+                    domain=domain, request=req_id)
+    return {"id": req_id, "deleted": True, "model_draft_removed": bool(draft)}
+
+
+def archive_request(settings: Settings, domain: str, req_id: str, actor: str | None = None) -> dict[str, Any]:
+    """Hide a request from the list and keep every file: the way to tidy up a Live request."""
+    who = _actor(actor)
+    with _lock:
+        req = _load(settings, domain, req_id)
+        req["archived"] = {"by": who, "time": _now()}
+        _event(req, who, "person", "archived", "archived; the files stay")
+        _save(settings, req)
+    activity.record(settings, "request_archived", who, f"archived {req_id}", domain=domain, request=req_id)
+    return get_request(settings, domain, req_id)
 
 
 def open_count(settings: Settings, domain: str) -> int:

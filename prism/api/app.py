@@ -1379,8 +1379,17 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
         return request_call(change_requests.get_request, settings, domain, req_id)
 
     @app.delete("/api/domains/{domain}/requests/{req_id}")
-    def request_delete(domain: str, req_id: str) -> dict[str, Any]:
-        return request_call(change_requests.delete_request, settings, domain, req_id)
+    def request_delete(domain: str, req_id: str, model_draft: str = "keep") -> dict[str, Any]:
+        return request_call(change_requests.delete_request, settings, domain, req_id, actor(),
+                            model_draft="remove" if model_draft == "remove" else "keep")
+
+    @app.get("/api/domains/{domain}/requests/{req_id}/delete-plan")
+    def request_delete_plan(domain: str, req_id: str) -> dict[str, Any]:
+        return request_call(change_requests.delete_plan, settings, domain, req_id)
+
+    @app.post("/api/domains/{domain}/requests/{req_id}/archive")
+    def request_archive(domain: str, req_id: str) -> dict[str, Any]:
+        return request_call(change_requests.archive_request, settings, domain, req_id, actor=actor())
 
     @app.get("/api/domains/{domain}/requests/{req_id}/files/{name}/{version}")
     def request_file_version(domain: str, req_id: str, name: str, version: int) -> dict[str, Any]:

@@ -184,7 +184,7 @@ def test_stages_accept_self_accept_flags_and_spec(settings):
         "id": rid, "title": req["title"], "stage": "plan", "stage_title": "Plan", "created": None,
         "created_by": "originator", "updated": None, "model": None,
         "model_name": "settled_amount_merchant_day_reconciliation", "layer": "mart", "built_model": None, "open_questions": 2,
-        "open_flags": 0, "jira": None, "live": None}
+        "open_flags": 0, "jira": None, "live": None, "archived": False}
     v1 = cr.file_version(settings, D, rid, "intent", 1)["content"]
     assert v1.startswith("# Intent:")
 
