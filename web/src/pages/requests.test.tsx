@@ -404,6 +404,26 @@ describe("RequestPage", () => {
     expect(screen.getByLabelText("Flag F4").textContent).toContain("steward decided: Kept it as a warning");
   });
 
+  it("says why a request is back in review, keeps earlier decisions and marks new points", async () => {
+    const old = { id: "F3", kind: "review_finding", stage: "review" as const, severity: "medium" as const, text: "A warn-only check.", resolved_by: "steward", resolution: "Kept it as a warning", resolved_time: "x" };
+    mockFetch({
+      "GET /api/domains/fin/requests/REQ-1": later("review", {
+        flags: [
+          { ...old, id: "F9", carried: true, new: false },
+          { id: "F10", kind: "review_finding", stage: "review" as const, severity: "medium" as const, text: "A new column has no description.", resolved_by: null, resolution: null, resolved_time: null, new: true },
+        ],
+        review_rounds: [{ round: 1, time: "2026-12-12T07:00:00+00:00", by: "steward", changes: ["F4: drop pan_token", "F5: make the check stop the run"], flags: [old] }],
+      }),
+    });
+    wrap(<RequestPage domain="fin" id="REQ-1" />);
+    const box = await screen.findByLabelText("Back in review");
+    expect(box.textContent).toContain("Back in review, round 2. In round 1, steward sent 2 changes to Build");
+    expect(box.textContent).toContain("F4: drop pan_token");
+    expect(screen.getByLabelText("Flag F9").textContent).toContain("steward decided: Kept it as a warning (kept from the last time)");
+    expect(screen.getByLabelText("Flag F10").textContent).toContain("new");
+    expect(screen.getByLabelText("Flag F9").textContent).not.toContain("new");
+  });
+
   it("in Review, queues flag changes, undoes a decision and sends every queued change to Build at once", async () => {
     const flags = [
       { id: "F3", kind: "review_finding", stage: "review" as const, severity: "medium" as const, text: "Totals use gross amounts.", resolved_by: null, resolution: null, resolved_time: null },

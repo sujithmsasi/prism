@@ -35,6 +35,16 @@ MART_WORDS = re.compile(r"\b(dashboard|report|reporting|summary|summaries|totals
 MASTER_WORDS = re.compile(r"\b(golden|master|single view|one view|deduplicat\w*|survivorship|best record)\b", re.I)
 SENSITIVE = re.compile(r"(^|_)(pan|iban|email|phone|ssn|dob|birth|card_number|account_number|creditor_name|"
                        r"debtor_account|name)($|_)")
+# Yes/no and count columns (has_iban, is_email_verified, iban_count) say whether a detail exists, not what it is.
+YES_NO_OR_COUNT = re.compile(r"^(has|is|was|can)_|_(count|flag|exists|present)$")
+
+
+def sensitive_name(name: str) -> bool:
+    """A column whose name suggests it holds a personal or card detail."""
+    n = name.lower()
+    return bool(SENSITIVE.search(n)) and not YES_NO_OR_COUNT.search(n)
+
+
 TOPICS: dict[str, dict[str, Any]] = {
     "grain": {"answered": re.compile(r"\b(one row|per [a-z]+|grain)\b", re.I),
               "text": "What is one row of the table?",
@@ -196,7 +206,7 @@ def _title(text: str) -> str:
 
 
 def _sensitive_columns(inputs: list[dict[str, Any]]) -> list[str]:
-    return [f"{i['ref']}.{c['name']}" for i in inputs for c in i["columns"] if SENSITIVE.search(c["name"].lower())]
+    return [f"{i['ref']}.{c['name']}" for i in inputs for c in i["columns"] if sensitive_name(c["name"])]
 
 
 # Context from a request ---------------------------------------------------------------------------

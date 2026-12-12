@@ -44,6 +44,8 @@ runs it as TIMESTAMP_NTZ); TIMESTAMPTZ has one (Spark TIMESTAMP). When asked for
 and say so.
 - When the request lists changes to make, start from the earlier SQL it shows, keep everything else, and say \
 in "changes" what you did with each one.
+- Business rules the model already has are kept by PRISM under their names. Add a rule only for something \
+they do not check yet.
 
 Reply with one JSON object and nothing else:
 {{"requirements": [<3 to 8 short sentences: the grain, joins and why, filters, derivations, edge cases>],

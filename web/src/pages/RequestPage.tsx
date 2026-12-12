@@ -50,6 +50,7 @@ import {
   type FixPlan,
   type FileVersion,
   type RequestFlag,
+  type ReviewRound,
   type RequestQuestion,
   type RequestStage,
   type TimelineEvent,
@@ -477,6 +478,47 @@ const shownResolution = (text: string | null) => (text === "Kept the draft's cho
 const needsReason = (f: RequestFlag) => f.severity === "high" && (f.kind === "review_finding" || f.kind === "target_mismatch");
 
 /** Flags: what the agent or the rules could not decide alone. Each blocks acceptance until a person decides. */
+/** Why the request is in Review again: the last round's changes, and what carries over. */
+function BackInReview({ rounds }: { rounds: ReviewRound[] }) {
+  const last = rounds[rounds.length - 1];
+  const n = last.changes.length;
+  return (
+    <div className="space-y-2 rounded-md border border-primary/25 bg-info-soft p-3 text-sm" aria-label="Back in review">
+      <div className="font-medium">
+        Back in review, round {last.round + 1}. In round {last.round}, {last.by} sent {n} {n === 1 ? "change" : "changes"} to Build
+        {last.time ? ` (${formatTime(last.time)})` : ""}. The model changed, so it is checked again.
+      </div>
+      {n > 0 && (
+        <ul className="list-disc space-y-0.5 pl-5 text-muted-foreground">
+          {last.changes.map((c, i) => (
+            <li key={i}>{c}</li>
+          ))}
+        </ul>
+      )}
+      <div className="text-muted-foreground">
+        Decisions from the last round are kept where the point did not change. Points raised for the first time are marked{" "}
+        <strong>new</strong>.
+      </div>
+      <details className="text-xs">
+        <summary className="cursor-pointer text-muted-foreground">Flags of earlier rounds</summary>
+        {rounds.map((r) => (
+          <div key={r.round} className="mt-2">
+            <div className="font-medium">Round {r.round}</div>
+            <ul className="mt-1 space-y-1">
+              {r.flags.map((f) => (
+                <li key={f.id}>
+                  <Mono className="text-xs">{f.id}</Mono> {f.text}{" "}
+                  <span className="text-muted-foreground">({f.resolved_by ?? "open"}: {shownResolution(f.resolution) ?? ""})</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        ))}
+      </details>
+    </div>
+  );
+}
+
 function FlagList({ req, run, busy, locked = false }: { req: ChangeRequest; run: Run; busy: boolean; locked?: boolean }) {
   const [notes, setNotes] = useState<Record<string, string>>({});
   const [changing, setChanging] = useState<string | null>(null);
@@ -509,6 +551,7 @@ function FlagList({ req, run, busy, locked = false }: { req: ChangeRequest; run:
         </CardTitle>
       </CardHeader>
       <CardContent className="space-y-2">
+        {stage === "review" && (req.review_rounds?.length ?? 0) > 0 && <BackInReview rounds={req.review_rounds!} />}
         {locked ? (
           <p className="text-sm text-muted-foreground">The reviewer decides these flags. You can read them here.</p>
         ) : (
@@ -544,6 +587,7 @@ function FlagList({ req, run, busy, locked = false }: { req: ChangeRequest; run:
               <Badge tone={f.change ? "warn" : f.resolved_by ? "good" : f.severity === "high" ? "bad" : "warn"}>
                 {f.change ? "change queued" : f.resolved_by ? "decided" : f.severity}
               </Badge>
+              {f.new && <Badge tone="info">new</Badge>}
               <span className="min-w-0 flex-1">
                 {f.text}
                 {f.rule && f.model && (
@@ -561,12 +605,14 @@ function FlagList({ req, run, busy, locked = false }: { req: ChangeRequest; run:
               f.resolved_by && (
                 <div className="text-xs text-muted-foreground">
                   {f.resolved_by} decided: {shownResolution(f.resolution)}
+                  {f.carried && " (kept from the last time)"}
                 </div>
               )
             ) : f.resolved_by ? (
               <div className="flex items-center gap-2 text-xs text-muted-foreground">
                 <span className="min-w-0 flex-1">
                   {f.resolved_by} decided: {shownResolution(f.resolution)}
+                  {f.carried && " (kept from the last time)"}
                 </span>
                 <Button size="sm" variant="ghost" disabled={busy} onClick={() => undo(f)} aria-label={`Undo ${f.id}`}>
                   <Undo2 /> Undo
