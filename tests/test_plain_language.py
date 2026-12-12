@@ -106,8 +106,9 @@ def test_every_llm_call_carries_the_writing_rules(monkeypatch):
     for system in ("You are the test agent.", [{"type": "text", "text": "You are the assistant."}]):
         with pytest.raises(llm_mod.LLMUnavailable):
             llm_mod.complete(settings, system, [{"role": "user", "content": "hi"}])
-    assert WRITING_RULES in sent[0]["system"]
-    assert sent[1]["system"][-1] == {"type": "text", "text": WRITING_RULES}
+    for params in sent:  # the rules go last and carry the prompt-cache mark (D145)
+        assert params["system"][-1] == {"type": "text", "text": WRITING_RULES, "cache_control": {"type": "ephemeral"}}
+        assert sum(WRITING_RULES in b["text"] for b in params["system"]) == 1
 
 
 def test_writing_rules_are_added_once_and_name_the_main_swaps():

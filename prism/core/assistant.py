@@ -26,7 +26,7 @@ from urllib.parse import quote, urlencode
 import yaml
 from pydantic import ValidationError
 
-from prism.core import activity, app_log, auth, catalog, lifecycle, modelling, navigation, query, run_groups
+from prism.core import activity, ai_log, app_log, auth, catalog, lifecycle, modelling, navigation, query, run_groups
 from prism.core import llm as llm_mod
 from prism.core.config import Settings
 from prism.core.spec_io import dump_object_spec
@@ -689,7 +689,8 @@ def chat(settings: Settings, messages: list[dict[str, Any]], context: dict[str, 
     reply, notice = "", None
     try:
         for _ in range(MAX_ROUNDS):
-            response = llm_mod.converse(llm, system, convo, TOOLS)
+            with ai_log.scope(feature="assistant"):
+                response = llm_mod.converse(llm, system, convo, TOOLS)
             text = "".join(b.text for b in response.content if getattr(b, "type", None) == "text").strip()
             if response.stop_reason == "refusal":
                 reply, notice = text, "The model declined this request."

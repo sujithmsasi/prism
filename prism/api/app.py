@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field, ValidationError
 
 from prism.core import (
     activity,
+    ai_log,
     app_log,
     assistant,
     auth,
@@ -543,6 +544,11 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
     @app.post("/api/logs/client")
     def client_log(req: ClientLog) -> dict[str, Any]:
         return {"logged": app_log.client_event(req.level, req.message, req.detail, req.url)}
+
+    @app.get("/api/ai-use")
+    def ai_use(request: str | None = None, feature: str | None = None, limit: int = 200) -> dict[str, Any]:
+        """The AI action log (D145): totals, totals by feature and the latest calls."""
+        return ai_log.summary(ai_log.log_dir(settings), request=request or None, feature=feature or None, limit=limit)
 
     @app.get("/api/settings/logging")
     def logging_settings() -> dict[str, Any]:

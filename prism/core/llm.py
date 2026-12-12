@@ -7,14 +7,16 @@ they can show to a person, so a missing key or a failed call never breaks the fl
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+import time
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 import yaml
 
+from prism.core import ai_log
 from prism.core.config import Settings
-from prism.core.plain_language import with_writing_rules
+from prism.core.plain_language import WRITING_RULES
 
 DEFAULT_MODELS = {"anthropic": "claude-opus-5-5", "bedrock": "anthropic.claude-opus-5-5"}
 PROVIDERS = set(DEFAULT_MODELS)
@@ -40,6 +42,9 @@ class LLMSettings:
     timeout_seconds: float = 120.0
     bedrock_api: str = "mantle"  # mantle (Messages API endpoint) | invoke (bedrock-runtime InvokeModel)
     aws_profile_name: str | None = None  # saved on the Settings page; the env var named by aws_profile_env wins
+    prompt_cache: bool = True  # mark the fixed part of each prompt for the provider's prompt cache (D145)
+    prices: dict[str, Any] = field(default_factory=dict)  # llm.prices in config.yaml: $ per million tokens (D145)
+    log_dir: Path | None = None  # where the AI action log goes (the app log's folder); None keeps it in memory
 
     @property
     def aws_profile(self) -> str | None:
@@ -123,7 +128,14 @@ def load_llm_settings(settings: Settings) -> LLMSettings:
         timeout = float(v["timeout_seconds"] or 120)
     except ValueError:
         timeout = 120.0
+    extra: dict[str, Any] = {}
+    for name in ("config.yaml" if (settings.root / "config.yaml").exists() else "config.example.yaml",
+                 LOCAL_SETTINGS_FILE):
+        extra.update({k: v for k, v in _yaml_llm(settings.root / name).items() if k in ("prompt_cache", "prices")})
     return LLMSettings(
+        prompt_cache=str(extra.get("prompt_cache", True)).strip().lower() not in ("false", "no", "off", "0"),
+        prices=extra.get("prices") if isinstance(extra.get("prices"), dict) else {},
+        log_dir=ai_log.log_dir(settings),
         provider=provider,
         model_id=v["model_id"] or DEFAULT_MODELS[provider],
         region=v["region"],
@@ -213,15 +225,89 @@ def _aws_problem(exc: BaseException, llm: LLMSettings) -> str | None:
     return None
 
 
+CACHE = {"type": "ephemeral"}  # five minutes; works on the Anthropic API and on Bedrock (Mantle and InvokeModel)
+
+
+def prepared_system(system: str | list[dict[str, Any]] | None, cache: bool = True) -> list[dict[str, Any]]:
+    """The system prompt as blocks, with the plain-English rules (D142) and one cache mark (D145).
+
+    The fixed part of a prompt (role, skill, template, writing rules) comes first and carries the mark, so the
+    provider reads it from its cache on the next call instead of billing it again in full. A block that changes
+    per call (today's date, the page the person is on) stays after the mark. When the caller marked a block
+    already, the rules go right after that block and take the mark over; else they go last and carry it.
+    A prompt shorter than the model's minimum (about 512 tokens on current models) is simply not cached."""
+    if system is None or system == "":
+        blocks: list[dict[str, Any]] = []
+    elif isinstance(system, str):
+        blocks = [{"type": "text", "text": system}]
+    else:
+        blocks = [dict(b) for b in system]
+    if any(isinstance(b, dict) and WRITING_RULES in str(b.get("text", "")) for b in blocks):
+        rules_at = None
+    else:
+        rules_at = len(blocks)
+        marked = [i for i, b in enumerate(blocks) if b.get("cache_control")]
+        if marked:
+            rules_at = marked[-1] + 1
+        blocks.insert(rules_at, {"type": "text", "text": WRITING_RULES})
+    for b in blocks:
+        b.pop("cache_control", None)
+    if cache and blocks:
+        at = rules_at if rules_at is not None else len(blocks) - 1
+        blocks[at] = {**blocks[at], "cache_control": dict(CACHE)}
+    return blocks
+
+
+def _cache_tail(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """A copy of the conversation with a cache mark on its last block, so the next round of a tool loop reads the
+    whole conversation so far from the cache. Earlier marks are taken off (at most four are allowed)."""
+    out: list[dict[str, Any]] = []
+    for m in messages:
+        content = m.get("content")
+        if isinstance(content, list):
+            content = [({k: v for k, v in b.items() if k != "cache_control"} if isinstance(b, dict) else b)
+                       for b in content]
+        out.append({**m, "content": content})
+    if not out:
+        return out
+    last = out[-1]
+    content = last["content"]
+    if isinstance(content, str):
+        content = [{"type": "text", "text": content}]
+    if isinstance(content, list):
+        # Thinking blocks cannot carry a mark: put it on the last block that can.
+        at = next((i for i in range(len(content) - 1, -1, -1) if isinstance(content[i], dict)
+                   and content[i].get("type") not in ("thinking", "redacted_thinking")), None)
+        if at is not None:
+            content = [*content[:at], {**content[at], "cache_control": dict(CACHE)}, *content[at + 1:]]
+            out[-1] = {**last, "content": content}
+    return out
+
+
 def _create(llm: LLMSettings, **params: Any):
-    """One Messages API call with PRISM's error mapping; returns the SDK response or raises LLMUnavailable."""
+    """One Messages API call with PRISM's error mapping; returns the SDK response or raises LLMUnavailable.
+    Every attempt that reaches the provider is written to the AI action log (D145), worked or not."""
     check = status(llm)
     if not check["available"]:
         raise LLMUnavailable(check["reason"])
+    started = time.monotonic()
+    try:
+        response = _send(llm, **params)
+    except LLMUnavailable as exc:
+        ai_log.record_call(llm.log_dir, provider=llm.provider, model=llm.model_id, started=started, usage=None,
+                           status="error", error=str(exc), prices=llm.prices)
+        raise
+    ai_log.record_call(llm.log_dir, provider=llm.provider, model=llm.model_id, started=started,
+                       usage=ai_log.usage_of(response), status="ok", prices=llm.prices,
+                       stop_reason=getattr(response, "stop_reason", None))
+    return response
+
+
+def _send(llm: LLMSettings, **params: Any):
     import anthropic
 
     if "system" in params:  # every agent writes in the same plain English as the screens (D142)
-        params["system"] = with_writing_rules(params["system"])
+        params["system"] = prepared_system(params["system"], llm.prompt_cache)
     try:
         return _client(llm).messages.create(model=llm.model_id, output_config={"effort": llm.effort}, **params)
     except (anthropic.AuthenticationError, anthropic.PermissionDeniedError) as exc:
@@ -263,5 +349,6 @@ def converse(llm: LLMSettings, system: str | list[dict[str, Any]], messages: lis
     """One turn of a tool-using conversation (the assistant, D100). Returns the SDK response unchanged, so the
     caller can pass its content blocks (thinking blocks included) back on the next call, as the API expects.
     Read-only tools run in core; the model never gets a tool that changes anything."""
-    return _create(llm, max_tokens=max_tokens, system=system, messages=messages, tools=tools,
+    convo = _cache_tail(messages) if llm.prompt_cache else messages
+    return _create(llm, max_tokens=max_tokens, system=system, messages=convo, tools=tools,
                    tool_choice={"type": "auto"})

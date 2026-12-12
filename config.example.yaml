@@ -48,6 +48,9 @@ llm:                                     # the Settings page saves changes to se
   timeout_seconds: 120
   aws_profile_env: PRISM_AWS_PROFILE     # env var holding the AWS (SSO) profile name, never the profile itself
   api_key_env: ANTHROPIC_API_KEY         # anthropic only
+  prompt_cache: true                     # mark the fixed part of each prompt for the provider's cache (D145)
+  # prices:                              # $ per million tokens for the AI use page; list prices are built in (D145)
+  #   anthropic.claude-opus-5-5: {input: 4.0, output: 20.0, cache_read: 0.20}
 auth:                                    # demo sign-in only (D45); a real deployment puts the organisation's SSO in front
   enabled: true                          # false skips the sign-in page
   enforce_api: false                     # true makes the API refuse requests without a session
