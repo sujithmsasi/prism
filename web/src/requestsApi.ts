@@ -80,6 +80,9 @@ export interface RequestFlag {
   resolved_time: string | null;
   /** A change queued for the next rebuild; "Send queued changes to Build" sends every queued change at once. */
   change?: string | null;
+  /** A model check that only warns: its name and the model it is on, so the page can link to it. */
+  rule?: string | null;
+  model?: string | null;
 }
 
 export interface TimelineEvent {

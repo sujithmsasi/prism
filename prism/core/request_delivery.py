@@ -1147,20 +1147,23 @@ def review_findings(settings: Settings, llm: llm_mod.LLMSettings, req: dict[str,
     columns = [c.name for c in spec.columns] or (req.get("verify") or {}).get("columns") or []
     sensitive = [c for c in columns if request_agent.SENSITIVE.search(c.lower())]
     if sensitive:
-        findings.append({"severity": "high", "text": f"The output has personal or card-like columns: "
-                                                     f"{', '.join(sensitive)}. Confirm they may leave the model."})
+        findings.append({"severity": "high", "text": f"The output has columns that may hold personal or card details: "
+                                                     f"{', '.join(sensitive)}. Make sure they may leave this model."})
+    prefix = rule_name(req, "")
     for rule in spec.tests.business:
         if rule.status == "to_confirm":
-            findings.append({"severity": "medium", "text": f"Rule {rule.name} is still to confirm, so a breach only "
-                                                           "warns. Confirm it on the Models page or accept that."})
+            findings.append({"severity": "medium", "rule": rule.name, "model": model,
+                             "text": _warn_only_text(rule, rule.name.startswith(prefix))})
     missing = [t for t in ("key_unique", "key_not_null") if t not in spec.tests.generated]
     if missing:
-        findings.append({"severity": "medium", "text": f"Generated tests are off: {', '.join(missing)}."})
+        findings.append({"severity": "medium", "text": f"The basic key checks are switched off: {', '.join(missing)}. "
+                                                       "Repeated or empty keys will not be caught."})
     if not spec.description:
-        findings.append({"severity": "low", "text": "The model has no description."})
+        findings.append({"severity": "low", "text": "The model has no short description. Add one so others know "
+                                                    "what it holds."})
     person = [r for r in (req.get("verify") or {}).get("results", []) if r.get("by")]
     if person:
-        findings.append({"severity": "low", "text": "Confirmed by a person, not a machine: "
+        findings.append({"severity": "low", "text": "A person said these lines hold, PRISM did not check them: "
                                                     + ", ".join(f"{r['id']} ({r['by']})" for r in person) + "."})
     summary, notice, drafter = "", None, "rules"
     status = llm_mod.status(llm)
@@ -1182,6 +1185,15 @@ def review_findings(settings: Settings, llm: llm_mod.LLMSettings, req: dict[str,
     else:
         notice = f"AI reviewer unavailable: {status['reason']} The rule-based review ran alone."
     return {"drafter": drafter, "notice": notice, "summary": summary, "findings": findings, "model": model}
+
+
+def _warn_only_text(rule: Any, from_request: bool) -> str:
+    """A check that only warns, said plainly: what it checks, where it came from, what happens now."""
+    what = (rule.description or "").strip().rstrip(".")
+    said = f"The check {rule.name}" + (f" makes sure: {what}." if what else ".")
+    origin = "It comes from this request." if from_request else "The agent added it. It is not in your request."
+    return (f"{said} {origin} Right now it only warns. If a row breaks it, the run still goes on. "
+            "Keep it as a warning, or ask to make it stop the run.")
 
 
 def _model_for_review(spec: ModelSpec) -> str:

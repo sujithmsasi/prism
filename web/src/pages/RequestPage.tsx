@@ -466,7 +466,10 @@ function NoteAction({ label, icon, placeholder, help, onSubmit }: { label: strin
 
 type Run = (fn: () => Promise<ChangeRequest>) => Promise<boolean>;
 
-const KEEP = "Kept the draft's choice";
+const KEEP = "Kept as it is";
+const KEEP_WARNING = "Kept it as a warning";
+/** Older requests stored this wording; show it the new way. */
+const shownResolution = (text: string | null) => (text === "Kept the draft's choice" ? KEEP : text);
 
 /** High findings about the built model, or a request aimed at the wrong model, need a written reason to go past. */
 const needsReason = (f: RequestFlag) => f.severity === "high" && (f.kind === "review_finding" || f.kind === "target_mismatch");
@@ -482,7 +485,7 @@ function FlagList({ req, run, busy }: { req: ChangeRequest; run: Run; busy: bool
   // In Build, Verify and Review a change is queued, not built at once: "Send queued changes to Build" sends every queued change to
   // Build in one rebuild. Earlier stages redraft a text file, which is quick, so the agent redrafts straight away.
   const queues = stage === "build" || stage === "verify" || stage === "review";
-  const changeLabel = queues ? "Queue a change for the rebuild" : "Ask the agent to change it";
+  const changeLabel = "Ask for a change";
   const decide = (f: RequestFlag, text: string) => run(() => requestsApi.resolveFlag(req.domain, req.id, f.id, text));
   const undo = (f: RequestFlag) => run(() => requestsApi.reopenFlag(req.domain, req.id, f.id));
   const change = async (f: RequestFlag) => {
@@ -502,21 +505,32 @@ function FlagList({ req, run, busy }: { req: ChangeRequest; run: Run; busy: bool
         <CardTitle className="flex items-center gap-2">
           <Flag className="size-4 text-warning" /> Flags for the reviewer
         </CardTitle>
-        <CardDescription>
-          A flag is something a person must decide before this file is accepted. It can be a choice the agent made, a risk such as card
-          numbers, or a question nobody answered. For each flag, <strong>keep the draft's choice</strong>,{" "}
-          <strong>ask for a change</strong>, or write your own decision. A reply like "ok" keeps the draft as it is. You can undo a decision
-          until this stage is accepted.
-          {queues && (
-            <>
-              {" "}
-              Changes you ask for here wait in a <strong>queue</strong>. Decide every flag first. Then <strong>Send queued changes to Build</strong> makes
-              all of them in one rebuild.
-            </>
-          )}
-        </CardDescription>
       </CardHeader>
       <CardContent className="space-y-2">
+        <div className="space-y-1 text-sm text-muted-foreground">
+          <p>A flag is a point a person must decide before this step is accepted. For each flag, pick one:</p>
+          <ul className="list-disc space-y-0.5 pl-5" aria-label="What the choices do">
+            <li>
+              <strong>Keep as it is</strong>: nothing changes.
+            </li>
+            <li>
+              <strong>Ask for a change</strong>: write what to change.{" "}
+              {queues ? "It waits in a queue. All queued changes are made together in one build." : "The agent redoes this file."}
+            </li>
+            <li>
+              Or write your own answer and press <strong>Save my answer</strong>.
+            </li>
+          </ul>
+          <p>
+            You can undo until this step is accepted.
+            {queues && (
+              <>
+                {" "}
+                When every flag is decided, press <strong>Send queued changes to Build</strong>.
+              </>
+            )}
+          </p>
+        </div>
         {flags.length === 0 && <p className="text-sm text-muted-foreground">No flags at this stage.</p>}
         {flags.map((f) => (
           <div key={f.id} className="space-y-2 rounded-md border p-3" aria-label={`Flag ${f.id}`}>
@@ -524,13 +538,23 @@ function FlagList({ req, run, busy }: { req: ChangeRequest; run: Run; busy: bool
               <Badge tone={f.change ? "warn" : f.resolved_by ? "good" : f.severity === "high" ? "bad" : "warn"}>
                 {f.change ? "change queued" : f.resolved_by ? "decided" : f.severity}
               </Badge>
-              <span className="min-w-0 flex-1">{f.text}</span>
+              <span className="min-w-0 flex-1">
+                {f.text}
+                {f.rule && f.model && (
+                  <>
+                    {" "}
+                    <a href={href.model(req.domain, f.model)} className="whitespace-nowrap text-xs">
+                      See this check on the model page
+                    </a>
+                  </>
+                )}
+              </span>
               <Mono className="text-xs text-muted-foreground">{f.id}</Mono>
             </div>
             {f.resolved_by ? (
               <div className="flex items-center gap-2 text-xs text-muted-foreground">
                 <span className="min-w-0 flex-1">
-                  {f.resolved_by}: {f.resolution}
+                  {f.resolved_by} decided: {shownResolution(f.resolution)}
                 </span>
                 <Button size="sm" variant="ghost" disabled={busy} onClick={() => undo(f)} aria-label={`Undo ${f.id}`}>
                   <Undo2 /> Undo
@@ -540,8 +564,8 @@ function FlagList({ req, run, busy }: { req: ChangeRequest; run: Run; busy: bool
               <div className="space-y-2">
                 <div className="flex flex-wrap gap-2">
                   {!needsReason(f) && (
-                    <Button size="sm" variant="secondary" disabled={busy} onClick={() => decide(f, KEEP)}>
-                      <Check /> Keep the draft's choice
+                    <Button size="sm" variant="secondary" disabled={busy} onClick={() => decide(f, f.rule ? KEEP_WARNING : KEEP)}>
+                      <Check /> {f.rule ? "Keep it as a warning" : "Keep as it is"}
                     </Button>
                   )}
                   {f.kind === "target_mismatch" ? (
@@ -556,8 +580,8 @@ function FlagList({ req, run, busy }: { req: ChangeRequest; run: Run; busy: bool
                 </div>
                 {needsReason(f) && (
                   <div className="text-xs text-muted-foreground">
-                    A serious finding needs a written reason. To go on anyway, write why it is safe. The approver sees your reason next to the
-                    approve button, and review.md keeps a copy.
+                    This is a serious point, so one click is not enough. To go ahead, write why it is safe. The approver sees your reason,
+                    and review.md keeps a copy.
                   </div>
                 )}
                 <div className="flex gap-2">
@@ -566,22 +590,24 @@ function FlagList({ req, run, busy }: { req: ChangeRequest; run: Run; busy: bool
                     onChange={(e) => setNotes({ ...notes, [f.id]: e.target.value })}
                     placeholder={
                       changing === f.id
-                        ? "What should change? For example: use net amounts"
+                        ? f.rule
+                          ? "What should change? For example: make this check stop the run"
+                          : "What should change? For example: use net amounts"
                         : f.kind === "target_mismatch"
                           ? "Why is this model the right place? For example: these totals feed this model's daily check"
                           : needsReason(f)
                           ? "Why is it safe to go on? For example: pan_token is a safe token, not a card number"
-                          : "Or write your decision. For example: hide it in the model"
+                          : "Or write your own answer. For example: hide this column in the model"
                     }
                     aria-label={changing === f.id ? `Change for ${f.id}` : `Decision for ${f.id}`}
                   />
                   {changing === f.id ? (
                     <Button size="sm" disabled={busy || !notes[f.id]?.trim()} onClick={() => change(f)}>
-                      {queues ? "Queue change" : changeLabel}
+                      {queues ? "Add to queue" : "Send to the agent"}
                     </Button>
                   ) : (
                     <Button size="sm" variant="secondary" disabled={busy || !notes[f.id]?.trim()} onClick={() => decide(f, notes[f.id].trim())}>
-                      {needsReason(f) ? "Override" : "Decide"}
+                      {needsReason(f) ? "Go ahead with this reason" : "Save my answer"}
                     </Button>
                   )}
                 </div>
@@ -595,7 +621,7 @@ function FlagList({ req, run, busy }: { req: ChangeRequest; run: Run; busy: bool
             <ul className="mt-2 space-y-1">
               {earlier.map((f) => (
                 <li key={f.id}>
-                  <Mono className="text-xs">{f.id}</Mono> {f.text} <span className="text-muted-foreground">({f.resolved_by ?? "open"}: {f.resolution ?? ""})</span>
+                  <Mono className="text-xs">{f.id}</Mono> {f.text} <span className="text-muted-foreground">({f.resolved_by ?? "open"}: {shownResolution(f.resolution) ?? ""})</span>
                 </li>
               ))}
             </ul>

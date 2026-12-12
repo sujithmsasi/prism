@@ -227,9 +227,9 @@ def _target_flags(req: dict[str, Any]) -> list[dict[str, Any]]:
     if not hint or not req.get("model"):
         return []
     return [{"kind": "target_mismatch", "severity": "high",
-             "text": f"This request changes {req['model']} ({req['layer']}), but what it describes reads like a new "
-                     f"{hint['layer']} model. Build a new {hint['layer']} model instead, or keep changing "
-                     f"{req['model']} and say why."}]
+             "text": f"This request changes the {req['layer']} model {req['model']}. But your words read like a new "
+                     f"{hint['layer']} model. Build a new {hint['layer']} model, or keep changing {req['model']} and "
+                     "write why."}]
 
 
 def _spec_turn(settings: Settings, req: dict[str, Any], llm: llm_mod.LLMSettings | None, note: str | None = None
@@ -374,7 +374,8 @@ def _review_turn(settings: Settings, req: dict[str, Any], llm: llm_mod.LLMSettin
     with _ai_scope(req):
         review = request_delivery.review_findings(settings, _llm(settings, llm), req)
     req["review"] = {k: review[k] for k in ("drafter", "summary", "findings", "model")}
-    _set_flags(req, "review", [{"kind": "review_finding", "severity": f["severity"], "text": f["text"]}
+    _set_flags(req, "review", [{"kind": "review_finding", "severity": f["severity"], "text": f["text"],
+                                **{k: f[k] for k in ("rule", "model") if f.get(k)}}
                                for f in review["findings"] if f["severity"] in ("high", "medium")])
     _write_file(settings, req, "review", request_delivery.review_markdown(req, review), "agent", "agent",
                 "reviewed against the standards", review["drafter"])
@@ -1209,7 +1210,7 @@ def resolve_flag(settings: Settings, domain: str, req_id: str, flag_id: str, res
 # person writes why it is safe to go on, and the approver sees every override beside the approve button.
 OVERRIDE_KINDS = {"review_finding", "target_mismatch"}
 MIN_OVERRIDE_CHARS = 12
-_NOT_A_REASON = re.compile(r"^(ok(ay)?|yes|fine|agreed?|approved?|kept the draft's choice|keep( it)?|accept(ed)?|"
+_NOT_A_REASON = re.compile(r"^(ok(ay)?|yes|fine|agreed?|approved?|kept the draft's choice|kept as it is|keep( it)?( as it is)?|accept(ed)?|"
                            r"lgtm|done|n/?a)[.! ]*$", re.I)
 
 

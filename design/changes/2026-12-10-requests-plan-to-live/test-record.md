@@ -71,6 +71,7 @@ REQ-1 had been accepted at Spec before this slice, so it sat at Plan with no pla
 | A41 | PASS | pytest (view names the unused .env key) and Vitest (note, locked box, Test connection by the key). NOT OBSERVED on Windows itself |
 | A42 | PASS | pytest: an example naming an input the model lacks offers Remove the broken example (no model change) and removing it puts the line back to waiting; model inputs carry key_hash, created_ts, updated_ts; the DuckDB error is reworded. The exact REQ-3 example was not run here |
 | A43 | PASS | Running app (walk 12): Next step "Fix A4, A5, A6. Press Fix with agent on each line.", panel folded with an edge button, opened and still open after a reload (screenshots 45, 46); Vitest for folding and the remembered choice |
+| A44 | PASS | Running app (walk 13): REQ in Review showed the warn-only flags in plain words with the choice list and model link; Keep it as a warning saved "Kept it as a warning" (screenshots 47, 48); pytest for the flag text, Vitest for labels, link and old wording |
 
 Open domain repo pull request was pressed on the live request and refused plainly because the domain links no repository; opening a real pull request was NOT OBSERVED. A real LLM drafting the plan, the model or the review was NOT OBSERVED.
 

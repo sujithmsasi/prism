@@ -440,25 +440,25 @@ def flags(settings: Settings, req: dict[str, Any]) -> list[dict[str, Any]]:
     out = []
     if not chosen:
         out.append({"kind": "no_inputs", "severity": "high",
-                    "text": "No loaded data matches this request. Name the input objects before building."})
+                    "text": "PRISM found no loaded data for this request. Name the tables it should read before the build."})
     synthetic = [i["ref"] for i in chosen if i["data"] in ("synthetic", "preview")]
     if synthetic:
         out.append({"kind": "synthetic_only", "severity": "medium",
-                    "text": f"{', '.join(synthetic)} {'has' if len(synthetic) == 1 else 'have'} no loaded rows here; "
-                            "checks run on synthetic rows until data is loaded."})
+                    "text": f"{', '.join(synthetic)} {'has' if len(synthetic) == 1 else 'have'} no real rows loaded here yet. "
+                            "Until data is loaded, checks run on made-up sample rows."})
     sensitive = _sensitive_columns(chosen)
     if sensitive:
         out.append({"kind": "sensitive_columns", "severity": "high",
-                    "text": f"Columns that look personal or card-related: {', '.join(sensitive[:6])}. "
-                            "Confirm they are masked or left out."})
+                    "text": f"These columns may hold personal or card details: {', '.join(sensitive[:6])}. "
+                            "Make sure they are hidden or left out."})
     if "grain" not in analysis["answers"]:
         out.append({"kind": "no_grain", "severity": "medium",
-                    "text": "Nobody said what one row of the table is, so the agent guessed the key."})
+                    "text": "Nobody said what one row of the table stands for. So the agent guessed which columns make a row unique."})
     open_q = [q["text"] for q in req.get("questions", []) if not q.get("answer")]
     if open_q:
         out.append({"kind": "open_questions", "severity": "medium",
-                    "text": f"{len(open_q)} question{'s are' if len(open_q) > 1 else ' is'} still open: "
-                            + "; ".join(open_q[:3])})
+                    "text": f"{len(open_q)} question{'s have' if len(open_q) > 1 else ' has'} no answer yet. "
+                            + " ".join(q if q.rstrip()[-1:] in ".?!" else q + "?" for q in open_q[:3])})
     return out
 
 

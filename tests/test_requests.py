@@ -1,6 +1,7 @@
 """Requests: capture, intent review and spec for model work, and the Jira/Confluence mock (D134)."""
 
 import json
+import re
 
 import pytest
 from fastapi.testclient import TestClient
@@ -346,7 +347,7 @@ def test_build_verify_review_live(settings):
     req = cr.accept(settings, D, rid, "owner")
     assert req["stage"] == "review" and "## Evidence" in req["current"]["review"]
     review_flags = [f for f in req["flags"] if f["stage"] == "review"]
-    assert any("card-like" in f["text"] for f in review_flags)
+    assert any("personal or card details" in f["text"] for f in review_flags)
     assert review_flags[0]["id"] == f"F{len([f for f in req['flags'] if f['stage'] == 'spec']) + 1}"
     for f in review_flags:
         req = cr.resolve_flag(settings, D, rid, f["id"], "Token only, allowed", "steward")
@@ -735,7 +736,7 @@ def test_a_change_request_that_describes_another_layer_offers_a_new_model(settin
     cr.submit_intent(settings, D, req["id"], "originator")
     req = cr.accept(settings, D, req["id"], "owner")
     flag = next(f for f in req["flags"] if f["kind"] == "target_mismatch")
-    assert flag["severity"] == "high" and "card_transaction (base)" in flag["text"]
+    assert flag["severity"] == "high" and "base model card_transaction" in flag["text"]
     with pytest.raises(cr.RequestError, match="build a new model instead"):
         cr.resolve_flag(settings, D, req["id"], flag["id"], "ok", "owner")
     out = client.post(f"/api/domains/{D}/requests/{req['id']}/new-model").json()
@@ -858,3 +859,32 @@ def test_the_agent_suggests_a_check_and_a_broken_query_falls_back_to_the_rules(s
     assert "missing_table" in seen[-1] and "does not match the tables" in seen[-1]
     assert "comes from the rules" in out["notice"] and "missing_table" in out["notice"]
     assert "pan_token IS NULL" in out["query"]
+
+
+def _sentences(text):
+    return [s for s in re.split(r"(?<=[.?!])\s+", text) if s.strip()]
+
+
+def test_flags_say_in_plain_words_what_the_check_does_and_what_happens_now(settings):
+    from prism.core import modelling
+    req = _to_verify_on_card_transaction(settings)
+    spec, _ = modelling.load_model(settings, D, "card_transaction")
+    data = spec.model_dump(exclude_none=True)
+    data["tests"]["business"].append({"name": "card_number_is_masked", "rule": "pan_token IS NULL",
+                                      "description": "Card numbers are hidden", "status": "to_confirm"})
+    modelling.save_model(settings, D, data)
+    for line in req["verify"]["results"]:
+        if line["status"] != "passed":
+            req = cr.confirm_check(settings, D, req["id"], line["id"], "passed", "looked at the schedule", "engineer")
+    req = cr.accept(settings, D, req["id"], "engineer")
+    rule_flag = next(f for f in req["flags"] if f.get("rule") == "card_number_is_masked")
+    assert rule_flag["model"] == "card_transaction"
+    text = rule_flag["text"]
+    assert "Card numbers are hidden" in text and "warning" in text and "not in your request" in text
+    for f in req["flags"]:
+        if f.get("by") == "agent" or f["kind"] == "agent_concern":
+            continue
+        low = f["text"].lower()
+        assert "still to confirm" not in low and "breach" not in low and "generated tests" not in low, f["text"]
+        for s in _sentences(f["text"]):
+            assert len(s.split()) <= 24, s
