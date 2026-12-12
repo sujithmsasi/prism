@@ -721,6 +721,7 @@ describe("RequestPage", () => {
           line: "A2", help: "Compare blank tokens in the input and the output.", query, why: "Rows come back only when a blank token is lost.",
           drafter: "rules", notice: null, result: { status: "passed", message: "no rows break it", failed_rows: 0, samples: [] },
           note: "Ran the suggested check on 20 output rows: no rows break it.", inputs: ["card_transaction"], time: "t1",
+          new: "settled_totals__new", published: "settled_totals__published",
         },
       },
     });
@@ -737,6 +738,9 @@ describe("RequestPage", () => {
     const box = await screen.findByLabelText("Suggested check for A2");
     expect((screen.getByLabelText("Check query for A2") as HTMLTextAreaElement).value).toBe(query);
     expect(screen.getByLabelText("Query result for A2").textContent).toContain("holds");
+    // It says, by name, which tables a query reads, and that it all runs here in PRISM
+    expect(box.textContent).toContain("settled_totals__new (this build), settled_totals__published (the version live now)");
+    expect(box.textContent).toContain("you do not need AWS");
     expect(screen.getByRole("note", { name: "Help for A2" }).textContent).toContain("Compare blank tokens");
     fireEvent.click(screen.getByRole("button", { name: "Use this note" }));
     expect((screen.getByLabelText("Note for A2") as HTMLInputElement).value).toBe("Ran the suggested check on 20 output rows: no rows break it.");

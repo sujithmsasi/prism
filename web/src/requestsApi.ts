@@ -202,6 +202,9 @@ export interface CheckSuggestion {
   result: CheckRun | null;
   note: string | null;
   inputs: string[];
+  /** The new build's name in a check query, and the version live now (none for a new model). */
+  new?: string;
+  published?: string | null;
   time: string;
 }
 
