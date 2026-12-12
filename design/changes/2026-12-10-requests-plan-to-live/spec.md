@@ -67,6 +67,7 @@
 | A46 | ui | a new-model request sent back to Build with queued changes | open Build | the agent got its earlier SQL with the changes; build.md and the Build card list each change as Made, Already in place, Not made or Not sure, with the agent's reason; flags whose change went to Build say sent to Build |
 | A47 | ui | a request in Review, opened by a person who wrote it | open it | a Review pending note says another person reviews it; flags are read only (no choices, no Undo); Approve and publish is not offered; the server refuses an author deciding or undoing a Review flag |
 | A48 | ui | a request back in Review after changes sent from Review | open Review | a note says which round it is, who sent which changes and why it is checked again; decisions on points that did not change are kept and say so; points raised for the first time are marked new; earlier rounds' flags stay readable; yes/no and count columns (has_iban) are not flagged as personal; a rebuild keeps the model's checks under their names and status |
+| A49 | ui | any request | press Delete | a box says what goes and what stays before anything is removed; after Build it asks to keep or remove the model draft; a Live request offers Archive instead (files kept, hidden from the list behind Show archived); the server refuses deleting a Live request; Activity log records who deleted or archived it |
 
 ## Tests to write first
 - A1-A7, A9, A10: `tests/test_requests.py` (plan, build_verify_review_live, failing check, verify sql, API)

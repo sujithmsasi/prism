@@ -43,6 +43,7 @@ import {
   requestsApi,
   type BuildChange,
   type ChangeRequest,
+  type DeletePlan,
   type CheckResult,
   type CheckRun,
   type CheckSuggestion,
@@ -827,6 +828,86 @@ function readSide(): "open" | "closed" | null {
 const FIX_KIND: Record<"check" | "model", string> = { check: "Changes the check", model: "Changes the model" };
 
 /** Fix with agent: what is wrong and what the agent will do, in plain words; nothing changes until Do it. */
+/** Before a request goes: what is removed and what stays. A Live request is archived, never deleted. */
+function DeleteDialog({ plan, busy, onDelete, onArchive, onClose }: { plan: DeletePlan; busy: boolean; onDelete: (modelDraft: "keep" | "remove") => void; onArchive: () => void; onClose: () => void }) {
+  const [draft, setDraft] = useState<"keep" | "remove">("keep");
+  useEffect(() => {
+    const onKey = (e: globalThis.KeyboardEvent) => e.key === "Escape" && onClose();
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+  const title = plan.allowed ? `Delete ${plan.id}?` : `Archive ${plan.id}?`;
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-label={title}>
+      <div className="absolute inset-0 bg-black/50" onClick={onClose} />
+      <div className="relative w-full max-w-lg space-y-4 rounded-xl border bg-background p-5 text-sm shadow-2xl">
+        <div className="flex items-center justify-between gap-3">
+          <div className="text-base font-semibold">{title}</div>
+          <Button size="icon" variant="ghost" onClick={onClose} aria-label="Close">
+            <X />
+          </Button>
+        </div>
+        {plan.allowed ? (
+          <>
+            <div>
+              <div className="font-medium">This removes, and it cannot be undone:</div>
+              <ul className="mt-1 list-disc space-y-0.5 pl-5">
+                {plan.removes.map((r) => (
+                  <li key={r}>{r}</li>
+                ))}
+              </ul>
+            </div>
+            <div>
+              <div className="font-medium">This stays:</div>
+              <ul className="mt-1 list-disc space-y-0.5 pl-5 text-muted-foreground">
+                {plan.keeps.map((r) => (
+                  <li key={r}>{r}</li>
+                ))}
+              </ul>
+            </div>
+            {plan.model_draft && (
+              <fieldset className="space-y-1 rounded-md border p-3" aria-label="Model draft">
+                <legend className="px-1 text-xs font-medium">The model draft {plan.model_draft.model}</legend>
+                <label className="flex items-start gap-2">
+                  <input type="radio" name="model-draft" checked={draft === "keep"} onChange={() => setDraft("keep")} />
+                  <span>Keep it. You can still open it on the Models page.</span>
+                </label>
+                <label className="flex items-start gap-2">
+                  <input type="radio" name="model-draft" checked={draft === "remove"} onChange={() => setDraft("remove")} />
+                  <span>
+                    Remove it too.{" "}
+                    {plan.model_draft.new ? "This new model goes away." : "The model goes back to its published version."}
+                  </span>
+                </label>
+              </fieldset>
+            )}
+            <div className="flex justify-end gap-2">
+              <Button variant="ghost" onClick={onClose}>
+                Cancel
+              </Button>
+              <Button variant="destructive" disabled={busy} onClick={() => onDelete(draft)}>
+                <Trash2 /> Delete {plan.id}
+              </Button>
+            </div>
+          </>
+        ) : (
+          <>
+            <p>{plan.reason}</p>
+            <div className="flex justify-end gap-2">
+              <Button variant="ghost" onClick={onClose}>
+                Cancel
+              </Button>
+              <Button disabled={busy} onClick={onArchive}>
+                Archive {plan.id}
+              </Button>
+            </div>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function FixDialog({ req, plan, run, busy, onClose }: { req: ChangeRequest; plan: FixPlan; run: Run; busy: boolean; onClose: () => void }) {
   const first = plan.options.find((o) => o.recommended && !o.blocked) ?? plan.options.find((o) => !o.blocked);
   const [pick, setPick] = useState(first?.id ?? "");
@@ -1585,6 +1666,7 @@ export function RequestPage({ domain, id }: { domain: string; id: string }) {
   const key = ["request", domain, id];
   const query = useQuery({ queryKey: key, queryFn: () => requestsApi.get(domain, id) });
   const [busy, setBusy] = useState(false);
+  const [deleting, setDeleting] = useState<DeletePlan | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [tab, setTab] = useState<FileName | null>(null);
   const [side, setSide] = useState<"open" | "closed" | null>(readSide);
@@ -1628,10 +1710,34 @@ export function RequestPage({ domain, id }: { domain: string; id: string }) {
   const spent = Object.entries(req.durations ?? {}) as [RequestStage, number][];
   const story = req.sources.find((s) => s.kind === "jira");
 
-  const remove = async () => {
+  const askDelete = async () => {
     setBusy(true);
     try {
-      await requestsApi.remove(domain, id);
+      setDeleting(await requestsApi.deletePlan(domain, id));
+    } catch (e) {
+      setError(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const archive = async () => {
+    setBusy(true);
+    try {
+      await requestsApi.archive(domain, id);
+      setDeleting(null);
+      void qc.invalidateQueries({ queryKey: ["requests", domain] });
+      window.location.hash = href.requests(domain);
+    } catch (e) {
+      setError(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const remove = async (modelDraft: "keep" | "remove") => {
+    setBusy(true);
+    try {
+      await requestsApi.remove(domain, id, modelDraft);
+      setDeleting(null);
       void qc.invalidateQueries({ queryKey: ["requests", domain] });
       window.location.hash = href.requests(domain);
     } catch (e) {
@@ -1676,11 +1782,12 @@ export function RequestPage({ domain, id }: { domain: string; id: string }) {
           </>
         }
         actions={
-          <Button variant="ghost" size="sm" onClick={remove} disabled={busy} aria-label="Delete request">
-            <Trash2 /> Delete
+          <Button variant="ghost" size="sm" onClick={askDelete} disabled={busy} aria-label={req.stage === "live" ? "Archive request" : "Delete request"}>
+            <Trash2 /> {req.stage === "live" ? "Archive" : "Delete"}
           </Button>
         }
       />
+      {deleting && <DeleteDialog plan={deleting} busy={busy} onDelete={(m) => void remove(m)} onArchive={() => void archive()} onClose={() => setDeleting(null)} />}
       <StageBar req={req} />
       {pending && (
         <div aria-label="Review pending">

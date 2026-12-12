@@ -424,6 +424,45 @@ describe("RequestPage", () => {
     expect(screen.getByLabelText("Flag F9").textContent).not.toContain("new");
   });
 
+  it("asks before deleting, says what goes and can remove the model draft too", async () => {
+    const fetchMock = mockFetch({
+      "GET /api/domains/fin/requests/REQ-1": later("verify"),
+      "GET /api/domains/fin/requests/REQ-1/delete-plan": {
+        id: "REQ-1", stage: "verify", allowed: true, reason: null, model_draft: { model: "card_daily", new: true },
+        removes: ["The request REQ-1, its conversation and its timeline.", "Its files: intent.md, spec.md."],
+        keeps: ["The model draft card_daily, unless you choose to remove it."],
+      },
+      "DELETE /api/domains/fin/requests/REQ-1": { id: "REQ-1", deleted: true },
+    });
+    wrap(<RequestPage domain="fin" id="REQ-1" />);
+    fireEvent.click(await screen.findByRole("button", { name: "Delete request" }));
+    const box = await screen.findByRole("dialog", { name: "Delete REQ-1?" });
+    expect(box.textContent).toContain("This removes, and it cannot be undone:");
+    expect(box.textContent).toContain("Its files: intent.md, spec.md.");
+    expect(fetchMock.mock.calls.some(([u, i]) => i?.method === "DELETE" && String(u).includes("/requests/REQ-1"))).toBe(false);
+    fireEvent.click(screen.getByLabelText(/Remove it too/));
+    fireEvent.click(screen.getByRole("button", { name: /Delete REQ-1/ }));
+    await waitFor(() => expect(fetchMock.mock.calls.some(([u, i]) => i?.method === "DELETE" && String(u).includes("model_draft=remove"))).toBe(true));
+  });
+
+  it("offers Archive, not Delete, for a Live request", async () => {
+    const fetchMock = mockFetch({
+      "GET /api/domains/fin/requests/REQ-1": later("live"),
+      "GET /api/domains/fin/requests/REQ-1/delete-plan": {
+        id: "REQ-1", stage: "live", allowed: false, model_draft: null, removes: [], keeps: [],
+        reason: "REQ-1 is live. Its files are the record of what was published, so it cannot be deleted.",
+      },
+      "POST /api/domains/fin/requests/REQ-1/archive": later("live", { archived: { by: "engineer", time: "x" } } as never),
+    });
+    wrap(<RequestPage domain="fin" id="REQ-1" />);
+    fireEvent.click(await screen.findByRole("button", { name: "Archive request" }));
+    const box = await screen.findByRole("dialog", { name: "Archive REQ-1?" });
+    expect(box.textContent).toContain("cannot be deleted");
+    expect(screen.queryByRole("button", { name: /Delete REQ-1/ })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Archive REQ-1" }));
+    await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u).includes("/archive"))).toBe(true));
+  });
+
   it("in Review, queues flag changes, undoes a decision and sends every queued change to Build at once", async () => {
     const flags = [
       { id: "F3", kind: "review_finding", stage: "review" as const, severity: "medium" as const, text: "Totals use gross amounts.", resolved_by: null, resolution: null, resolved_time: null },

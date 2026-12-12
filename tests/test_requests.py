@@ -184,7 +184,7 @@ def test_stages_accept_self_accept_flags_and_spec(settings):
         "id": rid, "title": req["title"], "stage": "plan", "stage_title": "Plan", "created": None,
         "created_by": "originator", "updated": None, "model": None,
         "model_name": "settled_amount_merchant_day_reconciliation", "layer": "mart", "built_model": None, "open_questions": 2,
-        "open_flags": 0, "jira": None, "live": None}
+        "open_flags": 0, "jira": None, "live": None, "archived": False}
     v1 = cr.file_version(settings, D, rid, "intent", 1)["content"]
     assert v1.startswith("# Intent:")
 
@@ -973,3 +973,51 @@ def test_a_second_review_keeps_decisions_on_unchanged_points_and_says_why_it_is_
     # the earlier round's flags stay readable, and new flags get new numbers
     assert {f["id"] for f in round1["flags"]} == first_ids
     assert not first_ids & {f["id"] for f in again}
+
+
+def _live_request(settings):
+    req = _to_review_on_card_transaction(settings)
+    for f in [f for f in req["flags"] if f["stage"] == "review" and not f.get("resolved_by")]:
+        reason = "pan_token is a vault token, not a card number" if f["severity"] == "high" else "ok"
+        req = cr.resolve_flag(settings, D, req["id"], f["id"], reason, "steward")
+    req = cr.accept(settings, D, req["id"], "steward")
+    assert req["stage"] == "live"
+    return req
+
+
+def test_a_live_request_cannot_be_deleted_and_is_archived_instead(settings):
+    from prism.core import activity
+    req = _live_request(settings)
+    plan = cr.delete_plan(settings, D, req["id"])
+    assert plan["allowed"] is False and "live" in plan["reason"].lower()
+    with pytest.raises(cr.RequestError, match="is live"):
+        cr.delete_request(settings, D, req["id"], "steward")
+    req = cr.archive_request(settings, D, req["id"], "steward")
+    assert req["archived"]["by"] == "steward"
+    row = next(r for r in cr.list_requests(settings, D) if r["id"] == req["id"])
+    assert row["archived"] is True
+    assert any(e["kind"] == "request_archived" for e in activity._recorded(settings))
+
+
+def test_deleting_after_build_says_what_goes_and_can_keep_or_remove_the_model_draft(settings):
+    from prism.core import modelling
+    req = _to_verify_on_card_transaction(settings)
+    plan = cr.delete_plan(settings, D, req["id"])
+    assert plan["allowed"] is True and plan["model_draft"] == {"model": "card_transaction", "new": False}
+    assert any("files" in line for line in plan["removes"])
+    cr.delete_request(settings, D, req["id"], "steward", model_draft="keep")
+    assert modelling.load_model(settings, D, "card_transaction")[1] == "draft"
+    req = _to_verify_on_card_transaction(settings)
+    cr.delete_request(settings, D, req["id"], "steward", model_draft="remove")
+    assert modelling.load_model(settings, D, "card_transaction")[1] != "draft"
+    assert req["id"] not in {r["id"] for r in cr.list_requests(settings, D)}
+    from prism.core import activity
+    gone = [e for e in activity._recorded(settings) if e["kind"] == "request_deleted"]
+    assert len(gone) == 2 and "removed the model draft" in gone[-1]["message"]
+
+
+def test_delete_asks_through_the_api_and_refuses_live(client, settings):
+    req = _live_request(settings)
+    assert client.get(f"/api/domains/{D}/requests/{req['id']}/delete-plan").json()["allowed"] is False
+    assert client.delete(f"/api/domains/{D}/requests/{req['id']}").status_code == 409
+    assert client.post(f"/api/domains/{D}/requests/{req['id']}/archive").json()["archived"]
