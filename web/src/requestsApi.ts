@@ -100,6 +100,8 @@ export interface RequestFlag {
   suggestion?: string | null;
   /** The decision came over from the last time this point was raised. */
   carried?: boolean;
+  /** A change asked on this point went to the agent with the last redraft; the point came back from the rules. */
+  sent?: boolean;
   /** A later review round raised this point for the first time. */
   new?: boolean;
 }
@@ -323,6 +325,8 @@ export interface ChangeRequest {
   authors?: string[];
   /** The signed-in person wrote this request or one of its files: in Review they wait for another person. */
   viewer_is_author?: boolean;
+  /** Someone else accepts this stage (intent and spec: not the starter; review: not an author), so it is locked for the viewer. */
+  viewer_waits?: boolean;
   /** Suggestions for lines a person checks, by line id. */
   suggestions?: Record<string, CheckSuggestion>;
   /** Fix with agent: the plan for a failed line, shown before anything changes. */
