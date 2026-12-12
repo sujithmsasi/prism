@@ -83,6 +83,8 @@ export interface RequestFlag {
   /** A model check that only warns: its name and the model it is on, so the page can link to it. */
   rule?: string | null;
   model?: string | null;
+  /** What the agent or the rules would change, in one sentence; one click queues it as the change. */
+  suggestion?: string | null;
 }
 
 export interface TimelineEvent {

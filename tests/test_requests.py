@@ -888,3 +888,24 @@ def test_flags_say_in_plain_words_what_the_check_does_and_what_happens_now(setti
         assert "still to confirm" not in low and "breach" not in low and "generated tests" not in low, f["text"]
         for s in _sentences(f["text"]):
             assert len(s.split()) <= 24, s
+
+
+def test_review_findings_name_real_tables_and_carry_a_suggestion(settings, monkeypatch):
+    from prism.core import modelling
+    req = _to_verify_on_card_transaction(settings)
+    spec, _ = modelling.load_model(settings, D, "card_transaction")
+    inp = spec.inputs[0]
+    assert inp.alias != inp.ref
+    reply = {"findings": [{"severity": "high", "text": f"Nothing removes duplicate `{inp.alias}` rows.",
+                           "suggestion": f"Keep the latest {inp.alias} row per key."}], "summary": "ok"}
+    monkeypatch.setattr(llm, "status", lambda _l: {"available": True, "reason": None})
+    monkeypatch.setattr(llm, "complete", lambda *_a, **_k: json.dumps(reply))
+    for line in req["verify"]["results"]:
+        if line["status"] != "passed":
+            req = cr.confirm_check(settings, D, req["id"], line["id"], "passed", "looked at the schedule", "engineer")
+    req = cr.accept(settings, D, req["id"], "engineer")
+    agent = next(f for f in req["flags"] if f["stage"] == "review" and "duplicate" in f["text"])
+    assert f"`{inp.ref}`" in agent["text"] and f"`{inp.alias}`" not in agent["text"]
+    assert agent["suggestion"] == f"Keep the latest {inp.ref} row per key."  # alias "txn": 3 letters, a whole word
+    sensitive = next(f for f in req["flags"] if f["stage"] == "review" and "personal or card" in f["text"])
+    assert sensitive["suggestion"].startswith("Leave out")

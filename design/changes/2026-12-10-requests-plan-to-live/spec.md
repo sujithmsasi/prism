@@ -63,6 +63,7 @@
 | A42 | core | a worked example whose own rows lack a column the model reads | Fix with agent | the popup says the problem is in the example, in plain words, and offers Remove the broken example, not a model change |
 | A43 | ui | a request in Verify | open it | one Next step line first, failed lines first, passing lines folded; the conversation panel folds to the right and the choice is remembered after a reload |
 | A44 | ui | a request in Review with a check that only warns | read its flag | the flag says what the check makes sure, that the agent added it (or that it comes from this request), and that a breaking row only warns; choices read Keep it as a warning, Ask for a change and Save my answer, each explained in a short list; a link opens the check on the model page |
+| A45 | ui | a request in Review with a serious finding and a queued change | read the flag and the actions | the finding names real tables, not SQL aliases; an Agent suggests line offers Use this suggestion, which queues it; with changes queued, the note button reads Add a note to these changes and sends the note with them, so there is one way back to Build |
 
 ## Tests to write first
 - A1-A7, A9, A10: `tests/test_requests.py` (plan, build_verify_review_live, failing check, verify sql, API)

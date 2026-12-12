@@ -67,8 +67,25 @@ REVIEW_SYSTEM = """You are the reviewer agent inside PRISM. Review a model built
 organisation's standards before a person approves it. Look for: a key that does not match the grain, amounts \
 that are not decimal, timestamps not in UTC, personal or card data in the output, business rules still to \
 confirm, columns the spec asks for that are missing, and anything the acceptance lines need that the SQL does \
-not do. Do not repeat findings already listed. Reply with one JSON object and nothing else:
-{{"findings": [{{"severity": "high|medium|low", "text": "<one sentence>"}}], "summary": "<two sentences>"}}"""
+not do. Do not repeat findings already listed.
+Write for anyone: very simple English, short sentences. Name a table by its object name from the model's inputs \
+(ref), never by its short alias in the SQL. For each finding, add a suggestion: one sentence that says what to \
+change in the model and why, so a person can accept it with one click.
+Reply with one JSON object and nothing else:
+{"findings": [{"severity": "high|medium|low", "text": "<one sentence>", "suggestion": "<one sentence>"}], \
+"summary": "<two sentences>"}"""
+
+
+def name_tables(text: str, inputs: list[Any]) -> str:
+    """Put the real table name where a text uses an input's short SQL alias (for example `arpr`)."""
+    for inp in inputs:
+        alias, ref = getattr(inp, "alias", None), getattr(inp, "ref", None)
+        if not alias or not ref or alias == ref:
+            continue
+        text = text.replace(f"`{alias}`", f"`{ref}`")
+        if len(alias) >= 3:
+            text = re.sub(rf"(?<![\w'`.]){re.escape(alias)}(?![\w`])", ref, text)
+    return text
 
 
 def _now() -> str:
@@ -1148,16 +1165,23 @@ def review_findings(settings: Settings, llm: llm_mod.LLMSettings, req: dict[str,
     sensitive = [c for c in columns if request_agent.SENSITIVE.search(c.lower())]
     if sensitive:
         findings.append({"severity": "high", "text": f"The output has columns that may hold personal or card details: "
-                                                     f"{', '.join(sensitive)}. Make sure they may leave this model."})
+                                                     f"{', '.join(sensitive)}. Make sure it is safe to share them "
+                                                     "outside this model.",
+                         "suggestion": f"Leave out {', '.join(sensitive)}, or keep only a masked form, so no personal "
+                                       "or card details leave the model."})
     prefix = rule_name(req, "")
     for rule in spec.tests.business:
         if rule.status == "to_confirm":
             findings.append({"severity": "medium", "rule": rule.name, "model": model,
-                             "text": _warn_only_text(rule, rule.name.startswith(prefix))})
+                             "text": _warn_only_text(rule, rule.name.startswith(prefix)),
+                             "suggestion": f"Make the check {rule.name} stop the run, so a row that breaks it is "
+                                           "never published."})
     missing = [t for t in ("key_unique", "key_not_null") if t not in spec.tests.generated]
     if missing:
         findings.append({"severity": "medium", "text": f"The basic key checks are switched off: {', '.join(missing)}. "
-                                                       "Repeated or empty keys will not be caught."})
+                                                       "Repeated or empty keys will not be caught.",
+                         "suggestion": f"Turn on {', '.join(missing)} for this model, so repeated or empty keys stop "
+                                       "the run."})
     if not spec.description:
         findings.append({"severity": "low", "text": "The model has no short description. Add one so others know "
                                                     "what it holds."})
@@ -1178,7 +1202,10 @@ def review_findings(settings: Settings, llm: llm_mod.LLMSettings, req: dict[str,
             for f in reply.get("findings") or []:
                 if isinstance(f, dict) and str(f.get("text") or "").strip():
                     sev = f.get("severity") if f.get("severity") in ("high", "medium", "low") else "medium"
-                    findings.append({"severity": sev, "text": str(f["text"]).strip(), "by": "agent"})
+                    found = {"severity": sev, "text": name_tables(str(f["text"]).strip(), spec.inputs), "by": "agent"}
+                    if str(f.get("suggestion") or "").strip():
+                        found["suggestion"] = name_tables(str(f["suggestion"]).strip(), spec.inputs)
+                    findings.append(found)
             summary, drafter = str(reply.get("summary") or ""), "ai"
         except (llm_mod.LLMUnavailable, ValueError, KeyError, TypeError) as exc:
             notice = f"AI reviewer unavailable ({str(exc).rstrip('.')}). The rule-based review ran alone."

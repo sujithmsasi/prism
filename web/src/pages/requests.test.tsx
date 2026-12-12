@@ -344,6 +344,25 @@ describe("RequestPage", () => {
     expect(JSON.parse(String(resolve?.[1]?.body))).toEqual({ text: "Kept it as a warning" });
   });
 
+  it("shows the agent's suggestion on a serious finding and queues it in one click", async () => {
+    const flag = {
+      id: "F12", kind: "review_finding", stage: "review" as const, severity: "high" as const,
+      text: "Nothing removes repeated `adyen_payment_report` rows.", suggestion: "Keep the latest adyen_payment_report row per psp_reference.",
+      resolved_by: null, resolution: null, resolved_time: null,
+    };
+    const fetchMock = mockFetch({
+      "GET /api/domains/fin/requests/REQ-1": later("review", { flags: [flag] }),
+      "POST /api/domains/fin/requests/REQ-1/flags/F12/resolve": later("review", { flags: [{ ...flag, resolved_by: "engineer", resolution: "Change", change: flag.suggestion }] }),
+    });
+    wrap(<RequestPage domain="fin" id="REQ-1" />);
+    const box = await screen.findByLabelText("Suggestion for F12");
+    expect(box.textContent).toContain("Agent suggests: Keep the latest adyen_payment_report row per psp_reference.");
+    fireEvent.click(screen.getByRole("button", { name: "Use this suggestion" }));
+    await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u).includes("/flags/F12/resolve"))).toBe(true));
+    const resolve = fetchMock.mock.calls.find(([u]) => String(u).includes("/flags/F12/resolve"));
+    expect(JSON.parse(String(resolve?.[1]?.body))).toEqual({ text: flag.suggestion, change: true });
+  });
+
   it("in Review, queues flag changes, undoes a decision and sends every queued change to Build at once", async () => {
     const flags = [
       { id: "F3", kind: "review_finding", stage: "review" as const, severity: "medium" as const, text: "Totals use gross amounts.", resolved_by: null, resolution: null, resolved_time: null },
@@ -383,6 +402,9 @@ describe("RequestPage", () => {
       }
       return new Response(JSON.stringify(queued), { status: 200 });
     });
+    // With changes in the queue, the note button adds words to them instead of being a second way back.
+    expect(screen.getByRole("button", { name: "Add a note to these changes" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Send back to Build with a note/ })).toBeNull();
     const scroll = vi.spyOn(window, "scrollTo").mockImplementation(() => {});
     fireEvent.click(screen.getByRole("button", { name: /Send 1 queued change to Build/ }));
     expect(await screen.findByRole("status", { name: "Agent working" })).toBeTruthy();
@@ -405,7 +427,7 @@ describe("RequestPage", () => {
     const approve = await screen.findByRole("button", { name: /Approve and publish/ });
     fireEvent.click(approve);
     const status = await screen.findByRole("status", { name: "Agent working" });
-    const changes = screen.getByRole("button", { name: /Request changes/ });
+    const changes = screen.getByRole("button", { name: /Send back to Build with a note/ });
     expect(approve.matches(":disabled")).toBe(true);
     expect(changes.matches(":disabled")).toBe(true);
     const area = screen.getByRole("group", { name: "Request actions" });

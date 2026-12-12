@@ -432,7 +432,7 @@ function AgentPanel({ req, run, busy }: { req: ChangeRequest; run: (fn: () => Pr
   );
 }
 
-function NoteAction({ label, icon, placeholder, help, onSubmit }: { label: string; icon: ReactNode; placeholder: string; help?: string; onSubmit: (note: string) => Promise<boolean> }) {
+function NoteAction({ label, submitLabel, icon, placeholder, help, onSubmit }: { label: string; submitLabel?: string; icon: ReactNode; placeholder: string; help?: string; onSubmit: (note: string) => Promise<boolean> }) {
   const [open, setOpen] = useState(false);
   const [note, setNote] = useState("");
   if (!open) {
@@ -454,7 +454,7 @@ function NoteAction({ label, icon, placeholder, help, onSubmit }: { label: strin
           }
         }}
       >
-        {label}
+        {submitLabel ?? label}
       </Button>
       <Button variant="ghost" onClick={() => setOpen(false)}>
         Cancel
@@ -488,8 +488,8 @@ function FlagList({ req, run, busy }: { req: ChangeRequest; run: Run; busy: bool
   const changeLabel = "Ask for a change";
   const decide = (f: RequestFlag, text: string) => run(() => requestsApi.resolveFlag(req.domain, req.id, f.id, text));
   const undo = (f: RequestFlag) => run(() => requestsApi.reopenFlag(req.domain, req.id, f.id));
-  const change = async (f: RequestFlag) => {
-    const note = notes[f.id]?.trim();
+  const change = async (f: RequestFlag, text?: string) => {
+    const note = (text ?? notes[f.id])?.trim();
     if (!note) return;
     const ok = queues
       ? await run(() => requestsApi.resolveFlag(req.domain, req.id, f.id, note, true))
@@ -562,6 +562,17 @@ function FlagList({ req, run, busy }: { req: ChangeRequest; run: Run; busy: bool
               </div>
             ) : (
               <div className="space-y-2">
+                {f.suggestion && (
+                  <div className="flex flex-wrap items-center gap-2 rounded-md bg-muted/60 p-2 text-sm" aria-label={`Suggestion for ${f.id}`}>
+                    <Sparkles className="size-4 shrink-0 text-primary" />
+                    <span className="min-w-0 flex-1">
+                      <strong>Agent suggests:</strong> {f.suggestion}
+                    </span>
+                    <Button size="sm" disabled={busy} onClick={() => change(f, f.suggestion!)}>
+                      {queues ? "Use this suggestion" : "Ask the agent to do this"}
+                    </Button>
+                  </div>
+                )}
                 <div className="flex flex-wrap gap-2">
                   {!needsReason(f) && (
                     <Button size="sm" variant="secondary" disabled={busy} onClick={() => decide(f, f.rule ? KEEP_WARNING : KEEP)}>
@@ -1222,7 +1233,7 @@ const ACTIONS: Partial<Record<RequestStage, { accept: string; next: string; back
   plan: { accept: "Accept plan.md", next: "Next, the agent builds the model.", back: "Redraft with a note", backHint: "What should the agent change?" },
   build: { accept: "Mark build ready", next: "Next, PRISM runs the checks on the model.", back: "Rebuild with a note", backHint: "What is wrong? Say it in your own words" },
   verify: { accept: "Send to review", next: "Next, the agent checks the model against the team's rules.", back: "Send back to Build", backHint: "What is wrong? Say it in your own words" },
-  review: { accept: "Approve and publish", next: "This publishes the model in PRISM.", back: "Request changes", backHint: "What should change? It goes back to Build" },
+  review: { accept: "Approve and publish", next: "This publishes the model in PRISM.", back: "Send back to Build with a note", backHint: "What should change? Say it in your own words" },
 };
 
 const TIMELINE_PAGE = 20;
@@ -1385,7 +1396,18 @@ function StageActions({ req, run, busy }: { req: ChangeRequest; run: Run; busy: 
             <Sparkles /> Send {queued.length} queued {queued.length === 1 ? "change" : "changes"} to Build
           </Button>
         )}
-        <NoteAction label={a.back} icon={req.stage === "intent_review" ? <Undo2 /> : <Sparkles />} placeholder={a.backHint} help={["build", "verify", "review"].includes(req.stage) ? SEND_BACK_HELP : undefined} onSubmit={(n) => run(() => requestsApi.sendBack(d, req.id, n))} />
+        {queued.length > 0 ? (
+          <NoteAction
+            label="Add a note to these changes"
+            submitLabel={`Send ${queued.length} queued ${queued.length === 1 ? "change" : "changes"} and my note`}
+            icon={<Sparkles />}
+            placeholder="Anything else to change? It goes to Build with the queued changes"
+            help={SEND_BACK_HELP}
+            onSubmit={(n) => run(() => requestsApi.sendBack(d, req.id, n))}
+          />
+        ) : (
+          <NoteAction label={a.back} icon={req.stage === "intent_review" ? <Undo2 /> : <Sparkles />} placeholder={a.backHint} help={["build", "verify", "review"].includes(req.stage) ? SEND_BACK_HELP : undefined} onSubmit={(n) => run(() => requestsApi.sendBack(d, req.id, n))} />
+        )}
         <span className="text-xs text-muted-foreground">
           {req.accept_block ?? a.next} PRISM records who accepted it.{others}
         </span>

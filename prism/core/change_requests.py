@@ -375,7 +375,7 @@ def _review_turn(settings: Settings, req: dict[str, Any], llm: llm_mod.LLMSettin
         review = request_delivery.review_findings(settings, _llm(settings, llm), req)
     req["review"] = {k: review[k] for k in ("drafter", "summary", "findings", "model")}
     _set_flags(req, "review", [{"kind": "review_finding", "severity": f["severity"], "text": f["text"],
-                                **{k: f[k] for k in ("rule", "model") if f.get(k)}}
+                                **{k: f[k] for k in ("rule", "model", "suggestion") if f.get(k)}}
                                for f in review["findings"] if f["severity"] in ("high", "medium")])
     _write_file(settings, req, "review", request_delivery.review_markdown(req, review), "agent", "agent",
                 "reviewed against the standards", review["drafter"])
@@ -629,8 +629,8 @@ def _accept_block(req: dict[str, Any]) -> str | None:
         return f"The agent has not written {STAGE_FILE[stage]}.md for this stage yet."
     queued = [f["id"] for f in _stage_flags(req, stage) if f.get("change")]
     if queued:
-        return (f"Changes are queued on {', '.join(queued)}: 'Send queued changes to Build' sends them in one rebuild, "
-                "or undo them.")
+        return (f"Changes are queued on {', '.join(queued)}. Press Send queued changes to Build to make them in one "
+                "build, or undo them.")
     open_flags = [f["id"] for f in _stage_flags(req, stage) if not f.get("resolved_by")]
     if open_flags:
         return f"Clear the open flags first: {', '.join(open_flags)}."
