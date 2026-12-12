@@ -160,6 +160,19 @@ def _missing_column_options(settings: Settings, req: dict[str, Any], line: dict[
     return problem, findings, options
 
 
+def _broken_example_options(line: dict[str, Any]) -> tuple[str, list[str], list]:
+    reason = str(line.get("message") or "").split("cannot run: ", 1)[-1]
+    problem = (f"The worked example for {line['id']} cannot run, so it tells nothing about the model yet. "
+               "The problem is in the example, not in the model:")
+    return problem, [reason], [_option(
+        "remove_example", "Remove the broken example", "check",
+        [f"The worked example {line['example']} is taken off the model.",
+         f"{line['id']} then waits for a check again. Press Write example tests for a new example, or check it "
+         "yourself.",
+         "Nothing in the model changes."],
+        {"type": "remove_example", "example": line["example"]}, recommended=True)]
+
+
 OWN = "Tell the agent in your own words"
 
 
@@ -184,6 +197,8 @@ def plan(settings: Settings, req: dict[str, Any], line: dict[str, Any], ai_down:
         problem, findings, options = _personal_options(line)
     elif line.get("missing_columns"):
         problem, findings, options = _missing_column_options(settings, req, line)
+    elif line.get("example_broken") and line.get("example"):
+        problem, findings, options = _broken_example_options(line)
     if not options:
         problem = f"{line['id']} does not hold on the new model. What Verify saw:"
         findings = [part.strip() for part in str(line.get("message") or "").split(";") if part.strip()]

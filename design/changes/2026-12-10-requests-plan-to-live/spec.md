@@ -60,6 +60,8 @@
 | A39 | ui | the AI provider refused the key | Fix with agent | the popup says the AI is not working and why; model fixes cannot be picked; a check fix is suggested where there is one |
 | A40 | ui | a request in Build, Verify, Review or Live | open it | the file takes the full width, the conversation is below, table cells wrap |
 | A41 | ui | the API key comes from a system environment variable | open Settings > LLM connection | a note says the key comes from the computer, which key in .env is not used, and how to remove the variable; Test connection is beside the key |
+| A42 | core | a worked example whose own rows lack a column the model reads | Fix with agent | the popup says the problem is in the example, in plain words, and offers Remove the broken example, not a model change |
+| A43 | ui | a request in Verify | open it | one Next step line first, failed lines first, passing lines folded; the conversation panel folds to the right and the choice is remembered after a reload |
 
 ## Tests to write first
 - A1-A7, A9, A10: `tests/test_requests.py` (plan, build_verify_review_live, failing check, verify sql, API)

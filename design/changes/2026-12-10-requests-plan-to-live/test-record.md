@@ -69,6 +69,8 @@ REQ-1 had been accepted at Spec before this slice, so it sat at Plan with no pla
 | A39 | PASS | Running app: with the AI off, A4's popup said "The AI is not working right now" with the reason, model fixes could not be picked, and Take card_token out of the worked example was suggested; Do it passed A4 (screenshot 43). The refused-key path is covered by pytest only (no key here) |
 | A40 | PASS | Running app: in Verify the checks card took the full width (1180 px at a 1500 px window) and the conversation sits below (screenshot 44) |
 | A41 | PASS | pytest (view names the unused .env key) and Vitest (note, locked box, Test connection by the key). NOT OBSERVED on Windows itself |
+| A42 | PASS | pytest: an example naming an input the model lacks offers Remove the broken example (no model change) and removing it puts the line back to waiting; model inputs carry key_hash, created_ts, updated_ts; the DuckDB error is reworded. The exact REQ-3 example was not run here |
+| A43 | PASS | Running app (walk 12): Next step "Fix A4, A5, A6. Press Fix with agent on each line.", panel folded with an edge button, opened and still open after a reload (screenshots 45, 46); Vitest for folding and the remembered choice |
 
 Open domain repo pull request was pressed on the live request and refused plainly because the domain links no repository; opening a real pull request was NOT OBSERVED. A real LLM drafting the plan, the model or the review was NOT OBSERVED.
 

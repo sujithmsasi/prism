@@ -984,6 +984,18 @@ def _drop_example_columns(settings: Settings, req: dict[str, Any], example: str,
     modelling.save_model(settings, req["domain"], data)
 
 
+def _remove_example(settings: Settings, req: dict[str, Any], example: str) -> None:
+    model = (req.get("build") or {}).get("model") or req.get("model") or req.get("model_name")
+    spec, _ = modelling.load_model(settings, req["domain"], model)
+    data = spec.model_dump(exclude_none=True)
+    examples = (data.get("tests") or {}).get("examples") or []
+    kept = [ex for ex in examples if ex.get("name") != example]
+    if len(kept) == len(examples):
+        raise RequestError(f"The worked example {example} is no longer on the model")
+    data["tests"]["examples"] = kept
+    modelling.save_model(settings, req["domain"], data)
+
+
 def apply_fix(settings: Settings, domain: str, req_id: str, line_id: str, option_id: str, actor: str | None = None,
               *, text: str | None = None) -> dict[str, Any]:
     """Fix with agent, step two: do the option a person picked from the plan they saw. A check change runs Verify
@@ -1020,6 +1032,9 @@ def apply_fix(settings: Settings, domain: str, req_id: str, line_id: str, option
             req.setdefault("automated", {})[action["line"]] = {"how": "test", "check": action["check"],
                                                                "by": who, "time": _now()}
             detail = f"{action['line']} is checked by {action['check']}"
+        elif action["type"] == "remove_example":
+            _remove_example(settings, req, action["example"])
+            detail = f"the worked example {action['example']} was taken off the model"
         elif action["type"] == "drop_example_columns":
             _drop_example_columns(settings, req, action["example"], action["columns"])
             detail = f"the worked example {action['example']} no longer expects {', '.join(action['columns'])}"

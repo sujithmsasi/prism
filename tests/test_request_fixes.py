@@ -288,3 +288,38 @@ def test_undo_puts_the_plans_check_back(settings):
     cr.apply_fix(settings, D, req["id"], line, "own_check", "steward")
     req = cr.manual_check(settings, D, req["id"], line, "steward")
     assert next(x for x in req["verify"]["results"] if x["id"] == line)["check"] == plan_check
+
+
+def test_a_model_input_has_the_columns_a_run_writes():
+    import pyarrow as pa
+    from prism.core import modelling
+    schema = pa.schema([pa.field("transaction_id", pa.int64())])
+
+    class Spec:
+        load = None
+    out = modelling._with_written_columns(schema, Spec())
+    assert out.names == ["transaction_id", "key_hash", "created_ts", "updated_ts"]
+
+
+def test_example_errors_are_said_plainly():
+    from prism.core import modelling
+    text = modelling._plain_example_error('Binder Error: Values list "ct" does not have a column named "updated_ts"')
+    assert text == "the model reads column updated_ts from input ct, and the example's rows for it do not have it"
+
+
+def test_a_broken_example_offers_to_remove_it_not_to_change_the_model(settings):
+    req = _to_verify(settings)
+    line = next(r["id"] for r in req["verify"]["results"] if r["status"] == "not_observed")
+    request_delivery.add_examples(settings, D, "card_transaction", [
+        {"name": "reads_a_missing_input", "covers": [line], "inputs": {"nope": [{"x": 1}]},
+         "expect": [{"transaction_id": 1}]}])
+    req = cr.rerun_verify(settings, D, req["id"], "steward")
+    r = next(x for x in req["verify"]["results"] if x["id"] == line)
+    assert r["status"] == "failed" and r["example_broken"]
+    req = cr.fix_plan(settings, D, req["id"], line, "steward")
+    plan = req["fixes"][line]
+    assert plan["options"][0]["id"] == "remove_example" and plan["options"][0]["kind"] == "check"
+    assert "not in the model" in plan["problem"]
+    assert not any(o["id"] == "rebuild" for o in plan["options"])
+    req = cr.apply_fix(settings, D, req["id"], line, "remove_example", "steward")
+    assert next(x for x in req["verify"]["results"] if x["id"] == line)["status"] == "not_observed"

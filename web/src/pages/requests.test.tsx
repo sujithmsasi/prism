@@ -236,8 +236,11 @@ describe("RequestPage", () => {
     wrap(<RequestPage domain="fin" id="REQ-1" />);
     const why = await screen.findByLabelText("Why Send to review is off");
     expect(why.textContent).toContain("A2 (not checked yet)");
-    expect(screen.getByLabelText("Check summary").textContent).toContain("1 waiting");
+    expect(screen.getByLabelText("Next step").textContent).toContain("Check A2");
     expect(screen.getByText(/Waiting for you/)).toBeTruthy();
+    window.localStorage.removeItem("prism.request.sidePanel");
+    fireEvent.click(screen.getByRole("button", { name: "Show the conversation panel" }));
+    window.localStorage.removeItem("prism.request.sidePanel");
     expect(screen.getByText(/1 question left open when the intent was accepted/)).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Net" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: /Write example tests/ }));
@@ -491,7 +494,7 @@ describe("RequestPage", () => {
     const a1 = await screen.findByLabelText("Check A1");
     expect(a1.textContent).toContain("This line failed");
     expect(a1.textContent).not.toContain("It holds");
-    expect(screen.getByLabelText("What to do now").textContent).toContain("Fix with agent on each failed line (A1)");
+    expect(screen.getByLabelText("Next step").textContent).toContain("Fix A1. Press Fix with agent on that line.");
     expect(screen.getByLabelText("Check A2").textContent).toContain("It holds");
   });
 
@@ -580,6 +583,20 @@ describe("RequestPage", () => {
     wrap(<RequestPage domain="fin" id="REQ-1" />);
     expect((await screen.findByRole("link", { name: "Open settled_totals" })).getAttribute("href")).toContain("#/models/fin/settled_totals");
     expect(screen.getByText(/Approved past 1 serious finding \(F6\)/)).toBeTruthy();
+  });
+
+  it("in Verify, passing lines fold away and the conversation panel folds to the right, remembered", async () => {
+    window.localStorage.removeItem("prism.request.sidePanel");
+    mockFetch({ "GET /api/domains/fin/requests/REQ-1": later("verify") });
+    wrap(<RequestPage domain="fin" id="REQ-1" />);
+    expect((await screen.findByText(/line passes|lines pass/)).closest("details")?.open).toBe(false);
+    // From Verify on the panel starts folded; opening it is remembered
+    fireEvent.click(screen.getByRole("button", { name: "Show the conversation panel" }));
+    expect(window.localStorage.getItem("prism.request.sidePanel")).toBe("open");
+    fireEvent.click(await screen.findByRole("button", { name: "Hide the conversation panel" }));
+    expect(window.localStorage.getItem("prism.request.sidePanel")).toBe("closed");
+    expect(screen.getByRole("button", { name: "Show the conversation panel" })).toBeTruthy();
+    window.localStorage.removeItem("prism.request.sidePanel");
   });
 
   it("shows the Timeline as a table of 20 rows, newest first, with Show more", async () => {

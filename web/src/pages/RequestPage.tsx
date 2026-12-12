@@ -15,6 +15,8 @@ import {
   Link2,
   ListChecks,
   MessageSquare,
+  PanelRightClose,
+  PanelRightOpen,
   Pencil,
   Send,
   Sparkles,
@@ -687,7 +689,7 @@ function CheckRow({ req, r, run, busy }: { req: ChangeRequest; r: CheckResult; r
       {failed && req.stage === "verify" && !queuedFix && (
         <div className="flex flex-wrap items-center gap-2 rounded-md border border-danger/30 bg-danger/5 px-2.5 py-2">
           <span className="min-w-0 flex-1 text-xs font-medium text-danger">
-            This line failed. Press Fix with agent. It shows what it will change, and changes nothing until you say yes.
+            This line failed. Fix with agent shows what it will change before it changes anything.
           </span>
           <Button size="sm" disabled={busy} onClick={askFix}>
             <Wand2 /> Fix with agent
@@ -714,6 +716,16 @@ function CheckRow({ req, r, run, busy }: { req: ChangeRequest; r: CheckResult; r
 }
 
 const WIDE_STAGES = new Set<RequestStage>(["build", "verify", "review", "live"]);
+const SIDE_KEY = "prism.request.sidePanel";
+
+function readSide(): "open" | "closed" | null {
+  try {
+    const v = window.localStorage.getItem(SIDE_KEY);
+    return v === "open" || v === "closed" ? v : null;
+  } catch {
+    return null;
+  }
+}
 
 const FIX_KIND: Record<"check" | "model", string> = { check: "Changes the check", model: "Changes the model" };
 
@@ -918,6 +930,22 @@ function VerifyCard({ req, run, busy }: { req: ChangeRequest; run: Run; busy: bo
   if (!v) return null;
   const waiting = v.results.filter((r) => r.status === "not_observed");
   const failedLines = v.results.filter((r) => r.status === "failed");
+  const passed = v.results.filter((r) => r.status === "passed");
+  const open = [...failedLines, ...waiting]; // failed lines first: they are the next step
+  const queuedCount = Object.keys(req.queued_fixes ?? {}).length;
+  const unfixed = failedLines.filter((r) => !req.queued_fixes?.[r.id]);
+  const ids = (rows: CheckResult[]) => rows.map((r) => r.id).join(", ");
+  const inVerify = req.stage === "verify";
+  // One next step first; everything else is a click away.
+  const next = !inVerify
+    ? null
+    : unfixed.length > 0
+      ? { tone: "bad" as const, text: `Fix ${ids(unfixed)}. Press Fix with agent on ${unfixed.length === 1 ? "that line" : "each line"}.` }
+      : queuedCount > 0
+        ? { tone: "info" as const, text: `${queuedCount} ${queuedCount === 1 ? "fix waits" : "fixes wait"} in the queue. Press Send queued changes to Build below.` }
+        : waiting.length > 0
+          ? { tone: "warn" as const, text: `Check ${ids(waiting)}. Press ? on a line to see what to look at.` }
+          : { tone: "good" as const, text: "Every check passes. Press Send to review below." };
   return (
     <Card id="acceptance-checks">
       <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-2">
@@ -926,14 +954,14 @@ function VerifyCard({ req, run, busy }: { req: ChangeRequest; run: Run; busy: bo
             <ListChecks className="size-4 text-primary" /> Acceptance checks
           </CardTitle>
           <CardDescription>
-            Run on {v.row_count} output rows of <Mono className="text-xs">{v.model}</Mono> on the local engine, {formatTime(v.time)}. A line a machine
-            cannot check waits for a person; nobody seeing it run means NOT OBSERVED, never a pass.
+            {passed.length} pass · {failedLines.length} fail · {waiting.length} waiting. Ran on {v.row_count} rows of <Mono className="text-xs">{v.model}</Mono>,{" "}
+            {formatTime(v.time)}.
           </CardDescription>
         </div>
-        {req.stage === "verify" && (
+        {inVerify && (
           <div className="flex flex-wrap gap-2">
             {waiting.length > 0 && (
-              <Button size="sm" disabled={busy} onClick={() => run(() => requestsApi.writeExamples(req.domain, req.id))}
+              <Button size="sm" variant="outline" disabled={busy} onClick={() => run(() => requestsApi.writeExamples(req.domain, req.id))}
                 title="For each waiting line, the agent writes a few input rows and the output they must give. PRISM runs them on the model.">
                 <Sparkles /> Write example tests
               </Button>
@@ -946,27 +974,33 @@ function VerifyCard({ req, run, busy }: { req: ChangeRequest; run: Run; busy: bo
       </CardHeader>
       <CardContent className="space-y-3">
         {v.error && <Callout tone="bad" icon={<Flag />} title={v.error} />}
-        <div className="text-sm" aria-label="Check summary">
-          <strong>{v.results.filter((r) => r.status === "passed").length} pass</strong> · {failedLines.length} fail ·{" "}
-          {waiting.length} waiting
-          {req.stage === "verify" && waiting.length > 0 && (
-            <span className="text-muted-foreground">
-              {" "}
-              ({waiting.map((r) => r.id).join(", ")}). For each, press ? for what to look at, Suggest a check to get a query you can make automatic, or write what you looked at and press It holds or It fails.
-            </span>
-          )}
-          {req.stage === "verify" && failedLines.length > 0 && (
-            <div className="mt-1 text-danger" aria-label="What to do now">
-              What to do now: press Fix with agent on each failed line ({failedLines.map((r) => r.id).join(", ")}). Fixes to the model wait in a queue.
-              Then press Send queued changes to Build once.
-            </div>
-          )}
-        </div>
+        {next && (
+          <Callout tone={next.tone} icon={<ArrowRight />} title={<span aria-label="Next step">Next step: {next.text}</span>} />
+        )}
         <ul className="space-y-2">
-          {v.results.map((r) => (
-            <CheckRow key={r.id} req={req} r={r} run={run} busy={busy || req.stage !== "verify"} />
+          {open.map((r) => (
+            <CheckRow key={r.id} req={req} r={r} run={run} busy={busy || !inVerify} />
           ))}
         </ul>
+        {passed.length > 0 && (
+          <details className="rounded-md border px-3 py-2 text-sm" open={open.length === 0}>
+            <summary className="cursor-pointer text-muted-foreground">
+              {passed.length} {passed.length === 1 ? "line passes" : "lines pass"} ({ids(passed)})
+            </summary>
+            <ul className="mt-2 space-y-2">
+              {passed.map((r) => (
+                <CheckRow key={r.id} req={req} r={r} run={run} busy={busy || !inVerify} />
+              ))}
+            </ul>
+          </details>
+        )}
+        <details className="text-xs text-muted-foreground">
+          <summary className="cursor-pointer">How checks work</summary>
+          <p className="mt-1">
+            PRISM builds the model on this computer and runs each check on the output. A line a machine cannot check waits for a person. If nobody saw a
+            check run, it shows NOT OBSERVED. That is never a pass.
+          </p>
+        </details>
       </CardContent>
     </Card>
   );
@@ -1414,6 +1448,15 @@ export function RequestPage({ domain, id }: { domain: string; id: string }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const [tab, setTab] = useState<FileName | null>(null);
+  const [side, setSide] = useState<"open" | "closed" | null>(readSide);
+  const toggleSide = (next: "open" | "closed") => {
+    setSide(next);
+    try {
+      window.localStorage.setItem(SIDE_KEY, next);
+    } catch {
+      /* a browser without storage just forgets the choice */
+    }
+  };
 
   const run = async (fn: () => Promise<ChangeRequest>) => {
     setBusy(true);
@@ -1503,22 +1546,44 @@ export function RequestPage({ domain, id }: { domain: string; id: string }) {
           ))}
         </div>
       )}
-      {/* From Build on, the files (build.md, test-record.md, review.md) are wide tables: they take the full width
-          and the conversation goes below them. */}
-      <div className={cn("grid gap-5", !WIDE_STAGES.has(req.stage) && "xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]")}>
-        <div className="min-w-0 space-y-4">
-          {req.stage === "build" && <BuildCard req={req} run={run} busy={busy} />}
-          {req.verify && req.stage === "verify" && <VerifyCard req={req} run={run} busy={busy} />}
-          <FileCard key={shown} req={req} file={shown} editable={editable} run={run} />
-          {req.verify && ["review", "live"].includes(req.stage) && <VerifyCard req={req} run={run} busy={busy} />}
-          {req.flags.length > 0 && <FlagList req={req} run={run} busy={busy} />}
-          <StageActions req={req} run={run} busy={busy} />
-          <StatusBar busy={busy} error={error} stage={req.stage} onDismiss={() => setError(null)} />
-        </div>
-        <div className="min-w-0">
-          <AgentPanel req={req} run={run} busy={busy} />
-        </div>
-      </div>
+      {/* The conversation panel folds away to the right; the choice is remembered. Until someone chooses, it is
+          open before Build and folded from Build on, where the files are wide tables. */}
+      {(() => {
+        const open = (side ?? (WIDE_STAGES.has(req.stage) ? "closed" : "open")) === "open";
+        return (
+          <div className={cn("grid gap-5", open && "xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]")}>
+            <div className="min-w-0 space-y-4">
+              {req.stage === "build" && <BuildCard req={req} run={run} busy={busy} />}
+              {req.verify && req.stage === "verify" && <VerifyCard req={req} run={run} busy={busy} />}
+              <FileCard key={shown} req={req} file={shown} editable={editable} run={run} />
+              {req.verify && ["review", "live"].includes(req.stage) && <VerifyCard req={req} run={run} busy={busy} />}
+              {req.flags.length > 0 && <FlagList req={req} run={run} busy={busy} />}
+              <StageActions req={req} run={run} busy={busy} />
+              <StatusBar busy={busy} error={error} stage={req.stage} onDismiss={() => setError(null)} />
+            </div>
+            {open ? (
+              <div className="min-w-0 space-y-2">
+                <div className="flex justify-end">
+                  <Button size="sm" variant="ghost" onClick={() => toggleSide("closed")} aria-label="Hide the conversation panel">
+                    <PanelRightClose /> Hide panel
+                  </Button>
+                </div>
+                <AgentPanel req={req} run={run} busy={busy} />
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => toggleSide("open")}
+                aria-label="Show the conversation panel"
+                className="fixed right-0 top-1/3 z-30 flex flex-col items-center gap-2 rounded-l-md border border-r-0 bg-background px-1.5 py-3 text-xs shadow-md hover:bg-muted"
+              >
+                <PanelRightOpen className="size-4" />
+                <span className="[writing-mode:vertical-rl]">Conversation and sources</span>
+              </button>
+            )}
+          </div>
+        );
+      })()}
       </fieldset>
       <Timeline events={req.timeline} />
     </div>

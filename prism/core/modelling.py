@@ -518,9 +518,20 @@ def _input_schema(settings: Settings, domain: str, inp: ModelInput) -> pa.Schema
                 fields.append(pa.field(c.name, arrow_type(c.type)))
             except Exception:  # noqa: BLE001 - an unusual type plans as text
                 fields.append(pa.field(c.name, pa.string()))
-        return pa.schema(fields)
+        return _with_written_columns(pa.schema(fields), mspec)
     with catalog.engine_session(settings) as engine:
-        return _build(settings, engine, mspec)["output"].schema
+        return _with_written_columns(_build(settings, engine, mspec)["output"].schema, mspec)
+
+
+def _with_written_columns(schema: pa.Schema, spec: ModelSpec) -> pa.Schema:
+    """A model's table also has the columns a run writes (key_hash, record_hash with a load block, created_ts,
+    updated_ts), and models that read it may use them."""
+    ts = pa.timestamp("us", tz="UTC")
+    extra = [pa.field("key_hash", pa.string())]
+    if spec.load is not None:
+        extra.append(pa.field("record_hash", pa.string()))
+    extra += [pa.field("created_ts", ts), pa.field("updated_ts", ts)]
+    return pa.schema(list(schema) + [f for f in extra if f.name not in schema.names])
 
 
 def _display_sql(sql: str) -> str:
@@ -953,6 +964,16 @@ def _same(expected: Any, actual: Any) -> bool:
     return str(expected) == str(actual)
 
 
+def _plain_example_error(text: str) -> str:
+    m = re.search(r'Values list "([^"]+)" does not have a column named "([^"]+)"', text)
+    if m:
+        return f"the model reads column {m.group(2)} from input {m.group(1)}, and the example's rows for it do not have it"
+    m = re.search(r'Referenced column "([^"]+)" not found', text)
+    if m:
+        return f"the model reads column {m.group(1)}, and the example's rows do not have it"
+    return text
+
+
 def run_example(settings: Settings, spec: ModelSpec, example: Any) -> dict[str, Any]:
     """Run the model SQL on DuckDB over the example's input rows only and compare the expected rows. Columns an
     input row leaves out are empty; a column the input does not have is an error that names it."""
@@ -961,7 +982,7 @@ def run_example(settings: Settings, spec: ModelSpec, example: Any) -> dict[str, 
             "description": example.description}
     unknown_aliases = sorted(set(example.inputs) - {i.alias for i in spec.inputs})
     if unknown_aliases:
-        return {**base, "status": "error", "samples": [],
+        return {**base, "status": "error", "samples": [], "example_broken": True,
                 "message": f"the example names inputs the model does not have: {', '.join(unknown_aliases)}"}
     con = _connect()
     try:
@@ -970,7 +991,7 @@ def run_example(settings: Settings, spec: ModelSpec, example: Any) -> dict[str, 
             rows = example.inputs.get(inp.alias) or []
             bad = sorted({c for r in rows for c in r} - set(schema.names))
             if bad:
-                return {**base, "status": "error", "samples": [],
+                return {**base, "status": "error", "samples": [], "example_broken": True,
                         "message": f"input {inp.alias} has no column {', '.join(bad)}"}
             table = f"__ex_{inp.alias}"
             con.register("__schema", schema.empty_table())
@@ -989,7 +1010,8 @@ def run_example(settings: Settings, spec: ModelSpec, example: Any) -> dict[str, 
         duck, bound = model_steps.bind(sql, params)
         output = _as_table(con.sql(duck, params=bound or None).to_arrow_table())
     except (duckdb.Error, ModelError, model_steps.StepError, catalog.NotFound) as exc:
-        return {**base, "status": "error", "samples": [], "message": f"the example does not run: {_clean(exc)}"}
+        return {**base, "status": "error", "samples": [], "example_broken": True,
+                "message": f"the example cannot run: {_plain_example_error(_clean(exc))}"}
     finally:
         con.close()
     actual = output.to_pylist()
