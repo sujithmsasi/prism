@@ -21,7 +21,8 @@ import re
 from datetime import UTC, datetime
 from typing import Any
 
-from prism.core import ai_log, grounding, llm as llm_mod, model_agent, model_steps, modelling, request_agent
+from prism.core import ai_log, context_budget, grounding, llm as llm_mod, model_agent, model_steps, modelling
+from prism.core import request_agent
 from prism.core.ai_draft import extract_json
 from prism.core.config import Settings
 from prism.core.model_spec import ModelSpec, model_sql
@@ -215,11 +216,17 @@ def draft_plan(settings: Settings, llm: llm_mod.LLMSettings, req: dict[str, Any]
 
 # Build ------------------------------------------------------------------------------------------------
 
+INTENT_NOT_FOR_BUILD = ("Not in this intent", "Open questions")
+SPEC_NOT_FOR_BUILD = ("Risks and rollback", "Not in this spec", "Standards applied")
+
+
 def _prompt(req: dict[str, Any], current: ModelSpec | None, note: str | None,
             earlier: ModelSpec | None = None) -> str:
     answers = "\n".join(f"- {q['text']} {q['answer']}" for q in req.get("questions", []) if q.get("answer"))
-    parts = [f"Request {req['id']}: {req['title']}", "", "Accepted intent:", req["current"].get("intent") or "",
-             "", "Accepted spec:", req["current"].get("spec") or ""]
+    # The parts of intent and spec that shape the SQL; the rest (dates, open questions, rollback) is left out (D150).
+    intent = context_budget.sections(req["current"].get("intent") or "", INTENT_NOT_FOR_BUILD)
+    spec = context_budget.sections(req["current"].get("spec") or "", SPEC_NOT_FOR_BUILD)
+    parts = [f"Request {req['id']}: {req['title']}", "", "Accepted intent:", intent, "", "Accepted spec:", spec]
     if answers:
         parts += ["", "Answers from the originator:", answers]
     if current is not None and current.build.mode == "sql" and current.build.sql:
@@ -752,7 +759,8 @@ def draft_examples(settings: Settings, llm: llm_mod.LLMSettings, spec: ModelSpec
     user = (f"Model {spec.model}, key {', '.join(spec.key)}.\n\nInputs:\n" + "\n".join(inputs)
             + (f"\n\nOutput columns: {', '.join(output_cols)}" if output_cols else "")
             + f"\n\nModel SQL:\n{sql}\n\nAcceptance lines to show:\n{wanted_lines}")
-    messages: list[dict[str, Any]] = [{"role": "user", "content": user}]
+    # Cached (D150): a correction sends this again with the reasons, and reads it from the cache.
+    messages: list[dict[str, Any]] = [{"role": "user", "content": [llm_mod.cached(user)]}]
     kept, results, dropped, skipped = [], [], [], []
     problems: list[str] = []
     taken = {e.name for e in spec.tests.examples}
@@ -1130,10 +1138,15 @@ def suggest_check(settings: Settings, llm: llm_mod.LLMSettings, req: dict[str, A
     help_text, query, why, drafter, notice = check_hint(line, out_cols), None, None, "rules", None
     status = llm_mod.status(llm)
     if status["available"]:
-        user = (f"Model {spec.model}, key {', '.join(spec.key)}.\n\nOutput columns: {', '.join(out_cols)}\n\nInputs:\n"
-                + "\n".join(f"- {a}: {', '.join(cols)}" for a, cols in in_cols.items())
-                + f"\n\nModel SQL:\n{_sql_of(settings, spec)}\n\nAcceptance line {line['id']}: {line['text']}")
-        messages: list[dict[str, Any]] = [{"role": "user", "content": user}]
+        # The model's context is the same for every line of this request, so it goes first and is cached (D150):
+        # the next line, or a correction, reads it from the cache. Inputs show only the columns the model reads.
+        read = grounding.columns_read(_sql_of(settings, spec), in_cols)
+        context = (f"Model {spec.model}, key {', '.join(spec.key)}.\n\nOutput columns: {', '.join(out_cols)}\n\n"
+                   "Inputs (the columns the model reads):\n"
+                   + "\n".join(f"- {a}: {', '.join(read.get(a) or cols)}" for a, cols in in_cols.items())
+                   + f"\n\nModel SQL:\n{_sql_of(settings, spec)}")
+        messages: list[dict[str, Any]] = [{"role": "user", "content": [
+            llm_mod.cached(context), {"type": "text", "text": f"Acceptance line {line['id']}: {line['text']}"}]}]
         known = {"output": out_cols, **in_cols}
         try:
             with ai_log.scope(feature="suggest_check"):

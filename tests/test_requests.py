@@ -563,7 +563,7 @@ def test_agent_writes_example_tests_for_waiting_lines_and_they_observe_them(sett
              "skipped": [{"line": x, "why": "a schedule"} for x in rest]}
     seen = []
     monkeypatch.setattr(llm, "status", lambda _l: {"available": True, "reason": None})
-    monkeypatch.setattr(llm, "complete", lambda _l, system, messages, max_tokens=0: (seen.append(messages[-1]["content"]),
+    monkeypatch.setattr(llm, "complete", lambda _l, system, messages, max_tokens=0: (seen.append(llm.text_of(messages[-1]["content"])),
                                                                                      json.dumps(reply))[1])
     req = cr.write_examples(settings, D, req["id"], "engineer")
     assert first in seen[0] and "Model SQL" in seen[0]

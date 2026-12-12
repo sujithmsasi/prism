@@ -83,3 +83,36 @@ def catalog_lines(items: list[dict[str, Any]], focus: set[str] | None = None,
     if names_only:
         lines.append(f"- Also loaded (columns not shown here): {', '.join(names_only)}")
     return "\n".join(lines) or "(no loaded data)"
+
+
+def compact_input(item: dict[str, Any]) -> dict[str, Any]:
+    """One model input for a prompt in fewer tokens (D150): each column as "name type" (with its description
+    when it has one), and the sample rows as a table, the column names once and then one list of values per row.
+    Empty fields are left out."""
+    out = {k: v for k, v in item.items() if k not in ("columns", "rows") and v not in (None, "", [], {})}
+    out["columns"] = [f"{c['name']} {c.get('type') or ''}".strip() + (f" ({c['description']})" if c.get("description")
+                      else "") for c in item.get("columns") or []]
+    rows = item.get("rows") or []
+    if rows:
+        names = list(dict.fromkeys(k for r in rows for k in r))
+        out["sample"] = {"columns": names, "rows": [[r.get(n) for n in names] for r in rows]}
+    return out
+
+
+def sections(markdown: str, drop: tuple[str, ...] = (), keep_header: bool = False) -> str:
+    """A markdown file without the `## ` sections named in `drop` (case is ignored), and without the lines
+    between the title and the first section (date, status and the like) unless keep_header is set."""
+    out, skipping, seen_section = [], False, False
+    wanted = {d.lower() for d in drop}
+    for line in (markdown or "").splitlines():
+        if line.startswith("## "):
+            seen_section = True
+            skipping = line[3:].strip().lower() in wanted
+        elif line.startswith("# ") and not seen_section:
+            out.append(line)
+            continue
+        elif not seen_section and not keep_header:
+            continue
+        if not skipping:
+            out.append(line)
+    return "\n".join(out).strip()
