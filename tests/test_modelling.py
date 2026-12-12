@@ -214,10 +214,11 @@ def test_agent_draft_retries_with_the_engine_error(settings, monkeypatch):
                                   "conform_and_join", "transactions with card tokens")
     assert out["drafter"] == "ai" and out["tries"] == 2
     assert "does not run" in calls[1] and "nope" in calls[1]
+    assert "The SQL names columns that no table here has: nope" in calls[1]  # grounding names it (D145)
     assert out["spec"]["agent"]["requirements"] == ["One row per journal line."]
     assert out["spec"]["tests"]["business"][0]["status"] == "to_confirm"
     assert out["preview"]["ok"]
-    assert '"alias": "txn"' in calls[0] and "onetimetransaction" in calls[0]
+    assert '"alias":"txn"' in calls[0] and "onetimetransaction" in calls[0]  # compact JSON (D145)
 
 
 def test_agent_falls_back_to_the_suggestion_without_a_connection(settings, monkeypatch):

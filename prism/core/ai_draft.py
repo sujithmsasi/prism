@@ -18,7 +18,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from prism.core import llm as llm_mod
+from prism.core import ai_log, llm as llm_mod
 from prism.core.onboard import GENERATED_TESTS
 from prism.core.rules import NAMED_TESTS, compile_rule, failing_rows
 from prism.core.spec import ObjectSpec
@@ -237,6 +237,12 @@ def draft_with_ai(llm: llm_mod.LLMSettings, profile: dict[str, Any], rows: list[
     info: dict[str, Any] = {"model": llm.model_id, "provider": llm.provider, "rationale": [], "tries": 0}
     headers = [c["header"] for c in profile["columns"]]
     messages: list[dict[str, Any]] = [{"role": "user", "content": build_user_message(profile, rows, base_draft)}]
+    with ai_log.scope(feature="object_draft"):
+        return _draft_loop(llm, info, messages, headers, base_draft, check_rows)
+
+
+def _draft_loop(llm: llm_mod.LLMSettings, info: dict[str, Any], messages: list[dict[str, Any]], headers: list[str],
+                base_draft: dict[str, Any], check_rows: list[dict[str, str]]) -> dict[str, Any]:
     problem = ""
     for attempt in range(1, MAX_TRIES + 1):
         info["tries"] = attempt
@@ -253,9 +259,12 @@ def draft_with_ai(llm: llm_mod.LLMSettings, profile: dict[str, Any], rows: list[
                 raise ValueError("; ".join(sample_problems))
         except ValidationError as exc:
             problem = "; ".join(_errors(exc))
+            ai_log.result("retried" if attempt < MAX_TRIES else "dropped", problem)
         except (ValueError, KeyError, TypeError) as exc:
             problem = str(exc)
+            ai_log.result("retried" if attempt < MAX_TRIES else "dropped", problem)
         else:
+            ai_log.result("used")
             rationale = proposal.get("rationale") or []
             if isinstance(rationale, str):
                 rationale = [rationale]

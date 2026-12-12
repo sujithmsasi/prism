@@ -23,7 +23,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-from prism.core import (activity, catalog, domain_publish, llm as llm_mod, modelling, request_agent, request_delivery,
+from prism.core import (activity, ai_log, catalog, domain_publish, llm as llm_mod, modelling, request_agent, request_delivery,
                         request_fixes, work_items)
 from prism.core.config import Settings
 
@@ -108,6 +108,20 @@ def _llm(settings: Settings, llm: llm_mod.LLMSettings | None) -> llm_mod.LLMSett
     return llm or llm_mod.load_llm_settings(settings)
 
 
+def _ai_key(req: dict[str, Any]) -> str:
+    return f"{req['domain']}/{req['id']}"
+
+
+def _ai_scope(req: dict[str, Any], stage: str | None = None):
+    """Tag the AI calls made for a request with the request and the file of its stage (D145), so the AI action
+    log can total a request and record whether a person accepted or sent back what the agent wrote."""
+    return ai_log.scope(request=_ai_key(req), stage=stage or STAGE_FILE.get(req["stage"], "intent"))
+
+
+def _ai_outcome(settings: Settings, req: dict[str, Any], stage: str, what: str, who: str) -> None:
+    ai_log.outcome(ai_log.log_dir(settings), _ai_key(req), STAGE_FILE.get(stage, "intent"), what, who)
+
+
 def _read_file(settings: Settings, req: dict[str, Any], name: str, version: int | None = None) -> str | None:
     versions = req["files"].get(name) or []
     if not versions:
@@ -165,7 +179,8 @@ def _agent_turn(settings: Settings, req: dict[str, Any], llm: llm_mod.LLMSetting
     _with_current(settings, req)
     latest = (req["files"].get("intent") or [None])[-1]
     person_edited = req["current"]["intent"] if latest and latest["actor_kind"] == "person" else None
-    turn = request_agent.brainstorm(settings, _llm(settings, llm), req, req["created_by"], person_edited)
+    with _ai_scope(req, "intent"):
+        turn = request_agent.brainstorm(settings, _llm(settings, llm), req, req["created_by"], person_edited)
     answered = [q for q in req["questions"] if q.get("answer")]
     fresh = []
     for q in turn["questions"]:
@@ -220,7 +235,8 @@ def _target_flags(req: dict[str, Any]) -> list[dict[str, Any]]:
 def _spec_turn(settings: Settings, req: dict[str, Any], llm: llm_mod.LLMSettings | None, note: str | None = None
                ) -> None:
     _with_current(settings, req)
-    out = request_agent.draft_spec(settings, _llm(settings, llm), req, note)
+    with _ai_scope(req):
+        out = request_agent.draft_spec(settings, _llm(settings, llm), req, note)
     _write_file(settings, req, "spec", out["spec"], "agent", "agent",
                 "redrafted with the reviewer's note" if note else "drafted from the accepted intent", out["drafter"])
     _set_flags(req, "spec", _target_flags(req) + request_agent.flags(settings, req) + out["concerns"])
@@ -261,7 +277,8 @@ def _set_flags(req: dict[str, Any], stage: str, flags: list[dict[str, Any]]) -> 
 def _plan_turn(settings: Settings, req: dict[str, Any], llm: llm_mod.LLMSettings | None, note: str | None = None
                ) -> None:
     _with_current(settings, req)
-    out = request_delivery.draft_plan(settings, _llm(settings, llm), req, note)
+    with _ai_scope(req):
+        out = request_delivery.draft_plan(settings, _llm(settings, llm), req, note)
     _write_file(settings, req, "plan", out["plan"], "agent", "agent",
                 "redrafted with the reviewer's note" if note else "drafted from the accepted spec", out["drafter"])
     checks = request_delivery.parse_checks(out["plan"])
@@ -275,7 +292,8 @@ def _build_turn(settings: Settings, req: dict[str, Any], llm: llm_mod.LLMSetting
                 ) -> None:
     _with_current(settings, req)
     checks = _plan_checks(settings, req)
-    build = request_delivery.build_model(settings, _llm(settings, llm), req, note, checks)
+    with _ai_scope(req):
+        build = request_delivery.build_model(settings, _llm(settings, llm), req, note, checks)
     if not req.get("model"):
         req["built_model"] = build["model"]
     if build["ok"]:
@@ -328,7 +346,8 @@ def _examples_into_build(settings: Settings, req: dict[str, Any], build: dict[st
     except catalog.NotFound:
         return {"examples": [], "skipped": [], "notice": None}
     lines = request_delivery.lines_needing_examples(spec, checks, results)
-    out = request_delivery.draft_examples(settings, _llm(settings, llm), spec, lines)
+    with _ai_scope(req):
+        out = request_delivery.draft_examples(settings, _llm(settings, llm), spec, lines)
     request_delivery.add_examples(settings, req["domain"], build["model"], out["examples"])
     spec, _ = modelling.load_model(settings, req["domain"], build["model"])
     build["yaml"] = modelling.dump_model(spec)
@@ -352,7 +371,8 @@ def _verify_turn(settings: Settings, req: dict[str, Any], actor: str = "agent", 
 
 def _review_turn(settings: Settings, req: dict[str, Any], llm: llm_mod.LLMSettings | None) -> None:
     _with_current(settings, req)
-    review = request_delivery.review_findings(settings, _llm(settings, llm), req)
+    with _ai_scope(req):
+        review = request_delivery.review_findings(settings, _llm(settings, llm), req)
     req["review"] = {k: review[k] for k in ("drafter", "summary", "findings", "model")}
     _set_flags(req, "review", [{"kind": "review_finding", "severity": f["severity"], "text": f["text"]}
                                for f in review["findings"] if f["severity"] in ("high", "medium")])
@@ -470,6 +490,7 @@ def get_request(settings: Settings, domain: str, req_id: str) -> dict[str, Any]:
     req["durations"] = durations(req)
     req["authors"] = sorted(authors(req))
     req["overrides"] = overrides(req)
+    req["ai_use"] = ai_log.totals(ai_log.calls(ai_log.log_dir(settings), request=_ai_key(req)))  # D145
     return req
 
 
@@ -646,6 +667,7 @@ def accept(settings: Settings, domain: str, req_id: str, actor: str | None = Non
             _record_overrides(settings, req)
         name = STAGE_FILE[stage]
         version = req["files"][name][-1]["version"]
+        _ai_outcome(settings, req, stage, "accepted", who)
         self_accepted = who == req["created_by"]
         req["accepted"][name] = {"by": who, "time": _now(), "version": version, "self_accepted": self_accepted}
         _event(req, who, "person", "accepted", f"{'approved' if stage == 'review' else 'accepted'} {name}.md "
@@ -877,7 +899,8 @@ def suggest_check(settings: Settings, domain: str, req_id: str, line_id: str, ac
         _need_stage(req, "verify")
         line = _verify_line(req, line_id)
         try:
-            out = request_delivery.suggest_check(settings, _llm(settings, llm), req, line)
+            with _ai_scope(req):
+                out = request_delivery.suggest_check(settings, _llm(settings, llm), req, line)
         except Exception as exc:  # noqa: BLE001 - a model that does not build is said, not raised
             raise RequestError(f"No suggestion for {line_id}: {exc}") from exc
         req.setdefault("suggestions", {})[line_id] = out
@@ -1014,6 +1037,7 @@ def send_back(settings: Settings, domain: str, req_id: str, note: str, actor: st
             note = changes
         req["messages"].append({"id": len(req["messages"]) + 1, "role": "person", "author": who, "time": _now(),
                                 "text": note, "kind": "review_note"})
+        _ai_outcome(settings, req, stage, "sent back", who)
         if stage == "intent_review":
             _event(req, who, "person", "sent_back", note)
             _stage(req, "capture", who, "person")
