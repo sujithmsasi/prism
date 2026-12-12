@@ -323,3 +323,51 @@ def test_a_broken_example_offers_to_remove_it_not_to_change_the_model(settings):
     assert not any(o["id"] == "rebuild" for o in plan["options"])
     req = cr.apply_fix(settings, D, req["id"], line, "remove_example", "steward")
     assert next(x for x in req["verify"]["results"] if x["id"] == line)["status"] == "not_observed"
+
+
+def _new_model_in_build(settings):
+    req = cr.create_request(settings, D, "Daily settled totals per merchant.", "originator")
+    cr.submit_intent(settings, D, req["id"], "originator")
+    req = cr.accept(settings, D, req["id"], "owner")
+    for f in req["flags"]:
+        req = cr.resolve_flag(settings, D, req["id"], f["id"], "Keep it as drafted for now", "owner")
+    cr.accept(settings, D, req["id"], "owner")
+    req = cr.accept(settings, D, req["id"], "owner")  # plan -> build
+    if not req.get("built_model"):
+        pytest.skip("this request did not build a new model")
+    return req
+
+
+def test_a_rebuild_shows_the_agent_the_earlier_draft_and_records_what_it_did_with_each_change(settings, monkeypatch):
+    from prism.core import llm, modelling
+    req = _new_model_in_build(settings)
+    earlier = modelling.load_model(settings, D, req["built_model"])[0]
+    prompts = []
+
+    def reply(_l, system, messages, max_tokens=0):
+        prompts.append(messages[0]["content"])
+        return json.dumps({"requirements": ["one row per key"], "sql": earlier.build.sql, "key": list(earlier.key),
+                           "description": "Daily totals", "business_rules": [], "rationale": ["kept"],
+                           "changes": [{"change": "cast created_at as timestamp_ntz", "done": "already",
+                                        "how": "CAST AS TIMESTAMP has no time zone; Spark runs it as TIMESTAMP_NTZ."}]})
+
+    monkeypatch.setattr(llm, "status", lambda _l: {"available": True, "reason": None})
+    monkeypatch.setattr(llm, "complete", reply)
+    req = cr.send_back(settings, D, req["id"], "cast created_at as timestamp_ntz", "steward")
+    build_prompt = next(p for p in prompts if "Fix this in the new draft" in p or "Changes to make" in p)
+    assert "Your earlier draft" in build_prompt and earlier.build.sql.splitlines()[0] in build_prompt
+    assert req["build"]["changes"] == [{"change": "cast created_at as timestamp_ntz", "done": "already",
+                                        "how": "CAST AS TIMESTAMP has no time zone; Spark runs it as TIMESTAMP_NTZ."}]
+    assert "Already in place" in req["current"]["build"] and "TIMESTAMP_NTZ" in req["current"]["build"]
+
+
+def test_without_the_ai_every_asked_change_is_recorded_as_not_made(settings):
+    req = _new_model_in_build(settings)
+    req = cr.send_back(settings, D, req["id"], "Add a column card_token.", "steward")
+    [change] = req["build"]["changes"]
+    assert change["done"] == "no" and change["change"] == "Add a column card_token." and "AI" in change["how"]
+
+
+def test_the_modelling_agent_knows_timestamp_has_no_time_zone():
+    from prism.core import model_agent
+    assert "TIMESTAMP_NTZ" in model_agent.SYSTEM_PROMPT and '"changes"' in model_agent.SYSTEM_PROMPT
