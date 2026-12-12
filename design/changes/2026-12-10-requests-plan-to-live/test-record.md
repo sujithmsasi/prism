@@ -64,6 +64,13 @@ REQ-1 had been accepted at Spec before this slice, so it sat at Plan with no pla
 | A34 | PASS | Running app: card check hit network_transaction_reference (Luhn-valid), not risk_profile_reference (16 digits, fails the check digit); "These are reference numbers" stored card_check with the author and A5 and A6 both passed, naming the column left out. A card or pan column is never offered: pytest |
 | A35 | PASS | pytest: own check gives the line no_unmasked_personal_columns and it passes; Undo puts no_card_numbers back. Not walked in the app (A5's fix passed A6 first) |
 | A36 | PASS | Running app: A4's example expected card_token; Do it sent the request back to Build with "Add column card_token to the output..." (screenshot 41). NOT OBSERVED: the agent actually adding the column, since no LLM is set up here and the rule-based build keeps the SQL |
+| A37 | PASS | pytest and Vitest: two model fixes queue, both lines stay failed with "fix queued" and Undo, one Send makes one rebuild with the notes. NOT OBSERVED in the running app: model fixes need the AI, which is not installed here |
+| A38 | PASS | Running app (walk 11): What is wrong lists "network_transaction_reference: 20 values" as a bullet; Tell the agent in your own words on every plan (screenshot 42) |
+| A39 | PASS | Running app: with the AI off, A4's popup said "The AI is not working right now" with the reason, model fixes could not be picked, and Take card_token out of the worked example was suggested; Do it passed A4 (screenshot 43). The refused-key path is covered by pytest only (no key here) |
+| A40 | PASS | Running app: in Verify the checks card took the full width (1180 px at a 1500 px window) and the conversation sits below (screenshot 44) |
+| A41 | PASS | pytest (view names the unused .env key) and Vitest (note, locked box, Test connection by the key). NOT OBSERVED on Windows itself |
+| A42 | PASS | pytest: an example naming an input the model lacks offers Remove the broken example (no model change) and removing it puts the line back to waiting; model inputs carry key_hash, created_ts, updated_ts; the DuckDB error is reworded. The exact REQ-3 example was not run here |
+| A43 | PASS | Running app (walk 12): Next step "Fix A4, A5, A6. Press Fix with agent on each line.", panel folded with an edge button, opened and still open after a reload (screenshots 45, 46); Vitest for folding and the remembered choice |
 
 Open domain repo pull request was pressed on the live request and refused plainly because the domain links no repository; opening a real pull request was NOT OBSERVED. A real LLM drafting the plan, the model or the review was NOT OBSERVED.
 

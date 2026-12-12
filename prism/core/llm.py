@@ -213,6 +213,16 @@ def _aws_problem(exc: BaseException, llm: LLMSettings) -> str | None:
     return None
 
 
+# The last time the provider refused PRISM's key or role, by provider and model: what to tell a person until a call
+# works again. Held in memory only; a restart or a working call clears it.
+_REJECTED: dict[tuple[str, str], str] = {}
+
+
+def last_rejection(llm: LLMSettings) -> str | None:
+    """Why the provider refused the last call with these settings, or None if it has not (or a later call worked)."""
+    return _REJECTED.get((llm.provider, llm.model_id))
+
+
 def _create(llm: LLMSettings, **params: Any):
     """One Messages API call with PRISM's error mapping; returns the SDK response or raises LLMUnavailable."""
     check = status(llm)
@@ -223,12 +233,17 @@ def _create(llm: LLMSettings, **params: Any):
     if "system" in params:  # every agent writes in the same plain English as the screens (D142)
         params["system"] = with_writing_rules(params["system"])
     try:
-        return _client(llm).messages.create(model=llm.model_id, output_config={"effort": llm.effort}, **params)
+        out = _client(llm).messages.create(model=llm.model_id, output_config={"effort": llm.effort}, **params)
+        _REJECTED.pop((llm.provider, llm.model_id), None)
+        return out
     except (anthropic.AuthenticationError, anthropic.PermissionDeniedError) as exc:
-        hint = ("Check that your AWS role may call Bedrock for this model, or run "
-                f"aws sso login --profile {llm.aws_profile or '<profile>'}." if llm.provider == "bedrock"
-                else "Check the API key.")
-        raise LLMUnavailable(f"The provider rejected the credentials. {hint}") from exc
+        if llm.provider == "bedrock":
+            why = ("AWS did not let PRISM use the AI model. Check that your AWS role may call Bedrock for this "
+                   f"model, or sign in again: aws sso login --profile {llm.aws_profile or '<profile>'}.")
+        else:
+            why = "The AI service did not accept the key. Check the API key in Settings > LLM connection."
+        _REJECTED[(llm.provider, llm.model_id)] = why
+        raise LLMUnavailable(why) from exc
     except anthropic.NotFoundError as exc:
         hint = (" Check the model id for your region, or set llm.bedrock_api: invoke in config.yaml."
                 if llm.provider == "bedrock" else "")

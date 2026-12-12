@@ -276,7 +276,15 @@ def build_model(settings: Settings, llm: llm_mod.LLMSettings, req: dict[str, Any
                 "error": f"The agent could not draft the model: {exc}"}
     spec = out["spec"]
     notice = out["notice"]
-    if current is not None and out["drafter"] != "ai":
+    ai_down = ai_down_reason(out)
+    earlier = _earlier_draft(settings, domain, name) if current is None and req.get("built_model") else None
+    if earlier is not None and out["drafter"] != "ai" and note:
+        # A rebuild with a note needs the AI agent. The rules can only write a fresh model from the inputs, which
+        # would quietly drop the note and earlier work, so keep the draft and say the change was not made.
+        spec = earlier.model_dump(exclude_none=True)
+        notice = (f"The AI is not working, so this change was not made: {note.strip()} The model is kept as it "
+                  f"was. {ai_down or ''}").strip()
+    elif current is not None and out["drafter"] != "ai":
         # The rule-based drafter writes a model from the inputs; it cannot edit existing SQL. Keep the model as it
         # is, add the request's tests, and say so, rather than replace working SQL with a generic draft.
         spec = current.model_dump(exclude_none=True)
@@ -295,9 +303,26 @@ def build_model(settings: Settings, llm: llm_mod.LLMSettings, req: dict[str, Any
         return {"ok": False, "model": name, "drafter": out["drafter"], "notice": notice, "time": _now(),
                 "error": f"The draft could not be saved: {exc}"}
     preview = out["preview"]
-    return {"ok": bool(preview.get("ok")), "model": name, "drafter": out["drafter"], "notice": notice,
+    return {"ok": bool(preview.get("ok")), "model": name, "drafter": out["drafter"], "notice": notice, "ai_down": ai_down,
             "time": _now(), "error": None if preview.get("ok") else (preview.get("error") or "the draft does not build"),
             "yaml": modelling.dump_model(modelling.load_model(settings, domain, name)[0])}
+
+
+def ai_down_reason(out: dict[str, Any]) -> str | None:
+    """Why the agent fell back to the rules because the AI could not be reached, or None."""
+    notice = out.get("notice") or ""
+    if out.get("drafter") == "ai" or "unavailable" not in notice.lower():
+        return None
+    reason = notice.split(":", 1)[1] if ":" in notice else notice
+    return reason.replace("Showing the rule-based suggestion instead.", "").strip()
+
+
+def _earlier_draft(settings: Settings, domain: str, model: str) -> ModelSpec | None:
+    try:
+        spec, status = modelling.load_model(settings, domain, model)
+    except Exception:  # noqa: BLE001 - no earlier draft
+        return None
+    return spec if status == "draft" else None
 
 
 def _published_yaml(settings: Settings, domain: str, model: str) -> str | None:
@@ -456,6 +481,8 @@ def _from_test(c: dict[str, Any], t: dict[str, Any]) -> dict[str, Any]:
     out = {**c, "status": status, "message": via + t["message"], "samples": t.get("samples") or []}
     if t.get("missing_columns"):
         out.update(missing_columns=t["missing_columns"], example=t["name"])
+    if t.get("example_broken"):
+        out.update(example_broken=True, example=t["name"])
     return out
 
 

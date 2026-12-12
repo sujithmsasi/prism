@@ -88,7 +88,7 @@ def test_reference_columns_that_look_like_card_numbers_offer_to_fix_the_check_fi
     assert first["steps"][-1] == "Verify runs again. Nothing in the model changes."
     hide = next(o for o in plan["options"] if o["kind"] == "model")
     assert "last 4 digits" in hide["action"]["note"] and not hide["recommended"]
-    assert "14 values" in plan["problem"]
+    assert plan["findings"] == ["network_transaction_reference: 3 values", "risk_profile_reference: 11 values"]
 
 
 def test_a_personal_data_line_on_the_card_check_is_offered_its_own_check(settings):
@@ -101,7 +101,7 @@ def test_a_personal_data_line_on_the_card_check_is_offered_its_own_check(setting
 def test_a_card_column_is_never_offered_as_a_reference_number(settings):
     line = {**_card_line("A3", "card number never appears"), "card_hits": {"card_number": 2}}
     plan = request_fixes.plan(settings, {"domain": D, "verify": {"results": [line]}}, line)
-    assert [o["id"] for o in plan["options"]] == ["rebuild"] and plan["options"][0]["recommended"]
+    assert [o["id"] for o in plan["options"]] == ["rebuild", "own"] and plan["options"][0]["recommended"]
 
 
 def test_plain_words_in_every_option(settings):
@@ -127,7 +127,7 @@ def test_fix_plan_changes_nothing_until_an_option_is_picked(settings):
     assert req["fixes"][line]["options"][0]["id"] == "not_card_columns"
     assert req["stage"] == "verify" and req.get("card_check") is None
     assert len(req["timeline"]) == len(before["timeline"])
-    with pytest.raises(cr.RequestError, match="press Fix with agent again"):
+    with pytest.raises(cr.RequestError, match="Press Fix with agent again"):
         cr.apply_fix(settings, D, req["id"], line, "nope", "steward")
 
 
@@ -158,7 +158,17 @@ def test_own_check_gives_the_line_the_personal_column_test(settings):
     assert r["how"] == "test" and r["check"] == "no_unmasked_personal_columns" and r["status"] == "passed"
 
 
-def test_missing_column_fix_rebuilds_with_a_note_naming_where_the_column_comes_from(settings):
+def _ai_on(monkeypatch):
+    """The AI looks set up for planning; an actual call (the rebuild) is refused, as without a network."""
+    from prism.core import llm
+
+    def refuse(*_a, **_k):
+        raise llm.LLMUnavailable("no network in tests")
+    monkeypatch.setattr(llm, "status", lambda _l: {"available": True, "reason": None})
+    monkeypatch.setattr(llm, "complete", refuse)
+
+
+def _with_missing_column(settings):
     req = _to_verify(settings)
     line = next(r["id"] for r in req["verify"]["results"] if r["status"] == "not_observed")
     request_delivery.add_examples(settings, D, "card_transaction", [
@@ -168,13 +178,86 @@ def test_missing_column_fix_rebuilds_with_a_note_naming_where_the_column_comes_f
     req = cr.rerun_verify(settings, D, req["id"], "steward")
     r = next(x for x in req["verify"]["results"] if x["id"] == line)
     assert r["status"] == "failed" and r["missing_columns"] == ["card_token"]
+    return req, line
+
+
+def test_model_fixes_wait_in_a_queue_and_go_to_build_as_one_rebuild(settings, monkeypatch):
+    _ai_on(monkeypatch)
+    req, line = _with_missing_column(settings)
+    other = next(r["id"] for r in req["verify"]["results"] if r["id"] != line)
+    _set_result(settings, req["id"], other, status="failed", message="something is off")
     req = cr.fix_plan(settings, D, req["id"], line, "steward")
     option = req["fixes"][line]["options"][0]
     assert option["kind"] == "model" and option["recommended"] and "card_token" in option["title"]
-    assert "Add column card_token" in option["action"]["note"]
+    assert req["fixes"][line]["findings"] == ["card_token is missing"]
     req = cr.apply_fix(settings, D, req["id"], line, option["id"], "steward")
-    assert req["stage"] == "build"
-    assert any(m.get("kind") == "review_note" and "Add column card_token" in m["text"] for m in req["messages"])
+    assert req["stage"] == "verify" and req["queued_fixes"][line]["note"].startswith("Add column card_token")
+    assert next(r for r in req["verify"]["results"] if r["id"] == other)["status"] == "failed"  # still shown
+    req = cr.fix_plan(settings, D, req["id"], other, "steward")
+    with pytest.raises(cr.RequestError, match="Your words"):
+        cr.apply_fix(settings, D, req["id"], other, "own", "steward", text=" ")
+    req = cr.apply_fix(settings, D, req["id"], other, "own", "steward", text="Keep refunds negative.")
+    assert set(req["queued_fixes"]) == {line, other}
+    req = cr.unqueue_fix(settings, D, req["id"], other, "steward")
+    assert set(req["queued_fixes"]) == {line}
+    req = cr.send_back(settings, D, req["id"], "", "steward")
+    assert req["stage"] == "build" and "queued_fixes" not in req
+    note = [m for m in req["messages"] if m.get("kind") == "review_note"][-1]["text"]
+    assert note.startswith(f"{line}: Add column card_token") and "Keep refunds negative" not in note
+
+
+def test_without_the_ai_model_fixes_are_blocked_and_a_check_fix_is_suggested(settings):
+    req, line = _with_missing_column(settings)
+    req = cr.fix_plan(settings, D, req["id"], line, "steward")
+    plan = req["fixes"][line]
+    assert plan["ai_down"]
+    first = plan["options"][0]
+    assert first["id"] == "drop_example_columns" and first["recommended"] and first["warning"]
+    blocked = [o for o in plan["options"] if o.get("blocked")]
+    assert {o["id"] for o in blocked} == {"rebuild", "own"}
+    assert "The AI is not working" in blocked[0]["blocked"]
+    with pytest.raises(cr.RequestError, match="The AI is not working"):
+        cr.apply_fix(settings, D, req["id"], line, "rebuild", "steward")
+    req = cr.apply_fix(settings, D, req["id"], line, "drop_example_columns", "steward")
+    assert next(r for r in req["verify"]["results"] if r["id"] == line)["status"] == "passed"
+
+
+def test_a_rebuild_note_without_the_ai_keeps_the_new_model_and_says_so(settings):
+    from prism.core import modelling
+    req = cr.create_request(settings, D, "Daily settled totals per merchant.", "originator")
+    cr.submit_intent(settings, D, req["id"], "originator")
+    req = cr.accept(settings, D, req["id"], "owner")
+    for f in req["flags"]:
+        req = cr.resolve_flag(settings, D, req["id"], f["id"], "Keep it as drafted for now", "owner")
+    cr.accept(settings, D, req["id"], "owner")
+    req = cr.accept(settings, D, req["id"], "owner")  # plan -> build
+    if not req.get("built_model"):
+        pytest.skip("this request did not build a new model")
+    model = req["built_model"]
+    before = modelling.load_model(settings, D, model)[0].build.sql
+    req = cr.send_back(settings, D, req["id"], "Add a column card_token.", "steward")
+    assert "this change was not made: Add a column card_token." in req["build"]["notice"]
+    assert req["build"]["ai_down"]
+    assert modelling.load_model(settings, D, model)[0].build.sql == before
+
+
+def test_a_rejected_key_is_remembered_until_a_call_works(monkeypatch):
+    from prism.core import llm
+    s = llm.LLMSettings(provider="anthropic", model_id="m")
+    llm._REJECTED[("anthropic", "m")] = "The AI service did not accept the key."
+    assert llm.last_rejection(s) == "The AI service did not accept the key."
+    llm._REJECTED.clear()
+    assert llm.last_rejection(s) is None
+
+
+def test_old_results_without_details_are_checked_again_before_a_plan(settings):
+    req = _to_verify(settings)
+    line = req["verify"]["results"][0]["id"]
+    _set_result(settings, req["id"], line, status="failed", how="test", check="no_card_numbers",
+                message="risk_profile_reference: 11 values look like full card numbers")
+    req = cr.fix_plan(settings, D, req["id"], line, "steward")
+    assert next(r for r in req["verify"]["results"] if r["id"] == line)["status"] == "passed"
+    assert line not in (req.get("fixes") or {})
 
 
 def test_fix_routes(settings):
@@ -189,7 +272,7 @@ def test_fix_routes(settings):
     base = f"/api/domains/{D}/requests/{req['id']}/checks/{line}"
     r = client.post(f"{base}/fix-plan")
     assert r.status_code == 200 and r.json()["fixes"][line]["options"]
-    r = client.post(f"{base}/fix", json={"option": "not_card_columns"})
+    r = client.post(f"{base}/fix", json={"option": "not_card_columns", "text": None})
     assert r.status_code == 200 and r.json()["card_check"]["not_card_columns"] == ["risk_profile_reference"]
     assert client.post(f"{base}/fix", json={"option": "not_card_columns"}).status_code == 409
 
@@ -205,3 +288,38 @@ def test_undo_puts_the_plans_check_back(settings):
     cr.apply_fix(settings, D, req["id"], line, "own_check", "steward")
     req = cr.manual_check(settings, D, req["id"], line, "steward")
     assert next(x for x in req["verify"]["results"] if x["id"] == line)["check"] == plan_check
+
+
+def test_a_model_input_has_the_columns_a_run_writes():
+    import pyarrow as pa
+    from prism.core import modelling
+    schema = pa.schema([pa.field("transaction_id", pa.int64())])
+
+    class Spec:
+        load = None
+    out = modelling._with_written_columns(schema, Spec())
+    assert out.names == ["transaction_id", "key_hash", "created_ts", "updated_ts"]
+
+
+def test_example_errors_are_said_plainly():
+    from prism.core import modelling
+    text = modelling._plain_example_error('Binder Error: Values list "ct" does not have a column named "updated_ts"')
+    assert text == "the model reads column updated_ts from input ct, and the example's rows for it do not have it"
+
+
+def test_a_broken_example_offers_to_remove_it_not_to_change_the_model(settings):
+    req = _to_verify(settings)
+    line = next(r["id"] for r in req["verify"]["results"] if r["status"] == "not_observed")
+    request_delivery.add_examples(settings, D, "card_transaction", [
+        {"name": "reads_a_missing_input", "covers": [line], "inputs": {"nope": [{"x": 1}]},
+         "expect": [{"transaction_id": 1}]}])
+    req = cr.rerun_verify(settings, D, req["id"], "steward")
+    r = next(x for x in req["verify"]["results"] if x["id"] == line)
+    assert r["status"] == "failed" and r["example_broken"]
+    req = cr.fix_plan(settings, D, req["id"], line, "steward")
+    plan = req["fixes"][line]
+    assert plan["options"][0]["id"] == "remove_example" and plan["options"][0]["kind"] == "check"
+    assert "not in the model" in plan["problem"]
+    assert not any(o["id"] == "rebuild" for o in plan["options"])
+    req = cr.apply_fix(settings, D, req["id"], line, "remove_example", "steward")
+    assert next(x for x in req["verify"]["results"] if x["id"] == line)["status"] == "not_observed"

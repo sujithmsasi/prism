@@ -931,26 +931,76 @@ def manual_check(settings: Settings, domain: str, req_id: str, line_id: str, act
     return get_request(settings, domain, req_id)
 
 
+def _ai_down(settings: Settings) -> str | None:
+    """Why the AI agent cannot change a model now, or None when it can."""
+    llm = _llm(settings, None)
+    state = llm_mod.status(llm)
+    if not state["available"]:
+        return state["reason"]
+    # A refusal is remembered from the last call; the build record is not used, as it may be older than a fix.
+    return llm_mod.last_rejection(llm)
+
+
+DETAIL_KEYS = ("card_hits", "personal_open", "missing_columns")
+
+
 def fix_plan(settings: Settings, domain: str, req_id: str, line_id: str, actor: str | None = None
              ) -> dict[str, Any]:
     """Fix with agent, step one: what is wrong with a failed line and what the agent would do, kept on the request
-    until a person picks an option or the line changes. Nothing changes yet."""
-    _actor(actor)
+    until a person picks an option or the line changes. Nothing changes yet. A result saved before PRISM kept the
+    details a plan needs is checked again first."""
+    who = _actor(actor)
     with _lock:
         req = _load(settings, domain, req_id)
         _need_stage(req, "verify")
         line = _verify_line(req, line_id)
         if line["status"] != "failed":
             raise RequestError(f"{line_id} has not failed, so there is nothing to fix")
-        req.setdefault("fixes", {})[line_id] = request_fixes.plan(settings, req, line)
+        if not any(line.get(k) for k in DETAIL_KEYS) and (line.get("check") in request_delivery.REQUEST_TESTS
+                                                         or "example" in str(line.get("message"))):
+            _event(req, who, "person", "verify", "ran Verify again to see what failed")
+            _verify_turn(settings, req, who, "person")
+            line = _verify_line(req, line_id)
+            if line["status"] != "failed":
+                _save(settings, req)
+                return get_request(settings, domain, req_id)
+        req.setdefault("fixes", {})[line_id] = request_fixes.plan(settings, req, line, _ai_down(settings))
         _save(settings, req)
     return get_request(settings, domain, req_id)
 
 
+def _drop_example_columns(settings: Settings, req: dict[str, Any], example: str, columns: list[str]) -> None:
+    model = (req.get("build") or {}).get("model") or req.get("model") or req.get("model_name")
+    spec, _ = modelling.load_model(settings, req["domain"], model)
+    data = spec.model_dump(exclude_none=True)
+    found = False
+    for ex in (data.get("tests") or {}).get("examples") or []:
+        if ex.get("name") == example:
+            ex["expect"] = [{k: v for k, v in row.items() if k not in columns} for row in ex.get("expect") or []]
+            ex["expect"] = [row for row in ex["expect"] if row]
+            found = True
+    if not found:
+        raise RequestError(f"The worked example {example} is no longer on the model")
+    modelling.save_model(settings, req["domain"], data)
+
+
+def _remove_example(settings: Settings, req: dict[str, Any], example: str) -> None:
+    model = (req.get("build") or {}).get("model") or req.get("model") or req.get("model_name")
+    spec, _ = modelling.load_model(settings, req["domain"], model)
+    data = spec.model_dump(exclude_none=True)
+    examples = (data.get("tests") or {}).get("examples") or []
+    kept = [ex for ex in examples if ex.get("name") != example]
+    if len(kept) == len(examples):
+        raise RequestError(f"The worked example {example} is no longer on the model")
+    data["tests"]["examples"] = kept
+    modelling.save_model(settings, req["domain"], data)
+
+
 def apply_fix(settings: Settings, domain: str, req_id: str, line_id: str, option_id: str, actor: str | None = None,
-              *, llm: llm_mod.LLMSettings | None = None) -> dict[str, Any]:
+              *, text: str | None = None) -> dict[str, Any]:
     """Fix with agent, step two: do the option a person picked from the plan they saw. A check change runs Verify
-    again; a model change goes back to Build with the option's note."""
+    again at once. A model change waits in the queue: one rebuild later takes every queued change, so the other
+    failed lines stay on the page until then."""
     who = _actor(actor)
     with _lock:
         req = _load(settings, domain, req_id)
@@ -958,31 +1008,58 @@ def apply_fix(settings: Settings, domain: str, req_id: str, line_id: str, option
         fix = (req.get("fixes") or {}).get(line_id)
         option = next((o for o in (fix or {}).get("options", []) if o["id"] == option_id), None)
         if option is None:
-            raise RequestError(f"No fix {option_id!r} for {line_id}: press Fix with agent again")
+            raise RequestError(f"No fix {option_id!r} for {line_id}. Press Fix with agent again.")
+        if option.get("blocked"):
+            raise RequestError(option["blocked"])
         action = option["action"]
-        req["fixes"].pop(line_id, None)
         if action["type"] == "rebuild":
-            _save(settings, req)
             note = action["note"]
-        else:
-            if action["type"] == "not_card_columns":
-                cc = req.setdefault("card_check", {})
-                cc["not_card_columns"] = sorted(set(cc.get("not_card_columns") or []) | set(action["columns"]))
-                cc.update(by=who, time=_now())
-                detail = (f"{line_id}: the card number check leaves out {', '.join(action['columns'])} "
-                          "(reference numbers, not card numbers)")
-            elif action["type"] == "own_check":
-                req.setdefault("automated", {})[action["line"]] = {"how": "test", "check": action["check"],
-                                                                   "by": who, "time": _now()}
-                detail = f"{action['line']} is checked by {action['check']}"
-            else:
-                raise RequestError(f"Unknown fix {action['type']}")
-            (req.get("confirmed") or {}).pop(line_id, None)
-            _event(req, who, "person", "fixed_check", f"Fix with agent: {option['title']}. {detail}")
-            _verify_turn(settings, req, who, "person")
+            if option_id == "own":
+                note = _clean_text(text or "", 4000, "Your words")
+            req.setdefault("queued_fixes", {})[line_id] = {"title": option["title"], "note": note, "by": who,
+                                                           "time": _now()}
+            req["fixes"].pop(line_id, None)
+            _event(req, who, "person", "fix_queued", f"{line_id}: {option['title']}. {note}")
             _save(settings, req)
             return get_request(settings, domain, req_id)
-    return send_back(settings, domain, req_id, note, who, llm=llm)
+        if action["type"] == "not_card_columns":
+            cc = req.setdefault("card_check", {})
+            cc["not_card_columns"] = sorted(set(cc.get("not_card_columns") or []) | set(action["columns"]))
+            cc.update(by=who, time=_now())
+            detail = (f"the card number check leaves out {', '.join(action['columns'])} "
+                      "(reference numbers, not card numbers)")
+        elif action["type"] == "own_check":
+            req.setdefault("automated", {})[action["line"]] = {"how": "test", "check": action["check"],
+                                                               "by": who, "time": _now()}
+            detail = f"{action['line']} is checked by {action['check']}"
+        elif action["type"] == "remove_example":
+            _remove_example(settings, req, action["example"])
+            detail = f"the worked example {action['example']} was taken off the model"
+        elif action["type"] == "drop_example_columns":
+            _drop_example_columns(settings, req, action["example"], action["columns"])
+            detail = f"the worked example {action['example']} no longer expects {', '.join(action['columns'])}"
+        else:
+            raise RequestError(f"Unknown fix {action['type']}")
+        req["fixes"].pop(line_id, None)
+        (req.get("confirmed") or {}).pop(line_id, None)
+        _event(req, who, "person", "fixed_check", f"{line_id}: {option['title']}. {detail}")
+        _verify_turn(settings, req, who, "person")
+        _save(settings, req)
+    return get_request(settings, domain, req_id)
+
+
+def unqueue_fix(settings: Settings, domain: str, req_id: str, line_id: str, actor: str | None = None
+                ) -> dict[str, Any]:
+    """Take a queued model change off the queue before it is sent to Build."""
+    who = _actor(actor)
+    with _lock:
+        req = _load(settings, domain, req_id)
+        was = (req.get("queued_fixes") or {}).pop(line_id, None)
+        if was is None:
+            raise RequestError(f"{line_id} has no queued change")
+        _event(req, who, "person", "fix_unqueued", f"{line_id}: took {was['title']} off the queue")
+        _save(settings, req)
+    return get_request(settings, domain, req_id)
 
 
 def rerun_verify(settings: Settings, domain: str, req_id: str, actor: str | None = None) -> dict[str, Any]:
@@ -1007,6 +1084,9 @@ def send_back(settings: Settings, domain: str, req_id: str, note: str, actor: st
         stage = req["stage"]
         queued = [f for f in _stage_flags(req, stage) if f.get("change")]
         changes = " ".join(f"{f['id']} ({f['text']}): {f['change']}." for f in queued)
+        fixes = (req.pop("queued_fixes", None) or {}) if stage == "verify" else {}
+        if fixes:
+            changes = " ".join([changes] + [f"{line}: {q['note']}" for line, q in sorted(fixes.items())]).strip()
         if (note or "").strip() or not changes:
             note = _clean_text(note, 4000, "The note")
             note = f"{note} {changes}".strip() if changes else note

@@ -354,6 +354,7 @@ class RequestCheckQuery(BaseModel):
 
 class RequestFix(BaseModel):
     option: str
+    text: str | None = None
 
 
 class RequestFlagDecision(BaseModel):
@@ -1445,7 +1446,11 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
     @app.post("/api/domains/{domain}/requests/{req_id}/checks/{check_id}/fix")
     def request_apply_fix(domain: str, req_id: str, check_id: str, body: RequestFix) -> dict[str, Any]:
         return request_call(change_requests.apply_fix, settings, domain, req_id, check_id, body.option,
-                            actor=actor())
+                            actor=actor(), text=body.text)
+
+    @app.post("/api/domains/{domain}/requests/{req_id}/checks/{check_id}/fix/undo")
+    def request_unqueue_fix(domain: str, req_id: str, check_id: str) -> dict[str, Any]:
+        return request_call(change_requests.unqueue_fix, settings, domain, req_id, check_id, actor=actor())
 
     @app.post("/api/domains/{domain}/requests/{req_id}/check-query")
     def request_check_try(domain: str, req_id: str, body: RequestCheckQuery) -> dict[str, Any]:
