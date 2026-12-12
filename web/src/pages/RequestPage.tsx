@@ -40,6 +40,7 @@ import { href } from "@/router";
 import {
   readTextFile,
   requestsApi,
+  type BuildChange,
   type ChangeRequest,
   type CheckResult,
   type CheckRun,
@@ -633,6 +634,7 @@ function FlagList({ req, run, busy }: { req: ChangeRequest; run: Run; busy: bool
               {earlier.map((f) => (
                 <li key={f.id}>
                   <Mono className="text-xs">{f.id}</Mono> {f.text} <span className="text-muted-foreground">({f.resolved_by ?? "open"}: {shownResolution(f.resolution) ?? ""})</span>
+                  {f.change && <Badge tone="info" className="ml-1">sent to Build</Badge>}
                 </li>
               ))}
             </ul>
@@ -1053,6 +1055,34 @@ function Stat({ label, value, hint }: { label: string; value: ReactNode; hint?: 
   );
 }
 
+const CHANGE_RESULT: Record<BuildChange["done"], { label: string; tone: "good" | "bad" | "warn" }> = {
+  yes: { label: "Made", tone: "good" },
+  already: { label: "Already in place", tone: "good" },
+  no: { label: "Not made", tone: "bad" },
+  unknown: { label: "Not sure", tone: "warn" },
+};
+
+/** The changes sent to this build, and what the agent says it did with each one. */
+function BuildChanges({ changes }: { changes?: BuildChange[] }) {
+  if (!changes?.length) return null;
+  return (
+    <div className="space-y-1.5" aria-label="Changes in this build">
+      <div className="text-sm font-medium">Changes you asked for, in this build</div>
+      <ul className="space-y-1.5">
+        {changes.map((c, i) => (
+          <li key={i} className="flex items-start gap-2 rounded-md border p-2 text-sm">
+            <Badge tone={CHANGE_RESULT[c.done]?.tone ?? "warn"}>{CHANGE_RESULT[c.done]?.label ?? c.done}</Badge>
+            <span className="min-w-0 flex-1">
+              {c.change}
+              {c.how && <span className="block text-xs text-muted-foreground">{c.how}</span>}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 function BuildCard({ req, run, busy }: { req: ChangeRequest; run: Run; busy: boolean }) {
   const b = req.build;
   if (!b) return null;
@@ -1079,6 +1109,7 @@ function BuildCard({ req, run, busy }: { req: ChangeRequest; run: Run; busy: boo
         }
       >
         This build is older than the change report. The report compares the new draft with the published model on the same data. It also runs every test from the plan.
+        <BuildChanges changes={b.changes} />
       </Callout>
     );
   }
@@ -1109,6 +1140,7 @@ function BuildCard({ req, run, busy }: { req: ChangeRequest; run: Run; busy: boo
       </CardHeader>
       <CardContent className="space-y-4">
         {(r.error || !b.ok) && <Callout tone="bad" icon={<Flag />} title={r.error ?? `The build needs attention: ${b.error}`} />}
+        <BuildChanges changes={b.changes} />
         {b.ai_down && (
           <Callout tone="warn" icon={<Flag />} title="The AI is not working, so simple rules made this build">
             {b.ai_down} The rules cannot follow notes or fixes. Fix the AI connection, then send the request back to Build.{" "}

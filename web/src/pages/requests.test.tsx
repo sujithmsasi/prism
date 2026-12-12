@@ -363,6 +363,27 @@ describe("RequestPage", () => {
     expect(JSON.parse(String(resolve?.[1]?.body))).toEqual({ text: flag.suggestion, change: true });
   });
 
+  it("in Build, says what the agent did with each change it was sent, and marks flags sent to Build", async () => {
+    const build = {
+      ok: true, model: "card_daily", drafter: "ai" as const, notice: null, error: null, time: "2026-12-12T06:00:00+00:00",
+      changes: [
+        { change: "F9: cast created_at as timestamp_ntz", done: "already" as const, how: "CAST AS TIMESTAMP has no time zone; Spark runs it as TIMESTAMP_NTZ." },
+        { change: "F12: dedupe adyen_payment_report rows", done: "yes" as const, how: "Kept the latest row per psp_reference." },
+        { change: "F13: add a refund column", done: "no" as const, how: "The inputs have no refund field." },
+      ],
+    };
+    const sent = { id: "F9", kind: "review_finding", stage: "review" as const, severity: "high" as const, text: "created_at is not in UTC.", resolved_by: "engineer", resolution: "Change: cast created_at as timestamp_ntz", change: "cast created_at as timestamp_ntz", resolved_time: "x" };
+    mockFetch({ "GET /api/domains/fin/requests/REQ-1": later("build", { build, flags: [sent] }) });
+    wrap(<RequestPage domain="fin" id="REQ-1" />);
+    const list = await screen.findByLabelText("Changes in this build");
+    expect(list.textContent).toContain("Already in place");
+    expect(list.textContent).toContain("Spark runs it as TIMESTAMP_NTZ");
+    expect(list.textContent).toContain("Made");
+    expect(list.textContent).toContain("Not made");
+    fireEvent.click(screen.getByText(/flags decided at earlier stages/));
+    expect(screen.getByText("sent to Build")).toBeTruthy();
+  });
+
   it("in Review, queues flag changes, undoes a decision and sends every queued change to Build at once", async () => {
     const flags = [
       { id: "F3", kind: "review_finding", stage: "review" as const, severity: "medium" as const, text: "Totals use gross amounts.", resolved_by: null, resolution: null, resolved_time: null },

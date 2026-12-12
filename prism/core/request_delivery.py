@@ -24,7 +24,7 @@ from typing import Any
 from prism.core import ai_log, grounding, llm as llm_mod, model_agent, model_steps, modelling, request_agent
 from prism.core.ai_draft import extract_json
 from prism.core.config import Settings
-from prism.core.model_spec import ModelSpec
+from prism.core.model_spec import ModelSpec, model_sql
 
 HOW = ("test", "sql", "person")
 TESTS = ("key_unique", "key_not_null", "row_counts")
@@ -215,7 +215,8 @@ def draft_plan(settings: Settings, llm: llm_mod.LLMSettings, req: dict[str, Any]
 
 # Build ------------------------------------------------------------------------------------------------
 
-def _prompt(req: dict[str, Any], current: ModelSpec | None, note: str | None) -> str:
+def _prompt(req: dict[str, Any], current: ModelSpec | None, note: str | None,
+            earlier: ModelSpec | None = None) -> str:
     answers = "\n".join(f"- {q['text']} {q['answer']}" for q in req.get("questions", []) if q.get("answer"))
     parts = [f"Request {req['id']}: {req['title']}", "", "Accepted intent:", req["current"].get("intent") or "",
              "", "Accepted spec:", req["current"].get("spec") or ""]
@@ -224,8 +225,12 @@ def _prompt(req: dict[str, Any], current: ModelSpec | None, note: str | None) ->
     if current is not None and current.build.mode == "sql" and current.build.sql:
         parts += ["", "This is a change to an existing model. Its current SQL (keep what the request does not change):",
                   current.build.sql]
+    elif earlier is not None and earlier.build.mode != "steps":
+        parts += ["", "Your earlier draft of this model. Its SQL (keep what the changes below do not touch):",
+                  model_sql(earlier)]
     if note:
-        parts += ["", f"Fix this in the new draft: {note}"]
+        parts += ["", "Changes to make. Fix this in the new draft, and say in \"changes\" what you did with each "
+                      f"one: {note}"]
     return "\n".join(parts)
 
 
@@ -308,15 +313,23 @@ def build_model(settings: Settings, llm: llm_mod.LLMSettings, req: dict[str, Any
             return {"ok": False, "model": name, "drafter": None, "notice": None, "time": _now(),
                     "error": "The request names no loaded inputs; name them in a note and rebuild."}
     skill = request_agent.LAYER_SKILL.get(layer, "conform_and_join")
+    earlier = _earlier_draft(settings, domain, name) if current is None and req.get("built_model") else None
     try:
-        out = model_agent.draft_model(settings, llm, domain, name, layer, inputs, skill, _prompt(req, current, note))
+        out = model_agent.draft_model(settings, llm, domain, name, layer, inputs, skill,
+                                      _prompt(req, current, note, earlier if note else None))
     except Exception as exc:  # noqa: BLE001 - a build problem is reported on the request, never a server error
         return {"ok": False, "model": name, "drafter": None, "notice": None, "time": _now(),
                 "error": f"The agent could not draft the model: {exc}"}
     spec = out["spec"]
     notice = out["notice"]
     ai_down = ai_down_reason(out)
-    earlier = _earlier_draft(settings, domain, name) if current is None and req.get("built_model") else None
+    changes = out.get("changes") or []
+    if note and out["drafter"] != "ai":
+        changes = [{"change": note.strip(), "done": "no",
+                    "how": "The AI is not working, so this was not made. Simple rules cannot follow a note."}]
+    elif note and not changes:
+        changes = [{"change": note.strip(), "done": "unknown",
+                    "how": "The agent did not say what it did. Check the SQL changes below."}]
     if earlier is not None and out["drafter"] != "ai" and note:
         # A rebuild with a note needs the AI agent. The rules can only write a fresh model from the inputs, which
         # would quietly drop the note and earlier work, so keep the draft and say the change was not made.
@@ -344,6 +357,7 @@ def build_model(settings: Settings, llm: llm_mod.LLMSettings, req: dict[str, Any
     preview = out["preview"]
     notice = " ".join(x for x in (notice, _rule_names_notice(req, spec, preview)) if x) or None
     return {"ok": bool(preview.get("ok")), "model": name, "drafter": out["drafter"], "notice": notice, "ai_down": ai_down,
+            "changes": changes,
             "time": _now(), "error": None if preview.get("ok") else (preview.get("error") or "the draft does not build"),
             "yaml": modelling.dump_model(modelling.load_model(settings, domain, name)[0])}
 
@@ -845,6 +859,9 @@ def change_report(settings: Settings, req: dict[str, Any], model: str, checks: l
     return report
 
 
+CHANGE_RESULT = {"yes": "Made", "already": "Already in place", "no": "Not made", "unknown": "Not sure"}
+
+
 def build_markdown(settings: Settings, req: dict[str, Any], build: dict[str, Any]) -> str:
     domain, model = req["domain"], build["model"]
     lines = [f"# Build: {req['title']}", "", f"- Model: `{model}` ({req.get('layer') or ''})",
@@ -853,6 +870,11 @@ def build_markdown(settings: Settings, req: dict[str, Any], build: dict[str, Any
              f"- Status: {'builds' if build.get('ok') else 'does not build'}"]
     if build.get("notice"):
         lines.append(f"- Note: {build['notice']}")
+    if build.get("changes"):
+        lines += ["", "## Changes you asked for", "", "| Change | Result | What the agent says |", "|---|---|---|"]
+        for c in build["changes"]:
+            cell = lambda t: str(t).replace("|", "/").replace("\n", " ")  # noqa: E731
+            lines.append(f"| {cell(c['change'])} | {CHANGE_RESULT.get(c['done'], c['done'])} | {cell(c.get('how') or '')} |")
     if build.get("error"):
         lines += ["", "## Problem", build["error"]]
     try:

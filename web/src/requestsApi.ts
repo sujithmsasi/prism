@@ -204,6 +204,13 @@ export interface ChangeReport {
   tests: BuildTest[];
 }
 
+export interface BuildChange {
+  change: string;
+  /** yes: made; already: no edit needed; no: not made; unknown: the agent did not say. */
+  done: "yes" | "already" | "no" | "unknown";
+  how: string;
+}
+
 export interface BuildRecord {
   ok: boolean;
   model: string;
@@ -211,6 +218,8 @@ export interface BuildRecord {
   notice: string | null;
   /** Why the AI could not be used for this build, so the rules made it instead. */
   ai_down?: string | null;
+  /** What the agent did with each change it was asked for in this build. */
+  changes?: BuildChange[];
   error: string | null;
   time: string;
   /** What the build changed, who reads the model, and every test with its result. */

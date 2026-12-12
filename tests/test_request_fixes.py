@@ -341,12 +341,13 @@ def _new_model_in_build(settings):
 def test_a_rebuild_shows_the_agent_the_earlier_draft_and_records_what_it_did_with_each_change(settings, monkeypatch):
     from prism.core import llm, modelling
     req = _new_model_in_build(settings)
+    from prism.core.model_spec import model_sql
     earlier = modelling.load_model(settings, D, req["built_model"])[0]
     prompts = []
 
     def reply(_l, system, messages, max_tokens=0):
         prompts.append(messages[0]["content"])
-        return json.dumps({"requirements": ["one row per key"], "sql": earlier.build.sql, "key": list(earlier.key),
+        return json.dumps({"requirements": ["one row per key"], "sql": model_sql(earlier), "key": list(earlier.key),
                            "description": "Daily totals", "business_rules": [], "rationale": ["kept"],
                            "changes": [{"change": "cast created_at as timestamp_ntz", "done": "already",
                                         "how": "CAST AS TIMESTAMP has no time zone; Spark runs it as TIMESTAMP_NTZ."}]})
@@ -355,7 +356,9 @@ def test_a_rebuild_shows_the_agent_the_earlier_draft_and_records_what_it_did_wit
     monkeypatch.setattr(llm, "complete", reply)
     req = cr.send_back(settings, D, req["id"], "cast created_at as timestamp_ntz", "steward")
     build_prompt = next(p for p in prompts if "Fix this in the new draft" in p or "Changes to make" in p)
-    assert "Your earlier draft" in build_prompt and earlier.build.sql.splitlines()[0] in build_prompt
+    from prism.core.model_spec import model_sql
+    sql = model_sql(earlier)
+    assert "Your earlier draft" in build_prompt and sql.splitlines()[1] in build_prompt
     assert req["build"]["changes"] == [{"change": "cast created_at as timestamp_ntz", "done": "already",
                                         "how": "CAST AS TIMESTAMP has no time zone; Spark runs it as TIMESTAMP_NTZ."}]
     assert "Already in place" in req["current"]["build"] and "TIMESTAMP_NTZ" in req["current"]["build"]
