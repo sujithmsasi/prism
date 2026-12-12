@@ -1021,3 +1021,67 @@ def test_delete_asks_through_the_api_and_refuses_live(client, settings):
     assert client.get(f"/api/domains/{D}/requests/{req['id']}/delete-plan").json()["allowed"] is False
     assert client.delete(f"/api/domains/{D}/requests/{req['id']}").status_code == 409
     assert client.post(f"/api/domains/{D}/requests/{req['id']}/archive").json()["archived"]
+
+
+# Roll back a Live request (D146) -------------------------------------------------------------------------------
+
+def test_every_published_model_spec_is_kept_by_version(settings):
+    from prism.core import modelling
+    spec, _ = modelling.load_model(settings, D, "card_transaction")
+    first = spec.spec_version
+    data = spec.model_dump(exclude_none=True)
+    data["description"] = "Changed once"
+    modelling.save_model(settings, D, data)
+    modelling.publish_model(settings, D, "card_transaction")
+    kept_before = modelling.model_version_spec(settings, D, "card_transaction", first)
+    kept_now = modelling.model_version_spec(settings, D, "card_transaction", first + 1)
+    assert kept_before is not None and kept_before.description == spec.description
+    assert kept_now is not None and kept_now.description == "Changed once"
+
+
+def test_a_live_request_rolls_back_through_a_new_request_with_the_old_spec(settings):
+    from prism.core import modelling
+    before, _ = modelling.load_model(settings, D, "card_transaction", prefer_draft=False)
+    live = _live_request(settings)
+    assert live["live"]["previous_version"] == before.spec_version
+    assert cr.rollback_plan(settings, D, live["id"])["allowed"] is True
+    with pytest.raises(cr.RequestError, match="why"):
+        cr.rollback_request(settings, D, live["id"], " ", "originator")
+    back = cr.rollback_request(settings, D, live["id"], "Refund totals went wrong in the daily report", "originator")
+    assert back["stage"] == "build" and back["rollback"]["of"] == live["id"]
+    assert back["rollback"]["to_version"] == before.spec_version
+    assert {"intent", "spec", "plan", "build"} <= set(back["files"])
+    draft, status = modelling.load_model(settings, D, "card_transaction")
+    assert status == "draft" and draft.build.sql == before.build.sql
+    original = cr.get_request(settings, D, live["id"])
+    assert original["rolled_back_by"] == back["id"] and original["stage"] == "live"
+    assert cr.rollback_plan(settings, D, live["id"])["allowed"] is False  # one roll back at a time
+    # Verify, Review by someone else, Live: the old logic is published as a new version
+    req = cr.accept(settings, D, back["id"], "originator")  # build -> verify
+    for line in req["verify"]["results"]:
+        if line["status"] != "passed":
+            req = cr.confirm_check(settings, D, req["id"], line["id"], "passed", "report shows the old logic", "steward")
+    req = cr.accept(settings, D, req["id"], "steward")  # verify -> review
+    for f in [f for f in req["flags"] if f["stage"] == "review" and not f.get("resolved_by")]:
+        reason = "pan_token is a vault token, not a card number" if f["severity"] == "high" else "ok"
+        req = cr.resolve_flag(settings, D, req["id"], f["id"], reason, "steward")
+    with pytest.raises(cr.RequestError, match="another person"):
+        cr.accept(settings, D, req["id"], "originator")
+    req = cr.accept(settings, D, req["id"], "steward")
+    assert req["stage"] == "live"
+    now, _ = modelling.load_model(settings, D, "card_transaction", prefer_draft=False)
+    assert now.build.sql == before.build.sql and now.spec_version > live["live"]["version"]
+
+
+def test_a_new_model_or_an_unkept_version_cannot_be_rolled_back(settings):
+    req = _live_request(settings)
+    path = cr._dir(settings, D, req["id"]) / "request.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["live"]["previous_version"] = 99
+    path.write_text(json.dumps(data), encoding="utf-8")
+    plan = cr.rollback_plan(settings, D, req["id"])
+    assert plan["allowed"] is False and "did not keep version 99" in plan["reason"]
+    data["live"]["previous_version"] = None
+    data["model"] = None
+    path.write_text(json.dumps(data), encoding="utf-8")
+    assert "new model" in cr.rollback_plan(settings, D, req["id"])["reason"]
