@@ -125,7 +125,7 @@ def test_every_call_is_logged_with_tokens_cache_cost_and_scope(monkeypatch, tmp_
 
 
 def test_a_failed_call_is_logged_without_cost(monkeypatch, tmp_path):
-    import anthropic
+    anthropic = pytest.importorskip("anthropic")  # fakes an SDK error type
 
     sent = []
     _fake_client(monkeypatch, [anthropic.APIConnectionError(request=None)], sent)

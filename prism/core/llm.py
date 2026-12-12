@@ -314,38 +314,43 @@ def _create(llm: LLMSettings, **params: Any):
 
 
 def _send(llm: LLMSettings, **params: Any):
-    import anthropic
-
     if "system" in params:  # every agent writes in the same plain English as the screens (D142)
         params["system"] = prepared_system(params["system"], llm.prompt_cache)
     try:
         out = _client(llm).messages.create(model=llm.model_id, output_config={"effort": llm.effort}, **params)
-        _REJECTED.pop((llm.provider, llm.model_id), None)
-        return out
-    except (anthropic.AuthenticationError, anthropic.PermissionDeniedError) as exc:
+    except Exception as exc:  # noqa: BLE001 - mapped to a plain LLMUnavailable below
+        raise _plain_error(llm, exc) from exc
+    _REJECTED.pop((llm.provider, llm.model_id), None)
+    return out
+
+
+def _plain_error(llm: LLMSettings, exc: Exception) -> LLMUnavailable:
+    """The provider's error as a sentence a person can act on. The SDK is only needed to tell its errors apart."""
+    try:
+        import anthropic
+    except ImportError:  # a client that is not the SDK (tests, a stand-in) failed
+        return LLMUnavailable(f"The AI call failed: {type(exc).__name__}.")
+    if isinstance(exc, (anthropic.AuthenticationError, anthropic.PermissionDeniedError)):
         if llm.provider == "bedrock":
             why = ("AWS did not let PRISM use the AI model. Check that your AWS role may call Bedrock for this "
                    f"model, or sign in again: aws sso login --profile {llm.aws_profile or '<profile>'}.")
         else:
             why = "The AI service did not accept the key. Check the API key in Settings > LLM connection."
         _REJECTED[(llm.provider, llm.model_id)] = why
-        raise LLMUnavailable(why) from exc
-    except anthropic.NotFoundError as exc:
+        return LLMUnavailable(why)
+    if isinstance(exc, anthropic.NotFoundError):
         hint = (" Check the model id for your region, or set llm.bedrock_api: invoke in config.yaml."
                 if llm.provider == "bedrock" else "")
-        raise LLMUnavailable(f"Model {llm.model_id!r} was not found for provider {llm.provider}.{hint}") from exc
-    except anthropic.RateLimitError as exc:
-        raise LLMUnavailable("The provider is rate limiting requests; try again in a minute.") from exc
-    except anthropic.APIStatusError as exc:
-        raise LLMUnavailable(f"The provider returned an error ({exc.status_code}).") from exc
-    except anthropic.APIConnectionError as exc:
-        aws = _aws_problem(exc, llm) if llm.provider == "bedrock" else None
-        if aws:
-            raise LLMUnavailable(aws) from exc
-        raise LLMUnavailable("Could not reach the provider (network error or timeout).") from exc
-    except Exception as exc:  # AWS credential lookup (SSO) and similar setup errors
-        aws = _aws_problem(exc, llm) if llm.provider == "bedrock" else None
-        raise LLMUnavailable(aws or f"The AI call failed: {type(exc).__name__}.") from exc
+        return LLMUnavailable(f"Model {llm.model_id!r} was not found for provider {llm.provider}.{hint}")
+    if isinstance(exc, anthropic.RateLimitError):
+        return LLMUnavailable("The provider is rate limiting requests; try again in a minute.")
+    if isinstance(exc, anthropic.APIStatusError):
+        return LLMUnavailable(f"The provider returned an error ({exc.status_code}).")
+    aws = _aws_problem(exc, llm) if llm.provider == "bedrock" else None
+    if isinstance(exc, anthropic.APIConnectionError):
+        return LLMUnavailable(aws or "Could not reach the provider (network error or timeout).")
+    # AWS credential lookup (SSO) and similar setup errors
+    return LLMUnavailable(aws or f"The AI call failed: {type(exc).__name__}.")
 
 
 def complete(llm: LLMSettings, system: str, messages: list[dict[str, Any]], max_tokens: int = 16000) -> str:
