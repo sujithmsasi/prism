@@ -1023,7 +1023,7 @@ def test_delete_asks_through_the_api_and_refuses_live(client, settings):
     assert client.post(f"/api/domains/{D}/requests/{req['id']}/archive").json()["archived"]
 
 
-# Roll back a Live request (D146) -------------------------------------------------------------------------------
+# Roll back a Live request (D147) -------------------------------------------------------------------------------
 
 def test_every_published_model_spec_is_kept_by_version(settings):
     from prism.core import modelling
@@ -1085,3 +1085,14 @@ def test_a_new_model_or_an_unkept_version_cannot_be_rolled_back(settings):
     data["model"] = None
     path.write_text(json.dumps(data), encoding="utf-8")
     assert "new model" in cr.rollback_plan(settings, D, req["id"])["reason"]
+
+
+def test_deleting_a_roll_back_frees_the_original_request(settings):
+    live = _live_request(settings)
+    back = cr.rollback_request(settings, D, live["id"], "refund totals went wrong", "originator")
+    assert cr.get_request(settings, D, live["id"])["rolled_back_by"] == back["id"]
+    cr.delete_request(settings, D, back["id"], "originator", model_draft="remove")
+    original = cr.get_request(settings, D, live["id"])
+    assert not original.get("rolled_back_by")
+    assert original["timeline"][-1]["event"] == "rollback_deleted"
+    assert cr.rollback_plan(settings, D, live["id"])["allowed"] is True
