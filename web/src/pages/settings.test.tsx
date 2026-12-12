@@ -91,6 +91,19 @@ describe("SettingsPage", () => {
     expect(screen.queryByText("sk-ant-test")).toBeNull();
   });
 
+  it("explains a key that comes from the computer's own environment, and offers Test connection beside it", async () => {
+    const v = view("anthropic");
+    v.api_key = { env_var: "ANTHROPIC_API_KEY", set: true, last4: "VwAA", source: "env:ANTHROPIC_API_KEY", file_last4: "1111" };
+    mockApi(v);
+    renderPage();
+    const note = await screen.findByRole("note", { name: "Key from the system" });
+    expect(note.textContent).toContain("the key ending …VwAA");
+    expect(note.textContent).toContain("the key ending …1111, not used now");
+    expect(note.textContent).toContain("Edit environment variables for your account");
+    expect((screen.getByLabelText("API key") as HTMLInputElement).disabled).toBe(true);
+    expect(screen.getAllByRole("button", { name: /Test connection/ }).length).toBeGreaterThan(1);
+  });
+
   it("switching to Bedrock shows the profile, region lock and SSO status, and swaps the default model", async () => {
     mockApi(view("anthropic"));
     renderPage();

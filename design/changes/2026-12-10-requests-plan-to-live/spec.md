@@ -55,6 +55,13 @@
 | A34 | core | card number check hits on reference columns | pick "These are reference numbers" | the check leaves those columns out, Verify runs again, other lines on the same check pass too; a column named card or pan is never offered |
 | A35 | core | a line about personal columns on the card number check | pick "Give it its own check" | the line is checked by no_unmasked_personal_columns; Undo puts the plan's check back |
 | A36 | core | a worked example expects a column the output lacks | pick the suggested option | back to Build with a note naming the column and the input it comes from; confirmed lines stay confirmed |
+| A37 | ui | two failed lines that need model changes | Add to queue on each | both lines stay failed with "fix queued" and Undo; Send 2 queued changes to Build makes one rebuild with both notes |
+| A38 | ui | a failed line | Fix with agent | What is wrong lists one finding per line; Tell the agent in your own words is always there |
+| A39 | ui | the AI provider refused the key | Fix with agent | the popup says the AI is not working and why; model fixes cannot be picked; a check fix is suggested where there is one |
+| A40 | ui | a request in Build, Verify, Review or Live | open it | the file takes the full width, the conversation is below, table cells wrap |
+| A41 | ui | the API key comes from a system environment variable | open Settings > LLM connection | a note says the key comes from the computer, which key in .env is not used, and how to remove the variable; Test connection is beside the key |
+| A42 | core | a worked example whose own rows lack a column the model reads | Fix with agent | the popup says the problem is in the example, in plain words, and offers Remove the broken example, not a model change |
+| A43 | ui | a request in Verify | open it | one Next step line first, failed lines first, passing lines folded; the conversation panel folds to the right and the choice is remembered after a reload |
 
 ## Tests to write first
 - A1-A7, A9, A10: `tests/test_requests.py` (plan, build_verify_review_live, failing check, verify sql, API)

@@ -232,7 +232,7 @@ export interface LlmSettingsView {
   fields: Record<LlmFieldName, SettingField>;
   defaults: { model_id: Record<string, string>; effort: string; timeout_seconds: number };
   options: { provider: string[]; effort: string[]; bedrock_api: string[]; regions: string[] };
-  api_key: { env_var: string; set: boolean; last4: string | null; source: string | null };
+  api_key: { env_var: string; set: boolean; last4: string | null; source: string | null; file_last4?: string | null };
   aws_profile_env: string;
   aws_cli: boolean;
   last_test: { time: string; ok: boolean; provider: string; model: string; latency_ms: number | null; message: string } | null;

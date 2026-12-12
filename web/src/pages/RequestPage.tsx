@@ -15,6 +15,8 @@ import {
   Link2,
   ListChecks,
   MessageSquare,
+  PanelRightClose,
+  PanelRightOpen,
   Pencil,
   Send,
   Sparkles,
@@ -622,6 +624,7 @@ function CheckRow({ req, r, run, busy }: { req: ChangeRequest; r: CheckResult; r
   const suggestion = req.suggestions?.[r.id];
   const hint = suggestion?.help ?? r.hint;
   const fix = req.fixes?.[r.id];
+  const queuedFix = req.queued_fixes?.[r.id];
   const askFix = async () => {
     if (fix || (await run(() => requestsApi.fixPlan(req.domain, req.id, r.id)))) setFixOpen(true);
   };
@@ -673,10 +676,21 @@ function CheckRow({ req, r, run, busy }: { req: ChangeRequest; r: CheckResult; r
           Waiting for you. Check it yourself and press It holds or It fails. Or let the agent suggest a check.
         </div>
       )}
-      {failed && req.stage === "verify" && (
+      {failed && req.stage === "verify" && queuedFix && (
+        <div className="flex flex-wrap items-center gap-2 rounded-md border border-primary/30 bg-primary/5 px-2.5 py-2" aria-label={`Queued fix for ${r.id}`}>
+          <Badge tone="outline">fix queued</Badge>
+          <span className="min-w-0 flex-1 text-xs">
+            {queuedFix.title}. It goes to Build with the other queued fixes when you press Send queued changes to Build.
+          </span>
+          <Button size="sm" variant="ghost" disabled={busy} onClick={() => run(() => requestsApi.unqueueFix(req.domain, req.id, r.id))}>
+            <Undo2 /> Undo
+          </Button>
+        </div>
+      )}
+      {failed && req.stage === "verify" && !queuedFix && (
         <div className="flex flex-wrap items-center gap-2 rounded-md border border-danger/30 bg-danger/5 px-2.5 py-2">
           <span className="min-w-0 flex-1 text-xs font-medium text-danger">
-            This line failed. Press Fix with agent: it tells you what it will change, and changes nothing until you say yes.
+            This line failed. Fix with agent shows what it will change before it changes anything.
           </span>
           <Button size="sm" disabled={busy} onClick={askFix}>
             <Wand2 /> Fix with agent
@@ -702,19 +716,34 @@ function CheckRow({ req, r, run, busy }: { req: ChangeRequest; r: CheckResult; r
   );
 }
 
+const WIDE_STAGES = new Set<RequestStage>(["build", "verify", "review", "live"]);
+const SIDE_KEY = "prism.request.sidePanel";
+
+function readSide(): "open" | "closed" | null {
+  try {
+    const v = window.localStorage.getItem(SIDE_KEY);
+    return v === "open" || v === "closed" ? v : null;
+  } catch {
+    return null;
+  }
+}
+
 const FIX_KIND: Record<"check" | "model", string> = { check: "Changes the check", model: "Changes the model" };
 
 /** Fix with agent: what is wrong and what the agent will do, in plain words; nothing changes until Do it. */
 function FixDialog({ req, plan, run, busy, onClose }: { req: ChangeRequest; plan: FixPlan; run: Run; busy: boolean; onClose: () => void }) {
-  const [pick, setPick] = useState(plan.options.find((o) => o.recommended)?.id ?? plan.options[0]?.id ?? "");
+  const first = plan.options.find((o) => o.recommended && !o.blocked) ?? plan.options.find((o) => !o.blocked);
+  const [pick, setPick] = useState(first?.id ?? "");
+  const [words, setWords] = useState("");
   useEffect(() => {
     const onKey = (e: globalThis.KeyboardEvent) => e.key === "Escape" && onClose();
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
   const chosen = plan.options.find((o) => o.id === pick);
+  const needsWords = pick === "own";
   const doIt = async () => {
-    if (await run(() => requestsApi.applyFix(req.domain, req.id, plan.line, pick))) onClose();
+    if (await run(() => requestsApi.applyFix(req.domain, req.id, plan.line, pick, needsWords ? words.trim() : undefined))) onClose();
   };
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-label={`Fix ${plan.line} with the agent`}>
@@ -732,18 +761,35 @@ function FixDialog({ req, plan, run, busy, onClose }: { req: ChangeRequest; plan
           <div>
             <div className="text-xs font-medium text-muted-foreground">What is wrong</div>
             <div>{plan.problem}</div>
+            {(plan.findings?.length ?? 0) > 0 && (
+              <ul className="mt-1 list-disc space-y-0.5 pl-5" aria-label="What Verify found">
+                {plan.findings!.map((f) => (
+                  <li key={f}>
+                    <Mono className="text-xs">{f}</Mono>
+                  </li>
+                ))}
+              </ul>
+            )}
           </div>
-          <div className="text-xs font-medium text-muted-foreground">
-            {plan.options.length > 1 ? "Pick one. This is what the agent will do:" : "This is what the agent will do:"}
-          </div>
+          {plan.ai_down && (
+            <Callout tone="warn" icon={<Flag />} title="The AI is not working right now">
+              {plan.ai_down} Fixes that change the model need it, so they are off until it works again.{" "}
+              <a href={href.settings("llm")}>Open Settings &gt; LLM connection</a>
+            </Callout>
+          )}
+          <div className="text-xs font-medium text-muted-foreground">Pick one. This is what will happen:</div>
           <div role="radiogroup" aria-label="Ways to fix" className="space-y-2">
             {plan.options.map((o) => (
               <label
                 key={o.id}
-                className={cn("block cursor-pointer rounded-md border p-3", pick === o.id ? "border-primary bg-primary/5" : "hover:bg-muted/40")}
+                className={cn(
+                  "block rounded-md border p-3",
+                  o.blocked ? "cursor-not-allowed opacity-60" : "cursor-pointer",
+                  pick === o.id ? "border-primary bg-primary/5" : !o.blocked && "hover:bg-muted/40",
+                )}
               >
                 <div className="flex flex-wrap items-center gap-2">
-                  <input type="radio" name={`fix-${plan.line}`} value={o.id} checked={pick === o.id} onChange={() => setPick(o.id)} aria-label={o.title} />
+                  <input type="radio" name={`fix-${plan.line}`} value={o.id} checked={pick === o.id} disabled={!!o.blocked} onChange={() => setPick(o.id)} aria-label={o.title} />
                   <span className="font-medium">{o.title}</span>
                   {o.recommended && <Badge tone="good">Suggested</Badge>}
                   <Badge tone="outline">{FIX_KIND[o.kind]}</Badge>
@@ -753,23 +799,36 @@ function FixDialog({ req, plan, run, busy, onClose }: { req: ChangeRequest; plan
                     <li key={step}>{step}</li>
                   ))}
                 </ol>
+                {o.id === "own" && pick === "own" && (
+                  <Textarea
+                    className="mt-2 text-xs"
+                    rows={3}
+                    value={words}
+                    onChange={(e) => setWords(e.target.value)}
+                    placeholder="For example: payments with no card must stay in the output, with the card token left blank."
+                    aria-label={`Your words for ${plan.line}`}
+                  />
+                )}
                 {o.also_fixes.length > 0 && (
                   <div className="mt-1.5 pl-6 text-xs text-muted-foreground">This also fixes {o.also_fixes.join(", ")}, which fails the same way.</div>
                 )}
                 {o.warning && <div className="mt-1.5 pl-6 text-xs font-medium text-warning">{o.warning}</div>}
+                {o.blocked && <div className="mt-1.5 pl-6 text-xs font-medium text-danger">{o.blocked}</div>}
               </label>
             ))}
           </div>
         </div>
         <div className="flex items-center justify-end gap-2 border-t px-5 py-3">
           <span className="mr-auto text-xs text-muted-foreground">
-            {chosen?.kind === "model" ? "The request goes back to Build while the agent works." : "Verify runs again right away."}
+            {chosen?.kind === "model"
+              ? "This waits in the queue. Send queued changes to Build runs all queued fixes in one build."
+              : "Verify runs again right away."}
           </span>
           <Button variant="outline" onClick={onClose}>
             Cancel
           </Button>
-          <Button disabled={busy || !chosen} onClick={doIt}>
-            <Check /> Do it
+          <Button disabled={busy || !chosen || !!chosen.blocked || (needsWords && !words.trim())} onClick={doIt}>
+            <Check /> {chosen?.kind === "model" ? "Add to queue" : "Do it"}
           </Button>
         </div>
       </div>
@@ -872,6 +931,22 @@ function VerifyCard({ req, run, busy }: { req: ChangeRequest; run: Run; busy: bo
   if (!v) return null;
   const waiting = v.results.filter((r) => r.status === "not_observed");
   const failedLines = v.results.filter((r) => r.status === "failed");
+  const passed = v.results.filter((r) => r.status === "passed");
+  const open = [...failedLines, ...waiting]; // failed lines first: they are the next step
+  const queuedCount = Object.keys(req.queued_fixes ?? {}).length;
+  const unfixed = failedLines.filter((r) => !req.queued_fixes?.[r.id]);
+  const ids = (rows: CheckResult[]) => rows.map((r) => r.id).join(", ");
+  const inVerify = req.stage === "verify";
+  // One next step first; everything else is a click away.
+  const next = !inVerify
+    ? null
+    : unfixed.length > 0
+      ? { tone: "bad" as const, text: `Fix ${ids(unfixed)}. Press Fix with agent on ${unfixed.length === 1 ? "that line" : "each line"}.` }
+      : queuedCount > 0
+        ? { tone: "info" as const, text: `${queuedCount} ${queuedCount === 1 ? "fix waits" : "fixes wait"} in the queue. Press Send queued changes to Build below.` }
+        : waiting.length > 0
+          ? { tone: "warn" as const, text: `Check ${ids(waiting)}. Press ? on a line to see what to look at.` }
+          : { tone: "good" as const, text: "Every check passes. Press Send to review below." };
   return (
     <Card id="acceptance-checks">
       <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-2">
@@ -880,14 +955,14 @@ function VerifyCard({ req, run, busy }: { req: ChangeRequest; run: Run; busy: bo
             <ListChecks className="size-4 text-primary" /> Acceptance checks
           </CardTitle>
           <CardDescription>
-            Run on {v.row_count} output rows of <Mono className="text-xs">{v.model}</Mono> on the local engine, {formatTime(v.time)}. A line a machine
-            cannot check waits for a person; nobody seeing it run means NOT OBSERVED, never a pass.
+            {passed.length} pass · {failedLines.length} fail · {waiting.length} waiting. Ran on {v.row_count} rows of <Mono className="text-xs">{v.model}</Mono>,{" "}
+            {formatTime(v.time)}.
           </CardDescription>
         </div>
-        {req.stage === "verify" && (
+        {inVerify && (
           <div className="flex flex-wrap gap-2">
             {waiting.length > 0 && (
-              <Button size="sm" disabled={busy} onClick={() => run(() => requestsApi.writeExamples(req.domain, req.id))}
+              <Button size="sm" variant="outline" disabled={busy} onClick={() => run(() => requestsApi.writeExamples(req.domain, req.id))}
                 title="For each waiting line, the agent writes a few input rows and the output they must give. PRISM runs them on the model.">
                 <Sparkles /> Write example tests
               </Button>
@@ -900,27 +975,33 @@ function VerifyCard({ req, run, busy }: { req: ChangeRequest; run: Run; busy: bo
       </CardHeader>
       <CardContent className="space-y-3">
         {v.error && <Callout tone="bad" icon={<Flag />} title={v.error} />}
-        <div className="text-sm" aria-label="Check summary">
-          <strong>{v.results.filter((r) => r.status === "passed").length} pass</strong> · {failedLines.length} fail ·{" "}
-          {waiting.length} waiting
-          {req.stage === "verify" && failedLines.length > 0 && (
-            <div className="mt-1 text-danger" aria-label="What to do now">
-              What to do now: press Fix with agent on each failed line ({failedLines.map((r) => r.id).join(", ")}). You see what will change before
-              anything changes.
-            </div>
-          )}
-          {req.stage === "verify" && waiting.length > 0 && (
-            <span className="text-muted-foreground">
-              {" "}
-              ({waiting.map((r) => r.id).join(", ")}). For each, press ? for what to look at, Suggest a check to get a query you can make automatic, or write what you looked at and press It holds or It fails.
-            </span>
-          )}
-        </div>
+        {next && (
+          <Callout tone={next.tone} icon={<ArrowRight />} title={<span aria-label="Next step">Next step: {next.text}</span>} />
+        )}
         <ul className="space-y-2">
-          {v.results.map((r) => (
-            <CheckRow key={r.id} req={req} r={r} run={run} busy={busy || req.stage !== "verify"} />
+          {open.map((r) => (
+            <CheckRow key={r.id} req={req} r={r} run={run} busy={busy || !inVerify} />
           ))}
         </ul>
+        {passed.length > 0 && (
+          <details className="rounded-md border px-3 py-2 text-sm" open={open.length === 0}>
+            <summary className="cursor-pointer text-muted-foreground">
+              {passed.length} {passed.length === 1 ? "line passes" : "lines pass"} ({ids(passed)})
+            </summary>
+            <ul className="mt-2 space-y-2">
+              {passed.map((r) => (
+                <CheckRow key={r.id} req={req} r={r} run={run} busy={busy || !inVerify} />
+              ))}
+            </ul>
+          </details>
+        )}
+        <details className="text-xs text-muted-foreground">
+          <summary className="cursor-pointer">How checks work</summary>
+          <p className="mt-1">
+            PRISM builds the model on this computer and runs each check on the output. A line a machine cannot check waits for a person. If nobody saw a
+            check run, it shows NOT OBSERVED. That is never a pass.
+          </p>
+        </details>
       </CardContent>
     </Card>
   );
@@ -991,6 +1072,12 @@ function BuildCard({ req, run, busy }: { req: ChangeRequest; run: Run; busy: boo
       </CardHeader>
       <CardContent className="space-y-4">
         {(r.error || !b.ok) && <Callout tone="bad" icon={<Flag />} title={r.error ?? `The build needs attention: ${b.error}`} />}
+        {b.ai_down && (
+          <Callout tone="warn" icon={<Flag />} title="The AI is not working, so simple rules made this build">
+            {b.ai_down} The rules cannot follow notes or fixes. Fix the AI connection, then send the request back to Build.{" "}
+            <a href={href.settings("llm")}>Open Settings &gt; LLM connection</a>
+          </Callout>
+        )}
         {r.after && (
           <div className="flex flex-wrap gap-2">
             <Stat label="Rows" value={r.before ? `${r.before.rows} before, ${r.after.rows} after` : `${r.after.rows} (new)`} />
@@ -1258,7 +1345,9 @@ function StageActions({ req, run, busy }: { req: ChangeRequest; run: Run; busy: 
   const a = ACTIONS[req.stage]!;
   const others = req.stage === "review" && req.authors?.length ? ` Approval is by someone other than ${req.authors.join(", ")}.` : "";
   const waiting = req.stage === "verify" ? (req.verify?.results ?? []).filter((r) => r.status !== "passed") : [];
-  const queued = req.flags.filter((f) => (f.stage ?? "spec") === req.stage && f.change);
+  const queuedFlags = req.flags.filter((f) => (f.stage ?? "spec") === req.stage && f.change);
+  const queuedFixes = req.stage === "verify" ? Object.keys(req.queued_fixes ?? {}) : [];
+  const queued = [...queuedFlags.map((f) => f.id), ...queuedFixes];
   return (
     <Card>
       <CardContent className="flex flex-wrap items-center gap-2 pt-6">
@@ -1360,6 +1449,15 @@ export function RequestPage({ domain, id }: { domain: string; id: string }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const [tab, setTab] = useState<FileName | null>(null);
+  const [side, setSide] = useState<"open" | "closed" | null>(readSide);
+  const toggleSide = (next: "open" | "closed") => {
+    setSide(next);
+    try {
+      window.localStorage.setItem(SIDE_KEY, next);
+    } catch {
+      /* a browser without storage just forgets the choice */
+    }
+  };
 
   const run = async (fn: () => Promise<ChangeRequest>) => {
     setBusy(true);
@@ -1456,20 +1554,44 @@ export function RequestPage({ domain, id }: { domain: string; id: string }) {
           ))}
         </div>
       )}
-      <div className="grid gap-5 xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
-        <div className="min-w-0 space-y-4">
-          {req.stage === "build" && <BuildCard req={req} run={run} busy={busy} />}
-          {req.verify && req.stage === "verify" && <VerifyCard req={req} run={run} busy={busy} />}
-          <FileCard key={shown} req={req} file={shown} editable={editable} run={run} />
-          {req.verify && ["review", "live"].includes(req.stage) && <VerifyCard req={req} run={run} busy={busy} />}
-          {req.flags.length > 0 && <FlagList req={req} run={run} busy={busy} />}
-          <StageActions req={req} run={run} busy={busy} />
-          <StatusBar busy={busy} error={error} stage={req.stage} onDismiss={() => setError(null)} />
-        </div>
-        <div className="min-w-0">
-          <AgentPanel req={req} run={run} busy={busy} />
-        </div>
-      </div>
+      {/* The conversation panel folds away to the right; the choice is remembered. Until someone chooses, it is
+          open before Build and folded from Build on, where the files are wide tables. */}
+      {(() => {
+        const open = (side ?? (WIDE_STAGES.has(req.stage) ? "closed" : "open")) === "open";
+        return (
+          <div className={cn("grid gap-5", open && "xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]")}>
+            <div className="min-w-0 space-y-4">
+              {req.stage === "build" && <BuildCard req={req} run={run} busy={busy} />}
+              {req.verify && req.stage === "verify" && <VerifyCard req={req} run={run} busy={busy} />}
+              <FileCard key={shown} req={req} file={shown} editable={editable} run={run} />
+              {req.verify && ["review", "live"].includes(req.stage) && <VerifyCard req={req} run={run} busy={busy} />}
+              {req.flags.length > 0 && <FlagList req={req} run={run} busy={busy} />}
+              <StageActions req={req} run={run} busy={busy} />
+              <StatusBar busy={busy} error={error} stage={req.stage} onDismiss={() => setError(null)} />
+            </div>
+            {open ? (
+              <div className="min-w-0 space-y-2">
+                <div className="flex justify-end">
+                  <Button size="sm" variant="ghost" onClick={() => toggleSide("closed")} aria-label="Hide the conversation panel">
+                    <PanelRightClose /> Hide panel
+                  </Button>
+                </div>
+                <AgentPanel req={req} run={run} busy={busy} />
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => toggleSide("open")}
+                aria-label="Show the conversation panel"
+                className="fixed right-0 top-1/3 z-30 flex flex-col items-center gap-2 rounded-l-md border border-r-0 bg-background px-1.5 py-3 text-xs shadow-md hover:bg-muted"
+              >
+                <PanelRightOpen className="size-4" />
+                <span className="[writing-mode:vertical-rl]">Conversation and sources</span>
+              </button>
+            )}
+          </div>
+        );
+      })()}
       </fieldset>
       <Timeline events={req.timeline} />
     </div>

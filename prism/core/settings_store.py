@@ -87,8 +87,11 @@ def api_key_view(settings: Settings, env_var: str) -> dict[str, Any]:
     source = None
     if value:
         source = ".env" if in_file and in_file == value else f"env:{env_var}"
+    shadowed = in_file if source and source.startswith("env:") and in_file and in_file != value else None
     return {"env_var": env_var, "set": bool(value), "last4": value[-4:] if value and len(value) >= 8 else None,
-            "source": source}
+            "source": source,
+            # A key in .env that is not used, because a system environment variable of the same name wins
+            "file_last4": shadowed[-4:] if shadowed and len(shadowed) >= 8 else None}
 
 
 def llm_view(settings: Settings) -> dict[str, Any]:
@@ -188,7 +191,8 @@ def set_api_key(settings: Settings, key: str | None) -> dict[str, Any]:
     if key and not API_KEY.match(key):
         raise SettingsError("That does not look like an API key (letters, digits, - _ . only, no spaces)")
     if not key and os.environ.get(env_var) and _env_file_value(settings, env_var) != os.environ.get(env_var):
-        raise SettingsError(f"The key comes from the environment variable {env_var}; unset it there")
+        raise SettingsError(f"The key comes from a system environment variable named {env_var}. Remove that "
+                            "variable first (see the note under the key), then start PRISM again")
     write_env_value(settings, env_var, key or None)
     data = _read_local(settings)
     if data.pop("last_test", None) is not None:

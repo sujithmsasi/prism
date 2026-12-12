@@ -246,8 +246,11 @@ describe("RequestPage", () => {
     wrap(<RequestPage domain="fin" id="REQ-1" />);
     const why = await screen.findByLabelText("Why Send to review is off");
     expect(why.textContent).toContain("A2 (not checked yet)");
-    expect(screen.getByLabelText("Check summary").textContent).toContain("1 waiting");
+    expect(screen.getByLabelText("Next step").textContent).toContain("Check A2");
     expect(screen.getByText(/Waiting for you/)).toBeTruthy();
+    window.localStorage.removeItem("prism.request.sidePanel");
+    fireEvent.click(screen.getByRole("button", { name: "Show the conversation panel" }));
+    window.localStorage.removeItem("prism.request.sidePanel");
     expect(screen.getByText(/1 question left open when the intent was accepted/)).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Net" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: /Write example tests/ }));
@@ -501,7 +504,7 @@ describe("RequestPage", () => {
     const a1 = await screen.findByLabelText("Check A1");
     expect(a1.textContent).toContain("This line failed");
     expect(a1.textContent).not.toContain("It holds");
-    expect(screen.getByLabelText("What to do now").textContent).toContain("Fix with agent on each failed line (A1)");
+    expect(screen.getByLabelText("Next step").textContent).toContain("Fix A1. Press Fix with agent on that line.");
     expect(screen.getByLabelText("Check A2").textContent).toContain("It holds");
   });
 
@@ -512,11 +515,13 @@ describe("RequestPage", () => {
       fixes: {
         A1: {
           line: "A1",
-          problem: "The card number check found 11 values with 13 to 19 digits that pass the card check digit, in risk_profile_reference.",
+          problem: "These columns have values that look like card numbers (13 to 19 digits that pass the card check digit):",
+          findings: ["network_transaction_reference: 3 values", "risk_profile_reference: 11 values"],
           time: "t",
           options: [
             { id: "not_card_columns", title: "These are reference numbers, not card numbers", kind: "check", recommended: true, also_fixes: ["A5"], warning: "Pick this only if these columns can never hold a real card number.", steps: ["Tell the card number check that risk_profile_reference holds reference numbers.", "Verify runs again. Nothing in the model changes."] },
             { id: "rebuild", title: "Hide these values in the model", kind: "model", recommended: false, also_fixes: [], steps: ["The agent changes the model so risk_profile_reference shows only the last 4 digits."] },
+            { id: "own", title: "Tell the agent in your own words", kind: "model", recommended: false, also_fixes: [], steps: ["You write what is wrong."] },
           ],
         },
       },
@@ -534,15 +539,53 @@ describe("RequestPage", () => {
     expect(dialog.textContent).toContain("Suggested");
     expect(dialog.textContent).toContain("This also fixes A5");
     expect(dialog.textContent).toContain("Nothing in the model changes.");
+    expect(screen.getByRole("list", { name: "What Verify found" }).querySelectorAll("li").length).toBe(2);
     expect((screen.getByRole("radio", { name: "These are reference numbers, not card numbers" }) as HTMLInputElement).checked).toBe(true);
     expect(fetchMock.mock.calls.some(([u]) => String(u).endsWith("/checks/A1/fix"))).toBe(false);
+    fireEvent.click(screen.getByRole("radio", { name: "Tell the agent in your own words" }));
+    expect((screen.getByRole("button", { name: /Add to queue/ }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText("Your words for A1"), { target: { value: "Mask it" } });
     fireEvent.click(screen.getByRole("radio", { name: "Hide these values in the model" }));
-    expect(dialog.textContent).toContain("The request goes back to Build");
-    fireEvent.click(screen.getByRole("button", { name: /Do it/ }));
+    expect(dialog.textContent).toContain("This waits in the queue");
+    fireEvent.click(screen.getByRole("button", { name: /Add to queue/ }));
     await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u).endsWith("/checks/A1/fix"))).toBe(true));
     const post = fetchMock.mock.calls.find(([u]) => String(u).endsWith("/checks/A1/fix"));
-    expect(JSON.parse(String(post?.[1]?.body))).toEqual({ option: "rebuild" });
+    expect(JSON.parse(String(post?.[1]?.body))).toEqual({ option: "rebuild", text: null });
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Fix A1 with the agent" })).toBeNull());
+  });
+
+  it("in Verify, says when the AI is not working and keeps model fixes off", async () => {
+    const v = later("verify");
+    v.verify!.results[0] = { ...v.verify!.results[0], status: "failed", message: "the output has no column card_token", missing_columns: ["card_token"] };
+    v.fixes = {
+      A1: {
+        line: "A1", problem: "The worked example for A1 expects columns that the model output does not have:", findings: ["card_token is missing"], time: "t",
+        ai_down: "The AI service did not accept the key. Check the API key in Settings > LLM connection.",
+        options: [
+          { id: "drop_example_columns", title: "Take card_token out of the worked example", kind: "check", recommended: true, also_fixes: [], steps: ["Verify runs again."], warning: "Pick this only if A1 does not need card_token." },
+          { id: "rebuild", title: "Add card_token to the model", kind: "model", recommended: false, also_fixes: [], steps: ["The agent adds card_token."], blocked: "The AI is not working, so the agent cannot change the model now." },
+        ],
+      },
+    };
+    mockFetch({ "GET /api/domains/fin/requests/REQ-1": v });
+    wrap(<RequestPage domain="fin" id="REQ-1" />);
+    fireEvent.click(await screen.findByRole("button", { name: /Fix with agent/ }));
+    const dialog = await screen.findByRole("dialog", { name: "Fix A1 with the agent" });
+    expect(dialog.textContent).toContain("The AI is not working right now");
+    expect((screen.getByRole("radio", { name: "Add card_token to the model" }) as HTMLInputElement).disabled).toBe(true);
+    expect((screen.getByRole("radio", { name: "Take card_token out of the worked example" }) as HTMLInputElement).checked).toBe(true);
+  });
+
+  it("in Verify, a queued fix shows on its line with Undo, and one button sends every queued change", async () => {
+    const v = later("verify", { queued_fixes: { A1: { title: "Add card_token to the model", note: "Add column card_token", by: "steward", time: "t" } } });
+    v.verify!.results[0] = { ...v.verify!.results[0], status: "failed", message: "no card_token" };
+    const fetchMock = mockFetch({ "GET /api/domains/fin/requests/REQ-1": v, "POST /api/domains/fin/requests/REQ-1/checks/A1/fix/undo": later("verify") });
+    wrap(<RequestPage domain="fin" id="REQ-1" />);
+    const queued = await screen.findByLabelText("Queued fix for A1");
+    expect(queued.textContent).toContain("Add card_token to the model");
+    expect(screen.getByRole("button", { name: /Send 1 queued change to Build/ })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /Undo/ }));
+    await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u).endsWith("/checks/A1/fix/undo"))).toBe(true));
   });
 
   it("when live, opens the model it published", async () => {
@@ -550,6 +593,20 @@ describe("RequestPage", () => {
     wrap(<RequestPage domain="fin" id="REQ-1" />);
     expect((await screen.findByRole("link", { name: "Open settled_totals" })).getAttribute("href")).toContain("#/models/fin/settled_totals");
     expect(screen.getByText(/Approved past 1 serious finding \(F6\)/)).toBeTruthy();
+  });
+
+  it("in Verify, passing lines fold away and the conversation panel folds to the right, remembered", async () => {
+    window.localStorage.removeItem("prism.request.sidePanel");
+    mockFetch({ "GET /api/domains/fin/requests/REQ-1": later("verify") });
+    wrap(<RequestPage domain="fin" id="REQ-1" />);
+    expect((await screen.findByText(/line passes|lines pass/)).closest("details")?.open).toBe(false);
+    // From Verify on the panel starts folded; opening it is remembered
+    fireEvent.click(screen.getByRole("button", { name: "Show the conversation panel" }));
+    expect(window.localStorage.getItem("prism.request.sidePanel")).toBe("open");
+    fireEvent.click(await screen.findByRole("button", { name: "Hide the conversation panel" }));
+    expect(window.localStorage.getItem("prism.request.sidePanel")).toBe("closed");
+    expect(screen.getByRole("button", { name: "Show the conversation panel" })).toBeTruthy();
+    window.localStorage.removeItem("prism.request.sidePanel");
   });
 
   it("shows the Timeline as a table of 20 rows, newest first, with Show more", async () => {

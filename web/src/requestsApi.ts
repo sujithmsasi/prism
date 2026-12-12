@@ -131,11 +131,17 @@ export interface FixOption {
   recommended: boolean;
   warning?: string | null;
   also_fixes: string[];
+  /** Why this option cannot be picked now (the AI is not working). */
+  blocked?: string | null;
 }
 
 export interface FixPlan {
   line: string;
   problem: string;
+  /** One finding per line, shown as bullets under the problem. */
+  findings?: string[];
+  /** Why the AI agent cannot change the model now, if it cannot. */
+  ai_down?: string | null;
   options: FixOption[];
   time: string;
 }
@@ -198,6 +204,8 @@ export interface BuildRecord {
   model: string;
   drafter: "ai" | "rules" | null;
   notice: string | null;
+  /** Why the AI could not be used for this build, so the rules made it instead. */
+  ai_down?: string | null;
   error: string | null;
   time: string;
   /** What the build changed, who reads the model, and every test with its result. */
@@ -263,6 +271,8 @@ export interface ChangeRequest {
   suggestions?: Record<string, CheckSuggestion>;
   /** Fix with agent: the plan for a failed line, shown before anything changes. */
   fixes?: Record<string, FixPlan>;
+  /** Model changes picked in Fix with agent, waiting for one rebuild. */
+  queued_fixes?: Record<string, { title: string; note: string; by: string; time: string }>;
   /** High findings a person chose to go past, with their reason (shown beside Approve). */
   overrides?: RequestOverride[];
   /** AI calls made for this request (D145): tokens, cache share and estimated cost. */
@@ -334,8 +344,10 @@ export const requestsApi = {
     request<ChangeRequest>(`${one(d, id)}/checks/${encodeURIComponent(check)}/manual`, { method: "POST" }),
   fixPlan: (d: string, id: string, check: string) =>
     request<ChangeRequest>(`${one(d, id)}/checks/${encodeURIComponent(check)}/fix-plan`, { method: "POST" }),
-  applyFix: (d: string, id: string, check: string, option: string) =>
-    request<ChangeRequest>(`${one(d, id)}/checks/${encodeURIComponent(check)}/fix`, post({ option })),
+  applyFix: (d: string, id: string, check: string, option: string, text?: string) =>
+    request<ChangeRequest>(`${one(d, id)}/checks/${encodeURIComponent(check)}/fix`, post({ option, text: text ?? null })),
+  unqueueFix: (d: string, id: string, check: string) =>
+    request<ChangeRequest>(`${one(d, id)}/checks/${encodeURIComponent(check)}/fix/undo`, { method: "POST" }),
   tryCheck: (d: string, id: string, sql: string) => request<CheckRun>(`${one(d, id)}/check-query`, post({ sql })),
   newModel: (d: string, id: string) => request<ChangeRequest>(`${one(d, id)}/new-model`, { method: "POST" }),
   writeExamples: (d: string, id: string) => request<ChangeRequest>(`${one(d, id)}/examples`, { method: "POST" }),

@@ -197,7 +197,8 @@ def test_link_refuses_bad_values(settings, values, message):
 def test_token_is_write_only(settings, monkeypatch):
     monkeypatch.delenv("PRISM_GITHUB_TOKEN", raising=False)
     view = domain_repos.set_token(settings, "github_pat_" + "a" * 30 + "wxyz")
-    assert view["token"] == {"env_var": "PRISM_GITHUB_TOKEN", "set": True, "last4": "wxyz", "source": ".env"}
+    assert view["token"] == {"env_var": "PRISM_GITHUB_TOKEN", "set": True, "last4": "wxyz", "source": ".env",
+                             "file_last4": None}
     assert "github_pat_" not in json.dumps(view)
     assert "PRISM_GITHUB_TOKEN=github_pat_" in (settings.root / ".env").read_text()
     with pytest.raises(domain_repos.RegistryError):

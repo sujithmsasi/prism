@@ -1,9 +1,9 @@
 """Fix with agent: for a failed acceptance line in Verify, say in plain words what is wrong and what the agent
 will do, as one or more options, before anything changes.
 
-An option either changes the check (Verify runs again, the model is not touched) or changes the model (the request
-goes back to Build with a note the agent rebuilds from). Core only plans here; change_requests applies the option a
-person picks.
+An option either changes the check (Verify runs again, the model is not touched) or changes the model (the note
+waits in a queue; one rebuild takes every queued note). A model change needs the AI agent: when it is not working,
+those options say why and cannot be picked. Core only plans here; change_requests applies the option a person picks.
 """
 
 from __future__ import annotations
@@ -47,14 +47,14 @@ def _rebuild(note: str, steps: list[str], title: str, recommended: bool = False)
                    {"type": "rebuild", "note": note}, recommended=recommended)
 
 
-def _card_options(req: dict[str, Any], line: dict[str, Any], results: list[dict[str, Any]]) -> tuple[str, list]:
+def _card_options(req: dict[str, Any], line: dict[str, Any], results: list[dict[str, Any]]
+                  ) -> tuple[str, list[str], list]:
     hits: dict[str, int] = line.get("card_hits") or {}
     cols = sorted(hits)
     if not cols:
-        return line["message"], []
-    total = sum(hits.values())
-    problem = (f"The card number check found {total} {'value' if total == 1 else 'values'} with 13 to 19 digits "
-               f"that pass the card check digit, in {_names(cols)}.")
+        return line["message"], [], []
+    problem = "These columns have values that look like card numbers (13 to 19 digits that pass the card check digit):"
+    findings = [f"{c}: {n} {'value' if n == 1 else 'values'}" for c, n in sorted(hits.items())]
     same = [r["id"] for r in results if r["id"] != line["id"] and r["status"] == "failed"
             and r.get("how") == "test" and r.get("check") == "no_card_numbers"]
     refs = [c for c in cols if _is_reference(c)]
@@ -90,16 +90,17 @@ def _card_options(req: dict[str, Any], line: dict[str, Any], results: list[dict[
     for o in options:
         if o["kind"] == "model":
             o["also_fixes"] = same
-    return problem, options
+    return problem, findings, options
 
 
-def _personal_options(line: dict[str, Any]) -> tuple[str, list]:
+def _personal_options(line: dict[str, Any]) -> tuple[str, list[str], list]:
     open_values: dict[str, int] = line.get("personal_open") or {}
     cols = sorted(open_values)
     if not cols:
-        return line["message"], []
-    problem = f"Personal details show without a mask in {_names(cols)}."
-    return problem, [
+        return line["message"], [], []
+    problem = "These columns show personal details without a mask:"
+    findings = [f"{c}: {n} {'value' if n == 1 else 'values'}" for c, n in sorted(open_values.items())]
+    return problem, findings, [
         _rebuild(f"Mask {_names(cols)} in the output (show only the last 4 characters, the rest as *).",
                  [f"The agent changes the model so {_names(cols)} {'shows' if len(cols) == 1 else 'show'} only the "
                   "last 4 characters."],
@@ -122,10 +123,10 @@ def _input_with(settings: Settings, domain: str, spec, column: str) -> tuple[str
 
 
 def _missing_column_options(settings: Settings, req: dict[str, Any], line: dict[str, Any]
-                            ) -> tuple[str, list]:
+                            ) -> tuple[str, list[str], list]:
     cols = list(line.get("missing_columns") or [])
-    problem = (f"The worked example for {line['id']} expects {'a column' if len(cols) == 1 else 'columns'} "
-               f"{_names(cols)}, but the model output does not have {'it' if len(cols) == 1 else 'them'}.")
+    problem = f"The worked example for {line['id']} expects columns that the model output does not have:"
+    findings = [f"{c} is missing" for c in cols]
     model = (req.get("build") or {}).get("model") or req.get("model") or req.get("model_name")
     source: dict[str, tuple[str, str] | None] = {}
     try:
@@ -146,25 +147,75 @@ def _missing_column_options(settings: Settings, req: dict[str, Any], line: dict[
             notes.append(f"Add column {c} to the output.")
             steps.append(f"The agent adds {c} to the model output (no input has a column with this name, so it "
                          "works out where it comes from).")
-    return problem, [_rebuild(" ".join(notes) + f" This is what {line['id']} needs: {line['text']}", steps,
-                              f"Add {_names(cols)} to the model", recommended=True)]
+    options = [_rebuild(" ".join(notes) + f" This is what {line['id']} needs: {line['text']}", steps,
+                        f"Add {_names(cols)} to the model", recommended=True)]
+    if line.get("example"):
+        options.append(_option(
+            "drop_example_columns", f"Take {_names(cols)} out of the worked example", "check",
+            [f"The worked example {line['example']} stops expecting {_names(cols)}.",
+             "Verify runs again. Nothing in the model changes."],
+            {"type": "drop_example_columns", "example": line["example"], "columns": cols},
+            warning=f"Pick this only if {line['id']} does not need {_names(cols)}. Otherwise the check no longer "
+                    "tests what the line asks for."))
+    return problem, findings, options
 
 
-def plan(settings: Settings, req: dict[str, Any], line: dict[str, Any]) -> dict[str, Any]:
-    """What is wrong with a failed line and the options to fix it, the recommended one first."""
+def _broken_example_options(line: dict[str, Any]) -> tuple[str, list[str], list]:
+    reason = str(line.get("message") or "").split("cannot run: ", 1)[-1]
+    problem = (f"The worked example for {line['id']} cannot run, so it tells nothing about the model yet. "
+               "The problem is in the example, not in the model:")
+    return problem, [reason], [_option(
+        "remove_example", "Remove the broken example", "check",
+        [f"The worked example {line['example']} is taken off the model.",
+         f"{line['id']} then waits for a check again. Press Write example tests for a new example, or check it "
+         "yourself.",
+         "Nothing in the model changes."],
+        {"type": "remove_example", "example": line["example"]}, recommended=True)]
+
+
+OWN = "Tell the agent in your own words"
+
+
+def _own_option() -> dict[str, Any]:
+    return _option("own", OWN, "model",
+                   ["You write what is wrong and what you want, in your own words.",
+                    "The agent changes the model from your words.",
+                    "The model is built again and every check runs again.", KEPT],
+                   {"type": "rebuild", "note": ""})
+
+
+def plan(settings: Settings, req: dict[str, Any], line: dict[str, Any], ai_down: str | None = None
+         ) -> dict[str, Any]:
+    """What is wrong with a failed line and the options to fix it, the recommended one first. Model changes need
+    the AI agent: with `ai_down` (why it is not working) they are shown but blocked, and a check option that works
+    without it is suggested instead."""
     results = (req.get("verify") or {}).get("results") or []
-    problem, options = "", []
+    problem, findings, options = "", [], []
     if line.get("card_hits"):
-        problem, options = _card_options(req, line, results)
+        problem, findings, options = _card_options(req, line, results)
     elif line.get("personal_open"):
-        problem, options = _personal_options(line)
+        problem, findings, options = _personal_options(line)
     elif line.get("missing_columns"):
-        problem, options = _missing_column_options(settings, req, line)
+        problem, findings, options = _missing_column_options(settings, req, line)
+    elif line.get("example_broken") and line.get("example"):
+        problem, findings, options = _broken_example_options(line)
     if not options:
-        problem = f"{line['id']} does not hold on the new model: {line['message']}"
+        problem = f"{line['id']} does not hold on the new model. What Verify saw:"
+        findings = [part.strip() for part in str(line.get("message") or "").split(";") if part.strip()]
         options = [_rebuild(f"Change the model so that {line['id']} holds: {line['text']}. What Verify saw: "
                             f"{line['message']}.",
                             [f"The agent changes the model so that this holds: {line['text']}"],
                             "Change the model", recommended=True)]
+    options.append(_own_option())
+    if ai_down:
+        for o in options:
+            if o["kind"] == "model":
+                o["blocked"] = ("The AI is not working, so the agent cannot change the model now. "
+                                f"{ai_down} You can also change the model yourself on the Models page.")
+                o["recommended"] = False
+        usable = [o for o in options if not o.get("blocked")]
+        if usable and not any(o["recommended"] for o in usable):
+            usable[0]["recommended"] = True
     options.sort(key=lambda o: not o["recommended"])
-    return {"line": line["id"], "problem": problem, "options": options, "time": _now()}
+    return {"line": line["id"], "problem": problem, "findings": findings, "options": options, "ai_down": ai_down,
+            "time": _now()}
