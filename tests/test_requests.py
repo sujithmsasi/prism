@@ -1163,3 +1163,39 @@ def test_a_new_model_is_never_its_own_input(settings, monkeypatch):
     req = cr.create_request(settings, D, "Card transactions with the card token, for disputes.", "originator")
     assert req["model_name"] == "card_transaction_disputes"
     assert req["inputs"] == ["card_transaction"]
+
+
+# Verify reads the version live now -------------------------------------------------------------------------------
+
+def test_verify_names_the_new_build_and_reads_the_version_live_now(settings):
+    from prism.core import modelling
+    req = _to_verify_on_card_transaction(settings)
+    spec, _ = modelling.load_model(settings, D, "card_transaction")
+    built = request_delivery._build_output(settings, spec)
+    tables = request_delivery.check_tables(settings, spec, built)
+    assert {"card_transaction__new", "card_transaction__published"} <= set(tables)
+    # A check can read the version live now, here in PRISM, with no AWS
+    r = request_delivery.try_check(settings, req, "SELECT * FROM card_transaction__published p "
+                                                  "ANTI JOIN card_transaction__new n USING (transaction_id)")
+    assert r["status"] == "passed"
+    # The shown SQL names the new build, and a shown check still becomes a model rule
+    assert request_delivery.show_sql("SELECT * FROM output WHERE amount < 0", "card_transaction") == \
+        "SELECT * FROM card_transaction__new WHERE amount < 0"
+    rules = request_delivery.request_rules(req, [{"id": "A9", "text": "x", "how": "sql",
+                                                  "check": "SELECT * FROM card_transaction__new WHERE amount < 0"}])
+    assert rules[0]["rule"] == "NOT (amount < 0)"
+
+
+def test_same_columns_as_the_live_version_is_checked_by_prism_not_a_person(settings):
+    from prism.core import modelling
+    _to_verify_on_card_transaction(settings)
+    spec, _ = modelling.load_model(settings, D, "card_transaction")
+    built = request_delivery._build_output(settings, spec)
+    tables = request_delivery.check_tables(settings, spec, built)
+    line = {"id": "A3", "text": "The old and new tables have the same column names in the same order",
+            "how": "person", "check": "compare the tables"}
+    [r] = request_delivery._run_checks(built["output"], {}, [line], {}, tables)
+    assert r["status"] == "passed" and "compared the columns" in r["message"]
+    narrower = built["output"].drop_columns([built["output"].schema.names[1]])
+    [r] = request_delivery._run_checks(narrower, {}, [line], {}, {**tables, "card_transaction__new": narrower})
+    assert r["status"] == "failed" and r["failed_rows"] >= 1
