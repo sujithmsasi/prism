@@ -281,6 +281,8 @@ export interface ChangeRequest {
   durations?: Partial<Record<RequestStage, number>>;
   /** People who wrote the request or its files; none of them can approve it. */
   authors?: string[];
+  /** The signed-in person wrote this request or one of its files: in Review they wait for another person. */
+  viewer_is_author?: boolean;
   /** Suggestions for lines a person checks, by line id. */
   suggestions?: Record<string, CheckSuggestion>;
   /** Fix with agent: the plan for a failed line, shown before anything changes. */

@@ -495,6 +495,27 @@ def get_request(settings: Settings, domain: str, req_id: str) -> dict[str, Any]:
     return req
 
 
+AUTHOR_WAITS = ("You wrote this request or one of its files, so another person reviews and approves it. Review is "
+                "pending. Ask someone else, for example the data steward, to sign in and review it.")
+
+
+def for_viewer(req: dict[str, Any], viewer: str | None) -> dict[str, Any]:
+    """What the signed-in person may do on this request. In Review an author only waits: the reviewer decides
+    the flags and approves, so the page locks the Review screen for them."""
+    mine = bool(viewer) and viewer in set(req.get("authors") or authors(req))
+    req["viewer_is_author"] = mine
+    if mine and req.get("stage") == "review":
+        req["can_accept"] = False
+        req["accept_block"] = AUTHOR_WAITS
+    return req
+
+
+def _reviewer_only(req: dict[str, Any], who: str) -> None:
+    if req["stage"] == "review" and who in authors(req):
+        raise RequestError(f"{who} wrote this request or one of its files, so a reviewer decides the Review flags. "
+                           "Ask someone else, for example the data steward, to sign in and review it.")
+
+
 def durations(req: dict[str, Any]) -> dict[str, float]:
     """Seconds spent in each stage so far (the current one up to now), for the turnaround measures."""
     entered = sorted(((t, s) for s, t in req.get("stage_entered", {}).items()), key=lambda x: x[0])
@@ -1164,6 +1185,7 @@ def reopen_flag(settings: Settings, domain: str, req_id: str, flag_id: str, acto
         flag = next((f for f in req["flags"] if f["id"] == flag_id), None)
         if flag is None:
             raise catalog.NotFound(f"flag {flag_id} not found")
+        _reviewer_only(req, who)
         if flag.get("stage", "spec") != req["stage"]:
             raise RequestError(f"{flag_id} was decided at an earlier stage, and that file is accepted. To change "
                                "it, send the request back with a note")
@@ -1189,6 +1211,7 @@ def resolve_flag(settings: Settings, domain: str, req_id: str, flag_id: str, res
         if flag is None:
             raise catalog.NotFound(f"flag {flag_id} not found")
         _need_stage(req, flag.get("stage", "spec"))
+        _reviewer_only(req, who)
         if change:
             if req["stage"] not in ("build", "verify", "review"):
                 raise RequestError("changes are queued only in Build, Verify and Review; redraft with a note")

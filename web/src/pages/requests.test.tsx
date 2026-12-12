@@ -384,6 +384,26 @@ describe("RequestPage", () => {
     expect(screen.getByText("sent to Build")).toBeTruthy();
   });
 
+  it("locks Review for the person who wrote the request and says review is pending", async () => {
+    const flags = [
+      { id: "F3", kind: "review_finding", stage: "review" as const, severity: "high" as const, text: "Card-like columns.", resolved_by: null, resolution: null, resolved_time: null },
+      { id: "F4", kind: "review_finding", stage: "review" as const, severity: "medium" as const, text: "A warn-only check.", resolved_by: "steward", resolution: "Kept it as a warning", resolved_time: "x" },
+    ];
+    mockFetch({
+      "GET /api/domains/fin/requests/REQ-1": later("review", {
+        flags, authors: ["engineer"], viewer_is_author: true, can_accept: false,
+        accept_block: "You wrote this request or one of its files, so another person reviews and approves it.",
+      }),
+    });
+    wrap(<RequestPage domain="fin" id="REQ-1" />);
+    expect((await screen.findByLabelText("Review pending")).textContent).toContain("Review is locked for you");
+    expect(screen.getByText("The reviewer decides these flags. You can read them here.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Approve and publish/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Ask for a change/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Undo F4" })).toBeNull();
+    expect(screen.getByLabelText("Flag F4").textContent).toContain("steward decided: Kept it as a warning");
+  });
+
   it("in Review, queues flag changes, undoes a decision and sends every queued change to Build at once", async () => {
     const flags = [
       { id: "F3", kind: "review_finding", stage: "review" as const, severity: "medium" as const, text: "Totals use gross amounts.", resolved_by: null, resolution: null, resolved_time: null },

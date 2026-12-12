@@ -909,3 +909,28 @@ def test_review_findings_name_real_tables_and_carry_a_suggestion(settings, monke
     assert agent["suggestion"] == f"Keep the latest {inp.ref} row per key."  # alias "txn": 3 letters, a whole word
     sensitive = next(f for f in req["flags"] if f["stage"] == "review" and "personal or card" in f["text"])
     assert sensitive["suggestion"].startswith("Leave out")
+
+
+def test_the_author_sees_review_as_read_only_and_cannot_decide_its_flags(settings):
+    req = _to_review_on_card_transaction(settings)  # written by "originator"
+    flag = next(f for f in req["flags"] if f["stage"] == "review" and not f.get("resolved_by"))
+    with pytest.raises(cr.RequestError, match="reviewer decides"):
+        cr.resolve_flag(settings, D, req["id"], flag["id"], "fine for now, it is masked", "originator")
+    with pytest.raises(cr.RequestError, match="reviewer decides"):
+        cr.resolve_flag(settings, D, req["id"], flag["id"], "drop it", "originator", change=True)
+    req = cr.resolve_flag(settings, D, req["id"], flag["id"], "pan_token is a vault token, not a card", "steward")
+    with pytest.raises(cr.RequestError, match="reviewer decides"):
+        cr.reopen_flag(settings, D, req["id"], flag["id"], "originator")
+    mine = cr.for_viewer(cr.get_request(settings, D, req["id"]), "originator")
+    assert mine["viewer_is_author"] is True and mine["can_accept"] is False
+    assert mine["accept_block"].startswith("You wrote this request")
+    theirs = cr.for_viewer(cr.get_request(settings, D, req["id"]), "steward")
+    assert theirs["viewer_is_author"] is False
+
+
+def test_the_request_page_knows_whether_the_signed_in_person_wrote_it(client):
+    client.post("/api/auth/login", json={"username": "engineer", "password": "prism"})
+    created = client.post(f"/api/domains/{D}/requests", json={"text": "Daily settled totals per merchant."}).json()
+    assert created["viewer_is_author"] is True
+    got = client.get(f"/api/domains/{D}/requests/{created['id']}").json()
+    assert got["viewer_is_author"] is True

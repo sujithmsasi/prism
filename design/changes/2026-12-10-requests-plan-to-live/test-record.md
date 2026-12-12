@@ -74,6 +74,7 @@ REQ-1 had been accepted at Spec before this slice, so it sat at Plan with no pla
 | A44 | PASS | Running app (walk 13): REQ in Review showed the warn-only flags in plain words with the choice list and model link; Keep it as a warning saved "Kept it as a warning" (screenshots 47, 48); pytest for the flag text, Vitest for labels, link and old wording |
 | A45 | PASS | Running app (walk 13): suggestions on the pan_token and warn-only flags, Use this suggestion queued F6, actions showed Send 1 queued change to Build and Add a note to these changes (screenshots 49, 50); table names from the AI reviewer: pytest with a stubbed AI reply (real AI reply not observed); Vitest for the suggestion and buttons |
 | A46 | PASS (tests) | pytest: the rebuild prompt carries the earlier draft SQL, the build record and build.md carry the change results, without AI every change is Not made; Vitest for the list and the sent to Build mark. A real AI rebuild was not observed (no AI here): NOT OBSERVED in the running app |
+| A47 | PASS | Running app (walk 13): REQ-9 written by Data engineer, signed in as engineer: Review pending note, flags read only, no Approve button (screenshots 51, 52); pytest for the server refusals and viewer_is_author on the API; Vitest for the locked page |
 
 Open domain repo pull request was pressed on the live request and refused plainly because the domain links no repository; opening a real pull request was NOT OBSERVED. A real LLM drafting the plan, the model or the review was NOT OBSERVED.
 

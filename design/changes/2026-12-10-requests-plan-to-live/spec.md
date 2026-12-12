@@ -65,6 +65,7 @@
 | A44 | ui | a request in Review with a check that only warns | read its flag | the flag says what the check makes sure, that the agent added it (or that it comes from this request), and that a breaking row only warns; choices read Keep it as a warning, Ask for a change and Save my answer, each explained in a short list; a link opens the check on the model page |
 | A45 | ui | a request in Review with a serious finding and a queued change | read the flag and the actions | the finding names real tables, not SQL aliases; an Agent suggests line offers Use this suggestion, which queues it; with changes queued, the note button reads Add a note to these changes and sends the note with them, so there is one way back to Build |
 | A46 | ui | a new-model request sent back to Build with queued changes | open Build | the agent got its earlier SQL with the changes; build.md and the Build card list each change as Made, Already in place, Not made or Not sure, with the agent's reason; flags whose change went to Build say sent to Build |
+| A47 | ui | a request in Review, opened by a person who wrote it | open it | a Review pending note says another person reviews it; flags are read only (no choices, no Undo); Approve and publish is not offered; the server refuses an author deciding or undoing a Review flag |
 
 ## Tests to write first
 - A1-A7, A9, A10: `tests/test_requests.py` (plan, build_verify_review_live, failing check, verify sql, API)

@@ -1353,7 +1353,10 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
 
     def request_call(fn, *args, **kwargs) -> Any:
         try:
-            return fn(*args, **kwargs)
+            out = fn(*args, **kwargs)
+            if isinstance(out, dict) and "stage" in out and "flags" in out:
+                out = change_requests.for_viewer(out, actor())
+            return out
         except catalog.NotFound as exc:
             raise _not_found(exc) from exc
         except work_items.WorkItemsUnavailable as exc:

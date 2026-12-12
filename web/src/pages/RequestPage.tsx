@@ -27,6 +27,7 @@ import {
   Wand2,
   UserRound,
   X,
+  Lock,
 } from "lucide-react";
 import { Markdown } from "@/components/Markdown";
 import { Callout, ErrorState, Meta, Mono, PageHeader, PageSkeleton } from "@/components/page";
@@ -476,7 +477,7 @@ const shownResolution = (text: string | null) => (text === "Kept the draft's cho
 const needsReason = (f: RequestFlag) => f.severity === "high" && (f.kind === "review_finding" || f.kind === "target_mismatch");
 
 /** Flags: what the agent or the rules could not decide alone. Each blocks acceptance until a person decides. */
-function FlagList({ req, run, busy }: { req: ChangeRequest; run: Run; busy: boolean }) {
+function FlagList({ req, run, busy, locked = false }: { req: ChangeRequest; run: Run; busy: boolean; locked?: boolean }) {
   const [notes, setNotes] = useState<Record<string, string>>({});
   const [changing, setChanging] = useState<string | null>(null);
   const stage = req.stage;
@@ -508,6 +509,9 @@ function FlagList({ req, run, busy }: { req: ChangeRequest; run: Run; busy: bool
         </CardTitle>
       </CardHeader>
       <CardContent className="space-y-2">
+        {locked ? (
+          <p className="text-sm text-muted-foreground">The reviewer decides these flags. You can read them here.</p>
+        ) : (
         <div className="space-y-1 text-sm text-muted-foreground">
           <p>A flag is a point a person must decide before this step is accepted. For each flag, pick one:</p>
           <ul className="list-disc space-y-0.5 pl-5" aria-label="What the choices do">
@@ -532,6 +536,7 @@ function FlagList({ req, run, busy }: { req: ChangeRequest; run: Run; busy: bool
             )}
           </p>
         </div>
+        )}
         {flags.length === 0 && <p className="text-sm text-muted-foreground">No flags at this stage.</p>}
         {flags.map((f) => (
           <div key={f.id} className="space-y-2 rounded-md border p-3" aria-label={`Flag ${f.id}`}>
@@ -552,7 +557,13 @@ function FlagList({ req, run, busy }: { req: ChangeRequest; run: Run; busy: bool
               </span>
               <Mono className="text-xs text-muted-foreground">{f.id}</Mono>
             </div>
-            {f.resolved_by ? (
+            {locked ? (
+              f.resolved_by && (
+                <div className="text-xs text-muted-foreground">
+                  {f.resolved_by} decided: {shownResolution(f.resolution)}
+                </div>
+              )
+            ) : f.resolved_by ? (
               <div className="flex items-center gap-2 text-xs text-muted-foreground">
                 <span className="min-w-0 flex-1">
                   {f.resolved_by} decided: {shownResolution(f.resolution)}
@@ -1341,6 +1352,7 @@ function Timeline({ events }: { events: TimelineEvent[] }) {
 
 function StageActions({ req, run, busy }: { req: ChangeRequest; run: Run; busy: boolean }) {
   const d = req.domain;
+  if (req.stage === "review" && req.viewer_is_author) return null; // the Review pending banner says why
   if (req.stage === "capture") {
     return (
       <Callout
@@ -1566,6 +1578,7 @@ export function RequestPage({ domain, id }: { domain: string; id: string }) {
   const preferred = STAGE_FILE[req.stage];
   const shown = tab && files.includes(tab) ? tab : preferred && files.includes(preferred) ? preferred : files[0];
   const editable = (EDITABLE[shown] ?? []).includes(req.stage);
+  const pending = req.stage === "review" && !!req.viewer_is_author;
   const spent = Object.entries(req.durations ?? {}) as [RequestStage, number][];
   const story = req.sources.find((s) => s.kind === "jira");
 
@@ -1623,6 +1636,14 @@ export function RequestPage({ domain, id }: { domain: string; id: string }) {
         }
       />
       <StageBar req={req} />
+      {pending && (
+        <div aria-label="Review pending">
+          <Callout tone="info" icon={<Lock />} title="Review pending">
+            You wrote this request, so another person reviews and approves it. Review is locked for you. Ask someone else, for
+            example the data steward, to sign in and review it. You can still read every file and flag.
+          </Callout>
+        </div>
+      )}
       {/* While the agent works every control in the request is off, so a second action cannot start on a stale page. */}
       <fieldset disabled={busy} aria-busy={busy} aria-label="Request actions" className="m-0 min-w-0 space-y-5 border-0 p-0">
       {files.length > 1 && (
@@ -1644,8 +1665,10 @@ export function RequestPage({ domain, id }: { domain: string; id: string }) {
               {req.stage === "build" && <BuildCard req={req} run={run} busy={busy} />}
               {req.verify && req.stage === "verify" && <VerifyCard req={req} run={run} busy={busy} />}
               <FileCard key={shown} req={req} file={shown} editable={editable} run={run} />
-              {req.verify && ["review", "live"].includes(req.stage) && <VerifyCard req={req} run={run} busy={busy} />}
-              {req.flags.length > 0 && <FlagList req={req} run={run} busy={busy} />}
+              <fieldset disabled={pending} className="m-0 min-w-0 space-y-4 border-0 p-0">
+                {req.verify && ["review", "live"].includes(req.stage) && <VerifyCard req={req} run={run} busy={busy} />}
+                {req.flags.length > 0 && <FlagList req={req} run={run} busy={busy} locked={pending} />}
+              </fieldset>
               <StageActions req={req} run={run} busy={busy} />
               <StatusBar busy={busy} error={error} stage={req.stage} onDismiss={() => setError(null)} />
             </div>
