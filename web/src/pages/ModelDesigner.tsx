@@ -504,8 +504,8 @@ function RulesEditor({ spec, setSpec }: { spec: ModelSpec; setSpec: (s: ModelSpe
           <Input value={r.name} onChange={(e) => set(rules.map((x, j) => (j === i ? { ...x, name: e.target.value } : x)))} className="h-8 w-44 font-mono text-xs" aria-label="Rule name" />
           <Input value={r.rule} onChange={(e) => set(rules.map((x, j) => (j === i ? { ...x, rule: e.target.value } : x)))} className="h-8 min-w-60 flex-1 font-mono text-xs" aria-label="Rule condition" />
           <NativeSelect value={r.status} onChange={(e) => set(rules.map((x, j) => (j === i ? { ...x, status: e.target.value as ModelRule["status"] } : x)))} className="h-8 w-32" aria-label="Rule status">
-            <option value="to_confirm">to confirm</option>
-            <option value="active">active</option>
+            <option value="to_confirm">Warn only</option>
+            <option value="active">Stop the run</option>
           </NativeSelect>
           <Button size="icon" variant="ghost" onClick={() => set(rules.filter((_, j) => j !== i))} aria-label={`Remove rule ${r.name}`}><Trash2 /></Button>
         </div>
@@ -943,7 +943,7 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
               />
             </div>
             <div>
-              <Label>Business rules (SQL conditions every output row must meet)</Label>
+              <Label>Business rules: checks every output row must pass. Warn only lets the run go on.</Label>
               <div className="mt-1"><RulesEditor spec={spec} setSpec={setSpec} /></div>
             </div>
           </div>

@@ -39,6 +39,11 @@ Rules for the SQL:
 - Portable SQL that both DuckDB and Spark SQL run: standard joins, CASE, COALESCE, CAST, UPPER, TRIM, \
 window functions, GROUP BY. Avoid engine-specific functions.
 - Output columns in snake_case, each named with AS.
+- Types: the SQL is written for DuckDB and turned into Spark SQL for Spark. TIMESTAMP has no time zone (Spark \
+runs it as TIMESTAMP_NTZ); TIMESTAMPTZ has one (Spark TIMESTAMP). When asked for timestamp_ntz, write TIMESTAMP \
+and say so.
+- When the request lists changes to make, start from the earlier SQL it shows, keep everything else, and say \
+in "changes" what you did with each one.
 
 Reply with one JSON object and nothing else:
 {{"requirements": [<3 to 8 short sentences: the grain, joins and why, filters, derivations, edge cases>],
@@ -47,7 +52,9 @@ Reply with one JSON object and nothing else:
   "description": "<one sentence describing the table>",
   "business_rules": [{{"name": "<snake_case>", "rule": "<SQL boolean expression over output columns>", \
 "description": "<one sentence>"}}],
-  "rationale": [<2 to 5 short sentences for the reviewer>]}}"""
+  "rationale": [<2 to 5 short sentences for the reviewer>],
+  "changes": [{{"change": "<one change the request asked for, in its words>", "done": "yes|already|no", \
+"how": "<one plain sentence: what you changed, why it was already so, or why you did not>"}}]}}"""
 
 
 def list_skills() -> list[dict[str, Any]]:
@@ -182,11 +189,24 @@ def draft_model(settings: Settings, llm: llm_mod.LLMSettings, domain: str, model
                 ai_log.result("retried" if attempt < MAX_TRIES else "dropped", problem)
             else:
                 ai_log.result("used")
-                return {**info, "spec": spec, "drafter": "ai", "notice": None, "preview": result}
+                return {**info, "spec": spec, "drafter": "ai", "notice": None, "preview": result,
+                        "changes": _changes(extract_json(reply))}
             messages += [{"role": "assistant", "content": reply},
                          {"role": "user", "content": f"That draft does not run: {problem}. Reply with the corrected "
                                                      "JSON object only."}]
     return fallback(f"The AI draft did not run after {MAX_TRIES} tries ({problem}).")
+
+
+def _changes(proposal: dict[str, Any]) -> list[dict[str, str]]:
+    """What the agent says it did with each change it was asked for: yes, already (no edit needed) or no."""
+    out = []
+    for c in proposal.get("changes") or []:
+        if isinstance(c, dict) and str(c.get("change") or "").strip():
+            done = str(c.get("done") or "").strip().lower()
+            out.append({"change": str(c["change"]).strip()[:500],
+                        "done": done if done in ("yes", "already", "no") else "no",
+                        "how": str(c.get("how") or "").strip()[:500]})
+    return out[:20]
 
 
 def agent_draft(settings: Settings, domain: str, model: str, layer: str, inputs: list[dict[str, Any]],

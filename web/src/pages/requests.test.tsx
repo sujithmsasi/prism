@@ -169,7 +169,7 @@ describe("RequestPage", () => {
     expect(JSON.parse(String(put?.[1]?.body))).toEqual({ content: "# Intent: mine", note: "my words" });
   });
 
-  it("blocks accepting the spec until the flags are decided; keeping the draft's choice is one click", async () => {
+  it("blocks accepting the spec until the flags are decided; keeping it as it is is one click", async () => {
     const spec = req({
       stage: "spec",
       files: { ...req().files, spec: [{ version: 1, author: "agent", actor_kind: "agent", time: "2026-12-10T11:00:00Z", note: "drafted from the accepted intent", drafter: "rules" }] },
@@ -186,16 +186,16 @@ describe("RequestPage", () => {
     wrap(<RequestPage domain="fin" id="REQ-1" />);
     expect((await screen.findAllByText("spec.md")).length).toBeGreaterThan(0);
     expect(screen.getByRole("cell", { name: "key unique" })).toBeTruthy();
-    expect(screen.getByText(/A flag is something a person must decide/)).toBeTruthy();
+    expect(screen.getByText(/A flag is a point a person must decide/)).toBeTruthy();
     expect((screen.getByRole("button", { name: /Accept spec.md/ }) as HTMLButtonElement).disabled).toBe(true);
     expect(screen.getByText(/Clear the open flags first: F1./)).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: /Keep the draft's choice/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Keep as it is/ }));
     await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u).includes("/flags/F1/resolve"))).toBe(true));
     const resolve = fetchMock.mock.calls.find(([u]) => String(u).includes("/flags/F1/resolve"));
-    expect(JSON.parse(String(resolve?.[1]?.body))).toEqual({ text: "Kept the draft's choice" });
-    fireEvent.click(screen.getByRole("button", { name: /Ask the agent to change it/ }));
+    expect(JSON.parse(String(resolve?.[1]?.body))).toEqual({ text: "Kept as it is" });
+    fireEvent.click(screen.getByRole("button", { name: /Ask for a change/ }));
     fireEvent.change(screen.getByLabelText("Change for F1"), { target: { value: "drop the token" } });
-    fireEvent.click(screen.getAllByRole("button", { name: /Ask the agent to change it/ })[1]);
+    fireEvent.click(screen.getByRole("button", { name: "Send to the agent" }));
     await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u).includes("/send-back"))).toBe(true));
     const back = fetchMock.mock.calls.find(([u]) => String(u).includes("/send-back"));
     expect(JSON.parse(String(back?.[1]?.body)).text).toBe("F1 (Columns that look personal: paninfo.pan_token.) drop the token");
@@ -323,6 +323,87 @@ describe("RequestPage", () => {
     await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u).endsWith("/requests/REQ-1/draft"))).toBe(true));
   });
 
+  it("a check that only warns says so plainly, links to the model and keeps it as a warning in one click", async () => {
+    const flag = {
+      id: "F5", kind: "review_finding", stage: "review" as const, severity: "medium" as const, rule: "card_number_is_masked", model: "card_daily",
+      text: "The check card_number_is_masked makes sure: Card numbers are hidden. The agent added it. It is not in your request. Right now it only warns.",
+      resolved_by: null, resolution: null, resolved_time: null,
+    };
+    const open = later("review", { flags: [flag], accept_block: "Clear the open flags first: F5." });
+    const fetchMock = mockFetch({
+      "GET /api/domains/fin/requests/REQ-1": open,
+      "POST /api/domains/fin/requests/REQ-1/flags/F5/resolve": later("review", { flags: [{ ...flag, resolved_by: "engineer", resolution: "Kept it as a warning", resolved_time: "x" }] }),
+    });
+    wrap(<RequestPage domain="fin" id="REQ-1" />);
+    const link = await screen.findByRole("link", { name: "See this check on the model page" });
+    expect(link.getAttribute("href")).toBe("#/models/fin/card_daily");
+    expect(screen.getByLabelText("What the choices do").textContent).toContain("Keep as it is: nothing changes.");
+    fireEvent.click(screen.getByRole("button", { name: /Keep it as a warning/ }));
+    await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u).includes("/flags/F5/resolve"))).toBe(true));
+    const resolve = fetchMock.mock.calls.find(([u]) => String(u).includes("/flags/F5/resolve"));
+    expect(JSON.parse(String(resolve?.[1]?.body))).toEqual({ text: "Kept it as a warning" });
+  });
+
+  it("shows the agent's suggestion on a serious finding and queues it in one click", async () => {
+    const flag = {
+      id: "F12", kind: "review_finding", stage: "review" as const, severity: "high" as const,
+      text: "Nothing removes repeated `adyen_payment_report` rows.", suggestion: "Keep the latest adyen_payment_report row per psp_reference.",
+      resolved_by: null, resolution: null, resolved_time: null,
+    };
+    const fetchMock = mockFetch({
+      "GET /api/domains/fin/requests/REQ-1": later("review", { flags: [flag] }),
+      "POST /api/domains/fin/requests/REQ-1/flags/F12/resolve": later("review", { flags: [{ ...flag, resolved_by: "engineer", resolution: "Change", change: flag.suggestion }] }),
+    });
+    wrap(<RequestPage domain="fin" id="REQ-1" />);
+    const box = await screen.findByLabelText("Suggestion for F12");
+    expect(box.textContent).toContain("Agent suggests: Keep the latest adyen_payment_report row per psp_reference.");
+    fireEvent.click(screen.getByRole("button", { name: "Use this suggestion" }));
+    await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u).includes("/flags/F12/resolve"))).toBe(true));
+    const resolve = fetchMock.mock.calls.find(([u]) => String(u).includes("/flags/F12/resolve"));
+    expect(JSON.parse(String(resolve?.[1]?.body))).toEqual({ text: flag.suggestion, change: true });
+  });
+
+  it("in Build, says what the agent did with each change it was sent, and marks flags sent to Build", async () => {
+    const build = {
+      ok: true, model: "card_daily", drafter: "ai" as const, notice: null, error: null, time: "2026-12-12T06:00:00+00:00",
+      changes: [
+        { change: "F9: cast created_at as timestamp_ntz", done: "already" as const, how: "CAST AS TIMESTAMP has no time zone; Spark runs it as TIMESTAMP_NTZ." },
+        { change: "F12: dedupe adyen_payment_report rows", done: "yes" as const, how: "Kept the latest row per psp_reference." },
+        { change: "F13: add a refund column", done: "no" as const, how: "The inputs have no refund field." },
+      ],
+    };
+    const sent = { id: "F9", kind: "review_finding", stage: "review" as const, severity: "high" as const, text: "created_at is not in UTC.", resolved_by: "engineer", resolution: "Change: cast created_at as timestamp_ntz", change: "cast created_at as timestamp_ntz", resolved_time: "x" };
+    mockFetch({ "GET /api/domains/fin/requests/REQ-1": later("build", { build, flags: [sent] }) });
+    wrap(<RequestPage domain="fin" id="REQ-1" />);
+    const list = await screen.findByLabelText("Changes in this build");
+    expect(list.textContent).toContain("Already in place");
+    expect(list.textContent).toContain("Spark runs it as TIMESTAMP_NTZ");
+    expect(list.textContent).toContain("Made");
+    expect(list.textContent).toContain("Not made");
+    fireEvent.click(screen.getByText(/flags decided at earlier stages/));
+    expect(screen.getByText("sent to Build")).toBeTruthy();
+  });
+
+  it("locks Review for the person who wrote the request and says review is pending", async () => {
+    const flags = [
+      { id: "F3", kind: "review_finding", stage: "review" as const, severity: "high" as const, text: "Card-like columns.", resolved_by: null, resolution: null, resolved_time: null },
+      { id: "F4", kind: "review_finding", stage: "review" as const, severity: "medium" as const, text: "A warn-only check.", resolved_by: "steward", resolution: "Kept it as a warning", resolved_time: "x" },
+    ];
+    mockFetch({
+      "GET /api/domains/fin/requests/REQ-1": later("review", {
+        flags, authors: ["engineer"], viewer_is_author: true, can_accept: false,
+        accept_block: "You wrote this request or one of its files, so another person reviews and approves it.",
+      }),
+    });
+    wrap(<RequestPage domain="fin" id="REQ-1" />);
+    expect((await screen.findByLabelText("Review pending")).textContent).toContain("Review is locked for you");
+    expect(screen.getByText("The reviewer decides these flags. You can read them here.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Approve and publish/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Ask for a change/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Undo F4" })).toBeNull();
+    expect(screen.getByLabelText("Flag F4").textContent).toContain("steward decided: Kept it as a warning");
+  });
+
   it("in Review, queues flag changes, undoes a decision and sends every queued change to Build at once", async () => {
     const flags = [
       { id: "F3", kind: "review_finding", stage: "review" as const, severity: "medium" as const, text: "Totals use gross amounts.", resolved_by: null, resolution: null, resolved_time: null },
@@ -340,14 +421,16 @@ describe("RequestPage", () => {
       "POST /api/domains/fin/requests/REQ-1/flags/F4/reopen": open,
     });
     wrap(<RequestPage domain="fin" id="REQ-1" />);
-    expect(await screen.findByText(/Decide every flag first/)).toBeTruthy();
+    expect(await screen.findByText(/When every flag is decided/)).toBeTruthy();
+    // Older requests stored "Kept the draft's choice"; it reads the new, plain way.
+    expect(screen.getByLabelText("Flag F4").textContent).toContain("engineer decided: Kept as it is");
     // A decided flag can be undone until the stage is accepted.
     fireEvent.click(screen.getByRole("button", { name: "Undo F4" }));
     await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u).includes("/flags/F4/reopen"))).toBe(true));
     // A change in Review is queued, not built straight away.
-    fireEvent.click(screen.getByRole("button", { name: /Queue a change for the rebuild/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Ask for a change/ }));
     fireEvent.change(screen.getByLabelText("Change for F3"), { target: { value: "use net amounts" } });
-    fireEvent.click(screen.getByRole("button", { name: "Queue change" }));
+    fireEvent.click(screen.getByRole("button", { name: "Add to queue" }));
     await waitFor(() => expect(screen.getByLabelText("Flag F3").textContent).toContain("change queued"));
     const resolve = fetchMock.mock.calls.find(([u]) => String(u).includes("/flags/F3/resolve"));
     expect(JSON.parse(String(resolve?.[1]?.body))).toEqual({ text: "use net amounts", change: true });
@@ -360,6 +443,9 @@ describe("RequestPage", () => {
       }
       return new Response(JSON.stringify(queued), { status: 200 });
     });
+    // With changes in the queue, the note button adds words to them instead of being a second way back.
+    expect(screen.getByRole("button", { name: "Add a note to these changes" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Send back to Build with a note/ })).toBeNull();
     const scroll = vi.spyOn(window, "scrollTo").mockImplementation(() => {});
     fireEvent.click(screen.getByRole("button", { name: /Send 1 queued change to Build/ }));
     expect(await screen.findByRole("status", { name: "Agent working" })).toBeTruthy();
@@ -382,7 +468,7 @@ describe("RequestPage", () => {
     const approve = await screen.findByRole("button", { name: /Approve and publish/ });
     fireEvent.click(approve);
     const status = await screen.findByRole("status", { name: "Agent working" });
-    const changes = screen.getByRole("button", { name: /Request changes/ });
+    const changes = screen.getByRole("button", { name: /Send back to Build with a note/ });
     expect(approve.matches(":disabled")).toBe(true);
     expect(changes.matches(":disabled")).toBe(true);
     const area = screen.getByRole("group", { name: "Request actions" });
@@ -425,10 +511,10 @@ describe("RequestPage", () => {
     const fetchMock = mockFetch({ "GET /api/domains/fin/requests/REQ-1": open, "POST /api/domains/fin/requests/REQ-1/flags/F6/resolve": overridden });
     wrap(<RequestPage domain="fin" id="REQ-1" />);
     const flag = await screen.findByLabelText("Flag F6");
-    expect(flag.textContent).toContain("needs a written reason");
-    expect(screen.queryByRole("button", { name: /Keep the draft's choice/ })).toBeNull();
+    expect(flag.textContent).toContain("write why it is safe");
+    expect(screen.queryByRole("button", { name: /Keep as it is/ })).toBeNull();
     fireEvent.change(screen.getByLabelText("Decision for F6"), { target: { value: "tokens only, checked with security" } });
-    fireEvent.click(screen.getByRole("button", { name: "Override" }));
+    fireEvent.click(screen.getByRole("button", { name: "Go ahead with this reason" }));
     expect((await screen.findByLabelText("Overrides")).textContent).toContain("Approving goes past 1 serious finding");
     const post = fetchMock.mock.calls.find(([u]) => String(u).includes("/flags/F6/resolve"));
     expect(JSON.parse(String(post?.[1]?.body))).toEqual({ text: "tokens only, checked with security" });

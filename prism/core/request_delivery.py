@@ -24,7 +24,7 @@ from typing import Any
 from prism.core import ai_log, grounding, llm as llm_mod, model_agent, model_steps, modelling, request_agent
 from prism.core.ai_draft import extract_json
 from prism.core.config import Settings
-from prism.core.model_spec import ModelSpec
+from prism.core.model_spec import ModelSpec, model_sql
 
 HOW = ("test", "sql", "person")
 TESTS = ("key_unique", "key_not_null", "row_counts")
@@ -67,8 +67,25 @@ REVIEW_SYSTEM = """You are the reviewer agent inside PRISM. Review a model built
 organisation's standards before a person approves it. Look for: a key that does not match the grain, amounts \
 that are not decimal, timestamps not in UTC, personal or card data in the output, business rules still to \
 confirm, columns the spec asks for that are missing, and anything the acceptance lines need that the SQL does \
-not do. Do not repeat findings already listed. Reply with one JSON object and nothing else:
-{{"findings": [{{"severity": "high|medium|low", "text": "<one sentence>"}}], "summary": "<two sentences>"}}"""
+not do. Do not repeat findings already listed.
+Write for anyone: very simple English, short sentences. Name a table by its object name from the model's inputs \
+(ref), never by its short alias in the SQL. For each finding, add a suggestion: one sentence that says what to \
+change in the model and why, so a person can accept it with one click.
+Reply with one JSON object and nothing else:
+{"findings": [{"severity": "high|medium|low", "text": "<one sentence>", "suggestion": "<one sentence>"}], \
+"summary": "<two sentences>"}"""
+
+
+def name_tables(text: str, inputs: list[Any]) -> str:
+    """Put the real table name where a text uses an input's short SQL alias (for example `arpr`)."""
+    for inp in inputs:
+        alias, ref = getattr(inp, "alias", None), getattr(inp, "ref", None)
+        if not alias or not ref or alias == ref:
+            continue
+        text = text.replace(f"`{alias}`", f"`{ref}`")
+        if len(alias) >= 3:
+            text = re.sub(rf"(?<![\w'`.]){re.escape(alias)}(?![\w`])", ref, text)
+    return text
 
 
 def _now() -> str:
@@ -198,7 +215,8 @@ def draft_plan(settings: Settings, llm: llm_mod.LLMSettings, req: dict[str, Any]
 
 # Build ------------------------------------------------------------------------------------------------
 
-def _prompt(req: dict[str, Any], current: ModelSpec | None, note: str | None) -> str:
+def _prompt(req: dict[str, Any], current: ModelSpec | None, note: str | None,
+            earlier: ModelSpec | None = None) -> str:
     answers = "\n".join(f"- {q['text']} {q['answer']}" for q in req.get("questions", []) if q.get("answer"))
     parts = [f"Request {req['id']}: {req['title']}", "", "Accepted intent:", req["current"].get("intent") or "",
              "", "Accepted spec:", req["current"].get("spec") or ""]
@@ -207,8 +225,12 @@ def _prompt(req: dict[str, Any], current: ModelSpec | None, note: str | None) ->
     if current is not None and current.build.mode == "sql" and current.build.sql:
         parts += ["", "This is a change to an existing model. Its current SQL (keep what the request does not change):",
                   current.build.sql]
+    elif earlier is not None and earlier.build.mode != "steps":
+        parts += ["", "Your earlier draft of this model. Its SQL (keep what the changes below do not touch):",
+                  model_sql(earlier)]
     if note:
-        parts += ["", f"Fix this in the new draft: {note}"]
+        parts += ["", "Changes to make. Fix this in the new draft, and say in \"changes\" what you did with each "
+                      f"one: {note}"]
     return "\n".join(parts)
 
 
@@ -291,15 +313,23 @@ def build_model(settings: Settings, llm: llm_mod.LLMSettings, req: dict[str, Any
             return {"ok": False, "model": name, "drafter": None, "notice": None, "time": _now(),
                     "error": "The request names no loaded inputs; name them in a note and rebuild."}
     skill = request_agent.LAYER_SKILL.get(layer, "conform_and_join")
+    earlier = _earlier_draft(settings, domain, name) if current is None and req.get("built_model") else None
     try:
-        out = model_agent.draft_model(settings, llm, domain, name, layer, inputs, skill, _prompt(req, current, note))
+        out = model_agent.draft_model(settings, llm, domain, name, layer, inputs, skill,
+                                      _prompt(req, current, note, earlier if note else None))
     except Exception as exc:  # noqa: BLE001 - a build problem is reported on the request, never a server error
         return {"ok": False, "model": name, "drafter": None, "notice": None, "time": _now(),
                 "error": f"The agent could not draft the model: {exc}"}
     spec = out["spec"]
     notice = out["notice"]
     ai_down = ai_down_reason(out)
-    earlier = _earlier_draft(settings, domain, name) if current is None and req.get("built_model") else None
+    changes = out.get("changes") or []
+    if note and out["drafter"] != "ai":
+        changes = [{"change": note.strip(), "done": "no",
+                    "how": "The AI is not working, so this was not made. Simple rules cannot follow a note."}]
+    elif note and not changes:
+        changes = [{"change": note.strip(), "done": "unknown",
+                    "how": "The agent did not say what it did. Check the SQL changes below."}]
     if earlier is not None and out["drafter"] != "ai" and note:
         # A rebuild with a note needs the AI agent. The rules can only write a fresh model from the inputs, which
         # would quietly drop the note and earlier work, so keep the draft and say the change was not made.
@@ -327,6 +357,7 @@ def build_model(settings: Settings, llm: llm_mod.LLMSettings, req: dict[str, Any
     preview = out["preview"]
     notice = " ".join(x for x in (notice, _rule_names_notice(req, spec, preview)) if x) or None
     return {"ok": bool(preview.get("ok")), "model": name, "drafter": out["drafter"], "notice": notice, "ai_down": ai_down,
+            "changes": changes,
             "time": _now(), "error": None if preview.get("ok") else (preview.get("error") or "the draft does not build"),
             "yaml": modelling.dump_model(modelling.load_model(settings, domain, name)[0])}
 
@@ -828,6 +859,9 @@ def change_report(settings: Settings, req: dict[str, Any], model: str, checks: l
     return report
 
 
+CHANGE_RESULT = {"yes": "Made", "already": "Already in place", "no": "Not made", "unknown": "Not sure"}
+
+
 def build_markdown(settings: Settings, req: dict[str, Any], build: dict[str, Any]) -> str:
     domain, model = req["domain"], build["model"]
     lines = [f"# Build: {req['title']}", "", f"- Model: `{model}` ({req.get('layer') or ''})",
@@ -836,6 +870,11 @@ def build_markdown(settings: Settings, req: dict[str, Any], build: dict[str, Any
              f"- Status: {'builds' if build.get('ok') else 'does not build'}"]
     if build.get("notice"):
         lines.append(f"- Note: {build['notice']}")
+    if build.get("changes"):
+        lines += ["", "## Changes you asked for", "", "| Change | Result | What the agent says |", "|---|---|---|"]
+        for c in build["changes"]:
+            cell = lambda t: str(t).replace("|", "/").replace("\n", " ")  # noqa: E731
+            lines.append(f"| {cell(c['change'])} | {CHANGE_RESULT.get(c['done'], c['done'])} | {cell(c.get('how') or '')} |")
     if build.get("error"):
         lines += ["", "## Problem", build["error"]]
     try:
@@ -1147,20 +1186,30 @@ def review_findings(settings: Settings, llm: llm_mod.LLMSettings, req: dict[str,
     columns = [c.name for c in spec.columns] or (req.get("verify") or {}).get("columns") or []
     sensitive = [c for c in columns if request_agent.SENSITIVE.search(c.lower())]
     if sensitive:
-        findings.append({"severity": "high", "text": f"The output has personal or card-like columns: "
-                                                     f"{', '.join(sensitive)}. Confirm they may leave the model."})
+        findings.append({"severity": "high", "text": f"The output has columns that may hold personal or card details: "
+                                                     f"{', '.join(sensitive)}. Make sure it is safe to share them "
+                                                     "outside this model.",
+                         "suggestion": f"Leave out {', '.join(sensitive)}, or keep only a masked form, so no personal "
+                                       "or card details leave the model."})
+    prefix = rule_name(req, "")
     for rule in spec.tests.business:
         if rule.status == "to_confirm":
-            findings.append({"severity": "medium", "text": f"Rule {rule.name} is still to confirm, so a breach only "
-                                                           "warns. Confirm it on the Models page or accept that."})
+            findings.append({"severity": "medium", "rule": rule.name, "model": model,
+                             "text": _warn_only_text(rule, rule.name.startswith(prefix)),
+                             "suggestion": f"Make the check {rule.name} stop the run, so a row that breaks it is "
+                                           "never published."})
     missing = [t for t in ("key_unique", "key_not_null") if t not in spec.tests.generated]
     if missing:
-        findings.append({"severity": "medium", "text": f"Generated tests are off: {', '.join(missing)}."})
+        findings.append({"severity": "medium", "text": f"The basic key checks are switched off: {', '.join(missing)}. "
+                                                       "Repeated or empty keys will not be caught.",
+                         "suggestion": f"Turn on {', '.join(missing)} for this model, so repeated or empty keys stop "
+                                       "the run."})
     if not spec.description:
-        findings.append({"severity": "low", "text": "The model has no description."})
+        findings.append({"severity": "low", "text": "The model has no short description. Add one so others know "
+                                                    "what it holds."})
     person = [r for r in (req.get("verify") or {}).get("results", []) if r.get("by")]
     if person:
-        findings.append({"severity": "low", "text": "Confirmed by a person, not a machine: "
+        findings.append({"severity": "low", "text": "A person said these lines hold, PRISM did not check them: "
                                                     + ", ".join(f"{r['id']} ({r['by']})" for r in person) + "."})
     summary, notice, drafter = "", None, "rules"
     status = llm_mod.status(llm)
@@ -1175,13 +1224,25 @@ def review_findings(settings: Settings, llm: llm_mod.LLMSettings, req: dict[str,
             for f in reply.get("findings") or []:
                 if isinstance(f, dict) and str(f.get("text") or "").strip():
                     sev = f.get("severity") if f.get("severity") in ("high", "medium", "low") else "medium"
-                    findings.append({"severity": sev, "text": str(f["text"]).strip(), "by": "agent"})
+                    found = {"severity": sev, "text": name_tables(str(f["text"]).strip(), spec.inputs), "by": "agent"}
+                    if str(f.get("suggestion") or "").strip():
+                        found["suggestion"] = name_tables(str(f["suggestion"]).strip(), spec.inputs)
+                    findings.append(found)
             summary, drafter = str(reply.get("summary") or ""), "ai"
         except (llm_mod.LLMUnavailable, ValueError, KeyError, TypeError) as exc:
             notice = f"AI reviewer unavailable ({str(exc).rstrip('.')}). The rule-based review ran alone."
     else:
         notice = f"AI reviewer unavailable: {status['reason']} The rule-based review ran alone."
     return {"drafter": drafter, "notice": notice, "summary": summary, "findings": findings, "model": model}
+
+
+def _warn_only_text(rule: Any, from_request: bool) -> str:
+    """A check that only warns, said plainly: what it checks, where it came from, what happens now."""
+    what = (rule.description or "").strip().rstrip(".")
+    said = f"The check {rule.name}" + (f" makes sure: {what}." if what else ".")
+    origin = "It comes from this request." if from_request else "The agent added it. It is not in your request."
+    return (f"{said} {origin} Right now it only warns. If a row breaks it, the run still goes on. "
+            "Keep it as a warning, or ask to make it stop the run.")
 
 
 def _model_for_review(spec: ModelSpec) -> str:

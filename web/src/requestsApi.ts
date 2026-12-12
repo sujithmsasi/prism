@@ -80,6 +80,11 @@ export interface RequestFlag {
   resolved_time: string | null;
   /** A change queued for the next rebuild; "Send queued changes to Build" sends every queued change at once. */
   change?: string | null;
+  /** A model check that only warns: its name and the model it is on, so the page can link to it. */
+  rule?: string | null;
+  model?: string | null;
+  /** What the agent or the rules would change, in one sentence; one click queues it as the change. */
+  suggestion?: string | null;
 }
 
 export interface TimelineEvent {
@@ -199,6 +204,13 @@ export interface ChangeReport {
   tests: BuildTest[];
 }
 
+export interface BuildChange {
+  change: string;
+  /** yes: made; already: no edit needed; no: not made; unknown: the agent did not say. */
+  done: "yes" | "already" | "no" | "unknown";
+  how: string;
+}
+
 export interface BuildRecord {
   ok: boolean;
   model: string;
@@ -206,6 +218,8 @@ export interface BuildRecord {
   notice: string | null;
   /** Why the AI could not be used for this build, so the rules made it instead. */
   ai_down?: string | null;
+  /** What the agent did with each change it was asked for in this build. */
+  changes?: BuildChange[];
   error: string | null;
   time: string;
   /** What the build changed, who reads the model, and every test with its result. */
@@ -267,6 +281,8 @@ export interface ChangeRequest {
   durations?: Partial<Record<RequestStage, number>>;
   /** People who wrote the request or its files; none of them can approve it. */
   authors?: string[];
+  /** The signed-in person wrote this request or one of its files: in Review they wait for another person. */
+  viewer_is_author?: boolean;
   /** Suggestions for lines a person checks, by line id. */
   suggestions?: Record<string, CheckSuggestion>;
   /** Fix with agent: the plan for a failed line, shown before anything changes. */

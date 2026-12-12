@@ -27,6 +27,7 @@ import {
   Wand2,
   UserRound,
   X,
+  Lock,
 } from "lucide-react";
 import { Markdown } from "@/components/Markdown";
 import { Callout, ErrorState, Meta, Mono, PageHeader, PageSkeleton } from "@/components/page";
@@ -40,6 +41,7 @@ import { href } from "@/router";
 import {
   readTextFile,
   requestsApi,
+  type BuildChange,
   type ChangeRequest,
   type CheckResult,
   type CheckRun,
@@ -432,7 +434,7 @@ function AgentPanel({ req, run, busy }: { req: ChangeRequest; run: (fn: () => Pr
   );
 }
 
-function NoteAction({ label, icon, placeholder, help, onSubmit }: { label: string; icon: ReactNode; placeholder: string; help?: string; onSubmit: (note: string) => Promise<boolean> }) {
+function NoteAction({ label, submitLabel, icon, placeholder, help, onSubmit }: { label: string; submitLabel?: string; icon: ReactNode; placeholder: string; help?: string; onSubmit: (note: string) => Promise<boolean> }) {
   const [open, setOpen] = useState(false);
   const [note, setNote] = useState("");
   if (!open) {
@@ -454,7 +456,7 @@ function NoteAction({ label, icon, placeholder, help, onSubmit }: { label: strin
           }
         }}
       >
-        {label}
+        {submitLabel ?? label}
       </Button>
       <Button variant="ghost" onClick={() => setOpen(false)}>
         Cancel
@@ -466,13 +468,16 @@ function NoteAction({ label, icon, placeholder, help, onSubmit }: { label: strin
 
 type Run = (fn: () => Promise<ChangeRequest>) => Promise<boolean>;
 
-const KEEP = "Kept the draft's choice";
+const KEEP = "Kept as it is";
+const KEEP_WARNING = "Kept it as a warning";
+/** Older requests stored this wording; show it the new way. */
+const shownResolution = (text: string | null) => (text === "Kept the draft's choice" ? KEEP : text);
 
 /** High findings about the built model, or a request aimed at the wrong model, need a written reason to go past. */
 const needsReason = (f: RequestFlag) => f.severity === "high" && (f.kind === "review_finding" || f.kind === "target_mismatch");
 
 /** Flags: what the agent or the rules could not decide alone. Each blocks acceptance until a person decides. */
-function FlagList({ req, run, busy }: { req: ChangeRequest; run: Run; busy: boolean }) {
+function FlagList({ req, run, busy, locked = false }: { req: ChangeRequest; run: Run; busy: boolean; locked?: boolean }) {
   const [notes, setNotes] = useState<Record<string, string>>({});
   const [changing, setChanging] = useState<string | null>(null);
   const stage = req.stage;
@@ -482,11 +487,11 @@ function FlagList({ req, run, busy }: { req: ChangeRequest; run: Run; busy: bool
   // In Build, Verify and Review a change is queued, not built at once: "Send queued changes to Build" sends every queued change to
   // Build in one rebuild. Earlier stages redraft a text file, which is quick, so the agent redrafts straight away.
   const queues = stage === "build" || stage === "verify" || stage === "review";
-  const changeLabel = queues ? "Queue a change for the rebuild" : "Ask the agent to change it";
+  const changeLabel = "Ask for a change";
   const decide = (f: RequestFlag, text: string) => run(() => requestsApi.resolveFlag(req.domain, req.id, f.id, text));
   const undo = (f: RequestFlag) => run(() => requestsApi.reopenFlag(req.domain, req.id, f.id));
-  const change = async (f: RequestFlag) => {
-    const note = notes[f.id]?.trim();
+  const change = async (f: RequestFlag, text?: string) => {
+    const note = (text ?? notes[f.id])?.trim();
     if (!note) return;
     const ok = queues
       ? await run(() => requestsApi.resolveFlag(req.domain, req.id, f.id, note, true))
@@ -502,21 +507,36 @@ function FlagList({ req, run, busy }: { req: ChangeRequest; run: Run; busy: bool
         <CardTitle className="flex items-center gap-2">
           <Flag className="size-4 text-warning" /> Flags for the reviewer
         </CardTitle>
-        <CardDescription>
-          A flag is something a person must decide before this file is accepted. It can be a choice the agent made, a risk such as card
-          numbers, or a question nobody answered. For each flag, <strong>keep the draft's choice</strong>,{" "}
-          <strong>ask for a change</strong>, or write your own decision. A reply like "ok" keeps the draft as it is. You can undo a decision
-          until this stage is accepted.
-          {queues && (
-            <>
-              {" "}
-              Changes you ask for here wait in a <strong>queue</strong>. Decide every flag first. Then <strong>Send queued changes to Build</strong> makes
-              all of them in one rebuild.
-            </>
-          )}
-        </CardDescription>
       </CardHeader>
       <CardContent className="space-y-2">
+        {locked ? (
+          <p className="text-sm text-muted-foreground">The reviewer decides these flags. You can read them here.</p>
+        ) : (
+        <div className="space-y-1 text-sm text-muted-foreground">
+          <p>A flag is a point a person must decide before this step is accepted. For each flag, pick one:</p>
+          <ul className="list-disc space-y-0.5 pl-5" aria-label="What the choices do">
+            <li>
+              <strong>Keep as it is</strong>: nothing changes.
+            </li>
+            <li>
+              <strong>Ask for a change</strong>: write what to change.{" "}
+              {queues ? "It waits in a queue. All queued changes are made together in one build." : "The agent redoes this file."}
+            </li>
+            <li>
+              Or write your own answer and press <strong>Save my answer</strong>.
+            </li>
+          </ul>
+          <p>
+            You can undo until this step is accepted.
+            {queues && (
+              <>
+                {" "}
+                When every flag is decided, press <strong>Send queued changes to Build</strong>.
+              </>
+            )}
+          </p>
+        </div>
+        )}
         {flags.length === 0 && <p className="text-sm text-muted-foreground">No flags at this stage.</p>}
         {flags.map((f) => (
           <div key={f.id} className="space-y-2 rounded-md border p-3" aria-label={`Flag ${f.id}`}>
@@ -524,13 +544,29 @@ function FlagList({ req, run, busy }: { req: ChangeRequest; run: Run; busy: bool
               <Badge tone={f.change ? "warn" : f.resolved_by ? "good" : f.severity === "high" ? "bad" : "warn"}>
                 {f.change ? "change queued" : f.resolved_by ? "decided" : f.severity}
               </Badge>
-              <span className="min-w-0 flex-1">{f.text}</span>
+              <span className="min-w-0 flex-1">
+                {f.text}
+                {f.rule && f.model && (
+                  <>
+                    {" "}
+                    <a href={href.model(req.domain, f.model)} className="whitespace-nowrap text-xs">
+                      See this check on the model page
+                    </a>
+                  </>
+                )}
+              </span>
               <Mono className="text-xs text-muted-foreground">{f.id}</Mono>
             </div>
-            {f.resolved_by ? (
+            {locked ? (
+              f.resolved_by && (
+                <div className="text-xs text-muted-foreground">
+                  {f.resolved_by} decided: {shownResolution(f.resolution)}
+                </div>
+              )
+            ) : f.resolved_by ? (
               <div className="flex items-center gap-2 text-xs text-muted-foreground">
                 <span className="min-w-0 flex-1">
-                  {f.resolved_by}: {f.resolution}
+                  {f.resolved_by} decided: {shownResolution(f.resolution)}
                 </span>
                 <Button size="sm" variant="ghost" disabled={busy} onClick={() => undo(f)} aria-label={`Undo ${f.id}`}>
                   <Undo2 /> Undo
@@ -538,10 +574,21 @@ function FlagList({ req, run, busy }: { req: ChangeRequest; run: Run; busy: bool
               </div>
             ) : (
               <div className="space-y-2">
+                {f.suggestion && (
+                  <div className="flex flex-wrap items-center gap-2 rounded-md bg-muted/60 p-2 text-sm" aria-label={`Suggestion for ${f.id}`}>
+                    <Sparkles className="size-4 shrink-0 text-primary" />
+                    <span className="min-w-0 flex-1">
+                      <strong>Agent suggests:</strong> {f.suggestion}
+                    </span>
+                    <Button size="sm" disabled={busy} onClick={() => change(f, f.suggestion!)}>
+                      {queues ? "Use this suggestion" : "Ask the agent to do this"}
+                    </Button>
+                  </div>
+                )}
                 <div className="flex flex-wrap gap-2">
                   {!needsReason(f) && (
-                    <Button size="sm" variant="secondary" disabled={busy} onClick={() => decide(f, KEEP)}>
-                      <Check /> Keep the draft's choice
+                    <Button size="sm" variant="secondary" disabled={busy} onClick={() => decide(f, f.rule ? KEEP_WARNING : KEEP)}>
+                      <Check /> {f.rule ? "Keep it as a warning" : "Keep as it is"}
                     </Button>
                   )}
                   {f.kind === "target_mismatch" ? (
@@ -556,8 +603,8 @@ function FlagList({ req, run, busy }: { req: ChangeRequest; run: Run; busy: bool
                 </div>
                 {needsReason(f) && (
                   <div className="text-xs text-muted-foreground">
-                    A serious finding needs a written reason. To go on anyway, write why it is safe. The approver sees your reason next to the
-                    approve button, and review.md keeps a copy.
+                    This is a serious point, so one click is not enough. To go ahead, write why it is safe. The approver sees your reason,
+                    and review.md keeps a copy.
                   </div>
                 )}
                 <div className="flex gap-2">
@@ -566,22 +613,24 @@ function FlagList({ req, run, busy }: { req: ChangeRequest; run: Run; busy: bool
                     onChange={(e) => setNotes({ ...notes, [f.id]: e.target.value })}
                     placeholder={
                       changing === f.id
-                        ? "What should change? For example: use net amounts"
+                        ? f.rule
+                          ? "What should change? For example: make this check stop the run"
+                          : "What should change? For example: use net amounts"
                         : f.kind === "target_mismatch"
                           ? "Why is this model the right place? For example: these totals feed this model's daily check"
                           : needsReason(f)
                           ? "Why is it safe to go on? For example: pan_token is a safe token, not a card number"
-                          : "Or write your decision. For example: hide it in the model"
+                          : "Or write your own answer. For example: hide this column in the model"
                     }
                     aria-label={changing === f.id ? `Change for ${f.id}` : `Decision for ${f.id}`}
                   />
                   {changing === f.id ? (
                     <Button size="sm" disabled={busy || !notes[f.id]?.trim()} onClick={() => change(f)}>
-                      {queues ? "Queue change" : changeLabel}
+                      {queues ? "Add to queue" : "Send to the agent"}
                     </Button>
                   ) : (
                     <Button size="sm" variant="secondary" disabled={busy || !notes[f.id]?.trim()} onClick={() => decide(f, notes[f.id].trim())}>
-                      {needsReason(f) ? "Override" : "Decide"}
+                      {needsReason(f) ? "Go ahead with this reason" : "Save my answer"}
                     </Button>
                   )}
                 </div>
@@ -595,7 +644,8 @@ function FlagList({ req, run, busy }: { req: ChangeRequest; run: Run; busy: bool
             <ul className="mt-2 space-y-1">
               {earlier.map((f) => (
                 <li key={f.id}>
-                  <Mono className="text-xs">{f.id}</Mono> {f.text} <span className="text-muted-foreground">({f.resolved_by ?? "open"}: {f.resolution ?? ""})</span>
+                  <Mono className="text-xs">{f.id}</Mono> {f.text} <span className="text-muted-foreground">({f.resolved_by ?? "open"}: {shownResolution(f.resolution) ?? ""})</span>
+                  {f.change && <Badge tone="info" className="ml-1">sent to Build</Badge>}
                 </li>
               ))}
             </ul>
@@ -1016,6 +1066,34 @@ function Stat({ label, value, hint }: { label: string; value: ReactNode; hint?: 
   );
 }
 
+const CHANGE_RESULT: Record<BuildChange["done"], { label: string; tone: "good" | "bad" | "warn" }> = {
+  yes: { label: "Made", tone: "good" },
+  already: { label: "Already in place", tone: "good" },
+  no: { label: "Not made", tone: "bad" },
+  unknown: { label: "Not sure", tone: "warn" },
+};
+
+/** The changes sent to this build, and what the agent says it did with each one. */
+function BuildChanges({ changes }: { changes?: BuildChange[] }) {
+  if (!changes?.length) return null;
+  return (
+    <div className="space-y-1.5" aria-label="Changes in this build">
+      <div className="text-sm font-medium">Changes you asked for, in this build</div>
+      <ul className="space-y-1.5">
+        {changes.map((c, i) => (
+          <li key={i} className="flex items-start gap-2 rounded-md border p-2 text-sm">
+            <Badge tone={CHANGE_RESULT[c.done]?.tone ?? "warn"}>{CHANGE_RESULT[c.done]?.label ?? c.done}</Badge>
+            <span className="min-w-0 flex-1">
+              {c.change}
+              {c.how && <span className="block text-xs text-muted-foreground">{c.how}</span>}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 function BuildCard({ req, run, busy }: { req: ChangeRequest; run: Run; busy: boolean }) {
   const b = req.build;
   if (!b) return null;
@@ -1042,6 +1120,7 @@ function BuildCard({ req, run, busy }: { req: ChangeRequest; run: Run; busy: boo
         }
       >
         This build is older than the change report. The report compares the new draft with the published model on the same data. It also runs every test from the plan.
+        <BuildChanges changes={b.changes} />
       </Callout>
     );
   }
@@ -1072,6 +1151,7 @@ function BuildCard({ req, run, busy }: { req: ChangeRequest; run: Run; busy: boo
       </CardHeader>
       <CardContent className="space-y-4">
         {(r.error || !b.ok) && <Callout tone="bad" icon={<Flag />} title={r.error ?? `The build needs attention: ${b.error}`} />}
+        <BuildChanges changes={b.changes} />
         {b.ai_down && (
           <Callout tone="warn" icon={<Flag />} title="The AI is not working, so simple rules made this build">
             {b.ai_down} The rules cannot follow notes or fixes. Fix the AI connection, then send the request back to Build.{" "}
@@ -1196,7 +1276,7 @@ const ACTIONS: Partial<Record<RequestStage, { accept: string; next: string; back
   plan: { accept: "Accept plan.md", next: "Next, the agent builds the model.", back: "Redraft with a note", backHint: "What should the agent change?" },
   build: { accept: "Mark build ready", next: "Next, PRISM runs the checks on the model.", back: "Rebuild with a note", backHint: "What is wrong? Say it in your own words" },
   verify: { accept: "Send to review", next: "Next, the agent checks the model against the team's rules.", back: "Send back to Build", backHint: "What is wrong? Say it in your own words" },
-  review: { accept: "Approve and publish", next: "This publishes the model in PRISM.", back: "Request changes", backHint: "What should change? It goes back to Build" },
+  review: { accept: "Approve and publish", next: "This publishes the model in PRISM.", back: "Send back to Build with a note", backHint: "What should change? Say it in your own words" },
 };
 
 const TIMELINE_PAGE = 20;
@@ -1272,6 +1352,7 @@ function Timeline({ events }: { events: TimelineEvent[] }) {
 
 function StageActions({ req, run, busy }: { req: ChangeRequest; run: Run; busy: boolean }) {
   const d = req.domain;
+  if (req.stage === "review" && req.viewer_is_author) return null; // the Review pending banner says why
   if (req.stage === "capture") {
     return (
       <Callout
@@ -1359,7 +1440,18 @@ function StageActions({ req, run, busy }: { req: ChangeRequest; run: Run; busy: 
             <Sparkles /> Send {queued.length} queued {queued.length === 1 ? "change" : "changes"} to Build
           </Button>
         )}
-        <NoteAction label={a.back} icon={req.stage === "intent_review" ? <Undo2 /> : <Sparkles />} placeholder={a.backHint} help={["build", "verify", "review"].includes(req.stage) ? SEND_BACK_HELP : undefined} onSubmit={(n) => run(() => requestsApi.sendBack(d, req.id, n))} />
+        {queued.length > 0 ? (
+          <NoteAction
+            label="Add a note to these changes"
+            submitLabel={`Send ${queued.length} queued ${queued.length === 1 ? "change" : "changes"} and my note`}
+            icon={<Sparkles />}
+            placeholder="Anything else to change? It goes to Build with the queued changes"
+            help={SEND_BACK_HELP}
+            onSubmit={(n) => run(() => requestsApi.sendBack(d, req.id, n))}
+          />
+        ) : (
+          <NoteAction label={a.back} icon={req.stage === "intent_review" ? <Undo2 /> : <Sparkles />} placeholder={a.backHint} help={["build", "verify", "review"].includes(req.stage) ? SEND_BACK_HELP : undefined} onSubmit={(n) => run(() => requestsApi.sendBack(d, req.id, n))} />
+        )}
         <span className="text-xs text-muted-foreground">
           {req.accept_block ?? a.next} PRISM records who accepted it.{others}
         </span>
@@ -1486,6 +1578,7 @@ export function RequestPage({ domain, id }: { domain: string; id: string }) {
   const preferred = STAGE_FILE[req.stage];
   const shown = tab && files.includes(tab) ? tab : preferred && files.includes(preferred) ? preferred : files[0];
   const editable = (EDITABLE[shown] ?? []).includes(req.stage);
+  const pending = req.stage === "review" && !!req.viewer_is_author;
   const spent = Object.entries(req.durations ?? {}) as [RequestStage, number][];
   const story = req.sources.find((s) => s.kind === "jira");
 
@@ -1543,6 +1636,14 @@ export function RequestPage({ domain, id }: { domain: string; id: string }) {
         }
       />
       <StageBar req={req} />
+      {pending && (
+        <div aria-label="Review pending">
+          <Callout tone="info" icon={<Lock />} title="Review pending">
+            You wrote this request, so another person reviews and approves it. Review is locked for you. Ask someone else, for
+            example the data steward, to sign in and review it. You can still read every file and flag.
+          </Callout>
+        </div>
+      )}
       {/* While the agent works every control in the request is off, so a second action cannot start on a stale page. */}
       <fieldset disabled={busy} aria-busy={busy} aria-label="Request actions" className="m-0 min-w-0 space-y-5 border-0 p-0">
       {files.length > 1 && (
@@ -1564,8 +1665,10 @@ export function RequestPage({ domain, id }: { domain: string; id: string }) {
               {req.stage === "build" && <BuildCard req={req} run={run} busy={busy} />}
               {req.verify && req.stage === "verify" && <VerifyCard req={req} run={run} busy={busy} />}
               <FileCard key={shown} req={req} file={shown} editable={editable} run={run} />
-              {req.verify && ["review", "live"].includes(req.stage) && <VerifyCard req={req} run={run} busy={busy} />}
-              {req.flags.length > 0 && <FlagList req={req} run={run} busy={busy} />}
+              <fieldset disabled={pending} className="m-0 min-w-0 space-y-4 border-0 p-0">
+                {req.verify && ["review", "live"].includes(req.stage) && <VerifyCard req={req} run={run} busy={busy} />}
+                {req.flags.length > 0 && <FlagList req={req} run={run} busy={busy} locked={pending} />}
+              </fieldset>
               <StageActions req={req} run={run} busy={busy} />
               <StatusBar busy={busy} error={error} stage={req.stage} onDismiss={() => setError(null)} />
             </div>
