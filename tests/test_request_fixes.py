@@ -374,3 +374,26 @@ def test_without_the_ai_every_asked_change_is_recorded_as_not_made(settings):
 def test_the_modelling_agent_knows_timestamp_has_no_time_zone():
     from prism.core import model_agent
     assert "TIMESTAMP_NTZ" in model_agent.SYSTEM_PROMPT and '"changes"' in model_agent.SYSTEM_PROMPT
+
+
+def test_a_rebuild_keeps_the_checks_already_decided_instead_of_renaming_them(settings, monkeypatch):
+    from prism.core import llm, modelling
+    from prism.core.model_spec import model_sql
+    req = _to_verify(settings)
+    spec, _ = modelling.load_model(settings, D, "card_transaction")
+    data = spec.model_dump(exclude_none=True)
+    data["tests"]["business"] = [{"name": "psp_reference_not_blank", "rule": "transaction_id IS NOT NULL",
+                                  "description": "Every row has a reference", "status": "active"}]
+    modelling.save_model(settings, D, data)
+    reply = {"requirements": ["one row per transaction"], "sql": model_sql(spec), "key": list(spec.key),
+             "description": "Transactions", "rationale": ["kept"], "changes": [],
+             "business_rules": [{"name": "psp_reference_present", "rule": "transaction_id IS NOT NULL",
+                                 "description": "Same check, new name"},
+                                {"name": "amount_is_set", "rule": "transaction_id > 0", "description": "New"}]}
+    monkeypatch.setattr(llm, "status", lambda _l: {"available": True, "reason": None})
+    monkeypatch.setattr(llm, "complete", lambda *_a, **_k: json.dumps(reply))
+    cr.send_back(settings, D, req["id"], "keep refunds", "steward")
+    rules = {r.name: r for r in modelling.load_model(settings, D, "card_transaction")[0].tests.business}
+    assert rules["psp_reference_not_blank"].status == "active"  # kept, with the status a person chose
+    assert "psp_reference_present" not in rules  # the same check under a new name is not added again
+    assert "amount_is_set" in rules

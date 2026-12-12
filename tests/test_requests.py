@@ -934,3 +934,42 @@ def test_the_request_page_knows_whether_the_signed_in_person_wrote_it(client):
     assert created["viewer_is_author"] is True
     got = client.get(f"/api/domains/{D}/requests/{created['id']}").json()
     assert got["viewer_is_author"] is True
+
+
+def test_yes_no_and_count_columns_are_not_personal_details():
+    from prism.core import request_agent
+    assert not request_agent.sensitive_name("has_bcmc_iban_bic")
+    assert not request_agent.sensitive_name("is_email_verified")
+    assert not request_agent.sensitive_name("iban_count")
+    assert request_agent.sensitive_name("bcmc_iban_bic") and request_agent.sensitive_name("shopper_email")
+
+
+def _send_review_back_and_return(settings, req):
+    req = cr.send_back(settings, D, req["id"], "", "steward")
+    assert req["stage"] == "build"
+    req = cr.accept(settings, D, req["id"], "owner")  # build -> verify
+    for line in req["verify"]["results"]:
+        if line["status"] != "passed":
+            req = cr.confirm_check(settings, D, req["id"], line["id"], "passed", "looked at the schedule", "engineer")
+    return cr.accept(settings, D, req["id"], "engineer")  # verify -> review
+
+
+def test_a_second_review_keeps_decisions_on_unchanged_points_and_says_why_it_is_back(settings):
+    req = _to_review_on_card_transaction(settings)
+    review = [f for f in req["flags"] if f["stage"] == "review"]
+    keep, change = review[0], review[1]
+    first_ids = {f["id"] for f in review}
+    req = cr.resolve_flag(settings, D, req["id"], keep["id"], "pan_token is a vault token, not a card number"
+                          if keep["severity"] == "high" else "ok", "steward")
+    req = cr.resolve_flag(settings, D, req["id"], change["id"], "drop pan_token", "steward", change=True)
+    req = _send_review_back_and_return(settings, req)
+    assert req["stage"] == "review"
+    [round1] = req["review_rounds"]
+    assert round1["by"] == "steward" and any("drop pan_token" in c for c in round1["changes"])
+    again = [f for f in req["flags"] if f["stage"] == "review"]
+    kept = next(f for f in again if f["text"] == keep["text"])
+    assert kept["resolved_by"] == "steward" and kept["carried"] and not kept.get("new")
+    assert not any(f.get("new") for f in again if f["text"] in {x["text"] for x in review})
+    # the earlier round's flags stay readable, and new flags get new numbers
+    assert {f["id"] for f in round1["flags"]} == first_ids
+    assert not first_ids & {f["id"] for f in again}

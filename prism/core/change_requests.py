@@ -255,22 +255,29 @@ def _stage_flags(req: dict[str, Any], stage: str) -> list[dict[str, Any]]:
     return [f for f in req.get("flags", []) if f.get("stage", "spec") == stage]
 
 
-def _set_flags(req: dict[str, Any], stage: str, flags: list[dict[str, Any]]) -> None:
-    """Replace one stage's flags. A flag of the same kind (or, for findings, the same text) that a person
-    already cleared stays cleared; numbers continue after the other stages' flags."""
-    def same(f: dict[str, Any]) -> str:
-        return f["kind"] if f["kind"] not in ("agent_concern", "review_finding") else f"{f['kind']}:{f['text']}"
+def _flag_key(f: dict[str, Any]) -> str:
+    """What a flag is about. A finding about a named check or set of columns keeps its key when its wording
+    changes, so a decision on it carries to the next review."""
+    if f.get("key"):
+        return f"{f['kind']}:{f['key']}"
+    return f["kind"] if f["kind"] not in ("agent_concern", "review_finding") else f"{f['kind']}:{f['text']}"
 
+
+def _set_flags(req: dict[str, Any], stage: str, flags: list[dict[str, Any]]) -> None:
+    """Replace one stage's flags. A flag about the same point that a person already cleared stays cleared
+    (marked carried); numbers continue after every flag the request has had, earlier review rounds included."""
     # A decision carries to the same flag on a redraft; a change a person asked for does not (the new draft
     # must show it was made, so the flag is open again if the finding comes back).
-    old = {same(f): f for f in _stage_flags(req, stage) if f.get("resolved_by") and not f.get("change")}
+    old = {_flag_key(f): f for f in _stage_flags(req, stage) if f.get("resolved_by") and not f.get("change")}
     others = [f for f in req.get("flags", []) if f.get("stage", "spec") != stage]
-    start = max((int(f["id"][1:]) for f in others), default=0)
+    used = others + [f for r in req.get("review_rounds") or [] for f in r.get("flags") or []]
+    start = max((int(f["id"][1:]) for f in used), default=0)
     fresh = []
     for i, f in enumerate(flags, start + 1):
-        kept = old.get(same(f)) if f["kind"] != "agent_concern" else None
+        kept = old.get(_flag_key(f)) if f["kind"] != "agent_concern" else None
         fresh.append({**f, "stage": stage, "id": f"F{i}", "resolved_by": kept and kept["resolved_by"],
-                      "resolution": kept and kept["resolution"], "resolved_time": kept and kept["resolved_time"]})
+                      "resolution": kept and kept["resolution"], "resolved_time": kept and kept["resolved_time"],
+                      "carried": bool(kept)})
     req["flags"] = others + fresh
 
 
@@ -374,9 +381,14 @@ def _review_turn(settings: Settings, req: dict[str, Any], llm: llm_mod.LLMSettin
     with _ai_scope(req):
         review = request_delivery.review_findings(settings, _llm(settings, llm), req)
     req["review"] = {k: review[k] for k in ("drafter", "summary", "findings", "model")}
+    rounds = req.get("review_rounds") or []
+    before = {_flag_key(f) for f in (rounds[-1].get("flags") or [])} if rounds else set()
     _set_flags(req, "review", [{"kind": "review_finding", "severity": f["severity"], "text": f["text"],
-                                **{k: f[k] for k in ("rule", "model", "suggestion") if f.get(k)}}
+                                **{k: f[k] for k in ("rule", "model", "suggestion", "key") if f.get(k)}}
                                for f in review["findings"] if f["severity"] in ("high", "medium")])
+    if rounds:  # a later round: mark what was not raised last time
+        for f in _stage_flags(req, "review"):
+            f["new"] = _flag_key(f) not in before
     _write_file(settings, req, "review", request_delivery.review_markdown(req, review), "agent", "agent",
                 "reviewed against the standards", review["drafter"])
     n = len(_stage_flags(req, "review"))
@@ -1129,6 +1141,12 @@ def send_back(settings: Settings, domain: str, req_id: str, note: str, actor: st
         stage = req["stage"]
         queued = [f for f in _stage_flags(req, stage) if f.get("change")]
         changes = " ".join(f"{f['id']} ({f['text']}): {f['change']}." for f in queued)
+        if stage == "review":  # this review round ends; the next Review starts round n+1 and says why
+            own = (note or "").strip()
+            req.setdefault("review_rounds", []).append({
+                "round": len(req.get("review_rounds") or []) + 1, "time": _now(), "by": who,
+                "changes": [f"{f['id']}: {f['change']}" for f in queued] + ([own[:500]] if own else []),
+                "flags": [dict(f) for f in _stage_flags(req, "review")]})
         fixes = (req.pop("queued_fixes", None) or {}) if stage == "verify" else {}
         if fixes:
             changes = " ".join([changes] + [f"{line}: {q['note']}" for line, q in sorted(fixes.items())]).strip()

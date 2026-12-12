@@ -85,6 +85,19 @@ export interface RequestFlag {
   model?: string | null;
   /** What the agent or the rules would change, in one sentence; one click queues it as the change. */
   suggestion?: string | null;
+  /** The decision came over from the last time this point was raised. */
+  carried?: boolean;
+  /** A later review round raised this point for the first time. */
+  new?: boolean;
+}
+
+/** A review round that ended with changes sent to Build; the next Review is round + 1. */
+export interface ReviewRound {
+  round: number;
+  time: string;
+  by: string;
+  changes: string[];
+  flags: RequestFlag[];
 }
 
 export interface TimelineEvent {
@@ -291,6 +304,7 @@ export interface ChangeRequest {
   queued_fixes?: Record<string, { title: string; note: string; by: string; time: string }>;
   /** High findings a person chose to go past, with their reason (shown beside Approve). */
   overrides?: RequestOverride[];
+  review_rounds?: ReviewRound[];
   /** AI calls made for this request (D145): tokens, cache share and estimated cost. */
   ai_use?: AiTotals;
   /** A change request whose words describe another layer: the spec flags it and offers a new model. */

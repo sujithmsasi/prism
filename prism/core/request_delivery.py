@@ -274,6 +274,21 @@ def _with_request_checks(spec: dict[str, Any], req: dict[str, Any], checks: list
     return {**spec, "tests": tests}
 
 
+def _keep_rules(before: ModelSpec | None, spec: dict[str, Any]) -> dict[str, Any]:
+    """A rebuild keeps the model's checks with the names and status people already decided on; the agent's
+    rules are added only when they check something new. Otherwise each rebuild renames the same checks, and
+    every review asks about them again."""
+    if before is None or not before.tests.business:
+        return spec
+    norm = lambda text: re.sub(r"\s+", " ", str(text)).strip().lower()  # noqa: E731
+    kept = [r.model_dump(exclude_none=True) for r in before.tests.business]
+    names, exprs = {r["name"] for r in kept}, {norm(r["rule"]) for r in kept}
+    tests = dict(spec.get("tests") or {})
+    added = [r for r in tests.get("business") or [] if r.get("name") not in names and norm(r.get("rule")) not in exprs]
+    tests["business"] = kept + added
+    return {**spec, "tests": tests}
+
+
 def _keep_examples(settings: Settings, domain: str, name: str, spec: dict[str, Any]) -> dict[str, Any]:
     """A rebuild keeps the worked examples the last build wrote: they state what the model must do, so they
     check the new draft instead of being written again."""
@@ -347,6 +362,7 @@ def build_model(settings: Settings, llm: llm_mod.LLMSettings, req: dict[str, Any
         spec = {**current.model_dump(exclude_none=True), **{k: v for k, v in spec.items() if k in
                 ("build", "key", "tests", "description", "agent")}}
     spec["description"] = spec.get("description") or req["title"]
+    spec = _keep_rules(current or earlier, spec)
     spec = _keep_examples(settings, domain, name, spec)
     spec = _with_request_checks(spec, req, checks or [])
     try:
@@ -516,7 +532,7 @@ def _check_no_card_numbers(output, not_card: list[str] | tuple[str, ...] = ()) -
 
 
 def personal_columns(names: list[str]) -> list[str]:
-    return [n for n in names if request_agent.SENSITIVE.search(n.lower()) and not NOT_PERSONAL.search(n.lower())]
+    return [n for n in names if request_agent.sensitive_name(n) and not NOT_PERSONAL.search(n.lower())]
 
 
 def _masked(value: Any) -> bool:
@@ -1184,9 +1200,10 @@ def review_findings(settings: Settings, llm: llm_mod.LLMSettings, req: dict[str,
         return {"drafter": "rules", "notice": None, "summary": "", "model": model,
                 "findings": [{"severity": "high", "text": f"The model draft is missing: {exc}"}]}
     columns = [c.name for c in spec.columns] or (req.get("verify") or {}).get("columns") or []
-    sensitive = [c for c in columns if request_agent.SENSITIVE.search(c.lower())]
+    sensitive = [c for c in columns if request_agent.sensitive_name(c)]
     if sensitive:
-        findings.append({"severity": "high", "text": f"The output has columns that may hold personal or card details: "
+        findings.append({"severity": "high", "key": "personal:" + ",".join(sorted(sensitive)),
+                         "text": f"The output has columns that may hold personal or card details: "
                                                      f"{', '.join(sensitive)}. Make sure it is safe to share them "
                                                      "outside this model.",
                          "suggestion": f"Leave out {', '.join(sensitive)}, or keep only a masked form, so no personal "
@@ -1194,7 +1211,7 @@ def review_findings(settings: Settings, llm: llm_mod.LLMSettings, req: dict[str,
     prefix = rule_name(req, "")
     for rule in spec.tests.business:
         if rule.status == "to_confirm":
-            findings.append({"severity": "medium", "rule": rule.name, "model": model,
+            findings.append({"severity": "medium", "rule": rule.name, "model": model, "key": f"rule:{rule.name}",
                              "text": _warn_only_text(rule, rule.name.startswith(prefix)),
                              "suggestion": f"Make the check {rule.name} stop the run, so a row that breaks it is "
                                            "never published."})
