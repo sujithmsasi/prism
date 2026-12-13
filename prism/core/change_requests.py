@@ -920,6 +920,9 @@ def accept(settings: Settings, domain: str, req_id: str, actor: str | None = Non
     who = _actor(actor)
     with _lock:
         req = _load(settings, domain, req_id)
+        why = _not_assignee(req, who)
+        if why:
+            raise RequestError(why)
         block = _accept_block(req)
         if block:
             raise RequestError(block)
@@ -932,9 +935,6 @@ def accept(settings: Settings, domain: str, req_id: str, actor: str | None = Non
         if stage == "review" and who in authors(req):
             raise RequestError(f"{who} wrote this request or one of its files, so another person approves it. "
                                "Sign in as someone else (for example the data steward) to approve.")
-        why = _not_assignee(req, who)
-        if why:
-            raise RequestError(why)
         nxt = STAGES[STAGES.index(stage) + 1]
         named = _next_assignee(settings, req, nxt, assignee) if nxt in ASSIGNED_STAGES else None
         if stage == "review":

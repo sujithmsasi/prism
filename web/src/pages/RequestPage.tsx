@@ -1723,15 +1723,13 @@ function StageActions({ req, run, busy }: { req: ChangeRequest; run: Run; busy: 
         icon={<ListChecks />}
         title="When intent.md says what you mean, submit it."
         action={
-          <div className="flex flex-wrap items-center gap-2">
-            {picker}
-            <Button onClick={() => run(() => requestsApi.submit(d, req.id, assignee))} disabled={busy}>
-              Submit for review <ArrowRight />
-            </Button>
-          </div>
+          <Button onClick={() => run(() => requestsApi.submit(d, req.id, assignee))} disabled={busy}>
+            Submit for review <ArrowRight />
+          </Button>
         }
       >
         A product owner reads it next. They accept it or send it back with a note. Questions can stay open; they show in the intent.
+        {picker && <div className="mt-2">{picker}</div>}
       </Callout>
     );
   }
