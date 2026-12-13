@@ -23,8 +23,8 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-from prism.core import (activity, ai_log, catalog, domain_publish, llm as llm_mod, modelling, request_agent, request_delivery,
-                        request_fixes, work_items)
+from prism.core import (activity, ai_log, catalog, domain_publish, llm as llm_mod, modelling, people, request_agent,
+                        request_delivery, request_fixes, work_items)
 from prism.core.config import Settings
 
 STAGES = ("capture", "intent_review", "spec", "plan", "build", "verify", "review", "live")
@@ -526,6 +526,7 @@ def list_requests(settings: Settings, domain: str, model: str | None = None) -> 
             "jira": next((s["ref"] for s in req["sources"] if s["kind"] == "jira"), None),
             "live": {k: req["live"].get(k) for k in ("model", "version", "by", "time")} if req.get("live") else None,
             "archived": bool(req.get("archived")),
+            "waiting_for": _assignee(req),
         })
     out.sort(key=lambda r: int(r["id"].split("-")[1]), reverse=True)
     return out
@@ -559,6 +560,8 @@ def get_request(settings: Settings, domain: str, req_id: str) -> dict[str, Any]:
     req["authors"] = sorted(authors(req))
     req["overrides"] = overrides(req)
     req["ai_use"] = ai_log.totals(ai_log.calls(ai_log.log_dir(settings), request=_ai_key(req)))  # D145
+    req["waiting_for"] = _assignee(req)
+    req["assign"] = assign_view(settings, req)
     return req
 
 
@@ -589,7 +592,7 @@ def _waits(req: dict[str, Any], who: str | None) -> str | None:
                 "steward to sign in and accept it. You can still read it, correct it and answer questions.")
     if stage == "review" and who in set(req.get("authors") or authors(req)):
         return AUTHOR_WAITS
-    return None
+    return _not_assignee(req, who)
 
 
 def for_viewer(req: dict[str, Any], viewer: str | None) -> dict[str, Any]:
@@ -601,6 +604,7 @@ def for_viewer(req: dict[str, Any], viewer: str | None) -> dict[str, Any]:
     if why:
         req["can_accept"] = False
         req["accept_block"] = why
+    req["can_reassign"] = _reassign_refusal(req, viewer, (req.get("assign") or {}).get("roles") or {}) is None
     return req
 
 
@@ -611,6 +615,141 @@ def _reviewer_only(req: dict[str, Any], who: str) -> None:
     if req["stage"] == "review" and who in authors(req):
         raise RequestError(f"{who} wrote this request or one of its files, so a reviewer decides the Review flags. "
                            "Ask someone else, for example the data steward, to sign in and review it.")
+    why = _not_assignee(req, who)
+    if why:
+        raise RequestError(why)
+
+
+# A named person at each hand-off (D151). Submitting the intent, accepting the intent and sending to Review hand
+# the request to someone else; the person handing it over names who takes it. While a stage has a name, only that
+# person decides its flags, sends it back or accepts it, so two people never work the same stage at once. With no
+# name, anyone allowed may act, as before. The people come from a pluggable source (prism.core.people).
+ASSIGNED_STAGES = ("intent_review", "spec", "review")
+NEXT_ASSIGNED = {"capture": "intent_review", "intent_review": "spec", "verify": "review"}
+
+
+def _assignee(req: dict[str, Any], stage: str | None = None) -> str | None:
+    stage = stage or req.get("stage")
+    if stage not in ASSIGNED_STAGES:
+        return None
+    return ((req.get("assignees") or {}).get(stage) or {}).get("user")
+
+
+def _cannot_take(req: dict[str, Any], stage: str, person: dict[str, Any]) -> str | None:
+    """Why this person cannot be named on this stage, or None."""
+    name = person["name"]
+    if person.get("role") == "viewer":
+        return f"{name} can only read in PRISM, so {name} cannot accept a stage."
+    if stage in OTHERS_ACCEPT and name == req.get("created_by"):
+        return f"{name} started this request, so someone else accepts {STAGE_FILE[stage]}.md."
+    if stage == "review" and name in authors(req):
+        return f"{name} wrote this request or one of its files, so someone else reviews it."
+    return None
+
+
+def _everyone(settings: Settings) -> tuple[list[dict[str, Any]], str | None]:
+    try:
+        return people.list_people(settings), None
+    except people.PeopleUnavailable as exc:
+        return [], str(exc)
+
+
+def _choices(req: dict[str, Any], stage: str, everyone: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [p for p in everyone if _cannot_take(req, stage, p) is None]
+
+
+def _default_assignee(req: dict[str, Any], stage: str, choices: list[dict[str, Any]], suggest: bool = False
+                      ) -> str | None:
+    """Who takes the stage when the person handing over names no one: the person named last time (a second Review
+    goes back to the same reviewer), or for Spec the person who accepted the intent. suggest=True also offers the
+    first data steward, for the picker only."""
+    names = [p["name"] for p in choices]
+    for name in (_assignee(req, stage), _assignee(req, "intent_review") if stage == "spec" else None):
+        if name in names:
+            return name
+    if suggest:
+        return next((p["name"] for p in choices if p.get("role") == "steward"), None)
+    return None
+
+
+def _next_assignee(settings: Settings, req: dict[str, Any], stage: str, assignee: str | None) -> str | None:
+    """Check the person named for a stage before anything moves. None keeps the default; "" names no one."""
+    everyone, error = _everyone(settings)
+    if assignee is None:
+        return _default_assignee(req, stage, _choices(req, stage, everyone))
+    name = assignee.strip()
+    if not name:
+        return None
+    if error:
+        raise RequestError(error)
+    person = next((p for p in everyone if p["name"] == name), None)
+    if person is None:
+        raise RequestError(f"{name} is not in the people list.")
+    why = _cannot_take(req, stage, person)
+    if why:
+        raise RequestError(why)
+    return name
+
+
+def _hand_over(req: dict[str, Any], stage: str, name: str | None, who: str) -> None:
+    before = _assignee(req, stage)
+    what = "review it" if stage == "review" else f"accept {STAGE_FILE[stage]}.md"
+    if name and name == before:
+        _event(req, who, "person", "assigned", f"back with {name}, who will {what}")
+        return
+    if name:
+        req.setdefault("assignees", {})[stage] = {"user": name, "by": who, "time": _now()}
+        _event(req, who, "person", "reassigned" if before else "assigned",
+               f"named {name} to {what}" + (f" in place of {before}" if before else ""))
+    elif before:
+        (req.get("assignees") or {}).pop(stage, None)
+        _event(req, who, "person", "reassigned", f"{before} is no longer named; anyone allowed can {what}")
+
+
+def _not_assignee(req: dict[str, Any], who: str | None) -> str | None:
+    name = _assignee(req)
+    if not name or not who or who == "anonymous" or who == name:
+        return None
+    verb = "approve" if req.get("stage") == "review" else "accept"
+    return (f"This stage is with {name}. Only {name} can decide its flags, send it back or {verb} it. Ask {name} "
+            "to sign in, or change who it is with.")
+
+
+def _reassign_refusal(req: dict[str, Any], who: str | None, roles: dict[str, str]) -> str | None:
+    """Why this person cannot change who the current stage is with, or None. The person named, the person who named
+    them and a platform admin can; with no one named, anyone who is not read-only can."""
+    stage = req.get("stage")
+    if stage not in ASSIGNED_STAGES:
+        return ("A person is not named here: only Intent review, Spec and Review are handed to someone.")
+    if not who or who == "anonymous" or roles.get(who) == "admin":
+        return None
+    current = (req.get("assignees") or {}).get(stage)
+    if current:
+        if who in (current["user"], current["by"]):
+            return None
+        return (f"Only {current['user']}, {current['by']} who named them, or a platform admin can change who this "
+                "stage is with.")
+    if roles.get(who) == "viewer":
+        return "You can only read in PRISM, so you cannot name who takes this stage."
+    return None
+
+
+def assign_view(settings: Settings, req: dict[str, Any]) -> dict[str, Any]:
+    """Who can be named on the current stage and on the stage the next step hands over to, for the page."""
+    everyone, error = _everyone(settings)
+    stage = req["stage"]
+    current = None
+    if stage in ASSIGNED_STAGES:
+        current = {"stage": stage, "title": STAGE_TITLES[stage], "choices": _choices(req, stage, everyone),
+                   **((req.get("assignees") or {}).get(stage) or {})}
+    nxt = None
+    if stage in NEXT_ASSIGNED:
+        target = NEXT_ASSIGNED[stage]
+        choices = _choices(req, target, everyone)
+        nxt = {"stage": target, "title": STAGE_TITLES[target], "choices": choices,
+               "default": _default_assignee(req, target, choices, suggest=True)}
+    return {"source": people.source(settings), "current": current, "next": nxt, "error": error,
+            "roles": {p["name"]: p["role"] for p in everyone}}
 
 
 def durations(req: dict[str, Any]) -> dict[str, float]:
@@ -716,14 +855,19 @@ def edit_file(settings: Settings, domain: str, req_id: str, name: str, content: 
     return get_request(settings, domain, req_id)
 
 
-def submit_intent(settings: Settings, domain: str, req_id: str, actor: str | None = None) -> dict[str, Any]:
+def submit_intent(settings: Settings, domain: str, req_id: str, actor: str | None = None, *,
+                  assignee: str | None = None) -> dict[str, Any]:
+    """Send intent.md for review. assignee names who accepts it (D151); None keeps who was named before, if
+    anyone, and "" names no one."""
     who = _actor(actor)
     with _lock:
         req = _load(settings, domain, req_id)
         _need_stage(req, "capture")
         if not req["files"].get("intent"):
             raise RequestError("there is no intent.md to submit yet")
+        name = _next_assignee(settings, req, "intent_review", assignee)
         _stage(req, "intent_review", who, "person")
+        _hand_over(req, "intent_review", name, who)
         _save(settings, req)
     return get_request(settings, domain, req_id)
 
@@ -770,8 +914,9 @@ def _accept_block(req: dict[str, Any]) -> str | None:
 
 
 def accept(settings: Settings, domain: str, req_id: str, actor: str | None = None, *,
-           llm: llm_mod.LLMSettings | None = None) -> dict[str, Any]:
-    """Accept the current stage's file and move on; the agent starts the next stage's work at once."""
+           llm: llm_mod.LLMSettings | None = None, assignee: str | None = None) -> dict[str, Any]:
+    """Accept the current stage's file and move on; the agent starts the next stage's work at once. When the next
+    stage is a hand-off (ASSIGNED_STAGES), assignee names who takes it (D151); None keeps the default."""
     who = _actor(actor)
     with _lock:
         req = _load(settings, domain, req_id)
@@ -787,6 +932,11 @@ def accept(settings: Settings, domain: str, req_id: str, actor: str | None = Non
         if stage == "review" and who in authors(req):
             raise RequestError(f"{who} wrote this request or one of its files, so another person approves it. "
                                "Sign in as someone else (for example the data steward) to approve.")
+        why = _not_assignee(req, who)
+        if why:
+            raise RequestError(why)
+        nxt = STAGES[STAGES.index(stage) + 1]
+        named = _next_assignee(settings, req, nxt, assignee) if nxt in ASSIGNED_STAGES else None
         if stage == "review":
             _record_overrides(settings, req)
         name = STAGE_FILE[stage]
@@ -797,8 +947,9 @@ def accept(settings: Settings, domain: str, req_id: str, actor: str | None = Non
         _event(req, who, "person", "accepted", f"{'approved' if stage == 'review' else 'accepted'} {name}.md "
                f"version {version}" + (" (self-accept: the originator accepted their own request)"
                                        if self_accepted else ""))
-        nxt = STAGES[STAGES.index(stage) + 1]
         _stage(req, nxt, who, "person")
+        if nxt in ASSIGNED_STAGES:
+            _hand_over(req, nxt, named, who)
         if nxt == "spec":
             _spec_turn(settings, req, llm)
         elif nxt == "plan":
@@ -1238,6 +1389,9 @@ def send_back(settings: Settings, domain: str, req_id: str, note: str, actor: st
     with _lock:
         req = _load(settings, domain, req_id)
         _need_stage(req, "intent_review", "spec", "plan", "build", "verify", "review")
+        why = _not_assignee(req, who)
+        if why:
+            raise RequestError(why)
         stage = req["stage"]
         queued = [f for f in _stage_flags(req, stage) if f.get("change")]
         changes = " ".join(f"{f['id']} ({f['text']}): {f['change']}." for f in queued)
@@ -1570,6 +1724,32 @@ def rollback_request(settings: Settings, domain: str, req_id: str, reason: str, 
     activity.record(settings, "request_created", who, f"Request {new_id}: roll back of {req_id}", domain=domain,
                     request=new_id)
     return get_request(settings, domain, new_id)
+
+
+def assign(settings: Settings, domain: str, req_id: str, user: str, actor: str | None = None, *,
+           stage: str | None = None) -> dict[str, Any]:
+    """Change who the current hand-off stage is with (D151). An empty user names no one."""
+    who = _actor(actor)
+    with _lock:
+        req = _load(settings, domain, req_id)
+        stage = stage or req["stage"]
+        if stage not in ASSIGNED_STAGES:
+            raise RequestError("A person is not named here: only Intent review, Spec and Review are handed to "
+                               "someone.")
+        if stage != req["stage"]:
+            raise RequestError(f"The request is at {STAGE_TITLES[req['stage']]}. Change who a stage is with while "
+                               "the request is at that stage.")
+        everyone, _error = _everyone(settings)
+        why = _reassign_refusal(req, who, {p["name"]: p["role"] for p in everyone})
+        if why:
+            raise RequestError(why)
+        name = _next_assignee(settings, req, stage, user or "")
+        _hand_over(req, stage, name, who)
+        _save(settings, req)
+    activity.record(settings, "request_assigned", who,
+                    f"{req_id} {STAGE_TITLES[stage]} is now with {name or 'anyone allowed'}", domain=domain,
+                    request=req_id)
+    return get_request(settings, domain, req_id)
 
 
 def archive_request(settings: Settings, domain: str, req_id: str, actor: str | None = None) -> dict[str, Any]:

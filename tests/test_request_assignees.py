@@ -136,7 +136,7 @@ def test_reassign_by_the_namer_the_named_person_or_an_admin(settings):
     req = cr.assign(settings, D, req["id"], ADMIN, STEWARD)  # the named person hands it on
     assert req["waiting_for"] == ADMIN
     req = cr.assign(settings, D, req["id"], STEWARD, ADMIN)  # an admin can always change it
-    req = cr.assign(settings, D, req["id"], "", ENGINEER)  # the person who named them can clear it
+    req = cr.assign(settings, D, req["id"], "", ADMIN)  # the person who named them can clear it
     assert req["waiting_for"] is None
     kinds = [e["event"] for e in req["timeline"]]
     assert kinds.count("assigned") == 1 and kinds.count("reassigned") == 3
