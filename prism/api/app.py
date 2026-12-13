@@ -368,7 +368,7 @@ class RequestAnswer(BaseModel):
 
 
 class RequestHandOver(BaseModel):
-    assignee: str | None = None  # D151: who takes the next stage; "" names no one, left out keeps the default
+    assignee: str | None = None  # D152: who takes the next stage; "" names no one, left out keeps the default
 
 
 class RequestAssign(BaseModel):

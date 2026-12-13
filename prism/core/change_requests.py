@@ -620,7 +620,7 @@ def _reviewer_only(req: dict[str, Any], who: str) -> None:
         raise RequestError(why)
 
 
-# A named person at each hand-off (D151). Submitting the intent, accepting the intent and sending to Review hand
+# A named person at each hand-off (D152). Submitting the intent, accepting the intent and sending to Review hand
 # the request to someone else; the person handing it over names who takes it. While a stage has a name, only that
 # person decides its flags, sends it back or accepts it, so two people never work the same stage at once. With no
 # name, anyone allowed may act, as before. The people come from a pluggable source (prism.core.people).
@@ -857,7 +857,7 @@ def edit_file(settings: Settings, domain: str, req_id: str, name: str, content: 
 
 def submit_intent(settings: Settings, domain: str, req_id: str, actor: str | None = None, *,
                   assignee: str | None = None) -> dict[str, Any]:
-    """Send intent.md for review. assignee names who accepts it (D151); None keeps who was named before, if
+    """Send intent.md for review. assignee names who accepts it (D152); None keeps who was named before, if
     anyone, and "" names no one."""
     who = _actor(actor)
     with _lock:
@@ -916,7 +916,7 @@ def _accept_block(req: dict[str, Any]) -> str | None:
 def accept(settings: Settings, domain: str, req_id: str, actor: str | None = None, *,
            llm: llm_mod.LLMSettings | None = None, assignee: str | None = None) -> dict[str, Any]:
     """Accept the current stage's file and move on; the agent starts the next stage's work at once. When the next
-    stage is a hand-off (ASSIGNED_STAGES), assignee names who takes it (D151); None keeps the default."""
+    stage is a hand-off (ASSIGNED_STAGES), assignee names who takes it (D152); None keeps the default."""
     who = _actor(actor)
     with _lock:
         req = _load(settings, domain, req_id)
@@ -1728,7 +1728,7 @@ def rollback_request(settings: Settings, domain: str, req_id: str, reason: str, 
 
 def assign(settings: Settings, domain: str, req_id: str, user: str, actor: str | None = None, *,
            stage: str | None = None) -> dict[str, Any]:
-    """Change who the current hand-off stage is with (D151). An empty user names no one."""
+    """Change who the current hand-off stage is with (D152). An empty user names no one."""
     who = _actor(actor)
     with _lock:
         req = _load(settings, domain, req_id)

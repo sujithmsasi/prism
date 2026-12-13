@@ -945,6 +945,16 @@ Why: on a real request 24 AI calls used 229,278 tokens with 6% from the cache, a
 Not in this slice: shorter answers from the big steps (spec, build), which are now most of the cost; a one-hour cache for a person who answers after more than five minutes.
 Revisit if: the small model's suggested checks or reviews are often wrong (move the step back), the organisation's Bedrock account has no small model, or output tokens stay the larger cost.
 
+## D152. A named person at each request hand-off; the people list comes from a pluggable source
+- **Named on hand-off.** Three steps hand a request to someone else: Submit for review (to Intent review), Accept intent.md (to Spec) and Send to review (to Review). Each asks who takes it. The picker lists only people allowed to take that stage (not the starter for Intent review and Spec, not an author for Review, not read-only people) and offers "Anyone allowed", which names no one and keeps the earlier behaviour.
+- **Only the named person acts.** While a stage has a name, only that person decides its flags, sends it back or accepts it; everyone else sees "Waiting for <name>". Without sign-in everyone is "anonymous", so the name is recorded but not enforced.
+- **Defaults keep the same person.** Spec goes to the person who accepted the intent. A request sent back from Review returns to the same reviewer. The picker suggests a data steward when nobody was named before.
+- **Change person.** The person named, the person who named them, or a platform admin can change or clear the name. Each change is a timeline event and an activity record.
+- **Requests list.** A "Waiting for" column shows the named person, or "Anyone allowed" at an unnamed hand-off.
+- **People source.** `prism.core.people` lists people from the source in `people.source`: `prism` (the sign-in users, default) or `directory` (the organisation's directory, such as Active Directory or Entra ID; not built, it says so plainly and requests still work with no one named). Every source returns `{id, name, role}`; a request stores the display name, which is the API actor.
+Why: with no name on a stage, anyone allowed could act on it, so a second person could decide flags or send changes while the first was reviewing, and a later review round could land with a different reviewer who had not seen the first round.
+Revisit if: the directory source is built (map directory groups to roles, and store the directory id beside the name), Plan, Build and Verify also need a named person, or a named person who is away needs an automatic hand-on after some time.
+
 ## Open
 - Where Spark runs: locally in-process (D64); Glue or EMR Serverless for AWS (D47). CLAUDE.md's engine line still names SDP; D63 and D64 chose our own runner on MERGE
 - LLM provider: config chooses (D29); `anthropic` with an API key, `bedrock` where only Bedrock is reachable
@@ -952,8 +962,8 @@ Revisit if: the small model's suggested checks or reviews are often wrong (move 
 - Payout-balance rule: confirm on the first realistic sample
 - Editor dependencies: approved; Tailwind, shadcn/ui, TanStack Query and TanStack Table are in (D26); React Hook Form, React Flow, Monaco and openapi-typescript come with week 3
 - Raw YAML editing in the UI: read-only preview for now
-- Role-based permissions: roles are shown (D47) but not enforced; requests keep the starter from accepting the intent and spec (D148) and authors from approving Review (D136)
-- Requests (D134, D136, D147): data snapshot rollback, the MCP client for the organisation's Jira and Confluence servers, Word and PDF uploads (python-docx, pypdf not approved), turnaround measures across requests
+- Role-based permissions: roles are shown (D47) but not enforced; requests keep the starter from accepting the intent and spec (D148) and authors from approving Review (D136), and a named person owns each hand-off stage (D152)
+- Requests (D134, D136, D147, D152): the company directory as the people source, data snapshot rollback, the MCP client for the organisation's Jira and Confluence servers, Word and PDF uploads (python-docx, pypdf not approved), turnaround measures across requests
 - Engines for Kafka and Salesforce sources (D53): proposed adapters in D79 (EMR Serverless Spark streaming for Kafka, AppFlow through CloudFormation); Salesforce Bulk API and Pub/Sub API designed in D107, AppFlow built in D112; CDC files run (Qlik D61, AWS DMS D98)
 - AWS DMS (D98): where the endpoint's timestamp column sits in real files, and whether LUMEN's first DMS reader covers Parquet as well as CSV
 - Run control and controls (D63): metadata database choice, backfill replay, late-arriving versions, whether `header__timestamp` is UTC in the real Qlik files

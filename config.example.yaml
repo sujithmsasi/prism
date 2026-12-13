@@ -63,7 +63,7 @@ auth:                                    # demo sign-in only (D45); a real deplo
   - {username: engineer, name: Data engineer, role: engineer}
   - {username: steward, name: Data steward, role: steward}
   - {username: viewer, name: Read-only viewer, role: viewer}
-people:                                  # who can be named on a request stage (D151)
+people:                                  # who can be named on a request stage (D152)
   source: prism                          # prism = the sign-in users above | directory = company directory (not built yet)
 logging:                                 # the app log (D89): file + console + the App logs page; secrets are masked
   level: INFO                            # DEBUG | INFO | WARNING | ERROR; Settings > Logging and PRISM_LOG_LEVEL win

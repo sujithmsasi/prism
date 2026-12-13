@@ -34,7 +34,7 @@ import { Callout, ErrorState, Meta, Mono, PageHeader, PageSkeleton } from "@/com
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Input, Textarea } from "@/components/ui/input";
+import { Input, NativeSelect, Textarea } from "@/components/ui/input";
 import { diffLines, formatTime } from "@/format";
 import { cn } from "@/lib/utils";
 import { href } from "@/router";
@@ -53,6 +53,7 @@ import {
   type FileVersion,
   type RequestFlag,
   type ReviewRound,
+  type Person,
   type RequestQuestion,
   type RequestStage,
   type TimelineEvent,
@@ -1621,10 +1622,99 @@ function Timeline({ events }: { events: TimelineEvent[] }) {
   );
 }
 
+/** What the person named on each hand-off does, for the picker label (D152). */
+const HAND_OFF_DOES: Partial<Record<RequestStage, string>> = {
+  intent_review: "accept intent.md",
+  spec: "accept spec.md",
+  review: "review and approve it",
+};
+
+/** Pick who takes the next stage. "Anyone allowed" names no one, as before. */
+function PersonPicker({
+  label,
+  people,
+  value,
+  onChange,
+}: {
+  label: string;
+  people: Person[];
+  value: string;
+  onChange: (v: string) => void;
+}) {
+  return (
+    <label className="flex items-center gap-2 text-sm">
+      <span className="text-muted-foreground">{label}</span>
+      <NativeSelect aria-label={label} value={value} onChange={(e) => onChange(e.target.value)} className="h-9 w-auto min-w-48">
+        {people.map((p) => (
+          <option key={p.id} value={p.name}>
+            {p.name}
+          </option>
+        ))}
+        <option value="">Anyone allowed (no one named)</option>
+      </NativeSelect>
+    </label>
+  );
+}
+
+/** Who the current hand-off stage is with, and a way to change it for the person named, who named them, or an admin. */
+function AssigneeBar({ req, run, busy }: { req: ChangeRequest; run: Run; busy: boolean }) {
+  const current = req.assign?.current;
+  const [editing, setEditing] = useState(false);
+  const [picked, setPicked] = useState<string | null>(null);
+  if (!current) return null;
+  const does = HAND_OFF_DOES[req.stage] ?? "take it";
+  const value = picked ?? current.user ?? "";
+  return (
+    <div aria-label="Who this stage is with" className="flex flex-wrap items-center gap-2 rounded-md border bg-card px-3 py-2 text-sm">
+      <UserRound className="size-4 text-muted-foreground" />
+      {current.user ? (
+        <span>
+          With <strong>{current.user}</strong>, who will {does}.{" "}
+          <span className="text-xs text-muted-foreground">
+            Named by {current.by}
+            {current.time ? `, ${formatTime(current.time)}` : ""}. Only {current.user} can act on this stage.
+          </span>
+        </span>
+      ) : (
+        <span>
+          No one is named. Anyone allowed can {does}.
+        </span>
+      )}
+      {req.assign?.error && <span className="text-xs text-warning">{req.assign.error}</span>}
+      {req.can_reassign && !editing && current.choices.length > 0 && (
+        <Button size="sm" variant="ghost" onClick={() => setEditing(true)} disabled={busy}>
+          <Pencil /> {current.user ? "Change person" : "Name a person"}
+        </Button>
+      )}
+      {editing && (
+        <>
+          <PersonPicker label="Who takes it?" people={current.choices} value={value} onChange={setPicked} />
+          <Button
+            size="sm"
+            disabled={busy || value === (current.user ?? "")}
+            onClick={() => run(async () => { const out = await requestsApi.assign(req.domain, req.id, value); setEditing(false); setPicked(null); return out; })}
+          >
+            Save
+          </Button>
+          <Button size="sm" variant="ghost" onClick={() => { setEditing(false); setPicked(null); }}>
+            Cancel
+          </Button>
+        </>
+      )}
+    </div>
+  );
+}
+
 function StageActions({ req, run, busy }: { req: ChangeRequest; run: Run; busy: boolean }) {
   const d = req.domain;
   const [rollback, setRollback] = useState<RollbackPlan | null>(null);
   const [planError, setPlanError] = useState<unknown>(null);
+  const [picked, setPicked] = useState<string | null>(null);
+  const next = req.assign?.next;
+  const assignee = next ? (picked ?? next.default ?? "") : undefined;
+  const picker = next && next.choices.length > 0 && (
+    <PersonPicker label={`Who will ${HAND_OFF_DOES[next.stage] ?? "take it"}?`} people={next.choices} value={assignee ?? ""} onChange={setPicked} />
+  );
   if (req.viewer_waits || (req.stage === "review" && req.viewer_is_author)) return null; // the waiting banner says why
   if (req.stage === "capture") {
     return (
@@ -1633,9 +1723,12 @@ function StageActions({ req, run, busy }: { req: ChangeRequest; run: Run; busy: 
         icon={<ListChecks />}
         title="When intent.md says what you mean, submit it."
         action={
-          <Button onClick={() => run(() => requestsApi.submit(d, req.id))} disabled={busy}>
-            Submit for review <ArrowRight />
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            {picker}
+            <Button onClick={() => run(() => requestsApi.submit(d, req.id, assignee))} disabled={busy}>
+              Submit for review <ArrowRight />
+            </Button>
+          </div>
         }
       >
         A product owner reads it next. They accept it or send it back with a note. Questions can stay open; they show in the intent.
@@ -1723,7 +1816,8 @@ function StageActions({ req, run, busy }: { req: ChangeRequest; run: Run; busy: 
   return (
     <Card>
       <CardContent className="flex flex-wrap items-center gap-2 pt-6">
-        <Button onClick={() => run(() => requestsApi.accept(d, req.id))} disabled={busy || !req.can_accept}>
+        {picker}
+        <Button onClick={() => run(() => requestsApi.accept(d, req.id, assignee))} disabled={busy || !req.can_accept}>
           <Check /> {a.accept}
         </Button>
         {queued.length > 0 && (
@@ -1954,17 +2048,21 @@ export function RequestPage({ domain, id }: { domain: string; id: string }) {
       {deleting && <DeleteDialog plan={deleting} busy={busy} onDelete={(m) => void remove(m)} onArchive={() => void archive()} onClose={() => setDeleting(null)} />}
       <StageBar req={req} />
       <RollbackNotes req={req} />
+      <AssigneeBar req={req} run={run} busy={busy} />
       {pending &&
         (req.stage === "review" ? (
           <div aria-label="Review pending">
-            <Callout tone="info" icon={<Lock />} title="Review pending">
-              You wrote this request, so another person reviews and approves it. Review is locked for you. Ask someone else, for
-              example the data steward, to sign in and review it. You can still read every file and flag.
+            <Callout tone="info" icon={<Lock />} title={req.waiting_for ? `Review pending with ${req.waiting_for}` : "Review pending"}>
+              You wrote this request, so another person reviews and approves it. Review is locked for you.{" "}
+              {req.waiting_for
+                ? `${req.waiting_for} is named to review it.`
+                : "Ask someone else, for example the data steward, to sign in and review it."}{" "}
+              You can still read every file and flag.
             </Callout>
           </div>
         ) : (
           <div aria-label="Waiting for another person">
-            <Callout tone="info" icon={<Lock />} title={`Waiting for another person to accept ${STAGE_FILE[req.stage]}.md`}>
+            <Callout tone="info" icon={<Lock />} title={req.waiting_for ? `Waiting for ${req.waiting_for}` : `Waiting for another person to accept ${STAGE_FILE[req.stage]}.md`}>
               {req.accept_block}
             </Callout>
           </div>

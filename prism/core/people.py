@@ -1,4 +1,4 @@
-"""Who can be named on a request stage (D151).
+"""Who can be named on a request stage (D152).
 
 The people list comes from a source named in config.yaml under `people.source`:
 
