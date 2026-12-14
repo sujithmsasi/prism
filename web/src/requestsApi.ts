@@ -24,6 +24,25 @@ export interface RequestListItem {
   live?: { model: string; version: number | null; by: string; time: string } | null;
   /** Hidden from the list; every file is kept. */
   archived?: boolean;
+  /** The person named on the current stage (D152); null when anyone allowed may act. */
+  waiting_for?: string | null;
+}
+
+/** Someone who can be named on a stage. The list comes from PRISM's sign-in users now, the company directory later. */
+export interface Person {
+  id: string;
+  name: string;
+  role: string;
+}
+
+/** Who is named on the current hand-off stage and who can take the next one (D152). */
+export interface AssignView {
+  source: string;
+  current: { stage: RequestStage; title: string; choices: Person[]; user?: string; by?: string; time?: string } | null;
+  next: { stage: RequestStage; title: string; choices: Person[]; default: string | null } | null;
+  /** The people list could not be read (for example the company directory is not set up). */
+  error: string | null;
+  roles: Record<string, string>;
 }
 
 /** What deleting a request removes and keeps, for the confirm box. A Live request is archived instead. */
@@ -335,6 +354,11 @@ export interface ChangeRequest {
   viewer_is_author?: boolean;
   /** Someone else accepts this stage (intent and spec: not the starter; review: not an author), so it is locked for the viewer. */
   viewer_waits?: boolean;
+  /** The person named on the current stage (D152): only they act on it. */
+  waiting_for?: string | null;
+  assign?: AssignView;
+  /** The viewer may change who the current stage is with (the person named, who named them, or an admin). */
+  can_reassign?: boolean;
   /** Suggestions for lines a person checks, by line id. */
   suggestions?: Record<string, CheckSuggestion>;
   /** Fix with agent: the plan for a failed line, shown before anything changes. */
@@ -400,8 +424,12 @@ export const requestsApi = {
     request<ChangeRequest>(`${one(d, id)}/files/${file}`, { method: "PUT", body: JSON.stringify({ content, note }) }),
   fileVersion: (d: string, id: string, file: string, version: number) =>
     request<{ file: string; version: number; content: string }>(`${one(d, id)}/files/${file}/${version}`),
-  submit: (d: string, id: string) => request<ChangeRequest>(`${one(d, id)}/submit`, { method: "POST" }),
-  accept: (d: string, id: string) => request<ChangeRequest>(`${one(d, id)}/accept`, { method: "POST" }),
+  /** assignee: who takes the next stage; "" names no one; left out keeps the default (D152). */
+  submit: (d: string, id: string, assignee?: string) =>
+    request<ChangeRequest>(`${one(d, id)}/submit`, assignee === undefined ? { method: "POST" } : post({ assignee })),
+  accept: (d: string, id: string, assignee?: string) =>
+    request<ChangeRequest>(`${one(d, id)}/accept`, assignee === undefined ? { method: "POST" } : post({ assignee })),
+  assign: (d: string, id: string, user: string) => request<ChangeRequest>(`${one(d, id)}/assign`, post({ user })),
   sendBack: (d: string, id: string, text: string) => request<ChangeRequest>(`${one(d, id)}/send-back`, post({ text })),
   resolveFlag: (d: string, id: string, flag: string, text: string, change = false) =>
     request<ChangeRequest>(`${one(d, id)}/flags/${encodeURIComponent(flag)}/resolve`, post(change ? { text, change } : { text })),

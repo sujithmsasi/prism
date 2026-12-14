@@ -123,6 +123,18 @@ describe("RequestsPage", () => {
     expect(await screen.findByText("Card tokens for disputes")).toBeTruthy();
     expect(screen.getByText("2 flags to clear")).toBeTruthy();
     expect(screen.getByText(/FIN-102/)).toBeTruthy();
+    expect(screen.getByLabelText("REQ-2 waiting for").textContent).toBe("Anyone allowed");
+  });
+
+  it("shows who each request waits for", async () => {
+    mockFetch({
+      "GET /api/domains/fin/requests": [
+        { id: "REQ-3", title: "Daily totals", stage: "review", stage_title: "Review and evidence", created: "2026-12-10T10:00:00Z", created_by: "Data engineer", updated: null, model: null, model_name: "daily_totals", layer: "mart", open_questions: 0, open_flags: 1, jira: null, waiting_for: "Data steward" },
+      ],
+    });
+    wrap(<RequestsPage domain="fin" />);
+    expect(await screen.findByText("Waiting for")).toBeTruthy();
+    expect(screen.getByLabelText("REQ-3 waiting for").textContent).toBe("Data steward");
   });
 });
 
@@ -279,6 +291,48 @@ describe("RequestPage", () => {
     await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u).includes("/checks/A2"))).toBe(true));
     const post = fetchMock.mock.calls.find(([u]) => String(u).includes("/checks/A2"));
     expect(JSON.parse(String(post?.[1]?.body))).toEqual({ result: "passed", note: "Scheduled for 05:30 UTC" });
+  });
+
+  const PEOPLE = [
+    { id: "admin", name: "Platform admin", role: "admin" },
+    { id: "steward", name: "Data steward", role: "steward" },
+  ];
+
+  it("Submit for review names who accepts the intent, a data steward first (D152)", async () => {
+    const r = req({ assign: { source: "prism", current: null, next: { stage: "intent_review", title: "Intent review", choices: PEOPLE, default: "Data steward" }, error: null, roles: {} } });
+    const fetchMock = mockFetch({ "GET /api/domains/fin/requests/REQ-1": r, "POST /api/domains/fin/requests/REQ-1/submit": r });
+    wrap(<RequestPage domain="fin" id="REQ-1" />);
+    const pick = (await screen.findByLabelText("Who will accept intent.md?")) as HTMLSelectElement;
+    expect(pick.value).toBe("Data steward");
+    expect([...pick.options].map((o) => o.textContent)).toContain("Anyone allowed (no one named)");
+    fireEvent.change(pick, { target: { value: "Platform admin" } });
+    fireEvent.click(screen.getByRole("button", { name: /Submit for review/ }));
+    await waitFor(() => {
+      const call = fetchMock.mock.calls.find(([u]) => String(u).endsWith("/requests/REQ-1/submit"));
+      expect(call && JSON.parse(String((call[1] as RequestInit).body))).toEqual({ assignee: "Platform admin" });
+    });
+  });
+
+  it("names who the stage is with, says others wait for them, and lets the namer change the person", async () => {
+    const r = req({
+      stage: "intent_review", viewer_waits: true, can_accept: false, waiting_for: "Data steward", can_reassign: true,
+      accept_block: "This stage is with Data steward. Only Data steward can decide its flags, send it back or accept it.",
+      assign: { source: "prism", current: { stage: "intent_review", title: "Intent review", choices: PEOPLE, user: "Data steward", by: "Data engineer", time: "2026-12-13T04:00:00Z" }, next: { stage: "spec", title: "Spec", choices: PEOPLE, default: "Data steward" }, error: null, roles: {} },
+    });
+    const fetchMock = mockFetch({ "GET /api/domains/fin/requests/REQ-1": r, "POST /api/domains/fin/requests/REQ-1/assign": r });
+    wrap(<RequestPage domain="fin" id="REQ-1" />);
+    const note = await screen.findByLabelText("Waiting for another person");
+    expect(note.textContent).toContain("Waiting for Data steward");
+    const bar = screen.getByLabelText("Who this stage is with");
+    expect(bar.textContent).toContain("With Data steward, who will accept intent.md.");
+    expect(bar.textContent).toContain("Named by Data engineer");
+    fireEvent.click(screen.getByRole("button", { name: /Change person/ }));
+    fireEvent.change(screen.getByLabelText("Who takes it?"), { target: { value: "Platform admin" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => {
+      const call = fetchMock.mock.calls.find(([u]) => String(u).endsWith("/requests/REQ-1/assign"));
+      expect(call && JSON.parse(String((call[1] as RequestInit).body))).toEqual({ user: "Platform admin" });
+    });
   });
 
   it("in Verify, says why Send to review is off and lets the agent write example tests", async () => {

@@ -13,6 +13,9 @@ import { formatTime } from "@/format";
 import { href } from "@/router";
 import { requestsApi, type RequestListItem, type RequestStage, type StoryHit } from "@/requestsApi";
 
+/** Stages handed to a named person (D152); with no one named, anyone allowed can take them. */
+const HAND_OFF: string[] = ["intent_review", "spec", "review"];
+
 export const STAGE_TONE: Record<RequestStage, "info" | "warn" | "good" | "muted"> = {
   capture: "info",
   intent_review: "warn",
@@ -159,6 +162,9 @@ function RequestRow({ domain, r }: { domain: string; r: RequestListItem }) {
       <TableCell>
         <Badge tone={STAGE_TONE[r.stage]}>{r.stage_title}</Badge>
       </TableCell>
+      <TableCell className="text-sm" aria-label={`${r.id} waiting for`}>
+        {r.waiting_for ?? (HAND_OFF.includes(r.stage) ? <span className="text-xs text-muted-foreground">Anyone allowed</span> : null)}
+      </TableCell>
       <TableCell className="text-xs text-muted-foreground">
         {r.open_questions > 0 && <div>{r.open_questions} open question{r.open_questions === 1 ? "" : "s"}</div>}
         {r.open_flags > 0 && <div className="text-warning">{r.open_flags} flag{r.open_flags === 1 ? "" : "s"} to clear</div>}
@@ -208,6 +214,7 @@ export function RequestsPage({ domain, model = null, story = null }: { domain: s
                 <TableHead className="w-24">Request</TableHead>
                 <TableHead>Title</TableHead>
                 <TableHead>Stage</TableHead>
+                <TableHead>Waiting for</TableHead>
                 <TableHead>Open</TableHead>
                 <TableHead>Asked by</TableHead>
                 <TableHead>Updated</TableHead>

@@ -44,7 +44,7 @@ from prism.core import (
     system_renames,
     workflows,
 )
-from prism.core import change_requests, request_agent, work_items
+from prism.core import change_requests, people, request_agent, work_items
 from prism.core import query as query_ops
 from prism.core import system_methods
 from prism.core import domains as domain_ops
@@ -365,6 +365,15 @@ class RequestFlagDecision(BaseModel):
 
 class RequestAnswer(BaseModel):
     answer: str
+
+
+class RequestHandOver(BaseModel):
+    assignee: str | None = None  # D152: who takes the next stage; "" names no one, left out keeps the default
+
+
+class RequestAssign(BaseModel):
+    user: str = ""
+    stage: str | None = None
 
 
 class RequestSource(BaseModel):
@@ -1423,12 +1432,27 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
                             text=req.text, ref=req.ref, actor=actor())
 
     @app.post("/api/domains/{domain}/requests/{req_id}/submit")
-    def request_submit(domain: str, req_id: str) -> dict[str, Any]:
-        return request_call(change_requests.submit_intent, settings, domain, req_id, actor=actor())
+    def request_submit(domain: str, req_id: str, req: RequestHandOver | None = None) -> dict[str, Any]:
+        return request_call(change_requests.submit_intent, settings, domain, req_id, actor=actor(),
+                            assignee=req.assignee if req else None)
 
     @app.post("/api/domains/{domain}/requests/{req_id}/accept")
-    def request_accept(domain: str, req_id: str) -> dict[str, Any]:
-        return request_call(change_requests.accept, settings, domain, req_id, actor=actor())
+    def request_accept(domain: str, req_id: str, req: RequestHandOver | None = None) -> dict[str, Any]:
+        return request_call(change_requests.accept, settings, domain, req_id, actor=actor(),
+                            assignee=req.assignee if req else None)
+
+    @app.post("/api/domains/{domain}/requests/{req_id}/assign")
+    def request_assign(domain: str, req_id: str, req: RequestAssign) -> dict[str, Any]:
+        return request_call(change_requests.assign, settings, domain, req_id, req.user, actor=actor(),
+                            stage=req.stage or None)
+
+    @app.get("/api/people")
+    def people_list() -> dict[str, Any]:
+        try:
+            everyone, error = people.list_people(settings), None
+        except people.PeopleUnavailable as exc:
+            everyone, error = [], str(exc)
+        return {"source": people.source(settings), "people": everyone, "error": error}
 
     @app.post("/api/domains/{domain}/requests/{req_id}/send-back")
     def request_send_back(domain: str, req_id: str, req: RequestText) -> dict[str, Any]:
