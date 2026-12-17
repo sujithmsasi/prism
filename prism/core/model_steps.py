@@ -398,7 +398,7 @@ def _indent(sql: str) -> str:
 def keep_suggestions(spec: ModelSpec) -> dict[str, list[dict[str, str]]]:
     """Where keeping a step's rows would help Spark (D156), from the shape of the steps alone: a step that two or
     more later steps read (cache it, so Spark works it out once), and a step that joins three or more tables and
-    is read later (persist it, so a later failure or a second read does not redo the joins)."""
+    is read later (persist it, so the big join is its own stage and is saved once)."""
     used = used_steps(spec)
     reads = step_reads(spec)
     by = {st.name: st for st in spec.build.steps}
@@ -416,6 +416,6 @@ def keep_suggestions(spec: ModelSpec) -> dict[str, list[dict[str, str]]]:
         elif isinstance(st, JoinStep) and len(st.joins) >= 2 and readers[n]:
             out.setdefault(n, []).append({
                 "keep": "persist",
-                "message": f"This step joins {len(st.joins) + 1} tables. Keep it with persist, so the next step "
-                           "starts from saved rows and the joins are not done again."})
+                "message": f"This step joins {len(st.joins) + 1} tables. Keep it with persist (memory, then disk), "
+                           "so a big join is saved once and the next stage starts from it."})
     return out

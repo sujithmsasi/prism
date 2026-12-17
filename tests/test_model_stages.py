@@ -142,9 +142,21 @@ def test_a_work_table_stage_frees_what_it_read_right_after_it(settings):
     stages = modelling.spark_compiled(settings, _spec(data))["stages"]
     names = [s["name"] for s in stages]
     assert names == ["txn_card", "by_currency", "merchant_totals", "profile"]
-    # merchant_totals is the last stage to read txn_card and works its rows out at once, so txn_card goes there
-    assert stages[names.index("merchant_totals")]["release"] == ["txn_card"]
-    assert stages[-1]["release"] == ["merchant_totals"]
+    # merchant_totals reads txn_card and works its rows out at once, but by_currency also reads txn_card and is
+    # worked out only when the output stage runs, so txn_card stays until the output is written
+    assert stages[names.index("merchant_totals")]["release"] == []
+    assert stages[-1]["release"] == ["merchant_totals", "txn_card"]
+
+
+def test_a_cache_is_released_at_a_work_table_stage_when_nothing_later_needs_it(settings):
+    data = _data(settings)
+    _step(data, "txn_signed")["keep"] = "cache"
+    _step(data, "txn_card")["keep"] = "table"
+    stages = modelling.spark_compiled(settings, _spec(data))["stages"]
+    by_name = {s["name"]: s for s in stages}
+    # only txn_card reads txn_signed, and a work table works its rows out at once
+    assert by_name["txn_card"]["release"] == ["txn_signed"]
+    assert stages[-1]["release"] == ["txn_card"]
 
 
 # S4: suggestions ----------------------------------------------------------------------------------------------
@@ -229,6 +241,31 @@ spark.sql("SELECT t.merchant_account, x.card_scheme FROM t JOIN aps.paninfo x ON
     assert any(q["kind"] == "spark_hint" and "broadcast(p)" in q["found"] for q in out["questions"])
 
 
+def test_import_names_the_kept_variable_and_asks_about_variable_counts(settings):
+    script = '''
+big = spark.table("aps.paninfo").cache()
+n = 8
+spark.sql("SELECT pan_id FROM aps.paninfo").repartition(n).createOrReplaceTempView("pans")
+spark.sql("SELECT p.pan_id AS pan, p.card_scheme FROM pans p").createOrReplaceTempView("out")
+'''
+    out = legacy_import.analyse(settings, D, script)
+    speed = [q for q in out["questions"] if q["kind"] == "speed"]
+    assert any("big is kept" in q["question"] for q in speed)  # not "spark"
+    assert any("from a variable" in q["question"] for q in speed)
+
+
+def test_import_broadcast_needs_a_real_join_not_a_column_of_the_same_name(settings):
+    script = '''
+from pyspark.sql.functions import broadcast
+spark.sql("SELECT pan_id FROM aps.paninfo").createOrReplaceTempView("pan")
+small = broadcast(pan)
+spark.sql("SELECT t.pan, t.amount FROM aps.onetimetransaction t JOIN aps.paninfo x ON t.pan_id = x.pan_id").createOrReplaceTempView("out")
+'''
+    out = legacy_import.analyse(settings, D, script)
+    assert all("hints" not in st for st in out["steps"])
+    assert any(q["kind"] == "spark_hint" and "no step joins it" in q["question"] for q in out["questions"])
+
+
 def test_an_imported_model_with_keep_and_hints_compiles_to_stages(settings):
     out = legacy_import.analyse(settings, D, SCRIPT, mapping={"aps.onetimetransaction": "onetimetransaction",
                                                               "aps.paninfo": "paninfo"})
@@ -251,6 +288,7 @@ def spark_ok():
         pytest.skip(f"Spark engine not available: {status['reason']}")
 
 
+@pytest.mark.spark
 @pytest.mark.parametrize("keep", ["cache", "persist", "checkpoint", "table"])
 def test_spark_runs_the_stages_with_the_same_rows_as_one_query(spark_ok, settings, keep):
     data = _staged(_data(settings))
@@ -264,6 +302,7 @@ def test_spark_runs_the_stages_with_the_same_rows_as_one_query(spark_ok, setting
     assert staged["engine_sql"].count("-- stage ") == 3
 
 
+@pytest.mark.spark
 def test_spark_applies_the_broadcast_hint(spark_ok, settings):
     from prism.core.config import load_settings
     from prism.engine.spark_iceberg import get_session
@@ -282,6 +321,7 @@ def test_spark_applies_the_broadcast_hint(spark_ok, settings):
     assert "strategy=broadcast" in plan
 
 
+@pytest.mark.spark
 def test_a_cached_stage_is_read_from_the_cache_by_later_stages(spark_ok, settings, monkeypatch):
     """Stage SQL has no WITH (Spark 4.1 fails when one query reads two DataFrame views built from WITH queries and
     one reads the other), and a cached stage is served from the cache by the stages that read it."""
@@ -320,6 +360,39 @@ def test_without_ctes_keeps_hints_parameters_and_aliases():
     text = ("WITH a AS (SELECT /*+ BROADCAST(p) */ x FROM t JOIN p ON t.k = p.k), "
             "b AS (SELECT * FROM a AS q WHERE x > :v) SELECT * FROM b")
     out = modelling.without_ctes(text)
-    assert "WITH" not in out and "BROADCAST(p)" in out and ":v" in out
+    assert "WITH " not in out and "BROADCAST(p)" in out and ":v" in out
     assert ") AS q" in out and out.rstrip().endswith(") AS b")
     assert modelling.without_ctes("SELECT 1 AS x") == "SELECT 1 AS x"
+
+
+def test_without_ctes_inlines_an_inner_with_first_and_keeps_its_own_names():
+    out = modelling.without_ctes("WITH x AS (SELECT 1 AS a), y AS (WITH x AS (SELECT 2 AS a) SELECT * FROM x) "
+                                 "SELECT * FROM x JOIN y ON x.a = y.a")
+    assert "WITH " not in out
+    inner = out[out.index(") AS x\nJOIN"):]
+    assert "2 AS a" in inner and "1 AS a" not in inner  # y still reads its own x
+
+
+def test_a_random_step_read_twice_in_one_stage_is_refused():
+    with pytest.raises(modelling.ModelError, match="uses a random value and is read twice"):
+        modelling.without_ctes("WITH r AS (SELECT rand() AS v FROM t) SELECT * FROM r AS a JOIN r AS b ON a.v = b.v")
+
+
+def test_a_sql_step_with_its_own_with_compiles_to_a_stage_without_with(settings):
+    data = _data(settings)
+    _step(data, "profile")["sql"] = ("WITH txn_card AS (SELECT * FROM merchant_totals) "
+                                     "SELECT t.*, CAST(:business_date AS DATE) AS etl_business_date FROM txn_card t")
+    stages = modelling.spark_compiled(settings, _spec(data))["stages"]
+    assert all("WITH " not in s["sql"] for s in stages)
+
+
+def test_keep_storage_and_hints_survive_save_and_reload(settings):  # specs-from-the-ui: the form's fields round-trip
+    data = _staged(_data(settings))
+    modelling.save_model(settings, D, data)
+    spec, _ = modelling.load_model(settings, D, MODEL)
+    steps = {st.name: st for st in spec.build.steps}
+    assert steps["txn_card"].keep == "cache" and steps["txn_card"].hints.broadcast == ["pan"]
+    assert steps["txn_card"].hints.repartition.by == ["merchant_account"]
+    assert steps["by_currency"].keep == "persist" and steps["by_currency"].storage == "disk"
+    assert steps["profile"].hints.coalesce == 1
+    assert steps["latest_txn"].keep == "none" and steps["latest_txn"].hints is None

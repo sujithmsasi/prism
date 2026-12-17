@@ -105,7 +105,7 @@ class StepHints(_Model):
     @model_validator(mode="after")
     def _one_spread(self) -> "StepHints":
         if self.repartition is not None and self.coalesce is not None:
-            raise ValueError("pick repartition or coalesce for a step, not both")
+            raise ValueError("pick repartition or coalesce (fewer parts) for a step, not both")
         return self
 
     def empty(self) -> bool:

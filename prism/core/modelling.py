@@ -624,10 +624,11 @@ def spark_compiled(settings: Settings, spec: ModelSpec) -> dict[str, Any]:
 def spark_stages(spec: ModelSpec, compiled: dict[str, str], steps: list[str]) -> list[dict[str, Any]]:
     """The model as stages LUMEN runs one after another (D156), so one big job is not one huge query. Each stage is
     one Spark SQL query over the inputs and the earlier stages (read by name as temporary views), with its steps as
-    common table expressions and its hints written in; then how its rows are kept (none, cache, persist, checkpoint
-    or table) and which earlier kept stages can be let go once its rows are worked out: right after it when it is a
+    nested subqueries and its hints written in; then how its rows are kept (none, cache, persist, checkpoint or
+    table) and which earlier kept stages can be let go once its rows are worked out: right after it when it is a
     checkpoint or table stage (those work their rows out at once), else after the output is written, for the last
-    stage. The last stage is the model's output. Parameters are marked as in the one-query SQL (D155).
+    stage. Stages that are worked out lazily (none, cache, persist) are looked through to the stages that read
+    them, so a kept stage stays until nothing left to run still needs it. The last stage is the model's output. Parameters are marked as in the one-query SQL (D155).
 
     A stage's SQL has no WITH: its steps are nested subqueries. Spark 4.1 fails (INTERNAL_ERROR, an unresolved
     exprId in InlineCTE) when one query reads two DataFrame views built from WITH queries and one reads the other,
@@ -638,18 +639,22 @@ def spark_stages(spec: ModelSpec, compiled: dict[str, str], steps: list[str]) ->
     stage_of = {n: i for i, grp in enumerate(groups) for n in grp}
     direct = [{stage_of[r] for n in grp for r in reads[n] if r in stage_of and stage_of[r] != i}
               for i, grp in enumerate(groups)]
-    needs: list[set[int]] = []  # the earlier stages each stage reads, directly or through others
-    for d in direct:
-        needs.append(d.union(*(needs[x] for x in d)))
     eager = {i for i, grp in enumerate(groups) if by[grp[-1]].kept() in ("checkpoint", "table")}
     release_at: dict[int, list[str]] = {}
     for k, grp in enumerate(groups):
-        readers = [i for i, d in enumerate(direct) if k in d]
-        if not readers or by[grp[-1]].kept() == "none":
+        if by[grp[-1]].kept() == "none":
             continue
-        last = max(readers)  # its rows are worked out at the first eager stage that needs it, else at the output
-        at = next((j for j in sorted(eager) if j >= last and (j == last or last in needs[j])), len(groups) - 1)
-        release_at.setdefault(at, []).append(grp[-1])
+        # A stage that is not checkpoint or table is worked out lazily, when a stage that reads it is, so look
+        # through it to its own readers. A kept stage can go once every stage that ends up reading it has run.
+        todo, seen = [i for i, d in enumerate(direct) if k in d], set()
+        while todo:
+            i = todo.pop()
+            if i not in seen:
+                seen.add(i)
+                if i not in eager:
+                    todo += [j for j, d in enumerate(direct) if i in d]
+        if seen:
+            release_at.setdefault(max(seen), []).append(grp[-1])
     out = []
     for i, grp in enumerate(groups):
         name = grp[-1]
@@ -662,34 +667,57 @@ def spark_stages(spec: ModelSpec, compiled: dict[str, str], steps: list[str]) ->
     return out
 
 
+RANDOM_FUNCTIONS = {"rand", "random", "randn", "uuid", "shuffle", "monotonically_increasing_id"}
+
+
 def without_ctes(text: str) -> str:
-    """Spark SQL with every WITH written out as nested subqueries, each read of a step replaced by its query under
-    the same name. Spark inlines such steps the same way when it plans a WITH query, so the rows do not change."""
+    """Spark SQL with every WITH written out as nested subqueries, innermost first, each read of a step replaced by
+    its query under the same name. Spark inlines such steps the same way when it plans a WITH query, so the rows do
+    not change. A step that uses a random value and is read twice would be worked out twice with different values,
+    so it is refused: keeping it (cache) makes it its own stage."""
     import sqlglot
     from sqlglot import exp
 
-    def inline(node: exp.Expression) -> exp.Expression:
-        with_ = node.args.get("with_")
-        if not isinstance(with_, exp.With):
-            return node
+    def random(body: exp.Expression) -> bool:
+        return any(isinstance(n, (exp.Rand, exp.Randn, exp.Uuid)) or (
+            isinstance(n, exp.Anonymous) and str(n.this).lower() in RANDOM_FUNCTIONS) for n in body.walk())
+
+    def inline(query: exp.Expression) -> exp.Expression:
+        with_ = query.args["with_"]
         defs: dict[str, exp.Expression] = {}
+        uses: dict[str, int] = {}
 
         def swap(n: exp.Expression) -> exp.Expression:
             if isinstance(n, exp.Table) and not n.db and n.name in defs:
+                uses[n.name] = uses.get(n.name, 0) + 1
                 return exp.Subquery(this=defs[n.name].copy(),
                                     alias=exp.TableAlias(this=exp.to_identifier(n.alias_or_name)))
             return n
 
         for cte in with_.expressions:
             defs[cte.alias] = cte.this.copy().transform(swap)
-        node = node.copy()
-        node.set("with_", None)
-        return node.transform(swap)
+        query = query.copy()
+        query.set("with_", None)
+        query = query.transform(swap)
+        twice = [name for name, n in uses.items() if n > 1 and random(defs[name])]
+        if twice:
+            raise ModelError(f"step {twice[0]} uses a random value and is read twice. "
+                             "Set Keep rows to cache on it, so both reads get the same rows.")
+        return query
 
     tree = sqlglot.parse_one(text, read="spark")
-    if not any(isinstance(n.args.get("with_"), exp.With) for n in tree.walk()):
+    if tree.find(exp.With) is None:
         return text
-    return tree.transform(inline).sql(dialect="spark", pretty=True)
+    while True:  # innermost WITH first, so an inner name never meets an outer step of the same name
+        withs = [w for w in tree.find_all(exp.With) if not any(x is not w for x in w.parent.find_all(exp.With))]
+        if not withs:
+            return tree.sql(dialect="spark", pretty=True)
+        target = withs[0].parent
+        new = inline(target)
+        if target is tree:
+            tree = new
+        else:
+            target.replace(new)
 
 
 def with_hints(spec: ModelSpec, text: str, steps: list[str]) -> str:

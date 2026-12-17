@@ -27,6 +27,7 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -1347,6 +1348,7 @@ class SparkIcebergEngine(TableSchemas):
             df.createOrReplaceTempView(alias)
         kept: dict[str, tuple[str, Any]] = {}
         tables: list[str] = []
+        run = uuid.uuid4().hex[:8]  # two runs of one model never share a work table
         try:
             out = None
             for i, stage in enumerate(stages):
@@ -1360,7 +1362,7 @@ class SparkIcebergEngine(TableSchemas):
                     df = df.localCheckpoint()
                 elif keep == "table":
                     self.spark.sql(f"CREATE NAMESPACE IF NOT EXISTS {self.cat}.work")
-                    ident = f"{self.cat}.work.{work}__{stage['name']}"
+                    ident = f"{self.cat}.work.{work}__{stage['name']}__{run}"
                     df.writeTo(ident).using("iceberg").createOrReplace()
                     tables.append(ident)
                     df = self.spark.table(ident)
@@ -1370,7 +1372,7 @@ class SparkIcebergEngine(TableSchemas):
                 if i == len(stages) - 1:
                     out = df.toArrow()
                 for name in stage.get("release", []):
-                    self._release(*kept[name], ident=f"{self.cat}.work.{work}__{name}")
+                    self._release(*kept[name], ident=f"{self.cat}.work.{work}__{name}__{run}")
             return out
         finally:
             for name, (keep, df) in kept.items():
@@ -1385,7 +1387,7 @@ class SparkIcebergEngine(TableSchemas):
     def _release(self, keep: str, df, ident: str) -> None:
         if keep in ("cache", "persist", "checkpoint"):
             df.unpersist()
-            log(f"Let go of {ident.rsplit('__', 1)[-1]} ({keep})")
+            log(f"Let go of {ident.split('__')[1]} ({keep})")
         elif keep == "table":
             log(f"Work table {ident} is no longer read; it is dropped after the run")
 
