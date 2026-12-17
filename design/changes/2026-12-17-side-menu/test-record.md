@@ -1,7 +1,7 @@
-# Test record: side menu works on laptop and phone; footer text is cut off
+# Test record: side menu works on laptop and phone
 
 - Spec: `./spec.md`
-- Commit: c29c53d on `feature/prism-side-menu` (tree clean)
+- Commit: c29c53d on `feature/prism-side-menu` (tree clean); fixes re-checked on fface85 (see "After the review fixes")
 - Where: Linux, Python 3.13.18, Node 22.23.5; local engine (`local_iceberg`); Chromium through Playwright
 - Recorded by: verifier agent, 2026-12-17
 
@@ -9,14 +9,22 @@ Status per line: PASS (seen, with evidence), FAIL (seen failing, with evidence) 
 the reason). A line nobody saw run is NOT OBSERVED, never PASS.
 
 ## make verify
-The verifier did not re-run `make verify`. The session that started the verifier ran it on this same commit, and no
-files changed since then. It reported:
+Run on fface85 (after the review fixes):
 ```
-RESULT: PASS
-(3 not observed: Spark tests skipped, gitleaks missing, no .scrub-patterns)
+PRISM verify summary: commit fface85, Linux 6.18.44-fc-v2771, Python 3.13.18, Node v22.23.5
+PASS          python tests                       1249 passed, 40 skipped [147s]
+NOT OBSERVED  skipped python tests               40 skipped: 26 x Spark engine not available: PySpark is not installed; 6 x could not import 'anthropic'; 4 x cfn-lint is not installed; 3 x could not import 'boto3'; 1 x could not import 'grpc'
+PASS          web build (type check + bundle)     [12s]
+PASS          web tests                          345 passed [18s]
+PASS          line endings
+NOT OBSERVED  scrub: secrets                     gitleaks is not installed
+NOT OBSERVED  scrub: personal patterns           no .scrub-patterns file (or only blank lines)
+PASS          scrub: home-folder paths
+PASS          scrub: files that must not travel
+PASS          scrub: notebooks with outputs
+PASS          scrub: licence and copyright
+RESULT: PASS (3 not observed)
 ```
-The verifier did not see the full summary block, so it is not pasted here. Paste it from that run before the pull
-request.
 
 ## How the app ran
 - `cd web && npm run build` (vite, built in 3.07 s; only the usual "chunk larger than 500 kB" warning).
@@ -74,3 +82,15 @@ scrolled to the bottom).
   with a domain that has more than 8 objects in one system (Vitest covers it now).
 - A9 compared with the layout A wireframe picture, and whether the menu "reads clearly" -> product owner, from the
   screenshots before merge.
+
+## After the review fixes (fface85)
+- **Hide on the open page's system** (found in review: the button did nothing for it). A Vitest case failed first
+  (commit "Test: Hide does nothing ..."), then passed after the fix. In the app, on the onetimetransaction page,
+  Hide on aps left 0 object lists.
+- **Footer** now reads "Local · Synthetic data" (text 124 px wide in a 124 px box: no cut), engine in its tooltip
+  (01, 05 retaken).
+- **Menu height** at 1440x900 with aps open: needs 945 px for 731 px shown (was 993). It still scrolls; Lineage and
+  the All domains group are reached by scrolling (07 retaken).
+- Screenshots 01, 05 and 07 were retaken on fface85 with the rebuilt web app; 02, 03, 04 and 06 are from c29c53d
+  (those parts did not change).
+
