@@ -260,11 +260,14 @@ def save_draft(settings: Settings, draft_id: str, spec_data: dict[str, Any],
 
 
 def approve_draft(settings: Settings, draft_id: str, published: ObjectSpec | None, *,
-                  confirm_breaking: bool = False) -> dict[str, Any]:
+                  confirm_breaking: bool = False, before: Any = None) -> dict[str, Any]:
+    """`before(draft)` runs under the lock once the draft is known to be open; it may refuse (raise) or return
+    fields to keep on the approved draft."""
     with _lock:
         draft = get_draft(settings, draft_id)
         if draft["status"] != DRAFT:
             raise LifecycleError(f"only a draft can be approved; this one is {draft['status']}")
+        extra = before(draft) if before else None
         check = _validate(draft["spec"], published)
         if not check["valid"]:
             raise LifecycleError("fix the validation errors before approving")
@@ -273,7 +276,8 @@ def approve_draft(settings: Settings, draft_id: str, published: ObjectSpec | Non
             raise LifecycleError("nothing changed compared with the published spec")
         if change["kind"] == "breaking" and not confirm_breaking:
             raise LifecycleError("this is a breaking change: confirm it to approve")
-        draft.update(status=APPROVED, approved_by=approver_name(), approved_at=_now(), change=check["change"])
+        draft.update(status=APPROVED, approved_by=approver_name(), approved_at=_now(), change=check["change"],
+                     **(extra or {}))
         return _write(settings, draft)
 
 

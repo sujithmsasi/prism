@@ -10,6 +10,7 @@ from prism.core import change_requests as cr
 from prism.core import request_delivery, request_fixes
 
 D = "finance_accounting"
+TICKED = ["key", "load", "sensitive", "scope", "rules"]  # every check list item id (D153)
 
 
 def _to_verify(settings):
@@ -128,7 +129,7 @@ def test_fix_plan_changes_nothing_until_an_option_is_picked(settings):
     assert req["stage"] == "verify" and req.get("card_check") is None
     assert len(req["timeline"]) == len(before["timeline"])
     with pytest.raises(cr.RequestError, match="Press Fix with agent again"):
-        cr.apply_fix(settings, D, req["id"], line, "nope", "steward")
+        cr.apply_fix(settings, D, req["id"], line, "nope", "steward", checked=TICKED)
 
 
 def test_marking_reference_columns_changes_the_check_and_runs_verify_again(settings):
@@ -137,7 +138,7 @@ def test_marking_reference_columns_changes_the_check_and_runs_verify_again(setti
     _set_result(settings, req["id"], line, status="failed", how="test", check="no_card_numbers",
                 text="The full card number never appears", card_hits={"risk_profile_reference": 11})
     cr.fix_plan(settings, D, req["id"], line, "steward")
-    req = cr.apply_fix(settings, D, req["id"], line, "not_card_columns", "steward")
+    req = cr.apply_fix(settings, D, req["id"], line, "not_card_columns", "steward", checked=TICKED)
     assert req["stage"] == "verify" and "fixes" not in req
     assert req["card_check"]["not_card_columns"] == ["risk_profile_reference"] and req["card_check"]["by"] == "steward"
     assert any(e.get("event") == "fixed_check" for e in req["timeline"])
@@ -153,7 +154,7 @@ def test_own_check_gives_the_line_the_personal_column_test(settings):
                 text="no full card number or personal column appears unmasked",
                 card_hits={"risk_profile_reference": 11})
     cr.fix_plan(settings, D, req["id"], line, "steward")
-    req = cr.apply_fix(settings, D, req["id"], line, "own_check", "steward")
+    req = cr.apply_fix(settings, D, req["id"], line, "own_check", "steward", checked=TICKED)
     r = next(x for x in req["verify"]["results"] if x["id"] == line)
     assert r["how"] == "test" and r["check"] == "no_unmasked_personal_columns" and r["status"] == "passed"
 
@@ -190,13 +191,13 @@ def test_model_fixes_wait_in_a_queue_and_go_to_build_as_one_rebuild(settings, mo
     option = req["fixes"][line]["options"][0]
     assert option["kind"] == "model" and option["recommended"] and "card_token" in option["title"]
     assert req["fixes"][line]["findings"] == ["card_token is missing"]
-    req = cr.apply_fix(settings, D, req["id"], line, option["id"], "steward")
+    req = cr.apply_fix(settings, D, req["id"], line, option["id"], "steward", checked=TICKED)
     assert req["stage"] == "verify" and req["queued_fixes"][line]["note"].startswith("Add column card_token")
     assert next(r for r in req["verify"]["results"] if r["id"] == other)["status"] == "failed"  # still shown
     req = cr.fix_plan(settings, D, req["id"], other, "steward")
     with pytest.raises(cr.RequestError, match="Your words"):
-        cr.apply_fix(settings, D, req["id"], other, "own", "steward", text=" ")
-    req = cr.apply_fix(settings, D, req["id"], other, "own", "steward", text="Keep refunds negative.")
+        cr.apply_fix(settings, D, req["id"], other, "own", "steward", checked=TICKED, text=" ")
+    req = cr.apply_fix(settings, D, req["id"], other, "own", "steward", checked=TICKED, text="Keep refunds negative.")
     assert set(req["queued_fixes"]) == {line, other}
     req = cr.unqueue_fix(settings, D, req["id"], other, "steward")
     assert set(req["queued_fixes"]) == {line}
@@ -217,8 +218,8 @@ def test_without_the_ai_model_fixes_are_blocked_and_a_check_fix_is_suggested(set
     assert {o["id"] for o in blocked} == {"rebuild", "own"}
     assert "The AI is not working" in blocked[0]["blocked"]
     with pytest.raises(cr.RequestError, match="The AI is not working"):
-        cr.apply_fix(settings, D, req["id"], line, "rebuild", "steward")
-    req = cr.apply_fix(settings, D, req["id"], line, "drop_example_columns", "steward")
+        cr.apply_fix(settings, D, req["id"], line, "rebuild", "steward", checked=TICKED)
+    req = cr.apply_fix(settings, D, req["id"], line, "drop_example_columns", "steward", checked=TICKED)
     assert next(r for r in req["verify"]["results"] if r["id"] == line)["status"] == "passed"
 
 
@@ -272,7 +273,7 @@ def test_fix_routes(settings):
     base = f"/api/domains/{D}/requests/{req['id']}/checks/{line}"
     r = client.post(f"{base}/fix-plan")
     assert r.status_code == 200 and r.json()["fixes"][line]["options"]
-    r = client.post(f"{base}/fix", json={"option": "not_card_columns", "text": None})
+    r = client.post(f"{base}/fix", json={"option": "not_card_columns", "text": None, "checked": TICKED})
     assert r.status_code == 200 and r.json()["card_check"]["not_card_columns"] == ["risk_profile_reference"]
     assert client.post(f"{base}/fix", json={"option": "not_card_columns"}).status_code == 409
 
@@ -285,7 +286,7 @@ def test_undo_puts_the_plans_check_back(settings):
     _set_result(settings, req["id"], line, status="failed", how="test", check="no_card_numbers",
                 text="no personal column appears unmasked", card_hits={"risk_profile_reference": 11})
     cr.fix_plan(settings, D, req["id"], line, "steward")
-    cr.apply_fix(settings, D, req["id"], line, "own_check", "steward")
+    cr.apply_fix(settings, D, req["id"], line, "own_check", "steward", checked=TICKED)
     req = cr.manual_check(settings, D, req["id"], line, "steward")
     assert next(x for x in req["verify"]["results"] if x["id"] == line)["check"] == plan_check
 
@@ -321,7 +322,7 @@ def test_a_broken_example_offers_to_remove_it_not_to_change_the_model(settings):
     assert plan["options"][0]["id"] == "remove_example" and plan["options"][0]["kind"] == "check"
     assert "not in the model" in plan["problem"]
     assert not any(o["id"] == "rebuild" for o in plan["options"])
-    req = cr.apply_fix(settings, D, req["id"], line, "remove_example", "steward")
+    req = cr.apply_fix(settings, D, req["id"], line, "remove_example", "steward", checked=TICKED)
     assert next(x for x in req["verify"]["results"] if x["id"] == line)["status"] == "not_observed"
 
 
