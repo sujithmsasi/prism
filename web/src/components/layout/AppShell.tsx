@@ -108,6 +108,7 @@ function NavItem({
   pill,
   trailing,
   tip,
+  dense,
 }: {
   href?: string;
   icon: ReactNode;
@@ -119,9 +120,12 @@ function NavItem({
   trailing?: ReactNode;
   /** One sentence on what the page is for, shown on hover and keyboard focus (D132). */
   tip?: ReactNode;
+  /** Shorter rows for items under a parent: objects of a source system, model layers (D157). */
+  dense?: boolean;
 }) {
   const cls = cn(
-    "group flex items-center gap-2.5 rounded-md px-2 py-1.5 text-sm transition-colors [&_svg]:size-4 [&_svg]:shrink-0",
+    "group flex items-center gap-2.5 rounded-md px-2 text-sm transition-colors [&_svg]:size-4 [&_svg]:shrink-0",
+    dense ? "py-1" : "py-1.5",
     depth > 0 && "pl-7",
     active
       ? "bg-accent font-medium text-foreground shadow-[inset_2px_0_0_var(--primary)]"
@@ -185,22 +189,22 @@ export function visibleObjects(objects: SidebarObject[], current: string | null)
   return open ? [...first.slice(0, OBJECTS_SHOWN - 1), open] : first;
 }
 
-/** Base, Master, Mart and Import under Models (D132), shown while a Models page is open. */
+/** Base, Master, Mart and Import under Models (D132), always shown under Models (D157). */
 function ModelLayerItems({ domain, route, counts }: { domain: string; route: Route; counts?: { base: number; master: number; mart: number } }) {
   const layer = route.page === "models" ? route.layer : route.page === "model" ? route.layer : null;
   const count = (n?: number) => (n != null ? <span className="text-xs tabular-nums text-muted-foreground">{n}</span> : undefined);
   return (
     <div className="space-y-0.5" aria-label="Model layers">
-      <NavItem depth={1} icon={<Database />} href={href.models(domain, "base")} active={route.page === "models" && layer === "base"} tip={NAV_TIPS.base} trailing={count(counts?.base)}>
+      <NavItem dense depth={1} icon={<Database />} href={href.models(domain, "base")} active={route.page === "models" && layer === "base"} tip={NAV_TIPS.base} trailing={count(counts?.base)}>
         Base
       </NavItem>
-      <NavItem depth={1} icon={<Star />} href={href.models(domain, "master")} active={route.page === "models" && layer === "master"} tip={NAV_TIPS.master} trailing={count(counts?.master)}>
+      <NavItem dense depth={1} icon={<Star />} href={href.models(domain, "master")} active={route.page === "models" && layer === "master"} tip={NAV_TIPS.master} trailing={count(counts?.master)}>
         Master
       </NavItem>
-      <NavItem depth={1} icon={<BarChart3 />} href={href.models(domain, "mart")} active={route.page === "models" && layer === "mart"} tip={NAV_TIPS.mart} trailing={count(counts?.mart)}>
+      <NavItem dense depth={1} icon={<BarChart3 />} href={href.models(domain, "mart")} active={route.page === "models" && layer === "mart"} tip={NAV_TIPS.mart} trailing={count(counts?.mart)}>
         Mart
       </NavItem>
-      <NavItem depth={1} icon={<FileInput />} href={href.modelImport(domain)} active={route.page === "model-import"} tip={NAV_TIPS.importJob}>
+      <NavItem dense depth={1} icon={<FileInput />} href={href.modelImport(domain)} active={route.page === "model-import"} tip={NAV_TIPS.importJob}>
         Import existing job
       </NavItem>
     </div>
@@ -246,11 +250,11 @@ export function DomainSwitcher({ current }: { current: string | null }) {
           </DropdownMenuItem>
         ))}
         <DropdownMenuSeparator />
-        <DropdownMenuItem onSelect={() => (window.location.hash = href.home())}>
+        <DropdownMenuItem title={NAV_TIPS.home} onSelect={() => (window.location.hash = href.home())}>
           <LayoutGrid />
           All domains
         </DropdownMenuItem>
-        <DropdownMenuItem onSelect={() => (window.location.hash = href.newDomain())}>
+        <DropdownMenuItem title={NAV_TIPS.newDomain} onSelect={() => (window.location.hash = href.newDomain())}>
           <Plus />
           New domain
         </DropdownMenuItem>
@@ -353,6 +357,7 @@ function SystemTree({
           {shown.map((o) => (
             <li key={o.name}>
               <NavItem
+                dense
                 href={href.object(domain, o.name)}
                 icon={<span aria-hidden><HealthDot health={o.health} className="size-1.5" /></span>}
                 active={active && activeObject === o.name}
@@ -364,7 +369,7 @@ function SystemTree({
           ))}
           {objects.length > shown.length && (
             <li>
-              <NavItem href={href.system(domain, system.name)} icon={<span className="size-1.5" />} tip={NAV_TIPS.seeAll(system.name)}>
+              <NavItem dense href={href.system(domain, system.name)} icon={<span className="size-1.5" />} tip={NAV_TIPS.seeAll(system.name)}>
                 <span className="text-primary">See all {objects.length} objects</span>
               </NavItem>
             </li>
@@ -386,12 +391,17 @@ function Sidebar({ route, activeSystem, onNavigate }: { route: Route; activeSyst
   const domain = routeDomain(route) ?? domains.data?.[0]?.domain ?? null;
   const side = useSidebar(domain);
   const [opened, setOpened] = usePersisted<string[]>(OPEN_SYSTEMS_KEY, []);
+  // The open page's system opens by itself; a person who closes it keeps it closed on this page.
+  const [closed, setClosed] = useState<string[]>([]);
   const activeObject = route.page === "object" || route.page === "edit" ? route.object : null;
-  const isOpen = (name: string) => name === activeSystem || opened.includes(`${domain}/${name}`);
+  const keyOf = (name: string) => `${domain}/${name}`;
+  const isOpen = (name: string) =>
+    opened.includes(keyOf(name)) || (name === activeSystem && !closed.includes(keyOf(name)));
   const toggle = (name: string) => {
-    const key = `${domain}/${name}`;
-    // Closing the system of the open page only collapses it until the next page; that is fine.
-    setOpened((prev) => (isOpen(name) ? prev.filter((k) => k !== key) : [...prev.filter((k) => k !== key), key]));
+    const key = keyOf(name);
+    const open = isOpen(name);
+    setOpened((prev) => (open ? prev.filter((k) => k !== key) : [...prev.filter((k) => k !== key), key]));
+    setClosed((prev) => (open ? [...prev.filter((k) => k !== key), key] : prev.filter((k) => k !== key)));
   };
   const count = (n?: number) => (n ? <span className="text-xs tabular-nums text-muted-foreground">{n}</span> : undefined);
   const forDomain = (to: (d: string) => string) => (domain ? to(domain) : undefined);
@@ -403,7 +413,7 @@ function Sidebar({ route, activeSystem, onNavigate }: { route: Route; activeSyst
       <div className="border-b border-sidebar-border p-3">
         <DomainSwitcher current={domain} />
       </div>
-      <nav className="flex flex-1 flex-col gap-5 overflow-y-auto px-3 py-4" aria-label="Catalog">
+      <nav className="flex flex-1 flex-col gap-4 overflow-y-auto px-3 py-3" aria-label="Catalog">
         {domain && (
           <div className="space-y-0.5">
             <NavItem href={href.domain(domain)} icon={<FolderTree />} active={route.page === "domain"} tip={NAV_TIPS.overview}>
@@ -495,10 +505,10 @@ function Sidebar({ route, activeSystem, onNavigate }: { route: Route; activeSyst
       </nav>
       <div
         className="flex items-center gap-2 border-t border-sidebar-border px-5 py-2.5 text-xs text-muted-foreground"
-        title={health.data ? `Engine: ${health.data.engine}` : undefined}
+        title={health.data ? `Local environment, engine ${health.data.engine}, synthetic data only` : undefined}
       >
         <span className={cn("size-2 shrink-0 rounded-full", health.data ? "bg-success" : health.isError ? "bg-danger" : "bg-muted-foreground")} />
-        <span className="min-w-0 truncate">Local · {health.data?.engine ?? "connecting…"} · Synthetic data</span>
+        <span className="min-w-0 truncate">{health.data || health.isError ? "Local · Synthetic data" : "Connecting…"}</span>
       </div>
     </div>
   );
