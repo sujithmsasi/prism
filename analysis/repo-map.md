@@ -109,6 +109,8 @@ Core (`prism/core/`):
 - AI use (D145): `ai_log` (AI action log: tokens, cache, cost, latency, what became of each answer, per request),
   `grounding` (names in agent SQL, worked examples and checks against the real schema), `context_budget`
   (compact inputs, trimmed rows, catalog in focus). `llm` marks the fixed prompt for the provider's cache.
+- Sensitive data (D153): `sensitive_data` (labels from the scheme in config, masks or hides values before any AI
+  call; `llm` runs its last line on every call and the AI action log records what it masked, never a value).
 - Platform: `settings_store`, `aws_profiles`, `auth`, `app_log`, `secret_store` (connection secrets encrypted at
   rest, key outside the repo, D111), `web_bundle` (serve warns when web/dist is older than web/src, D139).
 
