@@ -1317,6 +1317,16 @@ class SparkIcebergEngine(TableSchemas):
         None before Spark has loaded it."""
         return self.table_frame("datalake", spec.table_name)
 
+    def with_null_columns(self, df, columns: dict[str, pa.DataType], order: list[str]):
+        """`df` with each of `columns` added as a typed blank column (D158), then `order` first and the rest after:
+        a spec column that the Spark table does not have yet reads blank, as Iceberg reads an added column."""
+        from pyspark.sql import functions as F
+
+        for name, t in columns.items():
+            df = df.withColumn(name, F.lit(None).cast(spark_sql_type(t)))
+        first = [c for c in order if c in df.columns]
+        return df.select(*first, *[c for c in df.columns if c not in first])
+
     def filter_frame(self, df, sql: str, params: dict[str, Any] | None = None):
         """A model input's filter (D128): `sql` selects from `__flt`, which is the input; parameters are bound by
         Spark as named arguments. Returns a DataFrame (lazy, like the input)."""

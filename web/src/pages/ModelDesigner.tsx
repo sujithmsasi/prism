@@ -32,7 +32,7 @@ import { useEngines, useLlmStatus, useModel, useModelData, useModelInputs, useMo
 import { href } from "@/router";
 import { MODEL_STATUS } from "./ModelsPage";
 import { EngineBadge } from "./ObjectPage";
-import { addInput, emptySpec, leftColumns, parseKey, removeInput, toSql } from "./modelEdit";
+import { addInput, emptySpec, leftColumns, parseKey, removeInput, toSql, warningTitle } from "./modelEdit";
 import { LoadForm, ParamsEditor, StepsBuilder } from "./ModelSteps";
 
 const TAB_OF: Record<ModelSpec["build"]["mode"], string> = { mapping: "visual", sql: "sql", steps: "steps" };
@@ -956,7 +956,7 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
                 <Summary label="Input rows" value={(preview.inputs ?? []).map((i) => i.rows).join(" + ")} />
                 <Summary label="Output rows" value={preview.row_count} />
                 <Summary label="Tests passed" value={`${tests.length - failing - warned} of ${tests.length}`} tone={failing ? "bad" : warned ? "warn" : "good"} />
-                <Summary label="Join warnings" value={preview.warnings?.length ?? 0} tone={preview.warnings?.length ? "warn" : "good"} />
+                <Summary label="Warnings" value={preview.warnings?.length ?? 0} tone={preview.warnings?.length ? "warn" : "good"} />
               </div>
               <div className="flex flex-wrap items-center gap-2 text-xs">
                 {preview.inputs?.map((i) => (
@@ -970,7 +970,7 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
                 </span>
               </div>
               {preview.warnings?.map((w) => (
-                <Callout key={w.kind + w.input} tone="warn" icon={<AlertTriangle />} title={w.kind === "fan_out" ? "Join multiplies rows" : "Unmatched rows"}>
+                <Callout key={w.kind + w.input} tone="warn" icon={<AlertTriangle />} title={warningTitle(w.kind)}>
                   {w.message}
                 </Callout>
               ))}

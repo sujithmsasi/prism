@@ -117,7 +117,10 @@ describe("models pages", () => {
         inputs: [{ alias: "gjl", ref: "gl_journal_line", kind: "object", rows: 2, source: "synthetic", columns: ["journal_id"] }],
         columns: [{ name: "journal_id", type: "int32" }], rows: [{ journal_id: 1 }, { journal_id: 2 }],
         target_columns: [{ name: "journal_id", type: "int", description: "Journal entry id" }],
-        warnings: [{ kind: "unmatched", input: "ga", message: "1 of 2 rows find no match in ga." }],
+        warnings: [
+          { kind: "missing_columns", input: "ga", columns: ["region"], message: "The datalake for gl_account does not have region yet, so it is blank in this run. No file with this column has been loaded yet. Load one to fill it." },
+          { kind: "unmatched", input: "ga", message: "1 of 2 rows find no match in ga." },
+        ],
         tests: [{ name: "key_unique", kind: "generated", status: "passed", failed_rows: 0, message: "key is unique", samples: [] }],
       },
       "GET /api/model-skills": [],
@@ -141,6 +144,9 @@ describe("models pages", () => {
     expect(JSON.parse(String(suggestCall?.[1]?.body)).inputs.map((i: { ref: string }) => i.ref)).toEqual(["gl_journal_line", "gl_account"]);
     fireEvent.click(next()); // Verify runs the preview by itself
     expect(await screen.findByText("1 of 2 rows find no match in ga.")).toBeTruthy();
+    expect(screen.getByText("Unmatched rows")).toBeTruthy();
+    expect(screen.getByText("Columns not loaded yet")).toBeTruthy(); // a spec column the datalake has not loaded (D158)
+    expect(screen.getByText(/gl_account does not have region yet/)).toBeTruthy();
     expect(screen.getByText("key is unique")).toBeTruthy();
     expect(screen.getByText("1 of 1")).toBeTruthy();
     await waitFor(() => expect(screen.getByLabelText("Key columns")).toHaveProperty("value", "journal_id, account_name"));
