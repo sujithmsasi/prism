@@ -951,8 +951,9 @@ export function AiDraftPanel({ info, ticks }: { info: AiDraftInfo; ticks?: Retur
           )}
         </div>
       )}
+      {info.rationale.length > 0 && info.confidence && <div className="mt-2 text-xs font-medium">What the AI says about its draft</div>}
       {info.rationale.length > 0 && (
-        <ul className="mt-2 list-disc space-y-0.5 pl-5" aria-label="AI rationale">
+        <ul className={cn("list-disc space-y-0.5 pl-5", info.confidence ? "mt-0.5" : "mt-2")} aria-label="AI rationale">
           {info.rationale.map((r, i) => (
             <li key={i}>{r}</li>
           ))}

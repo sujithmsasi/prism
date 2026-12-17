@@ -1148,7 +1148,9 @@ function FixDialog({ req, plan, run, busy, onClose }: { req: ChangeRequest; plan
         </div>
         <div className="flex items-center justify-end gap-2 border-t px-5 py-3">
           <span className="mr-auto text-xs text-muted-foreground">
-            {chosen?.kind === "model"
+            {chosen && !chosen.blocked && !ticks.allTicked
+              ? "First tick each item under Check these things, below the choices."
+              : chosen?.kind === "model"
               ? "This waits in the queue. Send queued changes to Build runs all queued fixes in one build."
               : "Verify runs again right away."}
           </span>

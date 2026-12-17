@@ -876,7 +876,7 @@ describe("RequestPage", () => {
     expect((screen.getByRole("button", { name: /Add to queue/ }) as HTMLButtonElement).disabled).toBe(true);
     fireEvent.change(screen.getByLabelText("Your words for A1"), { target: { value: "Mask it" } });
     fireEvent.click(screen.getByRole("radio", { name: "Hide these values in the model" }));
-    expect(dialog.textContent).toContain("This waits in the queue");
+    expect(dialog.textContent).toContain("First tick each item under Check these things");
     expect(dialog.textContent).toContain("Medium confidence");
     expect(dialog.textContent).toContain("PRISM found the exact columns.");
     // the option's check list: nothing goes until every item is ticked (D153)
@@ -886,6 +886,7 @@ describe("RequestPage", () => {
     expect(add.disabled).toBe(true);
     fireEvent.click(screen.getByRole("checkbox", { name: "Personal or card columns" }));
     expect(add.disabled).toBe(false);
+    expect(dialog.textContent).toContain("This waits in the queue");
     fireEvent.click(add);
     await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u).endsWith("/checks/A1/fix"))).toBe(true));
     const post = fetchMock.mock.calls.find(([u]) => String(u).endsWith("/checks/A1/fix"));

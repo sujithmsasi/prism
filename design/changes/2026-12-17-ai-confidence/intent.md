@@ -17,8 +17,8 @@ must look closely. Before accepting, the person ticks a short list (key columns,
 columns, rules still to confirm), and core refuses an accept without the ticks.
 
 ## Result checked on one real case
-The two-file demo sample drafted with AI shows "Medium confidence: only 15 sample rows were checked", and Approve
-stays off until the key, load pattern and personal columns items are ticked.
+The two-file demo sample drafted with AI shows its level with the reasons, and Approve stays off until the key,
+load pattern, personal columns and rules items are ticked.
 
 ## Constraints
 - decisions-log, tests-and-verify, thin-front-ends (all logic in `prism/core`), plain-language, company-free.
