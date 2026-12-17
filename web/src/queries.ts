@@ -32,6 +32,9 @@ export const useRuns = (d: string, o: string) => useQuery({ queryKey: k.runs(d, 
 export const useSchemaEvents = (d: string, o: string) =>
   useQuery({ queryKey: k.events(d, o), queryFn: () => api.schemaEvents(d, o) });
 export const useSamples = () => useQuery({ queryKey: k.samples, queryFn: api.samples, staleTime: Infinity });
+export const useSensitiveScheme = () =>
+  // The shared client is passed in, so the spec editor also works where no provider wraps it (tests).
+  useQuery({ queryKey: ["sensitive-data"], queryFn: api.sensitiveData, staleTime: 5 * 60_000 }, queryClient);
 export const useRunOptions = (d: string, o: string) =>
   useQuery({ queryKey: ["object", d, o, "run-options"], queryFn: () => api.runOptions(d, o) });
 export const useData = (d: string, o: string, layer: string, engine = "local") =>

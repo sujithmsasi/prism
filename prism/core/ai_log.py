@@ -10,7 +10,9 @@ record what happened to the answer:
 - an **outcome** line from a person's action on a request stage: `accepted` or `sent back`. It applies to every
   call of that request and stage made before it and not yet settled.
 
-No prompt or reply text is kept, so sample rows and request text never reach this file. A result's reason has
+No prompt or reply text is kept, so sample rows and request text never reach this file. Each call line also
+says what the sensitive-data guard did (D154): the column names it masked or hid, and how many values its last
+line replaced; never a value. A result's reason has
 quoted text and long numbers taken out first (`without_values`), because check and engine messages can quote the
 value that failed. Lines go to `<log dir>/ai-calls.jsonl` (the app log's folder, gitignored; past 4 MB it moves
 to `ai-calls.1.jsonl`) and to a ring in memory for the screens.
@@ -157,16 +159,21 @@ def _write(log_dir: Path | None, entry: dict[str, Any]) -> None:
 
 def record_call(log_dir: Path | None, *, provider: str, model: str, started: float, usage: dict[str, int] | None,
                 status: str, error: str | None = None, stop_reason: str | None = None,
-                prices: dict[str, Any] | None = None) -> str:
-    """Write one call line and remember it as the last call of this scope. Returns its id."""
+                prices: dict[str, Any] | None = None, guard: dict[str, Any] | None = None) -> str:
+    """Write one call line and remember it as the last call of this scope. Returns its id. `guard` is what the
+    sensitive-data guard did (D154): column names masked or hidden and how many values it replaced, no values."""
     usage = usage or {}
+    guard = guard or {}
     entry = {"kind": "call", "id": uuid.uuid4().hex[:12], "time": _now(), **current_scope(),
              "provider": provider, "model": model, "status": status, "error": error, "stop_reason": stop_reason,
              "latency_ms": int((time.monotonic() - started) * 1000),
              "input_tokens": usage.get("input_tokens", 0), "output_tokens": usage.get("output_tokens", 0),
              "cache_read_tokens": usage.get("cache_read_tokens", 0),
              "cache_write_tokens": usage.get("cache_write_tokens", 0),
-             "cost_usd": estimate_cost(model, usage, prices) if status == "ok" else None}
+             "cost_usd": estimate_cost(model, usage, prices) if status == "ok" else None,
+             "masked_columns": list(guard.get("masked_columns") or []),
+             "hidden_columns": list(guard.get("hidden_columns") or []),
+             "replaced_values": int(guard.get("replaced_values") or 0)}
     _write(log_dir, entry)
     _last_call.set({"id": entry["id"], "dir": log_dir, "ok": status == "ok", "settled": False})
     return entry["id"]
@@ -286,7 +293,9 @@ def totals(items: list[dict[str, Any]]) -> dict[str, Any]:
             "retried": sum(1 for c in items if c.get("result") == "retried"),
             "dropped": sum(1 for c in items if c.get("result") == "dropped"),
             "accepted": sum(1 for c in items if c.get("outcome") == "accepted"),
-            "sent_back": sum(1 for c in items if c.get("outcome") == "sent back")}
+            "sent_back": sum(1 for c in items if c.get("outcome") == "sent back"),
+            "guarded": sum(1 for c in items if c.get("masked_columns") or c.get("hidden_columns")
+                           or c.get("replaced_values"))}
 
 
 def summary(log_dir: Path | None, *, request: str | None = None, feature: str | None = None,

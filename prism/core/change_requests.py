@@ -23,8 +23,8 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-from prism.core import (activity, ai_log, catalog, domain_publish, llm as llm_mod, modelling, people, request_agent,
-                        request_delivery, request_fixes, work_items)
+from prism.core import (activity, ai_log, ai_review, catalog, domain_publish, llm as llm_mod, modelling, people,
+                        request_agent, request_delivery, request_fixes, work_items)
 from prism.core.config import Settings
 
 STAGES = ("capture", "intent_review", "spec", "plan", "build", "verify", "review", "live")
@@ -1305,10 +1305,11 @@ def _remove_example(settings: Settings, req: dict[str, Any], example: str) -> No
 
 
 def apply_fix(settings: Settings, domain: str, req_id: str, line_id: str, option_id: str, actor: str | None = None,
-              *, text: str | None = None) -> dict[str, Any]:
+              *, text: str | None = None, checked: list[str] | None = None) -> dict[str, Any]:
     """Fix with agent, step two: do the option a person picked from the plan they saw. A check change runs Verify
     again at once. A model change waits in the queue: one rebuild later takes every queued change, so the other
-    failed lines stay on the page until then."""
+    failed lines stay on the page until then. Every item of the option's check list must be ticked (`checked`,
+    the item ids) (D153)."""
     who = _actor(actor)
     with _lock:
         req = _load(settings, domain, req_id)
@@ -1319,6 +1320,10 @@ def apply_fix(settings: Settings, domain: str, req_id: str, line_id: str, option
             raise RequestError(f"No fix {option_id!r} for {line_id}. Press Fix with agent again.")
         if option.get("blocked"):
             raise RequestError(option["blocked"])
+        try:
+            ai_review.require_ticks(option.get("checks") or [], checked)
+        except ai_review.ReviewNotDone as exc:
+            raise RequestError(str(exc)) from exc
         action = option["action"]
         if action["type"] == "rebuild":
             note = action["note"]

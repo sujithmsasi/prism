@@ -4,6 +4,11 @@ The model only proposes. Core pins what the person already chose (domain, object
 connector, location, file pattern), checks that every source header is kept exactly once, validates the
 result with the Pydantic spec models, and retries with the errors (at most three tries). When no key is
 set or every try fails, the caller gets the rule-based draft back with a notice saying why.
+
+Sensitive values never go to the model as they are (D154): the guard labels each column from the starting
+draft, its header and the profiled rows, and masks or hides sample rows and profile examples of flagged columns.
+A retry message that quotes a failing value is scrubbed the same way. The model may raise a column's label,
+never lower it.
 """
 
 from __future__ import annotations
@@ -18,7 +23,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from prism.core import ai_log, llm as llm_mod
+from prism.core import ai_log, ai_review, llm as llm_mod, sensitive_data
 from prism.core.onboard import GENERATED_TESTS
 from prism.core.rules import NAMED_TESTS, compile_rule, failing_rows
 from prism.core.spec import ObjectSpec
@@ -33,7 +38,9 @@ SYSTEM_PROMPT = """You are the onboarding assistant of PRISM, a declarative data
 uploaded a synthetic sample CSV of a new source object. You draft its PRISM object spec; the engineer reviews \
 and approves it in a form editor, so be accurate rather than creative.
 
-You receive the column profile, a few sample rows, and a rule-based starting draft. Improve the draft:
+You receive the column profile, a few sample rows, and a rule-based starting draft. Values of sensitive \
+columns are masked before they reach you: letters show as x or X, digits as 9, and [hidden] means the value is \
+not shared. Treat a masked value as its real format, never as data. Improve the draft:
 - columns[].name: a clear business-friendly snake_case name (lowercase letters, digits, underscores; starts \
 with a letter). Keep names short and standard for finance data (for example payout_reference, gross_amount, \
 currency_code). Names must be unique.
@@ -47,6 +54,8 @@ not parse as; identifiers with leading zeros stay string. Prefer the profiled ty
 ^[A-Z]{3}$ for ISO currency codes. Otherwise null. Patterns must match every example value.
 - columns[].description: one short plain-English sentence on what the column holds.
 - columns[].time_zone_from: always null.
+- columns[].classification: keep the starting draft's sensitivity label. You may give a column that holds \
+personal, card or bank details a higher label from the same list, never a lower one.
 - key: the column names that identify a row. Use the profile's candidate key unless the sample rows show a \
 better business key; every key column must have no blanks and the combination must be unique in the sample.
 - key_description, description: one or two sentences each.
@@ -63,7 +72,9 @@ Only propose a rule every sample row meets. Each has name (snake_case), rule, de
 
 Reply with one JSON object and nothing else, shaped as:
 {"spec": <the complete object spec, same keys as the starting draft>,
- "rationale": [<3 to 6 short sentences a reviewer reads: why this key, notable types, patterns and tests>]}"""
+ "rationale": [<3 to 6 short sentences a reviewer reads: why this key, notable types, patterns and tests>],
+ "confidence": {"level": "high" | "medium" | "low", "reason": <one short sentence: what you are least sure of>}}
+Rate confidence honestly: low when the key or a type is a guess the sample cannot confirm."""
 
 
 def read_sample_rows(path: str | Path, limit: int = SAMPLE_ROWS) -> list[dict[str, str]]:
@@ -77,23 +88,55 @@ def read_sample_rows(path: str | Path, limit: int = SAMPLE_ROWS) -> list[dict[st
     return rows
 
 
-def _profile_for_prompt(profile: dict[str, Any]) -> dict[str, Any]:
-    return {
-        "rows_profiled": profile["rows"],
-        "candidate_key_headers": profile["candidate_key"],
-        "columns": [
-            {k: c[k] for k in ("header", "type", "nulls", "distinct", "examples", "max_length", "pattern")}
-            for c in profile["columns"]
-        ],
-    }
+def _profile_for_prompt(profile: dict[str, Any], guard: sensitive_data.Guard | None = None) -> dict[str, Any]:
+    columns = []
+    for c in profile["columns"]:
+        item = {k: c[k] for k in ("header", "type", "nulls", "distinct", "examples", "max_length", "pattern")}
+        if guard is not None:
+            item["examples"] = [guard.value(c["header"], v) for v in item["examples"] or []]
+        columns.append(item)
+    return {"rows_profiled": profile["rows"], "candidate_key_headers": profile["candidate_key"], "columns": columns}
 
 
-def build_user_message(profile: dict[str, Any], rows: list[dict[str, str]], base_draft: dict[str, Any]) -> str:
+def build_user_message(profile: dict[str, Any], rows: list[dict[str, str]], base_draft: dict[str, Any],
+                       guard: sensitive_data.Guard | None = None) -> str:
+    """The first message. With a guard, rows and profile examples of flagged columns are masked (D154)."""
+    shown = guard.rows(rows) if guard is not None else rows
     return (
-        "Column profile:\n" + json.dumps(_profile_for_prompt(profile), indent=1)
-        + f"\n\nFirst {len(rows)} sample rows:\n" + json.dumps(rows, indent=1)
+        "Column profile:\n" + json.dumps(_profile_for_prompt(profile, guard), indent=1)
+        + f"\n\nFirst {len(rows)} sample rows:\n" + json.dumps(shown, indent=1)
         + "\n\nRule-based starting draft:\n" + json.dumps(base_draft, indent=1)
     )
+
+
+def label_columns(base_draft: dict[str, Any], guard: sensitive_data.Guard,
+                  rows: list[dict[str, str]]) -> dict[str, Any]:
+    """The draft with a sensitivity label on every column the guard flags by name or values (D154). A label
+    already on a column stays; the guard learns it."""
+    out = copy.deepcopy(base_draft)
+    for c in out["columns"]:
+        if c.get("classification"):
+            guard.known[c["source"].lower()] = c["classification"]
+    labels = guard.classify([c["source"] for c in out["columns"]], rows)
+    guard.rows(rows)  # learn every flagged value, so a check message that quotes one can be scrubbed
+    proposed = guard.proposed_labels()
+    for c in out["columns"]:
+        if not c.get("classification") and c["source"] in proposed:
+            c["classification"] = labels[c["source"]]
+    return out
+
+
+def keep_labels(spec: dict[str, Any], base_draft: dict[str, Any], scheme: sensitive_data.Scheme) -> dict[str, Any]:
+    """The model may raise a column's label, never lower or drop it, and only to a label of the scheme."""
+    base = {c["source"]: c.get("classification") for c in base_draft["columns"]}
+    for c in spec["columns"]:
+        theirs = c.get("classification")
+        if theirs not in scheme.labels:
+            theirs = None
+        c["classification"] = scheme.stricter(base.get(c["source"]), theirs)
+        if c["classification"] is None:
+            c.pop("classification", None)
+    return spec
 
 
 def extract_json(text: str) -> dict[str, Any]:
@@ -227,22 +270,35 @@ def _errors(exc: ValidationError) -> list[str]:
 
 
 def draft_with_ai(llm: llm_mod.LLMSettings, profile: dict[str, Any], rows: list[dict[str, str]],
-                  base_draft: dict[str, Any], check_rows: list[dict[str, str]] | None = None) -> dict[str, Any]:
-    """Return {"spec", "drafter", "rationale", "notice", "model", "tries"}; never raises for model problems.
+                  base_draft: dict[str, Any], check_rows: list[dict[str, str]] | None = None,
+                  guard: sensitive_data.Guard | None = None) -> dict[str, Any]:
+    """Return {"spec", "drafter", "rationale", "confidence", "notice", "model", "tries", "guard"}; never raises for
+    model problems. `confidence` (D153) is set for an AI draft: PRISM's own checks set the level, the model's own
+    rating can only lower it.
 
-    `rows` (a few) go to the model; `check_rows` (the profiled rows, default `rows`) are used to check the
-    draft locally and never leave the machine.
+    `rows` (a few) go to the model, masked by the guard (D154); `check_rows` (the profiled rows, default `rows`)
+    are used to label columns and check the draft locally, and never leave the machine.
     """
     check_rows = rows if check_rows is None else check_rows
+    guard = guard or sensitive_data.Guard()
+    base_draft = label_columns(base_draft, guard, check_rows)
     info: dict[str, Any] = {"model": llm.model_id, "provider": llm.provider, "rationale": [], "tries": 0}
     headers = [c["header"] for c in profile["columns"]]
-    messages: list[dict[str, Any]] = [{"role": "user", "content": build_user_message(profile, rows, base_draft)}]
+    messages: list[dict[str, Any]] = [{"role": "user",
+                                       "content": build_user_message(profile, rows, base_draft, guard)}]
     with ai_log.scope(feature="object_draft"):
-        return _draft_loop(llm, info, messages, headers, base_draft, check_rows)
+        result = _draft_loop(llm, info, messages, headers, base_draft, check_rows, guard)
+    if result["drafter"] == "ai":
+        own = ai_review.model_signal(result.pop("own_confidence", None))
+        result["confidence"] = ai_review.draft_confidence(result["spec"], profile, len(check_rows), result["tries"],
+                                                          own)
+    result["guard"] = guard.report()
+    return result
 
 
 def _draft_loop(llm: llm_mod.LLMSettings, info: dict[str, Any], messages: list[dict[str, Any]], headers: list[str],
-                base_draft: dict[str, Any], check_rows: list[dict[str, str]]) -> dict[str, Any]:
+                base_draft: dict[str, Any], check_rows: list[dict[str, str]],
+                guard: sensitive_data.Guard) -> dict[str, Any]:
     problem = ""
     for attempt in range(1, MAX_TRIES + 1):
         info["tries"] = attempt
@@ -253,7 +309,7 @@ def _draft_loop(llm: llm_mod.LLMSettings, info: dict[str, Any], messages: list[d
                     "notice": f"AI draft unavailable: {exc} Showing the rule-based draft instead."}
         try:
             proposal = extract_json(reply)
-            spec = merge_proposal(proposal, base_draft, headers)
+            spec = keep_labels(merge_proposal(proposal, base_draft, headers), base_draft, guard.scheme)
             sample_problems = check_against_sample(ObjectSpec.model_validate(spec), check_rows)
             if sample_problems:
                 raise ValueError("; ".join(sample_problems))
@@ -269,11 +325,12 @@ def _draft_loop(llm: llm_mod.LLMSettings, info: dict[str, Any], messages: list[d
             if isinstance(rationale, str):
                 rationale = [rationale]
             info["rationale"] = [str(r) for r in rationale if str(r).strip()][:8]
-            return {**info, "spec": spec, "drafter": "ai", "notice": None}
+            return {**info, "spec": spec, "drafter": "ai", "notice": None,
+                    "own_confidence": proposal.get("confidence")}
         messages += [
             {"role": "assistant", "content": reply},
-            {"role": "user", "content": f"That draft does not validate: {problem}. Reply with the corrected "
-                                        "JSON object only."},
+            {"role": "user", "content": f"That draft does not validate: {guard.text(problem)}. Reply with the "
+                                        "corrected JSON object only."},
         ]
     return {**info, "spec": base_draft, "drafter": "rules",
             "notice": f"The AI draft did not validate after {MAX_TRIES} tries ({problem}). "

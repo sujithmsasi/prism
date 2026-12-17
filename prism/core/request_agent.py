@@ -19,7 +19,7 @@ from typing import Any
 
 import yaml
 
-from prism.core import ai_log, catalog, context_budget, llm as llm_mod, model_agent, modelling
+from prism.core import ai_log, catalog, context_budget, llm as llm_mod, model_agent, modelling, sensitive_data
 from prism.core.ai_draft import extract_json
 from prism.core.config import Settings
 
@@ -33,16 +33,11 @@ STOP = {"that", "this", "with", "from", "have", "need", "want", "into", "they", 
 MART_WORDS = re.compile(r"\b(dashboard|report|reporting|summary|summaries|totals?|kpis?|aggregat\w*|monthly|"
                         r"per (day|month|week)|month-end|trend)\b", re.I)
 MASTER_WORDS = re.compile(r"\b(golden|master|single view|one view|deduplicat\w*|survivorship|best record)\b", re.I)
-SENSITIVE = re.compile(r"(^|_)(pan|iban|email|phone|ssn|dob|birth|card_number|account_number|creditor_name|"
-                       r"debtor_account|name)($|_)")
-# Yes/no and count columns (has_iban, is_email_verified, iban_count) say whether a detail exists, not what it is.
-YES_NO_OR_COUNT = re.compile(r"^(has|is|was|can)_|_(count|flag|exists|present)$")
-
-
 def sensitive_name(name: str) -> bool:
-    """A column whose name suggests it holds a personal or card detail."""
-    n = name.lower()
-    return bool(SENSITIVE.search(n)) and not YES_NO_OR_COUNT.search(n)
+    """A column whose name suggests it holds a personal, card or bank detail: the name parts of the
+    sensitive-data scheme (D154). Yes/no and count columns (has_iban, is_email_verified, iban_count) say whether
+    a detail exists, not what it is, so they are not flagged."""
+    return sensitive_data.Scheme().label_from_name(name) is not None
 
 
 TOPICS: dict[str, dict[str, Any]] = {
