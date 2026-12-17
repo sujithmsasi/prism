@@ -46,6 +46,7 @@ class Settings:
     spark: dict[str, Any] = field(default_factory=dict)  # the spark: block of config.yaml (D64)
     jdbc: dict[str, Any] = field(default_factory=dict)  # the jdbc: block of config.yaml: chunk_rows, profile_rows (D69)
     salesforce: dict[str, Any] = field(default_factory=dict)  # the salesforce: block of config.yaml: api_version (D110)
+    sensitive_data: dict[str, Any] = field(default_factory=dict)  # the sensitive_data: block: labels for the AI guard (D153)
 
     def col(self, logical: str) -> str:
         """Physical name of a landing column, for example col('batch_id')."""
@@ -95,4 +96,5 @@ def load_settings(root: str | Path | None = None, config_file: str | Path | None
         spark=dict(raw.get("spark") or {}),
         jdbc=dict(raw.get("jdbc") or {}),
         salesforce=dict(raw.get("salesforce") or {}),
+        sensitive_data=dict(raw.get("sensitive_data") or {}),
     )

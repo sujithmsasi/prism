@@ -44,7 +44,7 @@ from prism.core import (
     system_renames,
     workflows,
 )
-from prism.core import change_requests, people, request_agent, work_items
+from prism.core import change_requests, people, request_agent, sensitive_data, work_items
 from prism.core import query as query_ops
 from prism.core import system_methods
 from prism.core import domains as domain_ops
@@ -554,6 +554,11 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
     @app.post("/api/logs/client")
     def client_log(req: ClientLog) -> dict[str, Any]:
         return {"logged": app_log.client_event(req.level, req.message, req.detail, req.url)}
+
+    @app.get("/api/sensitive-data")
+    def sensitive_data_scheme() -> dict[str, Any]:
+        """The sensitivity labels in use and what the AI gets for each (D153)."""
+        return sensitive_data.view(settings)
 
     @app.get("/api/ai-use")
     def ai_use(request: str | None = None, feature: str | None = None, limit: int = 200) -> dict[str, Any]:

@@ -17,7 +17,7 @@ from typing import Any
 import yaml
 from pydantic import ValidationError
 
-from prism.core import ai_log, catalog, context_budget, grounding, llm as llm_mod, modelling
+from prism.core import ai_log, catalog, context_budget, grounding, llm as llm_mod, modelling, sensitive_data
 from prism.core.ai_draft import extract_json
 from prism.core.config import Settings
 from prism.core.model_spec import ModelInput, format_sql
@@ -88,7 +88,7 @@ def _inputs_for_prompt(settings: Settings, domain: str, inputs: list[ModelInput]
                        ) -> list[dict[str, Any]]:
     """Columns, key and a few rows of each input, as the local engine sees them. Every column is listed with its
     type; the rows leave out PRISM's own audit columns unless the prompt names one, and long values are cut, so
-    the sample stays within the context budget (D145)."""
+    the sample stays within the context budget (D145). Values of sensitive columns are masked (D153)."""
     out, rows = [], {}
     with catalog.engine_session(settings) as engine:
         con = modelling._connect()
@@ -105,8 +105,10 @@ def _inputs_for_prompt(settings: Settings, domain: str, inputs: list[ModelInput]
         finally:
             con.close()
     named = {w.lower() for w in re.findall(r"[A-Za-z_][A-Za-z0-9_]*", prompt or "")}
-    shaped = context_budget.sample_rows(rows, drop=context_budget.audit_columns(settings), keep=named,
-                                        max_rows=ROWS_FOR_MODEL)
+    # Sensitive values are masked or hidden before they reach the model (D153).
+    guard = sensitive_data.Guard.for_settings(settings, sensitive_data.domain_labels(settings, domain))
+    shaped = context_budget.sample_rows(guard.rows_by_input(rows), drop=context_budget.audit_columns(settings),
+                                        keep=named, max_rows=ROWS_FOR_MODEL)
     for item in out:
         item["rows"] = shaped.get(item["alias"], [])
     return out
