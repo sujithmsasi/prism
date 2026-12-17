@@ -1245,13 +1245,17 @@ def onboard_draft(settings: Settings, domain: str, system: str, obj: str, sample
     data = onboard.draft_from_profile(profile, domain=domain, system=system, obj=obj, owner=dom.owner,
                                       landing=systems[system].method("file_csv").landing_location)
     extra: dict[str, Any] = {"sample_id": sample_id, "drafter": "rules", "ai": None}
-    if use_ai:
-        from prism.core import ai_draft, llm
+    from prism.core import ai_draft, sensitive_data
 
-        sample = onboard.get_sample(settings, sample_id)
-        rows = ai_draft.read_sample_rows(sample["path"], onboard.PROFILE_ROWS)
+    # Sensitivity labels are proposed from header names and the profiled values, with or without AI (D154).
+    rows = ai_draft.read_sample_rows(onboard.get_sample(settings, sample_id)["path"], onboard.PROFILE_ROWS)
+    guard = sensitive_data.Guard.for_settings(settings)
+    data = ai_draft.label_columns(data, guard, rows)
+    if use_ai:
+        from prism.core import llm
+
         result = ai_draft.draft_with_ai(llm.load_llm_settings(settings), profile,
-                                        rows[:ai_draft.SAMPLE_ROWS], data, check_rows=rows)
+                                        rows[:ai_draft.SAMPLE_ROWS], data, check_rows=rows, guard=guard)
         data = result.pop("spec")
         extra["drafter"] = result["drafter"]
         extra["ai"] = result

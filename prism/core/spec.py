@@ -54,11 +54,21 @@ class Column(_Model):
         default=None, description="For timestamps: the column that holds the source time zone"
     )
     description: str | None = None
+    classification: str | None = Field(
+        default=None, description="Sensitivity label from the organisation's scheme; decides what the AI sees (D154)"
+    )
 
     @field_validator("name")
     @classmethod
     def _name(cls, v: str) -> str:
         return _check_snake(v, "column name")
+
+    @field_validator("classification")
+    @classmethod
+    def _classification(cls, v: str | None) -> str | None:
+        if v is not None and not SNAKE_CASE.match(v):
+            raise ValueError(f"sensitivity label must be lowercase letters, digits and underscores: {v!r}")
+        return v or None
 
     @field_validator("type")
     @classmethod

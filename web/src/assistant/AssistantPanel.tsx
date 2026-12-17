@@ -2,6 +2,7 @@
 // and answers with read-only lookups. Spec changes come back as proposals with a diff; nothing is saved until the
 // person presses "Save as draft", and the draft then goes through the usual review, approve and publish steps.
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { GuardNote } from "@/components/GuardNote";
 import {
   ArrowUp,
   Check,
@@ -279,6 +280,7 @@ function AssistantTurn({ entry }: { entry: ChatEntry }) {
             {reply?.notice && reply.mode === "ai" && (
               <div className="rounded-md bg-warning-soft px-2.5 py-1.5 text-xs text-warning">{reply.notice}</div>
             )}
+            <GuardNote report={reply?.guard} />
             {reply?.checks?.map((c) => <CheckCard key={c.id} check={c} />)}
             {reply?.proposals.map((p) => <ProposalCard key={p.id} proposal={p} />)}
             {reply && reply.links.length > 0 && (

@@ -27,7 +27,7 @@ import yaml
 from pydantic import ValidationError
 
 from prism.core import activity, ai_log, ai_review, app_log, auth, catalog, lifecycle, modelling, navigation, query
-from prism.core import run_groups
+from prism.core import run_groups, sensitive_data
 from prism.core import llm as llm_mod
 from prism.core.config import Settings
 from prism.core.spec import ObjectSpec
@@ -431,9 +431,10 @@ def _cap(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[:limit] + f"\n… ({len(text) - limit} more characters cut)"
 
 
-def _brief_run(run: dict[str, Any]) -> dict[str, Any]:
-    failed = [{"name": c.get("name"), "layer": c.get("layer"), "detail": c.get("detail"),
-               "samples": (c.get("samples") or [])[:3]}
+def _brief_run(run: dict[str, Any], guard: sensitive_data.Guard | None = None) -> dict[str, Any]:
+    scrub = guard.text if guard is not None else (lambda t: t)
+    failed = [{"name": c.get("name"), "layer": c.get("layer"), "detail": scrub(c.get("detail") or "") or None,
+               "samples": [scrub(str(x)) for x in (c.get("samples") or [])[:3]]}
               for c in run.get("checks") or [] if not c.get("passed") and c.get("status") != "pass"]
     keep = ("batch_id", "file", "status", "message", "started", "finished", "rows", "engine", "business_date",
             "etl_business_date", "run_group", "source_file")
@@ -449,6 +450,24 @@ class _Session:
         self.proposals: list[dict[str, Any]] = []
         self.links: list[dict[str, str]] = []
         self.checks: list[dict[str, Any]] = []
+        self._guards: dict[str, sensitive_data.Guard] = {}
+
+    def guard(self, domain: str | None) -> sensitive_data.Guard:
+        """One guard per domain for this question: labels from the domain's specs, then names and values (D154).
+        The person's own screens keep the real values; only what goes back to the model is masked."""
+        key = domain or ""
+        if key not in self._guards:
+            known = sensitive_data.domain_labels(self.settings, domain) if domain else {}
+            self._guards[key] = sensitive_data.Guard.for_settings(self.settings, known)
+        return self._guards[key]
+
+    def guard_report(self) -> dict[str, list[str]]:
+        masked, hidden = set(), set()
+        for g in self._guards.values():
+            r = g.report()
+            masked |= set(r["masked"])
+            hidden |= set(r["hidden"])
+        return {"masked": sorted(masked), "hidden": sorted(hidden)}
 
     def run(self, name: str, args: dict[str, Any]) -> tuple[str, bool]:
         """The tool's result as text for the model, and whether it failed."""
@@ -513,13 +532,17 @@ class _Session:
 
     def t_list_runs(self, domain: str, object: str, limit: int = 10) -> Any:  # noqa: A002
         runs = catalog.runs_with_groups(self.settings, catalog.load_object(self.settings, domain, object))
-        return [_brief_run(r) for r in runs[: max(1, min(int(limit), 50))]] or "no runs yet"
+        guard = self.guard(domain)
+        guard.classify([c.name for c in catalog.load_object(self.settings, domain, object).columns])
+        return [_brief_run(r, guard) for r in runs[: max(1, min(int(limit), 50))]] or "no runs yet"
 
     def t_get_run_log(self, domain: str, object: str, batch_id: str) -> Any:  # noqa: A002
         log = catalog.run_log_for(self.settings, catalog.load_object(self.settings, domain, object), batch_id)
         lines = log["lines"][-80:]
-        return "\n".join(f"{x.get('time', '')} {x.get('level', '')}: {x.get('text', '')}" for x in lines) \
-            or "this run has no saved log"
+        guard = self.guard(domain)
+        guard.classify([c.name for c in catalog.load_object(self.settings, domain, object).columns])
+        return guard.text("\n".join(f"{x.get('time', '')} {x.get('level', '')}: {x.get('text', '')}"
+                                     for x in lines)) or "this run has no saved log"
 
     def t_list_schema_changes(self, domain: str, object: str) -> Any:  # noqa: A002
         events = catalog.schema_events_for(self.settings, catalog.load_object(self.settings, domain, object))
@@ -575,7 +598,8 @@ class _Session:
     def t_query_data(self, domain: str, sql: str, limit: int = 50) -> Any:
         result = query.run_query(self.settings, domain, sql, limit=max(1, min(int(limit), 200)))
         self._query_link(domain, result["sql"])
-        return {"columns": [f"{c['name']} {c['type']}" for c in result["columns"]], "rows": result["rows"],
+        return {"columns": [f"{c['name']} {c['type']}" for c in result["columns"]],
+                "rows": self.guard(domain).rows(result["rows"]),
                 "row_count": result["row_count"], "total": result["total"], "truncated": result["truncated"],
                 "tables": [t["name"] for t in result["tables"]]}
 
@@ -588,8 +612,9 @@ class _Session:
         check["href"] = page_href("query", domain=domain, sql=check["sql"]) if len(check["sql"]) <= 3000 else None
         self.checks.append({k: check[k] for k in ("id", "domain", "requirement", "sql", "expect", "count", "status",
                                                   "rows", "detail", "sample", "href")})
-        return {"status": check["status"], "rows": check["rows"], "detail": check["detail"],
-                "sample": check["sample"], "note": "The person sees this check with its SQL and verdict."}
+        guard = self.guard(domain)
+        return {"status": check["status"], "rows": check["rows"], "detail": guard.text(check["detail"] or ""),
+                "sample": guard.rows(check["sample"]), "note": "The person sees this check with its SQL and verdict."}
 
     # proposals and links: recorded for the panel, never applied
     def t_propose_spec_change(self, domain: str, object: str, title: str, spec_yaml: str,  # noqa: A002
@@ -736,7 +761,8 @@ def chat(settings: Settings, messages: list[dict[str, Any]], context: dict[str, 
     _log.info("assistant answered on %s: %d tool calls, %d proposals%s", ctx.get("page", "?"), len(session.steps),
               len(session.proposals), f" ({notice})" if notice else "")
     return {**base, "reply": reply, "mode": "ai", "notice": notice, "steps": session.steps,
-            "proposals": session.proposals, "links": session.links, "checks": session.checks}
+            "proposals": session.proposals, "links": session.links, "checks": session.checks,
+            "guard": session.guard_report()}
 
 
 # Acting on a proposal (a person's click) ---------------------------------------------------------------------

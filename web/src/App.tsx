@@ -23,6 +23,7 @@ import { DomainReposPage } from "@/pages/DomainReposPage";
 import { AiUsePage } from "@/pages/AiUsePage";
 import { LoggingSettingsPage, LogsPage } from "@/pages/LogsPage";
 import { SettingsPage } from "@/pages/SettingsPage";
+import { SensitiveDataSettingsPage } from "@/pages/SensitiveDataSettings";
 import { SettingsNav } from "@/components/SettingsNav";
 import { SourceSystemPage } from "@/pages/SourceSystemPage";
 import { useDomains, useObject } from "@/queries";
@@ -37,7 +38,7 @@ export function crumbsFor(route: Route, objectSystem: string | null): Crumb[] {
   if (route.page === "ai-use") return [{ label: "AI use" }];
   if (route.page === "settings") {
     const label =
-      { "domain-repos": "Domain repositories", logging: "Logging", "jira-confluence": "Jira and Confluence" }[route.section] ?? "LLM connection";
+      { "domain-repos": "Domain repositories", logging: "Logging", "jira-confluence": "Jira and Confluence", "sensitive-data": "Sensitive data" }[route.section] ?? "LLM connection";
     return [{ label: "Settings", href: href.settings() }, { label }];
   }
   const domain: Crumb = { label: route.domain, href: href.domain(route.domain) };
@@ -116,6 +117,8 @@ export function App() {
             <LoggingSettingsPage />
           ) : route.section === "jira-confluence" ? (
             <WorkItemsSettingsPage />
+          ) : route.section === "sensitive-data" ? (
+            <SensitiveDataSettingsPage />
           ) : (
             <SettingsPage />
           )}

@@ -15,7 +15,7 @@ from typing import Any
 
 import yaml
 
-from prism.core import ai_log
+from prism.core import ai_log, sensitive_data
 from prism.core.config import Settings
 from prism.core.plain_language import WRITING_RULES
 
@@ -391,40 +391,43 @@ def _create(llm: LLMSettings, **params: Any):
     if not check["available"]:
         raise LLMUnavailable(check["reason"])
     model = model_for(llm)
+    # The sensitive-data guard's last line (D154): no email, card number or IBAN leaves in a message, whoever
+    # built it; the log records which columns callers masked, never a value.
+    guard = sensitive_data.protect_request(params)
     started = time.monotonic()
     try:
         response = _send(llm, model, **params)
     except LLMUnavailable as exc:
         ai_log.record_call(llm.log_dir, provider=llm.provider, model=model, started=started, usage=None,
-                           status="error", error=str(exc), prices=llm.prices)
+                           status="error", error=str(exc), prices=llm.prices, guard=guard)
         if model == llm.model_id:
             raise
         # The light model failed: the step runs on the main model. Unless the failure was passing (network, rate
         # limit), the light one is not tried again once the main one works (a wrong id, a model not allowed).
-        response = _create_on_main(llm, params)
+        response = _create_on_main(llm, params, guard)
         if not str(exc).startswith(PASSING_FAILURES):
             _LIGHT_FAILED[(llm.provider, model)] = str(exc)
         return response
     ai_log.record_call(llm.log_dir, provider=llm.provider, model=model, started=started,
                        usage=ai_log.usage_of(response), status="ok", prices=llm.prices,
-                       stop_reason=getattr(response, "stop_reason", None))
+                       stop_reason=getattr(response, "stop_reason", None), guard=guard)
     return response
 
 
 PASSING_FAILURES = ("The provider is rate limiting", "Could not reach the provider")
 
 
-def _create_on_main(llm: LLMSettings, params: dict[str, Any]):
+def _create_on_main(llm: LLMSettings, params: dict[str, Any], guard: dict[str, Any] | None = None):
     started = time.monotonic()
     try:
         response = _send(llm, llm.model_id, **params)
     except LLMUnavailable as exc:
         ai_log.record_call(llm.log_dir, provider=llm.provider, model=llm.model_id, started=started, usage=None,
-                           status="error", error=str(exc), prices=llm.prices)
+                           status="error", error=str(exc), prices=llm.prices, guard=guard)
         raise
     ai_log.record_call(llm.log_dir, provider=llm.provider, model=llm.model_id, started=started,
                        usage=ai_log.usage_of(response), status="ok", prices=llm.prices,
-                       stop_reason=getattr(response, "stop_reason", None))
+                       stop_reason=getattr(response, "stop_reason", None), guard=guard)
     return response
 
 
