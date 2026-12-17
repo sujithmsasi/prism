@@ -107,6 +107,17 @@ describe("side menu", () => {
     expect(within(nav).queryByRole("list", { name: "Objects in adyen" })).toBeNull();
   });
 
+  it("hides the objects of the open page's system too when asked (A4)", async () => {
+    shell({ page: "object", domain: "fin", object: "aps_table_11", tab: "spec" }, "aps");
+    const nav = await screen.findByRole("navigation", { name: "Catalog" });
+    await within(nav).findByRole("list", { name: "Objects in aps" });
+    fireEvent.click(within(nav).getByRole("button", { name: "Hide objects in aps" }));
+    expect(within(nav).queryByRole("list", { name: "Objects in aps" })).toBeNull();
+    expect(within(nav).getByRole("button", { name: "Show objects in aps" }).getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(within(nav).getByRole("button", { name: "Show objects in aps" }));
+    expect(within(nav).getByRole("list", { name: "Objects in aps" })).toBeTruthy();
+  });
+
   it("always shows Base, Master, Mart and Import existing job under Models (A5)", async () => {
     shell({ page: "domain", domain: "fin" });
     const layers = await screen.findByLabelText("Model layers");
