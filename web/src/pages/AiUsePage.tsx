@@ -2,7 +2,7 @@
 // cost, how much came from the cache, how long it took, and what became of the answer. No prompt or reply text is
 // kept, so nothing here shows data.
 import { useQuery } from "@tanstack/react-query";
-import { Bot, Coins, DatabaseZap, Timer } from "lucide-react";
+import { Bot, Coins, DatabaseZap, ShieldCheck, Timer } from "lucide-react";
 import { api, type AiCall, type AiTotals } from "@/api";
 import { Callout, ErrorState, PageHeader, PageSkeleton, StatCard } from "@/components/page";
 import { Badge } from "@/components/ui/badge";
@@ -84,6 +84,24 @@ function OutcomeBadge({ call }: { call: AiCall }) {
   return (
     <Badge tone={call.outcome === "accepted" ? "good" : "warn"} title={call.outcome_by ? `By ${call.outcome_by}` : undefined}>
       {call.outcome === "accepted" ? "Accepted" : "Sent back"}
+    </Badge>
+  );
+}
+
+/** What the sensitive-data guard did on one call (D153): column names only, never values. */
+export function GuardBadge({ call }: { call: AiCall }) {
+  const masked = call.masked_columns ?? [];
+  const hidden = call.hidden_columns ?? [];
+  const replaced = call.replaced_values ?? 0;
+  if (!masked.length && !hidden.length && !replaced) return <span className="text-muted-foreground">-</span>;
+  const lines = [
+    masked.length ? `Format only: ${masked.join(", ")}` : "",
+    hidden.length ? `Left out: ${hidden.join(", ")}` : "",
+    replaced ? `${replaced} email, card or IBAN values removed from the text` : "",
+  ].filter(Boolean);
+  return (
+    <Badge tone="info" title={lines.join("\n")}>
+      <ShieldCheck /> Masked
     </Badge>
   );
 }
@@ -203,6 +221,7 @@ export function AiUsePage({ feature, request }: { feature: string | null; reques
                     <TableHead className="text-right">Tokens out</TableHead>
                     <TableHead className="text-right">Cost</TableHead>
                     <TableHead className="text-right">Time</TableHead>
+                    <TableHead title="What PRISM masked before the AI saw it">Sensitive data</TableHead>
                     <TableHead>Answer</TableHead>
                     <TableHead>Person</TableHead>
                   </TableRow>
@@ -230,6 +249,9 @@ export function AiUsePage({ feature, request }: { feature: string | null; reques
                       <TableCell className="text-right tabular-nums">{tokens(c.output_tokens)}</TableCell>
                       <TableCell className="text-right tabular-nums">{c.status === "ok" ? cost(c.cost_usd) : "-"}</TableCell>
                       <TableCell className="whitespace-nowrap text-right tabular-nums">{seconds(c.latency_ms)}</TableCell>
+                      <TableCell>
+                        <GuardBadge call={c} />
+                      </TableCell>
                       <TableCell>
                         <ResultBadge call={c} />
                       </TableCell>

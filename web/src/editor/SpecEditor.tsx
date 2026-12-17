@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AlertTriangle, ArrowDown, ArrowUp, Check, CheckCircle2, FileCode2, GitCompare, Info, KeyRound, Pencil, Play, Plus, Rocket, Save, ShieldCheck, Sparkles, Trash2, XCircle } from "lucide-react";
-import { api, type AiDraftInfo, type AppFlowFilter, type AppFlowOptions, type Draft, type DraftStatus, type FieldError, type ObjectSpec, type RenameCheck, type SchemaEvent, type SpecPreview } from "@/api";
+import { api, type AiDraftInfo, type SensitiveScheme, type AppFlowFilter, type AppFlowOptions, type Draft, type DraftStatus, type FieldError, type ObjectSpec, type RenameCheck, type SchemaEvent, type SpecPreview } from "@/api";
 import { Callout, ErrorState, Mono, PageHeader, PageSkeleton } from "@/components/page";
+import { GuardNote } from "@/components/GuardNote";
 import { RenameObject } from "@/components/RenameObject";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -9,7 +10,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Checkbox, Input, NativeSelect, Textarea } from "@/components/ui/input";
 import { changeLines, diffLines } from "@/format";
 import { cn } from "@/lib/utils";
-import { afterObjectDeleted, queryClient, useDomain } from "@/queries";
+import { afterObjectDeleted, queryClient, useDomain, useSensitiveScheme } from "@/queries";
 import { href } from "@/router";
 import {
   GENERATED_TESTS,
@@ -53,6 +54,7 @@ export function SpecEditor({ domain, object, event }: Props) {
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [renaming, setRenaming] = useState(false);
   const [refused, setRefused] = useState<string | null>(null);
+  const scheme = useSensitiveScheme().data;
 
   const adopt = (d: Draft) => {
     setRecord(d);
@@ -578,6 +580,7 @@ export function SpecEditor({ domain, object, event }: Props) {
                     <th className="px-2 py-2 text-center">Key</th>
                     <th className="px-3 py-2">Pattern</th>
                     <th className="px-3 py-2">Description</th>
+                    <th className="px-3 py-2" title="Sensitivity decides what the AI may see of this column's values">Sensitivity</th>
                     <th className="px-2 py-2" />
                   </tr>
                 </thead>
@@ -611,6 +614,9 @@ export function SpecEditor({ domain, object, event }: Props) {
                         </td>
                         <td className="px-3 py-1.5 align-top">
                           <Input aria-label={`Column ${i + 1} description`} className="min-w-44" value={c.description ?? ""} onChange={(e) => set(updateColumn(draft, i, { description: blankToNull(e.target.value) }))} />
+                        </td>
+                        <td className="px-3 py-1.5 align-top">
+                          <SensitivitySelect index={i} value={c.classification ?? null} scheme={scheme} onChange={(v) => set(updateColumn(draft, i, { classification: v }))} />
                         </td>
                         <td className="px-2 py-1.5 align-top">
                           <Button variant="ghost" size="icon" title="Remove column" aria-label={`Remove column ${i + 1}`} onClick={() => set(removeColumn(draft, i))}>
@@ -930,7 +936,34 @@ export function AiDraftPanel({ info }: { info: AiDraftInfo }) {
           ))}
         </ul>
       )}
+      <GuardNote report={info.guard} />
     </Callout>
+  );
+}
+
+const AI_GETS: Record<string, string> = { keep: "AI sees the values", mask: "AI sees the format only", hide: "AI does not see the values" };
+
+/** The column's sensitivity label. Blank means PRISM decides from the name and the values. */
+export function SensitivitySelect({ index, value, scheme, onChange }: { index: number; value: string | null; scheme?: SensitiveScheme; onChange: (v: string | null) => void }) {
+  const labels = scheme?.labels ?? [];
+  const known = value === null || labels.some((l) => l.label === value);
+  const picked = labels.find((l) => l.label === value);
+  return (
+    <div className="min-w-36">
+      <NativeSelect
+        aria-label={`Column ${index + 1} sensitivity`}
+        title={picked ? AI_GETS[picked.ai] : "PRISM decides from the column name and its values"}
+        value={value ?? ""}
+        onChange={(e) => onChange(e.target.value || null)}
+      >
+        <option value="">Not set</option>
+        {labels.map((l) => (
+          <option key={l.label} value={l.label}>{l.label}</option>
+        ))}
+        {!known && <option value={value ?? ""}>{value} (unknown)</option>}
+      </NativeSelect>
+      {!known && <div className="mt-1 max-w-56 text-xs text-danger">Not a label here. The AI treats it as the highest label.</div>}
+    </div>
   );
 }
 
