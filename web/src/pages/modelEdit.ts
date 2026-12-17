@@ -1,5 +1,5 @@
 // Pure helpers for the model designer. Core validates and runs everything; these only edit the draft.
-import type { ModelInput, ModelLoad, ModelMapping, ModelSpec, ModelStep, PickableInput, StepType } from "@/api";
+import type { ModelInput, ModelLoad, ModelMapping, ModelSpec, ModelStep, PickableInput, StepHints, StepKeep, StepType } from "@/api";
 
 const RESERVED = new Set(["as", "by", "do", "if", "in", "is", "of", "on", "or", "to", "all", "and", "end", "for", "not", "set", "from", "join", "left", "case", "when", "with", "select", "where", "order", "group"]);
 
@@ -179,6 +179,7 @@ export function updateStep(spec: ModelSpec, index: number, step: ModelStep): Mod
       primary: rename(s.primary),
       inputs: s.inputs?.map((n) => rename(n) ?? n),
       joins: s.joins?.map((j) => ({ ...j, input: rename(j.input) ?? j.input })),
+      ...(s.hints?.broadcast ? { hints: { ...s.hints, broadcast: s.hints.broadcast.map((n) => rename(n) ?? n) } } : {}),
     };
   });
   const output = spec.build.output === old?.name ? step.name : spec.build.output;
@@ -206,3 +207,22 @@ export function moveStep(spec: ModelSpec, index: number, by: -1 | 1): ModelSpec 
 export const splitList = (text: string) => text.split(",").map((s) => s.trim()).filter(Boolean);
 
 export const DEFAULT_LOAD: ModelLoad = { pattern: "merge", change_detection: "record_hash", when_no_rows: "skip", delete_missing: false, publish: "wap" };
+
+/** How a step keeps its rows (D156); the older checkpoint flag reads as a work table. */
+export function stepKeep(step: ModelStep): StepKeep {
+  return step.keep && step.keep !== "none" ? step.keep : step.checkpoint ? "table" : "none";
+}
+
+/** Set how a step keeps its rows: storage only stays for persist, and the older checkpoint flag is folded in. */
+export function setKeep(step: ModelStep, keep: StepKeep): ModelStep {
+  const next: ModelStep = { ...step, keep, checkpoint: false };
+  next.storage = keep === "persist" ? (step.storage ?? null) : null;
+  return next;
+}
+
+/** Change a step's hints; hints that are all empty are dropped. */
+export function setHints(step: ModelStep, patch: Partial<StepHints>): ModelStep {
+  const hints: StepHints = { ...(step.hints ?? {}), ...patch };
+  const empty = !(hints.broadcast?.length) && !hints.repartition && hints.coalesce == null;
+  return { ...step, hints: empty ? null : hints };
+}

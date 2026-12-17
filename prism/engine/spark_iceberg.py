@@ -27,6 +27,7 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -62,6 +63,9 @@ _session = None
 _spark_log: Path | None = None  # the Spark log file of the running session
 _session_lock = threading.Lock()
 
+
+# Spark storage levels for a step kept with persist (D156).
+STORAGE_LEVELS = {"memory": "MEMORY_ONLY", "memory_and_disk": "MEMORY_AND_DISK", "disk": "DISK_ONLY"}
 
 class SparkUnavailable(RuntimeError):
     """PySpark, Java or (on Windows) winutils is missing; the message says what to install."""
@@ -560,6 +564,10 @@ class SparkMonitor:
         self._thread = threading.Thread(target=self._loop, name="prism-spark-monitor", daemon=True)
         self._offset = log_file.stat().st_size if log_file.exists() else 0
         self._seen: dict[int, str] = {}
+        try:  # jobs from before this run; a stage of a later job is this run's even when it ends between polls
+            self._old_jobs = set(spark.sparkContext.statusTracker().getJobIdsForGroup())
+        except Exception:  # noqa: BLE001 - the monitor must never break a run
+            self._old_jobs = set()
 
     def __enter__(self):
         self._thread.start()
@@ -580,7 +588,11 @@ class SparkMonitor:
     def _poll(self) -> None:
         tracker = self.spark.sparkContext.statusTracker()
         active = set(tracker.getActiveStageIds())
-        for sid in sorted(active):
+        stages = set(active)
+        for job in tracker.getJobIdsForGroup():  # stages that started and ended between two polls
+            if job not in self._old_jobs and (info := tracker.getJobInfo(job)) is not None:
+                stages.update(info.stageIds)
+        for sid in sorted(stages):
             info = tracker.getStageInfo(sid)
             if info and sid not in self._seen:
                 self._seen[sid] = info.name
@@ -1332,6 +1344,60 @@ class SparkIcebergEngine(TableSchemas):
         finally:
             for alias in views:
                 self.spark.catalog.dropTempView(alias)
+
+    def run_stages(self, stages: list[dict[str, Any]], views: dict[str, Any], work: str) -> pa.Table:
+        """Run a model as stages (D156), the way LUMEN runs them: each stage's SQL (values already written in)
+        over the inputs and the earlier stages, kept as the stage says, then registered under the stage's name.
+        A stage's `release` list is let go once its rows are worked out (at once for checkpoint and table stages,
+        after the output for the last stage). Returns the last stage's rows."""
+        from pyspark import StorageLevel
+
+        for alias, df in views.items():
+            df.createOrReplaceTempView(alias)
+        kept: dict[str, tuple[str, Any]] = {}
+        tables: list[str] = []
+        run = uuid.uuid4().hex[:8]  # two runs of one model never share a work table
+        try:
+            out = None
+            for i, stage in enumerate(stages):
+                df = self.spark.sql(stage["sql"])  # no WITH in stage SQL (D156): see modelling.spark_stages
+                keep = stage.get("keep", "none")
+                if keep == "cache":
+                    df = df.cache()
+                elif keep == "persist":
+                    df = df.persist(getattr(StorageLevel, STORAGE_LEVELS[stage.get("storage") or "memory_and_disk"]))
+                elif keep == "checkpoint":
+                    df = df.localCheckpoint()
+                elif keep == "table":
+                    self.spark.sql(f"CREATE NAMESPACE IF NOT EXISTS {self.cat}.work")
+                    ident = f"{self.cat}.work.{work}__{stage['name']}__{run}"
+                    df.writeTo(ident).using("iceberg").createOrReplace()
+                    tables.append(ident)
+                    df = self.spark.table(ident)
+                df.createOrReplaceTempView(stage["name"])
+                kept[stage["name"]] = (keep, df)
+                log(f"Stage {stage['name']} ready (keep: {keep})")
+                if i == len(stages) - 1:
+                    out = df.toArrow()
+                for name in stage.get("release", []):
+                    self._release(*kept[name], ident=f"{self.cat}.work.{work}__{name}__{run}")
+            return out
+        finally:
+            for name, (keep, df) in kept.items():
+                if keep in ("cache", "persist", "checkpoint"):
+                    df.unpersist()
+                self.spark.catalog.dropTempView(name)
+            for ident in tables:
+                self.spark.sql(f"DROP TABLE IF EXISTS {ident}")
+            for alias in views:
+                self.spark.catalog.dropTempView(alias)
+
+    def _release(self, keep: str, df, ident: str) -> None:
+        if keep in ("cache", "persist", "checkpoint"):
+            df.unpersist()
+            log(f"Let go of {ident.split('__')[1]} ({keep})")
+        elif keep == "table":
+            log(f"Work table {ident} is no longer read; it is dropped after the run")
 
     def load_arrow(self, layer: str, name: str) -> pa.Table | None:
         ident = f"{self.cat}.{layer}.{name}"

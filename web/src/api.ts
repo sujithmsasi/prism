@@ -879,6 +879,15 @@ export interface StepJoin {
   within?: { column: string; from: string; to: string } | null;
 }
 
+export type StepKeep = "none" | "cache" | "persist" | "checkpoint" | "table";
+
+/** Spark hints for one step (D156): they change how Spark runs it, never its rows. */
+export interface StepHints {
+  broadcast?: string[];
+  repartition?: { by?: string[]; partitions?: number | null } | null;
+  coalesce?: number | null;
+}
+
 /** One step of a multi-step model; which fields apply depends on its type. */
 export interface ModelStep {
   name: string;
@@ -887,6 +896,10 @@ export interface ModelStep {
   when?: string | null;
   checkpoint?: boolean;
   compute?: "spark" | "athena";
+  /** How Spark keeps the step's rows for later steps (D156). */
+  keep?: StepKeep;
+  storage?: "memory" | "memory_and_disk" | "disk" | null;
+  hints?: StepHints | null;
   from?: string;
   partition_by?: string[];
   order_by?: string[];
@@ -929,6 +942,9 @@ export interface StepPreview {
   warnings: { kind: string; input?: string; message: string }[];
   error?: string;
   unused?: boolean;
+  /** How the step's rows are kept, and where keeping them would help Spark (D156). */
+  keep?: StepKeep;
+  suggestions?: { keep: StepKeep; message: string }[];
 }
 
 export interface JoinKey {

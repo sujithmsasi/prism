@@ -293,3 +293,19 @@ def test_spark_runs_again_after_its_tables_were_dropped(spark_ok, settings):
     again = catalog.run_object(settings, spec, sample="clean", engine="spark", force=True)[0]
     assert again["status"] == "succeeded", again["message"]
     assert again["rows"]["datalake_inserted"] == 40
+
+
+@pytest.mark.spark
+def test_spark_monitor_logs_a_stage_that_ends_between_polls(spark_ok, tmp_path, monkeypatch):
+    """The monitor polls twice a second; a short stage used to start and end between polls and never reach the
+    live log, so this test's neighbour failed when Spark was warm. Stages are now also found through the run's jobs."""
+    from prism.core.config import load_settings
+    from prism.engine import spark_iceberg
+
+    lines: list[str] = []
+    monkeypatch.setattr(spark_iceberg, "log", lambda text, *a, **k: lines.append(text))
+    spark = spark_iceberg.get_session(load_settings())
+    with spark_iceberg.SparkMonitor(spark, tmp_path / "none.log", interval=60):  # no poll happens during the run
+        spark.range(10).selectExpr("sum(id)").collect()
+    assert any(t.startswith("Spark stage") and "started" in t for t in lines)
+    assert any(t.startswith("Spark stage") and "finished" in t for t in lines)

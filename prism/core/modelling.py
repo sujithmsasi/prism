@@ -591,6 +591,7 @@ def spark_compiled(settings: Settings, spec: ModelSpec) -> dict[str, Any]:
         athena = {st.name for st in spec.build.steps if st.compute == "athena"}
         steps = [name for name in plan["compiled"] if name not in athena]
         sql = model_steps.chain_sql(plan["compiled"], spec.build.output or "", only=steps)
+        stages = spark_stages(spec, plan["compiled"], steps)
     else:
         sql = model_sql(spec)
         try:
@@ -608,13 +609,160 @@ def spark_compiled(settings: Settings, spec: ModelSpec) -> dict[str, Any]:
         if r.status == "active":
             rule = _spark_condition(spec, r.rule, f"rule {r.name}")
             rules.append({"name": r.name, "rule": rule, "rule_params": _places(rule, r.rule)})
-    text = spark_sql(model_steps.to_duckdb_params(sql))
+    text = with_hints(spec, spark_sql(model_steps.to_duckdb_params(sql)), steps)
     places = _places(text, sql)
+    if spec.build.mode != "steps":
+        stages = [{"name": spec.model, "steps": [], "sql": text, "sql_params": places, "keep": "none",
+                   "storage": None, "release": []}]
     used = {m["name"] for m in places}
     used |= {m["name"] for i in inputs for m in i["filter_params"]} | {m["name"] for r in rules for m in r["rule_params"]}
     types = model_steps.param_types(spec)
-    return {"dialect": "spark", "sql": text, "sql_params": places, "steps": steps, "inputs": inputs, "rules": rules,
-            "params": {name: types[name] for name in sorted(used)}}
+    return {"dialect": "spark", "sql": text, "sql_params": places, "steps": steps, "stages": stages,
+            "inputs": inputs, "rules": rules, "params": {name: types[name] for name in sorted(used)}}
+
+
+def spark_stages(spec: ModelSpec, compiled: dict[str, str], steps: list[str]) -> list[dict[str, Any]]:
+    """The model as stages LUMEN runs one after another (D156), so one big job is not one huge query. Each stage is
+    one Spark SQL query over the inputs and the earlier stages (read by name as temporary views), with its steps as
+    nested subqueries and its hints written in; then how its rows are kept (none, cache, persist, checkpoint or
+    table) and which earlier kept stages can be let go once its rows are worked out: right after it when it is a
+    checkpoint or table stage (those work their rows out at once), else after the output is written, for the last
+    stage. Stages that are worked out lazily (none, cache, persist) are looked through to the stages that read
+    them, so a kept stage stays until nothing left to run still needs it. The last stage is the model's output. Parameters are marked as in the one-query SQL (D155).
+
+    A stage's SQL has no WITH: its steps are nested subqueries. Spark 4.1 fails (INTERNAL_ERROR, an unresolved
+    exprId in InlineCTE) when one query reads two DataFrame views built from WITH queries and one reads the other,
+    and a SQL view built from a WITH query never matches its cache (each read makes new CTE ids)."""
+    by = {st.name: st for st in spec.build.steps}
+    groups = model_steps.stage_groups(spec, steps)
+    reads = model_steps.step_reads(spec)
+    stage_of = {n: i for i, grp in enumerate(groups) for n in grp}
+    direct = [{stage_of[r] for n in grp for r in reads[n] if r in stage_of and stage_of[r] != i}
+              for i, grp in enumerate(groups)]
+    eager = {i for i, grp in enumerate(groups) if by[grp[-1]].kept() in ("checkpoint", "table")}
+    release_at: dict[int, list[str]] = {}
+    for k, grp in enumerate(groups):
+        if by[grp[-1]].kept() == "none":
+            continue
+        # A stage that is not checkpoint or table is worked out lazily, when a stage that reads it is, so look
+        # through it to its own readers. A kept stage can go once every stage that ends up reading it has run.
+        todo, seen = [i for i, d in enumerate(direct) if k in d], set()
+        while todo:
+            i = todo.pop()
+            if i not in seen:
+                seen.add(i)
+                if i not in eager:
+                    todo += [j for j, d in enumerate(direct) if i in d]
+        if seen:
+            release_at.setdefault(max(seen), []).append(grp[-1])
+    out = []
+    for i, grp in enumerate(groups):
+        name = grp[-1]
+        duck = model_steps.chain_sql(compiled, name, only=grp)
+        text = without_ctes(with_hints(spec, spark_sql(model_steps.to_duckdb_params(duck)), grp))
+        keep = by[name].kept()
+        out.append({"name": name, "steps": grp, "sql": text, "sql_params": _places(text, duck), "keep": keep,
+                    "storage": (by[name].storage or "memory_and_disk") if keep == "persist" else None,
+                    "release": sorted(release_at.get(i, []))})
+    return out
+
+
+RANDOM_FUNCTIONS = {"rand", "random", "randn", "uuid", "shuffle", "monotonically_increasing_id"}
+
+
+def without_ctes(text: str) -> str:
+    """Spark SQL with every WITH written out as nested subqueries, innermost first, each read of a step replaced by
+    its query under the same name. Spark inlines such steps the same way when it plans a WITH query, so the rows do
+    not change. A step that uses a random value and is read twice would be worked out twice with different values,
+    so it is refused: keeping it (cache) makes it its own stage."""
+    import sqlglot
+    from sqlglot import exp
+
+    def random(body: exp.Expression) -> bool:
+        return any(isinstance(n, (exp.Rand, exp.Randn, exp.Uuid)) or (
+            isinstance(n, exp.Anonymous) and str(n.this).lower() in RANDOM_FUNCTIONS) for n in body.walk())
+
+    def inline(query: exp.Expression) -> exp.Expression:
+        with_ = query.args["with_"]
+        defs: dict[str, exp.Expression] = {}
+        uses: dict[str, int] = {}
+
+        def swap(n: exp.Expression) -> exp.Expression:
+            if isinstance(n, exp.Table) and not n.db and n.name in defs:
+                uses[n.name] = uses.get(n.name, 0) + 1
+                return exp.Subquery(this=defs[n.name].copy(),
+                                    alias=exp.TableAlias(this=exp.to_identifier(n.alias_or_name)))
+            return n
+
+        for cte in with_.expressions:
+            defs[cte.alias] = cte.this.copy().transform(swap)
+        query = query.copy()
+        query.set("with_", None)
+        query = query.transform(swap)
+        twice = [name for name, n in uses.items() if n > 1 and random(defs[name])]
+        if twice:
+            raise ModelError(f"step {twice[0]} uses a random value and is read twice. "
+                             "Set Keep rows to cache on it, so both reads get the same rows.")
+        return query
+
+    tree = sqlglot.parse_one(text, read="spark")
+    if tree.find(exp.With) is None:
+        return text
+    while True:  # innermost WITH first, so an inner name never meets an outer step of the same name
+        withs = [w for w in tree.find_all(exp.With) if not any(x is not w for x in w.parent.find_all(exp.With))]
+        if not withs:
+            return tree.sql(dialect="spark", pretty=True)
+        target = withs[0].parent
+        new = inline(target)
+        if target is tree:
+            tree = new
+        else:
+            target.replace(new)
+
+
+def with_hints(spec: ModelSpec, text: str, steps: list[str]) -> str:
+    """Spark SQL with each step's hints (D156) written into its common table expression: BROADCAST on the query
+    that joins the named input or step, REPARTITION or COALESCE on the step's own query. Text with no hints comes
+    back unchanged. Raises ModelError when a broadcast names something the step does not read."""
+    import sqlglot
+    from sqlglot import exp
+
+    hinted = {st.name: st.hints for st in spec.build.steps
+              if st.name in steps and st.hints is not None and not st.hints.empty()}
+    if not hinted:
+        return text
+    tree = sqlglot.parse_one(text, read="spark")
+    with_ = tree.args.get("with_") or tree.args.get("with")
+    ctes = {c.alias: c for c in (with_.expressions if with_ else [])}
+
+    def add(select, hint) -> None:
+        old = select.args.get("hint")
+        select.set("hint", exp.Hint(expressions=[*(old.expressions if old else []), hint]))
+
+    for name, hints in hinted.items():
+        cte = ctes.get(name)
+        if cte is None:  # pragma: no cover - every step of a stage is one of its common table expressions
+            continue
+        body = cte.this
+        for target in hints.broadcast:
+            found = [t for t in body.find_all(exp.Table)
+                     if target in (t.name, t.alias_or_name) and t.parent_select is not None]
+            if not found:
+                raise ModelError(f"step {name}: broadcast {target} is not joined in this step")
+            for t in found:  # Spark matches the hint on the name the query uses, so an alias when there is one
+                add(t.parent_select, exp.Anonymous(this="BROADCAST", expressions=[exp.to_identifier(t.alias_or_name)]))
+        spread = None
+        if hints.repartition is not None:
+            args = ([exp.Literal.number(hints.repartition.partitions)] if hints.repartition.partitions else [])
+            spread = exp.Anonymous(this="REPARTITION", expressions=args + [exp.column(c) for c in hints.repartition.by])
+        elif hints.coalesce is not None:
+            spread = exp.Anonymous(this="COALESCE", expressions=[exp.Literal.number(hints.coalesce)])
+        if spread is not None:
+            if not isinstance(body, exp.Select):
+                body = exp.select("*").from_(body.subquery("__hint"))
+                cte.set("this", body)
+            add(body, spread)
+    return tree.sql(dialect="spark", pretty=True)
 
 
 def _places(spark_text: str, source: str) -> list[dict[str, Any]]:
@@ -690,6 +838,7 @@ def _step_stats(con, spec: ModelSpec, plan: dict[str, Any], params: dict[str, An
     duckdb = _duckdb()
     by_name = {st.name: st for st in spec.build.steps}
     compiled = plan["compiled"]
+    suggest = model_steps.keep_suggestions(spec)
     out = []
 
     def count(sql: str) -> int:
@@ -700,7 +849,8 @@ def _step_stats(con, spec: ModelSpec, plan: dict[str, Any], params: dict[str, An
         st = by_name[name]
         chain = model_steps.chain_sql(compiled, name)
         item: dict[str, Any] = {"name": name, "type": st.type, "columns": plan["columns"].get(name, []),
-                                "warnings": [], "compute": st.compute, "checkpoint": st.checkpoint}
+                                "warnings": [], "compute": st.compute, "checkpoint": st.checkpoint,
+                                "keep": st.kept(), "suggestions": suggest.get(name, [])}
         try:
             item["rows"] = count(f"SELECT count(*) FROM ({chain}) AS __c")
             duck, bound = model_steps.bind(chain + f" LIMIT {int(limit)}", params)
@@ -926,11 +1076,22 @@ def _build(settings: Settings, engine, spec: ModelSpec, depth: int = 0, params: 
                 sql = plan["sql"]
                 for alias in views:
                     con.unregister(alias)
-            engine_sql = spark_sql(model_steps.to_duckdb_params(sql))
-            log(f"Running the model SQL in Spark SQL:\n{engine_sql}")
-            bound = bound_spark_sql(model_steps.param_types(spec), engine_sql, params)
+            types = model_steps.param_types(spec)
             try:
-                output = _utc(engine.run_sql(bound, views))
+                if steps_mode:  # stage by stage, kept and hinted as LUMEN runs them (D156)
+                    stages = spark_stages(spec, plan["compiled"], list(plan["compiled"]))
+                    engine_sql = "\n\n".join(f"-- stage {st['name']} (keep: {st['keep']})\n{st['sql']}"
+                                             for st in stages)
+                    log(f"Running the model in {len(stages)} Spark SQL stage(s):\n{engine_sql}")
+                    for stage in stages:
+                        stage["sql"] = bound_spark_sql(types, stage["sql"], params)
+                    output = _utc(engine.run_stages(stages, views, work=spec.model))
+                else:
+                    engine_sql = spark_sql(model_steps.to_duckdb_params(sql))
+                    log(f"Running the model SQL in Spark SQL:\n{engine_sql}")
+                    output = _utc(engine.run_sql(bound_spark_sql(types, engine_sql, params), views))
+            except ModelError:
+                raise
             except Exception as exc:  # noqa: BLE001 - Spark analysis errors come back as the model's error
                 raise ModelError(f"Spark SQL failed: {_clean(exc).splitlines()[0]}") from exc
             log(f"Spark SQL returned {output.num_rows} rows")

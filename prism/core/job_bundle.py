@@ -1523,7 +1523,7 @@ def model_job_config(spec: Any, repo: DomainRepo, *, spec_path: str, infra_path:
         "inputs": inputs,
         "build": {"mode": spec.build.mode,
                   **({"steps": {"count": len(steps), "types": sorted({st.type for st in steps}),
-                                "checkpoints": [st.name for st in steps if st.checkpoint]}} if steps else {})},
+                                "checkpoints": [st.name for st in steps if st.kept() == "table"]}} if steps else {})},
         **({"phases": phases} if phases else {}),
         # The Spark SQL LUMEN runs, compiled by PRISM with its own digest (D155).
         "compiled": with_digest(compiled),

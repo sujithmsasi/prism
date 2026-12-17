@@ -8,6 +8,7 @@ import {
   Braces,
   Database,
   FlaskConical,
+  Gauge,
   GitMerge,
   Layers,
   ListFilter,
@@ -19,7 +20,7 @@ import {
   Workflow,
   X,
 } from "lucide-react";
-import type { ColumnExpr, ModelLoad, ModelParam, ModelPreview, ModelSpec, ModelStep, StepMeasure, StepType } from "@/api";
+import type { ColumnExpr, ModelLoad, ModelParam, ModelPreview, ModelSpec, ModelStep, StepKeep, StepMeasure, StepType } from "@/api";
 import { DataTable } from "@/components/DataTable";
 import { Callout, Mono } from "@/components/page";
 import { Badge } from "@/components/ui/badge";
@@ -33,7 +34,10 @@ import {
   moveStep,
   newStep,
   removeStep,
+  setHints,
+  setKeep,
   splitList,
+  stepKeep,
   stepLabel,
   stepReads,
   stepSources,
@@ -313,18 +317,78 @@ function StepForm({ spec, index, step, onChange }: { spec: ModelSpec; index: num
             <Input value={step.when ?? ""} onChange={(e) => set({ when: e.target.value || null })} aria-label="Run only when" className="font-mono text-xs" />
           </Field>
           <Field label="Compute" hint="Athena steps run first in AWS and write scratch tables (D103); locally every step runs on the chosen engine.">
-            <NativeSelect value={step.compute ?? "spark"} onChange={(e) => set({ compute: e.target.value as "spark" | "athena" })} aria-label="Compute">
+            <NativeSelect value={step.compute ?? "spark"} onChange={(e) => {
+              const compute = e.target.value as "spark" | "athena";
+              // Athena steps take no keep or Spark hints (D156); clear them so the model stays valid
+              set(compute === "athena" ? { compute, keep: "none", storage: null, hints: null, checkpoint: false } : { compute });
+            }} aria-label="Compute">
               <option value="spark">Spark</option>
               <option value="athena">Athena</option>
             </NativeSelect>
           </Field>
-          <label className="flex items-center gap-2 pt-6">
-            <input type="checkbox" checked={!!step.checkpoint} onChange={(e) => set({ checkpoint: e.target.checked })} />
-            Checkpoint (a rerun resumes after this step)
-          </label>
         </div>
       </details>
+
+      {(step.compute ?? "spark") === "spark" && <SpeedOptions step={step} sources={sources} onChange={onChange} />}
     </div>
+  );
+}
+
+const KEEP_OPTIONS: { value: StepKeep; label: string; hint: string }[] = [
+  { value: "none", label: "Do not keep", hint: "Spark works the step out again wherever a later step reads it." },
+  { value: "cache", label: "Cache (memory)", hint: "Keep the rows in memory, so later steps that read it do not work it out again." },
+  { value: "persist", label: "Persist (choose where)", hint: "Like cache, but you choose memory, disk or both. Use disk for very big steps." },
+  { value: "checkpoint", label: "Checkpoint", hint: "Save the rows and forget how they were made. Good for long chains of steps." },
+  { value: "table", label: "Work table", hint: "Write the rows to a work table. In LUMEN, a rerun can start after this step." },
+];
+
+/** Keep and hint options for one Spark step (D156): they change how Spark runs the step, never its rows. */
+function SpeedOptions({ step, sources, onChange }: { step: ModelStep; sources: string[]; onChange: (s: ModelStep) => void }) {
+  const keep = stepKeep(step);
+  const hints = step.hints ?? {};
+  const open = keep !== "none" || !!step.hints;
+  return (
+    <details className="rounded-md border px-3 py-2 text-sm" open={open}>
+      <summary className="cursor-pointer text-muted-foreground">Speed options for big jobs</summary>
+      <p className="mt-2 text-xs text-muted-foreground">
+        A step that keeps its rows starts a new stage, so a big job runs as smaller Spark queries. These options never change the rows.
+      </p>
+      <div className="mt-3 grid gap-3 md:grid-cols-3">
+        <Field label="Keep rows" hint={KEEP_OPTIONS.find((k) => k.value === keep)?.hint}>
+          <NativeSelect value={keep} onChange={(e) => onChange(setKeep(step, e.target.value as StepKeep))} aria-label="Keep rows">
+            {KEEP_OPTIONS.map((k) => <option key={k.value} value={k.value}>{k.label}</option>)}
+          </NativeSelect>
+        </Field>
+        {keep === "persist" && (
+          <Field label="Keep where">
+            <NativeSelect value={step.storage ?? "memory_and_disk"} onChange={(e) => onChange({ ...step, storage: e.target.value as ModelStep["storage"] })} aria-label="Keep where">
+              <option value="memory_and_disk">Memory, then disk</option>
+              <option value="memory">Memory only</option>
+              <option value="disk">Disk only</option>
+            </NativeSelect>
+          </Field>
+        )}
+        <Field label="Broadcast (small tables)" hint={`Small inputs or steps joined here. Spark copies them to every worker. Choose from: ${sources.join(", ")}`}>
+          <ListText value={hints.broadcast ?? []} onChange={(v) => onChange(setHints(step, { broadcast: v }))} label="Broadcast" placeholder="pan" />
+        </Field>
+        <Field label="Repartition by (optional)" hint="Spread the rows by these columns, for example before a big join or group.">
+          <ListText value={hints.repartition?.by ?? []} label="Repartition by" placeholder="merchant_account"
+            onChange={(v) => onChange(setHints(step, { repartition: v.length || hints.repartition?.partitions ? { by: v, partitions: hints.repartition?.partitions ?? null } : null, coalesce: null }))} />
+        </Field>
+        <Field label="Parts (optional)" hint="How many parts to spread into. Empty lets Spark decide.">
+          <Input type="number" min={1} value={hints.repartition?.partitions ?? ""} aria-label="Repartition parts"
+            onChange={(e) => {
+              const n = e.target.value ? Number(e.target.value) : null;
+              const by = hints.repartition?.by ?? [];
+              onChange(setHints(step, { repartition: by.length || n ? { by, partitions: n } : null, coalesce: null }));
+            }} />
+        </Field>
+        <Field label="Coalesce (fewer parts) to, optional" hint="Fewer parts without moving rows around, for example before writing. Not with repartition.">
+          <Input type="number" min={1} value={hints.coalesce ?? ""} aria-label="Coalesce parts"
+            onChange={(e) => onChange(setHints(step, { coalesce: e.target.value ? Number(e.target.value) : null, repartition: null }))} />
+        </Field>
+      </div>
+    </details>
   );
 }
 
@@ -390,6 +454,7 @@ export function StepsBuilder({ spec, setSpec, preview, onVerify, verifying }: {
                     {stepReads(spec, s).length > 0 && <span className="truncate">· from {stepReads(spec, s).join(", ")}</span>}
                     {(st?.warnings.length ?? 0) > 0 && <Badge tone="warn" className="ml-auto">{st?.warnings.length}</Badge>}
                     {s.compute === "athena" && <Badge tone="info" className="ml-auto">Athena</Badge>}
+                    {stepKeep(s) !== "none" && <Badge tone="info" className="ml-auto" title="Keeps its rows; a new stage starts here">{KEEP_OPTIONS.find((k) => k.value === stepKeep(s))?.label.split(" (")[0]}</Badge>}
                   </div>
                 </button>
               </li>
@@ -423,14 +488,18 @@ export function StepsBuilder({ spec, setSpec, preview, onVerify, verifying }: {
             </div>
           </div>
           <StepForm key={`${index}-${step.type}`} spec={spec} index={index} step={step} onChange={(s) => setSpec(updateStep(spec, index, s))} />
-          <StepPreviewPanel name={step.name} preview={preview} stale={!!stale} onVerify={onVerify} verifying={verifying} />
+          <StepPreviewPanel name={step.name} preview={preview} stale={!!stale} onVerify={onVerify} verifying={verifying}
+            onKeep={(keep) => setSpec(updateStep(spec, index, setKeep(step, keep)))} current={stepKeep(step)} />
         </div>
       )}
     </div>
   );
 }
 
-function StepPreviewPanel({ name, preview, stale, onVerify, verifying }: { name: string; preview: ModelPreview | null; stale: boolean; onVerify: () => void; verifying: boolean }) {
+function StepPreviewPanel({ name, preview, stale, onVerify, verifying, onKeep, current }: {
+  name: string; preview: ModelPreview | null; stale: boolean; onVerify: () => void; verifying: boolean;
+  onKeep: (keep: StepKeep) => void; current: StepKeep;
+}) {
   const st = preview?.steps?.find((s) => s.name === name);
   return (
     <div className="min-w-0 space-y-2 rounded-lg border p-3">
@@ -449,6 +518,11 @@ function StepPreviewPanel({ name, preview, stale, onVerify, verifying }: { name:
       {st?.unused && <p className="text-xs text-muted-foreground">Not used by the output step, so it does not run.</p>}
       {st?.warnings.filter((w) => w.kind !== "unused").map((w, i) => (
         <Callout key={i} tone="warn" icon={<AlertTriangle />} title={w.kind === "fan_out" ? "Join multiplies rows" : w.kind === "unmatched" ? "Unmatched rows" : w.kind}>{w.message}</Callout>
+      ))}
+      {current === "none" && st?.suggestions?.map((sg, i) => (
+        <Callout key={`s${i}`} tone="info" icon={<Gauge />} title="Speed tip" action={
+          <Button size="sm" variant="outline" onClick={() => onKeep(sg.keep)}>Keep with {sg.keep}</Button>
+        }>{sg.message}</Callout>
       ))}
       {st && st.sample.length > 0 && <DataTable columns={st.columns} rows={st.sample} />}
     </div>
