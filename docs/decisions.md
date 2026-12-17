@@ -993,6 +993,15 @@ Revisit if: LUMEN runs Athena phases (then the Athena steps' SQL joins the block
 Why: one large query gives Spark one huge plan; a hand-written job splits the work into DataFrames, keeps the ones read again and steers big joins, and a model imported from such a job lost all of that. Keeping and hinting at the step level gives LUMEN and PRISM the same stages without a second compiler. Salting is left out: Spark's adaptive query execution splits skewed joins on its own.
 Revisit if: Spark fixes the CTE view error (stage SQL could keep WITH), LUMEN needs per-stage resources or retries, or run history should drive the suggestions (time and size per step).
 
+## D157. The side menu follows the work: source data, build tables, run and check, then pages for all domains
+- **Order.** Under the domain picker: Overview; Source data (each source system, then Add source data); Build tables (Requests, Models with Base, Master, Mart and Import existing job always shown); Run and check (Run groups, Workflows, Query data, Lineage). Activity log, AI use, App logs and Settings, which cover all domains, sit together at the bottom under "All domains". A one-line footer shows the local environment and engine.
+- **Domain > source system > object in the menu.** A source system row links to its page and has a button that shows or hides its objects. The system of the open object or system page is open by itself; the others remember being opened in this browser. An open system shows up to 8 objects by name, always with the open one, and a "See all N objects" link to its page. The sidebar call lists each system's objects (name and health) from the summaries it already reads, so it still opens no tables (D108).
+- **All domains and New domain** move into the domain picker's menu; New domain is a rare admin step.
+- **Recent leaves the menu.** The search box (Ctrl K) lists the objects recently opened in this browser for this domain, newest first, when nothing is typed. A pinned list can come later.
+- Code: `prism/core/navigation.sidebar`; web `components/layout/AppShell.tsx`, `components/CommandPalette.tsx`.
+Why: the menu had grown one item at a time. Logs for all domains sat above the domain's daily work, one Build group mixed building, running and checking, and objects were not in the menu at all. A Recent list repeated objects already one click away and changed with every page, so people could not learn where things sit. Grouping by the order of the work, with the tree the navigation rule asks for (D42), puts each page where people look for it.
+Revisit if: a domain's systems hold so many objects that names in the sidebar reply slow page loads, people ask for a fixed list of favourites (a pinned group), or the menu needs areas for master and mart work of their own.
+
 ## Open
 - Where Spark runs: locally in-process (D64); Glue or EMR Serverless for AWS (D47). CLAUDE.md's engine line still names SDP; D63 and D64 chose our own runner on MERGE
 - LLM provider: config chooses (D29); `anthropic` with an API key, `bedrock` where only Bedrock is reachable
