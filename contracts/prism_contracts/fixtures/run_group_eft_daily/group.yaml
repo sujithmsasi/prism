@@ -1,0 +1,18 @@
+spec_version: 1
+name: eft_daily
+domain: finance_accounting
+enabled: true
+trigger: schedule
+schedule: 0 6 * * *
+max_parallel: 4
+failure_policy: continue
+job_fails_on: partial
+member_timeout_minutes: 20
+budget:
+  max_members: 40
+  max_minutes: 45
+members:
+- eft_return
+- object: eft_rejection
+  after:
+  - eft_return

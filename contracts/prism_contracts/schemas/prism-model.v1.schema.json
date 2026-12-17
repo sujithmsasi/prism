@@ -1,0 +1,924 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://prism.invalid/contracts/prism-model.v1.schema.json",
+  "title": "prism-model/v1: a model's job config",
+  "description": "Written by PRISM for each published model (D129); LUMEN's model runner (0.3.0, D155) runs its compiled block.",
+  "type": "object",
+  "properties": {
+    "contract": {
+      "const": "prism-model/v1"
+    },
+    "description": {
+      "$ref": "#/$defs/generated"
+    },
+    "model_key": {
+      "type": "string"
+    },
+    "domain": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]*$"
+    },
+    "model": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]*$"
+    },
+    "layer": {
+      "enum": [
+        "base",
+        "master",
+        "mart"
+      ]
+    },
+    "spec": {
+      "type": "object",
+      "properties": {
+        "contract": {
+          "const": "prism-model-spec/v1"
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "path": {
+          "type": "string"
+        },
+        "digest": {
+          "$ref": "#/$defs/digest"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "contract",
+        "version",
+        "path",
+        "digest"
+      ]
+    },
+    "lumen": {
+      "$ref": "#/$defs/lumen"
+    },
+    "routing": {
+      "$ref": "#/$defs/routing"
+    },
+    "target": {
+      "type": "object",
+      "properties": {
+        "table": {
+          "type": "string"
+        },
+        "key": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "table",
+        "key"
+      ]
+    },
+    "inputs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "alias": {
+            "type": "string"
+          },
+          "ref": {
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "object",
+              "model"
+            ]
+          },
+          "read": {
+            "enum": [
+              "current",
+              "history",
+              "changes"
+            ]
+          },
+          "table": {
+            "type": "string"
+          },
+          "system": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]*$"
+          },
+          "spec_path": {
+            "type": "string"
+          },
+          "repo": {
+            "type": "string"
+          },
+          "filter": {
+            "const": true
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "alias",
+          "ref",
+          "kind",
+          "read",
+          "table",
+          "spec_path",
+          "repo"
+        ]
+      }
+    },
+    "build": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "enum": [
+            "sql",
+            "mapping",
+            "steps"
+          ]
+        },
+        "steps": {
+          "type": "object",
+          "properties": {
+            "count": {
+              "type": "integer"
+            },
+            "types": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "checkpoints": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "count",
+            "types",
+            "checkpoints"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "mode"
+      ]
+    },
+    "phases": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "enum": [
+              "athena",
+              "spark"
+            ]
+          },
+          "steps": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "adapter": {
+            "type": "string"
+          },
+          "workgroup_parameter": {
+            "type": "string"
+          },
+          "scratch": {
+            "type": "object",
+            "properties": {
+              "database_parameter": {
+                "type": "string"
+              },
+              "uri_parameter": {
+                "type": "string"
+              },
+              "retention_days": {
+                "type": "integer"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "database_parameter",
+              "uri_parameter",
+              "retention_days"
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "steps"
+        ]
+      }
+    },
+    "compiled": {
+      "$ref": "#/$defs/compiled"
+    },
+    "load": {
+      "type": "object",
+      "required": [
+        "pattern"
+      ],
+      "properties": {
+        "pattern": {
+          "enum": [
+            "rebuild",
+            "merge",
+            "full",
+            "append"
+          ]
+        }
+      },
+      "description": "The model spec's load block as written there"
+    },
+    "params": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]*$"
+          },
+          "type": {
+            "enum": [
+              "string",
+              "integer",
+              "decimal",
+              "date",
+              "boolean"
+            ]
+          },
+          "default": {
+            "type": [
+              "string",
+              "integer",
+              "number",
+              "boolean",
+              "null"
+            ]
+          },
+          "description": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "type"
+        ]
+      }
+    },
+    "requires": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z_]+(:[A-Za-z0-9_./=-]+)?$"
+      },
+      "description": "Capability ids the job needs from its LUMEN release (D90)"
+    },
+    "settings": {
+      "type": "object",
+      "properties": {
+        "audit_columns": {
+          "type": "object",
+          "properties": {
+            "created": {
+              "type": "string"
+            },
+            "updated": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "created",
+            "updated"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "audit_columns"
+      ]
+    },
+    "resources": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/glue_resources"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "driver": {
+              "type": "object",
+              "properties": {
+                "cpu": {
+                  "type": "string"
+                },
+                "memory": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "cpu",
+                "memory"
+              ]
+            },
+            "executor": {
+              "type": "object",
+              "properties": {
+                "cpu": {
+                  "type": "string"
+                },
+                "memory": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "cpu",
+                "memory"
+              ]
+            },
+            "max_executors": {
+              "type": "integer"
+            },
+            "timeout_minutes": {
+              "type": "integer"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "driver",
+            "executor",
+            "max_executors",
+            "timeout_minutes"
+          ]
+        }
+      ]
+    },
+    "deploy": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/cfn_deploy"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "iac": {
+              "const": "none"
+            },
+            "resource_name": {
+              "type": "string"
+            },
+            "emr_serverless": {
+              "type": "object",
+              "properties": {
+                "application_parameter": {
+                  "type": "string"
+                },
+                "job_role_parameter": {
+                  "type": "string"
+                },
+                "entry_point": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "application_parameter",
+                "job_role_parameter",
+                "entry_point"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "iac",
+            "resource_name",
+            "emr_serverless"
+          ]
+        }
+      ]
+    },
+    "schedule": {
+      "type": "object",
+      "properties": {
+        "orchestrator": {
+          "enum": [
+            "external"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "orchestrator"
+      ]
+    },
+    "published": {
+      "$ref": "#/$defs/published"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "contract",
+    "description",
+    "model_key",
+    "domain",
+    "model",
+    "layer",
+    "spec",
+    "lumen",
+    "routing",
+    "target",
+    "inputs",
+    "build",
+    "compiled",
+    "load",
+    "params",
+    "requires",
+    "settings",
+    "resources",
+    "deploy",
+    "schedule",
+    "published"
+  ],
+  "$defs": {
+    "digest": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "semver": {
+      "type": "string",
+      "pattern": "^\\d+\\.\\d+\\.\\d+([-+][0-9A-Za-z.-]+)?$"
+    },
+    "name": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]*$"
+    },
+    "generated": {
+      "type": "string",
+      "description": "The 'generated by PRISM, do not edit' note"
+    },
+    "lumen": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "$ref": "#/$defs/semver"
+        },
+        "adapter": {
+          "enum": [
+            "glue_spark",
+            "lambda_pyiceberg",
+            "emr_serverless_spark",
+            "appflow",
+            "salesforce_bulk",
+            "salesforce_rest",
+            "lambda_glue_split"
+          ]
+        },
+        "entry_point": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "adapter",
+        "entry_point"
+      ],
+      "description": "The LUMEN release and adapter that run this job (D83, D96)"
+    },
+    "routing": {
+      "type": "object",
+      "properties": {
+        "adapter": {
+          "enum": [
+            "glue_spark",
+            "lambda_pyiceberg",
+            "emr_serverless_spark",
+            "appflow",
+            "salesforce_bulk",
+            "salesforce_rest",
+            "lambda_glue_split"
+          ]
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "adapter",
+        "reason"
+      ]
+    },
+    "published": {
+      "type": "object",
+      "properties": {
+        "spec_version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "by": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "spec_version",
+        "by",
+        "at"
+      ]
+    },
+    "settings": {
+      "type": "object",
+      "properties": {
+        "landing_columns": {
+          "type": "object",
+          "properties": {
+            "batch_id": {
+              "type": "string"
+            },
+            "load_timestamp": {
+              "type": "string"
+            },
+            "record_hash": {
+              "type": "string"
+            },
+            "op_type": {
+              "type": "string"
+            },
+            "schema_version": {
+              "type": "string"
+            },
+            "source_file": {
+              "type": "string"
+            },
+            "etl_business_date": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "batch_id",
+            "load_timestamp",
+            "record_hash",
+            "op_type",
+            "schema_version",
+            "source_file",
+            "etl_business_date"
+          ],
+          "description": "Logical name -> physical column name (config.yaml)"
+        },
+        "scd2": {
+          "type": "object",
+          "properties": {
+            "columns": {
+              "type": "object",
+              "properties": {
+                "effective_from": {
+                  "type": "string"
+                },
+                "effective_to": {
+                  "type": "string"
+                },
+                "is_current": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "effective_from",
+                "effective_to",
+                "is_current"
+              ]
+            },
+            "flags": {
+              "type": "object",
+              "properties": {
+                "current": {
+                  "type": "string"
+                },
+                "expired": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "current",
+                "expired"
+              ]
+            },
+            "open_end": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "date-time"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "columns",
+            "flags",
+            "open_end"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "landing_columns",
+        "scd2"
+      ]
+    },
+    "glue_resources": {
+      "type": "object",
+      "properties": {
+        "worker_type": {
+          "type": "string"
+        },
+        "workers": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "timeout_minutes": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "worker_type",
+        "workers",
+        "timeout_minutes"
+      ]
+    },
+    "lambda_resources": {
+      "type": "object",
+      "properties": {
+        "memory_mb": {
+          "type": "integer"
+        },
+        "timeout_seconds": {
+          "type": "integer"
+        },
+        "ephemeral_storage_mb": {
+          "type": "integer"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "memory_mb",
+        "timeout_seconds",
+        "ephemeral_storage_mb"
+      ]
+    },
+    "cfn_deploy": {
+      "type": "object",
+      "properties": {
+        "iac": {
+          "enum": [
+            "cloudformation"
+          ]
+        },
+        "template": {
+          "type": "string"
+        },
+        "stack": {
+          "type": "string"
+        },
+        "resource_name": {
+          "type": "string"
+        },
+        "datalake_job_name": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "iac",
+        "template",
+        "stack",
+        "resource_name"
+      ]
+    },
+    "place": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "start": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "end": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "start",
+        "end"
+      ],
+      "description": "Where a :name parameter sits in the SQL text, as character offsets (D155)"
+    },
+    "stage": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "steps": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "sql": {
+          "type": "string"
+        },
+        "sql_params": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/place"
+          }
+        },
+        "keep": {
+          "enum": [
+            "none",
+            "cache",
+            "persist",
+            "checkpoint",
+            "table"
+          ]
+        },
+        "storage": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "release": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "steps",
+        "sql",
+        "sql_params",
+        "keep",
+        "storage",
+        "release"
+      ]
+    },
+    "compiled": {
+      "type": "object",
+      "properties": {
+        "dialect": {
+          "const": "spark"
+        },
+        "sql": {
+          "type": "string"
+        },
+        "sql_params": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/place"
+          }
+        },
+        "steps": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "stages": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/stage"
+          },
+          "minItems": 1
+        },
+        "inputs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "alias": {
+                "type": "string"
+              },
+              "filter": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "filter_params": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/place"
+                }
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "alias",
+              "filter",
+              "filter_params"
+            ]
+          }
+        },
+        "rules": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "rule": {
+                "type": "string"
+              },
+              "rule_params": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/place"
+                }
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "name",
+              "rule",
+              "rule_params"
+            ]
+          }
+        },
+        "params": {
+          "type": "object",
+          "additionalProperties": {
+            "enum": [
+              "string",
+              "integer",
+              "decimal",
+              "date",
+              "boolean"
+            ]
+          },
+          "description": "Every parameter the SQL uses, with its type (built-ins included)"
+        },
+        "digest": {
+          "$ref": "#/$defs/digest"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "dialect",
+        "sql",
+        "sql_params",
+        "steps",
+        "stages",
+        "inputs",
+        "rules",
+        "params",
+        "digest"
+      ],
+      "description": "The Spark SQL LUMEN runs (D155), as stages (D156). digest = sha256 of the block's canonical JSON (keys sorted, no spaces, UTF-8) without the digest field"
+    }
+  }
+}

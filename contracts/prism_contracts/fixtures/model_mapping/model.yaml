@@ -1,0 +1,74 @@
+spec_version: 1
+domain: finance_accounting
+model: settlement_entry
+layer: base
+description: Settlement journal entries with the APS transaction they settle and signed amounts, one row per entry.
+owner: domain owner
+inputs:
+- ref: adyen_settlement_detail
+  alias: sd
+  kind: object
+- ref: onetimetransaction
+  alias: txn
+  kind: object
+build:
+  mode: mapping
+  mapping:
+    primary: sd
+    joins:
+    - input: txn
+      how: left
+      'on':
+      - left: sd.psp_reference
+        right: psp_reference
+    filters: []
+    columns:
+    - name: merchant_account
+      expr: sd.merchant_account
+    - name: batch_number
+      expr: sd.batch_number
+    - name: journal_type
+      expr: sd.journal_type
+    - name: psp_reference
+      expr: sd.psp_reference
+    - name: modification_reference
+      expr: sd.modification_reference
+    - name: payment_method
+      expr: sd.payment_method
+    - name: creation_ts
+      expr: sd.creation_ts
+    - name: gross_currency
+      expr: sd.gross_currency
+    - name: transaction_status
+      expr: txn.status
+      description: Status of the matching one-time transaction in APS
+    - name: gross_amount
+      expr: COALESCE(sd.gross_credit, 0) - COALESCE(sd.gross_debit, 0)
+      description: Gross credit minus gross debit, in the gross currency
+    - name: net_currency
+      expr: sd.net_currency
+    - name: net_amount
+      expr: COALESCE(sd.net_credit, 0) - COALESCE(sd.net_debit, 0)
+      description: Net credit minus net debit, in the net currency
+    - name: total_fees
+      expr: COALESCE(sd.commission, 0) + COALESCE(sd.markup, 0) + COALESCE(sd.scheme_fees, 0) + COALESCE(sd.interchange, 0)
+      description: Commission, markup, scheme fees and interchange
+key:
+- merchant_account
+- batch_number
+- journal_type
+- psp_reference
+- modification_reference
+history: scd1
+tests:
+  generated:
+  - key_unique
+  - key_not_null
+  - row_counts
+  business:
+  - name: fees_not_negative
+    rule: total_fees >= 0
+    description: Fees are charged, never paid out.
+    status: to_confirm
+  examples: []
+columns: []

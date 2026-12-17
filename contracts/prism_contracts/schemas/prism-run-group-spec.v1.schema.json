@@ -1,0 +1,201 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://prism.invalid/contracts/prism-run-group-spec.v1.schema.json",
+  "title": "prism-run-group-spec/v1: A run group spec (YAML): members, order and failure policy",
+  "description": "Generated from prism.core.run_group_spec:RunGroupSpec by scripts/contracts.py; do not edit by hand. The schema checks shape and types; PRISM's model also checks rules across fields.",
+  "$defs": {
+    "RunGroupBudget": {
+      "additionalProperties": false,
+      "properties": {
+        "max_members": {
+          "default": 40,
+          "description": "Most members the group may hold",
+          "maximum": 500,
+          "minimum": 1,
+          "title": "Max Members",
+          "type": "integer"
+        },
+        "max_minutes": {
+          "default": 45,
+          "description": "Expected longest run of the whole group",
+          "maximum": 2880,
+          "minimum": 1,
+          "title": "Max Minutes",
+          "type": "integer"
+        }
+      },
+      "title": "RunGroupBudget",
+      "type": "object"
+    },
+    "RunGroupMember": {
+      "additionalProperties": false,
+      "properties": {
+        "object": {
+          "description": "Object name in this domain (object names are unique per domain)",
+          "title": "Object",
+          "type": "string"
+        },
+        "after": {
+          "description": "Members that must finish before this one starts",
+          "items": {
+            "type": "string"
+          },
+          "title": "After",
+          "type": "array"
+        }
+      },
+      "required": [
+        "object"
+      ],
+      "title": "RunGroupMember",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "spec_version": {
+      "default": 1,
+      "minimum": 1,
+      "title": "Spec Version",
+      "type": "integer"
+    },
+    "name": {
+      "description": "snake_case, unique in the domain",
+      "title": "Name",
+      "type": "string"
+    },
+    "domain": {
+      "title": "Domain",
+      "type": "string"
+    },
+    "description": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Description"
+    },
+    "owner": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Owner"
+    },
+    "enabled": {
+      "default": true,
+      "title": "Enabled",
+      "type": "boolean"
+    },
+    "trigger": {
+      "default": "manual",
+      "description": "schedule, on_inputs (every member's input has arrived) or manual",
+      "enum": [
+        "schedule",
+        "on_inputs",
+        "manual"
+      ],
+      "title": "Trigger",
+      "type": "string"
+    },
+    "schedule": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Cron for trigger schedule, for example cron(0 6 * * ? *)",
+      "title": "Schedule"
+    },
+    "wait_limit_minutes": {
+      "anyOf": [
+        {
+          "maximum": 1440,
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "trigger on_inputs: after this long the members whose input has arrived run without the rest",
+      "title": "Wait Limit Minutes"
+    },
+    "max_parallel": {
+      "default": 4,
+      "description": "Members processed at once inside the execution",
+      "maximum": 32,
+      "minimum": 1,
+      "title": "Max Parallel",
+      "type": "integer"
+    },
+    "failure_policy": {
+      "default": "continue",
+      "description": "continue: a failure stops nothing else; stop_dependents: members that wait on a failed member are skipped; stop_all: the first failure skips every member not started yet",
+      "enum": [
+        "continue",
+        "stop_dependents",
+        "stop_all"
+      ],
+      "title": "Failure Policy",
+      "type": "string"
+    },
+    "job_fails_on": {
+      "default": "partial",
+      "description": "When the execution reports failure to the orchestrator: partial (any member failed) or failed (every member failed)",
+      "enum": [
+        "partial",
+        "failed"
+      ],
+      "title": "Job Fails On",
+      "type": "string"
+    },
+    "member_timeout_minutes": {
+      "default": 20,
+      "maximum": 720,
+      "minimum": 1,
+      "title": "Member Timeout Minutes",
+      "type": "integer"
+    },
+    "budget": {
+      "$ref": "#/$defs/RunGroupBudget"
+    },
+    "members": {
+      "items": {
+        "anyOf": [
+          {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]*$"
+          },
+          {
+            "$ref": "#/$defs/RunGroupMember"
+          }
+        ]
+      },
+      "minItems": 1,
+      "title": "Members",
+      "type": "array"
+    }
+  },
+  "required": [
+    "name",
+    "domain",
+    "members"
+  ],
+  "type": "object"
+}

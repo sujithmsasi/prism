@@ -1,0 +1,34 @@
+spec_version: 1
+domain: finance_accounting
+object: adyen_payouts
+description: "Onboarded from the sample payouts_v1.csv (20 rows profiled)."
+owner: "domain owner"
+source:
+  system: adyen
+  connector: file_csv
+  location: landing/finance_accounting/adyen/payouts/
+  file_pattern: "payouts_v*.csv"
+freshness_tier: end_of_day
+load_mode: incremental_file
+columns:
+- {name: merchant_account, source: "Merchant Account", type: string}
+- {name: payout_reference, source: "Payout Reference", type: string, required: true}
+- {name: payout_date, source: "Payout Date", type: timestamp}
+- {name: batch_number, source: "Batch Number", type: int}
+- {name: currency, source: Currency, type: string, pattern: "^[A-Z]{3}$"}
+- {name: gross_amount, source: "Gross Amount", type: "decimal(18,2)"}
+- {name: fees, source: Fees, type: "decimal(18,2)"}
+- {name: net_amount, source: "Net Amount", type: "decimal(18,2)"}
+- {name: status, source: Status, type: string}
+- {name: bank_account, source: "Bank Account", type: string}
+key: [payout_reference]
+key_description: "Suggested from the sample: the smallest set of filled columns with unique values."
+datalake:
+  history: scd2
+base:
+  enabled: false
+  history: scd1
+  dedupe: exact_duplicates
+schema_change: stop_and_flag
+tests:
+  generated: [key_unique, key_not_null, required_not_null, types_parse, patterns, row_counts]

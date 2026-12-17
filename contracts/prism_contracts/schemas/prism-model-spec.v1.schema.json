@@ -1,0 +1,1923 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://prism.invalid/contracts/prism-model-spec.v1.schema.json",
+  "title": "prism-model-spec/v1: A model spec (YAML): inputs, build, load and tests",
+  "description": "Generated from prism.core.model_spec:ModelSpec by scripts/contracts.py; do not edit by hand. The schema checks shape and types; PRISM's model also checks rules across fields.",
+  "$defs": {
+    "AgentNote": {
+      "additionalProperties": false,
+      "description": "What the agent was asked and what it answered, kept on the spec for the reviewer.",
+      "properties": {
+        "skill": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Skill"
+        },
+        "prompt": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Prompt"
+        },
+        "requirements": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Requirements",
+          "type": "array"
+        },
+        "rationale": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Rationale",
+          "type": "array"
+        }
+      },
+      "title": "AgentNote",
+      "type": "object"
+    },
+    "AggregateStep": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "when": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "SQL condition over parameters; when false the step is empty",
+          "title": "When"
+        },
+        "checkpoint": {
+          "default": false,
+          "description": "LUMEN writes the step to a work table so a rerun can resume (the same as keep: table)",
+          "title": "Checkpoint",
+          "type": "boolean"
+        },
+        "compute": {
+          "default": "spark",
+          "description": "athena: runs in Athena first (D103)",
+          "enum": [
+            "spark",
+            "athena"
+          ],
+          "title": "Compute",
+          "type": "string"
+        },
+        "keep": {
+          "default": "none",
+          "description": "How Spark keeps the step's rows for later steps (D156): none (worked out again where read), cache (memory), persist (storage level), checkpoint (saved, plan cut), table (written to a work table)",
+          "enum": [
+            "none",
+            "cache",
+            "persist",
+            "checkpoint",
+            "table"
+          ],
+          "title": "Keep",
+          "type": "string"
+        },
+        "storage": {
+          "anyOf": [
+            {
+              "enum": [
+                "memory",
+                "memory_and_disk",
+                "disk"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Where persist keeps the rows; empty means memory_and_disk",
+          "title": "Storage"
+        },
+        "hints": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StepHints"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "type": {
+          "const": "aggregate",
+          "title": "Type",
+          "type": "string"
+        },
+        "from": {
+          "title": "From",
+          "type": "string"
+        },
+        "group_by": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Group By",
+          "type": "array"
+        },
+        "measures": {
+          "items": {
+            "$ref": "#/$defs/Measure"
+          },
+          "minItems": 1,
+          "title": "Measures",
+          "type": "array"
+        },
+        "filter": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Filter"
+        }
+      },
+      "required": [
+        "name",
+        "type",
+        "from",
+        "measures"
+      ],
+      "title": "AggregateStep",
+      "type": "object"
+    },
+    "Build": {
+      "additionalProperties": false,
+      "properties": {
+        "mode": {
+          "enum": [
+            "mapping",
+            "sql",
+            "steps"
+          ],
+          "title": "Mode",
+          "type": "string"
+        },
+        "mapping": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Mapping"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "sql": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sql"
+        },
+        "steps": {
+          "items": {
+            "discriminator": {
+              "mapping": {
+                "aggregate": "#/$defs/AggregateStep",
+                "derive": "#/$defs/DeriveStep",
+                "join": "#/$defs/JoinStep",
+                "latest_per_key": "#/$defs/LatestPerKeyStep",
+                "pivot": "#/$defs/PivotStep",
+                "sql": "#/$defs/SqlStep",
+                "union": "#/$defs/UnionStep"
+              },
+              "propertyName": "type"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/$defs/LatestPerKeyStep"
+              },
+              {
+                "$ref": "#/$defs/DeriveStep"
+              },
+              {
+                "$ref": "#/$defs/JoinStep"
+              },
+              {
+                "$ref": "#/$defs/PivotStep"
+              },
+              {
+                "$ref": "#/$defs/AggregateStep"
+              },
+              {
+                "$ref": "#/$defs/UnionStep"
+              },
+              {
+                "$ref": "#/$defs/SqlStep"
+              }
+            ]
+          },
+          "title": "Steps",
+          "type": "array"
+        },
+        "output": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The step whose rows the model writes (steps mode)",
+          "title": "Output"
+        }
+      },
+      "required": [
+        "mode"
+      ],
+      "title": "Build",
+      "type": "object"
+    },
+    "ColumnExpr": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "expr": {
+          "description": "SQL expression",
+          "title": "Expr",
+          "type": "string"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        }
+      },
+      "required": [
+        "name",
+        "expr"
+      ],
+      "title": "ColumnExpr",
+      "type": "object"
+    },
+    "DeriveStep": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "when": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "SQL condition over parameters; when false the step is empty",
+          "title": "When"
+        },
+        "checkpoint": {
+          "default": false,
+          "description": "LUMEN writes the step to a work table so a rerun can resume (the same as keep: table)",
+          "title": "Checkpoint",
+          "type": "boolean"
+        },
+        "compute": {
+          "default": "spark",
+          "description": "athena: runs in Athena first (D103)",
+          "enum": [
+            "spark",
+            "athena"
+          ],
+          "title": "Compute",
+          "type": "string"
+        },
+        "keep": {
+          "default": "none",
+          "description": "How Spark keeps the step's rows for later steps (D156): none (worked out again where read), cache (memory), persist (storage level), checkpoint (saved, plan cut), table (written to a work table)",
+          "enum": [
+            "none",
+            "cache",
+            "persist",
+            "checkpoint",
+            "table"
+          ],
+          "title": "Keep",
+          "type": "string"
+        },
+        "storage": {
+          "anyOf": [
+            {
+              "enum": [
+                "memory",
+                "memory_and_disk",
+                "disk"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Where persist keeps the rows; empty means memory_and_disk",
+          "title": "Storage"
+        },
+        "hints": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StepHints"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "type": {
+          "const": "derive",
+          "title": "Type",
+          "type": "string"
+        },
+        "from": {
+          "title": "From",
+          "type": "string"
+        },
+        "columns": {
+          "description": "Columns added, or replaced when the name exists",
+          "items": {
+            "$ref": "#/$defs/ColumnExpr"
+          },
+          "title": "Columns",
+          "type": "array"
+        },
+        "drop": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Drop",
+          "type": "array"
+        },
+        "filters": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Filters",
+          "type": "array"
+        }
+      },
+      "required": [
+        "name",
+        "type",
+        "from"
+      ],
+      "title": "DeriveStep",
+      "type": "object"
+    },
+    "Join": {
+      "additionalProperties": false,
+      "properties": {
+        "input": {
+          "description": "alias of the joined input",
+          "title": "Input",
+          "type": "string"
+        },
+        "how": {
+          "default": "left",
+          "enum": [
+            "left",
+            "inner"
+          ],
+          "title": "How",
+          "type": "string"
+        },
+        "on": {
+          "items": {
+            "$ref": "#/$defs/JoinKey"
+          },
+          "minItems": 1,
+          "title": "On",
+          "type": "array"
+        }
+      },
+      "required": [
+        "input",
+        "on"
+      ],
+      "title": "Join",
+      "type": "object"
+    },
+    "JoinKey": {
+      "additionalProperties": false,
+      "properties": {
+        "left": {
+          "description": "alias.column of an input already in the query",
+          "title": "Left",
+          "type": "string"
+        },
+        "right": {
+          "description": "column of the joined input",
+          "title": "Right",
+          "type": "string"
+        }
+      },
+      "required": [
+        "left",
+        "right"
+      ],
+      "title": "JoinKey",
+      "type": "object"
+    },
+    "JoinStep": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "when": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "SQL condition over parameters; when false the step is empty",
+          "title": "When"
+        },
+        "checkpoint": {
+          "default": false,
+          "description": "LUMEN writes the step to a work table so a rerun can resume (the same as keep: table)",
+          "title": "Checkpoint",
+          "type": "boolean"
+        },
+        "compute": {
+          "default": "spark",
+          "description": "athena: runs in Athena first (D103)",
+          "enum": [
+            "spark",
+            "athena"
+          ],
+          "title": "Compute",
+          "type": "string"
+        },
+        "keep": {
+          "default": "none",
+          "description": "How Spark keeps the step's rows for later steps (D156): none (worked out again where read), cache (memory), persist (storage level), checkpoint (saved, plan cut), table (written to a work table)",
+          "enum": [
+            "none",
+            "cache",
+            "persist",
+            "checkpoint",
+            "table"
+          ],
+          "title": "Keep",
+          "type": "string"
+        },
+        "storage": {
+          "anyOf": [
+            {
+              "enum": [
+                "memory",
+                "memory_and_disk",
+                "disk"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Where persist keeps the rows; empty means memory_and_disk",
+          "title": "Storage"
+        },
+        "hints": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StepHints"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "type": {
+          "const": "join",
+          "title": "Type",
+          "type": "string"
+        },
+        "primary": {
+          "title": "Primary",
+          "type": "string"
+        },
+        "joins": {
+          "items": {
+            "$ref": "#/$defs/StepJoin"
+          },
+          "minItems": 1,
+          "title": "Joins",
+          "type": "array"
+        },
+        "columns": {
+          "description": "Output columns; empty keeps every column of the primary and new ones of the joins",
+          "items": {
+            "$ref": "#/$defs/ColumnExpr"
+          },
+          "title": "Columns",
+          "type": "array"
+        },
+        "filters": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Filters",
+          "type": "array"
+        }
+      },
+      "required": [
+        "name",
+        "type",
+        "primary",
+        "joins"
+      ],
+      "title": "JoinStep",
+      "type": "object"
+    },
+    "LatestPerKeyStep": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "when": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "SQL condition over parameters; when false the step is empty",
+          "title": "When"
+        },
+        "checkpoint": {
+          "default": false,
+          "description": "LUMEN writes the step to a work table so a rerun can resume (the same as keep: table)",
+          "title": "Checkpoint",
+          "type": "boolean"
+        },
+        "compute": {
+          "default": "spark",
+          "description": "athena: runs in Athena first (D103)",
+          "enum": [
+            "spark",
+            "athena"
+          ],
+          "title": "Compute",
+          "type": "string"
+        },
+        "keep": {
+          "default": "none",
+          "description": "How Spark keeps the step's rows for later steps (D156): none (worked out again where read), cache (memory), persist (storage level), checkpoint (saved, plan cut), table (written to a work table)",
+          "enum": [
+            "none",
+            "cache",
+            "persist",
+            "checkpoint",
+            "table"
+          ],
+          "title": "Keep",
+          "type": "string"
+        },
+        "storage": {
+          "anyOf": [
+            {
+              "enum": [
+                "memory",
+                "memory_and_disk",
+                "disk"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Where persist keeps the rows; empty means memory_and_disk",
+          "title": "Storage"
+        },
+        "hints": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StepHints"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "type": {
+          "const": "latest_per_key",
+          "title": "Type",
+          "type": "string"
+        },
+        "from": {
+          "title": "From",
+          "type": "string"
+        },
+        "partition_by": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Partition By",
+          "type": "array"
+        },
+        "order_by": {
+          "description": "SQL order terms; the first row per key is kept",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Order By",
+          "type": "array"
+        },
+        "filter": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Filter"
+        }
+      },
+      "required": [
+        "name",
+        "type",
+        "from",
+        "partition_by",
+        "order_by"
+      ],
+      "title": "LatestPerKeyStep",
+      "type": "object"
+    },
+    "Load": {
+      "additionalProperties": false,
+      "description": "How the output is written (D94). Absent: a full rebuild, as before.",
+      "properties": {
+        "pattern": {
+          "default": "merge",
+          "enum": [
+            "merge",
+            "full",
+            "append"
+          ],
+          "title": "Pattern",
+          "type": "string"
+        },
+        "change_detection": {
+          "default": "record_hash",
+          "enum": [
+            "record_hash",
+            "none"
+          ],
+          "title": "Change Detection",
+          "type": "string"
+        },
+        "when_no_rows": {
+          "default": "skip",
+          "enum": [
+            "skip",
+            "succeed_empty",
+            "fail"
+          ],
+          "title": "When No Rows",
+          "type": "string"
+        },
+        "delete_missing": {
+          "default": false,
+          "description": "merge: keys no longer produced are removed",
+          "title": "Delete Missing",
+          "type": "boolean"
+        },
+        "publish": {
+          "default": "wap",
+          "description": "wap: write to a branch, audit, then publish",
+          "enum": [
+            "wap",
+            "direct"
+          ],
+          "title": "Publish",
+          "type": "string"
+        }
+      },
+      "title": "Load",
+      "type": "object"
+    },
+    "Mapping": {
+      "additionalProperties": false,
+      "properties": {
+        "primary": {
+          "title": "Primary",
+          "type": "string"
+        },
+        "joins": {
+          "items": {
+            "$ref": "#/$defs/Join"
+          },
+          "title": "Joins",
+          "type": "array"
+        },
+        "filters": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Filters",
+          "type": "array"
+        },
+        "columns": {
+          "items": {
+            "$ref": "#/$defs/TargetColumn"
+          },
+          "minItems": 1,
+          "title": "Columns",
+          "type": "array"
+        }
+      },
+      "required": [
+        "primary",
+        "columns"
+      ],
+      "title": "Mapping",
+      "type": "object"
+    },
+    "Measure": {
+      "additionalProperties": false,
+      "description": "An aggregate output column: an aggregate expression, or the distinct values of a column as a sorted list.",
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "expr": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Aggregate SQL expression, for example SUM(amount)",
+          "title": "Expr"
+        },
+        "list_distinct": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Column whose distinct values are listed, sorted, comma separated",
+          "title": "List Distinct"
+        },
+        "where": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Only rows meeting this condition count (conditional aggregate)",
+          "title": "Where"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "Measure",
+      "type": "object"
+    },
+    "ModelExample": {
+      "additionalProperties": false,
+      "description": "A worked example (D101, D136): a few input rows per alias and the output rows they must give. It runs on\nDuckDB over exactly these rows, so it checks the model's logic, not the data that happens to be loaded.",
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "covers": {
+          "description": "Acceptance lines it shows, for example A1",
+          "items": {
+            "type": "string"
+          },
+          "title": "Covers",
+          "type": "array"
+        },
+        "inputs": {
+          "additionalProperties": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "description": "Input alias -> rows",
+          "title": "Inputs",
+          "type": "object"
+        },
+        "expect": {
+          "description": "Output rows; only the columns given are compared",
+          "items": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "minItems": 1,
+          "title": "Expect",
+          "type": "array"
+        },
+        "match": {
+          "default": "contains",
+          "description": "exact: the output has these rows only",
+          "enum": [
+            "contains",
+            "exact"
+          ],
+          "title": "Match",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "expect"
+      ],
+      "title": "ModelExample",
+      "type": "object"
+    },
+    "ModelInput": {
+      "additionalProperties": false,
+      "properties": {
+        "ref": {
+          "description": "Object or model name in this domain",
+          "title": "Ref",
+          "type": "string"
+        },
+        "alias": {
+          "description": "Table name of this input in the model's SQL",
+          "title": "Alias",
+          "type": "string"
+        },
+        "kind": {
+          "default": "object",
+          "enum": [
+            "object",
+            "model"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "read": {
+          "default": "current",
+          "description": "current: latest row per key; history: every version; changes: rows changed since the model last ran (Iceberg incremental read in LUMEN, D94)",
+          "enum": [
+            "current",
+            "history",
+            "changes"
+          ],
+          "title": "Read",
+          "type": "string"
+        },
+        "filter": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Optional SQL condition applied when the input is read",
+          "title": "Filter"
+        }
+      },
+      "required": [
+        "ref",
+        "alias"
+      ],
+      "title": "ModelInput",
+      "type": "object"
+    },
+    "ModelParam": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "type": {
+          "default": "string",
+          "enum": [
+            "string",
+            "integer",
+            "decimal",
+            "date",
+            "boolean"
+          ],
+          "title": "Type",
+          "type": "string"
+        },
+        "default": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "integer"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Default"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "ModelParam",
+      "type": "object"
+    },
+    "ModelRule": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "rule": {
+          "description": "SQL boolean expression every output row must meet",
+          "title": "Rule",
+          "type": "string"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "status": {
+          "default": "to_confirm",
+          "enum": [
+            "active",
+            "to_confirm"
+          ],
+          "title": "Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "rule"
+      ],
+      "title": "ModelRule",
+      "type": "object"
+    },
+    "ModelTests": {
+      "additionalProperties": false,
+      "properties": {
+        "generated": {
+          "items": {
+            "enum": [
+              "key_unique",
+              "key_not_null",
+              "row_counts"
+            ],
+            "type": "string"
+          },
+          "title": "Generated",
+          "type": "array"
+        },
+        "business": {
+          "items": {
+            "$ref": "#/$defs/ModelRule"
+          },
+          "title": "Business",
+          "type": "array"
+        },
+        "examples": {
+          "items": {
+            "$ref": "#/$defs/ModelExample"
+          },
+          "title": "Examples",
+          "type": "array"
+        }
+      },
+      "title": "ModelTests",
+      "type": "object"
+    },
+    "OutputColumn": {
+      "additionalProperties": false,
+      "description": "A column of the model's output table. PRISM fills these from the build when the model is saved.",
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "type": {
+          "title": "Type",
+          "type": "string"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        }
+      },
+      "required": [
+        "name",
+        "type"
+      ],
+      "title": "OutputColumn",
+      "type": "object"
+    },
+    "PivotStep": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "when": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "SQL condition over parameters; when false the step is empty",
+          "title": "When"
+        },
+        "checkpoint": {
+          "default": false,
+          "description": "LUMEN writes the step to a work table so a rerun can resume (the same as keep: table)",
+          "title": "Checkpoint",
+          "type": "boolean"
+        },
+        "compute": {
+          "default": "spark",
+          "description": "athena: runs in Athena first (D103)",
+          "enum": [
+            "spark",
+            "athena"
+          ],
+          "title": "Compute",
+          "type": "string"
+        },
+        "keep": {
+          "default": "none",
+          "description": "How Spark keeps the step's rows for later steps (D156): none (worked out again where read), cache (memory), persist (storage level), checkpoint (saved, plan cut), table (written to a work table)",
+          "enum": [
+            "none",
+            "cache",
+            "persist",
+            "checkpoint",
+            "table"
+          ],
+          "title": "Keep",
+          "type": "string"
+        },
+        "storage": {
+          "anyOf": [
+            {
+              "enum": [
+                "memory",
+                "memory_and_disk",
+                "disk"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Where persist keeps the rows; empty means memory_and_disk",
+          "title": "Storage"
+        },
+        "hints": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StepHints"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "type": {
+          "const": "pivot",
+          "title": "Type",
+          "type": "string"
+        },
+        "from": {
+          "title": "From",
+          "type": "string"
+        },
+        "group_by": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Group By",
+          "type": "array"
+        },
+        "pivot_column": {
+          "title": "Pivot Column",
+          "type": "string"
+        },
+        "values": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Value of pivot_column -> column prefix",
+          "minProperties": 1,
+          "title": "Values",
+          "type": "object"
+        },
+        "measures": {
+          "items": {
+            "$ref": "#/$defs/Measure"
+          },
+          "minItems": 1,
+          "title": "Measures",
+          "type": "array"
+        }
+      },
+      "required": [
+        "name",
+        "type",
+        "from",
+        "group_by",
+        "pivot_column",
+        "values",
+        "measures"
+      ],
+      "title": "PivotStep",
+      "type": "object"
+    },
+    "Repartition": {
+      "additionalProperties": false,
+      "description": "Spread a step's rows over a number of parts, by columns or evenly (Spark REPARTITION hint).",
+      "properties": {
+        "by": {
+          "description": "Columns that decide the part of each row",
+          "items": {
+            "type": "string"
+          },
+          "title": "By",
+          "type": "array"
+        },
+        "partitions": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "How many parts; empty lets Spark decide",
+          "title": "Partitions"
+        }
+      },
+      "title": "Repartition",
+      "type": "object"
+    },
+    "SqlStep": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "when": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "SQL condition over parameters; when false the step is empty",
+          "title": "When"
+        },
+        "checkpoint": {
+          "default": false,
+          "description": "LUMEN writes the step to a work table so a rerun can resume (the same as keep: table)",
+          "title": "Checkpoint",
+          "type": "boolean"
+        },
+        "compute": {
+          "default": "spark",
+          "description": "athena: runs in Athena first (D103)",
+          "enum": [
+            "spark",
+            "athena"
+          ],
+          "title": "Compute",
+          "type": "string"
+        },
+        "keep": {
+          "default": "none",
+          "description": "How Spark keeps the step's rows for later steps (D156): none (worked out again where read), cache (memory), persist (storage level), checkpoint (saved, plan cut), table (written to a work table)",
+          "enum": [
+            "none",
+            "cache",
+            "persist",
+            "checkpoint",
+            "table"
+          ],
+          "title": "Keep",
+          "type": "string"
+        },
+        "storage": {
+          "anyOf": [
+            {
+              "enum": [
+                "memory",
+                "memory_and_disk",
+                "disk"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Where persist keeps the rows; empty means memory_and_disk",
+          "title": "Storage"
+        },
+        "hints": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StepHints"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "type": {
+          "const": "sql",
+          "title": "Type",
+          "type": "string"
+        },
+        "sql": {
+          "title": "Sql",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "type",
+        "sql"
+      ],
+      "title": "SqlStep",
+      "type": "object"
+    },
+    "StepHints": {
+      "additionalProperties": false,
+      "description": "Spark hints for one step (D156). They change how Spark runs the step, never its rows.",
+      "properties": {
+        "broadcast": {
+          "description": "Small inputs or steps joined in this step that Spark copies to every worker instead of shuffling the big side",
+          "items": {
+            "type": "string"
+          },
+          "title": "Broadcast",
+          "type": "array"
+        },
+        "repartition": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Repartition"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "coalesce": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Fewer parts without a shuffle, for example before a write",
+          "title": "Coalesce"
+        }
+      },
+      "title": "StepHints",
+      "type": "object"
+    },
+    "StepJoin": {
+      "additionalProperties": false,
+      "properties": {
+        "input": {
+          "title": "Input",
+          "type": "string"
+        },
+        "how": {
+          "default": "left",
+          "enum": [
+            "left",
+            "inner"
+          ],
+          "title": "How",
+          "type": "string"
+        },
+        "on": {
+          "items": {
+            "$ref": "#/$defs/StepJoinKey"
+          },
+          "minItems": 1,
+          "title": "On",
+          "type": "array"
+        },
+        "within": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StepRange"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Also join only where column is between from and to"
+        }
+      },
+      "required": [
+        "input",
+        "on"
+      ],
+      "title": "StepJoin",
+      "type": "object"
+    },
+    "StepJoinKey": {
+      "additionalProperties": false,
+      "properties": {
+        "left": {
+          "description": "SQL expression over the steps or inputs already in the join",
+          "title": "Left",
+          "type": "string"
+        },
+        "right": {
+          "description": "Column of the joined step or input, or an expression over it",
+          "title": "Right",
+          "type": "string"
+        }
+      },
+      "required": [
+        "left",
+        "right"
+      ],
+      "title": "StepJoinKey",
+      "type": "object"
+    },
+    "StepRange": {
+      "additionalProperties": false,
+      "properties": {
+        "column": {
+          "title": "Column",
+          "type": "string"
+        },
+        "from": {
+          "title": "From",
+          "type": "string"
+        },
+        "to": {
+          "title": "To",
+          "type": "string"
+        }
+      },
+      "required": [
+        "column",
+        "from",
+        "to"
+      ],
+      "title": "StepRange",
+      "type": "object"
+    },
+    "TableOptions": {
+      "additionalProperties": false,
+      "properties": {
+        "partition_by": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Partition By",
+          "type": "array"
+        },
+        "options": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Options",
+          "type": "object"
+        }
+      },
+      "title": "TableOptions",
+      "type": "object"
+    },
+    "TargetColumn": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "expr": {
+          "description": "SQL expression over the inputs, for example s.gross_currency",
+          "title": "Expr",
+          "type": "string"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        }
+      },
+      "required": [
+        "name",
+        "expr"
+      ],
+      "title": "TargetColumn",
+      "type": "object"
+    },
+    "UnionStep": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "when": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "SQL condition over parameters; when false the step is empty",
+          "title": "When"
+        },
+        "checkpoint": {
+          "default": false,
+          "description": "LUMEN writes the step to a work table so a rerun can resume (the same as keep: table)",
+          "title": "Checkpoint",
+          "type": "boolean"
+        },
+        "compute": {
+          "default": "spark",
+          "description": "athena: runs in Athena first (D103)",
+          "enum": [
+            "spark",
+            "athena"
+          ],
+          "title": "Compute",
+          "type": "string"
+        },
+        "keep": {
+          "default": "none",
+          "description": "How Spark keeps the step's rows for later steps (D156): none (worked out again where read), cache (memory), persist (storage level), checkpoint (saved, plan cut), table (written to a work table)",
+          "enum": [
+            "none",
+            "cache",
+            "persist",
+            "checkpoint",
+            "table"
+          ],
+          "title": "Keep",
+          "type": "string"
+        },
+        "storage": {
+          "anyOf": [
+            {
+              "enum": [
+                "memory",
+                "memory_and_disk",
+                "disk"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Where persist keeps the rows; empty means memory_and_disk",
+          "title": "Storage"
+        },
+        "hints": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StepHints"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "type": {
+          "const": "union",
+          "title": "Type",
+          "type": "string"
+        },
+        "inputs": {
+          "description": "Steps or inputs with the same columns",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 2,
+          "title": "Inputs",
+          "type": "array"
+        },
+        "distinct": {
+          "default": false,
+          "title": "Distinct",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "type",
+        "inputs"
+      ],
+      "title": "UnionStep",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "spec_version": {
+      "default": 1,
+      "title": "Spec Version",
+      "type": "integer"
+    },
+    "domain": {
+      "title": "Domain",
+      "type": "string"
+    },
+    "model": {
+      "title": "Model",
+      "type": "string"
+    },
+    "layer": {
+      "default": "base",
+      "enum": [
+        "base",
+        "master",
+        "mart"
+      ],
+      "title": "Layer",
+      "type": "string"
+    },
+    "description": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Description"
+    },
+    "owner": {
+      "default": "domain owner",
+      "title": "Owner",
+      "type": "string"
+    },
+    "inputs": {
+      "items": {
+        "$ref": "#/$defs/ModelInput"
+      },
+      "minItems": 1,
+      "title": "Inputs",
+      "type": "array"
+    },
+    "build": {
+      "$ref": "#/$defs/Build"
+    },
+    "key": {
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1,
+      "title": "Key",
+      "type": "array"
+    },
+    "history": {
+      "const": "scd1",
+      "default": "scd1",
+      "title": "History",
+      "type": "string"
+    },
+    "params": {
+      "items": {
+        "$ref": "#/$defs/ModelParam"
+      },
+      "title": "Params",
+      "type": "array"
+    },
+    "load": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Load"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "table": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/TableOptions"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "tests": {
+      "$ref": "#/$defs/ModelTests"
+    },
+    "columns": {
+      "description": "Target columns, filled from the build",
+      "items": {
+        "$ref": "#/$defs/OutputColumn"
+      },
+      "title": "Columns",
+      "type": "array"
+    },
+    "agent": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AgentNote"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    }
+  },
+  "required": [
+    "domain",
+    "model",
+    "inputs",
+    "build",
+    "key"
+  ],
+  "type": "object"
+}

@@ -1,0 +1,51 @@
+spec_version: 1
+domain: finance_accounting
+object: bank_transfer
+description: "Bank transfers from the treasury platform, replicated by AWS DMS: a full load, then change files with inserts, updates and deletes (synthetic metadata)."
+owner: "domain owner"
+source:
+  system: treasury
+  connector: cdc
+  location: landing/finance_accounting/treasury/bank_transfer/
+  file_pattern: "*.csv"
+  op_column: op
+  op_values:
+    insert: I
+    update: U
+    delete: D
+  sequence_column: transact_seq
+  timestamp_column: dms_commit_ts
+  file_format: csv
+  csv_header: false
+  full_load_pattern: "LOAD*"
+  description: "AWS DMS files on S3: LOAD files first, then change files in transact_seq order. No header row, so columns are read in the order listed here."
+group: treasury
+tags:
+- cdc
+freshness_tier: intraday
+load_mode: incremental_file
+columns:
+- {name: op, source: Op, type: string, required: true, description: "I insert, U update, D delete; PRISM fills I for full-load rows, which have none"}
+- {name: dms_commit_ts, source: dms_commit_ts, type: timestamp, required: true, description: "Commit time in the source (UTC); for full-load rows, the time DMS read the row"}
+- {name: transfer_id, source: transfer_id, type: bigint, required: true}
+- {name: transfer_reference, source: transfer_reference, type: string, required: true}
+- {name: debit_account_id, source: debit_account_id, type: int, required: true}
+- {name: credit_account_id, source: credit_account_id, type: int, required: true}
+- {name: currency_code, source: currency_code, type: string, required: true}
+- {name: amount, source: amount, type: "decimal(18,2)", required: true}
+- {name: transfer_status, source: transfer_status, type: string, required: true, description: "requested, approved, executed or rejected"}
+- {name: requested_date, source: requested_date, type: date, required: true}
+- {name: executed_at, source: executed_at, type: timestamp, description: "When the bank executed the transfer (UTC)"}
+- {name: transact_seq, source: transact_seq, type: string, description: "$AR_H_CHANGE_SEQ added by a DMS transformation rule: orders changes; empty for full-load rows"}
+key: [transfer_id]
+datalake:
+  history: scd2
+  effective_date: column
+  effective_date_column: dms_commit_ts
+base:
+  enabled: true
+  history: scd1
+  dedupe: exact_duplicates
+schema_change: stop_and_flag
+tests:
+  generated: [key_unique, key_not_null, required_not_null, types_parse]

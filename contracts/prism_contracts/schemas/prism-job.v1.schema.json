@@ -1,0 +1,928 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://prism.invalid/contracts/prism-job.v1.schema.json",
+  "title": "prism-job/v1: an object's job config",
+  "description": "Written by PRISM for each published object (D86); read by LUMEN's entry points and PRISM's pull request checks. Fields not listed are not allowed here; readers ignore fields they do not know (see README).",
+  "type": "object",
+  "properties": {
+    "contract": {
+      "const": "prism-job/v1"
+    },
+    "description": {
+      "$ref": "#/$defs/generated"
+    },
+    "object_key": {
+      "type": "string",
+      "description": "<domain>.<system>.<object>"
+    },
+    "domain": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]*$"
+    },
+    "system": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]*$"
+    },
+    "object": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]*$"
+    },
+    "connector": {
+      "enum": [
+        "file_csv",
+        "jdbc",
+        "cdc",
+        "kafka",
+        "salesforce"
+      ]
+    },
+    "connection": {
+      "type": "object",
+      "properties": {
+        "ref": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "glue_connection": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "ref",
+        "glue_connection"
+      ],
+      "description": "jdbc jobs only (D99): secret name and Glue connection; never credentials"
+    },
+    "salesforce": {
+      "type": "object",
+      "properties": {
+        "connection": {
+          "type": "object",
+          "properties": {
+            "ref": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "ref"
+          ]
+        },
+        "api_version": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "connection",
+        "api_version"
+      ],
+      "description": "Salesforce jobs only (D110); never credentials"
+    },
+    "spec": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "path": {
+          "type": "string"
+        },
+        "digest": {
+          "$ref": "#/$defs/digest"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "path",
+        "digest"
+      ],
+      "description": "The object spec (prism-spec/v1): LUMEN checks the file's digest before it runs"
+    },
+    "lumen": {
+      "$ref": "#/$defs/lumen"
+    },
+    "routing": {
+      "$ref": "#/$defs/routing"
+    },
+    "settings": {
+      "$ref": "#/$defs/settings"
+    },
+    "resources": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/glue_resources"
+        },
+        {
+          "$ref": "#/$defs/lambda_resources"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "lambda": {
+              "$ref": "#/$defs/lambda_resources"
+            },
+            "glue": {
+              "$ref": "#/$defs/glue_resources"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "lambda",
+            "glue"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {},
+          "additionalProperties": false
+        }
+      ]
+    },
+    "split": {
+      "type": "object",
+      "properties": {
+        "staging": {
+          "type": "object",
+          "properties": {
+            "adapter": {
+              "enum": [
+                "lambda_pyiceberg"
+              ]
+            },
+            "entry_point": {
+              "type": "string"
+            },
+            "layers": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "adapter",
+            "entry_point",
+            "layers"
+          ]
+        },
+        "datalake": {
+          "type": "object",
+          "properties": {
+            "adapter": {
+              "enum": [
+                "glue_spark"
+              ]
+            },
+            "entry_point": {
+              "type": "string"
+            },
+            "layers": {
+              "type": "array",
+              "items": {
+                "enum": [
+                  "datalake",
+                  "base"
+                ]
+              }
+            },
+            "on_lambda_when": {
+              "type": "object",
+              "properties": {
+                "max_input_mb": {
+                  "type": "integer"
+                },
+                "max_rows_in": {
+                  "type": "integer"
+                },
+                "max_target_rows": {
+                  "type": "integer"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "max_input_mb",
+                "max_rows_in",
+                "max_target_rows"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "adapter",
+            "entry_point",
+            "layers",
+            "on_lambda_when"
+          ]
+        },
+        "whole_run_on_glue_above_mb": {
+          "type": "integer"
+        },
+        "trigger": {
+          "type": "object",
+          "properties": {
+            "start": {
+              "enum": [
+                "orchestrator",
+                "file_arrival",
+                "appflow_run"
+              ]
+            },
+            "landing": {
+              "type": "object",
+              "properties": {
+                "bucket_parameter": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "bucket_parameter"
+              ]
+            },
+            "file_arrival": {
+              "type": "object",
+              "properties": {
+                "key": {
+                  "type": "object",
+                  "minProperties": 1,
+                  "maxProperties": 1,
+                  "properties": {
+                    "wildcard": {
+                      "type": "string"
+                    },
+                    "prefix": {
+                      "type": "string"
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                "bucket_parameter": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "key",
+                "bucket_parameter"
+              ]
+            },
+            "appflow_run": {
+              "type": "object",
+              "properties": {
+                "detail_type": {
+                  "type": "string"
+                },
+                "flow_names": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "minItems": 1
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "detail_type",
+                "flow_names"
+              ]
+            },
+            "catch_up_minutes": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "alerts": {
+              "type": "object",
+              "properties": {
+                "topic_parameter": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "topic_parameter"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "anyOf": [
+            {
+              "required": [
+                "start"
+              ]
+            },
+            {
+              "required": [
+                "appflow_run"
+              ]
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "staging",
+        "datalake",
+        "whole_run_on_glue_above_mb",
+        "trigger"
+      ],
+      "description": "lambda_glue_split and appflow jobs only (D97, D112, D113)"
+    },
+    "appflow": {
+      "type": "object",
+      "properties": {
+        "flow": {
+          "enum": [
+            "generated",
+            "existing"
+          ]
+        },
+        "flow_name": {
+          "type": "string"
+        },
+        "sobject": {
+          "type": "string"
+        },
+        "extract": {
+          "type": "string"
+        },
+        "landing": {
+          "type": "object",
+          "properties": {
+            "bucket_parameter": {
+              "type": "string"
+            },
+            "prefix": {
+              "type": "string"
+            },
+            "layout": {
+              "type": "string"
+            },
+            "file_type": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "bucket_parameter",
+            "prefix",
+            "layout",
+            "file_type"
+          ]
+        },
+        "load": {
+          "type": "object",
+          "properties": {
+            "unit": {
+              "type": "string"
+            },
+            "order": {
+              "type": "string"
+            },
+            "status": {
+              "type": "string"
+            },
+            "verify_records": {
+              "type": "boolean"
+            },
+            "on_flow_run": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "unit",
+            "order",
+            "status",
+            "verify_records",
+            "on_flow_run"
+          ]
+        },
+        "connector_profile": {
+          "type": "string"
+        },
+        "trigger": {
+          "type": "string"
+        },
+        "schedule": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "data_pull_mode": {
+          "enum": [
+            "Incremental",
+            "Complete"
+          ]
+        },
+        "watermark_field": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "schedule_offset_minutes": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "data_transfer_api": {
+          "type": "string"
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "include_deleted_records": {
+          "type": "boolean"
+        },
+        "filter_tasks": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "deactivate_after_failures": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "initial": {
+          "type": "object",
+          "properties": {
+            "flow_name": {
+              "type": "string"
+            },
+            "from": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "from_epoch_ms": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "load_before": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "flow_name",
+            "from",
+            "from_epoch_ms",
+            "load_before"
+          ]
+        },
+        "key_compare": {
+          "type": "object",
+          "properties": {
+            "flow_name": {
+              "type": "string"
+            },
+            "schedule": {
+              "type": "string"
+            },
+            "max_close_pct": {
+              "type": "number"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "flow_name",
+            "schedule",
+            "max_close_pct"
+          ]
+        },
+        "orchestration": {
+          "enum": [
+            "controlm",
+            "appflow_schedule"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "flow",
+        "flow_name",
+        "sobject",
+        "extract",
+        "landing",
+        "load",
+        "orchestration"
+      ],
+      "description": "Amazon AppFlow objects only (D112)"
+    },
+    "deploy": {
+      "$ref": "#/$defs/cfn_deploy"
+    },
+    "schedule": {
+      "type": "object",
+      "properties": {
+        "orchestrator": {
+          "enum": [
+            "external"
+          ]
+        },
+        "freshness_tier": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "orchestrator",
+        "freshness_tier"
+      ]
+    },
+    "published": {
+      "$ref": "#/$defs/published"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "contract",
+    "description",
+    "object_key",
+    "domain",
+    "system",
+    "object",
+    "connector",
+    "spec",
+    "lumen",
+    "routing",
+    "settings",
+    "resources",
+    "deploy",
+    "schedule",
+    "published"
+  ],
+  "$defs": {
+    "digest": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "semver": {
+      "type": "string",
+      "pattern": "^\\d+\\.\\d+\\.\\d+([-+][0-9A-Za-z.-]+)?$"
+    },
+    "name": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]*$"
+    },
+    "generated": {
+      "type": "string",
+      "description": "The 'generated by PRISM, do not edit' note"
+    },
+    "lumen": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "$ref": "#/$defs/semver"
+        },
+        "adapter": {
+          "enum": [
+            "glue_spark",
+            "lambda_pyiceberg",
+            "emr_serverless_spark",
+            "appflow",
+            "salesforce_bulk",
+            "salesforce_rest",
+            "lambda_glue_split"
+          ]
+        },
+        "entry_point": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "adapter",
+        "entry_point"
+      ],
+      "description": "The LUMEN release and adapter that run this job (D83, D96)"
+    },
+    "routing": {
+      "type": "object",
+      "properties": {
+        "adapter": {
+          "enum": [
+            "glue_spark",
+            "lambda_pyiceberg",
+            "emr_serverless_spark",
+            "appflow",
+            "salesforce_bulk",
+            "salesforce_rest",
+            "lambda_glue_split"
+          ]
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "adapter",
+        "reason"
+      ]
+    },
+    "published": {
+      "type": "object",
+      "properties": {
+        "spec_version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "by": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "spec_version",
+        "by",
+        "at"
+      ]
+    },
+    "settings": {
+      "type": "object",
+      "properties": {
+        "landing_columns": {
+          "type": "object",
+          "properties": {
+            "batch_id": {
+              "type": "string"
+            },
+            "load_timestamp": {
+              "type": "string"
+            },
+            "record_hash": {
+              "type": "string"
+            },
+            "op_type": {
+              "type": "string"
+            },
+            "schema_version": {
+              "type": "string"
+            },
+            "source_file": {
+              "type": "string"
+            },
+            "etl_business_date": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "batch_id",
+            "load_timestamp",
+            "record_hash",
+            "op_type",
+            "schema_version",
+            "source_file",
+            "etl_business_date"
+          ],
+          "description": "Logical name -> physical column name (config.yaml)"
+        },
+        "scd2": {
+          "type": "object",
+          "properties": {
+            "columns": {
+              "type": "object",
+              "properties": {
+                "effective_from": {
+                  "type": "string"
+                },
+                "effective_to": {
+                  "type": "string"
+                },
+                "is_current": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "effective_from",
+                "effective_to",
+                "is_current"
+              ]
+            },
+            "flags": {
+              "type": "object",
+              "properties": {
+                "current": {
+                  "type": "string"
+                },
+                "expired": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "current",
+                "expired"
+              ]
+            },
+            "open_end": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "date-time"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "columns",
+            "flags",
+            "open_end"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "landing_columns",
+        "scd2"
+      ]
+    },
+    "glue_resources": {
+      "type": "object",
+      "properties": {
+        "worker_type": {
+          "type": "string"
+        },
+        "workers": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "timeout_minutes": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "worker_type",
+        "workers",
+        "timeout_minutes"
+      ]
+    },
+    "lambda_resources": {
+      "type": "object",
+      "properties": {
+        "memory_mb": {
+          "type": "integer"
+        },
+        "timeout_seconds": {
+          "type": "integer"
+        },
+        "ephemeral_storage_mb": {
+          "type": "integer"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "memory_mb",
+        "timeout_seconds",
+        "ephemeral_storage_mb"
+      ]
+    },
+    "cfn_deploy": {
+      "type": "object",
+      "properties": {
+        "iac": {
+          "enum": [
+            "cloudformation"
+          ]
+        },
+        "template": {
+          "type": "string"
+        },
+        "stack": {
+          "type": "string"
+        },
+        "resource_name": {
+          "type": "string"
+        },
+        "datalake_job_name": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "iac",
+        "template",
+        "stack",
+        "resource_name"
+      ]
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "connector": {
+            "const": "jdbc"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "connection"
+        ]
+      },
+      "else": {
+        "not": {
+          "required": [
+            "connection"
+          ]
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "connector": {
+            "const": "salesforce"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "salesforce"
+        ]
+      },
+      "else": {
+        "not": {
+          "required": [
+            "salesforce"
+          ]
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "lumen": {
+            "properties": {
+              "adapter": {
+                "enum": [
+                  "lambda_glue_split",
+                  "appflow"
+                ]
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "split"
+        ]
+      },
+      "else": {
+        "not": {
+          "required": [
+            "split"
+          ]
+        }
+      }
+    }
+  ]
+}

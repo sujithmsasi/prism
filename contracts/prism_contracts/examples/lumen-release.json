@@ -1,0 +1,173 @@
+{
+  "contract": "lumen-release/v1",
+  "version": "0.3.0",
+  "released_at": "2027-01-20T10:00:00Z",
+  "status": "current",
+  "release_notes": {
+    "summary": "Lambda runner for small CDC batches; Kafka options; txn load pattern",
+    "url": "https://example.com/lumen/releases/tag/v0.3.0",
+    "changes": [
+      {
+        "kind": "added",
+        "capability": "runner:lambda_pyiceberg",
+        "text": "Small CDC and file batches on Lambda"
+      },
+      {
+        "kind": "added",
+        "capability": "load_pattern:txn",
+        "text": "Transaction tables: insert once, never update"
+      },
+      {
+        "kind": "changed",
+        "capability": "source_type:kafka",
+        "text": "New option max_offsets_per_trigger"
+      },
+      {
+        "kind": "deprecated",
+        "capability": "runner:glue_spark.options.glue_version=4.0",
+        "text": "Glue 4.0 support ends in 0.5.0"
+      }
+    ],
+    "breaking": false
+  },
+  "contracts": {
+    "prism-spec": {
+      "1": "1.2"
+    },
+    "prism-job": [
+      "1"
+    ],
+    "iris-evidence": [
+      "1"
+    ]
+  },
+  "artefacts": {
+    "python_package": {
+      "name": "lumen",
+      "version": "0.3.0",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "glue_wheel": {
+      "key": "lumen/0.3.0/glue/lumen-0.3.0-py3-none-any.whl",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "glue_entry": {
+      "key": "lumen/0.3.0/glue/lumen_glue_entry.py",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "lambda_image": {
+      "repository": "lumen-lambda",
+      "tag": "0.3.0",
+      "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+    }
+  },
+  "runners": [
+    {
+      "name": "lambda_pyiceberg",
+      "label": "AWS Lambda (PyIceberg)",
+      "since": "0.3.0",
+      "status": "ga",
+      "entry_point": "lumen.entry.lambda_handler.handler",
+      "source_types": [
+        "file_csv",
+        "cdc",
+        "salesforce/bulk_api"
+      ],
+      "load_patterns": [
+        "append",
+        "full",
+        "scd1",
+        "scd2",
+        "cdc",
+        "txn"
+      ],
+      "limits": {
+        "timeout_minutes": 30,
+        "memory_mb": 10240,
+        "ephemeral_storage_mb": 10240,
+        "max_target_rows": 5000000
+      },
+      "iac": {
+        "cloudformation": "builtin"
+      },
+      "options_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "memory_mb": {
+            "type": "integer",
+            "title": "Memory (MB)",
+            "minimum": 512,
+            "maximum": 10240,
+            "default": 3008
+          },
+          "timeout_seconds": {
+            "type": "integer",
+            "title": "Timeout (seconds)",
+            "minimum": 60,
+            "maximum": 1800,
+            "default": 900
+          },
+          "reserved_concurrency": {
+            "type": "integer",
+            "title": "Reserved concurrency",
+            "minimum": 0,
+            "x-prism": {
+              "advanced": true
+            }
+          }
+        }
+      }
+    }
+  ],
+  "source_types": [
+    {
+      "name": "kafka",
+      "label": "Kafka",
+      "since": "0.2.0",
+      "status": "preview",
+      "options_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "max_offsets_per_trigger": {
+            "type": "integer",
+            "title": "Max offsets per micro-batch",
+            "minimum": 1,
+            "x-prism": {
+              "since": "0.3.0"
+            }
+          },
+          "sasl_secret": {
+            "type": "string",
+            "title": "SASL credentials",
+            "x-prism": {
+              "widget": "secret_ref",
+              "help": "Name of the secret, never the value"
+            }
+          }
+        }
+      }
+    }
+  ],
+  "load_patterns": [
+    {
+      "name": "txn",
+      "label": "Transactions (insert once)",
+      "since": "0.3.0",
+      "status": "ga",
+      "layers": [
+        "datalake"
+      ],
+      "options_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {}
+      }
+    }
+  ],
+  "checks": {
+    "module": "lumen.check",
+    "since": "0.1.0"
+  }
+}

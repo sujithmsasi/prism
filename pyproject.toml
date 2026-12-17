@@ -17,7 +17,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "httpx>=0.27"]
+dev = ["pytest>=8", "httpx>=0.27", "jsonschema>=4.18,<5"]  # jsonschema: checks output against contracts/ (D157)
 ai = ["anthropic>=2.14,<3"]                 # AI spec drafting with the Anthropic API (D29)
 ai-bedrock = ["anthropic[bedrock]>=2.14,<3"]  # the same, through Amazon Bedrock
 salesforce-jwt = []                         # now a core dependency (D111); kept so older install commands work
@@ -41,7 +41,7 @@ include = ["prism*"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 markers = ["spark: needs PySpark, Java 17+ and the Iceberg Spark runtime (skipped when missing)"]
-pythonpath = ["."]
+pythonpath = [".", "contracts"]
 filterwarnings = [
   "ignore:Merge on read is not yet supported:UserWarning",
   "ignore:Delete operation did not match any records:UserWarning",

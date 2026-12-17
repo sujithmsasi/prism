@@ -1,0 +1,45 @@
+spec_version: 1
+domain: finance_accounting
+model: card_transaction
+layer: base
+description: One-time card transactions from APS with their card details, one row per transaction.
+owner: domain owner
+inputs:
+- ref: onetimetransaction
+  alias: txn
+  kind: object
+- ref: paninfo
+  alias: pan
+  kind: object
+build:
+  mode: sql
+  sql: |-
+    SELECT
+      txn.transaction_id,
+      txn.transaction_ts,
+      txn.merchant_account,
+      txn.psp_reference,
+      txn.transaction_type,
+      txn.currency_code,
+      CASE WHEN txn.transaction_type = 'refund' THEN -txn.amount ELSE txn.amount END AS signed_amount,
+      txn.status,
+      pan.pan_token,
+      pan.card_scheme,
+      pan.issuer_country
+    FROM txn
+    LEFT JOIN pan ON pan.pan_id = txn.pan_id
+key:
+- transaction_id
+history: scd1
+tests:
+  generated:
+  - key_unique
+  - key_not_null
+  - row_counts
+  business:
+  - name: card_found
+    rule: pan_token IS NOT NULL
+    description: Every transaction points at a known card.
+    status: to_confirm
+  examples: []
+columns: []

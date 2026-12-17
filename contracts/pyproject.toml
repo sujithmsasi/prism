@@ -1,0 +1,16 @@
+[project]
+name = "prism-contracts"
+version = "1.0.0"
+description = "JSON Schemas and golden sample files for the files PRISM writes and LUMEN reads (D157)"
+requires-python = ">=3.10"
+dependencies = ["jsonschema>=4.18,<5"]  # validate(); compare and the sample files need nothing
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["prism_contracts*"]
+
+[tool.setuptools.package-data]
+prism_contracts = ["index.json", "schemas/*.json", "examples/*.json", "fixtures/**/*"]

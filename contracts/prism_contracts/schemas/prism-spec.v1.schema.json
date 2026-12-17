@@ -1,0 +1,1100 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://prism.invalid/contracts/prism-spec.v1.schema.json",
+  "title": "prism-spec/v1: An object spec (YAML): source, columns, key, load and tests",
+  "description": "Generated from prism.core.spec:ObjectSpec by scripts/contracts.py; do not edit by hand. The schema checks shape and types; PRISM's model also checks rules across fields.",
+  "$defs": {
+    "AppFlowFilter": {
+      "additionalProperties": false,
+      "description": "A filter the flow applies at the source (D112): Salesforce returns only the rows that pass.",
+      "properties": {
+        "column": {
+          "description": "The spec column to filter on (its source field is what the flow filters)",
+          "title": "Column",
+          "type": "string"
+        },
+        "operator": {
+          "enum": [
+            "equal_to",
+            "not_equal_to",
+            "greater_than",
+            "greater_than_or_equal_to",
+            "less_than",
+            "less_than_or_equal_to",
+            "between",
+            "contains"
+          ],
+          "title": "Operator",
+          "type": "string"
+        },
+        "value": {
+          "description": "The value; a date or timestamp in ISO form for date and timestamp columns. between: the lower bound (exclusive)",
+          "title": "Value",
+          "type": "string"
+        },
+        "value_to": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "between: the upper bound (exclusive)",
+          "title": "Value To"
+        }
+      },
+      "required": [
+        "column",
+        "operator",
+        "value"
+      ],
+      "title": "AppFlowFilter",
+      "type": "object"
+    },
+    "AppFlowOptions": {
+      "additionalProperties": false,
+      "description": "How an Amazon AppFlow flow copies a Salesforce object to landing (D112).\n\n`generated`: PRISM writes the flow (AWS::AppFlow::Flow) into the object's stack from this block and the spec's\ncolumns. `existing`: a flow someone else owns writes to `landing_prefix`; PRISM loads what it writes.",
+      "properties": {
+        "flow": {
+          "default": "generated",
+          "enum": [
+            "generated",
+            "existing"
+          ],
+          "title": "Flow",
+          "type": "string"
+        },
+        "trigger": {
+          "default": "scheduled",
+          "description": "scheduled: AppFlow runs the flow on `schedule` (incremental extracts need it); on_demand: an orchestrator starts it (Control-M through lumen-launch)",
+          "enum": [
+            "scheduled",
+            "on_demand"
+          ],
+          "title": "Trigger",
+          "type": "string"
+        },
+        "schedule": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "scheduled: AppFlow's schedule expression, for example rate(1hours) or cron(0 2 * * ? *); once a minute at most for Salesforce",
+          "title": "Schedule"
+        },
+        "schedule_offset_minutes": {
+          "default": 0,
+          "description": "scheduled incremental: each run reads changes up to this many minutes before the run, for records Salesforce timestamps late (under 10 hours)",
+          "maximum": 599,
+          "minimum": 0,
+          "title": "Schedule Offset Minutes",
+          "type": "integer"
+        },
+        "data_transfer_api": {
+          "default": "bulkv2",
+          "description": "The Salesforce API the flow uses. Pinned, never automatic: AppFlow's automatic choice switches API by record count, and the two format dates and nulls differently, so the files would change shape between runs",
+          "enum": [
+            "bulkv2",
+            "rest"
+          ],
+          "title": "Data Transfer Api",
+          "type": "string"
+        },
+        "file_type": {
+          "default": "csv",
+          "description": "What the flow writes to landing; parquet keeps the source data types",
+          "enum": [
+            "csv",
+            "parquet"
+          ],
+          "title": "File Type",
+          "type": "string"
+        },
+        "initial_load": {
+          "default": "full_flow",
+          "description": "incremental: full_flow adds an on-demand flow that reads the whole object (from initial_from) once; last_30_days leaves the first scheduled run to read the 30 days AppFlow reads by default",
+          "enum": [
+            "full_flow",
+            "last_30_days"
+          ],
+          "title": "Initial Load",
+          "type": "string"
+        },
+        "initial_from": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "full_flow: read records changed on or after this date (YYYY-MM-DD); left out, the whole object",
+          "title": "Initial From"
+        },
+        "filters": {
+          "items": {
+            "$ref": "#/$defs/AppFlowFilter"
+          },
+          "title": "Filters",
+          "type": "array"
+        },
+        "landing_prefix": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Where in the landing bucket the flow writes (no bucket, no leading /). Left out for a generated flow: appflow/<domain>/<system>/<object>. Required for an existing flow",
+          "title": "Landing Prefix"
+        },
+        "deactivate_after_failures": {
+          "anyOf": [
+            {
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "scheduled: AppFlow turns the flow off after this many failed runs in a row. Left out: AppFlow's default",
+          "title": "Deactivate After Failures"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        }
+      },
+      "title": "AppFlowOptions",
+      "type": "object"
+    },
+    "BaseLayer": {
+      "additionalProperties": false,
+      "description": "Optional 1:1 base table: the datalake's current rows, MERGEd per run. Onboarding ends at the datalake;\nbase tables are normally models (D50, D71). Off unless the spec says enabled: true (the seeded repo specs\ndo), so objects onboarded before the flag existed end at the datalake too (D74).",
+      "properties": {
+        "enabled": {
+          "default": false,
+          "description": "Also keep a 1:1 base table of the datalake's current rows",
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "history": {
+          "default": "scd1",
+          "enum": [
+            "scd1",
+            "scd2"
+          ],
+          "title": "History",
+          "type": "string"
+        },
+        "dedupe": {
+          "default": "exact_duplicates",
+          "enum": [
+            "exact_duplicates",
+            "none"
+          ],
+          "title": "Dedupe",
+          "type": "string"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        }
+      },
+      "title": "BaseLayer",
+      "type": "object"
+    },
+    "BusinessTest": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "rule": {
+          "title": "Rule",
+          "type": "string"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "status": {
+          "default": "active",
+          "enum": [
+            "active",
+            "to_confirm"
+          ],
+          "title": "Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "rule"
+      ],
+      "title": "BusinessTest",
+      "type": "object"
+    },
+    "CdcOpValues": {
+      "additionalProperties": false,
+      "properties": {
+        "insert": {
+          "default": "I",
+          "title": "Insert",
+          "type": "string"
+        },
+        "update": {
+          "default": "U",
+          "title": "Update",
+          "type": "string"
+        },
+        "delete": {
+          "default": "D",
+          "title": "Delete",
+          "type": "string"
+        },
+        "before_image": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Before-image rows (Qlik B / BEFOREIMAGE) are skipped",
+          "title": "Before Image"
+        }
+      },
+      "title": "CdcOpValues",
+      "type": "object"
+    },
+    "CdcSource": {
+      "additionalProperties": false,
+      "description": "Change files from a CDC tool: one row per insert, update or delete, mapped onto op_type (D41).",
+      "properties": {
+        "system": {
+          "title": "System",
+          "type": "string"
+        },
+        "connector": {
+          "const": "cdc",
+          "default": "cdc",
+          "title": "Connector",
+          "type": "string"
+        },
+        "location": {
+          "title": "Location",
+          "type": "string"
+        },
+        "file_pattern": {
+          "title": "File Pattern",
+          "type": "string"
+        },
+        "op_column": {
+          "description": "Column holding the operation code",
+          "title": "Op Column",
+          "type": "string"
+        },
+        "op_values": {
+          "$ref": "#/$defs/CdcOpValues"
+        },
+        "sequence_column": {
+          "description": "Column that orders changes to the same key",
+          "title": "Sequence Column",
+          "type": "string"
+        },
+        "timestamp_column": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Column with the source change time (UTC)",
+          "title": "Timestamp Column"
+        },
+        "header_prefix": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Prefix of the CDC tool's header columns (Qlik: header__); they are left out of the record hash, so an update that changes no business value adds no version",
+          "title": "Header Prefix"
+        },
+        "file_format": {
+          "anyOf": [
+            {
+              "enum": [
+                "csv",
+                "parquet"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Format of the change files (D98). Left out: csv. A file ending in .parquet is always read as Parquet",
+          "title": "File Format"
+        },
+        "csv_header": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "False: the CSV files have no header row (AWS DMS writes none unless AddColumnName is set), so columns are read by position in the spec's column order. Left out: the first row is the header",
+          "title": "Csv Header"
+        },
+        "full_load_pattern": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Glob of the full-load files (AWS DMS: LOAD*). Their rows may lack the operation column and then load as inserts, and they run before the change files that landed with them",
+          "title": "Full Load Pattern"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        }
+      },
+      "required": [
+        "system",
+        "location",
+        "file_pattern",
+        "op_column",
+        "sequence_column"
+      ],
+      "title": "CdcSource",
+      "type": "object"
+    },
+    "Column": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "source": {
+          "description": "Exact header text in the delivered file",
+          "title": "Source",
+          "type": "string"
+        },
+        "type": {
+          "title": "Type",
+          "type": "string"
+        },
+        "required": {
+          "default": false,
+          "title": "Required",
+          "type": "boolean"
+        },
+        "pattern": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Pattern"
+        },
+        "time_zone_from": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "For timestamps: the column that holds the source time zone",
+          "title": "Time Zone From"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "classification": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Sensitivity label from the organisation's scheme; decides what the AI sees (D154)",
+          "title": "Classification"
+        }
+      },
+      "required": [
+        "name",
+        "source",
+        "type"
+      ],
+      "title": "Column",
+      "type": "object"
+    },
+    "DatalakeLayer": {
+      "additionalProperties": false,
+      "description": "The datalake keeps every version of every row (SCD2) by platform standard; append keeps every landed row.\n\neffective_date says where a version's record_effective_date comes from (D59): the time the batch arrived\n(default), the run's etl_business_date, a date or timestamp column in the data, or a date in the file name.",
+      "properties": {
+        "history": {
+          "default": "scd2",
+          "enum": [
+            "scd2",
+            "append"
+          ],
+          "title": "History",
+          "type": "string"
+        },
+        "effective_date": {
+          "anyOf": [
+            {
+              "enum": [
+                "arrival",
+                "business_date",
+                "column",
+                "file_name"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Left out: arrival",
+          "title": "Effective Date"
+        },
+        "effective_date_column": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "effective_date column: the column to use",
+          "title": "Effective Date Column"
+        },
+        "effective_date_pattern": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "effective_date file_name: a regular expression whose first group is the date",
+          "title": "Effective Date Pattern"
+        },
+        "effective_date_format": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "strptime format of the file name date (%Y%m%d)",
+          "title": "Effective Date Format"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        }
+      },
+      "title": "DatalakeLayer",
+      "type": "object"
+    },
+    "FileSource": {
+      "additionalProperties": false,
+      "description": "A file delivered to landing, matched by a glob pattern (today's connector).",
+      "properties": {
+        "system": {
+          "title": "System",
+          "type": "string"
+        },
+        "connector": {
+          "const": "file_csv",
+          "default": "file_csv",
+          "title": "Connector",
+          "type": "string"
+        },
+        "location": {
+          "title": "Location",
+          "type": "string"
+        },
+        "file_pattern": {
+          "title": "File Pattern",
+          "type": "string"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        }
+      },
+      "required": [
+        "system",
+        "location",
+        "file_pattern"
+      ],
+      "title": "FileSource",
+      "type": "object"
+    },
+    "JdbcSource": {
+      "additionalProperties": false,
+      "description": "A table read from a database. The connection lives on the source system as connection_ref (D41).",
+      "properties": {
+        "system": {
+          "title": "System",
+          "type": "string"
+        },
+        "connector": {
+          "const": "jdbc",
+          "default": "jdbc",
+          "title": "Connector",
+          "type": "string"
+        },
+        "source_schema": {
+          "title": "Source Schema",
+          "type": "string"
+        },
+        "source_table": {
+          "title": "Source Table",
+          "type": "string"
+        },
+        "extract": {
+          "default": "full",
+          "enum": [
+            "full",
+            "incremental"
+          ],
+          "title": "Extract",
+          "type": "string"
+        },
+        "watermark_column": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Column that orders incremental extracts",
+          "title": "Watermark Column"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        }
+      },
+      "required": [
+        "system",
+        "source_schema",
+        "source_table"
+      ],
+      "title": "JdbcSource",
+      "type": "object"
+    },
+    "KafkaSource": {
+      "additionalProperties": false,
+      "description": "Messages read from a Kafka topic, one message per row (D53). The brokers live on the system's connection_ref.",
+      "properties": {
+        "system": {
+          "title": "System",
+          "type": "string"
+        },
+        "connector": {
+          "const": "kafka",
+          "default": "kafka",
+          "title": "Connector",
+          "type": "string"
+        },
+        "topic": {
+          "title": "Topic",
+          "type": "string"
+        },
+        "value_format": {
+          "default": "json",
+          "enum": [
+            "json",
+            "avro",
+            "csv"
+          ],
+          "title": "Value Format",
+          "type": "string"
+        },
+        "start_from": {
+          "default": "earliest",
+          "enum": [
+            "earliest",
+            "latest"
+          ],
+          "title": "Start From",
+          "type": "string"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        }
+      },
+      "required": [
+        "system",
+        "topic"
+      ],
+      "title": "KafkaSource",
+      "type": "object"
+    },
+    "SalesforceSource": {
+      "additionalProperties": false,
+      "description": "A Salesforce object read through the Bulk API, the REST API (D120), an AppFlow flow or the Pub/Sub API (D53).",
+      "properties": {
+        "system": {
+          "title": "System",
+          "type": "string"
+        },
+        "connector": {
+          "const": "salesforce",
+          "default": "salesforce",
+          "title": "Connector",
+          "type": "string"
+        },
+        "api": {
+          "default": "bulk_api",
+          "enum": [
+            "bulk_api",
+            "rest_api",
+            "appflow",
+            "pubsub_api"
+          ],
+          "title": "Api",
+          "type": "string"
+        },
+        "sobject": {
+          "description": "Salesforce object API name, for example Account or Opportunity",
+          "title": "Sobject",
+          "type": "string"
+        },
+        "connection": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Which of the system's named Salesforce connections to use (D124); blank: the default",
+          "title": "Connection"
+        },
+        "extract": {
+          "default": "full",
+          "enum": [
+            "full",
+            "incremental"
+          ],
+          "title": "Extract",
+          "type": "string"
+        },
+        "watermark_column": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Column that orders incremental extracts",
+          "title": "Watermark Column"
+        },
+        "flow_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "appflow: the flow's name. A generated flow left out is named <environment>-prism-<domain>-<system>-<object>; an existing flow needs it",
+          "title": "Flow Name"
+        },
+        "channel": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "pubsub_api: the event channel, e.g. /data/AccountChangeEvent",
+          "title": "Channel"
+        },
+        "deletes": {
+          "anyOf": [
+            {
+              "enum": [
+                "query_all",
+                "key_compare",
+                "none"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "bulk_api, rest_api and appflow: how deleted records are found (D107, D112, D120): query_all (deleted rows with IsDeleted, while they are in the Recycle Bin), key_compare (an Id-only extract compared with current keys) or none",
+          "title": "Deletes"
+        },
+        "appflow": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AppFlowOptions"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "appflow: how the flow runs (D112)"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        }
+      },
+      "required": [
+        "system",
+        "sobject"
+      ],
+      "title": "SalesforceSource",
+      "type": "object"
+    },
+    "Tests": {
+      "additionalProperties": false,
+      "properties": {
+        "generated": {
+          "items": {
+            "enum": [
+              "key_unique",
+              "key_not_null",
+              "required_not_null",
+              "types_parse",
+              "patterns",
+              "row_counts"
+            ],
+            "type": "string"
+          },
+          "title": "Generated",
+          "type": "array"
+        },
+        "business": {
+          "items": {
+            "$ref": "#/$defs/BusinessTest"
+          },
+          "title": "Business",
+          "type": "array"
+        }
+      },
+      "title": "Tests",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "spec_version": {
+      "default": 1,
+      "title": "Spec Version",
+      "type": "integer"
+    },
+    "domain": {
+      "title": "Domain",
+      "type": "string"
+    },
+    "object": {
+      "title": "Object",
+      "type": "string"
+    },
+    "description": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Description"
+    },
+    "owner": {
+      "title": "Owner",
+      "type": "string"
+    },
+    "source": {
+      "discriminator": {
+        "mapping": {
+          "cdc": "#/$defs/CdcSource",
+          "file_csv": "#/$defs/FileSource",
+          "jdbc": "#/$defs/JdbcSource",
+          "kafka": "#/$defs/KafkaSource",
+          "salesforce": "#/$defs/SalesforceSource"
+        },
+        "propertyName": "connector"
+      },
+      "oneOf": [
+        {
+          "$ref": "#/$defs/FileSource"
+        },
+        {
+          "$ref": "#/$defs/JdbcSource"
+        },
+        {
+          "$ref": "#/$defs/CdcSource"
+        },
+        {
+          "$ref": "#/$defs/KafkaSource"
+        },
+        {
+          "$ref": "#/$defs/SalesforceSource"
+        }
+      ],
+      "title": "Source"
+    },
+    "group": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Grouping inside the source system, for example a schema",
+      "title": "Group"
+    },
+    "tags": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Tags",
+      "type": "array"
+    },
+    "freshness_tier": {
+      "default": "end_of_day",
+      "enum": [
+        "end_of_day",
+        "intraday",
+        "near_real_time"
+      ],
+      "title": "Freshness Tier",
+      "type": "string"
+    },
+    "load_mode": {
+      "default": "incremental_file",
+      "enum": [
+        "incremental_file",
+        "full_file"
+      ],
+      "title": "Load Mode",
+      "type": "string"
+    },
+    "columns": {
+      "items": {
+        "$ref": "#/$defs/Column"
+      },
+      "minItems": 1,
+      "title": "Columns",
+      "type": "array"
+    },
+    "key": {
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1,
+      "title": "Key",
+      "type": "array"
+    },
+    "key_description": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Key Description"
+    },
+    "datalake": {
+      "$ref": "#/$defs/DatalakeLayer"
+    },
+    "base": {
+      "$ref": "#/$defs/BaseLayer"
+    },
+    "schema_change": {
+      "default": "stop_and_flag",
+      "enum": [
+        "stop_and_flag",
+        "allow_new_columns"
+      ],
+      "title": "Schema Change",
+      "type": "string"
+    },
+    "tests": {
+      "$ref": "#/$defs/Tests"
+    }
+  },
+  "required": [
+    "domain",
+    "object",
+    "owner",
+    "source",
+    "columns",
+    "key"
+  ],
+  "type": "object"
+}

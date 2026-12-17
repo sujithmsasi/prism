@@ -1,0 +1,55 @@
+spec_version: 1
+domain: finance_accounting
+object: account
+description: "Imported from crm: Salesforce object Account (Account), 25 records at import. Left out: BillingAddress (compound field: its parts are columns of their own)."
+owner: "domain owner"
+source:
+  system: crm
+  connector: salesforce
+  api: appflow
+  sobject: Account
+  extract: incremental
+  watermark_column: system_modstamp
+  deletes: query_all
+  appflow:
+    flow: generated
+    trigger: scheduled
+    schedule: "rate(1days)"
+    schedule_offset_minutes: 0
+    data_transfer_api: bulkv2
+    file_type: csv
+    initial_load: full_flow
+group: standard
+freshness_tier: end_of_day
+load_mode: incremental_file
+columns:
+- {name: id, source: Id, type: string, required: true, description: "Record ID"}
+- {name: is_deleted, source: IsDeleted, type: boolean, required: true, description: Deleted}
+- {name: master_record_id, source: MasterRecordId, type: string}
+- {name: name, source: Name, type: string, required: true, description: "Account Name"}
+- {name: type, source: Type, type: string, description: "Account Type"}
+- {name: industry, source: Industry, type: string}
+- {name: billing_street, source: BillingStreet, type: string}
+- {name: billing_city, source: BillingCity, type: string}
+- {name: billing_postal_code, source: BillingPostalCode, type: string, description: "Billing Zip/Postal Code"}
+- {name: billing_country, source: BillingCountry, type: string}
+- {name: annual_revenue, source: AnnualRevenue, type: "decimal(18,0)"}
+- {name: number_of_employees, source: NumberOfEmployees, type: int, description: Employees}
+- {name: owner_id, source: OwnerId, type: string, required: true}
+- {name: created_date, source: CreatedDate, type: timestamp, required: true}
+- {name: created_by_id, source: CreatedById, type: string, required: true}
+- {name: last_modified_date, source: LastModifiedDate, type: timestamp, required: true}
+- {name: system_modstamp, source: SystemModstamp, type: timestamp, required: true, description: "Last change time in Salesforce (SystemModstamp); incremental watermark"}
+key: [id]
+key_description: "Salesforce record Id: 18 characters, unique and never reused."
+datalake:
+  history: scd2
+  effective_date: column
+  effective_date_column: system_modstamp
+base:
+  enabled: false
+  history: scd1
+  dedupe: exact_duplicates
+schema_change: stop_and_flag
+tests:
+  generated: [key_unique, key_not_null, required_not_null, types_parse, patterns, row_counts]
