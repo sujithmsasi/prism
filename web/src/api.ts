@@ -467,6 +467,8 @@ export interface Draft {
   live_yaml: string;
   drafter?: "rules" | "ai";
   ai?: AiDraftInfo | null;
+  /** What to check before approving an AI draft (D153); null for other drafts. */
+  review?: ReviewItem[] | null;
 }
 
 /** What the AI drafter did for a draft; notice is set when it fell back to the rule-based draft. */
@@ -477,6 +479,23 @@ export interface AiDraftInfo {
   rationale: string[];
   notice: string | null;
   tries: number;
+  /** How sure the AI draft is (D153); missing on drafts made before it existed. */
+  confidence?: AiConfidence | null;
+}
+
+/** How far to trust an AI suggestion (D153): PRISM's own checks set the level; low needs a close look. */
+export interface AiConfidence {
+  level: "high" | "medium" | "low";
+  reasons: string[];
+  needs_review: boolean;
+}
+
+/** One thing a person checks before accepting an AI suggestion (D153). changed: differs from the live spec. */
+export interface ReviewItem {
+  id: string;
+  label: string;
+  text: string;
+  changed?: boolean;
 }
 
 export interface AiStatus {
@@ -1871,10 +1890,10 @@ export const api = {
   getDraft: (id: string) => request<Draft>(`/api/drafts/${id}`),
   saveDraft: (id: string, spec: ObjectSpec) =>
     request<Draft>(`/api/drafts/${id}`, { method: "PUT", body: JSON.stringify({ spec }) }),
-  approveDraft: (id: string, confirmBreaking: boolean) =>
+  approveDraft: (id: string, confirmBreaking: boolean, checked?: string[]) =>
     request<Draft>(`/api/drafts/${id}/approve`, {
       method: "POST",
-      body: JSON.stringify({ confirm_breaking: confirmBreaking }),
+      body: JSON.stringify({ confirm_breaking: confirmBreaking, checked: checked ?? null }),
     }),
   publishDraft: (id: string) => request<Draft>(`/api/drafts/${id}/publish`, { method: "POST" }),
   discardDraft: (id: string) => request<Draft>(`/api/drafts/${id}`, { method: "DELETE" }),
@@ -2087,6 +2106,9 @@ export interface AssistantProposal {
   yaml: string;
   diff: string;
   change: { kind: "none" | "compatible" | "breaking"; breaking: string[]; compatible: string[] };
+  confidence?: AiConfidence | null;
+  /** What to check before saving it as a draft (D153). */
+  review?: ReviewItem[];
 }
 
 export interface AssistantLink {
@@ -2125,10 +2147,10 @@ export const assistantApi = {
     request<{ prompts: string[] }>(`/api/assistant/suggestions?page=${encodeURIComponent(page)}`),
   chat: (messages: AssistantMessage[], context: AssistantContext) =>
     request<AssistantReply>("/api/assistant/chat", { method: "POST", body: JSON.stringify({ messages, context }) }),
-  saveProposal: (p: Pick<AssistantProposal, "domain" | "object" | "yaml">) =>
+  saveProposal: (p: Pick<AssistantProposal, "domain" | "object" | "yaml">, checked: string[] = []) =>
     request<Draft>("/api/assistant/proposals/draft", {
       method: "POST",
-      body: JSON.stringify({ domain: p.domain, object: p.object, spec_yaml: p.yaml }),
+      body: JSON.stringify({ domain: p.domain, object: p.object, spec_yaml: p.yaml, checked }),
     }),
 };
 

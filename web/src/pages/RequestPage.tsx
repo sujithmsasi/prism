@@ -29,6 +29,7 @@ import {
   X,
   Lock,
 } from "lucide-react";
+import { ConfidenceBadge, ReviewChecklist, useTicks } from "@/components/AiReview";
 import { Markdown } from "@/components/Markdown";
 import { Callout, ErrorState, Meta, Mono, PageHeader, PageSkeleton } from "@/components/page";
 import { Badge } from "@/components/ui/badge";
@@ -1058,8 +1059,10 @@ function FixDialog({ req, plan, run, busy, onClose }: { req: ChangeRequest; plan
   }, [onClose]);
   const chosen = plan.options.find((o) => o.id === pick);
   const needsWords = pick === "own";
+  // What to check before this option is done (D153); ticks start again when another option is picked.
+  const ticks = useTicks(chosen?.checks, chosen?.id);
   const doIt = async () => {
-    if (await run(() => requestsApi.applyFix(req.domain, req.id, plan.line, pick, needsWords ? words.trim() : undefined))) onClose();
+    if (await run(() => requestsApi.applyFix(req.domain, req.id, plan.line, pick, needsWords ? words.trim() : undefined, ticks.checkedIds))) onClose();
   };
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-label={`Fix ${plan.line} with the agent`}>
@@ -1109,7 +1112,15 @@ function FixDialog({ req, plan, run, busy, onClose }: { req: ChangeRequest; plan
                   <span className="font-medium">{o.title}</span>
                   {o.recommended && <Badge tone="good">Suggested</Badge>}
                   <Badge tone="outline">{FIX_KIND[o.kind]}</Badge>
+                  {o.confidence && <ConfidenceBadge confidence={o.confidence} />}
                 </div>
+                {o.confidence && (
+                  <ul className="mt-1.5 list-disc space-y-0.5 pl-9 text-xs text-muted-foreground" aria-label={`Why this level for ${o.title}`}>
+                    {o.confidence.reasons.map((r) => (
+                      <li key={r}>{r}</li>
+                    ))}
+                  </ul>
+                )}
                 <ol className="mt-2 list-decimal space-y-1 pl-9 text-xs">
                   {o.steps.map((step) => (
                     <li key={step}>{step}</li>
@@ -1133,6 +1144,7 @@ function FixDialog({ req, plan, run, busy, onClose }: { req: ChangeRequest; plan
               </label>
             ))}
           </div>
+          {chosen && !chosen.blocked && <ReviewChecklist ticks={ticks} action="go ahead" />}
         </div>
         <div className="flex items-center justify-end gap-2 border-t px-5 py-3">
           <span className="mr-auto text-xs text-muted-foreground">
@@ -1143,7 +1155,11 @@ function FixDialog({ req, plan, run, busy, onClose }: { req: ChangeRequest; plan
           <Button variant="outline" onClick={onClose}>
             Cancel
           </Button>
-          <Button disabled={busy || !chosen || !!chosen.blocked || (needsWords && !words.trim())} onClick={doIt}>
+          <Button
+            disabled={busy || !chosen || !!chosen.blocked || (needsWords && !words.trim()) || !ticks.allTicked}
+            title={ticks.allTicked ? undefined : "Tick each item under Check these things first"}
+            onClick={doIt}
+          >
             <Check /> {chosen?.kind === "model" ? "Add to queue" : "Do it"}
           </Button>
         </div>

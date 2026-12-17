@@ -843,7 +843,14 @@ describe("RequestPage", () => {
           time: "t",
           options: [
             { id: "not_card_columns", title: "These are reference numbers, not card numbers", kind: "check", recommended: true, also_fixes: ["A5"], warning: "Pick this only if these columns can never hold a real card number.", steps: ["Tell the card number check that risk_profile_reference holds reference numbers.", "Verify runs again. Nothing in the model changes."] },
-            { id: "rebuild", title: "Hide these values in the model", kind: "model", recommended: false, also_fixes: [], steps: ["The agent changes the model so risk_profile_reference shows only the last 4 digits."] },
+            {
+              id: "rebuild", title: "Hide these values in the model", kind: "model", recommended: false, also_fixes: [], steps: ["The agent changes the model so risk_profile_reference shows only the last 4 digits."],
+              confidence: { level: "medium", reasons: ["PRISM found the exact columns."], needs_review: false },
+              checks: [
+                { id: "key", label: "Key columns", text: "The change must not touch the key columns (transaction_id)." },
+                { id: "sensitive", label: "Personal or card columns", text: "Personal and card columns must stay masked." },
+              ],
+            },
             { id: "own", title: "Tell the agent in your own words", kind: "model", recommended: false, also_fixes: [], steps: ["You write what is wrong."] },
           ],
         },
@@ -870,10 +877,19 @@ describe("RequestPage", () => {
     fireEvent.change(screen.getByLabelText("Your words for A1"), { target: { value: "Mask it" } });
     fireEvent.click(screen.getByRole("radio", { name: "Hide these values in the model" }));
     expect(dialog.textContent).toContain("This waits in the queue");
-    fireEvent.click(screen.getByRole("button", { name: /Add to queue/ }));
+    expect(dialog.textContent).toContain("Medium confidence");
+    expect(dialog.textContent).toContain("PRISM found the exact columns.");
+    // the option's check list: nothing goes until every item is ticked (D153)
+    const add = screen.getByRole("button", { name: /Add to queue/ }) as HTMLButtonElement;
+    expect(add.disabled).toBe(true);
+    fireEvent.click(screen.getByRole("checkbox", { name: "Key columns" }));
+    expect(add.disabled).toBe(true);
+    fireEvent.click(screen.getByRole("checkbox", { name: "Personal or card columns" }));
+    expect(add.disabled).toBe(false);
+    fireEvent.click(add);
     await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u).endsWith("/checks/A1/fix"))).toBe(true));
     const post = fetchMock.mock.calls.find(([u]) => String(u).endsWith("/checks/A1/fix"));
-    expect(JSON.parse(String(post?.[1]?.body))).toEqual({ option: "rebuild", text: null });
+    expect(JSON.parse(String(post?.[1]?.body))).toEqual({ option: "rebuild", text: null, checked: ["key", "sensitive"] });
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Fix A1 with the agent" })).toBeNull());
   });
 
