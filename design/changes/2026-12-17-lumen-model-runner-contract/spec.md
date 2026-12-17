@@ -2,7 +2,7 @@
 
 - Intent: `./intent.md` (approved 2026-12-17)
 - Status: approved 2026-12-17
-- Decisions: D153 (relies on D66, D103, D115, D129)
+- Decisions: D155 (relies on D66, D103, D115, D129)
 
 ## Design
 - `prism/core/modelling.py`: `spark_compiled(settings, spec)` plans the model over empty inputs with the right
@@ -30,8 +30,10 @@
   `test_qlik_lambda_split.py`, `test_salesforce_appflow.py`.
 
 ## Standards check
-- tests-and-verify, thin-front-ends, decisions-log (D153), company-free, plain-language.
+- tests-and-verify, thin-front-ends, decisions-log (D155), company-free, plain-language.
 
 ## Risks and rollback
-- A model job config published before D153 fails `compiled_sql` until the model is published again.
-- Rollback: revert the D153 commits; LUMEN 0.3.0 then has no SQL to run.
+- A model job config published before D155 fails `compiled_sql` until the model is published again.
+- Rollback: revert the D155 commits; LUMEN 0.3.0 then has no SQL to run.
+- Found while testing A10: Spark 4.1.4 with Iceberg's SQL extensions does not bind named parameters; A10 is a
+  strict xfail until the binding is agreed (D155 open item).

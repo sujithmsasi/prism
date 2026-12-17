@@ -14,7 +14,7 @@ For each run group job config (prism-run-group/v1) it checks the group spec's di
 against the digest the group names, the LUMEN pin and the template, the same way.
 
 For each model job config (prism-model/v1, D129) it checks the model spec's digest, the compiled Spark SQL
-block against its own digest (D153), the LUMEN pin and the template; a model on EMR Serverless has no template
+block against its own digest (D155), the LUMEN pin and the template; a model on EMR Serverless has no template
 (lumen-launch starts its job runs).
 
 For each stack parameter file in <root>/deploy/ it checks that ArchiveUri, when set, is an s3:// location outside
@@ -323,7 +323,7 @@ def compiled_digest(block: dict) -> str:
 
 
 def check_compiled(ev: Evidence, subject: dict, job: dict) -> None:
-    """The model's compiled Spark SQL (D153) is there and matches its digest, so nobody changed what LUMEN runs."""
+    """The model's compiled Spark SQL (D155) is there and matches its digest, so nobody changed what LUMEN runs."""
     block = job.get("compiled")
     criterion = "The job config carries the model's compiled Spark SQL and it matches its digest"
     if not isinstance(block, dict):

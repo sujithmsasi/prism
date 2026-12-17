@@ -271,10 +271,11 @@ publish step, **Domain repository** panel), the same way as an object:
   the table LUMEN reads (`datalake.<table>` for objects, `<layer>.<model>` for models) and how (`current`, `history`,
   `changes`), the build mode and step types, the declared load (or `rebuild`), parameters, the capability ids the
   model needs (`requires`, for D90's gate), audit column names and resources.
-- **Compiled Spark SQL** (D153): PRISM compiles the model with the same code Verify runs and writes the result in
+- **Compiled Spark SQL** (D155): PRISM compiles the model with the same code Verify runs and writes the result in
   a `compiled` block, so LUMEN runs it and needs no SQL converter of its own:
   - `sql`: the whole model as one Spark SQL query (steps as common table expressions, ending with the output
-    step). Parameters stay `:name`, for Spark's named arguments (`spark.sql(text, args=...)`).
+    step). Parameters stay `:name`, for Spark's named arguments (`spark.sql(text, args=...)`); with Iceberg's SQL
+    extensions loaded these are left unbound on Spark 4.1, so how LUMEN binds them is still open (D155).
   - `inputs`: each input alias with its `filter` as a Spark SQL condition, or null.
   - `rules`: each active business rule (`tests.business`, status `active`) by name, as a Spark SQL condition that
     every output row must meet. Rules still to confirm stay in the spec and are not sent.
@@ -289,7 +290,7 @@ publish step, **Domain repository** panel), the same way as an object:
   (`business_date`, `run_id`, `is_month_end`) are set by LUMEN; `--business_date` overrides `business_date`.
 - **LUMEN release**: the domain's default, or the model's own pin (**LUMEN release**, Change), kept in
   `warehouse/_prism/lumen_pins/<domain>.json` under `models` and in `prism.lock` (D96). LUMEN 0.3.0 is the first release
-  planned with the model runner (D153; `runtime.model_runner_since` in `config.yaml` overrides it), and the preview
+  planned with the model runner (D155; `runtime.model_runner_since` in `config.yaml` overrides it), and the preview
   warns when the job is pinned to an older release.
 - **Checks**: `prism_check.py` checks a model's spec digest, compiled SQL digest, LUMEN pin and template (not applicable on EMR
   Serverless). The preview lists input objects not yet published to the same repository.
@@ -367,7 +368,7 @@ With `include_checks` on (the default, in either deploy mode), PRISM adds `.gith
 | `spec_digest` | `PRISM-BUNDLE-01` | The spec file exists, matches the job config's digest (nobody edited it outside PRISM) and names the same domain, object and version |
 | `lumen_pin` | `PRISM-BUNDLE-02` | The job config's LUMEN release is the one `prism.lock` gives it (its own pin under `jobs`, else the default), and its template deploys that release (D96) |
 | `template_matches_job` | `PRISM-BUNDLE-03` | The template exists and was rendered for this job config and spec digest |
-| `compiled_sql` | `PRISM-MODEL-01` | Model job configs only: the `compiled` block is there and matches its digest (D153); a model published by an older PRISM fails until it is published again |
+| `compiled_sql` | `PRISM-MODEL-01` | Model job configs only: the `compiled` block is there and matches its digest (D155); a model published by an older PRISM fails until it is published again |
 | `cfn_lint` | `PRISM-IAC-01` | cfn-lint reports no errors (warnings do not fail) |
 | `data_tests.<test>` | `PRISM-DATA-01` | LUMEN's `lumen.check`, at the pinned release, passes the spec's data tests on `prism/fixtures/<system>/<object>/` |
 

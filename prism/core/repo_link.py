@@ -28,7 +28,7 @@ DEFAULT_GLUE_VERSION = "6.1"
 GRAVITON_SINCE = (6, 0)  # Graviton (arm64) worker types need Glue 6.0 or later
 GLUE_WORKERS = ("graviton", "x86")
 # The first LUMEN release tested on each Glue 6 version (Spark 4.1 with ANSI mode on): 0.1.x is tested on Glue 5.1,
-# 0.2.0 on Glue 6.0, and 0.2.3 is the first on Glue 6.1 (Python 3.14, Graviton) (D135, D153). LUMEN's release
+# 0.2.0 on Glue 6.0, and 0.2.3 is the first on Glue 6.1 (Python 3.14, Graviton) (D135, D155). LUMEN's release
 # manifest lists the same as `glue_runtimes` from 0.2.3; PRISM reads this table until it reads the manifest (D90).
 GLUE_LUMEN_SINCE = {"6.0": (0, 2, 0), "6.1": (0, 2, 3)}
 # An AWS Glue connection name, optionally with ${Environment} where the environment name goes (D99).

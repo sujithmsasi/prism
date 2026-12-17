@@ -39,7 +39,7 @@ from prism.core.spec_io import dump_object_spec
 JOB_CONTRACT = "prism-job/v1"
 GROUP_CONTRACT = "prism-run-group/v1"
 MODEL_CONTRACT = "prism-model/v1"
-MODEL_SPEC_CONTRACT = "prism-model-spec/v1"  # the model spec file's contract, named in the job config (D153)
+MODEL_SPEC_CONTRACT = "prism-model-spec/v1"  # the model spec file's contract, named in the job config (D155)
 # Job configs the deploy files create a stack for. Before model publish (D129) the deploy files named only the first
 # two; a model job with no template (EMR Serverless) is skipped by the deploy files.
 DEPLOYED_CONTRACTS = (JOB_CONTRACT, GROUP_CONTRACT, MODEL_CONTRACT)
@@ -88,7 +88,7 @@ DEFAULT_ADAPTER = "glue_spark"
 ONLY_ADAPTER = {"appflow": "appflow", "bulk_api": "salesforce_bulk", "rest_api": "salesforce_rest"}
 # The first LUMEN release that runs an adapter. Until LUMEN publishes its capability manifest (D90) this is PRISM's
 # own table; config.yaml runtime.adapter_since overrides it. LUMEN shipped lambda_glue_split in 0.2.1; Salesforce
-# Bulk API, REST API and AppFlow are planned for 0.5.0 (LUMEN's release order, D153).
+# Bulk API, REST API and AppFlow are planned for 0.5.0 (LUMEN's release order, D155).
 ADAPTER_SINCE = {SPLIT_ADAPTER: "0.2.1", "appflow": "0.5.0", "salesforce_bulk": "0.5.0", "salesforce_rest": "0.5.0"}
 # Adapters with no stand-in: a rule that names one is kept even when the job's LUMEN cannot run it yet, and the
 # preview says which release it needs (nothing else can load what an AppFlow flow writes).
@@ -540,7 +540,7 @@ def glue_resources(resources: dict[str, Any], repo: DomainRepo) -> dict[str, Any
 
 
 def glue_notes(repo: DomainRepo, adapter: str, lumen_version: str | None = None) -> list[str]:
-    """What the publish preview says about the Glue version (D135, D153): each Glue 6 version has a first LUMEN
+    """What the publish preview says about the Glue version (D135, D155): each Glue 6 version has a first LUMEN
     release tested on it, and Glue 6 runs Spark 4.1 with ANSI mode on. `lumen_version` is the job's own release
     when it has one."""
     runs_glue = adapter in ("glue_spark", GROUP_ADAPTER, *SPLIT_LIKE)
@@ -1404,10 +1404,10 @@ MODEL_RESOURCES = {
 }
 MODEL_AUDIT_COLUMNS = {"created": "created_ts", "updated": "updated_ts"}
 ATHENA_SCRATCH = {"database_parameter": "ScratchDatabase", "uri_parameter": "ScratchUri", "retention_days": 7}
-# The first LUMEN release with the model runner, in LUMEN's release order (D153); config.yaml
+# The first LUMEN release with the model runner, in LUMEN's release order (D155); config.yaml
 # runtime.model_runner_since overrides it.
 MODEL_RUNNER_SINCE = "0.3.0"
-PARAM_ARGUMENT = "--param_"  # a model parameter's Glue job argument: --param_<name> (D153)
+PARAM_ARGUMENT = "--param_"  # a model parameter's Glue job argument: --param_<name> (D155)
 
 
 @dataclass
@@ -1442,7 +1442,7 @@ def model_runner_since(settings: Settings) -> str:
 
 
 def compiled_digest(block: dict[str, Any]) -> str:
-    """The digest of a compiled block (D153): SHA-256 of its canonical JSON (keys sorted, no spaces, UTF-8), with
+    """The digest of a compiled block (D155): SHA-256 of its canonical JSON (keys sorted, no spaces, UTF-8), with
     the digest field itself left out. LUMEN and the pull request checks compute the same."""
     body = {k: v for k, v in block.items() if k != "digest"}
     text = json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
@@ -1525,7 +1525,7 @@ def model_job_config(spec: Any, repo: DomainRepo, *, spec_path: str, infra_path:
                   **({"steps": {"count": len(steps), "types": sorted({st.type for st in steps}),
                                 "checkpoints": [st.name for st in steps if st.checkpoint]}} if steps else {})},
         **({"phases": phases} if phases else {}),
-        # The Spark SQL LUMEN runs, compiled by PRISM with its own digest (D153).
+        # The Spark SQL LUMEN runs, compiled by PRISM with its own digest (D155).
         "compiled": with_digest(compiled),
         "load": spec.load.model_dump(mode="json") if spec.load is not None else {"pattern": "rebuild"},
         "params": [p.model_dump(mode="json", exclude_none=True) for p in spec.params],
@@ -1566,7 +1566,7 @@ def render_model_cloudformation(job: dict[str, Any], repo: DomainRepo, job_path:
             "--job_config_uri": _sub("${DomainArtifactUri}/" + job_path),
             "--environment": _ref("Environment"),
             "--warehouse_uri": _ref("WarehouseUri"),
-            # Each declared parameter with a default, so a scheduler can override it per run (D153).
+            # Each declared parameter with a default, so a scheduler can override it per run (D155).
             **{f"{PARAM_ARGUMENT}{p['name']}": param_argument(p["default"])
                for p in job.get("params") or [] if p.get("default") is not None},
         },

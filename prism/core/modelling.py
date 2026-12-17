@@ -567,7 +567,7 @@ def planned_sql(settings: Settings, spec: ModelSpec) -> str:
 
 
 def spark_compiled(settings: Settings, spec: ModelSpec) -> dict[str, Any]:
-    """The model as LUMEN runs it on Spark (D153), compiled by the same code Verify runs, so the two never differ:
+    """The model as LUMEN runs it on Spark (D155), compiled by the same code Verify runs, so the two never differ:
     the whole model as one Spark SQL query (steps as common table expressions ending with the output step), each
     input's filter and each active business rule as Spark SQL conditions, and the step names in order. Parameters
     stay `:name`, for Spark's named arguments. Steps marked `compute: athena` are left out of the query: the

@@ -107,7 +107,7 @@ Run now on an AppFlow object writes simulated AppFlow output into `landing/<pref
 2. Read CSV and Parquet AppFlow output; parse Salesforce timestamps; `IsDeleted` true as a delete when `include_deleted_records`; leave `SystemModstamp` and `LastModifiedDate` out of the record hash.
 3. The keys execution as a key snapshot with the `max_close_pct` guard.
 4. `lumen-launch` `target = appflow` for on-demand flows (`appflow:StartFlow`, then poll the execution).
-5. Capabilities in the release manifest: `source_type:salesforce/appflow` and `runner:appflow`. Until the manifest exists PRISM's `ADAPTER_SINCE` says `appflow` needs 0.5.0 (LUMEN's release order, D153), and Publish keeps the adapter with a note on older pins.
+5. Capabilities in the release manifest: `source_type:salesforce/appflow` and `runner:appflow`. Until the manifest exists PRISM's `ADAPTER_SINCE` says `appflow` needs 0.5.0 (LUMEN's release order, D155), and Publish keeps the adapter with a note on older pins.
 6. IAM on the shared job role (`JobRoleArn`): `appflow:DescribeFlowExecutionRecords`, `appflow:StartFlow` for on-demand and initial flows, and read on the landing prefix. The deploy role needs `appflow:CreateFlow`, `UpdateFlow`, `DeleteFlow`, `DescribeFlow`, `StartFlow` (CloudFormation activates scheduled flows with it), `StopFlow` and `TagResource` on the flows, and `appflow:UseConnectorProfile` on the connector profile; the publish preview lists these.
 
 ## Open questions
