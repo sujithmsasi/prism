@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ModelSpec } from "../api";
 import { ModelDesigner } from "./ModelDesigner";
-import { addStep, emptySpec, moveStep, newStep, removeStep, stepReads, stepSources, toSteps, updateStep } from "./modelEdit";
+import { addStep, emptySpec, moveStep, newStep, removeStep, setHints, setKeep, stepKeep, stepReads, stepSources, toSteps, updateStep } from "./modelEdit";
 
 afterEach(() => {
   cleanup();
@@ -77,6 +77,66 @@ function wrap(ui: React.ReactNode) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(<QueryClientProvider client={client}>{ui}</QueryClientProvider>);
 }
+
+describe("keep and hints (D156)", () => {
+  it("reads the older checkpoint flag as a work table and keeps storage only for persist", () => {
+    const st = stepped().build.steps![1];
+    expect(stepKeep(st)).toBe("none");
+    expect(stepKeep({ ...st, checkpoint: true })).toBe("table");
+    const p = setKeep({ ...st, checkpoint: true }, "persist");
+    expect(p).toMatchObject({ keep: "persist", checkpoint: false, storage: null });
+    expect(setKeep({ ...p, storage: "disk" }, "cache").storage).toBeNull();
+    expect(setKeep({ ...p, storage: "disk" }, "persist").storage).toBe("disk");
+  });
+
+  it("drops empty hints and renames a broadcast step with the step", () => {
+    const st = stepped().build.steps![1];
+    expect(setHints(setHints(st, { broadcast: ["pan"] }), { broadcast: [] }).hints).toBeNull();
+    const s = updateStep(stepped(), 2, { ...stepped().build.steps![2], hints: { broadcast: ["with_card"] } });
+    const renamed = updateStep(s, 1, { ...s.build.steps![1], name: "txn_card" });
+    expect(renamed.build.steps![2].hints?.broadcast).toEqual(["txn_card"]);
+  });
+
+  it("sets keep and broadcast from the step form and applies a speed tip", async () => {
+    const spec = stepped();
+    const preview = {
+      ok: true, errors: [], error: null, sql: "", row_count: 3, inputs: [], columns: [], rows: [], tests: [], warnings: [],
+      steps: [
+        { name: "latest", type: "latest_per_key", rows: 20, columns: [], sample: [], warnings: [], keep: "none",
+          suggestions: [{ keep: "cache", message: "2 later steps read this step (with_card, totals). Keep it with cache, so Spark works it out only once." }] },
+        { name: "with_card", type: "join", rows: 25, columns: [], sample: [], warnings: [], keep: "none", suggestions: [] },
+        { name: "totals", type: "aggregate", rows: 3, columns: [], sample: [], warnings: [], keep: "none", suggestions: [] },
+      ],
+    };
+    const fetchMock = mockFetch({
+      "GET /api/domains/d/models/ms": { spec, status: "draft", yaml: "", sql: "WITH ...", runs: [], has_published: false, target_columns: [], build_error: null },
+      "GET /api/domains/d/model-inputs": { objects: [], models: [] },
+      "POST /api/domains/d/models/preview": preview,
+      "GET /api/model-skills": [],
+      "GET /api/settings/llm/status": { state: "not_set_up" },
+    });
+    wrap(<ModelDesigner domain="d" model="ms" />);
+    fireEvent.click(await screen.findByRole("button", { name: /Build/ }));
+    await screen.findByRole("list", { name: "Steps" });
+    fireEvent.click(screen.getByText("with_card"));
+    fireEvent.change(screen.getByLabelText("Keep rows"), { target: { value: "persist" } });
+    expect(screen.getByLabelText("Keep where")).toHaveProperty("value", "memory_and_disk");
+    const broadcast = screen.getByLabelText("Broadcast");
+    fireEvent.change(broadcast, { target: { value: "pan" } });
+    fireEvent.blur(broadcast);
+    expect(screen.getByRole("list", { name: "Steps" }).textContent).toContain("Persist");
+    fireEvent.click(screen.getByText("Preview steps"));
+    await waitFor(() => {
+      const calls = fetchMock.mock.calls.filter(([u]) => String(u).includes("/preview"));
+      const sent = JSON.parse(String(calls[calls.length - 1][1]?.body)).spec;
+      expect(sent.build.steps[1]).toMatchObject({ keep: "persist", hints: { broadcast: ["pan"] } });
+    });
+    const list = screen.getByRole("list", { name: "Steps" });
+    fireEvent.click(within(list).getAllByRole("button")[0]);
+    fireEvent.click(await screen.findByText("Keep with cache"));
+    expect(screen.getByLabelText("Keep rows")).toHaveProperty("value", "cache");
+  });
+});
 
 describe("Steps tab", () => {
   it("shows the steps with row counts, a form per step, a step preview, parameters and the load", async () => {
