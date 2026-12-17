@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AlertTriangle, ArrowDown, ArrowUp, Check, CheckCircle2, FileCode2, GitCompare, Info, KeyRound, Pencil, Play, Plus, Rocket, Save, ShieldCheck, Sparkles, Trash2, XCircle } from "lucide-react";
 import { api, type AiDraftInfo, type SensitiveScheme, type AppFlowFilter, type AppFlowOptions, type Draft, type DraftStatus, type FieldError, type ObjectSpec, type RenameCheck, type SchemaEvent, type SpecPreview } from "@/api";
 import { Callout, ErrorState, Mono, PageHeader, PageSkeleton } from "@/components/page";
+import { ConfidenceBadge, ReviewChecklist, useTicks } from "@/components/AiReview";
 import { GuardNote } from "@/components/GuardNote";
 import { RenameObject } from "@/components/RenameObject";
 import { Badge } from "@/components/ui/badge";
@@ -124,6 +125,9 @@ export function SpecEditor({ domain, object, event }: Props) {
     if (pre && first) pre.scrollTop = Math.max(0, first.offsetTop - pre.clientHeight / 3);
   }, [diff, side]);
 
+  // An AI draft is approved only once every item of its check list is ticked (D153).
+  const ticks = useTicks(record?.status === "draft" ? record.review : null);
+
   if (refused) return <EventRefused domain={domain} object={object} reason={refused} />;
   if (error) return <ErrorState error={error} />;
   if (!draft || !published || !record) return <PageSkeleton />;
@@ -157,7 +161,7 @@ export function SpecEditor({ domain, object, event }: Props) {
     }
   };
   const save = () => act("save", () => api.saveDraft(record.id, draft));
-  const approve = () => act("approve", () => api.approveDraft(record.id, confirmBreaking));
+  const approve = () => act("approve", () => api.approveDraft(record.id, confirmBreaking, record.review ? ticks.checkedIds : undefined));
   const publish = () => act("publish", () => api.publishDraft(record.id));
   const discard = () => act("discard", () => api.discardDraft(record.id));
 
@@ -174,8 +178,14 @@ export function SpecEditor({ domain, object, event }: Props) {
     primary = (
       <Button
         onClick={approve}
-        disabled={busy !== null || !preview?.valid || changeKind === "none" || (changeKind === "breaking" && !confirmBreaking)}
-        title={changeKind === "none" ? "Nothing changed compared with the published spec" : undefined}
+        disabled={busy !== null || !preview?.valid || changeKind === "none" || (changeKind === "breaking" && !confirmBreaking) || !ticks.allTicked}
+        title={
+          changeKind === "none"
+            ? "Nothing changed compared with the published spec"
+            : !ticks.allTicked
+              ? "Tick each item under Check these things first"
+              : undefined
+        }
       >
         <ShieldCheck /> {busy === "approve" ? "Approving…" : "Approve"}
       </Button>
@@ -317,7 +327,9 @@ export function SpecEditor({ domain, object, event }: Props) {
         </Callout>
       )}
 
-      {record.ai && !isPublished && record.status !== "discarded" && <AiDraftPanel info={record.ai} />}
+      {record.ai && !isPublished && record.status !== "discarded" && (
+        <AiDraftPanel info={record.ai} ticks={record.status === "draft" && !dirty ? ticks : null} />
+      )}
 
       {record.status === "draft" && !dirty && changeKind === "breaking" && (
         <Callout tone="bad" icon={<AlertTriangle />} title="Breaking change">
@@ -905,8 +917,9 @@ export function SpecEditor({ domain, object, event }: Props) {
   );
 }
 
-/** Shows why the AI drafted what it did, or why it fell back to the rule-based draft. */
-export function AiDraftPanel({ info }: { info: AiDraftInfo }) {
+/** Shows why the AI drafted what it did, how sure it is, and what to check before approving (D153); or why it
+ * fell back to the rule-based draft. */
+export function AiDraftPanel({ info, ticks }: { info: AiDraftInfo; ticks?: ReturnType<typeof useTicks> | null }) {
   if (info.drafter !== "ai") {
     return (
       <Callout tone="warn" icon={<AlertTriangle />} title="AI draft not used: this is the rule-based draft">
@@ -914,13 +927,15 @@ export function AiDraftPanel({ info }: { info: AiDraftInfo }) {
       </Callout>
     );
   }
+  const low = info.confidence?.level === "low";
   return (
     <Callout
-      tone="info"
+      tone={low ? "warn" : "info"}
       icon={<Sparkles />}
       title={
         <span className="flex flex-wrap items-center gap-2">
           Drafted with AI · review before approving
+          {info.confidence && <ConfidenceBadge confidence={info.confidence} />}
           <Badge tone="outline" className="font-mono">{info.provider} · {info.model}</Badge>
         </span>
       }
@@ -929,14 +944,29 @@ export function AiDraftPanel({ info }: { info: AiDraftInfo }) {
         The draft below validates against the spec model and was checked against the sample. Names, descriptions,
         the key, patterns and tests are proposals: change anything, then save and approve.
       </p>
+      {info.confidence && (
+        <div className="mt-2">
+          <div className="text-xs font-medium">Why this level</div>
+          <ul className="mt-0.5 list-disc space-y-0.5 pl-5" aria-label="Why this confidence level">
+            {info.confidence.reasons.map((r) => (
+              <li key={r}>{r}</li>
+            ))}
+          </ul>
+          {info.confidence.needs_review && (
+            <p className="mt-1 text-xs font-medium text-danger">A person must look at this draft closely before it is approved.</p>
+          )}
+        </div>
+      )}
+      {info.rationale.length > 0 && info.confidence && <div className="mt-2 text-xs font-medium">What the AI says about its draft</div>}
       {info.rationale.length > 0 && (
-        <ul className="mt-2 list-disc space-y-0.5 pl-5" aria-label="AI rationale">
+        <ul className={cn("list-disc space-y-0.5 pl-5", info.confidence ? "mt-0.5" : "mt-2")} aria-label="AI rationale">
           {info.rationale.map((r, i) => (
             <li key={i}>{r}</li>
           ))}
         </ul>
       )}
       <GuardNote report={info.guard} />
+      {ticks && <ReviewChecklist ticks={ticks} action="approve" className="mt-3" />}
     </Callout>
   );
 }

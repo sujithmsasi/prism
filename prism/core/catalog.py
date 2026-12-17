@@ -607,7 +607,22 @@ def get_draft(settings: Settings, draft_id: str) -> dict[str, Any]:
     check = preview_spec(draft["spec"], live)
     out["yaml"] = check["yaml"]
     out["live_yaml"] = dump_object_spec(live) if live else ""
+    out["review"] = _ai_review_items(draft, live)
     return out
+
+
+def _ai_review_items(draft: dict[str, Any], live: ObjectSpec | None) -> list[dict[str, Any]] | None:
+    """What a person checks before approving an AI draft (D153), from the draft as it is now. None for other
+    drafts, and for a draft that does not validate yet (the editor shows its errors first)."""
+    from prism.core import ai_review
+
+    if draft.get("drafter") != "ai":
+        return None
+    try:
+        spec = ObjectSpec.model_validate(draft["spec"])
+    except ValidationError:
+        return None
+    return ai_review.spec_checklist(spec, live)
 
 
 def save_draft(settings: Settings, draft_id: str, spec_data: dict[str, Any]) -> dict[str, Any]:
@@ -620,9 +635,24 @@ def save_draft(settings: Settings, draft_id: str, spec_data: dict[str, Any]) -> 
     return get_draft(settings, draft_id)
 
 
-def approve_draft(settings: Settings, draft_id: str, confirm_breaking: bool = False) -> dict[str, Any]:
+def approve_draft(settings: Settings, draft_id: str, confirm_breaking: bool = False,
+                  checked: list[str] | None = None) -> dict[str, Any]:
+    """Approve a draft. An AI draft needs every item of its check list ticked (`checked`, the item ids) (D153)."""
+    from prism.core import ai_review
+
     _, live = _draft_target(settings, draft_id)
-    lifecycle.approve_draft(settings, draft_id, live, confirm_breaking=confirm_breaking)
+
+    def review(draft: dict[str, Any]) -> dict[str, Any] | None:
+        items = _ai_review_items(draft, live)
+        if not items:
+            return None
+        try:
+            ticked = ai_review.require_ticks(items, checked)
+        except ai_review.ReviewNotDone as exc:
+            raise lifecycle.LifecycleError(str(exc)) from exc
+        return {"review_checked": {"by": lifecycle.approver_name(), "items": ticked}}
+
+    lifecycle.approve_draft(settings, draft_id, live, confirm_breaking=confirm_breaking, before=review)
     return get_draft(settings, draft_id)
 
 

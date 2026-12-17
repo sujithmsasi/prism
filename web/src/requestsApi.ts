@@ -1,5 +1,5 @@
 // Requests (D134): building or changing a model from a requirement, stage by stage, with the request agent.
-import { request, type AiTotals } from "@/api";
+import { request, type AiConfidence, type AiTotals, type ReviewItem } from "@/api";
 
 export type RequestStage = "capture" | "intent_review" | "spec" | "plan" | "build" | "verify" | "review" | "live";
 export type ActorKind = "agent" | "person";
@@ -190,6 +190,9 @@ export interface FixOption {
   also_fixes: string[];
   /** Why this option cannot be picked now (the AI is not working). */
   blocked?: string | null;
+  /** How sure this fix is, and what to check before picking it (D153). */
+  confidence?: AiConfidence | null;
+  checks?: ReviewItem[];
 }
 
 export interface FixPlan {
@@ -446,8 +449,8 @@ export const requestsApi = {
     request<ChangeRequest>(`${one(d, id)}/checks/${encodeURIComponent(check)}/manual`, { method: "POST" }),
   fixPlan: (d: string, id: string, check: string) =>
     request<ChangeRequest>(`${one(d, id)}/checks/${encodeURIComponent(check)}/fix-plan`, { method: "POST" }),
-  applyFix: (d: string, id: string, check: string, option: string, text?: string) =>
-    request<ChangeRequest>(`${one(d, id)}/checks/${encodeURIComponent(check)}/fix`, post({ option, text: text ?? null })),
+  applyFix: (d: string, id: string, check: string, option: string, text?: string, checked: string[] = []) =>
+    request<ChangeRequest>(`${one(d, id)}/checks/${encodeURIComponent(check)}/fix`, post({ option, text: text ?? null, checked })),
   unqueueFix: (d: string, id: string, check: string) =>
     request<ChangeRequest>(`${one(d, id)}/checks/${encodeURIComponent(check)}/fix/undo`, { method: "POST" }),
   tryCheck: (d: string, id: string, sql: string) => request<CheckRun>(`${one(d, id)}/check-query`, post({ sql })),
