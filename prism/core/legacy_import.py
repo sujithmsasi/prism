@@ -242,10 +242,11 @@ def _speed_calls(tree: ast.Module) -> list[dict[str, Any]]:
             inner = inner.func.value
         if not calls:
             continue
-        if _is_sql_call(inner):
-            owner = view or target
+        root = inner.id if isinstance(inner, ast.Name) else None
+        if _is_sql_call(inner) or root == "spark":
+            owner = view or target  # spark.sql(...).cache(), spark.table(...).cache(): the name it is given
         else:
-            owner = view or (inner.id if isinstance(inner, ast.Name) else None)
+            owner = view or target or root  # df2 = df.persist() keeps df2; df.cache() keeps df
         if owner is None:
             continue
         for call in reversed(calls):  # source order: innermost call first
@@ -266,12 +267,13 @@ def _speed_calls(tree: ast.Module) -> list[dict[str, Any]]:
                     elif (col := _column_arg(a)) is not None:
                         by.append(_snake(col))
                 if parts is None and not by:
-                    continue
-                item.update(kind="repartition", repartition={"by": by, "partitions": parts})
-            else:
-                if not (call.args and isinstance(call.args[0], ast.Constant) and isinstance(call.args[0].value, int)):
-                    continue
+                    item.update(kind="unread")
+                else:
+                    item.update(kind="repartition", repartition={"by": by, "partitions": parts})
+            elif call.args and isinstance(call.args[0], ast.Constant) and isinstance(call.args[0].value, int):
                 item.update(kind="coalesce", coalesce=call.args[0].value)
+            else:
+                item.update(kind="unread")
             found.append(item)
     return found
 
@@ -487,12 +489,22 @@ def _apply_speed(calls: list[dict[str, Any]], steps: list[dict[str, Any]], step_
         return by_name.get(hit) if hit else None
 
     def joins(st: dict[str, Any], name: str) -> bool:
+        """The step's SQL reads the table in a query that has a join (found with sqlglot, as the compiler does)."""
         if st["type"] != "sql":
             return False
-        return (re.search(rf"\b{re.escape(name)}\b", st["sql"], re.I) is not None
-                and re.search(r"\bjoin\b", st["sql"], re.I) is not None)
+        try:
+            tree = sqlglot.parse_one(st["sql"], read="duckdb")
+        except sqlglot.errors.SqlglotError:
+            return False
+        return any(t.name.lower() == name.lower() and t.parent_select is not None
+                   and t.parent_select.args.get("joins") for t in tree.find_all(exp.Table))
 
     for call in calls:
+        if call["kind"] == "unread":
+            questions.append({"kind": "speed", "line": call["line"], "found": call["found"],
+                              "question": "This repartition or coalesce takes its number from a variable, so PRISM "
+                                          "cannot copy it. Set it on the step under Speed options."})
+            continue
         if call["kind"] == "broadcast":
             target = step_names.get(call["name"].lower()) or (
                 tables[call["name"].lower()]["alias"] if call["name"].lower() in tables else None)
@@ -666,8 +678,8 @@ def analyse(settings: Settings, domain: str, script: str, model: str | None = No
         if other_hints:
             questions.append({"kind": "spark_hint", "line": line, "found": ", ".join(other_hints)[:160],
                               "question": f"Step {name} has Spark hints that PRISM does not carry over "
-                                          f"({', '.join(other_hints)[:120]}). Spark's adaptive query execution "
-                                          "usually picks the join itself. Are they still needed?"})
+                                          f"({', '.join(other_hints)[:120]}). Spark usually picks the best "
+                                          "join on its own while the job runs. Are they still needed?"})
         steps.append(step)
         step_names[name_hint.lower()] = name
         return name
