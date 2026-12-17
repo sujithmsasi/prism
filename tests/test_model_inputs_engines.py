@@ -114,3 +114,18 @@ def test_spark_applies_input_filter_and_history_like_local(spark_ok, settings):
     assert spark["ok"], spark.get("error")
     assert spark["inputs"][0]["source"] == "spark datalake history"
     assert spark["row_count"] == local["row_count"]
+
+
+@pytest.mark.spark
+def test_spark_runs_a_model_with_parameters_in_its_sql_and_filter(spark_ok, settings):
+    """Spark with Iceberg's SQL extensions leaves `:name` named arguments unbound (UNBOUND_SQL_PARAMETER), so the
+    seeded merchant_activity (it uses :open_status) failed on Spark. Values are now written into the SQL as typed
+    literals at the places the compiler marks (D155)."""
+    spec, _ = modelling.load_model(settings, D, "merchant_activity")
+    data = spec.model_dump(mode="json", by_alias=True, exclude_none=True)
+    data["params"].append({"name": "min_amount", "type": "decimal", "default": "0.5"})
+    data["inputs"][0]["filter"] = "amount >= :min_amount AND status <> 'it''s :not_a_param'"
+    local, spark = modelling.preview(settings, D, data), modelling.preview(settings, D, data, engine="spark")
+    assert local["ok"], local.get("error")
+    assert spark["ok"], spark.get("error")
+    assert spark["row_count"] == local["row_count"] > 0
