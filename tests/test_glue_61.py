@@ -6,7 +6,7 @@ import yaml
 from pydantic import ValidationError
 
 from prism.core import catalog, job_bundle
-from prism.core.repo_link import DEFAULT_GLUE_VERSION, GLUE6_LUMEN_SINCE, DomainRepo, glue_release
+from prism.core.repo_link import DEFAULT_GLUE_VERSION, GLUE_LUMEN_SINCE, DomainRepo, glue_release
 from test_domain_publish import DOMAIN, OBJ, REPO, link, repo_of
 from test_model_publish import INFRA as MODEL_INFRA
 from test_model_publish import JOB as MODEL_JOB
@@ -140,7 +140,7 @@ def test_glue_model_on_glue_51_and_emr_model_untouched(settings):  # A4 (model)
 # The publish preview note -----------------------------------------------------------------------------------------
 
 def test_glue_note_when_the_lumen_release_predates_glue_6():  # A7
-    since = ".".join(str(n) for n in GLUE6_LUMEN_SINCE)
+    since = ".".join(str(n) for n in GLUE_LUMEN_SINCE[DEFAULT_GLUE_VERSION])
     repo = DomainRepo(repo="a/b", lumen_version="0.1.1")
     notes = job_bundle.glue_notes(repo, "glue_spark")
     assert len(notes) == 1 and since in notes[0] and "0.1.1" in notes[0] and "x86" in notes[0]

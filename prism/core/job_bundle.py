@@ -32,13 +32,14 @@ import yaml
 from prism.core import appflow, lifecycle
 from prism.core.config import Settings
 from prism.core.domain_repos import _config
-from prism.core.repo_link import GLUE6_LUMEN_SINCE, GRAVITON_SINCE, JDBC_SINCE, DomainRepo, glue_release, lumen_release
+from prism.core.repo_link import GLUE_LUMEN_SINCE, GRAVITON_SINCE, JDBC_SINCE, DomainRepo, glue_release, lumen_release
 from prism.core.spec import ObjectSpec
 from prism.core.spec_io import dump_object_spec
 
 JOB_CONTRACT = "prism-job/v1"
 GROUP_CONTRACT = "prism-run-group/v1"
 MODEL_CONTRACT = "prism-model/v1"
+MODEL_SPEC_CONTRACT = "prism-model-spec/v1"  # the model spec file's contract, named in the job config (D155)
 # Job configs the deploy files create a stack for. Before model publish (D129) the deploy files named only the first
 # two; a model job with no template (EMR Serverless) is skipped by the deploy files.
 DEPLOYED_CONTRACTS = (JOB_CONTRACT, GROUP_CONTRACT, MODEL_CONTRACT)
@@ -57,7 +58,7 @@ ADAPTERS = {
     "appflow": {"label": "Amazon AppFlow, then Lambda staging and Glue (Spark) datalake for heavy runs",
                 "entry_point": "lumen.entry.lambda_handler.handler", "iac": True},
     # D107: Bulk API 2.0 query windows (submit, poll and download, load) as steps in LUMEN's Lambda image. No
-    # template yet (LUMEN 0.4.0), so publish refuses it rather than writing a Glue job with no Salesforce extract.
+    # template yet (LUMEN 0.5.0), so publish refuses it rather than writing a Glue job with no Salesforce extract.
     "salesforce_bulk": {"label": "Salesforce Bulk API 2.0 windows (Lambda steps, then the split load)",
                         "entry_point": "lumen.entry.lambda_handler.handler", "iac": False},
     # D120: REST query pages for small objects, the same windows and load as Bulk; no template yet either.
@@ -86,8 +87,9 @@ DEFAULT_ADAPTER = "glue_spark"
 # default, because the default Glue job has no Salesforce extract (D114).
 ONLY_ADAPTER = {"appflow": "appflow", "bulk_api": "salesforce_bulk", "rest_api": "salesforce_rest"}
 # The first LUMEN release that runs an adapter. Until LUMEN publishes its capability manifest (D90) this is PRISM's
-# own table; config.yaml runtime.adapter_since overrides it. lambda_glue_split is proposed for LUMEN 0.3.0 (D97).
-ADAPTER_SINCE = {SPLIT_ADAPTER: "0.3.0", "appflow": "0.4.0"}
+# own table; config.yaml runtime.adapter_since overrides it. LUMEN shipped lambda_glue_split in 0.2.1; Salesforce
+# Bulk API, REST API and AppFlow are planned for 0.5.0 (LUMEN's release order, D155).
+ADAPTER_SINCE = {SPLIT_ADAPTER: "0.2.1", "appflow": "0.5.0", "salesforce_bulk": "0.5.0", "salesforce_rest": "0.5.0"}
 # Adapters with no stand-in: a rule that names one is kept even when the job's LUMEN cannot run it yet, and the
 # preview says which release it needs (nothing else can load what an AppFlow flow writes).
 NO_FALLBACK = {"appflow", "salesforce_bulk", "salesforce_rest"}
@@ -538,21 +540,23 @@ def glue_resources(resources: dict[str, Any], repo: DomainRepo) -> dict[str, Any
 
 
 def glue_notes(repo: DomainRepo, adapter: str, lumen_version: str | None = None) -> list[str]:
-    """What the publish preview says about the Glue version (D135): LUMEN 0.1.x is tested on Glue 5.1, and Glue 6
-    runs Spark 4.1 with ANSI mode on and Python 3.14. `lumen_version` is the job's own release when it has one."""
+    """What the publish preview says about the Glue version (D135, D155): each Glue 6 version has a first LUMEN
+    release tested on it, and Glue 6 runs Spark 4.1 with ANSI mode on. `lumen_version` is the job's own release
+    when it has one."""
     runs_glue = adapter in ("glue_spark", GROUP_ADAPTER, *SPLIT_LIKE)
     if not runs_glue or glue_release(repo.glue_version) < GRAVITON_SINCE:
         return []
+    first = GLUE_LUMEN_SINCE.get(repo.glue_version) or max(GLUE_LUMEN_SINCE.values())
     version = lumen_version or repo.lumen_version
-    if lumen_release(version) >= GLUE6_LUMEN_SINCE:
+    if lumen_release(version) >= first:
         return []
-    since = ".".join(str(n) for n in GLUE6_LUMEN_SINCE)
+    since = ".".join(str(n) for n in first)
     workers = (" on Graviton (arm64) workers; set Glue workers to x86 on the link if a library has no arm64 build"
                if repo.graviton() else "")
     runtime = GLUE_RUNTIMES.get(repo.glue_version)
-    return [f"This link runs Glue {repo.glue_version}{f' ({runtime})' if runtime else ''}{workers}. LUMEN {version} is tested "
-            f"on Glue 5.1; LUMEN {since} is the first release planned for Glue 6. Pin {since} or later once it "
-            f"ships, or set the link's Glue version to 5.1 until then."]
+    return [f"This link runs Glue {repo.glue_version}{f' ({runtime})' if runtime else ''}{workers}. LUMEN {since} is "
+            f"the first release tested on Glue {repo.glue_version}, and this job is on LUMEN {version}. Pin {since} "
+            f"or later, or set an older Glue version on the link until then."]
 
 
 LANDING_CONDITIONS = {"HasLandingBucket": {"Fn::Not": [{"Fn::Equals": [{"Ref": "LandingBucket"}, ""]}]}}
@@ -1400,6 +1404,10 @@ MODEL_RESOURCES = {
 }
 MODEL_AUDIT_COLUMNS = {"created": "created_ts", "updated": "updated_ts"}
 ATHENA_SCRATCH = {"database_parameter": "ScratchDatabase", "uri_parameter": "ScratchUri", "retention_days": 7}
+# The first LUMEN release with the model runner, in LUMEN's release order (D155); config.yaml
+# runtime.model_runner_since overrides it.
+MODEL_RUNNER_SINCE = "0.3.0"
+PARAM_ARGUMENT = "--param_"  # a model parameter's Glue job argument: --param_<name> (D155)
 
 
 @dataclass
@@ -1426,11 +1434,31 @@ class ModelBundle:
         return True
 
 
-def model_runner_since(settings: Settings) -> str | None:
-    """The first LUMEN release with the model runner (prism-model/v1), from config.yaml runtime.model_runner_since;
-    None until LUMEN announces one."""
+def model_runner_since(settings: Settings) -> str:
+    """The first LUMEN release with the model runner (prism-model/v1): config.yaml runtime.model_runner_since, else
+    the release LUMEN plans for it."""
     value = (_config(settings).get("runtime") or {}).get("model_runner_since")
-    return str(value) if value else None
+    return str(value) if value else MODEL_RUNNER_SINCE
+
+
+def compiled_digest(block: dict[str, Any]) -> str:
+    """The digest of a compiled block (D155): SHA-256 of its canonical JSON (keys sorted, no spaces, UTF-8), with
+    the digest field itself left out. LUMEN and the pull request checks compute the same."""
+    body = {k: v for k, v in block.items() if k != "digest"}
+    text = json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def with_digest(compiled: dict[str, Any]) -> dict[str, Any]:
+    block = {k: v for k, v in compiled.items() if k != "digest"}
+    return {**block, "digest": compiled_digest(block)}
+
+
+def param_argument(value: Any) -> str:
+    """A parameter default as a Glue job argument value: Glue arguments are text."""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    return str(value)
 
 
 def route_model(adapter: str | None, picked_by: str | None = None) -> tuple[str, str]:
@@ -1470,7 +1498,7 @@ def model_phases(spec: Any, adapter: str) -> list[dict[str, Any]] | None:
 
 def model_job_config(spec: Any, repo: DomainRepo, *, spec_path: str, infra_path: str | None, digest: str,
                      adapter: str, reason: str, inputs: list[dict[str, Any]], published: dict[str, Any],
-                     lumen_version: str | None = None) -> dict[str, Any]:
+                     compiled: dict[str, Any], lumen_version: str | None = None) -> dict[str, Any]:
     stack = resource_name(spec.domain, "model", spec.model)
     if adapter == "glue_spark":
         deploy: dict[str, Any] = {"iac": repo.iac, "template": infra_path, "stack": stack, "resource_name": stack}
@@ -1487,7 +1515,7 @@ def model_job_config(spec: Any, repo: DomainRepo, *, spec_path: str, infra_path:
         "domain": spec.domain,
         "model": spec.model,
         "layer": spec.layer,
-        "spec": {"version": spec.spec_version, "path": spec_path, "digest": digest},
+        "spec": {"contract": MODEL_SPEC_CONTRACT, "version": spec.spec_version, "path": spec_path, "digest": digest},
         "lumen": {"version": lumen_version or repo.lumen_version, "adapter": adapter,
                   "entry_point": ADAPTERS[adapter]["entry_point"]},
         "routing": {"adapter": adapter, "reason": reason},
@@ -1497,6 +1525,8 @@ def model_job_config(spec: Any, repo: DomainRepo, *, spec_path: str, infra_path:
                   **({"steps": {"count": len(steps), "types": sorted({st.type for st in steps}),
                                 "checkpoints": [st.name for st in steps if st.checkpoint]}} if steps else {})},
         **({"phases": phases} if phases else {}),
+        # The Spark SQL LUMEN runs, compiled by PRISM with its own digest (D155).
+        "compiled": with_digest(compiled),
         "load": spec.load.model_dump(mode="json") if spec.load is not None else {"pattern": "rebuild"},
         "params": [p.model_dump(mode="json", exclude_none=True) for p in spec.params],
         "requires": model_requires(spec, adapter),
@@ -1536,6 +1566,9 @@ def render_model_cloudformation(job: dict[str, Any], repo: DomainRepo, job_path:
             "--job_config_uri": _sub("${DomainArtifactUri}/" + job_path),
             "--environment": _ref("Environment"),
             "--warehouse_uri": _ref("WarehouseUri"),
+            # Each declared parameter with a default, so a scheduler can override it per run (D155).
+            **{f"{PARAM_ARGUMENT}{p['name']}": param_argument(p["default"])
+               for p in job.get("params") or [] if p.get("default") is not None},
         },
         "Tags": tags,
     }}}
@@ -1555,13 +1588,15 @@ def model_notes(settings: Settings, bundle: ModelBundle, repo: DomainRepo) -> li
     """What the publish preview says about a model job beyond its files."""
     out = []
     since = model_runner_since(settings)
-    if not since:
-        out.append("LUMEN has not announced a release with the model runner (prism-model/v1) yet. The pull request "
-                   "can be reviewed and merged, but the job fails until its pinned LUMEN release runs models; set "
-                   "runtime.model_runner_since in config.yaml once one does.")
-    elif lumen_release(bundle.lumen_version) < lumen_release(since):
-        out.append(f"Models run on LUMEN {since} or later, and this job is on {bundle.lumen_version}: pin this model "
-                   f"(or the domain) to {since} or later before merging.")
+    if lumen_release(bundle.lumen_version) < lumen_release(since):
+        out.append(f"LUMEN {since} is the first release that runs models (model runner, prism-model/v1), and this "
+                   f"job is on LUMEN {bundle.lumen_version}. Pin this model, or the domain, to {since} or later before "
+                   "you merge. Until then the job does not run.")
+    no_default = [p["name"] for p in bundle.job.get("params") or [] if p.get("default") is None]
+    if no_default and bundle.adapter == "glue_spark":
+        names = ", ".join(f"{PARAM_ARGUMENT}{n}" for n in no_default)
+        out.append(f"These parameters have no default, so the Glue job gets no argument for them: {names}. The "
+                   "scheduler must pass them on every run.")
     if bundle.adapter == "emr_serverless_spark":
         where = ("the repository variables" if repo.deploy == "github_actions" else
                  f"the launcher's settings (not {repo.parameters_path()})")
@@ -1583,7 +1618,7 @@ def model_notes(settings: Settings, bundle: ModelBundle, repo: DomainRepo) -> li
 
 
 def render_model(settings: Settings, spec: Any, spec_text: str, repo: DomainRepo, *, inputs: list[dict[str, Any]],
-                 adapter: str | None = None, picked_by: str | None = None, reason: str | None = None,
+                 compiled: dict[str, Any], adapter: str | None = None, picked_by: str | None = None, reason: str | None = None,
                  published: dict[str, Any] | None = None, lumen_version: str | None = None) -> ModelBundle:
     """The files a model adds to a domain repository: its spec, a prism-model/v1 job config, a Glue job template
     (none on EMR Serverless), plus prism.lock, the checks and the deploy files as for an object."""
@@ -1595,7 +1630,7 @@ def render_model(settings: Settings, spec: Any, spec_text: str, repo: DomainRepo
     infra_path = repo.model_path("infra", spec.model) if chosen == "glue_spark" else None
     job = model_job_config(spec, repo, spec_path=spec_path, infra_path=infra_path, digest=digest, adapter=chosen,
                            reason=reason, inputs=inputs, published=published or {"by": None, "at": None},
-                           lumen_version=lumen_version)
+                           compiled=compiled, lumen_version=lumen_version)
     bundle = ModelBundle(domain=spec.domain, model=spec.model, layer=spec.layer, version=spec.spec_version,
                          digest=digest, adapter=chosen, reason=reason, lumen_version=job["lumen"]["version"], job=job,
                          lumen_source="job" if lumen_version else "domain")

@@ -46,7 +46,7 @@ def test_cdc_routes_to_the_split_on_a_lumen_release_that_runs_it(settings):
 def test_older_lumen_skips_the_split_rule_and_says_why(settings):
     bundle = _split(settings, lumen_version="0.1.1")
     assert bundle.adapter == "glue_spark"
-    assert "skipped: it needs LUMEN 0.3.0, the job is on 0.1.1" in bundle.reason
+    assert "skipped: it needs LUMEN 0.2.1, the job is on 0.1.1" in bundle.reason
     assert "no rule matched -> default glue_spark" in bundle.reason
     # Other sources route as before.
     jdbc = catalog.load_object(settings, DOMAIN, "paninfo")
@@ -63,7 +63,7 @@ def test_config_sets_the_release_that_runs_the_split(settings):
 def test_a_picked_split_on_an_older_release_warns_but_still_renders(settings):
     bundle = _split(settings, adapter=SPLIT, lumen_version="0.1.0")
     assert bundle.adapter == SPLIT and bundle.publishable
-    assert any("needs LUMEN 0.3.0 or later" in w and "Lambda image" in w for w in bundle.warnings)
+    assert any("needs LUMEN 0.2.1 or later" in w and "Lambda image" in w for w in bundle.warnings)
 
 
 def test_split_refuses_sources_that_do_not_land_files(settings):

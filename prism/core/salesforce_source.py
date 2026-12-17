@@ -13,7 +13,7 @@ Secrets never reach a spec, a job config, the repo or a log. Locally the connect
 encrypted in PRISM's own store (secret_store, D111; a value set in the environment or .env is still read); in AWS
 the Secrets Manager secret of the same name holds the same JSON, put there by the deployment for each environment,
 never by PRISM, and the job config names only the secret (job_bundle.salesforce_block). In AWS, running Salesforce
-extracts is LUMEN's (Bulk API in its 0.4.0); locally, Run now on a Bulk API or REST API object pulls the records
+extracts is LUMEN's (Bulk API, REST API and AppFlow in its 0.5.0, D155); locally, Run now on a Bulk API or REST API object pulls the records
 itself with the same connection (salesforce_pull, D120).
 """
 

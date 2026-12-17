@@ -1025,9 +1025,14 @@ def _model_bundle(settings: Settings, domain: str, model: str, adapter: str | No
     meta = next((v for v in reversed(modelling.model_versions(settings, domain, model))
                  if v.get("version") == spec.spec_version), {})
     try:
+        compiled = modelling.spark_compiled(settings, spec)
+    except modelling.ModelError as exc:
+        raise PublishError(f"The model's SQL could not be turned into Spark SQL for LUMEN: {exc}. Open the model "
+                           "and run Verify to see the problem, fix it, then publish again.") from exc
+    try:
         bundle = job_bundle.render_model(
             settings, spec, modelling.dump_model(spec), repo, inputs=_model_inputs(settings, domain, spec, repo),
-            adapter=adapter or None, picked_by=lifecycle.approver_name(), reason=reason,
+            compiled=compiled, adapter=adapter or None, picked_by=lifecycle.approver_name(), reason=reason,
             published={"by": meta.get("published_by"), "at": meta.get("published_at")},
             lumen_version=lumen_pins.override(settings, domain, "models", model))
     except job_bundle.BundleError as exc:

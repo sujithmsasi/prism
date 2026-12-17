@@ -101,13 +101,13 @@ D107's "an older effective time never replaces a newer version" rule is not adde
 
 Run now on an AppFlow object writes simulated AppFlow output into `landing/<prefix>/<flow>/<yyyy>/<mm>/<dd>/<execution id>/` (same layout, CSV or Parquet, AppFlow's value formats, deterministic execution ids) and loads it: an initial run of forty records, a second run with changes, two new records, one `IsDeleted` row and one touched row, and a keys snapshot with one record deleted for good. Full objects get two full runs, the second missing records. "AppFlow output already in landing" loads every execution already there, oldest first. The demo and the tests need no AWS account.
 
-## What LUMEN needs (proposed for 0.4.0, with the Bulk adapter)
+## What LUMEN needs (planned for 0.5.0, with the Bulk adapter)
 
 1. The `appflow` adapter in the Lambda image: on the `appflow_run` trigger or catch-up, list executions with `appflow:DescribeFlowExecutionRecords`, load each `Successful` execution once in `dataPullEndTime` order (initial flow first), check record counts, and hand each batch to the split's staging and datalake steps.
 2. Read CSV and Parquet AppFlow output; parse Salesforce timestamps; `IsDeleted` true as a delete when `include_deleted_records`; leave `SystemModstamp` and `LastModifiedDate` out of the record hash.
 3. The keys execution as a key snapshot with the `max_close_pct` guard.
 4. `lumen-launch` `target = appflow` for on-demand flows (`appflow:StartFlow`, then poll the execution).
-5. Capabilities in the release manifest: `source_type:salesforce/appflow` and `runner:appflow`. Until the manifest exists PRISM's `ADAPTER_SINCE` says `appflow` needs 0.4.0, and Publish keeps the adapter with a note on older pins.
+5. Capabilities in the release manifest: `source_type:salesforce/appflow` and `runner:appflow`. Until the manifest exists PRISM's `ADAPTER_SINCE` says `appflow` needs 0.5.0 (LUMEN's release order, D155), and Publish keeps the adapter with a note on older pins.
 6. IAM on the shared job role (`JobRoleArn`): `appflow:DescribeFlowExecutionRecords`, `appflow:StartFlow` for on-demand and initial flows, and read on the landing prefix. The deploy role needs `appflow:CreateFlow`, `UpdateFlow`, `DeleteFlow`, `DescribeFlow`, `StartFlow` (CloudFormation activates scheduled flows with it), `StopFlow` and `TagResource` on the flows, and `appflow:UseConnectorProfile` on the connector profile; the publish preview lists these.
 
 ## Open questions

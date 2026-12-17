@@ -48,7 +48,8 @@ def test_model_bundle_files_job_config_and_glue_template(settings):
     assert job["lumen"] == {"version": "0.3.1", "adapter": "glue_spark", "entry_point": "lumen.entry.glue"}
     assert job["routing"]["reason"].startswith("model: default runner glue_spark")
     spec, _ = modelling.load_model(settings, DOMAIN, MODEL, prefer_draft=False)
-    assert job["spec"] == {"version": 1, "path": SPEC, "digest": job_bundle.spec_digest(modelling.dump_model(spec))}
+    assert job["spec"] == {"contract": "prism-model-spec/v1", "version": 1, "path": SPEC,
+                           "digest": job_bundle.spec_digest(modelling.dump_model(spec))}
     by_alias = {i["alias"]: i for i in job["inputs"]}
     assert by_alias["sd"]["table"] == "datalake.fin_adyen_settlement_detail" and by_alias["sd"]["read"] == "current"
     assert by_alias["sd"]["spec_path"] == "prism/specs/adyen/adyen_settlement_detail.yaml"
@@ -63,7 +64,7 @@ def test_model_bundle_files_job_config_and_glue_template(settings):
     assert template["Metadata"]["prism"] == {"contract": "prism-model/v1", "job_config": JOB,
                                              "spec_digest": job["spec"]["digest"]}
     assert set(template["Parameters"]) == set(job_bundle.COMMON_PARAMETERS)  # one parameter file serves every stack
-    assert any("model runner" in w for w in bundle.warnings)
+    assert not any("model runner" in w for w in bundle.warnings)  # 0.3.1 is past LUMEN's model runner (0.3.0)
     text = "\n".join(f.content for f in bundle.files)
     assert not re.search(r"\b\d{12}\b", text)
 
