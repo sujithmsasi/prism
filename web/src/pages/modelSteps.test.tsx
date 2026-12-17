@@ -125,12 +125,18 @@ describe("keep and hints (D156)", () => {
     fireEvent.change(broadcast, { target: { value: "pan" } });
     fireEvent.blur(broadcast);
     expect(screen.getByRole("list", { name: "Steps" }).textContent).toContain("Persist");
+    fireEvent.change(screen.getByLabelText("Keep where"), { target: { value: "disk" } });
     fireEvent.click(screen.getByText("Preview steps"));
     await waitFor(() => {
       const calls = fetchMock.mock.calls.filter(([u]) => String(u).includes("/preview"));
       const sent = JSON.parse(String(calls[calls.length - 1][1]?.body)).spec;
-      expect(sent.build.steps[1]).toMatchObject({ keep: "persist", hints: { broadcast: ["pan"] } });
+      expect(sent.build.steps[1]).toMatchObject({ keep: "persist", storage: "disk", hints: { broadcast: ["pan"] } });
     });
+    // an Athena step takes no keep or hints, so switching clears them
+    fireEvent.change(screen.getByLabelText("Compute"), { target: { value: "athena" } });
+    expect(screen.queryByLabelText("Keep rows")).toBeNull();
+    fireEvent.change(screen.getByLabelText("Compute"), { target: { value: "spark" } });
+    expect(screen.getByLabelText("Keep rows")).toHaveProperty("value", "none");
     const list = screen.getByRole("list", { name: "Steps" });
     fireEvent.click(within(list).getAllByRole("button")[0]);
     fireEvent.click(await screen.findByText("Keep with cache"));

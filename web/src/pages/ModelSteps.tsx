@@ -317,7 +317,11 @@ function StepForm({ spec, index, step, onChange }: { spec: ModelSpec; index: num
             <Input value={step.when ?? ""} onChange={(e) => set({ when: e.target.value || null })} aria-label="Run only when" className="font-mono text-xs" />
           </Field>
           <Field label="Compute" hint="Athena steps run first in AWS and write scratch tables (D103); locally every step runs on the chosen engine.">
-            <NativeSelect value={step.compute ?? "spark"} onChange={(e) => set({ compute: e.target.value as "spark" | "athena" })} aria-label="Compute">
+            <NativeSelect value={step.compute ?? "spark"} onChange={(e) => {
+              const compute = e.target.value as "spark" | "athena";
+              // Athena steps take no keep or Spark hints (D156); clear them so the model stays valid
+              set(compute === "athena" ? { compute, keep: "none", storage: null, hints: null, checkpoint: false } : { compute });
+            }} aria-label="Compute">
               <option value="spark">Spark</option>
               <option value="athena">Athena</option>
             </NativeSelect>
@@ -335,7 +339,7 @@ const KEEP_OPTIONS: { value: StepKeep; label: string; hint: string }[] = [
   { value: "cache", label: "Cache (memory)", hint: "Keep the rows in memory, so later steps that read it do not work it out again." },
   { value: "persist", label: "Persist (choose where)", hint: "Like cache, but you choose memory, disk or both. Use disk for very big steps." },
   { value: "checkpoint", label: "Checkpoint", hint: "Save the rows and forget how they were made. Good for long chains of steps." },
-  { value: "table", label: "Work table", hint: "Write the rows to a work table. A rerun can start after this step." },
+  { value: "table", label: "Work table", hint: "Write the rows to a work table. In LUMEN, a rerun can start after this step." },
 ];
 
 /** Keep and hint options for one Spark step (D156): they change how Spark runs the step, never its rows. */
@@ -379,7 +383,7 @@ function SpeedOptions({ step, sources, onChange }: { step: ModelStep; sources: s
               onChange(setHints(step, { repartition: by.length || n ? { by, partitions: n } : null, coalesce: null }));
             }} />
         </Field>
-        <Field label="Coalesce to (optional)" hint="Fewer parts without moving rows around, for example before writing. Not with repartition.">
+        <Field label="Coalesce (fewer parts) to, optional" hint="Fewer parts without moving rows around, for example before writing. Not with repartition.">
           <Input type="number" min={1} value={hints.coalesce ?? ""} aria-label="Coalesce parts"
             onChange={(e) => onChange(setHints(step, { coalesce: e.target.value ? Number(e.target.value) : null, repartition: null }))} />
         </Field>
