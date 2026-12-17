@@ -578,9 +578,9 @@ export function SpecEditor({ domain, object, event }: Props) {
                     <th className="px-3 py-2">Type</th>
                     <th className="px-2 py-2 text-center" title="Required: blank values fail required_not_null">Req.</th>
                     <th className="px-2 py-2 text-center">Key</th>
+                    <th className="px-3 py-2" title="Sensitivity decides what the AI may see of this column's values">Sensitivity</th>
                     <th className="px-3 py-2">Pattern</th>
                     <th className="px-3 py-2">Description</th>
-                    <th className="px-3 py-2" title="Sensitivity decides what the AI may see of this column's values">Sensitivity</th>
                     <th className="px-2 py-2" />
                   </tr>
                 </thead>
@@ -610,13 +610,13 @@ export function SpecEditor({ domain, object, event }: Props) {
                           <Checkbox aria-label={`Column ${i + 1} in key`} checked={draft.key.includes(c.name)} onChange={() => set(toggleKey(draft, c.name))} />
                         </td>
                         <td className="px-3 py-1.5 align-top">
+                          <SensitivitySelect index={i} value={c.classification ?? null} scheme={scheme} onChange={(v) => set(updateColumn(draft, i, { classification: v }))} />
+                        </td>
+                        <td className="px-3 py-1.5 align-top">
                           <Input aria-label={`Column ${i + 1} pattern`} aria-invalid={bad("pattern")} className="min-w-28 font-mono text-xs" value={c.pattern ?? ""} onChange={(e) => set(updateColumn(draft, i, { pattern: blankToNull(e.target.value) }))} />
                         </td>
                         <td className="px-3 py-1.5 align-top">
                           <Input aria-label={`Column ${i + 1} description`} className="min-w-44" value={c.description ?? ""} onChange={(e) => set(updateColumn(draft, i, { description: blankToNull(e.target.value) }))} />
-                        </td>
-                        <td className="px-3 py-1.5 align-top">
-                          <SensitivitySelect index={i} value={c.classification ?? null} scheme={scheme} onChange={(v) => set(updateColumn(draft, i, { classification: v }))} />
                         </td>
                         <td className="px-2 py-1.5 align-top">
                           <Button variant="ghost" size="icon" title="Remove column" aria-label={`Remove column ${i + 1}`} onClick={() => set(removeColumn(draft, i))}>
