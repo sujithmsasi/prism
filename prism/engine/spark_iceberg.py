@@ -564,6 +564,10 @@ class SparkMonitor:
         self._thread = threading.Thread(target=self._loop, name="prism-spark-monitor", daemon=True)
         self._offset = log_file.stat().st_size if log_file.exists() else 0
         self._seen: dict[int, str] = {}
+        try:  # jobs from before this run; a stage of a later job is this run's even when it ends between polls
+            self._old_jobs = set(spark.sparkContext.statusTracker().getJobIdsForGroup())
+        except Exception:  # noqa: BLE001 - the monitor must never break a run
+            self._old_jobs = set()
 
     def __enter__(self):
         self._thread.start()
@@ -584,7 +588,11 @@ class SparkMonitor:
     def _poll(self) -> None:
         tracker = self.spark.sparkContext.statusTracker()
         active = set(tracker.getActiveStageIds())
-        for sid in sorted(active):
+        stages = set(active)
+        for job in tracker.getJobIdsForGroup():  # stages that started and ended between two polls
+            if job not in self._old_jobs and (info := tracker.getJobInfo(job)) is not None:
+                stages.update(info.stageIds)
+        for sid in sorted(stages):
             info = tracker.getStageInfo(sid)
             if info and sid not in self._seen:
                 self._seen[sid] = info.name
