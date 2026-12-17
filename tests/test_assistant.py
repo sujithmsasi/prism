@@ -11,6 +11,7 @@ from prism.core import activity, assistant, catalog, lifecycle, llm
 from prism.core.spec_io import dump_object_spec
 
 D, O = "finance_accounting", "adyen_settlement_detail"
+TICKED = ["key", "load", "sensitive", "rules"]  # every item of a spec check list (D153)
 
 
 def text(t):
@@ -187,12 +188,12 @@ def test_suggestions_follow_the_page():
 
 
 def test_saving_a_proposal_makes_a_draft_only_when_none_has_edits(settings):
-    draft = assistant.save_proposal_as_draft(settings, D, O, edited_yaml(settings))
+    draft = assistant.save_proposal_as_draft(settings, D, O, edited_yaml(settings), TICKED)
     assert draft["status"] == lifecycle.DRAFT and draft["spec"]["description"].startswith("Settlement rows")
     assert any(a["kind"] == "assistant_draft" for a in activity.feed(settings))
     # the draft now has edits: a second proposal must not overwrite it
     with pytest.raises(lifecycle.LifecycleError, match="already has an open draft"):
-        assistant.save_proposal_as_draft(settings, D, O, edited_yaml(settings, "Another description."))
+        assistant.save_proposal_as_draft(settings, D, O, edited_yaml(settings, "Another description."), TICKED)
     with pytest.raises(lifecycle.LifecycleError, match="no longer valid"):
         assistant.save_proposal_as_draft(settings, D, O, "domain: [")
 
@@ -206,7 +207,7 @@ def test_api_routes(settings, tmp_path, online):
                                                  "context": {"page": "home"}})
     assert r.status_code == 200 and r.json()["reply"] == "Hello."
     assert client.post("/api/assistant/chat", json={"messages": []}).status_code == 422
-    body = {"domain": D, "object": O, "spec_yaml": edited_yaml(settings)}
+    body = {"domain": D, "object": O, "spec_yaml": edited_yaml(settings), "checked": TICKED}
     assert client.post("/api/assistant/proposals/draft", json=body).status_code == 200
     assert client.post("/api/assistant/proposals/draft", json={**body, "spec_yaml": edited_yaml(settings, "x")}
                        ).status_code == 409

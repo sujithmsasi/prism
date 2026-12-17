@@ -25,6 +25,7 @@ import {
   type AssistantProposal,
   type AssistantReply,
 } from "@/api";
+import { ConfidenceBadge, ReviewChecklist, useTicks } from "@/components/AiReview";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { queryClient, useLlmStatus } from "@/queries";
@@ -88,11 +89,12 @@ export function ProposalCard({ proposal }: { proposal: AssistantProposal }) {
   const [state, setState] = useState<"idle" | "saving" | "saved">("idle");
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const ticks = useTicks(proposal.review);
   const save = async () => {
     setState("saving");
     setError(null);
     try {
-      await assistantApi.saveProposal(proposal);
+      await assistantApi.saveProposal(proposal, ticks.checkedIds);
       setState("saved");
       void queryClient.invalidateQueries({ queryKey: ["object", proposal.domain, proposal.object] });
       window.location.hash = href.edit(proposal.domain, proposal.object);
@@ -118,6 +120,7 @@ export function ProposalCard({ proposal }: { proposal: AssistantProposal }) {
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="text-[13px] font-medium">{proposal.title}</span>
             <ChangeBadge kind={proposal.change.kind} />
+            {proposal.confidence && <ConfidenceBadge confidence={proposal.confidence} />}
           </div>
           <div className="mt-0.5 font-mono text-[11px] text-muted-foreground">
             {proposal.domain}.{proposal.object} · proposed, not saved
@@ -134,6 +137,17 @@ export function ProposalCard({ proposal }: { proposal: AssistantProposal }) {
           </ul>
         )}
         <DiffView diff={proposal.diff} />
+        {proposal.confidence && (
+          <ul className="list-disc space-y-0.5 pl-5 text-xs text-muted-foreground" aria-label="Why this confidence level">
+            {proposal.confidence.reasons.map((r) => (
+              <li key={r}>{r}</li>
+            ))}
+          </ul>
+        )}
+        {proposal.confidence?.needs_review && (
+          <p className="text-xs font-medium text-danger">Look at this change closely before you save it.</p>
+        )}
+        {state !== "saved" && <ReviewChecklist ticks={ticks} action="save it" />}
         {error && (
           <div className="flex items-start gap-1.5 rounded-md bg-danger-soft px-2 py-1.5 text-xs text-danger">
             <CircleAlert className="mt-0.5 size-3.5 shrink-0" />
@@ -146,7 +160,12 @@ export function ProposalCard({ proposal }: { proposal: AssistantProposal }) {
           </div>
         )}
         <div className="flex flex-wrap items-center gap-2 pt-0.5">
-          <Button size="sm" onClick={save} disabled={state !== "idle"}>
+          <Button
+            size="sm"
+            onClick={save}
+            disabled={state !== "idle" || !ticks.allTicked}
+            title={ticks.allTicked ? undefined : "Tick each item under Check these things first"}
+          >
             {state === "saving" ? <Loader2 className="animate-spin" /> : state === "saved" ? <Check /> : <FilePenLine />}
             {state === "saved" ? "Saved as draft" : "Save as draft and review"}
           </Button>

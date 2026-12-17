@@ -12,7 +12,7 @@ import re
 from datetime import UTC, datetime
 from typing import Any
 
-from prism.core import modelling
+from prism.core import ai_review, modelling
 from prism.core.config import Settings
 
 # Column names that say the value is a reference number or an id, not a card number
@@ -173,6 +173,15 @@ def _broken_example_options(line: dict[str, Any]) -> tuple[str, list[str], list]
         {"type": "remove_example", "example": line["example"]}, recommended=True)]
 
 
+def _model_key(settings: Settings, req: dict[str, Any]) -> list[str]:
+    model = (req.get("build") or {}).get("model") or req.get("model") or req.get("model_name")
+    try:
+        spec, _ = modelling.load_model(settings, req["domain"], model)
+    except Exception:  # noqa: BLE001 - without the spec the check list just does not name the key
+        return []
+    return list(spec.key)
+
+
 OWN = "Tell the agent in your own words"
 
 
@@ -216,6 +225,9 @@ def plan(settings: Settings, req: dict[str, Any], line: dict[str, Any], ai_down:
         usable = [o for o in options if not o.get("blocked")]
         if usable and not any(o["recommended"] for o in usable):
             usable[0]["recommended"] = True
+    key = _model_key(settings, req)
+    for o in options:  # how sure each option is, and what a person checks before picking it (D153)
+        o.update(ai_review.fix_review(o, line, key))
     options.sort(key=lambda o: not o["recommended"])
     return {"line": line["id"], "problem": problem, "findings": findings, "options": options, "ai_down": ai_down,
             "time": _now()}

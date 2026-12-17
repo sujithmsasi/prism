@@ -26,9 +26,11 @@ from urllib.parse import quote, urlencode
 import yaml
 from pydantic import ValidationError
 
-from prism.core import activity, ai_log, app_log, auth, catalog, lifecycle, modelling, navigation, query, run_groups
+from prism.core import activity, ai_log, ai_review, app_log, auth, catalog, lifecycle, modelling, navigation, query
+from prism.core import run_groups
 from prism.core import llm as llm_mod
 from prism.core.config import Settings
+from prism.core.spec import ObjectSpec
 from prism.core.spec_io import dump_object_spec
 from prism.core.system_methods import method_key
 
@@ -63,7 +65,8 @@ suggest_next_step so they can do it themselves.
 - To suggest a change to an object's spec, call propose_spec_change with the complete new YAML (start from \
 get_object's spec_yaml and change only what is needed). The person sees a diff and decides whether to save it \
 as a draft; drafts are reviewed, approved and published by people. If the tool reports validation errors, fix \
-them and call it again. Never paste a full spec into your reply instead.
+them and call it again. Never paste a full spec into your reply instead. Give your confidence honestly: low \
+when the change rests on something you did not check in the spec or the data.
 - Look things up with the tools before answering questions about this workspace; do not guess names, columns, \
 statuses or numbers. Say so when the tools do not show something.
 - Standards: snake_case column names, decimal amounts, UTC timestamps. Datalake history is SCD2 by default. \
@@ -166,7 +169,10 @@ TOOLS: list[dict[str, Any]] = [
          "domain": {"type": "string"}, "object": {"type": "string"},
          "title": {"type": "string", "description": "a short title, such as 'Add a pattern to gross_currency'"},
          "reason": {"type": "string", "description": "one or two sentences on why"},
-         "spec_yaml": {"type": "string"}},
+         "spec_yaml": {"type": "string"},
+         "confidence": {"type": "string", "enum": ["high", "medium", "low"],
+                        "description": "how sure you are; low when the change rests on a guess you did not check"},
+         "confidence_reason": {"type": "string", "description": "one short sentence: what you are least sure of"}},
          "required": ["domain", "object", "title", "spec_yaml"]}},
     {"name": "suggest_next_step",
      "description": "Offer the person a link to the page where they can take a step themselves (run, reprocess, "
@@ -587,13 +593,20 @@ class _Session:
 
     # proposals and links: recorded for the panel, never applied
     def t_propose_spec_change(self, domain: str, object: str, title: str, spec_yaml: str,  # noqa: A002
-                              reason: str | None = None) -> Any:
+                              reason: str | None = None, confidence: str | None = None,
+                              confidence_reason: str | None = None) -> Any:
         proposal = proposal_for(self.settings, domain, object, spec_yaml, title=title, reason=reason)
         if not proposal["valid"]:
             errors = "; ".join(f"{'.'.join(e['loc'])}: {e['msg']}" for e in proposal["errors"])
             raise ToolError(f"the spec is not valid, nothing was proposed: {errors}")
         if proposal["change"]["kind"] == "none":
             raise ToolError("the proposed spec is the same as the live spec; nothing was proposed")
+        # what the assistant read before this proposal (D153): the steps so far, this one last
+        before = self.steps[:-1]
+        read_spec = any(s["tool"] == "get_object" and s["ok"] and s["target"] == f"{domain}/{object}" for s in before)
+        proposal["confidence"] = ai_review.proposal_confidence(
+            proposal["change"], [s["tool"] for s in before if s["ok"]], read_spec=read_spec,
+            own=ai_review.model_signal(confidence, confidence_reason))
         proposal["id"] = f"p{len(self.proposals) + 1}"
         self.proposals.append(proposal)
         return {"proposal": proposal["id"], "change": proposal["change"],
@@ -630,8 +643,10 @@ def proposal_for(settings: Settings, domain: str, obj: str, spec_yaml: str, *, t
     live_yaml = dump_object_spec(live)
     diff = "".join(difflib.unified_diff(live_yaml.splitlines(keepends=True), check["yaml"].splitlines(keepends=True),
                                         fromfile=f"{obj}.yaml (live)", tofile=f"{obj}.yaml (proposed)"))
+    review = ai_review.spec_checklist(ObjectSpec.model_validate(yaml.safe_load(check["yaml"])), live)
     return {"valid": True, "errors": [], "domain": domain, "object": obj, "title": title[:120],
-            "reason": (reason or "")[:600] or None, "yaml": check["yaml"], "diff": diff, "change": check["change"]}
+            "reason": (reason or "")[:600] or None, "yaml": check["yaml"], "diff": diff, "change": check["change"],
+            "review": review}
 
 
 # The conversation --------------------------------------------------------------------------------------------
@@ -726,13 +741,19 @@ def chat(settings: Settings, messages: list[dict[str, Any]], context: dict[str, 
 
 # Acting on a proposal (a person's click) ---------------------------------------------------------------------
 
-def save_proposal_as_draft(settings: Settings, domain: str, obj: str, spec_yaml: str) -> dict[str, Any]:
+def save_proposal_as_draft(settings: Settings, domain: str, obj: str, spec_yaml: str,
+                           checked: list[str] | None = None) -> dict[str, Any]:
     """The person chose to save a proposal: it becomes the object's draft, to review, approve and publish as usual.
-    Refused when the object already has a draft with edits, so the assistant never overwrites someone's work."""
+    Refused when the object already has a draft with edits, so the assistant never overwrites someone's work, and
+    until every item of the proposal's check list is ticked (`checked`, the item ids) (D153)."""
     proposal = proposal_for(settings, domain, obj, spec_yaml)
     if not proposal["valid"]:
         raise lifecycle.LifecycleError("the proposal is no longer valid: "
                                        + "; ".join(f"{'.'.join(e['loc'])}: {e['msg']}" for e in proposal["errors"]))
+    try:
+        ticked = ai_review.require_ticks(proposal["review"], checked)
+    except ai_review.ReviewNotDone as exc:
+        raise lifecycle.LifecycleError(str(exc)) from exc
     existing = lifecycle.open_draft(settings, domain, obj)
     if existing and not catalog._untouched(existing):  # noqa: SLF001 - same rule the editor uses
         raise lifecycle.LifecycleError(
@@ -745,7 +766,9 @@ def save_proposal_as_draft(settings: Settings, domain: str, obj: str, spec_yaml:
         raise lifecycle.LifecycleError(str(exc)) from exc
     user = auth.current_user.get()
     actor = (user or {}).get("name") or (user or {}).get("username")
-    activity.record(settings, "assistant_draft", actor, f"Saved an assistant proposal as a draft of {obj}",
+    labels = [i["label"].lower() for i in proposal["review"] if i["id"] in ticked]
+    activity.record(settings, "assistant_draft", actor,
+                    f"Saved an assistant proposal as a draft of {obj} after checking {', '.join(labels)}",
                     domain=domain, object=obj)
     _log.info("assistant proposal saved as draft %s for %s/%s", saved["id"], domain, obj)
     return saved

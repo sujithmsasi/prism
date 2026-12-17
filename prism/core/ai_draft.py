@@ -18,7 +18,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from prism.core import ai_log, llm as llm_mod
+from prism.core import ai_log, ai_review, llm as llm_mod
 from prism.core.onboard import GENERATED_TESTS
 from prism.core.rules import NAMED_TESTS, compile_rule, failing_rows
 from prism.core.spec import ObjectSpec
@@ -63,7 +63,9 @@ Only propose a rule every sample row meets. Each has name (snake_case), rule, de
 
 Reply with one JSON object and nothing else, shaped as:
 {"spec": <the complete object spec, same keys as the starting draft>,
- "rationale": [<3 to 6 short sentences a reviewer reads: why this key, notable types, patterns and tests>]}"""
+ "rationale": [<3 to 6 short sentences a reviewer reads: why this key, notable types, patterns and tests>],
+ "confidence": {"level": "high" | "medium" | "low", "reason": <one short sentence: what you are least sure of>}}
+Rate confidence honestly: low when the key or a type is a guess the sample cannot confirm."""
 
 
 def read_sample_rows(path: str | Path, limit: int = SAMPLE_ROWS) -> list[dict[str, str]]:
@@ -228,7 +230,9 @@ def _errors(exc: ValidationError) -> list[str]:
 
 def draft_with_ai(llm: llm_mod.LLMSettings, profile: dict[str, Any], rows: list[dict[str, str]],
                   base_draft: dict[str, Any], check_rows: list[dict[str, str]] | None = None) -> dict[str, Any]:
-    """Return {"spec", "drafter", "rationale", "notice", "model", "tries"}; never raises for model problems.
+    """Return {"spec", "drafter", "rationale", "confidence", "notice", "model", "tries"}; never raises for model
+    problems. `confidence` (D153) is set for an AI draft: PRISM's own checks set the level, the model's own rating
+    can only lower it.
 
     `rows` (a few) go to the model; `check_rows` (the profiled rows, default `rows`) are used to check the
     draft locally and never leave the machine.
@@ -238,7 +242,12 @@ def draft_with_ai(llm: llm_mod.LLMSettings, profile: dict[str, Any], rows: list[
     headers = [c["header"] for c in profile["columns"]]
     messages: list[dict[str, Any]] = [{"role": "user", "content": build_user_message(profile, rows, base_draft)}]
     with ai_log.scope(feature="object_draft"):
-        return _draft_loop(llm, info, messages, headers, base_draft, check_rows)
+        result = _draft_loop(llm, info, messages, headers, base_draft, check_rows)
+    if result["drafter"] == "ai":
+        own = ai_review.model_signal(result.pop("own_confidence", None))
+        result["confidence"] = ai_review.draft_confidence(result["spec"], profile, len(check_rows), result["tries"],
+                                                          own)
+    return result
 
 
 def _draft_loop(llm: llm_mod.LLMSettings, info: dict[str, Any], messages: list[dict[str, Any]], headers: list[str],
@@ -269,7 +278,8 @@ def _draft_loop(llm: llm_mod.LLMSettings, info: dict[str, Any], messages: list[d
             if isinstance(rationale, str):
                 rationale = [rationale]
             info["rationale"] = [str(r) for r in rationale if str(r).strip()][:8]
-            return {**info, "spec": spec, "drafter": "ai", "notice": None}
+            return {**info, "spec": spec, "drafter": "ai", "notice": None,
+                    "own_confidence": proposal.get("confidence")}
         messages += [
             {"role": "assistant", "content": reply},
             {"role": "user", "content": f"That draft does not validate: {problem}. Reply with the corrected "
