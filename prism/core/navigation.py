@@ -113,15 +113,22 @@ def domain_page(settings: Settings, domain: str) -> dict[str, Any]:
 
 
 def sidebar(settings: Settings, domain: str) -> dict[str, Any]:
-    """The sidebar's source systems with health dots. Every page loads it, so it opens no tables (row counts are
-    not shown there) and builds no needs-attention list (D108)."""
+    """The sidebar's source systems with health dots, each with its objects by name so the menu can open a system
+    (D157). Every page loads it, so it opens no tables (row counts are not shown there) and builds no
+    needs-attention list (D108)."""
     spec = catalog.load_domain(settings, domain)
     by_system: dict[str, list[dict[str, Any]]] = {}
     for o in catalog.object_summaries(settings, domain, counts=False):
         by_system.setdefault(o["system"], []).append(o)
     keep = ("name", "methods", "object_count", "health")
-    systems = [_system_card(s, by_system.get(s.name, [])) for s in spec.source_systems]
-    return {"domain": domain, "systems": [{k: s[k] for k in keep} for s in systems],
+    systems = [
+        {**{k: card[k] for k in keep},
+         "objects": [{"name": o["object"], "health": o["health"]}
+                     for o in sorted(by_system.get(s.name, []), key=lambda o: o["object"])]}
+        for s in spec.source_systems
+        for card in [_system_card(s, by_system.get(s.name, []))]
+    ]
+    return {"domain": domain, "systems": systems,
             "models": modelling.layer_counts(settings, domain),
             "requests_open": change_requests.open_count(settings, domain)}
 
