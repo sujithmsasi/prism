@@ -168,9 +168,17 @@ export interface DomainPage extends DomainSpec {
   needs_attention: AttentionItem[];
 }
 
+export interface SidebarObject {
+  name: string;
+  health: Health;
+}
+
 export interface SidebarData {
   domain: string;
-  systems: Pick<SystemCard, "name" | "methods" | "object_count" | "health">[];
+  systems: (Pick<SystemCard, "name" | "methods" | "object_count" | "health"> & {
+    /** The system's objects by name, for the side menu's tree (D157); absent from older servers. */
+    objects?: SidebarObject[];
+  })[];
   /** Models per layer (D132); absent from older servers. */
   models?: { base: number; master: number; mart: number; total: number };
   /** Requests not yet live (D134); absent from older servers. */

@@ -6,7 +6,6 @@ import {
   ChevronDown,
   ChevronRight,
   ClipboardList,
-  Clock,
   Database,
   FileInput,
   FolderTree,
@@ -32,19 +31,19 @@ import {
   Upload,
   X,
 } from "lucide-react";
-import type { ConnectionStatus } from "@/api";
+import type { ConnectionStatus, SidebarData, SidebarObject } from "@/api";
 import { Tooltip } from "@/components/ui/tooltip";
 import { CommandPalette } from "@/components/CommandPalette";
 import { UserMenu } from "@/components/UserMenu";
 import { HealthDot, SystemIcon } from "@/components/health";
 import { cn } from "@/lib/utils";
-import { useRecent } from "@/lib/recent";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuLabel,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { useDomains, useHealth, useLlmStatus, useSidebar } from "@/queries";
@@ -109,6 +108,7 @@ function NavItem({
   pill,
   trailing,
   tip,
+  dense,
 }: {
   href?: string;
   icon: ReactNode;
@@ -120,9 +120,12 @@ function NavItem({
   trailing?: ReactNode;
   /** One sentence on what the page is for, shown on hover and keyboard focus (D132). */
   tip?: ReactNode;
+  /** Shorter rows for items under a parent: objects of a source system, model layers (D157). */
+  dense?: boolean;
 }) {
   const cls = cn(
-    "group flex items-center gap-2.5 rounded-md px-2 py-1.5 text-sm transition-colors [&_svg]:size-4 [&_svg]:shrink-0",
+    "group flex items-center gap-2.5 rounded-md px-2 text-sm transition-colors [&_svg]:size-4 [&_svg]:shrink-0",
+    dense ? "py-1" : "py-1.5",
     depth > 0 && "pl-7",
     active
       ? "bg-accent font-medium text-foreground shadow-[inset_2px_0_0_var(--primary)]"
@@ -156,9 +159,10 @@ export const NAV_TIPS = {
   aiUse: "Every AI call: tokens, cache, cost estimate and whether the answer was used",
   overview: "This domain's source systems, objects and load health",
   system: (name: string, count: number) => `${name}: ${count} object${count === 1 ? "" : "s"}, their ingestion methods and last loads`,
-  recent: "An object you opened recently",
+  object: (name: string) => `Open ${name}: its spec, runs and tests`,
+  seeAll: (system: string) => `Every object in ${system}, with filters`,
   newDomain: "Create a domain with its owners, source systems and repositories",
-  onboard: "Add a file, database, CDC, Kafka or Salesforce object to the datalake",
+  addSource: "Add a file, database, CDC, Kafka or Salesforce object to the datalake",
   requests: "Build or change a model from a requirement: the agent drafts the intent and spec, people correct and accept",
   models: "Build base, master and mart tables from datalake objects, with the agent, steps or SQL",
   base: "Cleaned, conformed tables built from datalake objects",
@@ -172,30 +176,49 @@ export const NAV_TIPS = {
   settings: "LLM connection, repositories, logging, Jira and Confluence",
 } as const;
 
-/** Base, Master, Mart and Import under Models (D132), shown while a Models page is open. */
+/** An open source system shows this many objects; the rest are one click away on its page (D157). */
+export const OBJECTS_SHOWN = 8;
+const OPEN_SYSTEMS_KEY = "prism.nav.open-systems";
+
+/** The objects an open system shows: all when few, else the first ones by name, always with the open object. */
+export function visibleObjects(objects: SidebarObject[], current: string | null): SidebarObject[] {
+  if (objects.length <= OBJECTS_SHOWN) return objects;
+  const first = objects.slice(0, OBJECTS_SHOWN);
+  if (!current || first.some((o) => o.name === current)) return first;
+  const open = objects.find((o) => o.name === current);
+  return open ? [...first.slice(0, OBJECTS_SHOWN - 1), open] : first;
+}
+
+/** Base, Master, Mart and Import under Models (D132), always shown under Models (D157). */
 function ModelLayerItems({ domain, route, counts }: { domain: string; route: Route; counts?: { base: number; master: number; mart: number } }) {
   const layer = route.page === "models" ? route.layer : route.page === "model" ? route.layer : null;
   const count = (n?: number) => (n != null ? <span className="text-xs tabular-nums text-muted-foreground">{n}</span> : undefined);
   return (
     <div className="space-y-0.5" aria-label="Model layers">
-      <NavItem depth={1} icon={<Database />} href={href.models(domain, "base")} active={route.page === "models" && layer === "base"} tip={NAV_TIPS.base} trailing={count(counts?.base)}>
+      <NavItem dense depth={1} icon={<Database />} href={href.models(domain, "base")} active={route.page === "models" && layer === "base"} tip={NAV_TIPS.base} trailing={count(counts?.base)}>
         Base
       </NavItem>
-      <NavItem depth={1} icon={<Star />} href={href.models(domain, "master")} active={route.page === "models" && layer === "master"} tip={NAV_TIPS.master} trailing={count(counts?.master)}>
+      <NavItem dense depth={1} icon={<Star />} href={href.models(domain, "master")} active={route.page === "models" && layer === "master"} tip={NAV_TIPS.master} trailing={count(counts?.master)}>
         Master
       </NavItem>
-      <NavItem depth={1} icon={<BarChart3 />} href={href.models(domain, "mart")} active={route.page === "models" && layer === "mart"} tip={NAV_TIPS.mart} trailing={count(counts?.mart)}>
+      <NavItem dense depth={1} icon={<BarChart3 />} href={href.models(domain, "mart")} active={route.page === "models" && layer === "mart"} tip={NAV_TIPS.mart} trailing={count(counts?.mart)}>
         Mart
       </NavItem>
-      <NavItem depth={1} icon={<FileInput />} href={href.modelImport(domain)} active={route.page === "model-import"} tip={NAV_TIPS.importJob}>
+      <NavItem dense depth={1} icon={<FileInput />} href={href.modelImport(domain)} active={route.page === "model-import"} tip={NAV_TIPS.importJob}>
         Import existing job
       </NavItem>
     </div>
   );
 }
 
-function SectionLabel({ children }: { children: ReactNode }) {
-  return <div className="px-2 pb-1.5 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">{children}</div>;
+/** One labelled group of the side menu (D157). */
+function NavGroup({ label, className, children }: { label: string; className?: string; children: ReactNode }) {
+  return (
+    <div data-nav-group={label} className={className}>
+      <div className="px-2 pb-1.5 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">{label}</div>
+      <div className="space-y-0.5">{children}</div>
+    </div>
+  );
 }
 
 export function DomainSwitcher({ current }: { current: string | null }) {
@@ -226,6 +249,15 @@ export function DomainSwitcher({ current }: { current: string | null }) {
             <span className="ml-auto text-xs text-muted-foreground">{d.object_count}</span>
           </DropdownMenuItem>
         ))}
+        <DropdownMenuSeparator />
+        <DropdownMenuItem title={NAV_TIPS.home} onSelect={() => (window.location.hash = href.home())}>
+          <LayoutGrid />
+          All domains
+        </DropdownMenuItem>
+        <DropdownMenuItem title={NAV_TIPS.newDomain} onSelect={() => (window.location.hash = href.newDomain())}>
+          <Plus />
+          New domain
+        </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
   );
@@ -267,13 +299,112 @@ export function AiStatusPill({ className }: { className?: string }) {
   );
 }
 
+type SidebarSystem = SidebarData["systems"][number];
+
+/** A source system in the menu: its page link, and a button that shows or hides its objects (D157). */
+function SystemTree({
+  domain,
+  system,
+  route,
+  active,
+  activeObject,
+  open,
+  onToggle,
+}: {
+  domain: string;
+  system: SidebarSystem;
+  route: Route;
+  active: boolean;
+  activeObject: string | null;
+  open: boolean;
+  onToggle: () => void;
+}) {
+  const objects = system.objects ?? [];
+  const shown = visibleObjects(objects, active ? activeObject : null);
+  const canOpen = objects.length > 0;
+  return (
+    <div>
+      <div className="flex items-center gap-0.5">
+        <button
+          type="button"
+          onClick={onToggle}
+          disabled={!canOpen}
+          aria-expanded={open}
+          aria-label={`${open ? "Hide" : "Show"} objects in ${system.name}`}
+          className="flex size-6 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-accent/60 hover:text-foreground disabled:opacity-40 [&_svg]:size-3.5"
+        >
+          {open ? <ChevronDown /> : <ChevronRight />}
+        </button>
+        <div className="min-w-0 flex-1">
+          <NavItem
+            href={href.system(domain, system.name)}
+            icon={<SystemIcon methods={system.methods} />}
+            active={active && route.page === "system"}
+            tip={NAV_TIPS.system(system.name, system.object_count)}
+            trailing={
+              <span className="flex items-center gap-2">
+                <span className="text-xs tabular-nums text-muted-foreground">{system.object_count}</span>
+                <HealthDot health={system.health} />
+              </span>
+            }
+          >
+            <span className="font-mono text-[13px]">{system.name}</span>
+          </NavItem>
+        </div>
+      </div>
+      {open && canOpen && (
+        <ul aria-label={`Objects in ${system.name}`} className="ml-3 space-y-0.5 border-l border-sidebar-border py-0.5 pl-2">
+          {shown.map((o) => (
+            <li key={o.name}>
+              <NavItem
+                dense
+                href={href.object(domain, o.name)}
+                icon={<span aria-hidden><HealthDot health={o.health} className="size-1.5" /></span>}
+                active={active && activeObject === o.name}
+                tip={NAV_TIPS.object(o.name)}
+              >
+                <span className="font-mono text-[12px]">{o.name}</span>
+              </NavItem>
+            </li>
+          ))}
+          {objects.length > shown.length && (
+            <li>
+              <NavItem dense href={href.system(domain, system.name)} icon={<span className="size-1.5" />} tip={NAV_TIPS.seeAll(system.name)}>
+                <span className="text-primary">See all {objects.length} objects</span>
+              </NavItem>
+            </li>
+          )}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+/**
+ * The side menu, grouped by the work people do (D157): the domain picker (with All domains and New domain), then
+ * this domain's source data (each system opens to show its objects), build tables, run and check, and last the
+ * pages that cover all domains.
+ */
 function Sidebar({ route, activeSystem, onNavigate }: { route: Route; activeSystem: string | null; onNavigate?: () => void }) {
   const domains = useDomains();
   const health = useHealth();
   const domain = routeDomain(route) ?? domains.data?.[0]?.domain ?? null;
   const side = useSidebar(domain);
-  const recent = useRecent(domain);
+  const [opened, setOpened] = usePersisted<string[]>(OPEN_SYSTEMS_KEY, []);
+  // The open page's system opens by itself; a person who closes it keeps it closed on this page.
+  const [closed, setClosed] = useState<string[]>([]);
   const activeObject = route.page === "object" || route.page === "edit" ? route.object : null;
+  const keyOf = (name: string) => `${domain}/${name}`;
+  const isOpen = (name: string) =>
+    opened.includes(keyOf(name)) || (name === activeSystem && !closed.includes(keyOf(name)));
+  const toggle = (name: string) => {
+    const key = keyOf(name);
+    const open = isOpen(name);
+    setOpened((prev) => (open ? prev.filter((k) => k !== key) : [...prev.filter((k) => k !== key), key]));
+    setClosed((prev) => (open ? [...prev.filter((k) => k !== key), key] : prev.filter((k) => k !== key)));
+  };
+  const count = (n?: number) => (n ? <span className="text-xs tabular-nums text-muted-foreground">{n}</span> : undefined);
+  const forDomain = (to: (d: string) => string) => (domain ? to(domain) : undefined);
   return (
     <div className="flex h-full flex-col" onClick={(e) => (e.target as HTMLElement).closest("a") && onNavigate?.()}>
       <div className="flex h-14 items-center border-b border-sidebar-border px-3">
@@ -282,145 +413,102 @@ function Sidebar({ route, activeSystem, onNavigate }: { route: Route; activeSyst
       <div className="border-b border-sidebar-border p-3">
         <DomainSwitcher current={domain} />
       </div>
-      <nav className="flex-1 space-y-6 overflow-y-auto px-3 py-4" aria-label="Catalog">
-        <div className="space-y-0.5">
-          <NavItem href={href.home()} icon={<LayoutGrid />} active={route.page === "home" || route.page === "new-domain"} tip={NAV_TIPS.home}>
-            All domains
+      <nav className="flex flex-1 flex-col gap-4 overflow-y-auto px-3 py-3" aria-label="Catalog">
+        {domain && (
+          <div className="space-y-0.5">
+            <NavItem href={href.domain(domain)} icon={<FolderTree />} active={route.page === "domain"} tip={NAV_TIPS.overview}>
+              Overview
+            </NavItem>
+          </div>
+        )}
+        <NavGroup label="Source data">
+          {domain &&
+            (side.data?.systems ?? []).map((s) => (
+              <SystemTree
+                key={s.name}
+                domain={domain}
+                system={s}
+                route={route}
+                active={activeSystem === s.name && (route.page === "system" || !!activeObject)}
+                activeObject={activeObject}
+                open={isOpen(s.name)}
+                onToggle={() => toggle(s.name)}
+              />
+            ))}
+          <NavItem icon={<Upload />} href={forDomain(href.onboard)} active={route.page === "onboard"} disabled={!domain} tip={NAV_TIPS.addSource}>
+            Add source data
           </NavItem>
+        </NavGroup>
+        <NavGroup label="Build tables">
+          <NavItem
+            icon={<ClipboardList />}
+            href={forDomain(href.requests)}
+            active={route.page === "requests" || route.page === "request"}
+            disabled={!domain}
+            tip={NAV_TIPS.requests}
+            trailing={count(side.data?.requests_open)}
+          >
+            Requests
+          </NavItem>
+          <NavItem
+            icon={<Layers />}
+            href={forDomain((d) => href.models(d))}
+            active={(route.page === "models" && !route.layer) || route.page === "model"}
+            disabled={!domain}
+            tip={NAV_TIPS.models}
+            trailing={count(side.data?.models?.total)}
+          >
+            Models
+          </NavItem>
+          {domain && <ModelLayerItems domain={domain} route={route} counts={side.data?.models} />}
+        </NavGroup>
+        <NavGroup label="Run and check">
+          <NavItem
+            icon={<Boxes />}
+            href={forDomain(href.runGroups)}
+            active={route.page === "run-groups" || route.page === "run-group" || route.page === "run-group-edit"}
+            disabled={!domain}
+            tip={NAV_TIPS.runGroups}
+          >
+            Run groups
+          </NavItem>
+          <NavItem
+            icon={<Network />}
+            href={forDomain(href.workflows)}
+            active={route.page === "workflows" || route.page === "workflow"}
+            disabled={!domain}
+            tip={NAV_TIPS.workflows}
+          >
+            Workflows
+          </NavItem>
+          <NavItem icon={<SquareTerminal />} href={forDomain((d) => href.query(d))} active={route.page === "query"} disabled={!domain} tip={NAV_TIPS.query}>
+            Query data
+          </NavItem>
+          <NavItem icon={<GitBranch />} disabled pill="Soon" tip={NAV_TIPS.lineage}>
+            Lineage
+          </NavItem>
+        </NavGroup>
+        <NavGroup label="All domains" className="mt-auto border-t border-sidebar-border pt-4">
           <NavItem href={href.activity()} icon={<History />} active={route.page === "activity"} tip={NAV_TIPS.activity}>
             Activity log
-          </NavItem>
-          <NavItem href={href.logs()} icon={<ScrollText />} active={route.page === "logs"} tip={NAV_TIPS.logs}>
-            App logs
           </NavItem>
           <NavItem href={href.aiUse()} icon={<Gauge />} active={route.page === "ai-use"} tip={NAV_TIPS.aiUse}>
             AI use
           </NavItem>
-        </div>
-        <div>
-          <SectionLabel>Source systems</SectionLabel>
-          <div className="space-y-0.5">
-            {domain && (
-              <NavItem href={href.domain(domain)} icon={<FolderTree />} active={route.page === "domain"} tip={NAV_TIPS.overview}>
-                Overview
-              </NavItem>
-            )}
-            {(side.data?.systems ?? []).map((s) => (
-              <NavItem
-                key={s.name}
-                href={href.system(domain as string, s.name)}
-                icon={<SystemIcon methods={s.methods} />}
-                active={activeSystem === s.name && (route.page === "system" || !!activeObject)}
-                tip={NAV_TIPS.system(s.name, s.object_count)}
-                trailing={
-                  <span className="flex items-center gap-2">
-                    <span className="text-xs tabular-nums text-muted-foreground">{s.object_count}</span>
-                    <HealthDot health={s.health} />
-                  </span>
-                }
-              >
-                <span className="font-mono text-[13px]">{s.name}</span>
-              </NavItem>
-            ))}
-          </div>
-        </div>
-        {recent.length > 0 && (
-          <div>
-            <SectionLabel>Recent</SectionLabel>
-            <div className="space-y-0.5">
-              {recent.map((r) => (
-                <NavItem
-                  key={`${r.domain}/${r.object}`}
-                  href={href.object(r.domain, r.object)}
-                  icon={<Clock />}
-                  active={activeObject === r.object}
-                  tip={NAV_TIPS.recent}
-                >
-                  <span className="font-mono text-[13px]">{r.object}</span>
-                </NavItem>
-              ))}
-            </div>
-          </div>
-        )}
-        <div>
-          <SectionLabel>Build</SectionLabel>
-          <div className="space-y-0.5">
-            <NavItem icon={<Plus />} href={href.newDomain()} active={route.page === "new-domain"} tip={NAV_TIPS.newDomain}>
-              New domain
-            </NavItem>
-            <NavItem
-              icon={<ClipboardList />}
-              href={domain ? href.requests(domain) : undefined}
-              active={route.page === "requests" || route.page === "request"}
-              disabled={!domain}
-              tip={NAV_TIPS.requests}
-              trailing={side.data?.requests_open ? <span className="text-xs tabular-nums text-muted-foreground">{side.data.requests_open}</span> : undefined}
-            >
-              Requests
-            </NavItem>
-            <NavItem icon={<Upload />} href={domain ? href.onboard(domain) : undefined} active={route.page === "onboard"} disabled={!domain} tip={NAV_TIPS.onboard}>
-              Onboard a source
-            </NavItem>
-            <NavItem
-              icon={<Layers />}
-              href={domain ? href.models(domain) : undefined}
-              active={(route.page === "models" && !route.layer) || route.page === "model"}
-              disabled={!domain}
-              tip={NAV_TIPS.models}
-              trailing={side.data?.models ? <span className="text-xs tabular-nums text-muted-foreground">{side.data.models.total}</span> : undefined}
-            >
-              Models
-            </NavItem>
-            {domain && (route.page === "models" || route.page === "model" || route.page === "model-import") && (
-              <ModelLayerItems domain={domain} route={route} counts={side.data?.models} />
-            )}
-            <NavItem
-              icon={<Boxes />}
-              href={domain ? href.runGroups(domain) : undefined}
-              active={route.page === "run-groups" || route.page === "run-group" || route.page === "run-group-edit"}
-              disabled={!domain}
-              tip={NAV_TIPS.runGroups}
-            >
-              Run groups
-            </NavItem>
-            <NavItem
-              icon={<Network />}
-              href={domain ? href.workflows(domain) : undefined}
-              active={route.page === "workflows" || route.page === "workflow"}
-              disabled={!domain}
-              tip={NAV_TIPS.workflows}
-            >
-              Workflows
-            </NavItem>
-            <NavItem
-              icon={<SquareTerminal />}
-              href={domain ? href.query(domain) : undefined}
-              active={route.page === "query"}
-              disabled={!domain}
-              tip={NAV_TIPS.query}
-            >
-              Query data
-            </NavItem>
-            <NavItem icon={<GitBranch />} disabled pill="Soon" tip={NAV_TIPS.lineage}>
-              Lineage
-            </NavItem>
-          </div>
-        </div>
+          <NavItem href={href.logs()} icon={<ScrollText />} active={route.page === "logs"} tip={NAV_TIPS.logs}>
+            App logs
+          </NavItem>
+          <NavItem href={href.settings("llm")} icon={<Settings />} active={route.page === "settings"} tip={NAV_TIPS.settings}>
+            Settings
+          </NavItem>
+        </NavGroup>
       </nav>
-      <div className="space-y-2 border-t border-sidebar-border p-3">
-        <NavItem href={href.settings("llm")} icon={<Settings />} active={route.page === "settings"} tip={NAV_TIPS.settings}>
-          Settings
-        </NavItem>
-        <div className="rounded-lg border border-sidebar-border bg-card p-3 text-xs">
-          <div className="flex items-center gap-2 font-medium">
-            <span className={cn("size-2 rounded-full", health.data ? "bg-success" : health.isError ? "bg-danger" : "bg-muted-foreground")} />
-            Local environment
-          </div>
-          <div className="mt-1 flex items-center gap-1.5 text-muted-foreground">
-            <Database className="size-3.5" /> {health.data?.engine ?? "connecting…"}
-          </div>
-          <div className="mt-1 text-muted-foreground">Synthetic data only</div>
-        </div>
+      <div
+        className="flex items-center gap-2 border-t border-sidebar-border px-5 py-2.5 text-xs text-muted-foreground"
+        title={health.data ? `Local environment, engine ${health.data.engine}, synthetic data only` : undefined}
+      >
+        <span className={cn("size-2 shrink-0 rounded-full", health.data ? "bg-success" : health.isError ? "bg-danger" : "bg-muted-foreground")} />
+        <span className="min-w-0 truncate">{health.data || health.isError ? "Local · Synthetic data" : "Connecting…"}</span>
       </div>
     </div>
   );

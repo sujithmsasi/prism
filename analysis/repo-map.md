@@ -1,6 +1,6 @@
 # PRISM repo map
 
-Checked against `feature/prism-demo` at `e3b290c` (2026-12-09); model stages added 2026-12-17 (D156). Refresh with the comprehend skill before each cycle.
+Checked against `feature/prism-demo` at `e3b290c` (2026-12-09); model stages added 2026-12-17 (D156); side menu 2026-12-17 (D157). Refresh with the comprehend skill before each cycle.
 
 PRISM is a pipeline studio: people onboard source objects and design models from a React UI; one YAML spec per
 object drives landing -> staging -> datalake (SCD2), model specs build base and master, and PRISM publishes specs
@@ -77,7 +77,8 @@ Local state, all gitignored: `landing/`, `warehouse/` (Iceberg tables, SQLite ca
 8. **Assistant and query** (D100, D102). `AssistantPanel.tsx` -> `assistant` (read-only tools, proposals become
    drafts on click); `QueryPage.tsx` -> `query` (one SELECT in DuckDB over copied tables).
 9. **Domains, systems, navigation** (D42, D46, D57, D76, D104). `domains`, `domain_store`, `local_systems`,
-   `system_methods`, `local_overrides` (workspace-only changes to seeded content), `navigation` (sidebar, search).
+   `system_methods`, `local_overrides` (workspace-only changes to seeded content), `navigation` (sidebar with each
+   system's objects, search). The side menu is `Sidebar` in `web/src/components/layout/AppShell.tsx` (D157).
 10. **Settings and sign-in** (D40, D47, D89). `settings_store` (LLM connection, writes `settings.local.yaml` and
     `.env`), `aws_profiles` (reads AWS SSO profiles), `auth` (demo sign-in only), `app_log` (masked log + page).
 
