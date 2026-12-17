@@ -189,6 +189,10 @@ export function ImportJobPage({ domain }: { domain: string }) {
                     <Mono className="font-medium">{s.name}</Mono>
                     <Badge tone={s.type === "sql" ? "muted" : "info"}>{stepLabel(s.type)}</Badge>
                     {result.output === s.name && <Badge tone="good">output</Badge>}
+                    {s.keep && s.keep !== "none" && <Badge tone="info" title="Keeps its rows; a new Spark stage starts here">keep: {s.keep}{s.storage ? ` (${s.storage.replace(/_/g, " ")})` : ""}</Badge>}
+                    {s.hints?.broadcast?.length ? <Badge tone="muted">broadcast {s.hints.broadcast.join(", ")}</Badge> : null}
+                    {s.hints?.repartition && <Badge tone="muted">repartition{s.hints.repartition.partitions ? ` ${s.hints.repartition.partitions}` : ""}{s.hints.repartition.by?.length ? ` by ${s.hints.repartition.by.join(", ")}` : ""}</Badge>}
+                    {s.hints?.coalesce ? <Badge tone="muted">coalesce {s.hints.coalesce}</Badge> : null}
                     <span className="ml-auto text-xs text-muted-foreground">{s.description}</span>
                   </div>
                   {s.type === "sql" && <pre className="mt-2 max-h-40 overflow-auto rounded bg-muted p-2 text-xs">{s.sql}</pre>}

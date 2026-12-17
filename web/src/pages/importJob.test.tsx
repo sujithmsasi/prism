@@ -25,7 +25,8 @@ const ANALYSIS = {
   spec: { domain: "d", model: "merchant_master", layer: "master", owner: "o", inputs: [], key: ["merchant_account"], tests: { generated: [], business: [] }, build: { mode: "steps", steps: [] } },
   steps: [
     { name: "latest_txn", type: "latest_per_key", from: "onetimetransaction", partition_by: ["transaction_id"], order_by: ["updated_at DESC"], description: "From line 18 of the imported script." },
-    { name: "totals", type: "sql", sql: "SELECT merchant_account, COUNT(*) AS n FROM latest_txn GROUP BY 1", description: "From line 30 of the imported script." },
+    { name: "totals", type: "sql", sql: "SELECT merchant_account, COUNT(*) AS n FROM latest_txn GROUP BY 1", description: "From line 30 of the imported script.",
+      keep: "persist", storage: "memory_and_disk", hints: { broadcast: ["pan"], coalesce: 4 } },
   ],
   tables: [
     { table: "prod_db.onetimetransaction", ref: "onetimetransaction", kind: "object", alias: "onetimetransaction" },
@@ -53,6 +54,9 @@ describe("Import existing job", () => {
     fireEvent.click(screen.getByText("Analyse script"));
     expect(await screen.findByText("latest_txn")).toBeTruthy();
     expect(screen.getByText("1 of 2")).toBeTruthy();
+    expect(screen.getByText("keep: persist (memory and disk)")).toBeTruthy(); // the job's persist and hints carry over (D156)
+    expect(screen.getByText("broadcast pan")).toBeTruthy();
+    expect(screen.getByText("coalesce 4")).toBeTruthy();
     expect(screen.getByText("→ load: pattern merge on the key")).toBeTruthy();
     expect(screen.getByText("A 12-digit number looks like an account id.")).toBeTruthy();
     expect(screen.getByLabelText("Model name")).toHaveProperty("value", "merchant_master");

@@ -186,6 +186,120 @@ def read_script(script: str) -> tuple[str, list[dict[str, Any]]]:
     return "sql", out
 
 
+# Speed calls (D156) ------------------------------------------------------------------------------
+
+KEEP_CALLS = {"cache": "cache", "persist": "persist", "checkpoint": "checkpoint", "localCheckpoint": "checkpoint"}
+STORAGE_OF = {"MEMORY_ONLY": "memory", "MEMORY_ONLY_2": "memory", "MEMORY_AND_DISK": "memory_and_disk",
+              "MEMORY_AND_DISK_2": "memory_and_disk", "MEMORY_AND_DISK_DESER": "memory_and_disk",
+              "DISK_ONLY": "disk", "DISK_ONLY_2": "disk", "DISK_ONLY_3": "disk"}
+JOIN_HINTS = {"BROADCAST", "BROADCASTJOIN", "MAPJOIN"}
+
+
+def _column_arg(node: ast.AST) -> str | None:
+    """"col", F.col("col") or col("col") as a column name."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, ast.Call) and node.args and isinstance(node.args[0], ast.Constant):
+        name = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
+        if name == "col" and isinstance(node.args[0].value, str):
+            return node.args[0].value
+    return None
+
+
+def _speed_calls(tree: ast.Module) -> list[dict[str, Any]]:
+    """cache, persist, checkpoint, localCheckpoint, repartition and coalesce calls on DataFrames, with the
+    variable or view they belong to, plus broadcast(x) and spark.catalog.cacheTable("v"), in source order."""
+    found: list[dict[str, Any]] = []
+    for node in sorted(ast.walk(tree), key=lambda n: (getattr(n, "lineno", 0), getattr(n, "col_offset", 0))):
+        if isinstance(node, ast.Call) and isinstance(node.func, (ast.Name, ast.Attribute)):
+            fname = node.func.attr if isinstance(node.func, ast.Attribute) else node.func.id
+            if fname == "broadcast" and len(node.args) == 1:
+                arg = node.args[0]
+                name = arg.id if isinstance(arg, ast.Name) else None
+                if (isinstance(arg, ast.Call) and isinstance(arg.func, ast.Attribute) and arg.func.attr == "table"
+                        and arg.args and isinstance(arg.args[0], ast.Constant)):
+                    name = str(arg.args[0].value)
+                if name:
+                    found.append({"kind": "broadcast", "name": name, "line": node.lineno, "found": ast.unparse(node)})
+            elif (fname == "cacheTable" and isinstance(node.func, ast.Attribute) and node.args
+                  and isinstance(node.args[0], ast.Constant)):
+                found.append({"kind": "keep", "keep": "cache", "name": str(node.args[0].value), "line": node.lineno,
+                              "found": ast.unparse(node)})
+        if not isinstance(node, (ast.Assign, ast.Expr)):
+            continue
+        value = node.value
+        target = node.targets[0].id if (isinstance(node, ast.Assign) and len(node.targets) == 1
+                                        and isinstance(node.targets[0], ast.Name)) else None
+        calls, view = [], None
+        inner = value
+        while isinstance(inner, ast.Call) and isinstance(inner.func, ast.Attribute) and not _is_sql_call(inner):
+            attr = inner.func.attr
+            if attr in ("createOrReplaceTempView", "createTempView") and inner.args:
+                v = _string_value(inner.args[0])
+                view = v[0] if v else None
+            elif attr in KEEP_CALLS or attr in ("repartition", "coalesce"):
+                calls.append(inner)
+            inner = inner.func.value
+        if not calls:
+            continue
+        if _is_sql_call(inner):
+            owner = view or target
+        else:
+            owner = view or (inner.id if isinstance(inner, ast.Name) else None)
+        if owner is None:
+            continue
+        for call in reversed(calls):  # source order: innermost call first
+            attr = call.func.attr
+            item: dict[str, Any] = {"name": owner, "line": node.lineno, "found": ast.unparse(node)[:160]}
+            if attr in KEEP_CALLS:
+                item.update(kind="keep", keep=KEEP_CALLS[attr])
+                if attr == "persist":
+                    level = call.args[0] if call.args else None
+                    level_name = level.attr if isinstance(level, ast.Attribute) else None
+                    item["storage"] = STORAGE_OF.get(level_name or "", None) if level is not None else None
+            elif attr == "repartition":
+                parts = None
+                by = []
+                for a in call.args:
+                    if isinstance(a, ast.Constant) and isinstance(a.value, int):
+                        parts = a.value
+                    elif (col := _column_arg(a)) is not None:
+                        by.append(_snake(col))
+                if parts is None and not by:
+                    continue
+                item.update(kind="repartition", repartition={"by": by, "partitions": parts})
+            else:
+                if not (call.args and isinstance(call.args[0], ast.Constant) and isinstance(call.args[0].value, int)):
+                    continue
+                item.update(kind="coalesce", coalesce=call.args[0].value)
+            found.append(item)
+    return found
+
+
+def _sql_hints(select: exp.Expression) -> tuple[dict[str, Any], list[str]]:
+    """Spark SQL hints on a SELECT (/*+ BROADCAST(x), REPARTITION(8, c), COALESCE(2) */) as step hints, plus the
+    hints that have no step field."""
+    hint = select.args.get("hint") if isinstance(select, exp.Select) else None
+    out: dict[str, Any] = {}
+    other: list[str] = []
+    for h in (hint.expressions if hint is not None else []):
+        name = (h.name if isinstance(h, exp.Anonymous) else str(h.this) if isinstance(h, exp.JoinHint)
+                else "COALESCE" if isinstance(h, exp.Coalesce) else h.sql("spark")).upper()
+        if isinstance(h, exp.JoinHint) and name in JOIN_HINTS:
+            out.setdefault("broadcast", []).extend(e.sql("spark") for e in h.expressions)
+        elif name == "REPARTITION":
+            parts = [e for e in h.expressions if isinstance(e, exp.Literal) and not e.is_string]
+            by = [_snake(e.name) for e in h.expressions if isinstance(e, exp.Column)]
+            out["repartition"] = {"by": by, "partitions": int(parts[0].this) if parts else None}
+            out.pop("coalesce", None)
+        elif name == "COALESCE" and isinstance(h, exp.Coalesce) and isinstance(h.this, exp.Literal):
+            out["coalesce"] = int(h.this.this)
+            out.pop("repartition", None)
+        else:
+            other.append(h.sql("spark"))
+    return out, other
+
+
 # Recognising steps -------------------------------------------------------------------------------
 
 def _latest_per_key(select: exp.Select) -> dict[str, Any] | None:
@@ -349,6 +463,74 @@ def _scan_python(script: str) -> tuple[list[dict], list[dict], dict[str, Any]]:
     return replaced, questions, hints
 
 
+def _describe_hints(h: dict[str, Any]) -> str:
+    parts = []
+    if h.get("broadcast"):
+        parts.append("broadcast " + ", ".join(h["broadcast"]))
+    if h.get("repartition"):
+        r = h["repartition"]
+        parts.append("repartition" + (f" into {r['partitions']}" if r.get("partitions") else "")
+                     + (f" by {', '.join(r['by'])}" if r.get("by") else ""))
+    if h.get("coalesce"):
+        parts.append(f"coalesce to {h['coalesce']}")
+    return "; ".join(parts)
+
+
+def _apply_speed(calls: list[dict[str, Any]], steps: list[dict[str, Any]], step_names: dict[str, str],
+                 tables: dict[str, dict[str, Any]], replaced: list[dict], questions: list[dict]) -> None:
+    """Put the script's cache, persist, checkpoint, repartition, coalesce and broadcast calls on the steps they
+    belong to (D156), so the model keeps the job's stages. What cannot be placed becomes a question."""
+    by_name = {st["name"]: st for st in steps}
+
+    def step_of(name: str) -> dict[str, Any] | None:
+        hit = step_names.get(name.lower())
+        return by_name.get(hit) if hit else None
+
+    def joins(st: dict[str, Any], name: str) -> bool:
+        if st["type"] != "sql":
+            return False
+        return (re.search(rf"\b{re.escape(name)}\b", st["sql"], re.I) is not None
+                and re.search(r"\bjoin\b", st["sql"], re.I) is not None)
+
+    for call in calls:
+        if call["kind"] == "broadcast":
+            target = step_names.get(call["name"].lower()) or (
+                tables[call["name"].lower()]["alias"] if call["name"].lower() in tables else None)
+            readers = [st for st in steps if target and st["name"] != target and joins(st, target)]
+            if not readers:
+                questions.append({"kind": "spark_hint", "line": call["line"], "found": call["found"],
+                                  "question": f"{call['name']} is broadcast in the script, but no step joins it in "
+                                              "SQL. Add broadcast on the step that joins it, or drop it."})
+                continue
+            for st in readers:
+                h = st.setdefault("hints", {})
+                if target not in h.setdefault("broadcast", []):
+                    h["broadcast"].append(target)
+            replaced.append({"kind": "spark_hint", "line": call["line"], "found": call["found"],
+                             "replaced_by": f"broadcast {target} on step {', '.join(st['name'] for st in readers)}"})
+            continue
+        st = step_of(call["name"])
+        if st is None:
+            questions.append({"kind": "speed", "line": call["line"], "found": call["found"],
+                              "question": f"{call['name']} is kept or spread in the script, but it is not a step. "
+                                          "Inputs are read once per run; is it still needed?"})
+            continue
+        if call["kind"] == "keep":
+            st["keep"] = call["keep"]
+            st.pop("storage", None)
+            if call.get("storage") and call["keep"] == "persist":
+                st["storage"] = call["storage"]
+            what = call["keep"] + (f" ({call['storage']})" if call.get("storage") else "")
+            replaced.append({"kind": "keep", "line": call["line"], "found": call["found"],
+                             "replaced_by": f"step {st['name']} keeps its rows with {what}; a new stage starts there"})
+        else:
+            h = st.setdefault("hints", {})
+            h.pop("repartition" if call["kind"] == "coalesce" else "coalesce", None)
+            h[call["kind"]] = call[call["kind"]]
+            replaced.append({"kind": "spark_hint", "line": call["line"], "found": call["found"],
+                             "replaced_by": f"step {st['name']} hints: {_describe_hints(h)}"})
+
+
 def analyse(settings: Settings, domain: str, script: str, model: str | None = None, layer: str = "master",
             mapping: dict[str, str] | None = None, source: dict[str, Any] | None = None,
             arguments: list[dict[str, Any]] | None = None) -> dict[str, Any]:
@@ -363,6 +545,7 @@ def analyse(settings: Settings, domain: str, script: str, model: str | None = No
     known = _catalog_names(settings, domain)
     mapping = {k.lower(): v for k, v in (mapping or {}).items() if v}
     replaced, questions, hints = _scan_python(script) if kind == "python" else ([], [], {})
+    speed: list[dict[str, Any]] = []  # cache, persist, broadcast and the rest, put on steps after they exist
     steps: list[dict[str, Any]] = []
     step_names: dict[str, str] = {}  # view or variable name (lower) -> step name
     tables: dict[str, dict[str, Any]] = {}
@@ -435,6 +618,9 @@ def analyse(settings: Settings, domain: str, script: str, model: str | None = No
 
     def add_step(name_hint: str, select: exp.Select, line: int) -> str:
         select = strip_boilerplate(select, line)
+        sql_hints, other_hints = _sql_hints(select)
+        if select.args.get("hint") is not None:
+            select.set("hint", None)  # carried as step hints (D156); the step SQL itself is portable
         name = _snake(name_hint)
         base, n = name, 2
         taken = {s["name"] for s in steps} | {t["alias"] for t in tables.values()}
@@ -471,9 +657,29 @@ def analyse(settings: Settings, domain: str, script: str, model: str | None = No
                                   "question": f"Step {name} could not be converted to portable SQL; check it."})
             step = {"name": name, "type": "sql", "sql": sql}
         step["description"] = f"From line {line} of the imported script."
+        if sql_hints:
+            if sql_hints.get("broadcast"):
+                sql_hints["broadcast"] = [hint_name(b) for b in sql_hints["broadcast"]]
+            step["hints"] = sql_hints
+            replaced.append({"kind": "spark_hint", "line": line, "found": "/*+ ... */ in the SELECT",
+                             "replaced_by": f"step {name} hints: {_describe_hints(sql_hints)}"})
+        if other_hints:
+            questions.append({"kind": "spark_hint", "line": line, "found": ", ".join(other_hints)[:160],
+                              "question": f"Step {name} has Spark hints that PRISM does not carry over "
+                                          f"({', '.join(other_hints)[:120]}). Spark's adaptive query execution "
+                                          "usually picks the join itself. Are they still needed?"})
         steps.append(step)
         step_names[name_hint.lower()] = name
         return name
+
+    def hint_name(name: str) -> str:
+        """A broadcast name as the step reads it: a step, an input alias, or the alias written in the SQL."""
+        low = name.lower()
+        if low in step_names:
+            return step_names[low]
+        if low in tables:
+            return tables[low]["alias"]
+        return _snake(low.split(".")[-1])
 
     for st in statements:
         if st["fstring"] and not AUDIT_TABLE.search(st["sql"]):
@@ -592,12 +798,24 @@ def analyse(settings: Settings, domain: str, script: str, model: str | None = No
                 name = add_step(hint, node, st["line"])
                 for alias in st.get("also", []):
                     step_names[alias.lower()] = name
-            elif isinstance(node, (exp.Command, exp.Set, exp.Use)) or type(node).__name__ in ("Refresh", "Cache"):
+                if st["var"]:
+                    step_names.setdefault(st["var"].lower(), name)  # df.cache() names the variable
+            elif type(node).__name__ == "Cache" and isinstance(node.this, exp.Table):
+                view = node.this.name
+                if isinstance(node.args.get("expression"), exp.Select):
+                    add_step(view, node.args["expression"], st["line"])
+                speed.append({"kind": "keep", "keep": "cache", "name": view, "line": st["line"],
+                              "found": node.sql("spark")[:120]})
+            elif isinstance(node, (exp.Command, exp.Set, exp.Use)) or type(node).__name__ in ("Refresh", "Cache", "Uncache"):
                 replaced.append({"kind": "session_setup", "line": st["line"], "found": node.sql("spark")[:120],
                                  "replaced_by": "LUMEN's runner sets up the session"})
             else:
                 questions.append({"kind": "unhandled", "line": st["line"], "found": node.sql("spark")[:120],
                                   "question": "This statement is not a SELECT, a view, a merge or a create; add it by hand."})
+
+    if kind == "python":
+        speed = _speed_calls(ast.parse(script)) + speed
+    _apply_speed(sorted(speed, key=lambda c: c["line"]), steps, step_names, tables, replaced, questions)
 
     for a in arguments or []:
         shown = f"--{a['name']} = {a.get('value', '')}"
