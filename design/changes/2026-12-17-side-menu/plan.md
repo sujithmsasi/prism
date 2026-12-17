@@ -4,9 +4,10 @@
 - Branch: `feature/prism-side-menu` off `feature/prism-demo`
 
 ## Commits, in order
-1. Sidebar lists each system's objects, with a test
-2. New menu order, system tree, domain picker, Recently opened in search, with tests
-3. D157, design files, `make verify`, screenshots, test record, pull request
+1. Sidebar lists each system's objects, with a test; intent, spec and plan
+2. New menu order, system tree, domain picker, Recently opened in search, with tests; D157 and README
+3. Review fixes: a failing test for Hide on the open page's system, then the fix; one-line footer, shorter rows
+4. Test record, repo map note, `make verify`, screenshots, pull request
 
 ## Done when
 - `make verify` ends `RESULT: PASS`; screenshots show A9

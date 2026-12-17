@@ -29,12 +29,12 @@
 | A1 | test (python) | the seeded domain | sidebar | each system lists its objects by name with health; still no table opened |
 | A2 | test (web) | the menu on any domain page | render | groups in order: Source data, Build tables, Run and check, All domains; no Recent group |
 | A3 | test (web) | an object page of a system with more than 8 objects | render | that system is open, the object is marked, and "See all N objects" links to the system page |
-| A4 | test (web) | a closed system | click its show button | its objects show; click again hides them |
+| A4 | test (web) | a closed system, and the open page's system | click its show or hide button | its objects show or hide, and stay that way |
 | A5 | test (web) | any Models or non-Models page | render | Base, Master, Mart and Import existing job show under Models |
 | A6 | test (web) | the domain picker | open | it offers All domains and New domain |
 | A7 | test (web) | the search box with nothing typed and objects opened before | open | a Recently opened group lists them, newest first |
 | A8 | test (web) | every link in the menu | render | each has a tooltip |
-| A9 | ui | the seeded finance domain on a laptop and a phone width | open an APS object | the layout matches the chosen wireframe and reads clearly |
+| A9 | ui | the seeded finance domain at 1440x900 and on an iPhone 14 (menu drawer open) | open an aps object | aps is open with that object marked; the group labels read Source data, Build tables, Run and check, All domains in that order; Base, Master and Mart show under Models; the footer reads "Local · Synthetic data" on one line; Hide on aps closes its list |
 
 ## Tests to write first
 - `tests/test_navigation.py` (A1); `web/src/sideMenu.test.tsx` (A2-A8).
