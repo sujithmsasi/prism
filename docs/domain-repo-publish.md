@@ -287,6 +287,16 @@ publish step, **Domain repository** panel), the same way as an object:
     `CAST(NULL AS <type>)` for no value. Nothing else in the text changes. PRISM's Spark engine binds the same way
     (`model_steps.bind_spark`), so LUMEN can copy it.
   - `steps`: the step names in the order they run (empty for `sql` and `mapping` models).
+  - `stages` (D156): the model cut into stages, run in order. Each stage has `name` (its temporary view name; the
+    last stage is the output), `steps`, `sql` (one Spark SQL query with no WITH: its steps are nested subqueries,
+    with hints such as `/*+ BROADCAST(p), REPARTITION(8, merchant_account) */` written in), `sql_params` (bound as
+    above), `keep` (`none`, `cache`, `persist`, `checkpoint`, `table`), `storage` (for `persist`: `memory`,
+    `memory_and_disk` or `disk`; else null) and `release` (earlier kept stages to let go once this stage's rows
+    are worked out: right after a `checkpoint` or `table` stage, else after the output is written). The runner:
+    `df = spark.sql(bound stage sql)`; keep it (`cache()`, `persist(level)`, `localCheckpoint()`, or write a work
+    table and read it back); `df.createOrReplaceTempView(name)`; then release. A `sql` or `mapping` model is one
+    stage named after the model. Stage SQL has no WITH because Spark 4.1 fails when one query reads two DataFrame
+    views built from WITH queries and one reads the other.
   - `dialect`: `spark`; `digest`: `sha256:` and the SHA-256 of the block's canonical JSON (keys sorted, no spaces,
     UTF-8, `digest` left out). The pull request check `compiled_sql` (PRISM-MODEL-01) recomputes it.
   - Steps marked `compute: athena` stay out of `sql`: the Spark query reads them by name, as the scratch tables the
