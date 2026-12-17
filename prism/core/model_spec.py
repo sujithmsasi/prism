@@ -76,6 +76,42 @@ class Mapping(_Model):
 
 # Multi-step models (D94, D115) -------------------------------------------------------------------
 
+KEEP = ("none", "cache", "persist", "checkpoint", "table")
+StepKeep = Literal["none", "cache", "persist", "checkpoint", "table"]
+
+
+class Repartition(_Model):
+    """Spread a step's rows over a number of parts, by columns or evenly (Spark REPARTITION hint)."""
+
+    by: list[str] = Field(default_factory=list, description="Columns that decide the part of each row")
+    partitions: int | None = Field(None, ge=1, description="How many parts; empty lets Spark decide")
+
+    @model_validator(mode="after")
+    def _some(self) -> "Repartition":
+        if not self.by and self.partitions is None:
+            raise ValueError("repartition needs columns (by), a number of parts (partitions), or both")
+        return self
+
+
+class StepHints(_Model):
+    """Spark hints for one step (D156). They change how Spark runs the step, never its rows."""
+
+    broadcast: list[str] = Field(default_factory=list,
+                                 description="Small inputs or steps joined in this step that Spark copies to every "
+                                             "worker instead of shuffling the big side")
+    repartition: Repartition | None = None
+    coalesce: int | None = Field(None, ge=1, description="Fewer parts without a shuffle, for example before a write")
+
+    @model_validator(mode="after")
+    def _one_spread(self) -> "StepHints":
+        if self.repartition is not None and self.coalesce is not None:
+            raise ValueError("pick repartition or coalesce for a step, not both")
+        return self
+
+    def empty(self) -> bool:
+        return not self.broadcast and self.repartition is None and self.coalesce is None
+
+
 class _Step(_Model):
     """A named step of a multi-step model: its name is its view name in later steps."""
 
@@ -84,13 +120,37 @@ class _Step(_Model):
     name: str
     description: str | None = None
     when: str | None = Field(None, description="SQL condition over parameters; when false the step is empty")
-    checkpoint: bool = Field(False, description="LUMEN writes the step to a work table so a rerun can resume")
+    checkpoint: bool = Field(False, description="LUMEN writes the step to a work table so a rerun can resume "
+                                                "(the same as keep: table)")
     compute: Literal["spark", "athena"] = Field("spark", description="athena: runs in Athena first (D103)")
+    keep: StepKeep = Field("none", description="How Spark keeps the step's rows for later steps (D156): none "
+                           "(worked out again where read), cache (memory), persist (storage level), checkpoint "
+                           "(saved, plan cut), table (written to a work table)")
+    storage: Literal["memory", "memory_and_disk", "disk"] | None = Field(
+        None, description="Where persist keeps the rows; empty means memory_and_disk")
+    hints: StepHints | None = None
 
     @field_validator("name")
     @classmethod
     def _name(cls, v: str) -> str:
         return _check_snake(v, "step name")
+
+    @model_validator(mode="after")
+    def _keep(self) -> "_Step":
+        if self.storage is not None and self.keep != "persist":
+            raise ValueError(f"step {self.name!r}: storage is only for keep: persist")
+        if self.checkpoint and self.keep not in ("none", "table"):
+            raise ValueError(f"step {self.name!r}: checkpoint already writes a work table; "
+                             "use keep: table, or turn checkpoint off")
+        if self.compute == "athena" and (self.kept() != "none" or (self.hints and not self.hints.empty())):
+            raise ValueError(f"step {self.name!r} runs in Athena; keep and hints are for Spark steps")
+        if self.hints and self.name in self.hints.broadcast:
+            raise ValueError(f"step {self.name!r} cannot broadcast itself")
+        return self
+
+    def kept(self) -> str:
+        """How the step's rows are kept, with the older `checkpoint: true` read as keep: table."""
+        return "table" if self.keep == "none" and self.checkpoint else self.keep
 
     def reads(self) -> list[str]:
         raise NotImplementedError

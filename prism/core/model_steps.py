@@ -329,24 +329,55 @@ def join_condition(j: Any) -> str:
     return " AND ".join(conds)
 
 
-def used_steps(spec: ModelSpec) -> list[str]:
-    """Steps the output depends on, in spec order. A sql step's reads are found by name in its text."""
+def step_reads(spec: ModelSpec) -> dict[str, list[str]]:
+    """The other steps each step reads. A sql step's reads are found by name in its text."""
     steps = {st.name: st for st in spec.build.steps}
-    need: set[str] = set()
 
     def reads(st: Any) -> list[str]:
         if isinstance(st, SqlStep):
             return [n for n in steps if n != st.name and re.search(rf"\b{re.escape(n)}\b", st.sql)]
         return [r for r in st.reads() if r in steps]
 
+    return {name: reads(st) for name, st in steps.items()}
+
+
+def used_steps(spec: ModelSpec) -> list[str]:
+    """Steps the output depends on, in spec order."""
+    reads = step_reads(spec)
+    need: set[str] = set()
     todo = [spec.build.output]
     while todo:
         name = todo.pop()
-        if name in need or name not in steps:
+        if name in need or name not in reads:
             continue
         need.add(name)
-        todo += reads(steps[name])
+        todo += reads[name]
     return [st.name for st in spec.build.steps if st.name in need]
+
+
+def stage_groups(spec: ModelSpec, steps: list[str]) -> list[list[str]]:
+    """The steps (in order) cut into stages (D156). A stage ends at a step that keeps its rows (keep or the older
+    checkpoint), at the last step, and at any step a later stage reads, so every step a later stage needs is the
+    last step of its own stage and can be read by name. Each stage's other steps stay inside its one query."""
+    if not steps:
+        return []
+    by = {st.name: st for st in spec.build.steps}
+    reads = step_reads(spec)
+    ends = {n for n in steps if by[n].kept() != "none"} | {steps[-1]}
+    while True:
+        groups: list[list[str]] = []
+        current: list[str] = []
+        for name in steps:
+            current.append(name)
+            if name in ends:
+                groups.append(current)
+                current = []
+        stage_of = {n: i for i, grp in enumerate(groups) for n in grp}
+        more = {r for n in steps for r in reads[n]
+                if r in stage_of and stage_of[r] != stage_of[n] and r not in ends}
+        if not more:
+            return groups
+        ends |= more
 
 
 def chain_sql(compiled: dict[str, str], upto: str, only: list[str] | None = None) -> str:
@@ -362,3 +393,29 @@ def chain_sql(compiled: dict[str, str], upto: str, only: list[str] | None = None
 
 def _indent(sql: str) -> str:
     return "\n".join("  " + line if line else line for line in sql.splitlines())
+
+
+def keep_suggestions(spec: ModelSpec) -> dict[str, list[dict[str, str]]]:
+    """Where keeping a step's rows would help Spark (D156), from the shape of the steps alone: a step that two or
+    more later steps read (cache it, so Spark works it out once), and a step that joins three or more tables and
+    is read later (persist it, so a later failure or a second read does not redo the joins)."""
+    used = used_steps(spec)
+    reads = step_reads(spec)
+    by = {st.name: st for st in spec.build.steps}
+    readers = {n: [m for m in used if n in reads[m]] for n in used}
+    out: dict[str, list[dict[str, str]]] = {}
+    for n in used:
+        st = by[n]
+        if st.kept() != "none" or st.compute == "athena":
+            continue
+        if len(readers[n]) >= 2:
+            out.setdefault(n, []).append({
+                "keep": "cache",
+                "message": f"{len(readers[n])} later steps read this step ({', '.join(readers[n])}). "
+                           "Keep it with cache, so Spark works it out only once."})
+        elif isinstance(st, JoinStep) and len(st.joins) >= 2 and readers[n]:
+            out.setdefault(n, []).append({
+                "keep": "persist",
+                "message": f"This step joins {len(st.joins) + 1} tables. Keep it with persist, so the next step "
+                           "starts from saved rows and the joins are not done again."})
+    return out

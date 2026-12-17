@@ -36,7 +36,7 @@ def test_compiled_block_for_a_steps_model(settings):  # A1
     link(settings, REPO)
     job = _bundle(settings, STEPS_MODEL).job
     block = job["compiled"]
-    assert set(block) == {"dialect", "sql", "sql_params", "steps", "inputs", "rules", "params", "digest"}
+    assert set(block) == {"dialect", "sql", "sql_params", "steps", "stages", "inputs", "rules", "params", "digest"}
     assert block["dialect"] == "spark"
     spec, _ = modelling.load_model(settings, DOMAIN, STEPS_MODEL, prefer_draft=False)
     assert block["steps"] == model_steps.used_steps(spec) and block["steps"][-1] == spec.build.output
