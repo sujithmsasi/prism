@@ -607,7 +607,22 @@ def get_draft(settings: Settings, draft_id: str) -> dict[str, Any]:
     check = preview_spec(draft["spec"], live)
     out["yaml"] = check["yaml"]
     out["live_yaml"] = dump_object_spec(live) if live else ""
+    out["review"] = _ai_review_items(draft, live)
     return out
+
+
+def _ai_review_items(draft: dict[str, Any], live: ObjectSpec | None) -> list[dict[str, Any]] | None:
+    """What a person checks before approving an AI draft (D153), from the draft as it is now. None for other
+    drafts, and for a draft that does not validate yet (the editor shows its errors first)."""
+    from prism.core import ai_review
+
+    if draft.get("drafter") != "ai":
+        return None
+    try:
+        spec = ObjectSpec.model_validate(draft["spec"])
+    except ValidationError:
+        return None
+    return ai_review.spec_checklist(spec, live)
 
 
 def save_draft(settings: Settings, draft_id: str, spec_data: dict[str, Any]) -> dict[str, Any]:
@@ -620,9 +635,24 @@ def save_draft(settings: Settings, draft_id: str, spec_data: dict[str, Any]) -> 
     return get_draft(settings, draft_id)
 
 
-def approve_draft(settings: Settings, draft_id: str, confirm_breaking: bool = False) -> dict[str, Any]:
+def approve_draft(settings: Settings, draft_id: str, confirm_breaking: bool = False,
+                  checked: list[str] | None = None) -> dict[str, Any]:
+    """Approve a draft. An AI draft needs every item of its check list ticked (`checked`, the item ids) (D153)."""
+    from prism.core import ai_review
+
     _, live = _draft_target(settings, draft_id)
-    lifecycle.approve_draft(settings, draft_id, live, confirm_breaking=confirm_breaking)
+
+    def review(draft: dict[str, Any]) -> dict[str, Any] | None:
+        items = _ai_review_items(draft, live)
+        if not items:
+            return None
+        try:
+            ticked = ai_review.require_ticks(items, checked)
+        except ai_review.ReviewNotDone as exc:
+            raise lifecycle.LifecycleError(str(exc)) from exc
+        return {"review_checked": {"by": lifecycle.approver_name(), "items": ticked}}
+
+    lifecycle.approve_draft(settings, draft_id, live, confirm_breaking=confirm_breaking, before=review)
     return get_draft(settings, draft_id)
 
 
@@ -1215,13 +1245,17 @@ def onboard_draft(settings: Settings, domain: str, system: str, obj: str, sample
     data = onboard.draft_from_profile(profile, domain=domain, system=system, obj=obj, owner=dom.owner,
                                       landing=systems[system].method("file_csv").landing_location)
     extra: dict[str, Any] = {"sample_id": sample_id, "drafter": "rules", "ai": None}
-    if use_ai:
-        from prism.core import ai_draft, llm
+    from prism.core import ai_draft, sensitive_data
 
-        sample = onboard.get_sample(settings, sample_id)
-        rows = ai_draft.read_sample_rows(sample["path"], onboard.PROFILE_ROWS)
+    # Sensitivity labels are proposed from header names and the profiled values, with or without AI (D154).
+    rows = ai_draft.read_sample_rows(onboard.get_sample(settings, sample_id)["path"], onboard.PROFILE_ROWS)
+    guard = sensitive_data.Guard.for_settings(settings)
+    data = ai_draft.label_columns(data, guard, rows)
+    if use_ai:
+        from prism.core import llm
+
         result = ai_draft.draft_with_ai(llm.load_llm_settings(settings), profile,
-                                        rows[:ai_draft.SAMPLE_ROWS], data, check_rows=rows)
+                                        rows[:ai_draft.SAMPLE_ROWS], data, check_rows=rows, guard=guard)
         data = result.pop("spec")
         extra["drafter"] = result["drafter"]
         extra["ai"] = result

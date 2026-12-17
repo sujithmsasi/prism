@@ -48,6 +48,11 @@ const reply: AssistantReply = {
       yaml: "spec_version: 1\n",
       diff: "--- a\n+++ b\n@@ -1 +1 @@\n-pattern: ^[A-Z]{3}$\n+pattern: ^[A-Za-z]{3}$",
       change: { kind: "compatible", breaking: [], compatible: ["pattern changed"] },
+      confidence: { level: "low", reasons: ["The AI itself is not sure: other files may send mixed case."], needs_review: true },
+      review: [
+        { id: "key", label: "Key columns", text: "psp_reference. Check that these pick out exactly one row.", changed: false },
+        { id: "sensitive", label: "Personal or card columns", text: "No column name looks personal.", changed: false },
+      ],
     },
   ],
   links: [{ label: "Open runs", href: "#/objects/fin/settlement/runs" }],
@@ -145,10 +150,18 @@ describe("AssistantPanel", () => {
     fireEvent.keyDown(box, { key: "Enter" });
     await screen.findByText("Allow lower-case currency");
     expect(calls.some((c) => c.url === "/api/assistant/proposals/draft")).toBe(false);
-    fireEvent.click(screen.getByText("Save as draft and review"));
+    // how sure it is, and the check list: Save stays off until every item is ticked (D153)
+    expect(screen.getByTestId("ai-confidence").textContent).toBe("Low confidence: check closely");
+    expect(screen.getByText("Look at this change closely before you save it.")).toBeTruthy();
+    const button = screen.getByText("Save as draft and review").closest("button") as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    fireEvent.click(screen.getByRole("checkbox", { name: "Key columns" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Personal or card columns" }));
+    expect(button.disabled).toBe(false);
+    fireEvent.click(button);
     await waitFor(() => expect(window.location.hash).toBe("#/objects/fin/settlement/edit"));
     const save = calls.find((c) => c.url === "/api/assistant/proposals/draft");
-    expect(save?.body).toEqual({ domain: "fin", object: "settlement", spec_yaml: "spec_version: 1\n" });
+    expect(save?.body).toEqual({ domain: "fin", object: "settlement", spec_yaml: "spec_version: 1\n", checked: ["key", "sensitive"] });
   });
 
   it("can leave out the page context, and keeps the chat for the session", async () => {

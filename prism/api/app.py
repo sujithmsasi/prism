@@ -44,7 +44,7 @@ from prism.core import (
     system_renames,
     workflows,
 )
-from prism.core import change_requests, people, request_agent, work_items
+from prism.core import change_requests, people, request_agent, sensitive_data, work_items
 from prism.core import query as query_ops
 from prism.core import system_methods
 from prism.core import domains as domain_ops
@@ -89,6 +89,7 @@ class DraftSave(BaseModel):
 
 class DraftApprove(BaseModel):
     confirm_breaking: bool = False
+    checked: list[str] | None = None  # ids of the AI check list items the person ticked (D153)
 
 
 class LLMSettingsSave(BaseModel):
@@ -322,6 +323,7 @@ class ProposalDraft(BaseModel):
     domain: str
     object: str
     spec_yaml: str
+    checked: list[str] | None = None  # ids of the check list items the person ticked (D153)
 
 
 class QueryRun(BaseModel):
@@ -356,6 +358,7 @@ class RequestCheckQuery(BaseModel):
 class RequestFix(BaseModel):
     option: str
     text: str | None = None
+    checked: list[str] | None = None  # ids of the option's check list items the person ticked (D153)
 
 
 class RequestFlagDecision(BaseModel):
@@ -554,6 +557,11 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
     @app.post("/api/logs/client")
     def client_log(req: ClientLog) -> dict[str, Any]:
         return {"logged": app_log.client_event(req.level, req.message, req.detail, req.url)}
+
+    @app.get("/api/sensitive-data")
+    def sensitive_data_scheme() -> dict[str, Any]:
+        """The sensitivity labels in use and what the AI gets for each (D154)."""
+        return sensitive_data.view(settings)
 
     @app.get("/api/ai-use")
     def ai_use(request: str | None = None, feature: str | None = None, limit: int = 200) -> dict[str, Any]:
@@ -1156,7 +1164,7 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
 
     @app.post("/api/drafts/{draft_id}/approve")
     def approve_draft(draft_id: str, req: DraftApprove) -> dict[str, Any]:
-        return lifecycle_call(catalog.approve_draft, draft_id, req.confirm_breaking)
+        return lifecycle_call(catalog.approve_draft, draft_id, req.confirm_breaking, req.checked)
 
     @app.post("/api/drafts/{draft_id}/publish")
     def publish_draft(draft_id: str) -> dict[str, Any]:
@@ -1236,7 +1244,7 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
 
     @app.post("/api/assistant/proposals/draft")
     def assistant_proposal_draft(req: ProposalDraft) -> dict[str, Any]:
-        return lifecycle_call(assistant.save_proposal_as_draft, req.domain, req.object, req.spec_yaml)
+        return lifecycle_call(assistant.save_proposal_as_draft, req.domain, req.object, req.spec_yaml, req.checked)
 
     @app.get("/api/samples")
     def samples() -> list[dict[str, str]]:
@@ -1496,7 +1504,7 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
     @app.post("/api/domains/{domain}/requests/{req_id}/checks/{check_id}/fix")
     def request_apply_fix(domain: str, req_id: str, check_id: str, body: RequestFix) -> dict[str, Any]:
         return request_call(change_requests.apply_fix, settings, domain, req_id, check_id, body.option,
-                            actor=actor(), text=body.text)
+                            actor=actor(), text=body.text, checked=body.checked)
 
     @app.post("/api/domains/{domain}/requests/{req_id}/checks/{check_id}/fix/undo")
     def request_unqueue_fix(domain: str, req_id: str, check_id: str) -> dict[str, Any]:
