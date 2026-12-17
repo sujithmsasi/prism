@@ -598,13 +598,34 @@ def spark_compiled(settings: Settings, spec: ModelSpec) -> dict[str, Any]:
         except model_steps.StepError as exc:
             raise ModelError(str(exc)) from exc
         check_select(model_steps.to_duckdb_params(sql))
-    inputs = [{"alias": inp.alias,
-               "filter": _spark_condition(spec, inp.filter, f"input {inp.alias}: filter")
-               if inp.filter and inp.filter.strip() else None} for inp in spec.inputs]
-    rules = [{"name": r.name, "rule": _spark_condition(spec, r.rule, f"rule {r.name}")}
-             for r in spec.tests.business if r.status == "active"]
-    return {"dialect": "spark", "sql": spark_sql(model_steps.to_duckdb_params(sql)), "steps": steps,
-            "inputs": inputs, "rules": rules}
+    inputs = []
+    for inp in spec.inputs:
+        flt = (_spark_condition(spec, inp.filter, f"input {inp.alias}: filter")
+               if inp.filter and inp.filter.strip() else None)
+        inputs.append({"alias": inp.alias, "filter": flt, "filter_params": _places(flt or "", inp.filter or "")})
+    rules = []
+    for r in spec.tests.business:
+        if r.status == "active":
+            rule = _spark_condition(spec, r.rule, f"rule {r.name}")
+            rules.append({"name": r.name, "rule": rule, "rule_params": _places(rule, r.rule)})
+    text = spark_sql(model_steps.to_duckdb_params(sql))
+    places = _places(text, sql)
+    used = {m["name"] for m in places}
+    used |= {m["name"] for i in inputs for m in i["filter_params"]} | {m["name"] for r in rules for m in r["rule_params"]}
+    types = model_steps.param_types(spec)
+    return {"dialect": "spark", "sql": text, "sql_params": places, "steps": steps, "inputs": inputs, "rules": rules,
+            "params": {name: types[name] for name in sorted(used)}}
+
+
+def _places(spark_text: str, source: str) -> list[dict[str, Any]]:
+    """Where each parameter sits in Spark SQL text (D155), checked against the parameters the source text uses, so
+    a conversion that lost or changed one is caught at publish."""
+    places = model_steps.spark_markers(spark_text)
+    if {m["name"] for m in places} != set(model_steps.params_used(source)):
+        raise ModelError("the parameters changed when the SQL was turned into Spark SQL: "
+                         f"{', '.join(':' + n for n in model_steps.params_used(source)) or 'none'} became "
+                         f"{', '.join(':' + m['name'] for m in places) or 'none'}")
+    return places
 
 
 def _spark_condition(spec: ModelSpec, text: str, what: str) -> str:
@@ -829,7 +850,7 @@ def _spark_inputs(settings: Settings, engine, spec: ModelSpec, depth: int,
             if df is None:
                 df, source = engine.frame_from_arrow(_build(settings, engine, mspec, depth + 1)["output"]), "computed"
         if inp.filter and inp.filter.strip():
-            df = _spark_filter(engine, inp, df, params or {})
+            df = _spark_filter(engine, inp, df, params or {}, model_steps.param_types(spec))
         views[inp.alias] = df
         log(f"Input {inp.alias} ({inp.ref}): {df.count()} rows from the {source}")
         info.append({"alias": inp.alias, "ref": inp.ref, "kind": inp.kind, "rows": None, "source": source,
@@ -850,12 +871,21 @@ def _local_datalake_rows(settings: Settings, spec: ObjectSpec, read: str) -> pa.
             close()
 
 
-def _spark_filter(engine, inp: ModelInput, df, params: dict[str, Any]):
+def bound_spark_sql(types: dict[str, str], text: str, params: dict[str, Any]) -> str:
+    """Spark SQL with each `:name` written in as a typed literal (D155): the way LUMEN binds the compiled SQL.
+    Spark with Iceberg's SQL extensions does not bind named arguments."""
+    try:
+        return model_steps.bind_spark(text, model_steps.spark_markers(text), params, types)
+    except model_steps.StepError as exc:
+        raise ModelError(str(exc)) from exc
+
+
+def _spark_filter(engine, inp: ModelInput, df, params: dict[str, Any], types: dict[str, str]):
     """An input's filter, written for DuckDB like the model SQL, run in Spark SQL with its parameters bound."""
     sql = f"SELECT * FROM __flt WHERE ({inp.filter})"
-    used = {k: params[k] for k in model_steps.params_used(sql) if k in params}
     try:
-        return engine.filter_frame(df, spark_sql(model_steps.to_duckdb_params(sql)), used)
+        return engine.filter_frame(df, bound_spark_sql(types, spark_sql(model_steps.to_duckdb_params(sql)),
+                                                        params))
     except ModelError:
         raise
     except Exception as exc:  # noqa: BLE001 - Spark analysis errors come back as the input's error
@@ -897,10 +927,10 @@ def _build(settings: Settings, engine, spec: ModelSpec, depth: int = 0, params: 
                 for alias in views:
                     con.unregister(alias)
             engine_sql = spark_sql(model_steps.to_duckdb_params(sql))
-            used = {k: params[k] for k in model_steps.params_used(sql) if k in params}
             log(f"Running the model SQL in Spark SQL:\n{engine_sql}")
+            bound = bound_spark_sql(model_steps.param_types(spec), engine_sql, params)
             try:
-                output = _utc(engine.run_sql(engine_sql, views, used) if used else engine.run_sql(engine_sql, views))
+                output = _utc(engine.run_sql(bound, views))
             except Exception as exc:  # noqa: BLE001 - Spark analysis errors come back as the model's error
                 raise ModelError(f"Spark SQL failed: {_clean(exc).splitlines()[0]}") from exc
             log(f"Spark SQL returned {output.num_rows} rows")

@@ -6,7 +6,7 @@
 ## make verify
 ```
 PRISM verify summary: Linux, Python 3.13.18, Node v22.23.5 (PySpark 4.1.4 and Java installed, so the Spark tests ran)
-PASS          python tests                       1193 passed, 14 skipped, 1 xfailed
+PASS          python tests                       1197 passed, 14 skipped
 NOT OBSERVED  skipped python tests               14 skipped: anthropic, cfn-lint, boto3, grpc not installed
 PASS          web build (type check + bundle)
 PASS          web tests                          323 passed
@@ -24,4 +24,7 @@ RESULT: PASS (3 not observed)
 | # | Result | Evidence |
 |---|---|---|
 | A1 to A9 | PASS | `tests/test_model_compiled.py` |
-| A10 | XFAIL (strict) | In a session without Iceberg's SQL extensions the compiled SQL, filter and rule ran with named arguments and matched the local row count. In PRISM's Spark session (Iceberg extensions on) Spark 4.1.4 reports UNBOUND_SQL_PARAMETER for `:name` and `?`; the same happens on Run on Spark for the seeded `merchant_activity`. Binding is open in D155. |
+| A10 | PASS | `tests/test_model_compiled.py`, in PRISM's Spark session with Iceberg's SQL extensions on: values written at the marked places, row count equals the local build, the rule holds |
+| A11 | PASS | `tests/test_model_compiled.py` |
+| A12 | PASS | `tests/test_model_compiled.py`: Spark reads back a quoted string with a backslash, a date, a decimal, an integer, a boolean and a NULL |
+| A13 | PASS | `tests/test_model_inputs_engines.py`: failed first on e38b995 with UNBOUND_SQL_PARAMETER, passes with the binder |

@@ -36,13 +36,18 @@ def test_compiled_block_for_a_steps_model(settings):  # A1
     link(settings, REPO)
     job = _bundle(settings, STEPS_MODEL).job
     block = job["compiled"]
-    assert set(block) == {"dialect", "sql", "steps", "inputs", "rules", "digest"}
+    assert set(block) == {"dialect", "sql", "sql_params", "steps", "inputs", "rules", "params", "digest"}
     assert block["dialect"] == "spark"
     spec, _ = modelling.load_model(settings, DOMAIN, STEPS_MODEL, prefer_draft=False)
     assert block["steps"] == model_steps.used_steps(spec) and block["steps"][-1] == spec.build.output
     assert block["sql"].startswith("WITH latest_txn AS (") and "`signed_amount`" in block["sql"]
-    assert block["inputs"] == [{"alias": "txn", "filter": None}, {"alias": "pan", "filter": None}]
-    assert block["rules"] == [{"name": "open_not_more_than_all", "rule": "open_transactions <= transactions"}]
+    assert block["inputs"] == [{"alias": "txn", "filter": None, "filter_params": []},
+                               {"alias": "pan", "filter": None, "filter_params": []}]
+    assert block["rules"] == [{"name": "open_not_more_than_all", "rule": "open_transactions <= transactions",
+                               "rule_params": []}]
+    assert block["params"] == {"business_date": "date", "open_status": "string"}
+    assert block["sql_params"] and all(block["sql"][m["start"]:m["end"]] == f":{m['name']}"
+                                       for m in block["sql_params"])
     assert job["spec"]["contract"] == "prism-model-spec/v1"
 
 
@@ -92,7 +97,10 @@ def test_filters_rules_and_parameters_become_spark_sql(settings):  # A4
     assert txn["alias"] == "txn"
     assert ":min_amount" in txn["filter"] and ":business_date" in txn["filter"] and "$" not in txn["filter"]
     assert "CAST(created_at AS DATE)" in txn["filter"]
-    assert {"name": "currency_upper", "rule": "NOT UPPER(`merchant_account`) IS NULL"} in block["rules"]
+    assert [m["name"] for m in txn["filter_params"]] == ["min_amount", "business_date"]
+    assert all(txn["filter"][m["start"]:m["end"]] == f":{m['name']}" for m in txn["filter_params"])
+    assert {"name": "currency_upper", "rule": "NOT UPPER(`merchant_account`) IS NULL", "rule_params": []} in block["rules"]
+    assert block["params"] == {"business_date": "date", "min_amount": "decimal", "open_status": "string"}
     infra = next(f.content for f in bundle.files if f.kind == "infra")
     args = yaml.safe_load(infra)["Resources"]["Job"]["Properties"]["DefaultArguments"]
     assert args["--param_open_status"] == "open"
@@ -191,11 +199,10 @@ def spark():
 
 
 @pytest.mark.spark
-@pytest.mark.xfail(strict=True, reason="Spark 4.1 with Iceberg's SQL extensions leaves :name parameters unbound "
-                   "(UNBOUND_SQL_PARAMETER); how parameters are bound is open in D155")
-def test_compiled_sql_runs_in_plain_spark_with_named_arguments(settings, spark):  # A10
-    """Each input as a view under its alias with its compiled filter, the SQL with spark.sql(text, args=...), the
-    rules as conditions on the output: the same rows as PRISM's local build on the same inputs."""
+def test_compiled_sql_runs_in_spark_with_values_written_at_the_marked_places(settings, spark):  # A10
+    """As LUMEN runs it, in a session with Iceberg's SQL extensions: each input as a view under its alias with its
+    compiled filter, every marked `:name` replaced by a typed literal, the rules as conditions on the output. The
+    same rows as PRISM's local build on the same inputs."""
     import datetime as dt
 
     link(settings, REPO)
@@ -205,22 +212,52 @@ def test_compiled_sql_runs_in_plain_spark_with_named_arguments(settings, spark):
     block = _bundle(settings, STEPS_MODEL).job["compiled"]
     args = {"business_date": dt.date(2026, 12, 17), "run_id": "test", "is_month_end": False,
             "open_status": "open", "min_amount": 0}
+    types = block["params"]
     for inp in block["inputs"]:
         ref = next(i.ref for i in spec.inputs if i.alias == inp["alias"])
         table = modelling.sample_input(settings, modelling.catalog.load_object(settings, DOMAIN, ref))
         df = spark.createDataFrame(table.to_pandas())
         if inp["filter"]:
             df.createOrReplaceTempView("__in")
-            used = {k: v for k, v in args.items() if f":{k}" in inp["filter"]}
-            # A view keeps the plan, not the bound arguments: resolve the filtered rows before registering them
-            # (PRISM's engine does the same, D128).
-            df = spark.sql(f"SELECT * FROM __in WHERE {inp['filter']}", args=used).localCheckpoint()
+            where = model_steps.bind_spark(inp["filter"], inp["filter_params"], args, types)
+            df = spark.sql(f"SELECT * FROM __in WHERE {where}")
         df.createOrReplaceTempView(inp["alias"])
-    used = {k: v for k, v in args.items() if f":{k}" in block["sql"]}
-    out = spark.sql(block["sql"], args=used)
+    out = spark.sql(model_steps.bind_spark(block["sql"], block["sql_params"], args, types))
     local = modelling.preview(settings, DOMAIN, spec.model_dump(mode="json", by_alias=True, exclude_none=True))
     assert local["ok"], local.get("error")
     assert out.count() == local["row_count"] > 0
     out.createOrReplaceTempView("__out")
     for rule in block["rules"]:
-        assert spark.sql(f"SELECT count(*) FROM __out WHERE NOT coalesce(({rule['rule']}), TRUE)").first()[0] == 0
+        cond = model_steps.bind_spark(rule["rule"], rule["rule_params"], args, types)
+        assert spark.sql(f"SELECT count(*) FROM __out WHERE NOT coalesce(({cond}), TRUE)").first()[0] == 0
+
+
+@pytest.mark.spark
+def test_spark_reads_each_literal_back_as_the_value_and_type(spark):  # A12
+    values = {"s": "O'Brien \\ it's :x", "d": "2026-12-31", "n": "-12.345", "i": 42, "b": True, "e": None}
+    types = {"s": "string", "d": "date", "n": "decimal", "i": "integer", "b": "boolean", "e": "string"}
+    text = "SELECT :s AS s, :d AS d, :n AS n, :i AS i, :b AS b, :e AS e, ':s' AS q"
+    row = spark.sql(model_steps.bind_spark(text, model_steps.spark_markers(text), values, types)).first()
+    import datetime as dt
+    from decimal import Decimal
+
+    assert row["s"] == values["s"] and row["q"] == ":s"
+    assert row["d"] == dt.date(2026, 12, 31) and Decimal(row["n"]) == Decimal("-12.345")
+    assert row["i"] == 42 and row["b"] is True and row["e"] is None
+
+
+def test_parameter_places_skip_quotes_names_and_comments():  # A11
+    text = "SELECT ':x', `a:b`, 'it\\'s :y' -- :c\n, :p1 /* :z */ FROM t WHERE d = :business_date AND x::INT > :p2"
+    places = model_steps.spark_markers(text)
+    assert [m["name"] for m in places] == ["p1", "business_date", "p2"]
+    assert all(text[m["start"]:m["end"]] == f":{m['name']}" for m in places)
+    bound = model_steps.bind_spark(text, places, {"p1": "a'b", "business_date": "2026-12-17", "p2": 3},
+                                   {"p1": "string", "business_date": "date", "p2": "integer"})
+    assert bound.endswith("WHERE d = DATE '2026-12-17' AND x::INT > 3") and ", 'a\\'b' /* :z */" in bound
+    with pytest.raises(model_steps.StepError, match="does not hold :p1"):
+        model_steps.bind_spark(text, [{"name": "p1", "start": 0, "end": 3}], {"p1": 1}, {"p1": "integer"})
+    with pytest.raises(model_steps.StepError, match="no value for parameter :p2"):
+        model_steps.bind_spark(text, places, {"p1": 1, "business_date": "2026-12-17"},
+                               {"p1": "integer", "business_date": "date"})
+    assert model_steps.spark_literal("decimal", "10.50") == "10.50BD"
+    assert model_steps.spark_literal("date", None) == "CAST(NULL AS DATE)"

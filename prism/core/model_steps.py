@@ -89,6 +89,96 @@ def to_duckdb_params(sql: str) -> str:
     return "".join(out) + sql[last:]
 
 
+# Spark SQL text: parameter places and typed literals (D155) ---------------------------------------------------
+#
+# Spark with Iceberg's SQL extensions leaves `:name` named arguments unbound, so values are written into the text
+# as typed literals instead. The compiler marks where each `:name` is; the runner (PRISM's Spark engine, LUMEN)
+# replaces those spans, last first, with spark_literal(type, value). Nothing else in the text is touched.
+
+SPARK_TYPES = {"date": "DATE", "string": "STRING", "integer": "BIGINT", "decimal": "DECIMAL(38, 18)",
+               "boolean": "BOOLEAN"}
+
+
+def spark_markers(sql: str) -> list[dict[str, Any]]:
+    """Every `:name` in Spark SQL text, as {name, start, end} (character offsets, end exclusive), skipping string
+    literals ('...' or "..." with backslash escapes), back-quoted names and comments."""
+    out: list[dict[str, Any]] = []
+    i, n = 0, len(sql)
+    while i < n:
+        ch = sql[i]
+        if ch in ("'", '"'):
+            j = i + 1
+            while j < n and sql[j] != ch:
+                j += 2 if sql[j] == "\\" else 1
+            i = j + 1
+            continue
+        if ch == "`":
+            j = i + 1
+            while j < n:
+                if sql[j] == "`":
+                    if j + 1 < n and sql[j + 1] == "`":
+                        j += 2
+                        continue
+                    break
+                j += 1
+            i = j + 1
+            continue
+        if sql.startswith("--", i):
+            j = sql.find("\n", i)
+            i = n if j == -1 else j
+            continue
+        if sql.startswith("/*", i):
+            j = sql.find("*/", i + 2)
+            i = n if j == -1 else j + 2
+            continue
+        if ch == ":" and (i == 0 or sql[i - 1] != ":") and not sql.startswith("::", i):
+            m = _PARAM.match(sql, i + 1)
+            if m:
+                out.append({"name": m.group(0), "start": i, "end": m.end()})
+                i = m.end()
+                continue
+        i += 1
+    return out
+
+
+def spark_literal(kind: str, value: Any) -> str:
+    """A parameter value as a Spark SQL literal of its type. Strings escape backslash and quote (Spark reads
+    backslash escapes in string literals); decimals are exact (BD suffix); NULL is cast to the type."""
+    if kind not in SPARK_TYPES:
+        raise StepError(f"unknown parameter type {kind!r}")
+    value = _coerce("value", kind, value)
+    if value is None:
+        return f"CAST(NULL AS {SPARK_TYPES[kind]})"
+    if kind == "date":
+        return f"DATE '{value.isoformat()}'"
+    if kind == "boolean":
+        return "TRUE" if value else "FALSE"
+    if kind == "integer":
+        return str(int(value))
+    if kind == "decimal":
+        return f"{format(value, 'f')}BD"
+    text = str(value).replace("\\", "\\\\").replace("'", "\\'")
+    return f"'{text}'"
+
+
+def bind_spark(sql: str, markers: list[dict[str, Any]], values: dict[str, Any], types: dict[str, str]) -> str:
+    """Write each marked parameter into the text as a typed literal, last place first so offsets stay right."""
+    out = sql
+    for m in sorted(markers, key=lambda m: m["start"], reverse=True):
+        name, start, end = m["name"], m["start"], m["end"]
+        if out[start:end] != f":{name}":
+            raise StepError(f"parameter place {start}-{end} does not hold :{name}")
+        if name not in values or name not in types:
+            raise StepError(f"no value for parameter :{name}")
+        out = out[:start] + spark_literal(types[name], values[name]) + out[end:]
+    return out
+
+
+def param_types(spec: ModelSpec) -> dict[str, str]:
+    """The type of every parameter a model can use: the built-ins and the declared ones."""
+    return {**BUILTIN_PARAMS, **{p.name: p.type for p in spec.params}}
+
+
 def _coerce(name: str, kind: str, value: Any) -> Any:
     if value is None:
         return None

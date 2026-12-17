@@ -274,11 +274,18 @@ publish step, **Domain repository** panel), the same way as an object:
 - **Compiled Spark SQL** (D155): PRISM compiles the model with the same code Verify runs and writes the result in
   a `compiled` block, so LUMEN runs it and needs no SQL converter of its own:
   - `sql`: the whole model as one Spark SQL query (steps as common table expressions, ending with the output
-    step). Parameters stay `:name`, for Spark's named arguments (`spark.sql(text, args=...)`); with Iceberg's SQL
-    extensions loaded these are left unbound on Spark 4.1, so how LUMEN binds them is still open (D155).
-  - `inputs`: each input alias with its `filter` as a Spark SQL condition, or null.
+    step), with each parameter written `:name`. `sql_params` lists where: `{name, start, end}`, character offsets
+    into `sql` (end exclusive).
+  - `inputs`: each input alias with its `filter` as a Spark SQL condition, or null, and `filter_params`.
   - `rules`: each active business rule (`tests.business`, status `active`) by name, as a Spark SQL condition that
-    every output row must meet. Rules still to confirm stay in the spec and are not sent.
+    every output row must meet, and `rule_params`. Rules still to confirm stay in the spec and are not sent.
+  - `params`: the type of every parameter used (`date`, `string`, `integer`, `decimal`, `boolean`).
+  - **Binding parameters.** Spark 4.1 with Iceberg's SQL extensions leaves named arguments
+    (`spark.sql(text, args=...)`) unbound, so the runner writes each value into the text as a typed literal at
+    its marked place, last place first: `DATE 'YYYY-MM-DD'`, `TRUE`/`FALSE`, an integer as digits, a decimal
+    with the `BD` suffix (`10.50BD`), a string in single quotes with `\` and `'` escaped by a backslash, and
+    `CAST(NULL AS <type>)` for no value. Nothing else in the text changes. PRISM's Spark engine binds the same way
+    (`model_steps.bind_spark`), so LUMEN can copy it.
   - `steps`: the step names in the order they run (empty for `sql` and `mapping` models).
   - `dialect`: `spark`; `digest`: `sha256:` and the SHA-256 of the block's canonical JSON (keys sorted, no spaces,
     UTF-8, `digest` left out). The pull request check `compiled_sql` (PRISM-MODEL-01) recomputes it.

@@ -23,7 +23,10 @@
 | A7 | test (python) | a job on 0.2.3, then 0.3.0, then a config override | render | warning names 0.3.0 only for the older pin |
 | A8 | test (python) | constants | read | split 0.2.1, Salesforce 0.5.0, JDBC 0.4.0, Glue 6.1 needs 0.2.3 |
 | A9 | test (python) | a model job in a repo, then tampered, then no block | prism_check | passed, failed, failed with the fix |
-| A10 | test (spark) | the compiled block | run in plain Spark 4.1 with named arguments | same rows as the local build; rules hold |
+| A10 | test (spark) | the compiled block, Iceberg extensions on | values written at the marked places, as LUMEN does | same rows as the local build; rules hold |
+| A11 | test (python) | Spark text with quotes, back-quoted names, comments, `::` casts | find places, bind | only real parameters; a wrong place or a missing value is refused |
+| A12 | test (spark) | one literal of each type, a string with quote and backslash | Spark reads them | the same values and types |
+| A13 | test (spark) | merchant_activity with a decimal filter parameter | Run on Spark (preview) | runs and matches the local row count (was UNBOUND_SQL_PARAMETER) |
 
 ## Tests to write first
 - `tests/test_model_compiled.py`; updates in `tests/test_model_publish.py`, `test_glue_61.py`,
@@ -35,5 +38,5 @@
 ## Risks and rollback
 - A model job config published before D155 fails `compiled_sql` until the model is published again.
 - Rollback: revert the D155 commits; LUMEN 0.3.0 then has no SQL to run.
-- Found while testing A10: Spark 4.1.4 with Iceberg's SQL extensions does not bind named parameters; A10 is a
-  strict xfail until the binding is agreed (D155 open item).
+- Found while testing A10: Spark 4.1.4 with Iceberg's SQL extensions does not bind named parameters. Agreed
+  2026-12-17: PRISM marks the places and the runner writes typed literals there (D155).
