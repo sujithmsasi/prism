@@ -9,7 +9,7 @@
 3. The last line in `llm._create` and the log fields (A5).
 4. Onboarding and AI drafting (A6, A7), model agent and assistant (A8).
 5. API and web (A9, A10); plain-language scan.
-6. Decision D153, repo map, engines-and-providers skill, config example.
+6. Decision D154, repo map, engines-and-providers skill, config example.
 7. `make verify`, test record.
 
 ## Risks

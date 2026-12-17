@@ -1,4 +1,4 @@
-// Settings > Sensitive data (D153): the sensitivity labels in use and what the AI may see for each. Read-only:
+// Settings > Sensitive data (D154): the sensitivity labels in use and what the AI may see for each. Read-only:
 // the scheme lives in config.yaml (sensitive_data), so an organisation can put its own scheme there.
 import { AlertTriangle, ShieldCheck } from "lucide-react";
 import type { SensitiveAction } from "@/api";

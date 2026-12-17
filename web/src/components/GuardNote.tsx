@@ -1,8 +1,8 @@
-// What the sensitive-data guard did for one AI answer (D153): column names only, never values.
+// What the sensitive-data guard did for one AI answer (D154): column names only, never values.
 import { ShieldCheck } from "lucide-react";
 import type { GuardReport } from "@/api";
 
-/** Which columns the AI saw only in masked form, or not at all (D153). Names only. */
+/** Which columns the AI saw only in masked form, or not at all (D154). Names only. */
 export function GuardNote({ report }: { report?: GuardReport | null }) {
   if (!report || (report.masked.length === 0 && report.hidden.length === 0)) return null;
   return (

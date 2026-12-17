@@ -327,7 +327,7 @@ export interface Column {
   pattern: string | null;
   time_zone_from: string | null;
   description: string | null;
-  /** Sensitivity label from the scheme in config; decides what the AI sees of this column's values (D153). */
+  /** Sensitivity label from the scheme in config; decides what the AI sees of this column's values (D154). */
   classification?: string | null;
 }
 
@@ -479,11 +479,11 @@ export interface AiDraftInfo {
   rationale: string[];
   notice: string | null;
   tries: number;
-  /** Columns whose values the AI saw masked (shape only) or not at all (D153). */
+  /** Columns whose values the AI saw masked (shape only) or not at all (D154). */
   guard?: GuardReport;
 }
 
-/** What the sensitive-data guard did for one AI answer: column names only, never values (D153). */
+/** What the sensitive-data guard did for one AI answer: column names only, never values (D154). */
 export interface GuardReport {
   masked: string[];
   hidden: string[];
@@ -491,7 +491,7 @@ export interface GuardReport {
 
 export type SensitiveAction = "keep" | "mask" | "hide";
 
-/** The sensitivity labels in use, lowest first, and what the AI gets for each (D153). */
+/** The sensitivity labels in use, lowest first, and what the AI gets for each (D154). */
 export interface SensitiveScheme {
   source: "default" | "config";
   unlabelled: string;
@@ -1456,7 +1456,7 @@ export interface AiTotals {
   dropped: number;
   accepted: number;
   sent_back: number;
-  /** Calls where the sensitive-data guard masked, hid or replaced something (D153). */
+  /** Calls where the sensitive-data guard masked, hid or replaced something (D154). */
   guarded?: number;
 }
 
@@ -1481,7 +1481,7 @@ export interface AiCall {
   reason: string | null;
   outcome: "accepted" | "sent back" | null;
   outcome_by: string | null;
-  /** What the sensitive-data guard did on this call (D153); names only. */
+  /** What the sensitive-data guard did on this call (D154); names only. */
   masked_columns?: string[];
   hidden_columns?: string[];
   replaced_values?: number;
@@ -2133,7 +2133,7 @@ export interface AssistantReply {
   links: AssistantLink[];
   /** Requirement checks the assistant ran with read-only queries (D102). */
   checks?: AssistantCheck[];
-  /** Columns the assistant's tools masked or hid before the AI saw them (D153). */
+  /** Columns the assistant's tools masked or hid before the AI saw them (D154). */
   guard?: GuardReport;
 }
 

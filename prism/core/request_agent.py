@@ -35,7 +35,7 @@ MART_WORDS = re.compile(r"\b(dashboard|report|reporting|summary|summaries|totals
 MASTER_WORDS = re.compile(r"\b(golden|master|single view|one view|deduplicat\w*|survivorship|best record)\b", re.I)
 def sensitive_name(name: str) -> bool:
     """A column whose name suggests it holds a personal, card or bank detail: the name parts of the
-    sensitive-data scheme (D153). Yes/no and count columns (has_iban, is_email_verified, iban_count) say whether
+    sensitive-data scheme (D154). Yes/no and count columns (has_iban, is_email_verified, iban_count) say whether
     a detail exists, not what it is, so they are not flagged."""
     return sensitive_data.Scheme().label_from_name(name) is not None
 

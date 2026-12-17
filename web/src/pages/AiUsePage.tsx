@@ -88,7 +88,7 @@ function OutcomeBadge({ call }: { call: AiCall }) {
   );
 }
 
-/** What the sensitive-data guard did on one call (D153): column names only, never values. */
+/** What the sensitive-data guard did on one call (D154): column names only, never values. */
 export function GuardBadge({ call }: { call: AiCall }) {
   const masked = call.masked_columns ?? [];
   const hidden = call.hidden_columns ?? [];

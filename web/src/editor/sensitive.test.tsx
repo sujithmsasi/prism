@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// Sensitive-data guard (D153): labels in the spec editor, the scheme in Settings, and what the AI saw.
+// Sensitive-data guard (D154): labels in the spec editor, the scheme in Settings, and what the AI saw.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { api, type AiCall, type SensitiveScheme } from "../api";

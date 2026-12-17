@@ -55,7 +55,7 @@ class Column(_Model):
     )
     description: str | None = None
     classification: str | None = Field(
-        default=None, description="Sensitivity label from the organisation's scheme; decides what the AI sees (D153)"
+        default=None, description="Sensitivity label from the organisation's scheme; decides what the AI sees (D154)"
     )
 
     @field_validator("name")

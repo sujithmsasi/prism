@@ -448,7 +448,7 @@ class _Session:
         self._guards: dict[str, sensitive_data.Guard] = {}
 
     def guard(self, domain: str | None) -> sensitive_data.Guard:
-        """One guard per domain for this question: labels from the domain's specs, then names and values (D153).
+        """One guard per domain for this question: labels from the domain's specs, then names and values (D154).
         The person's own screens keep the real values; only what goes back to the model is masked."""
         key = domain or ""
         if key not in self._guards:

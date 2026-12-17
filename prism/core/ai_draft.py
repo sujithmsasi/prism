@@ -5,7 +5,7 @@ connector, location, file pattern), checks that every source header is kept exac
 result with the Pydantic spec models, and retries with the errors (at most three tries). When no key is
 set or every try fails, the caller gets the rule-based draft back with a notice saying why.
 
-Sensitive values never go to the model as they are (D153): the guard labels each column from the starting
+Sensitive values never go to the model as they are (D154): the guard labels each column from the starting
 draft, its header and the profiled rows, and masks or hides sample rows and profile examples of flagged columns.
 A retry message that quotes a failing value is scrubbed the same way. The model may raise a column's label,
 never lower it.
@@ -98,7 +98,7 @@ def _profile_for_prompt(profile: dict[str, Any], guard: sensitive_data.Guard | N
 
 def build_user_message(profile: dict[str, Any], rows: list[dict[str, str]], base_draft: dict[str, Any],
                        guard: sensitive_data.Guard | None = None) -> str:
-    """The first message. With a guard, rows and profile examples of flagged columns are masked (D153)."""
+    """The first message. With a guard, rows and profile examples of flagged columns are masked (D154)."""
     shown = guard.rows(rows) if guard is not None else rows
     return (
         "Column profile:\n" + json.dumps(_profile_for_prompt(profile, guard), indent=1)
@@ -109,7 +109,7 @@ def build_user_message(profile: dict[str, Any], rows: list[dict[str, str]], base
 
 def label_columns(base_draft: dict[str, Any], guard: sensitive_data.Guard,
                   rows: list[dict[str, str]]) -> dict[str, Any]:
-    """The draft with a sensitivity label on every column the guard flags by name or values (D153). A label
+    """The draft with a sensitivity label on every column the guard flags by name or values (D154). A label
     already on a column stays; the guard learns it."""
     out = copy.deepcopy(base_draft)
     for c in out["columns"]:
@@ -273,7 +273,7 @@ def draft_with_ai(llm: llm_mod.LLMSettings, profile: dict[str, Any], rows: list[
     """Return {"spec", "drafter", "rationale", "notice", "model", "tries", "guard"}; never raises for model
     problems.
 
-    `rows` (a few) go to the model, masked by the guard (D153); `check_rows` (the profiled rows, default `rows`)
+    `rows` (a few) go to the model, masked by the guard (D154); `check_rows` (the profiled rows, default `rows`)
     are used to label columns and check the draft locally, and never leave the machine.
     """
     check_rows = rows if check_rows is None else check_rows

@@ -11,7 +11,7 @@ record what happened to the answer:
   call of that request and stage made before it and not yet settled.
 
 No prompt or reply text is kept, so sample rows and request text never reach this file. Each call line also
-says what the sensitive-data guard did (D153): the column names it masked or hid, and how many values its last
+says what the sensitive-data guard did (D154): the column names it masked or hid, and how many values its last
 line replaced; never a value. A result's reason has
 quoted text and long numbers taken out first (`without_values`), because check and engine messages can quote the
 value that failed. Lines go to `<log dir>/ai-calls.jsonl` (the app log's folder, gitignored; past 4 MB it moves
@@ -161,7 +161,7 @@ def record_call(log_dir: Path | None, *, provider: str, model: str, started: flo
                 status: str, error: str | None = None, stop_reason: str | None = None,
                 prices: dict[str, Any] | None = None, guard: dict[str, Any] | None = None) -> str:
     """Write one call line and remember it as the last call of this scope. Returns its id. `guard` is what the
-    sensitive-data guard did (D153): column names masked or hidden and how many values it replaced, no values."""
+    sensitive-data guard did (D154): column names masked or hidden and how many values it replaced, no values."""
     usage = usage or {}
     guard = guard or {}
     entry = {"kind": "call", "id": uuid.uuid4().hex[:12], "time": _now(), **current_scope(),

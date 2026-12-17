@@ -1,6 +1,6 @@
 // The Settings sections: how PRISM reaches Claude (D40), where each domain's jobs are published (D86) and the app
 // log's level (D89), where requests read Jira stories and Confluence pages (D134), and the sensitivity labels
-// that decide what the AI sees (D153).
+// that decide what the AI sees (D154).
 import { GitBranch, ScrollText, ShieldCheck, Sparkles, Ticket } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { href } from "@/router";

@@ -1217,7 +1217,7 @@ def onboard_draft(settings: Settings, domain: str, system: str, obj: str, sample
     extra: dict[str, Any] = {"sample_id": sample_id, "drafter": "rules", "ai": None}
     from prism.core import ai_draft, sensitive_data
 
-    # Sensitivity labels are proposed from header names and the profiled values, with or without AI (D153).
+    # Sensitivity labels are proposed from header names and the profiled values, with or without AI (D154).
     rows = ai_draft.read_sample_rows(onboard.get_sample(settings, sample_id)["path"], onboard.PROFILE_ROWS)
     guard = sensitive_data.Guard.for_settings(settings)
     data = ai_draft.label_columns(data, guard, rows)

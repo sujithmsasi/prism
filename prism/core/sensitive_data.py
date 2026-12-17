@@ -1,4 +1,4 @@
-"""Sensitive-data guard (D153): what PRISM lets the AI model see of table values.
+"""Sensitive-data guard (D154): what PRISM lets the AI model see of table values.
 
 Every column has a sensitivity label. The labels and what the AI gets for each come from a scheme in config
 (`sensitive_data:` in config.yaml); the default below stands in until an organisation's own scheme replaces it,

@@ -391,7 +391,7 @@ def _create(llm: LLMSettings, **params: Any):
     if not check["available"]:
         raise LLMUnavailable(check["reason"])
     model = model_for(llm)
-    # The sensitive-data guard's last line (D153): no email, card number or IBAN leaves in a message, whoever
+    # The sensitive-data guard's last line (D154): no email, card number or IBAN leaves in a message, whoever
     # built it; the log records which columns callers masked, never a value.
     guard = sensitive_data.protect_request(params)
     started = time.monotonic()

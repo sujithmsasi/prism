@@ -2,7 +2,7 @@
 
 - Intent: `./intent.md` (approved 2026-12-17)
 - Status: approved 2026-12-17
-- Decisions: D153
+- Decisions: D154
 
 ## Design
 - `prism/core/sensitive_data.py`: `Scheme` (labels lowest first with keep, mask or hide; `unlabelled`; name parts

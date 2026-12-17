@@ -557,7 +557,7 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
 
     @app.get("/api/sensitive-data")
     def sensitive_data_scheme() -> dict[str, Any]:
-        """The sensitivity labels in use and what the AI gets for each (D153)."""
+        """The sensitivity labels in use and what the AI gets for each (D154)."""
         return sensitive_data.view(settings)
 
     @app.get("/api/ai-use")

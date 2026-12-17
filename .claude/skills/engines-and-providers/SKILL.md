@@ -4,7 +4,7 @@ description: Use when touching engines, Spark, LLM calls or runtime settings. Th
 ---
 # Engines and providers are settings, not spec content
 
-Decisions: D19, D29, D40, D63, D64, D88, D103, D153. Code: `prism/engine/`, `prism/core/llm.py`, `prism/core/settings_store.py`.
+Decisions: D19, D29, D40, D63, D64, D88, D103, D154. Code: `prism/engine/`, `prism/core/llm.py`, `prism/core/settings_store.py`.
 
 ## Rule
 - Core calls an engine through `prism/engine/base.py`. The local PyIceberg engine is the default; Spark
@@ -13,7 +13,7 @@ Decisions: D19, D29, D40, D63, D64, D88, D103, D153. Code: `prism/engine/`, `pri
   (D103), kept out of the spec. A run group has one engine.
 - The LLM provider is `anthropic` or `bedrock`, chosen in config or Settings > LLM connection. No code assumes
   one; without a working connection, AI features fall back to the rule-based path and say why.
-- Table values reach the AI only through `prism/core/sensitive_data.py` (D153): build a `Guard` (labels from
+- Table values reach the AI only through `prism/core/sensitive_data.py` (D154): build a `Guard` (labels from
   the specs, then names and values) and pass rows, samples and value-quoting text through it. `llm` also strips
   emails, card numbers and IBANs from every message as a last line. Labels come only from the scheme in config.
 
