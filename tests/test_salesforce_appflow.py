@@ -232,7 +232,7 @@ def test_an_older_lumen_keeps_appflow_and_says_which_release_it_needs(crm):
     link(crm, lumen_version="0.1.0")
     bundle = domain_publish._bundle(crm, D, "account", None)[2]
     assert bundle.adapter == "appflow"  # no stand-in: nothing else loads what the flow writes
-    assert any("needs LUMEN 0.4.0" in w for w in bundle.warnings)
+    assert any("needs LUMEN 0.5.0" in w for w in bundle.warnings)
 
 
 @pytest.mark.skipif(not shutil.which("cfn-lint"), reason="cfn-lint is not installed")

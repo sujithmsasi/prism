@@ -566,6 +566,66 @@ def planned_sql(settings: Settings, spec: ModelSpec) -> str:
         con.close()
 
 
+def spark_compiled(settings: Settings, spec: ModelSpec) -> dict[str, Any]:
+    """The model as LUMEN runs it on Spark (D153), compiled by the same code Verify runs, so the two never differ:
+    the whole model as one Spark SQL query (steps as common table expressions ending with the output step), each
+    input's filter and each active business rule as Spark SQL conditions, and the step names in order. Parameters
+    stay `:name`, for Spark's named arguments. Steps marked `compute: athena` are left out of the query: the
+    Spark phase reads them by name, as the scratch tables the Athena phase writes (D103). Raises ModelError when
+    any part does not compile."""
+    try:
+        params = model_steps.resolve_params(spec)
+    except model_steps.StepError as exc:
+        raise ModelError(str(exc)) from exc
+    steps: list[str] = []
+    if spec.build.mode == "steps":
+        con = _connect()
+        try:
+            for inp in spec.inputs:
+                con.register(inp.alias, _input_schema(settings, spec.domain, inp).empty_table())
+            plan = _compile_steps(con, spec, params)
+        except catalog.NotFound as exc:
+            raise ModelError(f"an input is missing: {exc}") from exc
+        finally:
+            con.close()
+        athena = {st.name for st in spec.build.steps if st.compute == "athena"}
+        steps = [name for name in plan["compiled"] if name not in athena]
+        sql = model_steps.chain_sql(plan["compiled"], spec.build.output or "", only=steps)
+    else:
+        sql = model_sql(spec)
+        try:
+            model_steps.check_params(spec, sql)
+        except model_steps.StepError as exc:
+            raise ModelError(str(exc)) from exc
+        check_select(model_steps.to_duckdb_params(sql))
+    inputs = [{"alias": inp.alias,
+               "filter": _spark_condition(spec, inp.filter, f"input {inp.alias}: filter")
+               if inp.filter and inp.filter.strip() else None} for inp in spec.inputs]
+    rules = [{"name": r.name, "rule": _spark_condition(spec, r.rule, f"rule {r.name}")}
+             for r in spec.tests.business if r.status == "active"]
+    return {"dialect": "spark", "sql": spark_sql(model_steps.to_duckdb_params(sql)), "steps": steps,
+            "inputs": inputs, "rules": rules}
+
+
+def _spark_condition(spec: ModelSpec, text: str, what: str) -> str:
+    """A DuckDB condition (an input filter or a business rule) as a Spark SQL condition, parameters as `:name`."""
+    import sqlglot
+    from sqlglot import exp
+
+    try:
+        model_steps.check_params(spec, text)
+    except model_steps.StepError as exc:
+        raise ModelError(f"{what}: {exc}") from exc
+    try:
+        tree = sqlglot.parse_one(f"SELECT * FROM __t WHERE ({model_steps.to_duckdb_params(text)})", read="duckdb")
+    except sqlglot.errors.SqlglotError as exc:
+        raise ModelError(f"{what} cannot be turned into Spark SQL: {str(exc).splitlines()[0]}") from exc
+    cond = tree.args["where"].this
+    while isinstance(cond, exp.Paren):
+        cond = cond.this
+    return cond.sql(dialect="spark")
+
+
 def _compile_steps(con, spec: ModelSpec, params: dict[str, Any]) -> dict[str, Any]:
     """Compile the steps one by one; each step's columns come from DuckDB (LIMIT 0) over what it reads."""
     duckdb = _duckdb()

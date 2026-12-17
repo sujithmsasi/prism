@@ -13,8 +13,9 @@ Runs in GitHub Actions on every pull request, with no AWS access. For each PRISM
 For each run group job config (prism-run-group/v1) it checks the group spec's digest, every member's spec file
 against the digest the group names, the LUMEN pin and the template, the same way.
 
-For each model job config (prism-model/v1, D129) it checks the model spec's digest, the LUMEN pin and the
-template; a model on EMR Serverless has no template (lumen-launch starts its job runs).
+For each model job config (prism-model/v1, D129) it checks the model spec's digest, the compiled Spark SQL
+block against its own digest (D153), the LUMEN pin and the template; a model on EMR Serverless has no template
+(lumen-launch starts its job runs).
 
 For each stack parameter file in <root>/deploy/ it checks that ArchiveUri, when set, is an s3:// location outside
 the Iceberg warehouse (D93). An empty or missing ArchiveUri is fine: files then stay in landing. When the
@@ -304,6 +305,7 @@ def check_model(ev: Evidence, repo: Path, job_path: Path, job: dict, lock: Lock)
         ev.add(subject, "PRISM-BUNDLE-01", "spec_digest", criterion, "failed" if problems else "passed",
                expected=spec.get("digest"), actual={"digest": actual, "problems": problems},
                reason=f"{'; '.join(problems)}. {REPUBLISH}" if problems else None)
+    check_compiled(ev, subject, job)
     check_lumen_pin(ev, repo, subject, job, rel_job, lock)
     if (job.get("deploy") or {}).get("template"):
         check_template(ev, repo, subject, job, rel_job)
@@ -311,6 +313,29 @@ def check_model(ev: Evidence, repo: Path, job_path: Path, job: dict, lock: Lock)
         ev.add(subject, "PRISM-BUNDLE-03", "template_matches_job", "The template exists and was rendered for this "
                "job config and spec digest", "not_applicable",
                reason=f"no stack: runs on {(job.get('lumen') or {}).get('adapter')}, started by lumen-launch")
+
+
+def compiled_digest(block: dict) -> str:
+    """SHA-256 of the compiled block's canonical JSON (keys sorted, no spaces, UTF-8), its digest field left out."""
+    body = {k: v for k, v in block.items() if k != "digest"}
+    text = json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def check_compiled(ev: Evidence, subject: dict, job: dict) -> None:
+    """The model's compiled Spark SQL (D153) is there and matches its digest, so nobody changed what LUMEN runs."""
+    block = job.get("compiled")
+    criterion = "The job config carries the model's compiled Spark SQL and it matches its digest"
+    if not isinstance(block, dict):
+        ev.add(subject, "PRISM-MODEL-01", "compiled_sql", criterion, "failed", expected="a compiled block",
+               actual="missing", reason="This model job config has no compiled Spark SQL, which LUMEN needs to run "
+               "it. It was published by an older PRISM. Publish the model again from PRISM.")
+        return
+    actual = compiled_digest(block)
+    ok = actual == block.get("digest")
+    ev.add(subject, "PRISM-MODEL-01", "compiled_sql", criterion, "passed" if ok else "failed",
+           expected=block.get("digest"), actual=actual,
+           reason=None if ok else f"The compiled Spark SQL was changed after PRISM wrote it. {REPUBLISH}")
 
 
 def _member_drift(member: dict, ms: dict, path: Path, group) -> str:

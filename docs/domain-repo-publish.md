@@ -154,7 +154,7 @@ Every resource is tagged `prism:domain`, `prism:system`, `prism:object`, `prism:
 
 ### Lambda staging, Glue datalake (D97)
 
-The `lambda_glue_split` adapter is for files in landing, Qlik CDC first: a Lambda loads staging, and the datalake runs on the same Lambda for a small batch or on a Glue job for a heavy one. The default routing sends `cdc` objects to it once their job is on a LUMEN release that runs it (`ADAPTER_SINCE`, 0.3.0 as proposed; `runtime.adapter_since` overrides); until then they stay on `glue_spark` and the routing reason says why. A person can pick it at Publish for a file or CDC object.
+The `lambda_glue_split` adapter is for files in landing, Qlik CDC first: a Lambda loads staging, and the datalake runs on the same Lambda for a small batch or on a Glue job for a heavy one. The default routing sends `cdc` objects to it once their job is on a LUMEN release that runs it (`ADAPTER_SINCE`: LUMEN shipped it in 0.2.1; `runtime.adapter_since` overrides); until then they stay on `glue_spark` and the routing reason says why. A person can pick it at Publish for a file or CDC object.
 
 ```text
 Control-M (lumen-launch) invokes the Lambda (default, D113)   or   a new file starts it (file arrival, D113)
@@ -267,14 +267,31 @@ publish step, **Domain repository** panel), the same way as an object:
 - **Athena steps**: steps with `compute: athena` become an Athena phase before the Spark phase (`phases` in the job
   config, D103). The workgroup and scratch database parameters (`AthenaWorkGroup`, `ScratchDatabase`, `ScratchUri`)
   are named but not yet in the shared stack parameters; the preview says so.
-- **Job config**: the spec by path and digest, LUMEN release and runner, the target table and key, each input with
+- **Job config**: the spec by contract name (`prism-model-spec/v1`), path and digest, LUMEN release and runner, the target table and key, each input with
   the table LUMEN reads (`datalake.<table>` for objects, `<layer>.<model>` for models) and how (`current`, `history`,
   `changes`), the build mode and step types, the declared load (or `rebuild`), parameters, the capability ids the
   model needs (`requires`, for D90's gate), audit column names and resources.
+- **Compiled Spark SQL** (D153): PRISM compiles the model with the same code Verify runs and writes the result in
+  a `compiled` block, so LUMEN runs it and needs no SQL converter of its own:
+  - `sql`: the whole model as one Spark SQL query (steps as common table expressions, ending with the output
+    step). Parameters stay `:name`, for Spark's named arguments (`spark.sql(text, args=...)`).
+  - `inputs`: each input alias with its `filter` as a Spark SQL condition, or null.
+  - `rules`: each active business rule (`tests.business`, status `active`) by name, as a Spark SQL condition that
+    every output row must meet. Rules still to confirm stay in the spec and are not sent.
+  - `steps`: the step names in the order they run (empty for `sql` and `mapping` models).
+  - `dialect`: `spark`; `digest`: `sha256:` and the SHA-256 of the block's canonical JSON (keys sorted, no spaces,
+    UTF-8, `digest` left out). The pull request check `compiled_sql` (PRISM-MODEL-01) recomputes it.
+  - Steps marked `compute: athena` stay out of `sql`: the Spark query reads them by name, as the scratch tables the
+    Athena phase writes. A model whose SQL cannot be converted is refused at this step, with the reason.
+- **Parameters**: each declared parameter with a default becomes a `--param_<name>` default argument on the Glue
+  job, holding the default as text (`true`/`false` for booleans), so a scheduler can override it per run. A
+  parameter with no default gets no argument, and the preview says the scheduler must pass it. The built-ins
+  (`business_date`, `run_id`, `is_month_end`) are set by LUMEN; `--business_date` overrides `business_date`.
 - **LUMEN release**: the domain's default, or the model's own pin (**LUMEN release**, Change), kept in
-  `warehouse/_prism/lumen_pins/<domain>.json` under `models` and in `prism.lock` (D96). The preview warns until
-  `runtime.model_runner_since` in `config.yaml` names the first LUMEN release with the model runner.
-- **Checks**: `prism_check.py` checks a model's spec digest, LUMEN pin and template (not applicable on EMR
+  `warehouse/_prism/lumen_pins/<domain>.json` under `models` and in `prism.lock` (D96). LUMEN 0.3.0 is the first release
+  planned with the model runner (D153; `runtime.model_runner_since` in `config.yaml` overrides it), and the preview
+  warns when the job is pinned to an older release.
+- **Checks**: `prism_check.py` checks a model's spec digest, compiled SQL digest, LUMEN pin and template (not applicable on EMR
   Serverless). The preview lists input objects not yet published to the same repository.
 
 ## What PRISM expects from LUMEN
@@ -350,6 +367,7 @@ With `include_checks` on (the default, in either deploy mode), PRISM adds `.gith
 | `spec_digest` | `PRISM-BUNDLE-01` | The spec file exists, matches the job config's digest (nobody edited it outside PRISM) and names the same domain, object and version |
 | `lumen_pin` | `PRISM-BUNDLE-02` | The job config's LUMEN release is the one `prism.lock` gives it (its own pin under `jobs`, else the default), and its template deploys that release (D96) |
 | `template_matches_job` | `PRISM-BUNDLE-03` | The template exists and was rendered for this job config and spec digest |
+| `compiled_sql` | `PRISM-MODEL-01` | Model job configs only: the `compiled` block is there and matches its digest (D153); a model published by an older PRISM fails until it is published again |
 | `cfn_lint` | `PRISM-IAC-01` | cfn-lint reports no errors (warnings do not fail) |
 | `data_tests.<test>` | `PRISM-DATA-01` | LUMEN's `lumen.check`, at the pinned release, passes the spec's data tests on `prism/fixtures/<system>/<object>/` |
 
