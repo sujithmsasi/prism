@@ -1,6 +1,6 @@
 # PRISM repo map
 
-Checked against `feature/prism-demo` at `e3b290c` (2026-12-09). Refresh with the comprehend skill before each cycle.
+Checked against `feature/prism-demo` at `e3b290c` (2026-12-09); model stages added 2026-12-17 (D156). Refresh with the comprehend skill before each cycle.
 
 PRISM is a pipeline studio: people onboard source objects and design models from a React UI; one YAML spec per
 object drives landing -> staging -> datalake (SCD2), model specs build base and master, and PRISM publishes specs
@@ -53,7 +53,7 @@ Local state, all gitignored: `landing/`, `warehouse/` (Iceberg tables, SQLite ca
    on the system method (`system_methods`, `catalog.cdc_tool`); flow 2 applies inserts, updates and deletes.
 5. **Models** (D50 to D54, D94, D115). `ModelsPage.tsx`, `ModelDesigner.tsx` (Steps tab: `ModelSteps.tsx`) ->
    `model_spec`, `modelling` (preview and run on DuckDB, or Spark; declared load with record hash and audit
-   before publish), `model_steps` (compiles typed steps to one WITH query, binds `:name` parameters),
+   before publish), `model_steps` (compiles typed steps to one WITH query, binds `:name` parameters, cuts stages at kept steps, D156),
    `model_agent` with `model_skills/`; `sample_data` seeds rows when an input has none. Import existing job:
    `ImportJobPage.tsx` (`ImportSources.tsx`) -> `import_sources` reads the script from an AWS Glue job or a
    linked domain repository (D118), `legacy_import` drafts a multi-step model from a PySpark or SQL script.
@@ -113,7 +113,7 @@ Core (`prism/core/`):
   rest, key outside the repo, D111), `web_bundle` (serve warns when web/dist is older than web/src, D139).
 
 Engines (`prism/engine/`): `base` (interface), `local_iceberg` (PyIceberg + SQLite catalog, default),
-`spark_iceberg` (PySpark 4.1 MERGE INTO, run control tables).
+`spark_iceberg` (PySpark 4.1 MERGE INTO, run control tables, model stages with cache/persist/work tables).
 
 Connectors (`prism/connectors/`): `file_csv/connector`; `jdbc/drivers`, `jdbc/vendors` (SQL Server, Oracle,
 PostgreSQL, MySQL, Teradata, SQLite), `jdbc/extract`; `salesforce/auth` (OAuth flows, connection JSON),
