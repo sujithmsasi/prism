@@ -1357,7 +1357,7 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
 
     @app.put("/api/domains/{domain}/models/{model}")
     def model_save(domain: str, model: str, req: ModelBody) -> dict[str, Any]:
-        return model_call(modelling.save_model, settings, domain, {**req.spec, "model": model})
+        return model_call(modelling.save_model_from_client, settings, domain, {**req.spec, "model": model})
 
     @app.post("/api/domains/{domain}/models/{model}/publish")
     def model_publish(domain: str, model: str) -> dict[str, Any]:

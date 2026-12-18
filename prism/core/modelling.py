@@ -273,6 +273,39 @@ def validation_errors(exc: ValidationError) -> list[dict[str, str]]:
             for e in exc.errors()]
 
 
+EXAMPLE_MARKS = ("written_by", "read_by")
+
+
+def _example_rows(ex: dict[str, Any]) -> str:
+    return json.dumps({k: ex.get(k) for k in ("inputs", "expect", "match")}, sort_keys=True, default=str)
+
+
+def save_model_from_client(settings: Settings, domain: str, data: dict[str, Any]) -> dict[str, Any]:
+    """A save from the Models page or any other client (D162). Who wrote and who read a worked example is set only
+    by core: an example with the same name and rows as in the stored model keeps its marks, any other example
+    loses them (it then counts as not recorded until a person reads it on a request)."""
+    stored: dict[str, dict[str, Any]] = {}
+    try:
+        spec, _ = load_model(settings, domain, str(data.get("model") or ""))
+        stored = {e.name: e.model_dump(exclude_none=True) for e in spec.tests.examples}
+    except Exception:  # noqa: BLE001 - a new model (or a copy) has nothing stored to keep
+        pass
+    tests = dict(data.get("tests") or {})
+    examples = []
+    for ex in tests.get("examples") or []:
+        if not isinstance(ex, dict):
+            examples.append(ex)
+            continue
+        clean = {k: v for k, v in ex.items() if k not in EXAMPLE_MARKS}
+        before = stored.get(str(ex.get("name")))
+        if before and _example_rows(before) == _example_rows(clean):
+            clean.update({k: before[k] for k in EXAMPLE_MARKS if before.get(k)})
+        examples.append(clean)
+    if examples:
+        data = {**data, "tests": {**tests, "examples": examples}}
+    return save_model(settings, domain, data)
+
+
 def save_model(settings: Settings, domain: str, data: dict[str, Any]) -> dict[str, Any]:
     """Validate and save as the draft, with its target columns worked out from the build.
 

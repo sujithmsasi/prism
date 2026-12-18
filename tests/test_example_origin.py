@@ -124,3 +124,44 @@ def test_the_api_route_reads_an_example(settings, monkeypatch):  # A10
     assert not _line(res.json(), line).get("agent_only")
     again = client.post(f"/api/domains/{D}/requests/{req['id']}/examples/refund_is_negative/read")
     assert again.status_code == 409
+
+
+def test_a_client_save_cannot_set_who_wrote_or_read_an_example(settings, monkeypatch):  # A12
+    from fastapi.testclient import TestClient
+    from prism.api.app import create_app
+    _agent_writes(settings, monkeypatch, _to_verify_on_card_transaction(settings))
+    client = TestClient(create_app(settings))
+    spec = client.get(f"/api/domains/{D}/models/card_transaction").json()["spec"]
+    forged = json.loads(json.dumps(spec))
+    forged["tests"]["examples"][0].update(written_by="person", read_by="someone")
+    assert client.put(f"/api/domains/{D}/models/card_transaction", json={"spec": forged}).status_code == 200
+    ex = modelling.load_model(settings, D, "card_transaction")[0].tests.examples[0]
+    assert (ex.written_by, ex.read_by) == ("agent", None)  # same rows: the stored marks stay, the forged ones go
+
+
+def test_changed_or_copied_examples_lose_their_marks(settings, monkeypatch):  # A12
+    req, _ = _agent_writes(settings, monkeypatch, _to_verify_on_card_transaction(settings))
+    cr.read_example(settings, D, req["id"], "refund_is_negative", "steward")
+    data = modelling.load_model(settings, D, "card_transaction")[0].model_dump(exclude_none=True)
+    modelling.save_model_from_client(settings, D, data)  # unchanged: the reader stays
+    assert modelling.load_model(settings, D, "card_transaction")[0].tests.examples[0].read_by == "steward"
+    data["tests"]["examples"][0]["expect"] = [{"transaction_id": 1, "signed_amount": "25.50"}]
+    modelling.save_model_from_client(settings, D, data)  # changed rows: nobody has read these
+    ex = modelling.load_model(settings, D, "card_transaction")[0].tests.examples[0]
+    assert (ex.written_by, ex.read_by) == (None, None)
+    copy = modelling.load_model(settings, D, "card_transaction")[0].model_dump(exclude_none=True)
+    copy["tests"]["examples"][0].update(written_by="agent", read_by="steward")
+    modelling.save_model_from_client(settings, D, {**copy, "model": "card_transaction_copy"})
+    ex = modelling.load_model(settings, D, "card_transaction_copy")[0].tests.examples[0]
+    assert (ex.written_by, ex.read_by) == (None, None)
+
+
+def test_the_marks_survive_the_model_yaml(settings, monkeypatch):  # A1
+    _agent_writes(settings, monkeypatch, _to_verify_on_card_transaction(settings))
+    spec = modelling.load_model(settings, D, "card_transaction")[0]
+    text = modelling.dump_model(spec)
+    assert "written_by: agent" in text
+    import yaml
+    from prism.core.model_spec import ModelSpec
+    again = ModelSpec.model_validate(yaml.safe_load(text))
+    assert again.tests.examples[0].written_by == "agent"

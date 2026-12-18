@@ -13,6 +13,8 @@
   `test_record` lists those lines; `tests_for_build` carries both fields.
 - `change_requests.read_example` + `POST /api/domains/{d}/requests/{id}/examples/{name}/read` (Verify only): sets
   `read_by` to the signed-in person, records `read_example` on the timeline, runs Verify again.
+- `modelling.save_model_from_client` (the `PUT .../models/{model}` route): keeps an example's marks only when its
+  name and rows match the stored model; drops them otherwise.
 - `RequestPage`: agent-only lines stay in the open list with their rows and an I read it button; the next step
   asks to read them; the tests table says who wrote each example.
 
@@ -29,6 +31,7 @@
 | A8 | test | the build's tests list | example rows | carry `written_by` and `read_by` |
 | A9 | test | a person's example; one not recorded | Verify | no mark; marked |
 | A10 | test | the API | read twice | 200, then 409 |
+| A12 | test | a Models page or API save | it sends forged, changed or copied marks | same rows keep the stored marks; others lose them |
 | A11 | test (web) | Verify with an agent-only line | render, press I read it | next step asks to read; rows show; the read call is made |
 
 ## Tests to write first
