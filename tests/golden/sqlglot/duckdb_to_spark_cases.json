@@ -1,0 +1,12 @@
+{
+  "anti_join": "SELECT\n  p.*\nFROM payouts AS p\nANTI JOIN settled AS s\n  ON p.batch_id = s.batch_id",
+  "casts_and_decimals": "SELECT\n  CAST(amount AS DECIMAL(18, 2)) AS amount,\n  CAST(created_at AS DATE) AS created_date,\n  TRY_CAST(fee AS DECIMAL(18, 2)) AS fee\nFROM txn",
+  "conditional_aggregates": "SELECT\n  merchant_account,\n  COUNT(*) AS transactions,\n  COUNT(*) FILTER(WHERE\n    status = 'open') AS open_transactions,\n  SUM(CASE WHEN type = 'refund' THEN -amount ELSE amount END) AS signed_amount\nFROM txn\nGROUP BY\n  merchant_account\nHAVING\n  COUNT(*) > 0",
+  "current_scd2_rows": "SELECT\n  *\nFROM merchant\nWHERE\n  latest_row_indicator = 'Y'",
+  "date_functions": "SELECT\n  DATE_TRUNC('MONTH', booking_date) AS month_start,\n  booking_date + INTERVAL '1' DAY AS next_day,\n  DATEDIFF(DAY, created_at, settled_at) AS days_to_settle\nFROM txn",
+  "full_join_nullable_key": "SELECT\n  COALESCE(a.id, b.id) AS id,\n  a.amount AS a_amount,\n  b.amount AS b_amount\nFROM a\nFULL OUTER JOIN b\n  ON a.id = b.id",
+  "latest_row_with_qualify": "SELECT\n  *\nFROM (\n  SELECT\n    *,\n    ROW_NUMBER() OVER (PARTITION BY psp_reference ORDER BY record_effective_date DESC) AS _w\n  FROM txn\n) AS _t\nWHERE\n  _w = 1",
+  "left_join_coalesce": "SELECT\n  p.psp_reference,\n  COALESCE(b.bank_country, 'unknown') AS bank_country\nFROM payouts AS p\nLEFT JOIN banks AS b\n  ON p.bank_id = b.bank_id",
+  "named_parameter": "SELECT\n  *\nFROM txn\nWHERE\n  etl_business_date = :business_date AND status = :open_status",
+  "string_functions": "SELECT\n  merchant_account || '-' || store AS merchant_store,\n  UPPER(TRIM(currency)) AS currency,\n  LOCATE('refund', description) > 0 AS is_refund\nFROM txn"
+}

@@ -1,0 +1,1 @@
+"SELECT\n  txn.transaction_id,\n  txn.transaction_ts,\n  txn.merchant_account,\n  txn.psp_reference,\n  txn.transaction_type,\n  txn.currency_code,\n  CASE WHEN txn.transaction_type = 'refund' THEN -txn.amount ELSE txn.amount END AS signed_amount,\n  txn.status,\n  pan.pan_token,\n  pan.card_scheme,\n  pan.issuer_country\nFROM txn\nLEFT JOIN pan\n  ON pan.pan_id = txn.pan_id"

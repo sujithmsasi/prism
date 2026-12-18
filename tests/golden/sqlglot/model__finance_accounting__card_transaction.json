@@ -1,0 +1,32 @@
+{
+  "dialect": "spark",
+  "digest": "sha256:8a23ebbf4a4a9c3452e22ce30098b6459636c8fabade60d71dd3c9064d3c2c58",
+  "inputs": [
+    {
+      "alias": "txn",
+      "filter": null,
+      "filter_params": []
+    },
+    {
+      "alias": "pan",
+      "filter": null,
+      "filter_params": []
+    }
+  ],
+  "params": {},
+  "rules": [],
+  "sql": "SELECT\n  txn.transaction_id,\n  txn.transaction_ts,\n  txn.merchant_account,\n  txn.psp_reference,\n  txn.transaction_type,\n  txn.currency_code,\n  CASE WHEN txn.transaction_type = 'refund' THEN -txn.amount ELSE txn.amount END AS signed_amount,\n  txn.status,\n  pan.pan_token,\n  pan.card_scheme,\n  pan.issuer_country\nFROM txn\nLEFT JOIN pan\n  ON pan.pan_id = txn.pan_id",
+  "sql_params": [],
+  "stages": [
+    {
+      "keep": "none",
+      "name": "card_transaction",
+      "release": [],
+      "sql": "SELECT\n  txn.transaction_id,\n  txn.transaction_ts,\n  txn.merchant_account,\n  txn.psp_reference,\n  txn.transaction_type,\n  txn.currency_code,\n  CASE WHEN txn.transaction_type = 'refund' THEN -txn.amount ELSE txn.amount END AS signed_amount,\n  txn.status,\n  pan.pan_token,\n  pan.card_scheme,\n  pan.issuer_country\nFROM txn\nLEFT JOIN pan\n  ON pan.pan_id = txn.pan_id",
+      "sql_params": [],
+      "steps": [],
+      "storage": null
+    }
+  ],
+  "steps": []
+}

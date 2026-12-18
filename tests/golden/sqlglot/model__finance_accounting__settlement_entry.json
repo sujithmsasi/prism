@@ -1,0 +1,32 @@
+{
+  "dialect": "spark",
+  "digest": "sha256:797eebf739270e007e35b960931222b439f1dc5eab1fabcd1625d64b011a9110",
+  "inputs": [
+    {
+      "alias": "sd",
+      "filter": null,
+      "filter_params": []
+    },
+    {
+      "alias": "txn",
+      "filter": null,
+      "filter_params": []
+    }
+  ],
+  "params": {},
+  "rules": [],
+  "sql": "SELECT\n  sd.merchant_account AS merchant_account,\n  sd.batch_number AS batch_number,\n  sd.journal_type AS journal_type,\n  sd.psp_reference AS psp_reference,\n  sd.modification_reference AS modification_reference,\n  sd.payment_method AS payment_method,\n  sd.creation_ts AS creation_ts,\n  sd.gross_currency AS gross_currency,\n  txn.status AS transaction_status,\n  COALESCE(sd.gross_credit, 0) - COALESCE(sd.gross_debit, 0) AS gross_amount,\n  sd.net_currency AS net_currency,\n  COALESCE(sd.net_credit, 0) - COALESCE(sd.net_debit, 0) AS net_amount,\n  COALESCE(sd.commission, 0) + COALESCE(sd.markup, 0) + COALESCE(sd.scheme_fees, 0) + COALESCE(sd.interchange, 0) AS total_fees\nFROM sd\nLEFT JOIN txn\n  ON sd.psp_reference = txn.psp_reference",
+  "sql_params": [],
+  "stages": [
+    {
+      "keep": "none",
+      "name": "settlement_entry",
+      "release": [],
+      "sql": "SELECT\n  sd.merchant_account AS merchant_account,\n  sd.batch_number AS batch_number,\n  sd.journal_type AS journal_type,\n  sd.psp_reference AS psp_reference,\n  sd.modification_reference AS modification_reference,\n  sd.payment_method AS payment_method,\n  sd.creation_ts AS creation_ts,\n  sd.gross_currency AS gross_currency,\n  txn.status AS transaction_status,\n  COALESCE(sd.gross_credit, 0) - COALESCE(sd.gross_debit, 0) AS gross_amount,\n  sd.net_currency AS net_currency,\n  COALESCE(sd.net_credit, 0) - COALESCE(sd.net_debit, 0) AS net_amount,\n  COALESCE(sd.commission, 0) + COALESCE(sd.markup, 0) + COALESCE(sd.scheme_fees, 0) + COALESCE(sd.interchange, 0) AS total_fees\nFROM sd\nLEFT JOIN txn\n  ON sd.psp_reference = txn.psp_reference",
+      "sql_params": [],
+      "steps": [],
+      "storage": null
+    }
+  ],
+  "steps": []
+}
