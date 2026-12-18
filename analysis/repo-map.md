@@ -1,6 +1,6 @@
 # PRISM repo map
 
-Checked against `feature/prism-demo` at `e3b290c` (2026-12-09); model stages added 2026-12-17 (D156); side menu 2026-12-17 (D157). Refresh with the comprehend skill before each cycle.
+Checked against `feature/prism-demo` at `e3b290c` (2026-12-09); model stages added 2026-12-17 (D156); side menu 2026-12-17 (D157); sticky action bar 2026-12-18 (D159). Refresh with the comprehend skill before each cycle.
 
 PRISM is a pipeline studio: people onboard source objects and design models from a React UI; one YAML spec per
 object drives landing -> staging -> datalake (SCD2), model specs build base and master, and PRISM publishes specs
@@ -35,7 +35,8 @@ Local state, all gitignored: `landing/`, `warehouse/` (Iceberg tables, SQLite ca
 1. **Onboard an object** (D28, D29, D53, D71). `OnboardWizard.tsx` -> source type first (`source_types`) ->
    sample upload and profile (`onboard`) -> rule draft, optionally improved by AI (`ai_draft`, `llm`) -> draft in
    the local store (`lifecycle`) -> spec editor (`SpecEditor.tsx`) -> approve and publish (`catalog`,
-   `lifecycle`). Ends at the datalake; `base.enabled` is false for new objects.
+   `lifecycle`). Ends at the datalake; `base.enabled` is false for new objects. The draft buttons and the
+   editor's Save, Approve and Publish sit in `ActionBar`, stuck to the bottom of the window (D159).
 2. **Run a file** (D19, D21, D56, D58). Run now -> `catalog.run_object` -> `file_csv.connector.land_file` ->
    `pipeline.run_file`: header compare (schema event and stop), `staging` types rows and computes the null-safe
    key, `checks` and `rules` run, the engine merges the datalake as SCD2, optional base, reconciliation ->
