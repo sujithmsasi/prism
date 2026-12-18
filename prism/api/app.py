@@ -44,7 +44,7 @@ from prism.core import (
     system_renames,
     workflows,
 )
-from prism.core import change_requests, people, request_agent, sensitive_data, work_items
+from prism.core import change_requests, object_card, people, request_agent, sensitive_data, work_items
 from prism.core import query as query_ops
 from prism.core import system_methods
 from prism.core import domains as domain_ops
@@ -1290,6 +1290,11 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
     @app.get("/api/domains/{domain}/model-inputs")
     def model_inputs(domain: str) -> dict[str, Any]:
         return model_call(modelling.input_catalog, settings, domain)
+
+    @app.get("/api/domains/{domain}/catalog-card/{ref}")
+    def catalog_card(domain: str, ref: str, column: str | None = None) -> dict[str, Any]:
+        """A table or column named in a request flag or file, for the reviewer to check (D160)."""
+        return model_call(object_card.card, settings, domain, ref, column)
 
     @app.post("/api/domains/{domain}/models/suggest")
     def model_suggest(domain: str, req: ModelInputs) -> dict[str, Any]:

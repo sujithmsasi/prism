@@ -1228,6 +1228,24 @@ export interface ModelDetail {
   build_error: string | null;
 }
 
+/** What a reviewer sees when they click a catalog name in a request (D160). */
+export interface CatalogCard {
+  ref: string;
+  found: boolean;
+  closest?: string[];
+  kind?: "object" | "model";
+  system?: string;
+  connector?: string;
+  description?: string;
+  key?: string[];
+  data?: string;
+  table?: string;
+  columns?: { name: string; type: string; description?: string | null }[];
+  column?: { name: string; found: boolean; closest: string[] };
+  loads?: { engine: string; status: string; time: string | null; file: string | null; rows: Record<string, number> }[];
+  sample?: { engine: string; layer: string; columns: string[]; rows: Record<string, unknown>[]; total: number; masked: string[] } | null;
+}
+
 export interface PickableInput {
   ref: string;
   kind: "object" | "model";
@@ -1766,6 +1784,11 @@ export const api = {
   models: (domain: string) => request<ModelListItem[]>(`/api/domains/${domain}/models`),
   modelInputs: (domain: string) =>
     request<{ objects: PickableInput[]; models: PickableInput[] }>(`/api/domains/${domain}/model-inputs`),
+  /** A table or column named in a request, for the reviewer to check (D160). */
+  catalogCard: (domain: string, ref: string, column?: string | null) =>
+    request<CatalogCard>(
+      `/api/domains/${domain}/catalog-card/${encodeURIComponent(ref)}${column ? `?column=${encodeURIComponent(column)}` : ""}`,
+    ),
   modelSkills: () => request<ModelSkill[]>("/api/model-skills"),
   model: (domain: string, model: string) => request<ModelDetail>(`/api/domains/${domain}/models/${model}`),
   saveModel: (domain: string, model: string, spec: ModelSpec) =>

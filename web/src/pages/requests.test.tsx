@@ -1018,3 +1018,60 @@ describe("Settings > Jira and Confluence", () => {
     expect(await screen.findByText("This build of PRISM has no MCP client yet.")).toBeTruthy();
   });
 });
+
+describe("checking a table or column named in a request (D160)", () => {
+  const inputs = {
+    objects: [
+      { ref: "adyen_received_payments", kind: "object", system: "adyen", connector: "file_csv", key: ["psp_reference"], data: "datalake",
+        columns: [{ name: "psp_reference", type: "string" }, { name: "payment_amount", type: "decimal(18,2)" }] },
+    ],
+    models: [],
+  };
+  const flag = { id: "F6", kind: "agent_concern", stage: "spec" as const, severity: "medium" as const,
+    text: "This spec takes `received_amount` from `payment_amount`, because the catalog has no `amount` column in `adyen_received_payments`.",
+    resolved_by: null, resolution: null, resolved_time: null };
+
+  it("makes catalog names in a flag clickable and shows the columns, where rows are and masked sample rows", async () => {
+    const fetchMock = mockFetch({
+      "GET /api/domains/fin/requests/REQ-1": req({ stage: "spec", inputs: ["adyen_received_payments"], flags: [flag],
+        current: { intent: "# Intent: x", spec: "# Spec: x\n\nReads `adyen_received_payments` and `payment_amount`." },
+        files: { intent: [], spec: [{ version: 1, author: "agent", actor_kind: "agent", time: "x", note: "", drafter: "ai" }] } }),
+      "GET /api/domains/fin/model-inputs": inputs,
+      "GET /api/domains/fin/catalog-card/adyen_received_payments?column=amount": {
+        ref: "adyen_received_payments", found: true, kind: "object", system: "adyen", connector: "file_csv", key: ["psp_reference"],
+        data: "datalake", columns: inputs.objects[0].columns, column: { name: "amount", found: false, closest: ["payment_amount"] },
+        loads: [{ engine: "spark", status: "succeeded", time: "2026-12-18T02:51:09+00:00", file: "received.csv", rows: {} }],
+        sample: { engine: "spark", layer: "datalake", columns: ["psp_reference", "shopper_email"], total: 40,
+          rows: [{ psp_reference: "PSP1", shopper_email: "x•••@•••.com" }], masked: ["shopper_email"] },
+      },
+    });
+    wrap(<RequestPage domain="fin" id="REQ-1" />);
+    const flagBox = await screen.findByLabelText("Flag F6");
+    await waitFor(() => expect(flagBox.querySelector('button[aria-label="Check adyen_received_payments"]')).toBeTruthy());
+    // `received_amount` is a new output column, not in the catalog: it stays plain text.
+    expect(flagBox.querySelector('button[aria-label="Check received_amount"]')).toBeNull();
+    expect(screen.getAllByRole("button", { name: "Check payment_amount" }).length).toBe(2); // the flag and spec.md
+    fireEvent.click(flagBox.querySelector('button[aria-label="Check amount"]')!);
+    const panel = await screen.findByRole("dialog", { name: "Check adyen_received_payments" });
+    expect((await screen.findByLabelText("Column check")).textContent).toContain("has no column amount");
+    expect(screen.getByLabelText("Column check").textContent).toContain("payment_amount");
+    expect(panel.textContent).toContain("Spark engine");
+    expect(panel.textContent).toContain("Masked: shopper_email.");
+    expect(screen.getByRole("link", { name: /Open in query/ }).getAttribute("href")).toBe("#/query/fin?object=adyen_received_payments&layer=datalake");
+    expect(fetchMock.mock.calls.some(([u]) => String(u).includes("catalog-card/adyen_received_payments?column=amount"))).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    expect(screen.queryByRole("dialog", { name: "Check adyen_received_payments" })).toBeNull();
+  });
+
+  it("says when a name is not in the catalog and offers the closest names", async () => {
+    mockFetch({
+      "GET /api/domains/fin/requests/REQ-1": req({ stage: "spec", flags: [{ ...flag, text: "Uses `adyen_received_payments`." }] }),
+      "GET /api/domains/fin/model-inputs": inputs,
+      "GET /api/domains/fin/catalog-card/adyen_received_payments": { ref: "adyen_received_payments", found: false, closest: ["adyen_received_payments_report"] },
+    });
+    wrap(<RequestPage domain="fin" id="REQ-1" />);
+    fireEvent.click(await screen.findByRole("button", { name: "Check adyen_received_payments" }));
+    expect(await screen.findByText(/is not in this domain's catalog/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "adyen_received_payments_report" })).toBeTruthy();
+  });
+});
