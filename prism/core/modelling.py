@@ -1295,7 +1295,8 @@ def run_example(settings: Settings, spec: ModelSpec, example: Any) -> dict[str, 
     input row leaves out are empty; a column the input does not have is an error that names it."""
     duckdb = _duckdb()
     base = {"name": example.name, "kind": "example", "covers": list(example.covers), "failed_rows": 0,
-            "description": example.description}
+            "description": example.description, "written_by": getattr(example, "written_by", None),
+            "read_by": getattr(example, "read_by", None)}
     unknown_aliases = sorted(set(example.inputs) - {i.alias for i in spec.inputs})
     if unknown_aliases:
         return {**base, "status": "error", "samples": [], "example_broken": True,

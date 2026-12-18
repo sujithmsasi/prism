@@ -1527,6 +1527,10 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
     def request_examples(domain: str, req_id: str) -> dict[str, Any]:
         return request_call(change_requests.write_examples, settings, domain, req_id, actor=actor())
 
+    @app.post("/api/domains/{domain}/requests/{req_id}/examples/{example}/read")
+    def request_read_example(domain: str, req_id: str, example: str) -> dict[str, Any]:
+        return request_call(change_requests.read_example, settings, domain, req_id, example, actor=actor())
+
     @app.post("/api/domains/{domain}/requests/{req_id}/report")
     def request_report(domain: str, req_id: str) -> dict[str, Any]:
         return request_call(change_requests.refresh_report, settings, domain, req_id, actor=actor())

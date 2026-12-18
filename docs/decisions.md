@@ -1029,6 +1029,15 @@ Revisit if: other long pages (model editor, run group editor, the other onboardi
 Why: the request kept the picture it had when the intent was first drafted. A data steward's corrected title and table name never reached the request, so the spec went back to the agent's title and the design agent flagged the difference; inputs onboarded after the intent were still reported as missing, and an input that was later replaced stayed on the request until the build found no loaded inputs. Reviewers also had no way to see the columns or rows behind a name in a flag without leaving the request.
 Revisit if: requests get structured fields for the title, model name and inputs that people edit directly (the intent text would then stop being parsed), or the catalog sends change events that requests can follow without a turn.
 
+## D162. Each worked example records who wrote it, and Verify marks lines only the agent's own examples check
+- `tests.examples[]` gains `written_by` (`agent`, `person`, or blank for examples written before this) and `read_by` (the person who read an agent's example and agreed its rows).
+- Only core sets them: `draft_examples` drops whatever the agent sends for either field and writes `written_by: agent`; I read it on the request page (`POST .../examples/{name}/read`, Verify only) sets `read_by` to the signed-in person and adds `read_example` to the timeline.
+- Verify: a passing line whose result rests on examples that are all the agent's (or not recorded) and unread gets `agent_only`, a plain note and the example rows, and stays in the open list; the next step asks a person to read them. The test record lists those lines. The tests table says who wrote each example.
+- It does not block Send to review. The published model spec carries both fields, so IRIS can refuse a release whose changed model is checked only by agent-written examples.
+- Code: `prism/core/model_spec` (`ModelExample.written_by`, `read_by`, `independent`), `prism/core/request_delivery` (`_example_evidence`, `_agent_only`, `AGENT_ONLY_NOTE`), `prism/core/change_requests.read_example`, `web/src/pages/RequestPage.tsx` (`AgentExamples`).
+Why: an agent that drafts a model and writes the examples that check it can carry one misreading of the spec into both, so the examples pass on a wrong model. A benchmark of agent-built repositories (Spec2Repo, 2026) found tests passing on most capabilities while few problems were fully solved, for this reason. Evidence is only independent when a person wrote or read it, and nothing recorded which it was.
+Revisit if: examples can come from another source than the agent or a person (for example rows taken from an accepted spec), or IRIS asks for the gate to run in PRISM before Send to review.
+
 ## Open
 - Where Spark runs: locally in-process (D64); Glue or EMR Serverless for AWS (D47). CLAUDE.md's engine line still names SDP; D63 and D64 chose our own runner on MERGE
 - LLM provider: config chooses (D29); `anthropic` with an API key, `bedrock` where only Bedrock is reachable

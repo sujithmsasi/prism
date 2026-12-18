@@ -40,6 +40,6 @@
 
 ## Risks and rollback
 - Examples written before this change show "writer not recorded" and count as the agent's until read.
-- Rollback: revert the D162 commits; the two optional fields are ignored by older code reading new specs? No:
-  `ModelExample` forbids unknown fields, so a spec saved with them needs this code. Remove the fields with a
-  model save after the revert.
+- The published model YAML now carries the two fields under `tests.examples`; a reader that forbids unknown
+  fields (older PRISM, or LUMEN if it parses examples) must accept them.
+- Rollback: revert the D162 commits, then save each model that has the fields once, so older code can read it.

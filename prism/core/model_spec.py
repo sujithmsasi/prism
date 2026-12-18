@@ -379,6 +379,14 @@ class ModelExample(_Model):
     inputs: dict[str, list[dict[str, Any]]] = Field(default_factory=dict, description="Input alias -> rows")
     expect: list[dict[str, Any]] = Field(min_length=1, description="Output rows; only the columns given are compared")
     match: Literal["contains", "exact"] = Field("contains", description="exact: the output has these rows only")
+    written_by: Literal["agent", "person"] | None = Field(
+        None, description="Who wrote the rows (D162): agent (PRISM's test agent) or person. Blank: not recorded")
+    read_by: str | None = Field(
+        None, description="The person who read an agent's example and agreed its expected rows are right (D162)")
+
+    def independent(self) -> bool:
+        """Evidence from someone other than the agent that built the model: a person wrote it, or read it (D162)."""
+        return self.written_by == "person" or bool(self.read_by)
 
     @field_validator("name")
     @classmethod
