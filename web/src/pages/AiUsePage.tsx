@@ -2,7 +2,7 @@
 // cost, how much came from the cache, how long it took, and what became of the answer. No prompt or reply text is
 // kept, so nothing here shows data.
 import { useQuery } from "@tanstack/react-query";
-import { Bot, Coins, DatabaseZap, ShieldCheck, Timer } from "lucide-react";
+import { Bot, Coins, DatabaseZap, Gauge, ShieldCheck, Timer } from "lucide-react";
 import { api, type AiCall, type AiTotals } from "@/api";
 import { Callout, ErrorState, PageHeader, PageSkeleton, StatCard } from "@/components/page";
 import { Badge } from "@/components/ui/badge";
@@ -40,6 +40,22 @@ export function featureLabel(feature: string | undefined | null): string {
 export function tokens(n: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
   return n.toLocaleString("en-IN");
+}
+
+/** What the Bedrock limit tile says (D163). On the invoke endpoint each output token counts several times; on the
+ * mantle endpoint input and output have their own limits. */
+export function limitLine(t: AiTotals): { value: string; hint: string } {
+  const hold = t.reserved_max ? ` The largest hold when a call started was ${tokens(t.reserved_max)} tokens.` : "";
+  if (t.quota_tokens !== null && t.quota_tokens !== undefined) {
+    const unknown = t.quota_unknown ?? 0;
+    return {
+      value: tokens(t.quota_tokens),
+      hint:
+        `Counted against your Bedrock tokens-per-minute limit. Each token the AI writes counts several times (10 times for current Claude models).${hold}` +
+        (unknown > 0 ? ` ${unknown === 1 ? "1 call is" : `${unknown} calls are`} left out, because the rate for its model is not known. Set it under llm.burndown.` : ""),
+    };
+  }
+  return { value: "Separate limits", hint: `This Bedrock endpoint has one limit for input and one for output, so nothing counts more than once.${hold}` };
 }
 
 /** Estimated cost in US dollars; "no price" when the model's price is not known. */
@@ -162,7 +178,13 @@ export function AiUsePage({ feature, request }: { feature: string | null; reques
         />
         <StatCard label="Cost estimate" icon={<Coins />} value={cost(t.cost_usd, t.cost_complete)} hint="At list prices, in US dollars" />
         <StatCard label="Time taken" icon={<Timer />} value={seconds(t.latency_ms)} hint={`${t.used} used, ${t.retried} asked again, ${t.dropped} not used`} />
+        {(t.bedrock_calls ?? 0) > 0 && <StatCard label="Bedrock limit used" icon={<Gauge />} {...limitLine(t)} />}
       </div>
+      {(t.cut_short ?? 0) > 0 && (
+        <Callout tone="warn" title={`${t.cut_short} ${t.cut_short === 1 ? "answer was" : "answers were"} cut short`}>
+          The answer was longer than that part of PRISM allows, so PRISM did not use it. Raise the part&apos;s number under llm.output_limits in config.yaml, then try again.
+        </Callout>
+      )}
       {t.calls === 0 ? (
         <Callout tone="info" title="No AI calls yet">
           Calls appear here once an agent drafts something, for example a request or a model.
@@ -219,6 +241,8 @@ export function AiUsePage({ feature, request }: { feature: string | null; reques
                     <TableHead className="text-right">Tokens in</TableHead>
                     <TableHead className="text-right">From cache</TableHead>
                     <TableHead className="text-right">Tokens out</TableHead>
+                    <TableHead className="text-right" title="Most tokens the AI may write in this call">Limit</TableHead>
+                    {(t.bedrock_calls ?? 0) > 0 && <TableHead className="text-right" title="Tokens counted against your Bedrock limit">Bedrock limit used</TableHead>}
                     <TableHead className="text-right">Cost</TableHead>
                     <TableHead className="text-right">Time</TableHead>
                     <TableHead title="What PRISM masked before the AI saw it">Sensitive data</TableHead>
@@ -246,7 +270,19 @@ export function AiUsePage({ feature, request }: { feature: string | null; reques
                       <TableCell className="whitespace-nowrap font-mono text-xs">{c.model}</TableCell>
                       <TableCell className="text-right tabular-nums">{tokens(c.input_tokens + c.cache_write_tokens)}</TableCell>
                       <TableCell className="text-right tabular-nums">{tokens(c.cache_read_tokens)}</TableCell>
-                      <TableCell className="text-right tabular-nums">{tokens(c.output_tokens)}</TableCell>
+                      <TableCell className="text-right tabular-nums">
+                        {tokens(c.output_tokens)}
+                        {c.stop_reason === "max_tokens" && <Badge tone="warn" className="ml-1">cut short</Badge>}
+                      </TableCell>
+                      <TableCell className="text-right tabular-nums">{c.max_tokens ? tokens(c.max_tokens) : "-"}</TableCell>
+                      {(t.bedrock_calls ?? 0) > 0 && (
+                        <TableCell
+                          className="text-right tabular-nums"
+                          title={c.burndown ? `Each output token counted ${c.burndown} times` : c.endpoint === "mantle" ? "Separate input and output limits" : undefined}
+                        >
+                          {c.quota_tokens !== null && c.quota_tokens !== undefined ? tokens(c.quota_tokens) : "-"}
+                        </TableCell>
+                      )}
                       <TableCell className="text-right tabular-nums">{c.status === "ok" ? cost(c.cost_usd) : "-"}</TableCell>
                       <TableCell className="whitespace-nowrap text-right tabular-nums">{seconds(c.latency_ms)}</TableCell>
                       <TableCell>

@@ -57,6 +57,42 @@ PRICES: dict[str, dict[str, float]] = {
 }
 CACHE_WRITE_FACTOR = 1.25
 
+# Bedrock's output token burndown on the bedrock-runtime (invoke) endpoint (D163): one output token uses this many
+# tokens of the tokens-per-minute and tokens-per-day limits. From each model's Bedrock model card, Quotas and
+# Limits; llm.burndown in config.yaml wins. The mantle endpoint has separate input and output limits, so no
+# burndown applies there. Billing is not affected: only real tokens are billed.
+BURNDOWN: dict[str, float] = {"claude-opus-5-5": 10, "claude-sonnet-5-5": 10, "claude-haiku-5-5": 10,
+                              "claude-fable-5-2": 10, "claude-sonnet-4": 5}
+
+
+def burndown_of(model_id: str, rates: dict[str, Any] | None = None) -> float | None:
+    """The output burndown rate for a model on Bedrock's invoke endpoint, or None when it is not known."""
+    key = model_key(model_id)
+    for table in (rates or {}, BURNDOWN):
+        for name in (model_id, key):
+            value = table.get(name) if isinstance(table, dict) else None
+            try:
+                if value is not None and float(value) > 0:
+                    return float(value)
+            except (TypeError, ValueError):
+                continue
+    return None
+
+
+def quota_use(provider: str, endpoint: str | None, model: str, usage: dict[str, int], max_tokens: int | None,
+              rates: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Bedrock limit use of one call (D163). On the invoke endpoint a call holds input + cache writes + max_tokens
+    when it starts and, when it ends, uses input + cache writes + output x burndown; cache reads do not count."""
+    if provider != "bedrock":
+        return {"quota_tokens": None, "reserved_tokens": None, "burndown": None}
+    held_in = int(usage.get("input_tokens", 0)) + int(usage.get("cache_write_tokens", 0))
+    reserved = held_in + int(max_tokens) if max_tokens else None
+    if endpoint != "invoke":  # mantle: separate input and output limits, no burndown
+        return {"quota_tokens": None, "reserved_tokens": reserved, "burndown": None}
+    rate = burndown_of(model, rates)
+    used = held_in + int(usage.get("output_tokens", 0) * rate) if rate is not None else None
+    return {"quota_tokens": used, "reserved_tokens": reserved, "burndown": rate}
+
 _scope: ContextVar[dict[str, Any]] = ContextVar("prism_ai_scope", default={})
 # The last call made in the current scope: {"id", "dir", "ok", "settled"}; a dict so result() can mark it settled.
 _last_call: ContextVar[dict[str, Any] | None] = ContextVar("prism_ai_last_call", default=None)
@@ -159,7 +195,9 @@ def _write(log_dir: Path | None, entry: dict[str, Any]) -> None:
 
 def record_call(log_dir: Path | None, *, provider: str, model: str, started: float, usage: dict[str, int] | None,
                 status: str, error: str | None = None, stop_reason: str | None = None,
-                prices: dict[str, Any] | None = None, guard: dict[str, Any] | None = None) -> str:
+                prices: dict[str, Any] | None = None, guard: dict[str, Any] | None = None,
+                endpoint: str | None = None, max_tokens: int | None = None,
+                burndown: dict[str, Any] | None = None) -> str:
     """Write one call line and remember it as the last call of this scope. Returns its id. `guard` is what the
     sensitive-data guard did (D154): column names masked or hidden and how many values it replaced, no values."""
     usage = usage or {}
@@ -171,6 +209,8 @@ def record_call(log_dir: Path | None, *, provider: str, model: str, started: flo
              "cache_read_tokens": usage.get("cache_read_tokens", 0),
              "cache_write_tokens": usage.get("cache_write_tokens", 0),
              "cost_usd": estimate_cost(model, usage, prices) if status == "ok" else None,
+             "endpoint": endpoint, "max_tokens": max_tokens,
+             **quota_use(provider, endpoint, model, usage if status == "ok" else {}, max_tokens, burndown),
              "masked_columns": list(guard.get("masked_columns") or []),
              "hidden_columns": list(guard.get("hidden_columns") or []),
              "replaced_values": int(guard.get("replaced_values") or 0)}
@@ -283,6 +323,8 @@ def totals(items: list[dict[str, Any]]) -> dict[str, Any]:
     cwrite = sum(int(c.get("cache_write_tokens") or 0) for c in items)
     costs = [c["cost_usd"] for c in items if c.get("cost_usd") is not None]
     prompt = tin + cread + cwrite
+    quota = [int(c["quota_tokens"]) for c in items if c.get("quota_tokens") is not None]
+    reserved = [int(c["reserved_tokens"]) for c in items if c.get("reserved_tokens") is not None]
     return {"calls": len(items), "failed": sum(1 for c in items if c.get("status") != "ok"),
             "input_tokens": tin, "output_tokens": tout, "cache_read_tokens": cread, "cache_write_tokens": cwrite,
             "cache_share": round(cread / prompt, 3) if prompt else 0.0,
@@ -295,7 +337,17 @@ def totals(items: list[dict[str, Any]]) -> dict[str, Any]:
             "accepted": sum(1 for c in items if c.get("outcome") == "accepted"),
             "sent_back": sum(1 for c in items if c.get("outcome") == "sent back"),
             "guarded": sum(1 for c in items if c.get("masked_columns") or c.get("hidden_columns")
-                           or c.get("replaced_values"))}
+                           or c.get("replaced_values")),
+            # Bedrock limits (D163): limit tokens used on the invoke endpoint, the largest hold at a call's start,
+            # and answers cut at their output limit.
+            "quota_tokens": sum(quota) if quota else None,
+            "quota_calls": len(quota),
+            # invoke-endpoint calls whose model has no known burndown rate, so their limit use is left out
+            "quota_unknown": sum(1 for c in items if c.get("endpoint") == "invoke" and c.get("status") == "ok"
+                                 and c.get("quota_tokens") is None),
+            "bedrock_calls": sum(1 for c in items if c.get("provider") == "bedrock"),
+            "reserved_max": max(reserved) if reserved else None,
+            "cut_short": sum(1 for c in items if c.get("stop_reason") == "max_tokens")}
 
 
 def summary(log_dir: Path | None, *, request: str | None = None, feature: str | None = None,

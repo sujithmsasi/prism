@@ -174,7 +174,7 @@ def draft_model(settings: Settings, llm: llm_mod.LLMSettings, domain: str, model
         for attempt in range(1, MAX_TRIES + 1):
             info["tries"] = attempt
             try:
-                reply = llm_mod.complete(llm, system, messages, max_tokens=8000)
+                reply = llm_mod.complete(llm, system, messages)
             except llm_mod.LLMUnavailable as exc:
                 return fallback(f"AI draft unavailable: {exc}")
             try:

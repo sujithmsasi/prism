@@ -1520,6 +1520,15 @@ export interface AiTotals {
   sent_back: number;
   /** Calls where the sensitive-data guard masked, hid or replaced something (D154). */
   guarded?: number;
+  /** Bedrock limits (D163): tokens counted against the limit on the invoke endpoint (output x burndown), the
+   * calls that had a known rate, the Bedrock calls, the largest hold at a call's start, answers cut short. */
+  quota_tokens?: number | null;
+  quota_calls?: number;
+  /** Invoke-endpoint calls whose model has no known burndown rate. */
+  quota_unknown?: number;
+  bedrock_calls?: number;
+  reserved_max?: number | null;
+  cut_short?: number;
 }
 
 /** One AI call in the AI action log; no prompt or reply text is kept. */
@@ -1547,6 +1556,14 @@ export interface AiCall {
   masked_columns?: string[];
   hidden_columns?: string[];
   replaced_values?: number;
+  /** Bedrock limits (D163): the endpoint (invoke or mantle), the call's output limit, the tokens held when it
+   * started, the tokens counted against the limit and the burndown rate used. */
+  endpoint?: string | null;
+  max_tokens?: number | null;
+  reserved_tokens?: number | null;
+  quota_tokens?: number | null;
+  burndown?: number | null;
+  stop_reason?: string | null;
 }
 
 export interface AiUse {
