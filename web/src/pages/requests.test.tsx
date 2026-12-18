@@ -370,6 +370,16 @@ describe("RequestPage", () => {
     expect((screen.getByRole("button", { name: /Mark build ready/ }) as HTMLButtonElement).disabled).toBe(false);
   });
 
+  it("in Build, keeps Mark build ready off while the build made no model, and says the step is the engineer's", async () => {
+    const block = "The build made no model (The request names no loaded inputs; name them in a note and rebuild). Press Rebuild with a note and say what to change.";
+    mockFetch({ "GET /api/domains/fin/requests/REQ-1": later("build", { can_accept: false, accept_block: block }) });
+    wrap(<RequestPage domain="fin" id="REQ-1" />);
+    const button = (await screen.findByRole("button", { name: /Mark build ready/ })) as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    expect(screen.getByText(new RegExp("The build made no model")).textContent).toContain("Rebuild with a note");
+    expect(screen.getByLabelText("Whose step").textContent).toContain("for the engineer who builds the model");
+  });
+
   it("in Build, shows what changed, who reads the model and every test traced to its acceptance line", async () => {
     const report: ChangeReport = {
       model: "settled_totals", time: "2026-12-10T12:00:00Z", new: false, error: null,

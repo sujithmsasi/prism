@@ -1643,6 +1643,15 @@ function Timeline({ events }: { events: TimelineEvent[] }) {
   );
 }
 
+/** Plan, Build and Verify have no named person: say who usually acts, so a reviewer does not take the engineer's step. */
+const WHOSE_STEP: Partial<Record<RequestStage, string>> = {
+  plan: "This step is for the engineer who builds the model. The reviewer comes back at Review and evidence.",
+  build:
+    "This step is for the engineer who builds the model. Rebuild with a note until the model builds, then mark the build ready. The reviewer comes back at Review and evidence.",
+  verify:
+    "This step is for the engineer who builds the model. Make every check pass, then send it to review. The reviewer comes back at Review and evidence.",
+};
+
 /** What the person named on each hand-off does, for the picker label (D152). */
 const HAND_OFF_DOES: Partial<Record<RequestStage, string>> = {
   intent_review: "accept intent.md",
@@ -1859,6 +1868,11 @@ function StageActions({ req, run, busy }: { req: ChangeRequest; run: Run; busy: 
         <span className="text-xs text-muted-foreground">
           {req.accept_block ?? a.next} PRISM records who accepted it.{others}
         </span>
+        {WHOSE_STEP[req.stage] && (
+          <div className="basis-full text-xs text-muted-foreground" aria-label="Whose step">
+            {WHOSE_STEP[req.stage]}
+          </div>
+        )}
         {req.stage === "review" && (req.overrides?.length ?? 0) > 0 && (
           <div className="basis-full rounded-md border border-warning/30 bg-warning-soft p-2 text-xs" aria-label="Overrides">
             <div className="font-medium">Approving goes past {req.overrides!.length} serious finding{req.overrides!.length === 1 ? "" : "s"}:</div>

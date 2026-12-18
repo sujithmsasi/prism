@@ -18,6 +18,8 @@
   question, Undo clears that answer.
 - `object_card.card` + `GET /api/domains/{domain}/catalog-card/{ref}?column=`; `CatalogNames.tsx` turns names
   in flags, questions and Markdown files into chips and shows the side panel.
+- `_accept_block` at Build: no model saved by a failed build blocks Mark build ready. `WHOSE_STEP` on the
+  request page names who acts at Plan, Build and Verify.
 
 ## Acceptance
 | # | Kind | Given | When | Then |
@@ -31,3 +33,5 @@
 | A7 | test (python) | a catalog name, a wrong column, a wrong name | card | columns, closest names, loads by engine, masked sample |
 | A8 | test (web) | a flag naming a table and a missing column | click the column | panel shows the column is missing, closest name, Spark load, masked note, query link |
 | A9 | test (web) | a name not in the catalog | click | "not in this domain's catalog" with closest names |
+| A10 | test (python) | a build that made no model | accept | refused with the build's error; can_accept is false |
+| A11 | test (web) | Build with that block | render | Mark build ready is off, the reason shows, and the page says it is the engineer's step |

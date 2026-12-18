@@ -621,8 +621,8 @@ def get_request(settings: Settings, domain: str, req_id: str) -> dict[str, Any]:
     req = _with_current(settings, _load(settings, domain, req_id))
     req["stages"] = [{"id": s, "title": STAGE_TITLES[s], "built": s in BUILT, "entered": req["stage_entered"].get(s)}
                      for s in STAGES]
-    req["can_accept"] = _accept_block(req) is None
-    req["accept_block"] = _accept_block(req)
+    req["accept_block"] = _accept_block(req, settings)
+    req["can_accept"] = req["accept_block"] is None
     req["durations"] = durations(req)
     req["authors"] = sorted(authors(req))
     req["overrides"] = overrides(req)
@@ -951,7 +951,7 @@ def authors(req: dict[str, Any]) -> set[str]:
     return people
 
 
-def _accept_block(req: dict[str, Any]) -> str | None:
+def _accept_block(req: dict[str, Any], settings: Settings | None = None) -> str | None:
     stage = req["stage"]
     if stage == "capture":
         return "Submit the intent for review first."
@@ -968,8 +968,12 @@ def _accept_block(req: dict[str, Any]) -> str | None:
     open_flags = [f["id"] for f in _stage_flags(req, stage) if not f.get("resolved_by")]
     if open_flags:
         return f"Clear the open flags first: {', '.join(open_flags)}."
-    if stage == "build" and not (req.get("build") or {}).get("model"):
+    build = req.get("build") or {}
+    if stage == "build" and not build.get("model"):
         return "The build has no model yet; rebuild with a note."
+    if stage == "build" and not build.get("ok") and build["model"] not in (modelling.model_names(settings, req["domain"]) if settings else []):
+        why = str(build.get("error") or "it does not build").rstrip(".")
+        return f"The build made no model ({why}). Press Rebuild with a note and say what to change."
     if stage == "verify":
         results = (req.get("verify") or {}).get("results") or []
         if not (req.get("verify") or {}).get("ok"):
@@ -993,7 +997,7 @@ def accept(settings: Settings, domain: str, req_id: str, actor: str | None = Non
         why = _not_assignee(req, who)
         if why:
             raise RequestError(why)
-        block = _accept_block(req)
+        block = _accept_block(req, settings)
         if block:
             raise RequestError(block)
         stage = req["stage"]

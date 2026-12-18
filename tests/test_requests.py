@@ -1377,3 +1377,21 @@ def test_rebuild_takes_todays_inputs_and_the_corrected_name(settings):
     cr._save(settings, stored)
     req = cr.send_back(settings, D, rid, "Rebuild please", "steward")
     assert req["build"]["model"] == "payment_gateway_event"
+
+
+def test_mark_build_ready_is_off_while_the_build_made_no_model(settings):
+    req = cr.create_request(settings, D, ADYEN_TEXT, "originator")
+    rid = req["id"]
+    cr.submit_intent(settings, D, rid, "originator")
+    req = cr.accept(settings, D, rid, "steward")
+    for f in req["flags"]:
+        req = cr.resolve_flag(settings, D, rid, f["id"], "Kept as it is", "steward")
+    cr.accept(settings, D, rid, "steward")
+    stored = cr._load(settings, D, rid)
+    stored["inputs"], stored["sources"], stored["messages"] = [], [], []  # nothing to build from
+    cr._save(settings, stored)
+    req = cr.accept(settings, D, rid, "steward")  # plan accepted: the build fails
+    assert req["stage"] == "build" and not req["build"]["ok"]
+    assert not req["can_accept"] and req["accept_block"].startswith("The build made no model (The request names no")
+    with pytest.raises(cr.RequestError, match="made no model"):
+        cr.accept(settings, D, rid, "originator")
