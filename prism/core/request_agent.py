@@ -506,7 +506,7 @@ def _brainstorm_ai(llm: llm_mod.LLMSettings, req: dict[str, Any], analysis: dict
         who = "a person (keep their wording)" if person_edited is not None else "you"
         user += f"\n\nLatest intent.md, written by {who}:\n{current}"
     with ai_log.scope(feature="intent"):
-        reply = extract_json(llm_mod.complete(llm, system, [{"role": "user", "content": user}], max_tokens=6000))
+        reply = extract_json(llm_mod.complete(llm, system, [{"role": "user", "content": user}]))
         intent = str(reply.get("intent_markdown") or "").strip()
         missing = [h for h in _headings(template("intent")["body"]) if f"## {h}" not in intent]
         if not intent or missing:
@@ -660,8 +660,7 @@ def draft_spec(settings: Settings, llm: llm_mod.LLMSettings, req: dict[str, Any]
                     f"Conversation:\n{_transcript(req)}"
                     + (f"\n\nReviewer note for this redraft: {note}" if note else ""))
             with ai_log.scope(feature="spec"):
-                reply = extract_json(llm_mod.complete(llm, system, [{"role": "user", "content": user}],
-                                                      max_tokens=8000))
+                reply = extract_json(llm_mod.complete(llm, system, [{"role": "user", "content": user}]))
                 spec = str(reply.get("spec_markdown") or "").strip()
                 missing = [h for h in _headings(template("spec")["body"]) if f"## {h}" not in spec]
                 if not spec or missing:

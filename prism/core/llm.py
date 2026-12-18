@@ -40,6 +40,17 @@ BEDROCK_APIS = ("mantle", "invoke")
 LOCAL_SETTINGS_FILE = "settings.local.yaml"  # written only by the Settings page (D40), gitignored
 
 
+# The most output tokens each kind of call may ask for (D163). Bedrock holds input + max_tokens against the
+# tokens-per-minute limit when a call starts and gives back the unused part only when it ends, so a large limit on
+# every call blocks other calls. Each feature asks for what its longest good answer needs; llm.output_limits in
+# config.yaml changes one. A reply cut at its limit is marked in the AI use log (stop reason max_tokens).
+OUTPUT_LIMITS: dict[str, int] = {
+    "object_draft": 12000, "model_draft": 8000, "intent": 6000, "spec": 8000, "plan": 6000, "examples": 8000,
+    "suggest_check": 1500, "review": 4000, "assistant": 8000, "connection_test": 1024,
+}
+DEFAULT_OUTPUT_LIMIT = 4000
+
+
 @dataclass
 class LLMSettings:
     provider: str = "anthropic"
@@ -56,6 +67,8 @@ class LLMSettings:
     log_dir: Path | None = None  # where the AI action log goes (the app log's folder); None keeps it in memory
     light_model_id: str | None = None  # the small model for light steps (D151); None sends every step to model_id
     light_steps: tuple[str, ...] = DEFAULT_LIGHT_STEPS
+    output_limits: dict[str, int] = field(default_factory=dict)  # llm.output_limits in config.yaml (D163)
+    burndown: dict[str, float] = field(default_factory=dict)  # llm.burndown in config.yaml: Bedrock rates (D163)
 
     @property
     def aws_profile(self) -> str | None:
@@ -130,6 +143,19 @@ def resolve_llm_fields(settings: Settings) -> dict[str, dict[str, Any]]:
     return out
 
 
+def _numbers(raw: Any, kind: type) -> dict[str, Any]:
+    """A name -> number map from config.yaml; entries that are not positive numbers are left out."""
+    out: dict[str, Any] = {}
+    for name, value in (raw or {}).items() if isinstance(raw, dict) else ():
+        try:
+            number = kind(value)
+        except (TypeError, ValueError):
+            continue
+        if number > 0:
+            out[str(name)] = number
+    return out
+
+
 def load_llm_settings(settings: Settings) -> LLMSettings:
     fields = resolve_llm_fields(settings)
     v = {k: f["value"] for k, f in fields.items()}
@@ -143,10 +169,13 @@ def load_llm_settings(settings: Settings) -> LLMSettings:
     extra: dict[str, Any] = {}
     for name in ("config.yaml" if (settings.root / "config.yaml").exists() else "config.example.yaml",
                  LOCAL_SETTINGS_FILE):
-        extra.update({k: v for k, v in _yaml_llm(settings.root / name).items() if k in ("prompt_cache", "prices")})
+        extra.update({k: v for k, v in _yaml_llm(settings.root / name).items()
+                      if k in ("prompt_cache", "prices", "output_limits", "burndown")})
     return LLMSettings(
         prompt_cache=str(extra.get("prompt_cache", True)).strip().lower() not in ("false", "no", "off", "0"),
         prices=extra.get("prices") if isinstance(extra.get("prices"), dict) else {},
+        output_limits=_numbers(extra.get("output_limits"), int),
+        burndown=_numbers(extra.get("burndown"), float),
         log_dir=ai_log.log_dir(settings),
         provider=provider,
         model_id=v["model_id"] or DEFAULT_MODELS[provider],
@@ -399,7 +428,8 @@ def _create(llm: LLMSettings, **params: Any):
         response = _send(llm, model, **params)
     except LLMUnavailable as exc:
         ai_log.record_call(llm.log_dir, provider=llm.provider, model=model, started=started, usage=None,
-                           status="error", error=str(exc), prices=llm.prices, guard=guard)
+                           status="error", error=str(exc), prices=llm.prices, guard=guard,
+                           **_quota_fields(llm, params))
         if model == llm.model_id:
             raise
         # The light model failed: the step runs on the main model. Unless the failure was passing (network, rate
@@ -410,11 +440,19 @@ def _create(llm: LLMSettings, **params: Any):
         return response
     ai_log.record_call(llm.log_dir, provider=llm.provider, model=model, started=started,
                        usage=ai_log.usage_of(response), status="ok", prices=llm.prices,
-                       stop_reason=getattr(response, "stop_reason", None), guard=guard)
+                       stop_reason=getattr(response, "stop_reason", None), guard=guard,
+                       **_quota_fields(llm, params))
     return response
 
 
 PASSING_FAILURES = ("The provider is rate limiting", "Could not reach the provider")
+
+
+def _quota_fields(llm: LLMSettings, params: dict[str, Any]) -> dict[str, Any]:
+    """What the AI use log needs to work out Bedrock's limit use (D163): the endpoint, the call's max_tokens and the
+    configured burndown rates."""
+    endpoint = llm.bedrock_api if llm.provider == "bedrock" else None
+    return {"endpoint": endpoint, "max_tokens": params.get("max_tokens"), "burndown": llm.burndown}
 
 
 def _create_on_main(llm: LLMSettings, params: dict[str, Any], guard: dict[str, Any] | None = None):
@@ -423,11 +461,13 @@ def _create_on_main(llm: LLMSettings, params: dict[str, Any], guard: dict[str, A
         response = _send(llm, llm.model_id, **params)
     except LLMUnavailable as exc:
         ai_log.record_call(llm.log_dir, provider=llm.provider, model=llm.model_id, started=started, usage=None,
-                           status="error", error=str(exc), prices=llm.prices, guard=guard)
+                           status="error", error=str(exc), prices=llm.prices, guard=guard,
+                           **_quota_fields(llm, params))
         raise
     ai_log.record_call(llm.log_dir, provider=llm.provider, model=llm.model_id, started=started,
                        usage=ai_log.usage_of(response), status="ok", prices=llm.prices,
-                       stop_reason=getattr(response, "stop_reason", None), guard=guard)
+                       stop_reason=getattr(response, "stop_reason", None), guard=guard,
+                       **_quota_fields(llm, params))
     return response
 
 
@@ -530,11 +570,30 @@ def _plain_error(llm: LLMSettings, exc: Exception) -> LLMUnavailable:
     return LLMUnavailable(aws or f"The AI call failed: {type(exc).__name__}.")
 
 
-def complete(llm: LLMSettings, system: str, messages: list[dict[str, Any]], max_tokens: int = 16000) -> str:
-    """One Messages API call; returns the text of the reply or raises LLMUnavailable."""
-    response = _create(llm, max_tokens=max_tokens, system=system, messages=messages)
+def output_limit(llm: LLMSettings, feature: str | None = None) -> int:
+    """The most output tokens a call of this feature asks for (D163): llm.output_limits, else OUTPUT_LIMITS."""
+    feature = feature or ai_log.current_scope().get("feature")
+    for table in (llm.output_limits, OUTPUT_LIMITS):
+        try:
+            value = int(table.get(feature or "", 0))
+        except (TypeError, ValueError):
+            value = 0
+        if value > 0:
+            return value
+    return DEFAULT_OUTPUT_LIMIT
+
+
+def complete(llm: LLMSettings, system: str, messages: list[dict[str, Any]], max_tokens: int | None = None) -> str:
+    """One Messages API call; returns the text of the reply or raises LLMUnavailable. Without max_tokens the
+    calling feature's limit applies (D163)."""
+    limit = max_tokens or output_limit(llm)
+    response = _create(llm, max_tokens=limit, system=system, messages=messages)
     if response.stop_reason == "refusal":
         raise LLMUnavailable("The model declined this request.")
+    if response.stop_reason == "max_tokens":  # a cut answer is not used half-read (D163)
+        feature = ai_log.current_scope().get("feature") or "this step"
+        raise LLMUnavailable(f"The answer was longer than {feature} allows ({limit:,} tokens), so it was cut. "
+                             f"Raise llm.output_limits.{feature} in config.yaml and try again.")
     text = "".join(b.text for b in response.content if getattr(b, "type", None) == "text")
     if not text.strip():
         raise LLMUnavailable("The model returned no text.")
@@ -542,10 +601,10 @@ def complete(llm: LLMSettings, system: str, messages: list[dict[str, Any]], max_
 
 
 def converse(llm: LLMSettings, system: str | list[dict[str, Any]], messages: list[dict[str, Any]],
-             tools: list[dict[str, Any]], max_tokens: int = 16000):
+             tools: list[dict[str, Any]], max_tokens: int | None = None):
     """One turn of a tool-using conversation (the assistant, D100). Returns the SDK response unchanged, so the
     caller can pass its content blocks (thinking blocks included) back on the next call, as the API expects.
     Read-only tools run in core; the model never gets a tool that changes anything."""
     convo = _cache_tail(messages) if llm.prompt_cache else messages
-    return _create(llm, max_tokens=max_tokens, system=system, messages=convo, tools=tools,
+    return _create(llm, max_tokens=max_tokens or output_limit(llm), system=system, messages=convo, tools=tools,
                    tool_choice={"type": "auto"})

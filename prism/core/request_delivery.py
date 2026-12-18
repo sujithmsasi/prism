@@ -182,7 +182,7 @@ def draft_plan(settings: Settings, llm: llm_mod.LLMSettings, req: dict[str, Any]
             messages: list[dict[str, Any]] = [{"role": "user", "content": user}]
             with ai_log.scope(feature="plan"):
                 for attempt in (1, 2):
-                    text = llm_mod.complete(llm, system, messages, max_tokens=6000)
+                    text = llm_mod.complete(llm, system, messages)
                     reply = extract_json(text)
                     plan = str(reply.get("plan_markdown") or "").strip()
                     missing = [h for h in request_agent._headings(request_agent.template("plan")["body"])
@@ -801,7 +801,7 @@ def draft_examples(settings: Settings, llm: llm_mod.LLMSettings, spec: ModelSpec
     with ai_log.scope(feature="examples"):
         for attempt in range(1, EXAMPLE_TRIES + 1):
             try:
-                text = llm_mod.complete(llm, EXAMPLES_SYSTEM, messages, max_tokens=8000)
+                text = llm_mod.complete(llm, EXAMPLES_SYSTEM, messages)
                 reply = extract_json(text)
             except (llm_mod.LLMUnavailable, ValueError, KeyError, TypeError) as exc:
                 if isinstance(exc, (ValueError, KeyError, TypeError)):
@@ -1266,7 +1266,7 @@ def suggest_check(settings: Settings, llm: llm_mod.LLMSettings, req: dict[str, A
         try:
             with ai_log.scope(feature="suggest_check"):
                 for attempt in (1, 2):  # one correction when the query names something that is not there (D145)
-                    text = llm_mod.complete(llm, SUGGEST_SYSTEM, messages, max_tokens=1500)
+                    text = llm_mod.complete(llm, SUGGEST_SYSTEM, messages)
                     reply = extract_json(text)
                     help_text = str(reply.get("help") or help_text)
                     query = (str(reply["query"]).strip().rstrip(";") or None) if reply.get("query") else None
@@ -1368,8 +1368,7 @@ def review_findings(settings: Settings, llm: llm_mod.LLMSettings, req: dict[str,
             user = (f"Spec:\n{req['current'].get('spec', '')}\n\nModel spec:\n{_model_for_review(spec)}\n\n"
                     f"Already found:\n" + "\n".join(f"- {f['text']}" for f in findings))
             with ai_log.scope(feature="review"):
-                reply = extract_json(llm_mod.complete(llm, REVIEW_SYSTEM, [{"role": "user", "content": user}],
-                                                      max_tokens=4000))
+                reply = extract_json(llm_mod.complete(llm, REVIEW_SYSTEM, [{"role": "user", "content": user}]))
                 ai_log.result("used")
             for f in reply.get("findings") or []:
                 if isinstance(f, dict) and str(f.get("text") or "").strip():
