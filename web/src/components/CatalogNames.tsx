@@ -232,7 +232,11 @@ function NamePanel({ domain, hit, onOpen, onClose }: { domain: string; hit: Name
                     <tbody>
                       {c.sample.rows.map((r, n) => (
                         <tr key={n} className="border-b last:border-0">
-                          {c.sample!.columns.map((h) => <td key={h} className="whitespace-nowrap px-2 py-0.5">{String(r[h] ?? "")}</td>)}
+                          {c.sample!.columns.map((h) => (
+                            <td key={h} className="max-w-48 truncate whitespace-nowrap px-2 py-0.5" title={String(r[h] ?? "")}>
+                              {String(r[h] ?? "")}
+                            </td>
+                          ))}
                         </tr>
                       ))}
                     </tbody>

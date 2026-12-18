@@ -20,7 +20,12 @@ ENGINE_KEYS = {v: k for k, v in catalog.ENGINE_NAMES.items()}  # spark_iceberg -
 
 
 def _close(name: str, choices: list[str], n: int = 3) -> list[str]:
-    return difflib.get_close_matches(name, choices, n=n, cutoff=0.5)
+    """Names that share a word with this one first (net_amount -> net_credit, net_debit), then names spelt alike."""
+    parts = set(name.split("_"))
+    shared = sorted((c for c in choices if parts & set(c.split("_"))),
+                    key=lambda c: (-len(parts & set(c.split("_"))), -difflib.SequenceMatcher(None, name, c).ratio()))
+    alike = difflib.get_close_matches(name, choices, n=n, cutoff=0.5)
+    return list(dict.fromkeys(shared + alike))[:n]
 
 
 def _loads(settings: Settings, table: str) -> list[dict[str, Any]]:
@@ -47,10 +52,12 @@ def _sample(settings: Settings, domain: str, spec: Any, engines: list[str]) -> d
             continue
         if not found["rows"]:
             continue
+        # The spec's own columns, in spec order: load columns (hashes, batch ids) say nothing about the data.
+        columns = [c.name for c in spec.columns if c.name in found["columns"]] or found["columns"]
         guard = sensitive_data.Guard.for_settings(settings, sensitive_data.domain_labels(settings, domain))
-        rows = guard.rows(found["rows"])
+        rows = guard.rows([{c: r.get(c) for c in columns} for r in found["rows"]])
         report = guard.report()
-        return {"engine": engine, "layer": "datalake", "columns": found["columns"], "rows": rows,
+        return {"engine": engine, "layer": "datalake", "columns": columns, "rows": rows,
                 "total": found["total"], "masked": sorted(report["masked"] + report["hidden"])}
     return None
 
@@ -69,8 +76,8 @@ def card(settings: Settings, domain: str, ref: str, column: str | None = None) -
         "columns": item["columns"], "loads": [], "sample": None,
     }
     if column is not None:
-        out["column"] = {"name": column, "found": column in names, "closest": [] if column in names else
-                         _close(column, names) or [n for n in names if column in n or n in column][:3]}
+        out["column"] = {"name": column, "found": column in names,
+                         "closest": [] if column in names else _close(column, names)}
     if item["kind"] == "object":
         spec = catalog.load_object(settings, domain, ref)
         out["table"] = spec.table_name

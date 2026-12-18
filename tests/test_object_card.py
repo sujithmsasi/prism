@@ -17,6 +17,8 @@ def test_card_for_an_object_column_and_a_wrong_name(settings):
     assert out["column"] == {"name": "psp_ref", "found": False, "closest": ["psp_reference"]}
     assert out["loads"] == [] and out["sample"] is None and out["data"] == "synthetic"
     assert object_card.card(settings, D, "adyen_settlement_detail", "psp_reference")["column"]["found"] is True
+    near = object_card.card(settings, D, "adyen_settlement_detail", "net_amount")["column"]["closest"]
+    assert set(near) <= {"net_credit", "net_debit", "net_currency"} and len(near) == 3  # names sharing a word first
     missing = object_card.card(settings, D, "adyen_setlement_detail")
     assert missing["found"] is False and missing["closest"][0] == "adyen_settlement_detail"
 
@@ -31,17 +33,18 @@ def test_card_shows_loads_by_engine_and_a_masked_sample(settings, monkeypatch):
 
     def preview(_s, _spec, layer, limit, engine=None):
         asked.append((layer, limit, engine))
-        return {"columns": ["psp_reference", "shopper_email"], "total": 3,
-                "rows": [{"psp_reference": "PSP1", "shopper_email": "a.person@example.com"}]}
+        return {"columns": ["key_hash", "psp_reference", "merchant_reference"], "total": 3,
+                "rows": [{"key_hash": "ab12", "psp_reference": "PSP1", "merchant_reference": "a.person@example.com"}]}
 
     monkeypatch.setattr(catalog, "preview", preview)
     out = object_card.card(settings, D, "adyen_settlement_detail")
     assert [x["engine"] for x in out["loads"]] == ["spark", "local"]  # newest first
     assert asked == [("datalake", 5, "spark")]  # sample from the engine that loaded last
     row = out["sample"]["rows"][0]
-    assert row["psp_reference"] == "PSP1" and row["shopper_email"] != "a.person@example.com"
+    assert row["psp_reference"] == "PSP1" and row["merchant_reference"] != "a.person@example.com"
+    assert out["sample"]["columns"] == ["psp_reference", "merchant_reference"]  # spec columns only, spec order
     assert out["sample"]["engine"] == "spark" and out["sample"]["total"] == 3
-    assert out["sample"]["masked"] == ["shopper_email"]
+    assert out["sample"]["masked"] == ["merchant_reference"]  # an email in the values is masked
 
 
 def test_card_api(settings, tmp_path):
