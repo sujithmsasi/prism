@@ -1198,7 +1198,7 @@ export interface ModelRun {
   audit?: { status: "passed" | "failed"; checks: number; failed: string[] };
   steps?: { name: string; type: StepType; rows: number | null }[];
   params?: Record<string, unknown>;
-  inputs: { alias: string; ref: string; rows: number; source: string }[];
+  inputs: { alias: string; ref: string; rows: number; source: string; missing_columns?: string[] }[];
   tests: { name: string; status: string; message: string }[];
   engine?: string;
   log?: LogLine[];
@@ -1260,12 +1260,13 @@ export interface ModelPreview {
   errors: ModelFieldError[];
   error: string | null;
   sql?: string;
-  inputs?: { alias: string; ref: string; kind: string; rows: number; source: string; columns: string[] }[];
+  /** missing_columns: spec columns the input's datalake does not have yet; they read blank (D158). */
+  inputs?: { alias: string; ref: string; kind: string; rows: number; source: string; columns: string[]; missing_columns?: string[] }[];
   columns?: { name: string; type: string }[];
   target_columns?: OutputColumn[];
   rows?: Record<string, unknown>[];
   row_count?: number;
-  warnings?: { kind: string; input?: string; message: string; step?: string }[];
+  warnings?: { kind: string; input?: string; message: string; step?: string; columns?: string[] }[];
   tests?: ModelTestResult[];
   yaml?: string;
   engine?: string;

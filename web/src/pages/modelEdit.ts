@@ -100,6 +100,15 @@ export const STEP_TYPES: { type: StepType; label: string; hint: string }[] = [
 
 export const stepLabel = (t: StepType) => STEP_TYPES.find((s) => s.type === t)?.label ?? t;
 
+const WARNING_TITLES: Record<string, string> = {
+  fan_out: "Join multiplies rows",
+  unmatched: "Unmatched rows",
+  missing_columns: "Columns not loaded yet",
+};
+
+/** The heading for a build warning. missing_columns: an input's datalake does not have a spec column yet (D158). */
+export const warningTitle = (kind: string) => WARNING_TITLES[kind] ?? kind;
+
 /** Names a step at `index` can read: every input alias and every earlier step. */
 export function stepSources(spec: ModelSpec, index: number): string[] {
   return [...spec.inputs.map((i) => i.alias), ...(spec.build.steps ?? []).slice(0, index).map((s) => s.name)];

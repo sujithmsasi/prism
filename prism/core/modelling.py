@@ -458,8 +458,9 @@ def _as_table(result: Any) -> pa.Table:
 
 
 def _input_table(settings: Settings, engine, con, domain: str, inp: ModelInput, depth: int,
-                 params: dict[str, Any] | None = None) -> tuple[pa.Table, str]:
-    table, source = _raw_input(settings, engine, con, domain, inp, depth)
+                 params: dict[str, Any] | None = None) -> tuple[pa.Table, str, list[str]]:
+    """An input's rows, where they came from, and the spec columns its datalake does not have yet (D158)."""
+    table, source, missing = _raw_input(settings, engine, con, domain, inp, depth)
     if inp.read == "changes":
         log(f"Input {inp.alias}: read changes locally reads its current rows; LUMEN reads only the rows changed "
             "since this model last ran (Iceberg snapshot ids, D94)")
@@ -472,15 +473,54 @@ def _input_table(settings: Settings, engine, con, domain: str, inp: ModelInput, 
             raise ModelError(f"input {inp.alias}: filter does not run: {_clean(exc)}") from exc
         finally:
             con.unregister("__flt")
-    return table, source
+    return table, source, missing
 
 
-def _object_rows(con, spec: ObjectSpec, dl: pa.Table | None, read: str, settings: Settings) -> pa.Table | None:
+def _object_rows(con, spec: ObjectSpec, dl: pa.Table | None, read: str,
+                 settings: Settings) -> tuple[pa.Table | None, list[str]]:
     """An object's datalake rows as a model reads them: every version for `read: history`, else the current
-    version per key. None when the table is missing or empty."""
+    version per key, with every column of the published spec (D158). (None, []) when the table is missing or
+    empty; else the rows and the spec columns no loaded file has brought yet."""
     if dl is None or not dl.num_rows:
-        return None
-    return _utc(dl) if read == "history" else _current_state(con, spec, dl, settings)
+        return None, []
+    rows = _utc(dl) if read == "history" else _current_state(con, spec, dl, settings)
+    return _with_spec_columns(rows, spec)
+
+
+def not_loaded_columns(spec: ObjectSpec, names: list[str]) -> list[str]:
+    """The published spec's columns that a datalake table does not have yet, in spec order."""
+    have = set(names)
+    return [c.name for c in spec.columns if c.name not in have]
+
+
+def _with_spec_columns(table: pa.Table, spec: ObjectSpec) -> tuple[pa.Table, list[str]]:
+    """Every column of the object's published spec, even one that no loaded file has brought yet (D158): it reads
+    blank, the way Iceberg reads a column added after the rows were written. A model written against the latest
+    spec then runs before (or without) a file that has the new column. Returns the table and the names filled."""
+    missing = not_loaded_columns(spec, table.schema.names)
+    if not missing:
+        return table, []
+    types = {c.name: arrow_type(c.type) for c in spec.columns}
+    for name in missing:
+        table = table.append_column(pa.field(name, types[name]), pa.nulls(table.num_rows, types[name]))
+    order = [c.name for c in spec.columns]
+    return table.select(order + [n for n in table.schema.names if n not in types]), missing
+
+
+def missing_columns_warning(inp: dict[str, Any], engine_name: str) -> dict[str, Any]:
+    """A build warning for an input with spec columns its datalake does not have yet (D158), in plain words."""
+    cols = inp["missing_columns"]
+    names = ", ".join(cols)
+    one = len(cols) == 1
+    it, them = ("this column", "it") if one else ("these columns", "them")
+    blank = "is blank" if one else "are blank"
+    if engine_name == "spark":
+        where = f"{inp['ref']} on Spark does not have {names} yet, so {them} {blank} in this run."
+        fix = f"A file with {it} was loaded only on the local engine. Run that file on Spark to fill {them}."
+    else:
+        where = f"The datalake for {inp['ref']} does not have {names} yet, so {them} {blank} in this run."
+        fix = f"No file with {it} has been loaded yet. Load one to fill {them}."
+    return {"kind": "missing_columns", "input": inp["alias"], "columns": cols, "message": f"{where} {fix}"}
 
 
 def sample_input(settings: Settings, spec: ObjectSpec) -> pa.Table:
@@ -497,20 +537,21 @@ def sample_input(settings: Settings, spec: ObjectSpec) -> pa.Table:
     return table
 
 
-def _raw_input(settings: Settings, engine, con, domain: str, inp: ModelInput, depth: int) -> tuple[pa.Table, str]:
+def _raw_input(settings: Settings, engine, con, domain: str, inp: ModelInput,
+               depth: int) -> tuple[pa.Table, str, list[str]]:
     if inp.kind == "object":
         spec = catalog.load_object(settings, domain, inp.ref)
-        rows = _object_rows(con, spec, engine.load_arrow("datalake", spec.table_name), inp.read, settings)
+        rows, missing = _object_rows(con, spec, engine.load_arrow("datalake", spec.table_name), inp.read, settings)
         if rows is not None:
-            return rows, "datalake history" if inp.read == "history" else "datalake"
-        return sample_input(settings, spec), "synthetic"
+            return rows, "datalake history" if inp.read == "history" else "datalake", missing
+        return sample_input(settings, spec), "synthetic", []
     mspec, _ = load_model(settings, domain, inp.ref)
     if depth >= MAX_DEPTH:
         raise ModelError(f"models nest more than {MAX_DEPTH} deep (is there a cycle through {inp.ref}?)")
     built = engine.load_arrow(mspec.layer, mspec.model)
     if built is not None and built.num_rows:
-        return built, f"{mspec.layer} table"
-    return _build(settings, engine, mspec, depth + 1)["output"], "computed"
+        return built, f"{mspec.layer} table", []
+    return _build(settings, engine, mspec, depth + 1)["output"], "computed", []
 
 
 def _input_schema(settings: Settings, domain: str, inp: ModelInput) -> pa.Schema:
@@ -985,14 +1026,21 @@ def _spark_inputs(settings: Settings, engine, spec: ModelSpec, depth: int,
             history = inp.read == "history"
             df = engine.history_frame(ospec) if history else engine.current_state(ospec)
             source = "spark datalake history" if history else "spark datalake"
-            if df is None:
-                local = _local_datalake_rows(settings, ospec, inp.read)
+            if df is not None:
+                missing = not_loaded_columns(ospec, df.columns)
+                if missing:  # a newer file was loaded only locally, or not yet (D158)
+                    types = {c.name: arrow_type(c.type) for c in ospec.columns}
+                    df = engine.with_null_columns(df, {n: types[n] for n in missing},
+                                                  [c.name for c in ospec.columns])
+            else:
+                local, missing = _local_datalake_rows(settings, ospec, inp.read)
                 if local is not None:
                     df = engine.frame_from_arrow(local)
                     source = "local datalake (not loaded on Spark yet)"
                 else:
                     df, source = engine.frame_from_arrow(sample_input(settings, ospec)), "synthetic"
         else:
+            missing = []
             mspec, _ = load_model(settings, spec.domain, inp.ref)
             if depth >= MAX_DEPTH:
                 raise ModelError(f"models nest more than {MAX_DEPTH} deep (is there a cycle through {inp.ref}?)")
@@ -1004,12 +1052,13 @@ def _spark_inputs(settings: Settings, engine, spec: ModelSpec, depth: int,
         views[inp.alias] = df
         log(f"Input {inp.alias} ({inp.ref}): {df.count()} rows from the {source}")
         info.append({"alias": inp.alias, "ref": inp.ref, "kind": inp.kind, "rows": None, "source": source,
-                     "columns": df.columns, "read": inp.read})
+                     "columns": df.columns, "read": inp.read, "missing_columns": missing})
     return views, info
 
 
-def _local_datalake_rows(settings: Settings, spec: ObjectSpec, read: str) -> pa.Table | None:
-    """An object's rows in the local datalake, read as a model input; None when it has none."""
+def _local_datalake_rows(settings: Settings, spec: ObjectSpec, read: str) -> tuple[pa.Table | None, list[str]]:
+    """An object's rows in the local datalake, read as a model input, and the spec columns it does not have yet;
+    (None, []) when it has none."""
     local = catalog.make_engine(settings, "local")
     con = _connect()
     try:
@@ -1100,10 +1149,11 @@ def _build(settings: Settings, engine, spec: ModelSpec, depth: int = 0, params: 
                 i["rows"] = inputs[i["alias"]].num_rows
         else:
             for inp in spec.inputs:
-                table, source = _input_table(settings, engine, con, spec.domain, inp, depth, params)
+                table, source, missing = _input_table(settings, engine, con, spec.domain, inp, depth, params)
                 inputs[inp.alias] = table
                 info.append({"alias": inp.alias, "ref": inp.ref, "kind": inp.kind, "rows": table.num_rows,
-                             "source": source, "columns": table.schema.names, "read": inp.read})
+                             "source": source, "columns": table.schema.names, "read": inp.read,
+                             "missing_columns": missing})
         for alias, table in inputs.items():
             con.register(alias, table)
         _lock(con)
@@ -1119,7 +1169,11 @@ def _build(settings: Settings, engine, spec: ModelSpec, depth: int = 0, params: 
         missing = [k for k in spec.key if k not in output.schema.names]
         if missing:
             raise ModelError(f"key columns {missing} are not in the output (columns: {output.schema.names})")
-        warnings = _join_warnings(con, spec) if spec.build.mode == "mapping" else []
+        warnings = [missing_columns_warning(i, "spark" if is_spark(engine) else "local")
+                    for i in info if i.get("missing_columns")]
+        for w in warnings:
+            log(w["message"], "warn")
+        warnings += _join_warnings(con, spec) if spec.build.mode == "mapping" else []
         steps = []
         if plan is not None:
             steps = _step_stats(con, spec, plan, params, step_limit if step_limit is not None else 0)
@@ -1395,7 +1449,8 @@ def _run_model(settings: Settings, domain: str, model: str, name: str,
         with _model_session(settings, name) as engine:
             built = _build(settings, engine, spec, params=params)
             failed = [t["name"] for t in built["tests"] if t["status"] in ("failed", "error")]
-            record.update(inputs=[{k: i[k] for k in ("alias", "ref", "rows", "source")} for i in built["inputs"]],
+            record.update(inputs=[{k: i[k] for k in ("alias", "ref", "rows", "source", "missing_columns")
+                                   if i.get(k) is not None} for i in built["inputs"]],
                           tests=[{k: t[k] for k in ("name", "status", "message")} for t in built["tests"]],
                           rows_out=built["output"].num_rows)
             if built["steps"]:

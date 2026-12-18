@@ -95,7 +95,7 @@ def _inputs_for_prompt(settings: Settings, domain: str, inputs: list[ModelInput]
         try:
             for inp in inputs:
                 cols, key = modelling._columns_of(settings, domain, inp)
-                table, source = modelling._input_table(settings, engine, con, domain, inp, 0)
+                table, source, _ = modelling._input_table(settings, engine, con, domain, inp, 0)
                 desc = None
                 if inp.kind == "object":
                     desc = catalog.load_object(settings, domain, inp.ref).description

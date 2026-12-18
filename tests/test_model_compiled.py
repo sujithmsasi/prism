@@ -216,7 +216,7 @@ def test_compiled_sql_runs_in_spark_with_values_written_at_the_marked_places(set
     for inp in block["inputs"]:
         ref = next(i.ref for i in spec.inputs if i.alias == inp["alias"])
         table = modelling.sample_input(settings, modelling.catalog.load_object(settings, DOMAIN, ref))
-        df = spark.createDataFrame(table.to_pandas())
+        df = spark.createDataFrame(table)  # Arrow straight in, as the engine does; pandas is not a dependency
         if inp["filter"]:
             df.createOrReplaceTempView("__in")
             where = model_steps.bind_spark(inp["filter"], inp["filter_params"], args, types)

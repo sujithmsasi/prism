@@ -43,6 +43,7 @@ import {
   stepSources,
   toSteps,
   updateStep,
+  warningTitle,
 } from "./modelEdit";
 
 const STEP_ICON: Record<StepType, ReactNode> = {
@@ -517,7 +518,7 @@ function StepPreviewPanel({ name, preview, stale, onVerify, verifying, onKeep, c
       {st?.error && <p className="text-sm text-danger">{st.error}</p>}
       {st?.unused && <p className="text-xs text-muted-foreground">Not used by the output step, so it does not run.</p>}
       {st?.warnings.filter((w) => w.kind !== "unused").map((w, i) => (
-        <Callout key={i} tone="warn" icon={<AlertTriangle />} title={w.kind === "fan_out" ? "Join multiplies rows" : w.kind === "unmatched" ? "Unmatched rows" : w.kind}>{w.message}</Callout>
+        <Callout key={i} tone="warn" icon={<AlertTriangle />} title={warningTitle(w.kind)}>{w.message}</Callout>
       ))}
       {current === "none" && st?.suggestions?.map((sg, i) => (
         <Callout key={`s${i}`} tone="info" icon={<Gauge />} title="Speed tip" action={
