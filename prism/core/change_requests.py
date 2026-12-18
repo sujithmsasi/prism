@@ -1241,6 +1241,31 @@ def confirm_check(settings: Settings, domain: str, req_id: str, check_id: str, r
     return get_request(settings, domain, req_id)
 
 
+def read_example(settings: Settings, domain: str, req_id: str, example: str, actor: str | None = None
+                 ) -> dict[str, Any]:
+    """A person read a worked example the agent wrote and agrees its expected rows are right (D162). The example
+    keeps the reader's name on the model, so the line it checks no longer rests on the agent alone."""
+    who = _actor(actor)
+    with _lock:
+        req = _load(settings, domain, req_id)
+        _need_stage(req, "verify")
+        model = (req.get("build") or {}).get("model") or req.get("model") or req.get("model_name")
+        spec, _ = modelling.load_model(settings, domain, model)
+        data = spec.model_dump(exclude_none=True)
+        found = next((ex for ex in (data.get("tests") or {}).get("examples") or [] if ex.get("name") == example), None)
+        if found is None:
+            raise catalog.NotFound(f"The worked example {example} is not on {model}")
+        if found.get("written_by") == "person" or found.get("read_by"):
+            raise RequestError(f"{example} already counts as checked by a person"
+                               + (f" ({found['read_by']} read it)" if found.get("read_by") else ""))
+        found["read_by"] = who
+        modelling.save_model(settings, domain, data)
+        _event(req, who, "person", "read_example", f"read the agent's example {example} and agrees with its rows")
+        _verify_turn(settings, req, who, "person")
+        _save(settings, req)
+    return get_request(settings, domain, req_id)
+
+
 def _verify_line(req: dict[str, Any], line_id: str) -> dict[str, Any]:
     line = next((r for r in (req.get("verify") or {}).get("results", []) if r["id"] == line_id), None)
     if line is None:

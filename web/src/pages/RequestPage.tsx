@@ -44,6 +44,7 @@ import {
   readTextFile,
   requestsApi,
   type BuildChange,
+  type BuildTest,
   type ChangeRequest,
   type DeletePlan,
   type RollbackPlan,
@@ -801,6 +802,9 @@ function CheckRow({ req, r, run, busy }: { req: ChangeRequest; r: CheckResult; r
         {r.how !== "person" && <Mono className="mr-2 text-xs">{r.check}</Mono>}
         {r.message}
       </div>
+      {r.agent_examples && r.agent_examples.length > 0 && !r.by && (
+        <AgentExamples req={req} r={r} run={run} busy={busy} />
+      )}
       {r.samples && r.samples.length > 0 && (
         <details className="text-xs">
           <summary className="cursor-pointer text-muted-foreground">Rows Verify looked at ({r.samples.length})</summary>
@@ -1269,13 +1273,57 @@ function SuggestedCheck({
   );
 }
 
+/** The agent wrote the model and also the rows that check this line. A person reads the rows and says they are right
+ * (D162). */
+function AgentExamples({ req, r, run, busy }: { req: ChangeRequest; r: CheckResult; run: Run; busy: boolean }) {
+  return (
+    <div className="space-y-2 rounded-md border border-warning/40 bg-warning/5 p-2 text-xs" aria-label={`Agent examples for ${r.id}`}>
+      <div className="font-medium text-warning">
+        Only the agent&apos;s own example checks this line. The agent also wrote the model, so both can have the same mistake. Read the rows below.
+      </div>
+      {r.agent_examples!.map((ex) => (
+        <div key={ex.name} className="space-y-1">
+          <div>
+            <Mono className="text-xs">{ex.name}</Mono>
+            {ex.description && <span className="text-muted-foreground"> · {ex.description}</span>}
+          </div>
+          {Object.entries(ex.inputs).map(([alias, rows]) => (
+            <div key={alias}>
+              <div className="text-muted-foreground">Input rows for {alias}</div>
+              <pre className="max-h-32 overflow-auto rounded bg-muted/40 p-2 text-[11px]">{rows.map((x) => JSON.stringify(x)).join("\n")}</pre>
+            </div>
+          ))}
+          <div>
+            <div className="text-muted-foreground">{ex.match === "exact" ? "The output must be exactly these rows" : "The output must have these rows"}</div>
+            <pre className="max-h-32 overflow-auto rounded bg-muted/40 p-2 text-[11px]">{ex.expect.map((x) => JSON.stringify(x)).join("\n")}</pre>
+          </div>
+          <Button size="sm" variant="outline" disabled={busy} onClick={() => run(() => requestsApi.readExample(req.domain, req.id, ex.name))}
+            title="Press this only if the expected rows are what the business needs for these input rows. Your name is kept on the example.">
+            <Check /> I read it
+          </Button>
+        </div>
+      ))}
+      <div className="text-muted-foreground">If the rows are wrong, press Fix with agent or Send back to Build and say what is wrong.</div>
+    </div>
+  );
+}
+
+function exampleAuthor(t: BuildTest): string | null {
+  if (t.kind !== "example") return null;
+  if (t.written_by === "person") return "written by a person";
+  if (t.read_by) return `written by the agent, read by ${t.read_by}`;
+  return t.written_by === "agent" ? "written by the agent, not read yet" : "writer not recorded";
+}
+
 function VerifyCard({ req, run, busy }: { req: ChangeRequest; run: Run; busy: boolean }) {
   const v = req.verify;
   if (!v) return null;
   const waiting = v.results.filter((r) => r.status === "not_observed");
   const failedLines = v.results.filter((r) => r.status === "failed");
-  const passed = v.results.filter((r) => r.status === "passed");
-  const open = [...failedLines, ...waiting]; // failed lines first: they are the next step
+  // A line only the agent's own unread example checks stays in view until a person reads the example (D162).
+  const agentOnly = v.results.filter((r) => r.status === "passed" && !r.by && (r.agent_only?.length ?? 0) > 0);
+  const passed = v.results.filter((r) => r.status === "passed" && !agentOnly.includes(r));
+  const open = [...failedLines, ...waiting, ...agentOnly]; // failed lines first: they are the next step
   const queuedCount = Object.keys(req.queued_fixes ?? {}).length;
   const unfixed = failedLines.filter((r) => !req.queued_fixes?.[r.id]);
   const ids = (rows: CheckResult[]) => rows.map((r) => r.id).join(", ");
@@ -1289,7 +1337,9 @@ function VerifyCard({ req, run, busy }: { req: ChangeRequest; run: Run; busy: bo
         ? { tone: "info" as const, text: `${queuedCount} ${queuedCount === 1 ? "fix waits" : "fixes wait"} in the queue. Press Send queued changes to Build below.` }
         : waiting.length > 0
           ? { tone: "warn" as const, text: `Check ${ids(waiting)}. Press ? on a line to see what to look at.` }
-          : { tone: "good" as const, text: "Every check passes. Press Send to review below." };
+          : agentOnly.length > 0
+            ? { tone: "warn" as const, text: `Read the agent's example rows for ${ids(agentOnly)}. If they are right, press I read it.` }
+            : { tone: "good" as const, text: "Every check passes. Press Send to review below." };
   return (
     <Card id="acceptance-checks">
       <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-2">
@@ -1298,7 +1348,8 @@ function VerifyCard({ req, run, busy }: { req: ChangeRequest; run: Run; busy: bo
             <ListChecks className="size-4 text-primary" /> Acceptance checks
           </CardTitle>
           <CardDescription>
-            {passed.length} pass · {failedLines.length} fail · {waiting.length} waiting. Ran on {v.row_count} rows of <Mono className="text-xs">{v.model}</Mono>,{" "}
+            {passed.length + agentOnly.length} pass · {failedLines.length} fail · {waiting.length} waiting
+            {agentOnly.length > 0 && ` · ${agentOnly.length} checked only by the agent`}. Ran on {v.row_count} rows of <Mono className="text-xs">{v.model}</Mono>,{" "}
             {formatTime(v.time)}.
           </CardDescription>
         </div>
@@ -1528,6 +1579,7 @@ function BuildCard({ req, run, busy }: { req: ChangeRequest; run: Run; busy: boo
                     <td className="px-2 py-1.5">
                       <Mono className="text-xs">{t.name}</Mono>
                       <div className="text-muted-foreground">{t.kind}</div>
+                      {exampleAuthor(t) && <div className="text-muted-foreground">{exampleAuthor(t)}</div>}
                     </td>
                     <td className="px-2 py-1.5">{t.covers.join(", ") || "-"}</td>
                     <td className="px-2 py-1.5">

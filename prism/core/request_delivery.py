@@ -605,6 +605,35 @@ def _from_test(c: dict[str, Any], t: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+AGENT_ONLY_NOTE = ("Only the agent's own example checks this line. A person should read the example's rows and "
+                   "press I read it.")
+
+
+def _example_evidence(c: dict[str, Any], tests: dict[str, dict[str, Any]],
+                      by_cover: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+    """The worked examples a line's result rests on: none when another kind of test or a query decides it."""
+    if c["how"] == "sql" or (c["how"] == "test" and c["check"] in REQUEST_TESTS):
+        return []
+    first = tests.get(c["check"]) if c["how"] == "test" else None
+    if first is None:
+        first = by_cover.get(c["id"])
+    if first is None or first.get("kind") != "example":
+        return []
+    return [t for t in tests.values() if t.get("kind") == "example"
+            and (t["name"] == c["check"] or c["id"] in (t.get("covers") or []))]
+
+
+def _agent_only(r: dict[str, Any], evidence: list[dict[str, Any]]) -> dict[str, Any]:
+    """A passing line whose every example is the agent's and unread is marked: the agent that built the model also
+    wrote the rows that check it, so both can share one misreading of the spec (D162)."""
+    if r["status"] != "passed" or not evidence:
+        return r
+    unread = [t["name"] for t in evidence if t.get("written_by") != "person" and not t.get("read_by")]
+    if len(unread) < len(evidence):
+        return r
+    return {**r, "agent_only": unread, "message": f"{str(r['message']).rstrip('.')}. {AGENT_ONLY_NOTE}"}
+
+
 def _run_checks(output, tests: dict[str, dict[str, Any]], checks: list[dict[str, Any]],
                 confirmed: dict[str, dict[str, Any]], inputs: dict[str, Any] | None = None
                 ) -> list[dict[str, Any]]:
@@ -613,7 +642,7 @@ def _run_checks(output, tests: dict[str, dict[str, Any]], checks: list[dict[str,
     names = _table_names(inputs or {})
     results = []
     for c in checks:
-        r = _machine_result(output, tests, by_cover, c, inputs)
+        r = _agent_only(_machine_result(output, tests, by_cover, c, inputs), _example_evidence(c, tests, by_cover))
         if r["status"] == "not_observed" and names:
             r = _compare_columns(r, inputs or {}, names) or r
         if r["status"] == "not_observed":
@@ -693,7 +722,8 @@ def tests_for_build(req: dict[str, Any], spec: ModelSpec, checks: list[dict[str,
         n_in = sum(len(v) for v in ex.inputs.values())
         out.append({"name": ex.name, "kind": "example", "covers": covers,
                     "why": ex.description or f"{n_in} input rows give {len(ex.expect)} expected output rows",
-                    "runs": "every Run locally", "check": ex.name, "status": status})
+                    "runs": "every Run locally", "check": ex.name, "status": status,
+                    "written_by": ex.written_by, "read_by": ex.read_by})
     covered = {line for ex in spec.tests.examples for line in ex.covers}
     rules = {rule_name(req, c["id"]) for c in checks} & {r.name for r in spec.tests.business}
     for c in checks:
@@ -816,6 +846,11 @@ def draft_examples(settings: Settings, llm: llm_mod.LLMSettings, spec: ModelSpec
             for raw in reply.get("examples") or []:
                 label = raw.get("name") if isinstance(raw, dict) else "?"
                 try:
+                    if not isinstance(raw, dict):
+                        raise ValueError("not an object")
+                    # Only core says who wrote an example; the agent cannot claim a person wrote or read it (D162).
+                    raw = {**{k: v for k, v in raw.items() if k not in ("written_by", "read_by")},
+                           "written_by": "agent"}
                     ex = ModelExample.model_validate(raw)
                 except Exception as exc:  # noqa: BLE001 - a malformed example is sent back or dropped, and said
                     problems.append(f"{label}: {str(exc).splitlines()[0]}")
@@ -1121,9 +1156,14 @@ def verify(settings: Settings, req: dict[str, Any], checks: list[dict[str, Any]]
     output = built["output"]
     tests = {t["name"]: t for t in built["tests"]}
     results = _run_checks(output, tests, checks, confirmed, check_tables(settings, spec, built))
+    rows = {e.name: e for e in spec.tests.examples}
     for r in results:
         if r.get("how") == "sql":
             r["check"] = show_sql(r["check"], spec.model)
+        if r.get("agent_only"):
+            r["agent_examples"] = [{"name": n, "description": rows[n].description, "inputs": rows[n].inputs,
+                                    "expect": rows[n].expect, "match": rows[n].match}
+                                   for n in r["agent_only"] if n in rows]
     return {"ok": True, "error": None, "row_count": output.num_rows,
             "columns": [f.name for f in output.schema], "results": results, "time": _now(), "model": model,
             "spec_status": status, "tests": [{k: t[k] for k in ("name", "status", "message")} for t in built["tests"]]}
@@ -1142,6 +1182,11 @@ def test_record(req: dict[str, Any], result: dict[str, Any]) -> str:
     for r in result["results"]:
         evidence = str(r.get("message") or "").replace("|", "/")
         lines.append(f"| {r['id']} | {r['text'].replace('|', '/')} | {r['how']} | {LABEL[r['status']]} | {evidence} |")
+    agent_only = [r["id"] for r in result["results"] if r.get("agent_only")]
+    if agent_only:
+        lines += ["", "## Checked only by the agent's own examples",
+                  f"{', '.join(agent_only)} pass, but only on example rows the agent wrote. No person has read those "
+                  "rows yet (D162)."]
     if result.get("tests"):
         lines += ["", "## Model tests"] + [f"- {t['name']}: {t['status']} ({t['message']})" for t in result["tests"]]
     lines += ["", "A line nobody saw run is NOT OBSERVED, never a pass."]
