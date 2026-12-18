@@ -342,6 +342,9 @@ def totals(items: list[dict[str, Any]]) -> dict[str, Any]:
             # and answers cut at their output limit.
             "quota_tokens": sum(quota) if quota else None,
             "quota_calls": len(quota),
+            # invoke-endpoint calls whose model has no known burndown rate, so their limit use is left out
+            "quota_unknown": sum(1 for c in items if c.get("endpoint") == "invoke" and c.get("status") == "ok"
+                                 and c.get("quota_tokens") is None),
             "bedrock_calls": sum(1 for c in items if c.get("provider") == "bedrock"),
             "reserved_max": max(reserved) if reserved else None,
             "cut_short": sum(1 for c in items if c.get("stop_reason") == "max_tokens")}

@@ -106,7 +106,8 @@ describe("AiUsePage", () => {
 
   it("explains separate limits on the mantle endpoint and hides the column for other providers", async () => {
     expect(limitLine(totals({ bedrock_calls: 1, quota_tokens: null, reserved_max: 5000 })).value).toBe("Separate limits");
-    expect(limitLine(totals({ bedrock_calls: 3, quota_calls: 2, quota_tokens: 10 })).hint).toContain("1 calls are left out");
+    expect(limitLine(totals({ bedrock_calls: 3, quota_calls: 2, quota_unknown: 1, quota_tokens: 10 })).hint).toContain("1 call is left out");
+    expect(limitLine(totals({ bedrock_calls: 4, quota_calls: 1, quota_unknown: 0, quota_tokens: 10 })).hint).not.toContain("left out"); // mantle calls are not unknown
     vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
       new Response(JSON.stringify({ totals: totals(), features: [], calls: [call({ max_tokens: 1500 })], file: null }), { status: 200 }),
     );

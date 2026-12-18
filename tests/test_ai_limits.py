@@ -31,10 +31,11 @@ def _call(monkeypatch, tmp_path, cfg, feature, *, usage=None, stop="end_turn", m
 def test_each_feature_asks_for_its_own_output_limit(monkeypatch, tmp_path):  # A1
     cfg = llm.LLMSettings(log_dir=tmp_path)
     for feature, want in (("suggest_check", 1500), ("review", 4000), ("model_draft", 8000), ("plan", 6000),
-                          ("object_draft", 12000), ("assistant", 8000), ("something_new", llm.DEFAULT_OUTPUT_LIMIT)):
+                          ("object_draft", 12000), ("assistant", 16000), ("something_new", llm.DEFAULT_OUTPUT_LIMIT)):
         sent, call, _ = _call(monkeypatch, tmp_path, cfg, feature)
         assert sent["max_tokens"] == want and call["max_tokens"] == want, feature
-    assert max(llm.OUTPUT_LIMITS.values()) < 16000  # no step holds the old 16,000 default any more
+    # only the assistant keeps the old 16,000 (thinking and tool calls share it); every other step asks for less
+    assert [f for f, n in llm.OUTPUT_LIMITS.items() if n >= 16000] == ["assistant"]
     sent, _, _ = _call(monkeypatch, tmp_path, cfg, "review", max_tokens=321)
     assert sent["max_tokens"] == 321  # a caller that names a limit keeps it
 
@@ -51,7 +52,8 @@ def test_config_changes_one_features_limit(settings, tmp_path, monkeypatch):  # 
 def test_an_answer_cut_at_its_limit_is_not_used_and_says_what_to_change(monkeypatch, tmp_path):  # A3
     cfg = llm.LLMSettings(log_dir=tmp_path)
     _, call, error = _call(monkeypatch, tmp_path, cfg, "review", stop="max_tokens")
-    assert error and "longer than review allows (4,000 tokens)" in error and "llm.output_limits.review" in error
+    assert error == ("The AI's answer for Review was longer than the 4,000 tokens allowed, so it was cut and not "
+                     "used. To allow more, set llm.output_limits.review in config.yaml, then try again.")
     assert call["stop_reason"] == "max_tokens"
     assert ai_log.totals(ai_log.calls(tmp_path))["cut_short"] == 1
 
@@ -92,9 +94,27 @@ def test_totals_sum_limit_use_and_the_largest_hold(monkeypatch, tmp_path):  # A7
     _call(monkeypatch, tmp_path, cfg, "model_draft", usage={"in": 200, "out": 20})
     t = ai_log.totals(ai_log.calls(tmp_path))
     assert t["quota_tokens"] == (100 + 100) + (200 + 200) and t["quota_calls"] == 2 and t["bedrock_calls"] == 2
-    assert t["reserved_max"] == 200 + 8000 and t["cut_short"] == 0
+    assert t["reserved_max"] == 200 + 8000 and t["cut_short"] == 0 and t["quota_unknown"] == 0
     empty = ai_log.totals([])
     assert empty["quota_tokens"] is None and empty["reserved_max"] is None
+
+
+def test_invoke_calls_with_an_unknown_rate_are_counted_apart_from_mantle(monkeypatch, tmp_path):  # A7
+    unknown = llm.LLMSettings(log_dir=tmp_path, provider="bedrock", model_id="anthropic.claude-new-9",
+                              bedrock_api="invoke", light_model_id=None)
+    mantle = llm.LLMSettings(log_dir=tmp_path, provider="bedrock", model_id="anthropic.claude-opus-5-5",
+                             bedrock_api="mantle", light_model_id=None)
+    _call(monkeypatch, tmp_path, unknown, "review")
+    _call(monkeypatch, tmp_path, mantle, "review")
+    t = ai_log.totals(ai_log.calls(tmp_path))
+    assert t["bedrock_calls"] == 2 and t["quota_unknown"] == 1 and t["quota_tokens"] is None
+
+
+def test_a_cut_answer_outside_any_step_names_no_setting(monkeypatch, tmp_path):  # A3
+    sent = []
+    _fake_client(monkeypatch, [_response(stop="max_tokens")], sent)
+    with pytest.raises(llm.LLMUnavailable, match="for this step .* Try again with a smaller ask"):
+        llm.complete(llm.LLMSettings(log_dir=tmp_path), "Role.", [{"role": "user", "content": "hi"}])
 
 
 def test_a_failed_bedrock_call_records_no_limit_use(monkeypatch, tmp_path):  # A8

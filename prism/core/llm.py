@@ -46,7 +46,10 @@ LOCAL_SETTINGS_FILE = "settings.local.yaml"  # written only by the Settings page
 # config.yaml changes one. A reply cut at its limit is marked in the AI use log (stop reason max_tokens).
 OUTPUT_LIMITS: dict[str, int] = {
     "object_draft": 12000, "model_draft": 8000, "intent": 6000, "spec": 8000, "plan": 6000, "examples": 8000,
-    "suggest_check": 1500, "review": 4000, "assistant": 8000, "connection_test": 1024,
+    "suggest_check": 1500, "review": 4000, "connection_test": 1024,
+    # The assistant keeps the old 16,000: its thinking and its tool calls share the limit, and a cut turn can lose
+    # a tool call. It answers one person at a time, so its hold does not stack up.
+    "assistant": 16000,
 }
 DEFAULT_OUTPUT_LIMIT = 4000
 
@@ -591,9 +594,12 @@ def complete(llm: LLMSettings, system: str, messages: list[dict[str, Any]], max_
     if response.stop_reason == "refusal":
         raise LLMUnavailable("The model declined this request.")
     if response.stop_reason == "max_tokens":  # a cut answer is not used half-read (D163)
-        feature = ai_log.current_scope().get("feature") or "this step"
-        raise LLMUnavailable(f"The answer was longer than {feature} allows ({limit:,} tokens), so it was cut. "
-                             f"Raise llm.output_limits.{feature} in config.yaml and try again.")
+        feature = ai_log.current_scope().get("feature")
+        step = STEPS.get(feature or "", "this step")
+        fix = (f" To allow more, set llm.output_limits.{feature} in config.yaml, then try again." if feature
+               else " Try again with a smaller ask.")
+        raise LLMUnavailable(f"The AI's answer for {step} was longer than the {limit:,} tokens allowed, so it was "
+                             f"cut and not used.{fix}")
     text = "".join(b.text for b in response.content if getattr(b, "type", None) == "text")
     if not text.strip():
         raise LLMUnavailable("The model returned no text.")

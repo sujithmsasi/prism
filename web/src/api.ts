@@ -1524,6 +1524,8 @@ export interface AiTotals {
    * calls that had a known rate, the Bedrock calls, the largest hold at a call's start, answers cut short. */
   quota_tokens?: number | null;
   quota_calls?: number;
+  /** Invoke-endpoint calls whose model has no known burndown rate. */
+  quota_unknown?: number;
   bedrock_calls?: number;
   reserved_max?: number | null;
   cut_short?: number;

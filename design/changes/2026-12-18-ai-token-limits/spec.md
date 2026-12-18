@@ -5,8 +5,8 @@
 - Decisions: D163
 
 ## Design
-- `prism/core/llm.py`: `OUTPUT_LIMITS` by feature (object draft 12,000; model draft, spec, examples, assistant
-  8,000; intent, plan 6,000; review 4,000; check help 1,500; connection test 1,024; others 4,000);
+- `prism/core/llm.py`: `OUTPUT_LIMITS` by feature (object draft 12,000; model draft, spec, examples 8,000; intent,
+  plan 6,000; review 4,000; check help 1,500; connection test 1,024; others 4,000; the assistant keeps 16,000);
   `output_limit()`; `complete` and `converse` use it when the caller names none; `llm.output_limits` and
   `llm.burndown` in config.yaml; a reply that stops at `max_tokens` raises a plain error naming the setting.
   The call sites drop their own numbers, so the table is the one place.

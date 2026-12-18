@@ -37,25 +37,25 @@ export function featureLabel(feature: string | undefined | null): string {
 }
 
 /** 1234 -> "1,234"; 1234567 -> "1.2M". */
+export function tokens(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+  return n.toLocaleString("en-IN");
+}
+
 /** What the Bedrock limit tile says (D163). On the invoke endpoint each output token counts several times; on the
  * mantle endpoint input and output have their own limits. */
 export function limitLine(t: AiTotals): { value: string; hint: string } {
   const hold = t.reserved_max ? ` The largest hold when a call started was ${tokens(t.reserved_max)} tokens.` : "";
   if (t.quota_tokens !== null && t.quota_tokens !== undefined) {
-    const unknown = (t.bedrock_calls ?? 0) - (t.quota_calls ?? 0);
+    const unknown = t.quota_unknown ?? 0;
     return {
       value: tokens(t.quota_tokens),
       hint:
-        `Counted against your Bedrock tokens-per-minute limit. Each token the AI writes counts up to 10 times.${hold}` +
-        (unknown > 0 ? ` ${unknown} calls are left out: their model's rate is not known (set llm.burndown).` : ""),
+        `Counted against your Bedrock tokens-per-minute limit. Each token the AI writes counts several times (10 times for current Claude models).${hold}` +
+        (unknown > 0 ? ` ${unknown === 1 ? "1 call is" : `${unknown} calls are`} left out, because the rate for its model is not known. Set it under llm.burndown.` : ""),
     };
   }
   return { value: "Separate limits", hint: `This Bedrock endpoint has one limit for input and one for output, so nothing counts more than once.${hold}` };
-}
-
-export function tokens(n: number): string {
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
-  return n.toLocaleString("en-IN");
 }
 
 /** Estimated cost in US dollars; "no price" when the model's price is not known. */
