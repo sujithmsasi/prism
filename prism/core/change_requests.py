@@ -193,7 +193,7 @@ def _agent_turn(settings: Settings, req: dict[str, Any], llm: llm_mod.LLMSetting
     req["questions"] = answered + fresh
     req["assumptions"] = [{"id": f"S{i}", "text": a} for i, a in enumerate(turn["assumptions"], 1)]
     req["layer"] = req.get("layer_set") or turn["layer"]
-    if not req.get("model"):
+    if not req.get("model") and req.get("model_from") != "person":  # a name a person wrote in the intent stays
         req["model_name"] = turn["model_name"]
     else:
         _check_target(settings, req, turn["layer"])
@@ -204,6 +204,7 @@ def _agent_turn(settings: Settings, req: dict[str, Any], llm: llm_mod.LLMSetting
         req["title"] = turn["title"]
     req["drafter"] = turn["drafter"]
     if turn["intent"] is not None:
+        turn["intent"] = request_agent.set_meta(turn["intent"], "Model", req.get("model") or req["model_name"])
         _write_file(settings, req, "intent", turn["intent"], "agent", "agent",
                     "drafted by the request agent", turn["drafter"])
     req["messages"].append({"id": len(req["messages"]) + 1, "role": "agent", "author": "agent", "time": _now(),
@@ -236,18 +237,75 @@ def _target_flags(req: dict[str, Any]) -> list[dict[str, Any]]:
                      "write why."}]
 
 
+def _take_intent_edit(settings: Settings, req: dict[str, Any], before: str, after: str, who: str) -> list[str]:
+    """A person's edit of intent.md is the request's truth (D160): its title becomes the request title, and a model
+    name they changed becomes the name of the new model. Returns what changed, in plain words."""
+    said = []
+    title = request_agent.intent_title(after)
+    if title and title != req["title"]:
+        req["title"], req["title_from"] = title, "person"
+        said.append(f"the title is now \"{title}\"")
+    if not req.get("model"):
+        known = {i["ref"] for i in request_agent.domain_catalog(settings, req["domain"])}
+        name = request_agent.intent_model(before, after, req.get("model_name"), known)
+        if name and name != req.get("model_name"):
+            req["model_name"], req["model_from"] = name, "person"
+            said.append(f"the model name is now {name}")
+    if said:
+        _event(req, who, "person", "intent_details", "; ".join(said))
+    return said
+
+
+def _accepted_intent_edit(settings: Settings, req: dict[str, Any]) -> list[str]:
+    """Apply the corrections in the accepted intent if a person wrote it, compared with the agent's last draft
+    before it. Requests saved before D160 kept the agent's title and model name after such an edit."""
+    versions = req["files"].get("intent") or []
+    accepted = (req.get("accepted") or {}).get("intent") or {}
+    meta = next((v for v in versions if v["version"] == accepted.get("version")), versions[-1] if versions else None)
+    if not meta or meta["actor_kind"] != "person":
+        return []
+    draft = next((v for v in reversed(versions) if v["version"] < meta["version"] and v["actor_kind"] == "agent"), None)
+    before = _read_file(settings, req, "intent", draft["version"]) if draft else ""
+    return _take_intent_edit(settings, req, before or "", _read_file(settings, req, "intent", meta["version"]) or "",
+                             meta["author"])
+
+
+def _catalog_turn(settings: Settings, req: dict[str, Any]) -> list[str]:
+    """Before the spec: look at the catalog again (D160). An object onboarded after the intent was written becomes
+    an input, and an open question that asked where it is gets PRISM's answer."""
+    check = request_agent.catalog_check(settings, req)
+    req["inputs"] = check["inputs"]
+    said = []
+    for found in check["found"]:
+        q = next(q for q in req["questions"] if q["id"] == found["question"])
+        names = " and ".join(found["names"])
+        q.update(answer=f"PRISM checked the catalog again: {names} {'is' if len(found['names']) == 1 else 'are'} "
+                        "there now.", answered_by="PRISM", time=_now())
+        _event(req, "agent", "agent", "answer", f"{q['text']} {q['answer']}")
+        said.append(f"{names} {'is' if len(found['names']) == 1 else 'are'} in the catalog now, so I closed {q['id']}")
+    if check["added"]:
+        said.append(f"I added {', '.join(check['added'])} to the inputs")
+    if check["gone"]:
+        said.append(f"{', '.join(check['gone'])} {'is' if len(check['gone']) == 1 else 'are'} not in the catalog "
+                    "any more, so I left it out")
+    return said
+
+
 def _spec_turn(settings: Settings, req: dict[str, Any], llm: llm_mod.LLMSettings | None, note: str | None = None
                ) -> None:
     _with_current(settings, req)
+    said = _accepted_intent_edit(settings, req) + _catalog_turn(settings, req)
     with _ai_scope(req):
         out = request_agent.draft_spec(settings, _llm(settings, llm), req, note)
     _write_file(settings, req, "spec", out["spec"], "agent", "agent",
                 "redrafted with the reviewer's note" if note else "drafted from the accepted intent", out["drafter"])
     _set_flags(req, "spec", _target_flags(req) + request_agent.flags(settings, req) + out["concerns"])
     n = len(_stage_flags(req, "spec"))
-    _agent_says(req, (f"I drafted spec.md from the accepted intent. {n} flag{'' if n == 1 else 's'} need a "
-                      "reviewer's decision before it can be accepted.") if n else
-                "I drafted spec.md from the accepted intent. Nothing needs a decision.", out["drafter"], out["notice"])
+    lead = "I drafted spec.md from the accepted intent."
+    if said:
+        lead += " " + "; ".join(said)[:1].upper() + "; ".join(said)[1:] + "."
+    _agent_says(req, (f"{lead} {n} flag{'' if n == 1 else 's'} need a reviewer's decision before it can be "
+                      "accepted.") if n else f"{lead} Nothing needs a decision.", out["drafter"], out["notice"])
 
 
 def _agent_says(req: dict[str, Any], text: str, drafter: str | None = None, notice: str | None = None) -> None:
@@ -295,6 +353,8 @@ def _set_flags(req: dict[str, Any], stage: str, flags: list[dict[str, Any]]) -> 
 def _plan_turn(settings: Settings, req: dict[str, Any], llm: llm_mod.LLMSettings | None, note: str | None = None
                ) -> None:
     _with_current(settings, req)
+    _accepted_intent_edit(settings, req)
+    _catalog_turn(settings, req)
     with _ai_scope(req):
         out = request_delivery.draft_plan(settings, _llm(settings, llm), req, note)
     _write_file(settings, req, "plan", out["plan"], "agent", "agent",
@@ -309,6 +369,11 @@ def _plan_turn(settings: Settings, req: dict[str, Any], llm: llm_mod.LLMSettings
 def _build_turn(settings: Settings, req: dict[str, Any], llm: llm_mod.LLMSettings | None, note: str | None = None
                 ) -> None:
     _with_current(settings, req)
+    said = _accepted_intent_edit(settings, req) + _catalog_turn(settings, req)
+    if not req.get("model") and req.get("built_model") and req["built_model"] != req.get("model_name") \
+            and req["built_model"] not in modelling.model_names(settings, req["domain"]):
+        # A build that saved nothing keeps no name: the next build uses the name in the accepted intent (D160).
+        req.pop("built_model")
     checks = _plan_checks(settings, req)
     with _ai_scope(req):
         build = request_delivery.build_model(settings, _llm(settings, llm), req, note, checks)
@@ -330,6 +395,8 @@ def _build_turn(settings: Settings, req: dict[str, Any], llm: llm_mod.LLMSetting
                 "Mark the build ready to verify it.")
     else:
         text = f"The build needs attention: {build['error']}"
+    if said:
+        text = "; ".join(said)[:1].upper() + "; ".join(said)[1:] + ". " + text
     _agent_says(req, text, build.get("drafter"), build.get("notice"))
 
 
@@ -848,9 +915,12 @@ def edit_file(settings: Settings, domain: str, req_id: str, name: str, content: 
         if name not in EDITABLE:
             raise RequestError(f"{name}.md is evidence the agent writes; change the model or confirm a check instead")
         _need_stage(req, *EDITABLE[name])
-        if (_read_file(settings, req, name) or "").strip() == content.strip():
+        before = _read_file(settings, req, name) or ""
+        if before.strip() == content.strip():
             raise RequestError(f"{name}.md has no changes")
         _write_file(settings, req, name, content.rstrip() + "\n", who, "person", note.strip() or "edited by a person")
+        if name == "intent":
+            _take_intent_edit(settings, req, before, content, who)
         _save(settings, req)
     return get_request(settings, domain, req_id)
 
@@ -1469,6 +1539,10 @@ def reopen_flag(settings: Settings, domain: str, req_id: str, flag_id: str, acto
         if not flag.get("resolved_by"):
             raise RequestError(f"{flag_id} is not decided")
         was = flag.get("resolution")
+        q = next((q for q in req["questions"] if q["id"] == flag.get("key")), None) \
+            if flag["kind"] == "open_question" else None
+        if q and q.get("answer") == was and q.get("answered_by") == flag.get("resolved_by"):
+            q.update(answer=None, answered_by=None, time=None)  # the answer came from this flag
         flag.update(resolved_by=None, resolution=None, resolved_time=None)
         flag.pop("change", None)
         _event(req, who, "person", "flag_reopened", f"{flag_id}: undid \"{was}\"")
@@ -1502,6 +1576,10 @@ def resolve_flag(settings: Settings, domain: str, req_id: str, flag_id: str, res
             flag.pop("change", None)
             flag.update(resolved_by=who, resolution=resolution, resolved_time=_now())
             _event(req, who, "person", "flag_resolved", f"{flag_id}: {resolution}")
+            q = next((q for q in req["questions"] if q["id"] == flag.get("key")), None) \
+                if flag["kind"] == "open_question" else None
+            if q and not q.get("answer") and resolution not in request_agent.KEPT:  # the answer goes to the question
+                q.update(answer=resolution, answered_by=who, time=_now())
         _save(settings, req)
     return get_request(settings, domain, req_id)
 
