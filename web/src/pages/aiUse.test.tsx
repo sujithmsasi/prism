@@ -5,7 +5,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { AiCall, AiTotals, AiUse } from "../api";
 import { parseRoute, href } from "../router";
 import { crumbsFor } from "../App";
-import { AiUsePage, cost, featureLabel, tokens, usageLine } from "./AiUsePage";
+import { AiUsePage, cost, featureLabel, limitLine, tokens, usageLine } from "./AiUsePage";
 
 afterEach(() => {
   cleanup();
@@ -81,6 +81,39 @@ describe("AiUsePage", () => {
     expect(screen.getByText("Accepted", { selector: "span" }).getAttribute("title")).toBe("By owner");
     expect(screen.getByText("Call failed").getAttribute("title")).toContain("did not accept the key");
     expect(screen.getByText("ai-calls.jsonl", { exact: false })).toBeTruthy();
+  });
+
+  it("shows Bedrock limit use, each call's limit and answers cut short (D163)", async () => {
+    const t = totals({ bedrock_calls: 2, quota_calls: 2, quota_tokens: 9000, reserved_max: 8200, cut_short: 1 });
+    const body: AiUse = {
+      totals: t,
+      features: [{ feature: "review", ...t }],
+      calls: [
+        call({ provider: "bedrock", endpoint: "invoke", max_tokens: 4000, quota_tokens: 4100, burndown: 10, stop_reason: "max_tokens" }),
+        call({ id: "c2", provider: "bedrock", endpoint: "invoke", max_tokens: 8000, quota_tokens: 4900, burndown: 10 }),
+      ],
+      file: null,
+    };
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(JSON.stringify(body), { status: 200 }));
+    wrap(<AiUsePage feature={null} request={null} />);
+    await waitFor(() => expect(screen.getByText("Bedrock limit used", { selector: "th" })).toBeTruthy());
+    expect(screen.getByText("9,000")).toBeTruthy();
+    expect(screen.getByText("4,100").getAttribute("title")).toBe("Each output token counted 10 times");
+    expect(screen.getByText("4,000")).toBeTruthy(); // the first call's output limit
+    expect(screen.getByText("1 answer was cut short")).toBeTruthy();
+    expect(screen.getByText("cut short")).toBeTruthy();
+  });
+
+  it("explains separate limits on the mantle endpoint and hides the column for other providers", async () => {
+    expect(limitLine(totals({ bedrock_calls: 1, quota_tokens: null, reserved_max: 5000 })).value).toBe("Separate limits");
+    expect(limitLine(totals({ bedrock_calls: 3, quota_calls: 2, quota_tokens: 10 })).hint).toContain("1 calls are left out");
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      new Response(JSON.stringify({ totals: totals(), features: [], calls: [call({ max_tokens: 1500 })], file: null }), { status: 200 }),
+    );
+    wrap(<AiUsePage feature={null} request={null} />);
+    await waitFor(() => expect(screen.getByText("Latest calls")).toBeTruthy());
+    expect(screen.queryByText("Bedrock limit used")).toBeNull();
+    expect(screen.getByText("1,500")).toBeTruthy();
   });
 
   it("says plainly when there are no calls yet", async () => {

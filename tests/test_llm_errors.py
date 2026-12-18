@@ -81,6 +81,9 @@ def test_the_connection_test_leaves_room_for_the_reply(settings, monkeypatch):
     from prism.core import settings_store
     seen = {}
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test-0000000000")
-    monkeypatch.setattr(llm, "complete", lambda *a, **k: (seen.update(k), "OK")[1])
+    from prism.core import ai_log
+    monkeypatch.setattr(llm, "complete", lambda cfg, *a, **k: (
+        seen.update(k, limit=k.get("max_tokens") or llm.output_limit(cfg, ai_log.current_scope().get("feature"))),
+        "OK")[1])
     out = settings_store.run_connection_test(settings, {"provider": "anthropic"}, record=False)
-    assert out["ok"] and seen["max_tokens"] >= 1024
+    assert out["ok"] and seen["limit"] >= 1024  # the limit now comes from the feature table (D163)
