@@ -57,8 +57,9 @@ def _check(name: str, got: object) -> None:
         return
     assert path.exists(), f"{path.name} is missing: run with PRISM_UPDATE_GOLDEN=1 and review the new file"
     want = path.read_text(encoding="utf-8")
-    assert text == want, (f"sqlglot {version('sqlglot')} changed {name}. If the pin moved on purpose, run with "
-                          "PRISM_UPDATE_GOLDEN=1, review the diff and explain it in the decision (D161).")
+    assert text == want, (f"The SQL of {name} changed (sqlglot {version('sqlglot')} is installed, or the model or "
+                          "the compiler changed). If that is on purpose, run with PRISM_UPDATE_GOLDEN=1, review the "
+                          "diff and explain it in a decision (D161).")
 
 
 def _seeded_models() -> list[tuple[str, str]]:
