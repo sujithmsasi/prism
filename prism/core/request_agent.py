@@ -97,7 +97,10 @@ your spec; they do not write it. Rules:
 - Keep every template heading. Acceptance lines are observable checks (given, when, then) a verifier can run.
 - Cite each standard you applied by its name from the list below, and say how the design follows it.
 - Use only catalog names for inputs. No SQL yet: the build stage drafts the SQL.
-- Put anything a reviewer must decide in concerns, one sentence each.
+- Put anything a reviewer must decide in concerns, one sentence each. Do not repeat an open question listed in \
+the message: PRISM already raises each one as its own flag.
+- The accepted intent holds the reviewer's corrections. Where it differs from the conversation, the intent wins. \
+Use the title, model name and inputs PRISM gives in the message.
 
 Template:
 {template}
@@ -277,6 +280,93 @@ def _transcript(req: dict[str, Any]) -> str:
     return "\n\n".join(out)
 
 
+# What a person changed in the intent, and what changed in the catalog (D160) ------------------------
+
+NAME = re.compile(r"(?<![a-z0-9_])[a-z][a-z0-9]*(?:_[a-z0-9]+)+(?![a-z0-9_])")
+NOT_IN_CATALOG = re.compile(r"\bnot (?:yet )?(?:in the catalog|loaded|onboarded)\b|\bmissing from the catalog\b", re.I)
+MODEL_LINE = re.compile(r"^\s*[-*]\s*(?:\*\*)?Model(?:\*\*)?\s*:\s*`?([a-z][a-z0-9_]{0,62})`?\s*$", re.MULTILINE)
+KEPT = ("Kept as it is", "Kept it as a warning", "Kept the draft's choice")
+
+
+def _mentions(text: str, name: str) -> bool:
+    return bool(re.search(rf"(?<![a-z0-9_]){re.escape(name)}(?![a-z0-9_])", text))
+
+
+def intent_title(text: str) -> str | None:
+    """The title on the first line of intent.md ("# Intent: <title>")."""
+    first = (text or "").lstrip().split("\n", 1)[0]
+    m = re.match(r"#\s*Intent\s*:\s*(.+)", first)
+    title = m.group(1).strip() if m else ""
+    return title[:120] if title and not title.startswith("<") else None
+
+
+def intent_model(before: str, after: str, current: str | None, known: set[str] | None = None) -> str | None:
+    """The model name a person gave in their edit of intent.md, or None if they kept it. The "- Model:" line wins;
+    without it, a rename is the old name gone and exactly one new snake_case name in its place (not a catalog
+    name), as when a steward writes payment_gateway_base where the draft said adyen_payment_event."""
+    line = MODEL_LINE.search(after or "")
+    if line:
+        return line.group(1) if line.group(1) != current else None
+    if not current or _mentions(after, current) or not _mentions(before, current):
+        return None
+    fresh = set(NAME.findall(after)) - set(NAME.findall(before)) - (known or set())
+    return fresh.pop() if len(fresh) == 1 else None
+
+
+def catalog_check(settings: Settings, req: dict[str, Any]) -> dict[str, Any]:
+    """Look at the domain's catalog again. Objects are often onboarded after the intent was written, so the inputs
+    and the questions asked then can be out of date: keep inputs that still exist, add the catalog names people
+    wrote, and list each open question about missing data whose names are all in the catalog now."""
+    items = domain_catalog(settings, req["domain"])
+    known = {i["ref"] for i in items}
+    own = None if req.get("model") else req.get("model_name")
+    words = corpus(req)
+    before = list(req.get("inputs") or [])
+    named = [i["ref"] for i in items if i["ref"] != own and _mentions(words, i["ref"])]
+    inputs = list(dict.fromkeys([i for i in before if i in known] + named))
+    if req.get("model") in known:
+        inputs = [req["model"]] + [i for i in inputs if i != req["model"]]
+    found = []
+    for q in req.get("questions", []):
+        if q.get("answer") or not NOT_IN_CATALOG.search(q["text"]):
+            continue
+        names = list(dict.fromkeys(re.findall(r"`([a-z][a-z0-9_]*)`", q["text"]) or NAME.findall(q["text"])))
+        if names and all(n in known for n in names):
+            found.append({"question": q["id"], "names": names})
+    return {"inputs": inputs[:8], "added": [i for i in inputs if i not in before],
+            "gone": [i for i in before if i not in known], "found": found}
+
+
+def _root(word: str) -> str:
+    """A rough word root for comparing two sentences: matches, matched and matching all read as match."""
+    for end in ("ing", "es", "ed", "s"):
+        if len(word) > len(end) + 3 and word.endswith(end) and not word.endswith("ss"):
+            return word[:-len(end)]
+    return word
+
+
+def _content_words(text: str) -> set[str]:
+    return {_root(w) for w in re.findall(r"[a-z][a-z0-9_]{2,}", text.lower())
+            if w not in STOP and w not in QUESTION_STOP}
+
+
+QUESTION_STOP = {"the", "and", "for", "are", "can", "one", "two", "more", "than", "same", "will", "how", "why",
+                 "who", "decide", "choose", "confirm", "whether", "happen", "has", "its", "his", "her", "not", "any",
+                 "rule", "pick", "say"}
+
+
+def repeats_question(concern: str, questions: list[str]) -> bool:
+    """A spec concern that asks again what an open question already asks. PRISM raises each open question as its
+    own flag, so the same point is not flagged twice."""
+    mine = _content_words(concern)
+    for q in questions:
+        theirs = _content_words(q)
+        shared = mine & theirs
+        if len(shared) >= 3 and len(shared) >= 0.5 * min(len(mine), len(theirs)):
+            return True
+    return False
+
+
 # Rule-based analyst -------------------------------------------------------------------------------
 
 def _fill(name: str, title: str, sections: dict[str, list[str]], meta: dict[str, str]) -> str:
@@ -360,7 +450,7 @@ def rules_intent(req: dict[str, Any], analysis: dict[str, Any], questions: list[
         "Open questions": open_q,
     }
     meta = {"Date": datetime.now(UTC).date().isoformat(), "Originator": originator,
-            "Ticket": story["ref"] if story else "none"}
+            "Ticket": story["ref"] if story else "none", "Model": analysis["model_name"]}
     return _fill("intent", req["title"], sections, meta)
 
 
@@ -459,11 +549,11 @@ def flags(settings: Settings, req: dict[str, Any]) -> list[dict[str, Any]]:
     if "grain" not in analysis["answers"]:
         out.append({"kind": "no_grain", "severity": "medium",
                     "text": "Nobody said what one row of the table stands for. So the agent guessed which columns make a row unique."})
-    open_q = [q["text"] for q in req.get("questions", []) if not q.get("answer")]
-    if open_q:
-        out.append({"kind": "open_questions", "severity": "medium",
-                    "text": f"{len(open_q)} question{'s have' if len(open_q) > 1 else ' has'} no answer yet. "
-                            + " ".join(q if q.rstrip()[-1:] in ".?!" else q + "?" for q in open_q[:3])})
+    for q in req.get("questions", []):  # one flag each, so the answer typed on it goes back to the question
+        if not q.get("answer"):
+            text = q["text"] if q["text"].rstrip()[-1:] in ".?!" else q["text"] + "?"
+            out.append({"kind": "open_question", "key": q["id"], "severity": "medium",
+                        "text": f"Still open from the intent ({q['id']}): {text}"})
     return out
 
 
@@ -526,6 +616,35 @@ def set_meta(text: str, label: str, value: str) -> str:
     return line.sub(lambda m: f"{m.group(1)}{label}: {value}", text, count=1)
 
 
+def _spec_facts(req: dict[str, Any]) -> str:
+    """What PRISM knows for certain, ahead of the intent and the conversation, so the agent does not fall back to
+    an older title or name from the conversation (D160)."""
+    accepted = (req.get("accepted") or {}).get("intent") or {}
+    by = accepted.get("by")
+    lines = [f"Title: {req['title']}", f"Model name: {req.get('model') or req.get('model_name')}",
+             f"Layer: {req.get('layer')}",
+             f"Inputs in the catalog now: {', '.join(req.get('inputs') or []) or 'none matched yet'}",
+             f"The intent below is version {accepted.get('version', '?')}, accepted by {by or 'a reviewer'}."]
+    answered = [f"- {q['text']} -> {q['answer']}" for q in req.get("questions", []) if q.get("answer")]
+    open_q = [f"- {q['id']}: {q['text']}" for q in req.get("questions", []) if not q.get("answer")]
+    if answered:
+        lines += ["Answered questions:"] + answered
+    if open_q:
+        lines += ["Open questions (PRISM flags each one itself; do not repeat them in concerns):"] + open_q
+    return "\n".join(lines)
+
+
+def _spec_head(spec: str, req: dict[str, Any]) -> str:
+    """PRISM's own facts on the spec's title and header lines: the accepted date, the request title (which a
+    person may have corrected in the intent) and the model name and layer."""
+    spec = re.sub(r"\A\s*#\s*Spec\s*:.*", f"# Spec: {req['title']}", spec, count=1)
+    spec = set_meta(spec, "Intent", accepted_line(req, "intent"))
+    if req.get("layer"):
+        spec = set_meta(spec, "Layer", req["layer"])
+    model = req.get("model") or req.get("model_name")
+    return set_meta(spec, "Model", model) if model else spec
+
+
 def draft_spec(settings: Settings, llm: llm_mod.LLMSettings, req: dict[str, Any], note: str | None = None
                ) -> dict[str, Any]:
     status = llm_mod.status(llm)
@@ -537,7 +656,8 @@ def draft_spec(settings: Settings, llm: llm_mod.LLMSettings, req: dict[str, Any]
             system = SPEC_SYSTEM.format(template=template("spec")["body"], skills=skills,
                                         catalog=_catalog_for_prompt(domain_catalog(settings, req["domain"]),
                                                                     set(req.get("inputs") or [])))
-            user = (f"Accepted intent.md:\n{req['current'].get('intent', '')}\n\nConversation:\n{_transcript(req)}"
+            user = (_spec_facts(req) + f"\n\nAccepted intent.md:\n{req['current'].get('intent', '')}\n\n"
+                    f"Conversation:\n{_transcript(req)}"
                     + (f"\n\nReviewer note for this redraft: {note}" if note else ""))
             with ai_log.scope(feature="spec"):
                 reply = extract_json(llm_mod.complete(llm, system, [{"role": "user", "content": user}],
@@ -548,9 +668,10 @@ def draft_spec(settings: Settings, llm: llm_mod.LLMSettings, req: dict[str, Any]
                     ai_log.result("dropped", f"the spec misses headings: {', '.join(missing) or 'all'}")
                     raise ValueError(f"the spec misses headings: {', '.join(missing) or 'all'}")
                 ai_log.result("used")
+            open_q = [q["text"] for q in req.get("questions", []) if not q.get("answer")]
             concerns = [{"kind": "agent_concern", "severity": "medium", "text": str(c)}
-                        for c in reply.get("concerns") or [] if str(c).strip()][:5]
-            spec = set_meta(spec, "Intent", accepted_line(req, "intent"))
+                        for c in reply.get("concerns") or [] if str(c).strip() and not repeats_question(str(c), open_q)][:5]
+            spec = _spec_head(spec, req)
             return {"drafter": "ai", "notice": None, "spec": spec + "\n", "concerns": concerns}
         except (llm_mod.LLMUnavailable, ValueError, KeyError, TypeError) as exc:
             notice = f"AI design agent unavailable ({str(exc).rstrip('.')}). The rule-based agent wrote this spec."

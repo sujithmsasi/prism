@@ -68,6 +68,9 @@ Local state, all gitignored: `landing/`, `warehouse/` (Iceberg tables, SQLite ca
    Confluence sources through `work_items` (mock until an MCP client is built). A failed Verify line offers
    Fix with agent: `request_fixes` plans the options in plain words, `change_requests.apply_fix` does the one
    a person picks (D143).
+   Before the spec, plan and build turns a request takes a person's intent edit (title, model name) and looks at
+   the catalog again (D160). Names in flags and files are chips (`components/CatalogNames.tsx`) that open
+   `object_card` (columns, loads by engine, masked sample rows, closest names).
 6. **Publish to domain repo** (D86, D87, D90, D96, D113). Object page -> `domain_publish.preview` and
    `open_pull_request` -> `job_bundle` renders spec, job config pinned to LUMEN (`lumen_pins`), how a Lambda
    staging job starts (`job_start`: orchestrator by default, or file arrival with SNS alerts), CloudFormation,
@@ -102,7 +105,7 @@ Core (`prism/core/`):
 - Models: `model_spec`, `modelling`, `model_steps` (multi-step models: step compiler and parameters, D115),
   `legacy_import` (Import existing job: script to draft multi-step model, D116), `import_sources` (script from a Glue job or a linked repo, D118), `model_agent`, `sample_data`.
 - Workflows (D117): `workflow_spec`, `workflows`, `conditions`.
-- Requests (D134, D136, D143): `change_requests`, `request_agent` (with `request_templates/`), `request_delivery`, `request_fixes` (Fix with agent on failed Verify lines), `work_items`.
+- Requests (D134, D136, D143): `change_requests`, `request_agent` (with `request_templates/`), `request_delivery`, `request_fixes` (Fix with agent on failed Verify lines), `work_items`, `object_card` (check a name in a request, D160).
 - Publish: `domain_publish`, `job_bundle`, `github_client`, `domain_repos`, `repo_link`, `lumen_pins`,
   `job_start`, `domain_repo_files/prism_check.py` (copied into domain repos).
 - Assistant and data: `assistant`, `query`.

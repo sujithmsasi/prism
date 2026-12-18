@@ -1,9 +1,19 @@
 // A small Markdown view for request files (D134): headings, lists, quotes, tables, `code` and **bold**.
 // It builds React elements, never HTML strings, so file text cannot inject markup.
-import type { ReactNode } from "react";
+import { createContext, useContext, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
 
-function inline(text: string): ReactNode[] {
+/** A page can show `names` its own way, such as a catalog name a reviewer can click to check (D160). Return null to
+ * keep the plain code look. */
+export const CodeRenderer = createContext<((text: string) => ReactNode | null) | null>(null);
+
+function InlineCode({ text }: { text: string }) {
+  const render = useContext(CodeRenderer);
+  const custom = render?.(text);
+  return custom ?? <code className="rounded bg-muted px-1 font-mono text-[0.85em]">{text}</code>;
+}
+
+export function inline(text: string): ReactNode[] {
   const out: ReactNode[] = [];
   const re = /(`[^`]+`|\*\*[^*]+\*\*)/g;
   let last = 0;
@@ -13,9 +23,7 @@ function inline(text: string): ReactNode[] {
     const token = m[0];
     out.push(
       token.startsWith("`") ? (
-        <code key={m.index} className="rounded bg-muted px-1 font-mono text-[0.85em]">
-          {token.slice(1, -1)}
-        </code>
+        <InlineCode key={m.index} text={token.slice(1, -1)} />
       ) : (
         <strong key={m.index}>{token.slice(2, -2)}</strong>
       ),

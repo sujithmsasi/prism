@@ -30,6 +30,7 @@ import {
   Lock,
 } from "lucide-react";
 import { ConfidenceBadge, ReviewChecklist, useTicks } from "@/components/AiReview";
+import { CheckableText, NameCheckProvider } from "@/components/CatalogNames";
 import { Markdown } from "@/components/Markdown";
 import { Callout, ErrorState, Meta, Mono, PageHeader, PageSkeleton } from "@/components/page";
 import { Badge } from "@/components/ui/badge";
@@ -223,7 +224,9 @@ function QuestionCard({ q, disabled, onAnswer }: { q: RequestQuestion; disabled:
   const [own, setOwn] = useState("");
   return (
     <div className="space-y-2 rounded-md border p-3">
-      <div className="text-sm font-medium">{q.text}</div>
+      <div className="text-sm font-medium">
+        <CheckableText text={q.text} />
+      </div>
       {q.why && <div className="text-xs text-muted-foreground">{q.why}</div>}
       <div className="flex flex-wrap gap-1.5">
         {q.options.map((o) => (
@@ -534,7 +537,7 @@ function BackInReview({ rounds, made }: { rounds: ReviewRound[]; made?: BuildCha
             <ul className="mt-1 space-y-1">
               {r.flags.map((f) => (
                 <li key={f.id}>
-                  <Mono className="text-xs">{f.id}</Mono> {f.text}{" "}
+                  <Mono className="text-xs">{f.id}</Mono> <CheckableText text={f.text} />{" "}
                   <span className="text-muted-foreground">({f.resolved_by ?? "open"}: {shownResolution(f.resolution) ?? ""})</span>
                 </li>
               ))}
@@ -625,7 +628,7 @@ function FlagList({ req, run, busy, locked = false }: { req: ChangeRequest; run:
               </Badge>
               {f.new && <Badge tone="info">new</Badge>}
               <span className="min-w-0 flex-1">
-                {f.text}
+                <CheckableText text={f.text} />
                 {f.rule && f.model && (
                   <>
                     {" "}
@@ -732,7 +735,7 @@ function FlagList({ req, run, busy, locked = false }: { req: ChangeRequest; run:
             <ul className="mt-2 space-y-1">
               {earlier.map((f) => (
                 <li key={f.id}>
-                  <Mono className="text-xs">{f.id}</Mono> {f.text} <span className="text-muted-foreground">({f.resolved_by ?? "open"}: {shownResolution(f.resolution) ?? ""})</span>
+                  <Mono className="text-xs">{f.id}</Mono> <CheckableText text={f.text} /> <span className="text-muted-foreground">({f.resolved_by ?? "open"}: {shownResolution(f.resolution) ?? ""})</span>
                   {f.change && <Badge tone="info" className="ml-1">{f.stage === "spec" || f.stage === "plan" ? "sent to the agent" : "sent to Build"}</Badge>}
                 </li>
               ))}
@@ -1640,6 +1643,15 @@ function Timeline({ events }: { events: TimelineEvent[] }) {
   );
 }
 
+/** Plan, Build and Verify have no named person: say who usually acts, so a reviewer does not take the engineer's step. */
+const WHOSE_STEP: Partial<Record<RequestStage, string>> = {
+  plan: "This step is for the engineer who builds the model. The reviewer comes back at Review and evidence.",
+  build:
+    "This step is for the engineer who builds the model. Rebuild with a note until the model builds, then mark the build ready. The reviewer comes back at Review and evidence.",
+  verify:
+    "This step is for the engineer who builds the model. Make every check pass, then send it to review. The reviewer comes back at Review and evidence.",
+};
+
 /** What the person named on each hand-off does, for the picker label (D152). */
 const HAND_OFF_DOES: Partial<Record<RequestStage, string>> = {
   intent_review: "accept intent.md",
@@ -1856,6 +1868,11 @@ function StageActions({ req, run, busy }: { req: ChangeRequest; run: Run; busy: 
         <span className="text-xs text-muted-foreground">
           {req.accept_block ?? a.next} PRISM records who accepted it.{others}
         </span>
+        {WHOSE_STEP[req.stage] && (
+          <div className="basis-full text-xs text-muted-foreground" aria-label="Whose step">
+            {WHOSE_STEP[req.stage]}
+          </div>
+        )}
         {req.stage === "review" && (req.overrides?.length ?? 0) > 0 && (
           <div className="basis-full rounded-md border border-warning/30 bg-warning-soft p-2 text-xs" aria-label="Overrides">
             <div className="font-medium">Approving goes past {req.overrides!.length} serious finding{req.overrides!.length === 1 ? "" : "s"}:</div>
@@ -2022,120 +2039,122 @@ export function RequestPage({ domain, id }: { domain: string; id: string }) {
   };
 
   return (
-    <div className="space-y-5">
-      <PageHeader
-        eyebrow={`Request ${req.id}`}
-        title={
-          <>
-            {req.title} <Badge tone={STAGE_TONE[req.stage]}>{req.stages.find((s) => s.id === req.stage)?.title}</Badge>
-          </>
-        }
-        meta={
-          <>
-            <Meta icon={<UserRound />} label="Originator">
-              {req.created_by}
-            </Meta>
-            <Meta label="Started">{formatTime(req.created)}</Meta>
-            <Meta label={req.model ? "Changes" : "New model"}>
-              <Mono className="text-xs">{req.model ?? req.model_name}</Mono> {req.layer && `(${req.layer})`}
-            </Meta>
-            {story && <Meta icon={<Ticket />} label="Jira">{story.ref}</Meta>}
-            {req.inputs.length > 0 && <Meta label="Inputs">{req.inputs.join(", ")}</Meta>}
-            {spent.length > 0 && (
-              <Meta label="Time in stages">
-                {spent.map(([st, secs]) => `${req.stages.find((x) => x.id === st)?.title ?? st} ${formatDuration(secs)}`).join(" · ")}
+    <NameCheckProvider domain={req.domain} inputs={req.inputs ?? []}>
+      <div className="space-y-5">
+        <PageHeader
+          eyebrow={`Request ${req.id}`}
+          title={
+            <>
+              {req.title} <Badge tone={STAGE_TONE[req.stage]}>{req.stages.find((s) => s.id === req.stage)?.title}</Badge>
+            </>
+          }
+          meta={
+            <>
+              <Meta icon={<UserRound />} label="Originator">
+                {req.created_by}
               </Meta>
-            )}
-            {req.ai_use && req.ai_use.calls > 0 && (
-              <Meta label="AI use">
-                <a href={href.aiUse({ request: `${domain}/${req.id}` })} className="text-primary hover:underline">
-                  {usageLine(req.ai_use)}
-                </a>
+              <Meta label="Started">{formatTime(req.created)}</Meta>
+              <Meta label={req.model ? "Changes" : "New model"}>
+                <Mono className="text-xs">{req.model ?? req.model_name}</Mono> {req.layer && `(${req.layer})`}
               </Meta>
-            )}
-          </>
-        }
-        actions={
-          <Button variant="ghost" size="sm" onClick={askDelete} disabled={busy} aria-label={req.stage === "live" ? "Archive request" : "Delete request"}>
-            <Trash2 /> {req.stage === "live" ? "Archive" : "Delete"}
-          </Button>
-        }
-      />
-      {deleting && <DeleteDialog plan={deleting} busy={busy} onDelete={(m) => void remove(m)} onArchive={() => void archive()} onClose={() => setDeleting(null)} />}
-      <StageBar req={req} />
-      <RollbackNotes req={req} />
-      <AssigneeBar req={req} run={run} busy={busy} />
-      {pending &&
-        (req.stage === "review" ? (
-          <div aria-label="Review pending">
-            <Callout tone="info" icon={<Lock />} title={req.waiting_for ? `Review pending with ${req.waiting_for}` : "Review pending"}>
-              You wrote this request, so another person reviews and approves it. Review is locked for you.{" "}
-              {req.waiting_for
-                ? `${req.waiting_for} is named to review it.`
-                : "Ask someone else, for example the data steward, to sign in and review it."}{" "}
-              You can still read every file and flag.
-            </Callout>
-          </div>
-        ) : (
-          <div aria-label="Waiting for another person">
-            <Callout tone="info" icon={<Lock />} title={req.waiting_for ? `Waiting for ${req.waiting_for}` : `Waiting for another person to accept ${STAGE_FILE[req.stage]}.md`}>
-              {req.accept_block}
-            </Callout>
-          </div>
-        ))}
-      {/* While the agent works every control in the request is off, so a second action cannot start on a stale page. */}
-      <fieldset disabled={busy} aria-busy={busy} aria-label="Request actions" className="m-0 min-w-0 space-y-5 border-0 p-0">
-      {files.length > 1 && (
-        <div className="flex gap-1" role="tablist" aria-label="Files">
-          {files.map((f) => (
-            <Button key={f} role="tab" aria-selected={shown === f} size="sm" variant={shown === f ? "secondary" : "ghost"} onClick={() => setTab(f)}>
-              <Mono className="text-xs">{f}.md</Mono>
+              {story && <Meta icon={<Ticket />} label="Jira">{story.ref}</Meta>}
+              {req.inputs.length > 0 && <Meta label="Inputs">{req.inputs.join(", ")}</Meta>}
+              {spent.length > 0 && (
+                <Meta label="Time in stages">
+                  {spent.map(([st, secs]) => `${req.stages.find((x) => x.id === st)?.title ?? st} ${formatDuration(secs)}`).join(" · ")}
+                </Meta>
+              )}
+              {req.ai_use && req.ai_use.calls > 0 && (
+                <Meta label="AI use">
+                  <a href={href.aiUse({ request: `${domain}/${req.id}` })} className="text-primary hover:underline">
+                    {usageLine(req.ai_use)}
+                  </a>
+                </Meta>
+              )}
+            </>
+          }
+          actions={
+            <Button variant="ghost" size="sm" onClick={askDelete} disabled={busy} aria-label={req.stage === "live" ? "Archive request" : "Delete request"}>
+              <Trash2 /> {req.stage === "live" ? "Archive" : "Delete"}
             </Button>
-          ))}
-        </div>
-      )}
-      {/* The conversation panel folds away to the right; the choice is remembered. Until someone chooses, it is
-          open before Build and folded from Build on, where the files are wide tables. */}
-      {(() => {
-        const open = (side ?? (WIDE_STAGES.has(req.stage) ? "closed" : "open")) === "open";
-        return (
-          <div className={cn("grid gap-5", open && "xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]")}>
-            <div className="min-w-0 space-y-4">
-              {req.stage === "build" && <BuildCard req={req} run={run} busy={busy} />}
-              {req.verify && req.stage === "verify" && <VerifyCard req={req} run={run} busy={busy} />}
-              <FileCard key={shown} req={req} file={shown} editable={editable} run={run} />
-              <fieldset disabled={pending} className="m-0 min-w-0 space-y-4 border-0 p-0">
-                {req.verify && ["review", "live"].includes(req.stage) && <VerifyCard req={req} run={run} busy={busy} />}
-                {req.flags.length > 0 && <FlagList req={req} run={run} busy={busy} locked={pending} />}
-              </fieldset>
-              <StageActions req={req} run={run} busy={busy} />
-              <StatusBar busy={busy} error={error} stage={req.stage} onDismiss={() => setError(null)} />
+          }
+        />
+        {deleting && <DeleteDialog plan={deleting} busy={busy} onDelete={(m) => void remove(m)} onArchive={() => void archive()} onClose={() => setDeleting(null)} />}
+        <StageBar req={req} />
+        <RollbackNotes req={req} />
+        <AssigneeBar req={req} run={run} busy={busy} />
+        {pending &&
+          (req.stage === "review" ? (
+            <div aria-label="Review pending">
+              <Callout tone="info" icon={<Lock />} title={req.waiting_for ? `Review pending with ${req.waiting_for}` : "Review pending"}>
+                You wrote this request, so another person reviews and approves it. Review is locked for you.{" "}
+                {req.waiting_for
+                  ? `${req.waiting_for} is named to review it.`
+                  : "Ask someone else, for example the data steward, to sign in and review it."}{" "}
+                You can still read every file and flag.
+              </Callout>
             </div>
-            {open ? (
-              <div className="min-w-0 space-y-2">
-                <div className="flex justify-end">
-                  <Button size="sm" variant="ghost" onClick={() => toggleSide("closed")} aria-label="Hide the conversation panel">
-                    <PanelRightClose /> Hide panel
-                  </Button>
-                </div>
-                <AgentPanel req={req} run={run} busy={busy} />
-              </div>
-            ) : (
-              <button
-                type="button"
-                onClick={() => toggleSide("open")}
-                aria-label="Show the conversation panel"
-                className="fixed right-0 top-1/3 z-30 flex flex-col items-center gap-2 rounded-l-md border border-r-0 bg-background px-1.5 py-3 text-xs shadow-md hover:bg-muted"
-              >
-                <PanelRightOpen className="size-4" />
-                <span className="[writing-mode:vertical-rl]">Conversation and sources</span>
-              </button>
-            )}
+          ) : (
+            <div aria-label="Waiting for another person">
+              <Callout tone="info" icon={<Lock />} title={req.waiting_for ? `Waiting for ${req.waiting_for}` : `Waiting for another person to accept ${STAGE_FILE[req.stage]}.md`}>
+                {req.accept_block}
+              </Callout>
+            </div>
+          ))}
+        {/* While the agent works every control in the request is off, so a second action cannot start on a stale page. */}
+        <fieldset disabled={busy} aria-busy={busy} aria-label="Request actions" className="m-0 min-w-0 space-y-5 border-0 p-0">
+        {files.length > 1 && (
+          <div className="flex gap-1" role="tablist" aria-label="Files">
+            {files.map((f) => (
+              <Button key={f} role="tab" aria-selected={shown === f} size="sm" variant={shown === f ? "secondary" : "ghost"} onClick={() => setTab(f)}>
+                <Mono className="text-xs">{f}.md</Mono>
+              </Button>
+            ))}
           </div>
-        );
-      })()}
-      </fieldset>
-      <Timeline events={req.timeline} />
-    </div>
+        )}
+        {/* The conversation panel folds away to the right; the choice is remembered. Until someone chooses, it is
+            open before Build and folded from Build on, where the files are wide tables. */}
+        {(() => {
+          const open = (side ?? (WIDE_STAGES.has(req.stage) ? "closed" : "open")) === "open";
+          return (
+            <div className={cn("grid gap-5", open && "xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]")}>
+              <div className="min-w-0 space-y-4">
+                {req.stage === "build" && <BuildCard req={req} run={run} busy={busy} />}
+                {req.verify && req.stage === "verify" && <VerifyCard req={req} run={run} busy={busy} />}
+                <FileCard key={shown} req={req} file={shown} editable={editable} run={run} />
+                <fieldset disabled={pending} className="m-0 min-w-0 space-y-4 border-0 p-0">
+                  {req.verify && ["review", "live"].includes(req.stage) && <VerifyCard req={req} run={run} busy={busy} />}
+                  {req.flags.length > 0 && <FlagList req={req} run={run} busy={busy} locked={pending} />}
+                </fieldset>
+                <StageActions req={req} run={run} busy={busy} />
+                <StatusBar busy={busy} error={error} stage={req.stage} onDismiss={() => setError(null)} />
+              </div>
+              {open ? (
+                <div className="min-w-0 space-y-2">
+                  <div className="flex justify-end">
+                    <Button size="sm" variant="ghost" onClick={() => toggleSide("closed")} aria-label="Hide the conversation panel">
+                      <PanelRightClose /> Hide panel
+                    </Button>
+                  </div>
+                  <AgentPanel req={req} run={run} busy={busy} />
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => toggleSide("open")}
+                  aria-label="Show the conversation panel"
+                  className="fixed right-0 top-1/3 z-30 flex flex-col items-center gap-2 rounded-l-md border border-r-0 bg-background px-1.5 py-3 text-xs shadow-md hover:bg-muted"
+                >
+                  <PanelRightOpen className="size-4" />
+                  <span className="[writing-mode:vertical-rl]">Conversation and sources</span>
+                </button>
+              )}
+            </div>
+          );
+        })()}
+        </fieldset>
+        <Timeline events={req.timeline} />
+      </div>
+    </NameCheckProvider>
   );
 }

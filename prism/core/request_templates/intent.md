@@ -9,6 +9,7 @@ description: What the originator needs, in their words, before any design. The r
 - Originator: <who has the need>
 - Status: draft
 - Ticket: <Jira key, if any>
+- Model: <snake_case name of the table to build or change>
 
 ## Problem
 <The originator's own words, quoted. Who needs the table and what can they not do today?>

@@ -168,7 +168,7 @@ def test_stages_accept_self_accept_flags_and_spec(settings):
         assert f"## {heading}" in req["current"]["spec"]
     assert "star_schema" in req["current"]["spec"]  # the standard it applied is cited
     kinds = {f["kind"] for f in req["flags"]}
-    assert {"synthetic_only", "open_questions"} <= kinds
+    assert {"synthetic_only", "open_question"} <= kinds
     assert not req["can_accept"] and "F1" in req["accept_block"]
     with pytest.raises(cr.RequestError, match="Clear the open flags"):
         cr.accept(settings, D, rid, "owner")
@@ -184,7 +184,7 @@ def test_stages_accept_self_accept_flags_and_spec(settings):
     assert cr.list_requests(settings, D)[0] | {"updated": None, "created": None} == {
         "id": rid, "title": req["title"], "stage": "plan", "stage_title": "Plan", "created": None,
         "created_by": "originator", "updated": None, "model": None,
-        "model_name": "settled_amount_merchant_day_reconciliation", "layer": "mart", "built_model": None, "open_questions": 2,
+        "model_name": "settled_amount_merchant_day_reconciliation", "layer": "mart", "built_model": None, "open_questions": 0,
         "open_flags": 0, "jira": None, "live": None, "archived": False, "waiting_for": None}
     v1 = cr.file_version(settings, D, rid, "intent", 1)["content"]
     assert v1.startswith("# Intent:")
@@ -1199,3 +1199,199 @@ def test_same_columns_as_the_live_version_is_checked_by_prism_not_a_person(setti
     narrower = built["output"].drop_columns([built["output"].schema.names[1]])
     [r] = request_delivery._run_checks(narrower, {}, [line], {}, {**tables, "card_transaction__new": narrower})
     assert r["status"] == "failed" and r["failed_rows"] >= 1
+
+
+# The spec follows the accepted intent and today's catalog (D160) ---------------------------------------------
+
+ADYEN_TEXT = ("Build a base table adyen_payment_event. One row for each Adyen payment and each Adyen refund. "
+              "Use adyen_settlement_detail and adyen_new_report.")
+
+
+def _late_object(monkeypatch):
+    """adyen_new_report is onboarded after the request is written: the catalog has it only once `loaded` is set."""
+    real = request_agent.domain_catalog
+    state = {"loaded": False}
+
+    def catalog(settings, domain):
+        items = real(settings, domain)
+        if state["loaded"]:
+            items = items + [{"ref": "adyen_new_report", "kind": "object", "system": "adyen", "connector": "file_csv",
+                              "group": None, "description": "", "key": ["psp_reference"], "data": "datalake",
+                              "columns": [{"name": "psp_reference", "type": "string", "description": ""}]}]
+        return items
+
+    monkeypatch.setattr(request_agent, "domain_catalog", catalog)
+    return state
+
+
+def test_spec_uses_the_stewards_title_and_model_name(settings):
+    req = cr.create_request(settings, D, ADYEN_TEXT, "originator")
+    rid = req["id"]
+    first = req["model_name"]
+    assert f"- Model: {first}" in req["current"]["intent"]  # the intent names the table, so it can be corrected
+    cr.submit_intent(settings, D, rid, "originator")
+    edited = re.sub(r"^# Intent: .*", "# Intent: Payment gateway base from three Adyen files", req["current"]["intent"],
+                    count=1, flags=re.M).replace(f"- Model: {first}", "- Model: payment_gateway_base")
+    req = cr.edit_file(settings, D, rid, "intent", edited, "steward", note="Target table name changed")
+    assert req["title"] == "Payment gateway base from three Adyen files" and req["model_name"] == "payment_gateway_base"
+    req = cr.accept(settings, D, rid, "steward")
+    assert req["current"]["spec"].startswith("# Spec: Payment gateway base from three Adyen files")
+    assert "- Model: payment_gateway_base" in req["current"]["spec"]
+    assert first not in req["current"]["spec"]
+    req = cr.get_request(settings, D, rid)
+    assert req["title"] == "Payment gateway base from three Adyen files"  # the list shows it too
+
+
+def test_intent_model_name_without_a_model_line():
+    before = "# Intent: x\n\n## Problem\nBuild a base table adyen_payment_event from adyen_settlement_detail.\n"
+    after = "# Intent: x\n\n## Problem\nBuild a base table payment_gateway_base from adyen_settlement_detail.\n"
+    assert request_agent.intent_model(before, after, "adyen_payment_event", {"adyen_settlement_detail"}) == \
+        "payment_gateway_base"
+    assert request_agent.intent_model(before, before, "adyen_payment_event") is None  # kept
+    two = after.replace("from", "and other_new_name from")
+    assert request_agent.intent_model(before, two, "adyen_payment_event") is None  # not sure which: keep it
+    assert request_agent.intent_model(before, after + "- Model: my_model\n", "adyen_payment_event") == "my_model"
+    assert request_agent.intent_title("# Intent: Payments base\n") == "Payments base"
+    assert request_agent.intent_title("# Intent: <outcome in a few words>") is None
+
+
+def test_old_request_takes_the_accepted_intent_edit_on_redraft(settings):
+    """A request accepted before D160 still has the agent's title; the spec redraft takes the steward's version."""
+    req = cr.create_request(settings, D, ADYEN_TEXT, "originator")
+    rid = req["id"]
+    cr.submit_intent(settings, D, rid, "originator")
+    stored = cr._load(settings, D, rid)  # written by the old template: no "- Model:" line
+    draft = cr._read_file(settings, stored, "intent")
+    draft = re.sub(r"^- Model: .*\n", "", draft, flags=re.M).replace(stored["model_name"], "adyen_payment_event")
+    (cr._dir(settings, D, rid) / "intent.v1.md").write_text(draft, encoding="utf-8")
+    edited = draft.replace("# Intent: ", "# Intent: Steward title, was ", 1).replace("adyen_payment_event",
+                                                                                     "payment_gateway_base")
+    cr.edit_file(settings, D, rid, "intent", edited, "steward")
+    stored = cr._load(settings, D, rid)  # what PRISM kept before D160: the agent's title and name
+    stored.update(title="One row per Adyen payment and refund", title_from="agent", model_name="adyen_payment_event")
+    stored.pop("model_from", None)
+    cr._save(settings, stored)
+    req = cr.accept(settings, D, rid, "steward")
+    assert req["title"].startswith("Steward title") and req["model_name"] == "payment_gateway_base"
+    assert req["current"]["spec"].startswith("# Spec: Steward title")
+
+
+def test_spec_looks_at_the_catalog_again(settings, monkeypatch):
+    state = _late_object(monkeypatch)
+    req = cr.create_request(settings, D, ADYEN_TEXT, "originator")
+    rid = req["id"]
+    assert "adyen_new_report" not in req["inputs"]
+    stored = cr._load(settings, D, rid)
+    stored["questions"] = [
+        {"id": "Q1", "topic": None, "text": "`adyen_new_report` is not in the catalog. How will it be provided?",
+         "options": ["Upload it", "Wait"], "why": "", "answer": None, "answered_by": None, "time": None},
+        {"id": "Q2", "topic": None, "text": "Two records of one event can have the same latest `booking_date`. "
+         "Which record should win?", "options": [], "why": "", "answer": None, "answered_by": None, "time": None}]
+    cr._save(settings, stored)
+    cr.submit_intent(settings, D, rid, "originator")
+    state["loaded"] = True  # the object is onboarded while the intent waits for review
+    req = cr.accept(settings, D, rid, "steward")
+    q1, q2 = req["questions"]
+    assert q1["answered_by"] == "PRISM" and "adyen_new_report is there now" in q1["answer"]
+    assert q2["answer"] is None
+    assert "adyen_new_report" in req["inputs"] and "adyen_settlement_detail" in req["inputs"]
+    open_flags = [f for f in req["flags"] if f["kind"] == "open_question"]
+    assert [f["key"] for f in open_flags] == ["Q2"]  # one flag per question still open, none for Q1
+    assert "adyen_new_report" in req["messages"][-1]["text"] and "closed Q1" in req["messages"][-1]["text"]
+    # The reviewer's answer on the flag goes back to the question, and undo takes it away again.
+    flag = open_flags[0]
+    req = cr.resolve_flag(settings, D, rid, flag["id"], "The later status wins", "steward")
+    assert req["questions"][1]["answer"] == "The later status wins"
+    req = cr.reopen_flag(settings, D, rid, flag["id"], "steward")
+    assert req["questions"][1]["answer"] is None
+    req = cr.resolve_flag(settings, D, rid, flag["id"], "Kept as it is", "steward")
+    assert req["questions"][1]["answer"] is None  # keeping the draft is not an answer
+
+
+def test_ai_spec_gets_prisms_facts_and_does_not_repeat_open_questions(settings, monkeypatch):
+    spec_md = request_agent.template("spec")["body"].replace("<outcome in a few words>", "Old title from the chat")
+    spec_md = spec_md.replace("<snake_case model name>", "adyen_payment_event")
+    seen = []
+    concerns = ["Please choose the tie-break rule when two records of one event share the latest `booking_date`.",
+                "Fees may double count."]
+
+    def complete(_llm, system, messages, max_tokens=0):
+        seen.append(messages[-1]["content"])
+        return json.dumps({"spec_markdown": spec_md, "concerns": concerns})
+
+    req = cr.create_request(settings, D, ADYEN_TEXT, "originator")
+    rid = req["id"]
+    stored = cr._load(settings, D, rid)
+    stored["questions"] = [{"id": "Q1", "topic": None, "text": "Two records of one event can have the same latest "
+                            "`booking_date`. Which record should win?", "options": [], "why": "", "answer": None,
+                            "answered_by": None, "time": None}]
+    cr._save(settings, stored)
+    cr.submit_intent(settings, D, rid, "originator")
+    edited = re.sub(r"^- Model: .*", "- Model: payment_gateway_base", req["current"]["intent"], flags=re.M)
+    cr.edit_file(settings, D, rid, "intent", edited, "steward")
+    monkeypatch.setattr(llm, "status", lambda _l: {"available": True, "reason": None})
+    monkeypatch.setattr(llm, "complete", complete)
+    req = cr.accept(settings, D, rid, "steward")
+    assert "Model name: payment_gateway_base" in seen[0] and "Open questions (PRISM flags each one" in seen[0]
+    assert "accepted by steward" in seen[0]
+    spec = req["current"]["spec"]
+    assert spec.startswith(f"# Spec: {req['title']}") and "- Model: payment_gateway_base" in spec
+    texts = [f["text"] for f in req["flags"]]
+    assert "Fees may double count." in texts and not any("tie-break" in t for t in texts)
+    assert sum(1 for f in req["flags"] if f["kind"] == "open_question") == 1
+
+
+def test_rebuild_takes_todays_inputs_and_the_corrected_name(settings):
+    """REQ-5 reached Build with an input that is gone and the agent's old name: the build saved nothing."""
+    req = cr.create_request(settings, D, ADYEN_TEXT, "originator")
+    rid = req["id"]
+    cr.submit_intent(settings, D, rid, "originator")
+    req = cr.accept(settings, D, rid, "steward")
+    for f in req["flags"]:
+        req = cr.resolve_flag(settings, D, rid, f["id"], "Kept as it is", "steward")
+    req = cr.accept(settings, D, rid, "steward")  # spec accepted, plan drafted
+    stored = cr._load(settings, D, rid)
+    stored.update(inputs=["adyen_received_payments_report"], model_name="payment_gateway_base", model_from="person")
+    cr._save(settings, stored)
+    from prism.core import request_delivery
+    real = request_delivery.build_model
+    names = []
+
+    def build(settings_, llm_, req_, note=None, checks=None):
+        names.append((req_.get("built_model"), list(req_["inputs"])))
+        return real(settings_, llm_, req_, note, checks)
+
+    monkeypatch = pytest.MonkeyPatch()
+    monkeypatch.setattr(request_delivery, "build_model", build)
+    try:
+        req = cr.accept(settings, D, rid, "steward")  # plan accepted: the agent builds
+    finally:
+        monkeypatch.undo()
+    assert names[0] == (None, ["adyen_settlement_detail"])  # the gone input left out, the named one kept
+    assert req["build"]["ok"], req["build"]
+    assert req["build"]["model"] == "payment_gateway_base" and req["inputs"] == ["adyen_settlement_detail"]
+    assert "adyen_received_payments_report is not in the catalog any more" in req["messages"][-1]["text"]
+    # A failed build's name does not stick: the next build uses the name in the accepted intent.
+    stored = cr._load(settings, D, rid)
+    stored.update(built_model="adyen_payment_event", model_name="payment_gateway_event")
+    cr._save(settings, stored)
+    req = cr.send_back(settings, D, rid, "Rebuild please", "steward")
+    assert req["build"]["model"] == "payment_gateway_event"
+
+
+def test_mark_build_ready_is_off_while_the_build_made_no_model(settings):
+    req = cr.create_request(settings, D, ADYEN_TEXT, "originator")
+    rid = req["id"]
+    cr.submit_intent(settings, D, rid, "originator")
+    req = cr.accept(settings, D, rid, "steward")
+    for f in req["flags"]:
+        req = cr.resolve_flag(settings, D, rid, f["id"], "Kept as it is", "steward")
+    cr.accept(settings, D, rid, "steward")
+    stored = cr._load(settings, D, rid)
+    stored["inputs"], stored["sources"], stored["messages"] = [], [], []  # nothing to build from
+    cr._save(settings, stored)
+    req = cr.accept(settings, D, rid, "steward")  # plan accepted: the build fails
+    assert req["stage"] == "build" and not req["build"]["ok"]
+    assert not req["can_accept"] and req["accept_block"].startswith("The build made no model (The request names no")
+    with pytest.raises(cr.RequestError, match="made no model"):
+        cr.accept(settings, D, rid, "originator")
