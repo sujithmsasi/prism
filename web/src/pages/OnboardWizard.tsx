@@ -7,6 +7,7 @@ import { ConnectorIcon, connectorLabel, methodLabel, methodsLabel } from "@/comp
 import { SfObjectCombobox } from "@/components/SfObjectCombobox";
 import { AddDatabaseSource } from "./DatabaseSource";
 import { sfKey, sfObjectName } from "./SalesforceSource";
+import { ActionBar } from "@/components/ActionBar";
 import { Callout, ErrorState, Mono, PageHeader, PageSkeleton, StatCard } from "@/components/page";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -72,6 +73,7 @@ export function FileOnboarding({ domain, system: initialSystem = null }: { domai
   const [pattern, setPattern] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [draftError, setDraftError] = useState<unknown>(null);
   const [dragging, setDragging] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const ai = useQuery({ queryKey: ["ai-status"], queryFn: api.aiStatus });
@@ -109,6 +111,7 @@ export function FileOnboarding({ domain, system: initialSystem = null }: { domai
     }
     setBusy("upload");
     setError(null);
+    setDraftError(null);
     try {
       const sample = await get();
       const [p, s] = await Promise.all([api.profile(sample.id), api.suggest(domain, sys, sample.id)]);
@@ -124,17 +127,19 @@ export function FileOnboarding({ domain, system: initialSystem = null }: { domai
   };
   const onFile = (file: File | undefined) => file && loadSample(() => api.uploadSample(file));
 
+  // Drafting runs in the background (up to a minute with AI). Its progress and any failure show in the action bar,
+  // which sticks to the bottom of the window until the editor opens, so scrolling up loses nothing.
   const createDraft = async (useAi: boolean) => {
     if (!profile) return;
     setBusy(useAi ? "ai" : "draft");
-    setError(null);
+    setDraftError(null);
     try {
       await ensureMethod(domain, chosen, "file_csv");
       await api.onboard({ domain, system: sys, object: objectName, sample_id: profile.sample.id, use_ai: useAi });
       await queryClient.invalidateQueries();
       window.location.hash = href.edit(domain, objectName);
     } catch (e) {
-      setError(e instanceof Error ? e.message.replace(/^\d+: /, "") : String(e));
+      setDraftError(e);
       setBusy(null);
     }
   };
@@ -302,7 +307,7 @@ export function FileOnboarding({ domain, system: initialSystem = null }: { domai
             </Table>
           </Card>
 
-          <Card>
+          <Card className="mb-0 rounded-b-none">
             <CardHeader>
               <div>
                 <CardTitle>4. Draft the spec</CardTitle>
@@ -324,16 +329,27 @@ export function FileOnboarding({ domain, system: initialSystem = null }: { domai
                 </div>
               </div>
               <AiDraftChoice status={ai.data} />
-              <div className="flex flex-wrap justify-end gap-2">
-                <Button variant="outline" onClick={() => createDraft(false)} disabled={busy !== null || !nameOk || taken}>
-                  <Wand2 /> {busy === "draft" ? "Drafting…" : "Rule-based draft"}
-                </Button>
-                <Button onClick={() => createDraft(true)} disabled={busy !== null || !nameOk || taken}>
-                  <Sparkles /> {busy === "ai" ? "Drafting with AI… (up to a minute)" : "Draft with AI and open the editor"}
-                </Button>
-              </div>
             </CardContent>
           </Card>
+          <ActionBar
+            attached
+            label="Draft the spec"
+            working={busy === "ai" ? "Drafting with AI" : busy === "draft" ? "Writing the rule-based draft" : null}
+            workingNote={
+              busy === "ai"
+                ? "This can take up to a minute. The editor opens when the draft is ready."
+                : "The editor opens when the draft is ready."
+            }
+            error={draftError}
+            status={!nameOk || taken ? "Give the object a free snake_case name first." : "Pick how to write the draft."}
+          >
+            <Button variant="outline" onClick={() => createDraft(false)} disabled={busy !== null || !nameOk || taken}>
+              <Wand2 /> {busy === "draft" ? "Drafting…" : "Rule-based draft"}
+            </Button>
+            <Button onClick={() => createDraft(true)} disabled={busy !== null || !nameOk || taken}>
+              <Sparkles /> {busy === "ai" ? "Drafting with AI…" : "Draft with AI and open the editor"}
+            </Button>
+          </ActionBar>
         </>
       )}
     </div>
