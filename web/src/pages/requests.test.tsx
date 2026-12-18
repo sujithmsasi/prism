@@ -352,6 +352,31 @@ describe("RequestPage", () => {
     await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u).endsWith("/requests/REQ-1/examples"))).toBe(true));
   });
 
+  it("in Verify, keeps a line only the agent's own example checks in view until a person reads it (D162)", async () => {
+    const example = { name: "refund_is_negative", description: "A refund of 25.50 gives -25.50.", match: "exact" as const,
+      inputs: { txn: [{ transaction_id: 1, amount: "25.50" }] }, expect: [{ transaction_id: 1, signed_amount: "-25.50" }] };
+    const v = later("verify", {
+      can_accept: true, accept_block: null,
+      verify: {
+        ok: true, error: null, row_count: 20, columns: ["merchant"], time: "2026-12-10T12:01:00Z", model: "settled_totals",
+        results: [
+          { id: "A1", text: "key unique", how: "test", check: "key_unique", status: "passed", message: "key is unique" },
+          { id: "A2", text: "refunds are negative", how: "person", check: "look", status: "passed", message: "example refund_is_negative: 1 rows match. Only the agent's own example checks this line.",
+            agent_only: ["refund_is_negative"], agent_examples: [example] },
+        ],
+      },
+    } as Partial<ChangeRequest>);
+    const fetchMock = mockFetch({ "GET /api/domains/fin/requests/REQ-1": v, "POST /api/domains/fin/requests/REQ-1/examples/refund_is_negative/read": v });
+    wrap(<RequestPage domain="fin" id="REQ-1" />);
+    expect((await screen.findByLabelText("Next step")).textContent).toContain("Read the agent's example rows for A2");
+    expect(screen.getByText(/2 pass · 0 fail · 0 waiting · 1 checked only by the agent/)).toBeTruthy();
+    const box = screen.getByLabelText("Agent examples for A2");
+    expect(box.textContent).toContain('"signed_amount":"-25.50"');
+    expect(box.textContent).toContain("The output must be exactly these rows");
+    fireEvent.click(screen.getByRole("button", { name: /I read it/ }));
+    await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u).endsWith("/examples/refund_is_negative/read"))).toBe(true));
+  });
+
   it("in Verify, Send back to Build asks for plain words with an example, not SQL", async () => {
     mockFetch({ "GET /api/domains/fin/requests/REQ-1": later("verify") });
     wrap(<RequestPage domain="fin" id="REQ-1" />);

@@ -1036,6 +1036,14 @@ Revisit if: requests get structured fields for the title, model name and inputs 
 - Checked: 30.39.0 and 30.41.0 give the same files; 25.34.0 changes `merchant_activity` and the DuckDB cases.
 Why: sqlglot turns the DuckDB SQL people write into the Spark SQL that LUMEN runs (D66, D155). It ships several releases a month, and 30.40.0 has a breaking optimizer change (nullability across outer joins). PRISM does not call that optimizer pass today, but with no upper bound any fresh install could change shipped SQL without a test noticing.
 Revisit if: PRISM moves to a lock file for all dependencies, or sqlglot lineage (D101) is built and needs a newer release (its tests then join these files).
+## D162. Each worked example records who wrote it, and Verify marks lines only the agent's own examples check
+- `tests.examples[]` gains `written_by` (`agent`, `person`, or blank for examples written before this) and `read_by` (the person who read an agent's example and agreed its rows).
+- Only core sets them: `draft_examples` drops whatever the agent sends for either field and writes `written_by: agent`; I read it on the request page (`POST .../examples/{name}/read`, Verify only) sets `read_by` to the signed-in person and adds `read_example` to the timeline. A save from the Models page or any client (`modelling.save_model_from_client`) cannot set them: an example with the same name and rows as the stored one keeps its marks, any other (changed, new or copied) loses them.
+- Verify: a passing line whose result rests on examples that are all the agent's (or not recorded) and unread gets `agent_only`, a plain note and the example rows, and stays in the open list; the next step asks a person to read them. The test record lists those lines. The tests table says who wrote each example.
+- It does not block Send to review. The published model spec carries both fields, so IRIS can refuse a release whose changed model is checked only by agent-written examples.
+- Code: `prism/core/model_spec` (`ModelExample.written_by`, `read_by`, `independent`), `prism/core/request_delivery` (`_example_evidence`, `_agent_only`, `AGENT_ONLY_NOTE`), `prism/core/change_requests.read_example`, `prism/core/modelling.save_model_from_client`, `web/src/pages/RequestPage.tsx` (`AgentExamples`).
+Why: an agent that drafts a model and writes the examples that check it can carry one misreading of the spec into both, so the examples pass on a wrong model. Evidence is only independent when a person wrote or read it, and nothing recorded which it was.
+Revisit if: examples can come from another source than the agent or a person (for example rows taken from an accepted spec), or IRIS asks for the gate to run in PRISM before Send to review.
 
 ## Open
 - Where Spark runs: locally in-process (D64); Glue or EMR Serverless for AWS (D47). CLAUDE.md's engine line still names SDP; D63 and D64 chose our own runner on MERGE

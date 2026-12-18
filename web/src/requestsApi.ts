@@ -176,6 +176,19 @@ export interface CheckResult {
   personal_open?: Record<string, number>;
   /** A worked example expects these columns and the output has none of them. */
   missing_columns?: string[];
+  /** It passes, but only on example rows the agent wrote and no person has read yet (D162). */
+  agent_only?: string[];
+  /** The rows of those examples, so a person can read them in place. */
+  agent_examples?: AgentExample[];
+}
+
+/** A worked example the agent wrote: input rows per input and the output rows they must give. */
+export interface AgentExample {
+  name: string;
+  description?: string | null;
+  inputs: Record<string, Record<string, unknown>[]>;
+  expect: Record<string, unknown>[];
+  match: "contains" | "exact";
 }
 
 /** One way to fix a failed line, in plain words, before anything changes. */
@@ -240,6 +253,9 @@ export interface BuildTest {
   check: string;
   /** warned: a rule still to confirm found rows, or the model produced none. */
   status: CheckResult["status"] | "warned" | null;
+  /** Examples only: who wrote the rows, and the person who read the agent's rows (D162). */
+  written_by?: "agent" | "person" | null;
+  read_by?: string | null;
 }
 
 export interface ChangeReport {
@@ -456,6 +472,8 @@ export const requestsApi = {
   tryCheck: (d: string, id: string, sql: string) => request<CheckRun>(`${one(d, id)}/check-query`, post({ sql })),
   newModel: (d: string, id: string) => request<ChangeRequest>(`${one(d, id)}/new-model`, { method: "POST" }),
   writeExamples: (d: string, id: string) => request<ChangeRequest>(`${one(d, id)}/examples`, { method: "POST" }),
+  readExample: (d: string, id: string, example: string) =>
+    request<ChangeRequest>(`${one(d, id)}/examples/${encodeURIComponent(example)}/read`, { method: "POST" }),
   refreshReport: (d: string, id: string) => request<ChangeRequest>(`${one(d, id)}/report`, { method: "POST" }),
   rerunVerify: (d: string, id: string) => request<ChangeRequest>(`${one(d, id)}/verify`, { method: "POST" }),
   openPullRequest: (d: string, id: string) => request<ChangeRequest>(`${one(d, id)}/pull-request`, post({})),
