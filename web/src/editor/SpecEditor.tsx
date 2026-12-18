@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AlertTriangle, ArrowDown, ArrowUp, Check, CheckCircle2, FileCode2, GitCompare, Info, KeyRound, Pencil, Play, Plus, Rocket, Save, ShieldCheck, Sparkles, Trash2, XCircle } from "lucide-react";
 import { api, type AiDraftInfo, type SensitiveScheme, type AppFlowFilter, type AppFlowOptions, type Draft, type DraftStatus, type FieldError, type ObjectSpec, type RenameCheck, type SchemaEvent, type SpecPreview } from "@/api";
+import { ActionBar } from "@/components/ActionBar";
 import { Callout, ErrorState, Mono, PageHeader, PageSkeleton } from "@/components/page";
 import { ConfidenceBadge, ReviewChecklist, useTicks } from "@/components/AiReview";
 import { GuardNote } from "@/components/GuardNote";
@@ -198,6 +199,20 @@ export function SpecEditor({ domain, object, event }: Props) {
     );
   }
 
+  // Save, Approve, Publish and Discard sit in a bar fixed to the bottom of the window, so a long form never sends
+  // the person back to the top for the next step. The bar also says why the next step is not ready yet.
+  const editing = !isPublished && record.status !== "discarded";
+  const hint = nextStepHint({
+    status: record.status,
+    dirty,
+    problems: errors.length,
+    checked: preview !== null,
+    changeKind,
+    confirmBreaking,
+    allTicked: ticks.allTicked,
+    nextVersion,
+  });
+
   return (
     <div className="space-y-6">
       <PageHeader
@@ -210,19 +225,11 @@ export function SpecEditor({ domain, object, event }: Props) {
         }
         description="Edit the form, save the draft, approve it, then publish it as the live spec. Core validates every change and writes the YAML."
         actions={
-          <>
-            {!isPublished && record.status !== "discarded" && (
-              <Button variant="outline" onClick={discard} disabled={busy !== null}>
-                <Trash2 /> Discard draft
-              </Button>
-            )}
-            {deleteCheck?.allowed && (
-              <Button variant="outline" className="text-danger" onClick={() => setConfirmDelete(true)} disabled={busy !== null}>
-                <Trash2 /> Delete object
-              </Button>
-            )}
-            {primary}
-          </>
+          deleteCheck?.allowed && (
+            <Button variant="outline" className="text-danger" onClick={() => setConfirmDelete(true)} disabled={busy !== null}>
+              <Trash2 /> Delete object
+            </Button>
+          )
         }
       />
 
@@ -278,7 +285,7 @@ export function SpecEditor({ domain, object, event }: Props) {
         />
       )}
 
-      {actionError && <ErrorState error={actionError} />}
+      {actionError && !editing && <ErrorState error={actionError} />}
 
       {isPublished && (
         <Callout
@@ -913,6 +920,20 @@ export function SpecEditor({ domain, object, event }: Props) {
           </Card>
         </aside>
       </div>
+      {editing && (
+        <ActionBar
+          sticky="always"
+          label="Next step for this draft"
+          working={busy !== null && busy !== "delete" ? WORKING[busy] ?? null : null}
+          error={actionError}
+          status={hint}
+        >
+          <Button variant="outline" onClick={discard} disabled={busy !== null}>
+            <Trash2 /> Discard draft
+          </Button>
+          {primary}
+        </ActionBar>
+      )}
     </div>
   );
 }
@@ -1298,6 +1319,35 @@ function Field({ label, errors, className, children }: { label: string; errors: 
 }
 
 /** A draft equal to the live spec has nothing to approve: say why and offer to discard it (D106). */
+const WORKING: Record<string, string> = {
+  save: "Saving the draft",
+  approve: "Approving the draft",
+  publish: "Publishing",
+  discard: "Discarding the draft",
+};
+
+/** The line beside Save, Approve and Publish: what the next step is, or what stops it. */
+export function nextStepHint(s: {
+  status: DraftStatus;
+  dirty: boolean;
+  problems: number;
+  checked: boolean;
+  changeKind: string;
+  confirmBreaking: boolean;
+  allTicked: boolean;
+  nextVersion: number;
+}): string {
+  if (s.dirty) return "You have changes that are not saved. Save the draft to keep them.";
+  if (s.status === "approved") return `Approved. Publish to make version ${s.nextVersion} the live spec.`;
+  if (s.status !== "draft") return "";
+  if (!s.checked) return "PRISM is checking the draft.";
+  if (s.problems > 0) return `Fix ${s.problems} problem${s.problems > 1 ? "s" : ""} in the form, then save again.`;
+  if (s.changeKind === "none") return "Nothing changed from the live spec, so there is nothing to approve.";
+  if (s.changeKind === "breaking" && !s.confirmBreaking) return "This is a breaking change. Tick the box under Breaking change to approve it.";
+  if (!s.allTicked) return "Tick each item under Check these things first, then approve.";
+  return "Draft saved and checked. Approve it when it is right.";
+}
+
 export function NoChangeNotice({
   version,
   event,
