@@ -393,6 +393,8 @@ def _build_turn(settings: Settings, req: dict[str, Any], llm: llm_mod.LLMSetting
                 f"build.md shows what changed, who reads the model and {len(report.get('tests') or [])} tests: "
                 f"{counts['passed']} pass, {counts['failed']} fail, {counts['not_observed']} wait for a person. "
                 "Mark the build ready to verify it.")
+        if report.get("sample_inputs"):
+            text += " " + request_delivery.sample_note(report["sample_inputs"])
     else:
         text = f"The build needs attention: {build['error']}"
     if said:
@@ -450,8 +452,11 @@ def _verify_turn(settings: Settings, req: dict[str, Any], actor: str = "agent", 
     _write_file(settings, req, "test-record", request_delivery.test_record(req, result), actor, kind,
                 "verified the model draft")
     counts = {k: sum(1 for r in result["results"] if r["status"] == k) for k in ("passed", "failed", "not_observed")}
-    _agent_says(req, (f"Verify ran on {result['row_count']} output rows: {counts['passed']} pass, {counts['failed']} "
-                      f"fail, {counts['not_observed']} wait for a person.") if result["ok"] else result["error"])
+    said = (f"Verify ran on {result['row_count']} output rows: {counts['passed']} pass, {counts['failed']} "
+            f"fail, {counts['not_observed']} wait for a person.") if result["ok"] else result["error"]
+    if result["ok"] and result.get("sample_inputs"):
+        said += " " + request_delivery.sample_note(result["sample_inputs"])
+    _agent_says(req, said)
 
 
 def _names(text: str) -> set[str]:

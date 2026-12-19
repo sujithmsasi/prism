@@ -1052,6 +1052,13 @@ Revisit if: examples can come from another source than the agent or a person (fo
 Why: Bedrock deducts input + max_tokens from the tokens-per-minute limit when a call starts and gives back the unused part only when it ends, so a 16,000 limit on every call throttles parallel calls whose answers are a few thousand tokens. On the invoke endpoint each output token of a current Claude model uses 10 tokens of that limit, so token totals alone understate how close PRISM runs to it. Billing is not affected: only real tokens are billed.
 Revisit if: the measured output of a feature nears its limit (cut-short answers appear), PRISM reads the account's real limits or CloudWatch quota metrics, or Bedrock changes how it counts tokens.
 
+## D164. The local engine reads an object loaded only on Spark, and checks on sample rows wait for data
+- A model input on the local engine reads the object's local datalake rows, else its Spark datalake rows (read through PyIceberg from the Spark warehouse's Hadoop catalog, no Java), else its synthetic sample. This is D128 the other way round: Spark reads local rows when it has none. Local rows come first when both engines have the object. The input's source says `spark datalake (not loaded on the local engine yet)`.
+- A build names the objects it read as sample rows (`sample_inputs`), directly or through a model it built on the way (source `computed from sample rows of ...`). build.md, the test record, the agent's message and the request page say which objects need data.
+- When a build read sample rows, an acceptance line whose check reads the output (a SQL check or a model test) and fails is NOT OBSERVED, with what the sample rows gave. It asks for no fix: the Verify card's next step says to load those objects and run again, before any Fix with agent. A line that passes on sample rows is marked `on_sample`. A worked example brings its own rows, so it stands as it is. Verify can still go on to Review on sample rows, as before, with lines a person confirms.
+Why: request Build and Verify run on the local engine. An object loaded only on Spark had no local rows, so the build quietly read 20 sample rows per input; checks on row counts failed (12 rows, not 50), the page asked for fixes to correct SQL, and the agent changed the model to chase numbers that sample rows can never give.
+Revisit if: request Build and Verify can run on Spark or on AWS, or the local and Spark datalakes are one catalog.
+
 ## Open
 - Where Spark runs: locally in-process (D64); Glue or EMR Serverless for AWS (D47). CLAUDE.md's engine line still names SDP; D63 and D64 chose our own runner on MERGE
 - LLM provider: config chooses (D29); `anthropic` with an API key, `bedrock` where only Bedrock is reachable

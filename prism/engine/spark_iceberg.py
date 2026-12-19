@@ -1483,6 +1483,30 @@ def file_io_properties() -> dict[str, str]:
     return {"py-io-impl": f"{LocalFileIO.__module__}.LocalFileIO"}
 
 
+def static_table(settings: Settings, layer: str, name: str):
+    """A Spark warehouse table read through PyIceberg, without a Spark session or Java; None when Spark has not
+    written it. The Hadoop catalog keeps the current metadata version in version-hint.text."""
+    from pyiceberg.table import StaticTable
+
+    meta = spark_warehouse(settings) / layer / name / "metadata"
+    hint = meta / "version-hint.text"
+    if not hint.exists():
+        return None
+    path = meta / f"v{hint.read_text(encoding='utf-8').strip()}.metadata.json"
+    if not path.exists():
+        return None
+    return StaticTable.from_metadata(str(path), properties=file_io_properties())
+
+
+def read_static(settings: Settings, layer: str, name: str) -> pa.Table | None:
+    """Every row of a Spark warehouse table as Arrow, without Java (D164); None when Spark has not written it."""
+    tbl = static_table(settings, layer, name)
+    if tbl is None or tbl.current_snapshot() is None:
+        return None
+    data = tbl.scan().to_arrow()
+    return data.drop_columns([ROW_NUMBER]) if ROW_NUMBER in data.column_names else data
+
+
 def drop_spark_tables(settings: Settings, table_name: str) -> list[str]:
     """Drop the object's Spark tables (D72). With a Spark session running in this process the catalog drops them
     (so Spark forgets its cached metadata); otherwise the Hadoop catalog's table folders are removed, no JVM."""

@@ -1328,10 +1328,14 @@ function VerifyCard({ req, run, busy }: { req: ChangeRequest; run: Run; busy: bo
   const unfixed = failedLines.filter((r) => !req.queued_fixes?.[r.id]);
   const ids = (rows: CheckResult[]) => rows.map((r) => r.id).join(", ");
   const inVerify = req.stage === "verify";
-  // One next step first; everything else is a click away.
+  const sample = v.sample_inputs ?? [];
+  // One next step first; everything else is a click away. Sample rows come first: a check on them cannot show the
+  // real numbers, so no fix is asked for until the inputs have data (D164).
   const next = !inVerify
     ? null
-    : unfixed.length > 0
+    : sample.length > 0
+      ? { tone: "warn" as const, text: sampleStep(sample) }
+      : unfixed.length > 0
       ? { tone: "bad" as const, text: `Fix ${ids(unfixed)}. Press Fix with agent on ${unfixed.length === 1 ? "that line" : "each line"}.` }
       : queuedCount > 0
         ? { tone: "info" as const, text: `${queuedCount} ${queuedCount === 1 ? "fix waits" : "fixes wait"} in the queue. Press Send queued changes to Build below.` }
@@ -1349,7 +1353,7 @@ function VerifyCard({ req, run, busy }: { req: ChangeRequest; run: Run; busy: bo
           </CardTitle>
           <CardDescription>
             {passed.length + agentOnly.length} pass · {failedLines.length} fail · {waiting.length} waiting
-            {agentOnly.length > 0 && ` · ${agentOnly.length} checked only by the agent`}. Ran on {v.row_count} rows of <Mono className="text-xs">{v.model}</Mono>,{" "}
+            {agentOnly.length > 0 && ` · ${agentOnly.length} checked only by the agent`}. Ran on {v.row_count} {sample.length > 0 ? "sample " : ""}rows of <Mono className="text-xs">{v.model}</Mono>,{" "}
             {formatTime(v.time)}.
           </CardDescription>
         </div>
@@ -1399,6 +1403,19 @@ function VerifyCard({ req, run, busy }: { req: ChangeRequest; run: Run; busy: bo
       </CardContent>
     </Card>
   );
+}
+
+/** The next step when a build read sample rows for some inputs (D164). */
+export function sampleStep(sample: string[], again = "Run again"): string {
+  const names = sample.join(", ");
+  const one = sample.length === 1;
+  return `Load data for ${names} first. ${one ? "It has" : "They have"} no loaded rows, so these checks ran on sample rows and cannot show the real counts. Press Run now on ${one ? "the object" : "each object"}, then press ${again} here.`;
+}
+
+/** Where an input's rows came from, in plain words. */
+export function sourceWords(source: string | null | undefined): string {
+  if (source === "synthetic") return "sample rows, nothing loaded yet";
+  return source ?? "local";
 }
 
 function Stat({ label, value, hint }: { label: string; value: ReactNode; hint?: string }) {
@@ -1482,7 +1499,7 @@ function BuildCard({ req, run, busy }: { req: ChangeRequest; run: Run; busy: boo
           </CardTitle>
           <CardDescription>
             <Mono className="text-xs">{b.model}</Mono> {r.new ? "is a new model" : "draft compared with the published version"}. Both were built on this computer from the
-            same input data{r.inputs?.length ? ` (${r.inputs.map((i) => `${i.alias} ${i.rows} rows${i.source ? `, ${i.source}` : ""}`).join("; ")})` : ""}.
+            same input data{r.inputs?.length ? ` (${r.inputs.map((i) => `${i.alias} ${i.rows} rows, ${sourceWords(i.source)}`).join("; ")})` : ""}.
             {r.time ? ` Checked ${formatTime(r.time)}.` : ""}
           </CardDescription>
         </div>
@@ -1495,6 +1512,9 @@ function BuildCard({ req, run, busy }: { req: ChangeRequest; run: Run; busy: boo
       </CardHeader>
       <CardContent className="space-y-4">
         {(r.error || !b.ok) && <Callout tone="bad" icon={<Flag />} title={r.error ?? `The build needs attention: ${b.error}`} />}
+        {(r.sample_inputs?.length ?? 0) > 0 && (
+          <Callout tone="warn" icon={<Flag />} title={<span aria-label="Sample rows">{sampleStep(r.sample_inputs ?? [], "Refresh")}</span>} />
+        )}
         <BuildChanges changes={b.changes} />
         {b.ai_down && (
           <Callout tone="warn" icon={<Flag />} title="The AI is not working, so simple rules made this build">

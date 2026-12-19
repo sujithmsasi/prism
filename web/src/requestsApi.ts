@@ -180,6 +180,18 @@ export interface CheckResult {
   agent_only?: string[];
   /** The rows of those examples, so a person can read them in place. */
   agent_examples?: AgentExample[];
+  /** The build read sample rows for an input, so this result is not about real data (D164). */
+  on_sample?: boolean;
+  /** What the line gave on the sample rows, when it waits because of them. */
+  sample_result?: "failed";
+}
+
+/** Where one model input's rows came from in a build. "synthetic" means sample rows: nothing loaded yet. */
+export interface InputSource {
+  alias: string;
+  ref?: string;
+  rows: number | null;
+  source: string | null;
 }
 
 /** A worked example the agent wrote: input rows per input and the output rows they must give. */
@@ -276,6 +288,8 @@ export interface ChangeReport {
   impact?: { downstream: { kind: string; name: string; uses_removed: string[]; uses_changed: string[] }[]; note: string };
   checks?: CheckResult[];
   tests: BuildTest[];
+  /** Inputs with no loaded rows on either engine: the build read sample rows for them (D164). */
+  sample_inputs?: string[];
 }
 
 export interface BuildChange {
@@ -304,6 +318,9 @@ export interface VerifyRecord {
   ok: boolean;
   error: string | null;
   row_count: number;
+  /** Inputs with no loaded rows on either engine: the build read sample rows for them (D164). */
+  sample_inputs?: string[];
+  inputs?: InputSource[];
   columns: string[];
   results: CheckResult[];
   time: string;

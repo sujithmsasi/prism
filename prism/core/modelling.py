@@ -570,6 +570,48 @@ def sample_input(settings: Settings, spec: ObjectSpec) -> pa.Table:
     return table
 
 
+SAMPLE_SOURCE = "synthetic"
+SPARK_ONLY_SOURCE = "spark datalake (not loaded on the local engine yet)"
+
+
+def _spark_datalake(settings: Settings, spec: ObjectSpec) -> pa.Table | None:
+    """An object's Spark datalake table read without Java (D164), or None when Spark has not loaded it or it cannot
+    be read here."""
+    from prism.engine.spark_iceberg import read_static
+
+    try:
+        return read_static(settings, "datalake", spec.table_name)
+    except Exception as exc:  # noqa: BLE001 - an unreadable Spark table means the local engine has no rows for it
+        log(f"Could not read the Spark datalake table {spec.table_name} without Spark: {_clean(exc)}")
+        return None
+
+
+COMPUTED_FROM_SAMPLE = "computed from sample rows of "
+
+
+def _computed_source(info: list[dict[str, Any]]) -> str:
+    """Where a model input built here got its rows: "computed", or computed from the sample rows of objects that no
+    engine has loaded (D164), named so the build that reads it can say which objects need data."""
+    sample = sample_inputs(info)
+    return COMPUTED_FROM_SAMPLE + ", ".join(sample) if sample else "computed"
+
+
+def sample_inputs(info: list[dict[str, Any]]) -> list[str]:
+    """The objects a build read as sample rows because no engine has loaded them, directly or through a model it
+    built on the way (D164), each once in order."""
+    out: list[str] = []
+    for i in info or []:
+        source = str(i.get("source") or "")
+        if source == SAMPLE_SOURCE:
+            names = [i["ref"]]
+        elif source.startswith(COMPUTED_FROM_SAMPLE):
+            names = source.removeprefix(COMPUTED_FROM_SAMPLE).split(", ")
+        else:
+            names = []
+        out += [n for n in names if n not in out]
+    return out
+
+
 def _raw_input(settings: Settings, engine, con, domain: str, inp: ModelInput,
                depth: int) -> tuple[pa.Table, str, list[str]]:
     if inp.kind == "object":
@@ -577,14 +619,18 @@ def _raw_input(settings: Settings, engine, con, domain: str, inp: ModelInput,
         rows, missing = _object_rows(con, spec, engine.load_arrow("datalake", spec.table_name), inp.read, settings)
         if rows is not None:
             return rows, "datalake history" if inp.read == "history" else "datalake", missing
-        return sample_input(settings, spec), "synthetic", []
+        rows, missing = _object_rows(con, spec, _spark_datalake(settings, spec), inp.read, settings)
+        if rows is not None:  # loaded only on Spark: read its rows, as Spark reads local rows (D128, D164)
+            return rows, SPARK_ONLY_SOURCE, missing
+        return sample_input(settings, spec), SAMPLE_SOURCE, []
     mspec, _ = load_model(settings, domain, inp.ref)
     if depth >= MAX_DEPTH:
         raise ModelError(f"models nest more than {MAX_DEPTH} deep (is there a cycle through {inp.ref}?)")
     built = engine.load_arrow(mspec.layer, mspec.model)
     if built is not None and built.num_rows:
         return built, f"{mspec.layer} table", []
-    return _build(settings, engine, mspec, depth + 1)["output"], "computed", []
+    inner = _build(settings, engine, mspec, depth + 1)
+    return inner["output"], _computed_source(inner["inputs"]), []
 
 
 def _input_schema(settings: Settings, domain: str, inp: ModelInput) -> pa.Schema:
@@ -1071,7 +1117,7 @@ def _spark_inputs(settings: Settings, engine, spec: ModelSpec, depth: int,
                     df = engine.frame_from_arrow(local)
                     source = "local datalake (not loaded on Spark yet)"
                 else:
-                    df, source = engine.frame_from_arrow(sample_input(settings, ospec)), "synthetic"
+                    df, source = engine.frame_from_arrow(sample_input(settings, ospec)), SAMPLE_SOURCE
         else:
             missing = []
             mspec, _ = load_model(settings, spec.domain, inp.ref)
@@ -1079,7 +1125,8 @@ def _spark_inputs(settings: Settings, engine, spec: ModelSpec, depth: int,
                 raise ModelError(f"models nest more than {MAX_DEPTH} deep (is there a cycle through {inp.ref}?)")
             df, source = engine.table_frame(mspec.layer, mspec.model), f"spark {mspec.layer} table"
             if df is None:
-                df, source = engine.frame_from_arrow(_build(settings, engine, mspec, depth + 1)["output"]), "computed"
+                inner = _build(settings, engine, mspec, depth + 1)
+                df, source = engine.frame_from_arrow(inner["output"]), _computed_source(inner["inputs"])
         if inp.filter and inp.filter.strip():
             df = _spark_filter(engine, inp, df, params or {}, model_steps.param_types(spec))
         views[inp.alias] = df
