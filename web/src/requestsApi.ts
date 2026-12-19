@@ -467,6 +467,8 @@ export const requestsApi = {
     request<ChangeRequest>(`${one(d, id)}/accept`, assignee === undefined ? { method: "POST" } : post({ assignee })),
   assign: (d: string, id: string, user: string) => request<ChangeRequest>(`${one(d, id)}/assign`, post({ user })),
   sendBack: (d: string, id: string, text: string) => request<ChangeRequest>(`${one(d, id)}/send-back`, post({ text })),
+  /** The engineer asks the steward to change what was agreed: back to Spec with the note (D165). */
+  specChange: (d: string, id: string, text: string) => request<ChangeRequest>(`${one(d, id)}/spec-change`, post({ text })),
   resolveFlag: (d: string, id: string, flag: string, text: string, change = false) =>
     request<ChangeRequest>(`${one(d, id)}/flags/${encodeURIComponent(flag)}/resolve`, post(change ? { text, change } : { text })),
   reopenFlag: (d: string, id: string, flag: string) =>

@@ -1331,7 +1331,7 @@ function VerifyCard({ req, run, busy }: { req: ChangeRequest; run: Run; busy: bo
   const sample = v.sample_inputs ?? [];
   // One next step first; everything else is a click away. Sample rows come first: a check on them cannot show the
   // real numbers, so no fix is asked for until the inputs have data (D164).
-  const next = !inVerify
+  const next = !inVerify || req.viewer_waits // the person named does the next step; the banner says who
     ? null
     : sample.length > 0
       ? { tone: "warn" as const, text: sampleStep(sample) }
@@ -1715,19 +1715,26 @@ function Timeline({ events }: { events: TimelineEvent[] }) {
   );
 }
 
-/** Plan, Build and Verify have no named person: say who usually acts, so a reviewer does not take the engineer's step. */
+/** Plan, Build and Verify are the engineer's (D165): say so, so a steward does not take the engineer's step. */
+const BACK_LATER = "The steward comes back at Review, or earlier if you ask to change the spec.";
 const WHOSE_STEP: Partial<Record<RequestStage, string>> = {
-  plan: "This step is for the engineer who builds the model. The reviewer comes back at Review and evidence.",
-  build:
-    "This step is for the engineer who builds the model. Rebuild with a note until the model builds, then mark the build ready. The reviewer comes back at Review and evidence.",
-  verify:
-    "This step is for the engineer who builds the model. Make every check pass, then send it to review. The reviewer comes back at Review and evidence.",
+  plan: `This step is for the engineer who builds the model. ${BACK_LATER}`,
+  build: `This step is for the engineer who builds the model. Rebuild with a note until the model builds, then mark the build ready. ${BACK_LATER}`,
+  verify: `This step is for the engineer who builds the model. Make every check pass, then send it to review. ${BACK_LATER}`,
 };
+
+const ENGINEER_STAGES: RequestStage[] = ["plan", "build", "verify"];
+
+const SPEC_CHANGE_HELP =
+  "Use this only when a fix would change what was agreed: a business rule, an expected number, or a column. The request goes back to Spec, to the person who accepted it. When they accept the new spec, it comes back to you.";
 
 /** What the person named on each hand-off does, for the picker label (D152). */
 const HAND_OFF_DOES: Partial<Record<RequestStage, string>> = {
   intent_review: "accept intent.md",
   spec: "accept spec.md",
+  plan: "build, verify and fix it",
+  build: "build, verify and fix it",
+  verify: "build, verify and fix it",
   review: "review and approve it",
 };
 
@@ -1936,6 +1943,15 @@ function StageActions({ req, run, busy }: { req: ChangeRequest; run: Run; busy: 
           />
         ) : (
           <NoteAction label={a.back} icon={req.stage === "intent_review" ? <Undo2 /> : <Sparkles />} placeholder={a.backHint} help={["build", "verify", "review"].includes(req.stage) ? SEND_BACK_HELP : undefined} onSubmit={(n) => run(() => requestsApi.sendBack(d, req.id, n))} />
+        )}
+        {ENGINEER_STAGES.includes(req.stage) && (
+          <NoteAction
+            label="Ask to change the spec"
+            icon={<Undo2 />}
+            placeholder="What agreed rule or number must change, and why?"
+            help={SPEC_CHANGE_HELP}
+            onSubmit={(n) => run(() => requestsApi.specChange(d, req.id, n))}
+          />
         )}
         <span className="text-xs text-muted-foreground">
           {req.accept_block ?? a.next} PRISM records who accepted it.{others}
@@ -2191,8 +2207,9 @@ export function RequestPage({ domain, id }: { domain: string; id: string }) {
           return (
             <div className={cn("grid gap-5", open && "xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]")}>
               <div className="min-w-0 space-y-4">
-                {req.stage === "build" && <BuildCard req={req} run={run} busy={busy} />}
-                {req.verify && req.stage === "verify" && <VerifyCard req={req} run={run} busy={busy} />}
+                {/* The engineer's cards stay readable for everyone, but only the person named acts on them (D165). */}
+                {req.stage === "build" && <BuildCard req={req} run={run} busy={busy || pending} />}
+                {req.verify && req.stage === "verify" && <VerifyCard req={req} run={run} busy={busy || pending} />}
                 <FileCard key={shown} req={req} file={shown} editable={editable} run={run} />
                 <fieldset disabled={pending} className="m-0 min-w-0 space-y-4 border-0 p-0">
                   {req.verify && ["review", "live"].includes(req.stage) && <VerifyCard req={req} run={run} busy={busy} />}

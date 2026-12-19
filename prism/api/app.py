@@ -1471,6 +1471,10 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
     def request_send_back(domain: str, req_id: str, req: RequestText) -> dict[str, Any]:
         return request_call(change_requests.send_back, settings, domain, req_id, req.text, actor=actor())
 
+    @app.post("/api/domains/{domain}/requests/{req_id}/spec-change")
+    def request_spec_change(domain: str, req_id: str, req: RequestText) -> dict[str, Any]:
+        return request_call(change_requests.reopen_spec, settings, domain, req_id, req.text, actor=actor())
+
     @app.post("/api/domains/{domain}/requests/{req_id}/flags/{flag_id}/resolve")
     def request_resolve_flag(domain: str, req_id: str, flag_id: str, req: RequestFlagDecision) -> dict[str, Any]:
         return request_call(change_requests.resolve_flag, settings, domain, req_id, flag_id,

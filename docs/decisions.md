@@ -1059,6 +1059,14 @@ Revisit if: the measured output of a feature nears its limit (cut-short answers 
 Why: request Build and Verify run on the local engine. An object loaded only on Spark had no local rows, so the build quietly read 20 sample rows per input; checks on row counts failed (12 rows, not 50), the page asked for fixes to correct SQL, and the agent changed the model to chase numbers that sample rows can never give.
 Revisit if: request Build and Verify can run on Spark or on AWS, or the local and Spark datalakes are one catalog.
 
+## D165. Accepting the spec hands Plan, Build and Verify to one named engineer; the steward comes back at Review or for a spec change
+- Plan, Build and Verify join the named hand-offs of D152 as one slot, `assignees.engineer`: one person for the three stages. Accepting spec.md asks "Who will build, verify and fix it?"; with no one picked it is the person who started the request (usually the engineer who typed it in), else the first person with the engineer role is suggested. Plan to Build to Verify keeps the name without new timeline lines, and a send-back from Verify or Review to Build stays with the same engineer.
+- While the engineer is named, only they accept those stages, rebuild, send back, decide build and verify flags, queue Fix with agent changes, confirm lines, turn lines into checks and ask the agent for examples. Others read everything; the page says the build is with the engineer and shows no next step to them. The named person, who named them, or an admin can change the name, as at other hand-offs. A request with no engineer named stays open to anyone allowed, as before.
+- "Ask to change the spec" (Plan, Build or Verify, `POST .../spec-change` with a note) is for a fix that would change what was agreed: a business rule, an expected number or a column. The request goes back to Spec, named to the person who named on or accepted the spec, and the agent redrafts spec.md with the note. Queued fixes are dropped. When the new spec is accepted, the engineer named before gets the build back.
+- The steward comes back for Review (final sign-off, D152 and D136 unchanged) and for a spec change. Nothing else asks the steward to act after accepting the spec.
+Why: with no one named after the spec, the steward who accepted it kept accepting the plan, the build and Verify and queuing fixes, so the business owner ended up doing the engineer's build and test loop. Building, testing and fixing is the engineer's work; the steward decides what is agreed and signs off the result.
+Revisit if: a team wants the steward to accept the plan's checks before the build starts, a directory source can give the engineer from a team or group, or one request is built by more than one engineer.
+
 ## Open
 - Where Spark runs: locally in-process (D64); Glue or EMR Serverless for AWS (D47). CLAUDE.md's engine line still names SDP; D63 and D64 chose our own runner on MERGE
 - LLM provider: config chooses (D29); `anthropic` with an API key, `bedrock` where only Bedrock is reachable
@@ -1066,7 +1074,7 @@ Revisit if: request Build and Verify can run on Spark or on AWS, or the local an
 - Payout-balance rule: confirm on the first realistic sample
 - Editor dependencies: approved; Tailwind, shadcn/ui, TanStack Query and TanStack Table are in (D26); React Hook Form, React Flow, Monaco and openapi-typescript come with week 3
 - Raw YAML editing in the UI: read-only preview for now
-- Role-based permissions: roles are shown (D47) but not enforced; requests keep the starter from accepting the intent and spec (D148) and authors from approving Review (D136), and a named person owns each hand-off stage (D152)
+- Role-based permissions: roles are shown (D47) but not enforced; requests keep the starter from accepting the intent and spec (D148) and authors from approving Review (D136), and a named person owns each hand-off stage (D152), with one named engineer for Plan, Build and Verify (D165)
 - Requests (D134, D136, D147, D152): the company directory as the people source, data snapshot rollback, the MCP client for the organisation's Jira and Confluence servers, Word and PDF uploads (python-docx, pypdf not approved), turnaround measures across requests
 - Engines for Kafka and Salesforce sources (D53): proposed adapters in D79 (EMR Serverless Spark streaming for Kafka, AppFlow through CloudFormation); Salesforce Bulk API and Pub/Sub API designed in D107, AppFlow built in D112; CDC files run (Qlik D61, AWS DMS D98)
 - AWS DMS (D98): where the endpoint's timestamp column sits in real files, and whether LUMEN's first DMS reader covers Parquet as well as CSV

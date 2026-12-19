@@ -642,8 +642,8 @@ AUTHOR_WAITS = ("You wrote this request or one of its files, so another person r
 
 # Who accepts each stage. The person who started a request says what they need and corrects the drafts; someone
 # else accepts the intent and the spec (a product owner, or the data steward), so nobody signs off their own ask.
-# Plan, Build and Verify are the data engineer's work and may be accepted by the starter. Review is approved by
-# someone who wrote nothing in the request (authors()).
+# Plan, Build and Verify are the data engineer's work: the person who accepts the spec names the engineer, who owns
+# all three (D165). Review is approved by someone who wrote nothing in the request (authors()).
 OTHERS_ACCEPT = ("intent_review", "spec")
 
 
@@ -696,15 +696,23 @@ def _reviewer_only(req: dict[str, Any], who: str) -> None:
 # the request to someone else; the person handing it over names who takes it. While a stage has a name, only that
 # person decides its flags, sends it back or accepts it, so two people never work the same stage at once. With no
 # name, anyone allowed may act, as before. The people come from a pluggable source (prism.core.people).
-ASSIGNED_STAGES = ("intent_review", "spec", "review")
-NEXT_ASSIGNED = {"capture": "intent_review", "intent_review": "spec", "verify": "review"}
+# Accepting the spec hands Plan, Build and Verify to one engineer (D165): one name for the three stages, kept
+# through rebuilds and a second review round, so the steward who accepted the spec does not drive the build.
+ENGINEER_STAGES = ("plan", "build", "verify")
+ASSIGNED_STAGES = ("intent_review", "spec", *ENGINEER_STAGES, "review")
+NEXT_ASSIGNED = {"capture": "intent_review", "intent_review": "spec", "spec": "plan", "verify": "review"}
+
+
+def _slot(stage: str) -> str:
+    """Where a stage's named person is kept: the engineer's three stages share one name."""
+    return "engineer" if stage in ENGINEER_STAGES else stage
 
 
 def _assignee(req: dict[str, Any], stage: str | None = None) -> str | None:
     stage = stage or req.get("stage")
     if stage not in ASSIGNED_STAGES:
         return None
-    return ((req.get("assignees") or {}).get(stage) or {}).get("user")
+    return ((req.get("assignees") or {}).get(_slot(stage)) or {}).get("user")
 
 
 def _cannot_take(req: dict[str, Any], stage: str, person: dict[str, Any]) -> str | None:
@@ -736,11 +744,13 @@ def _default_assignee(req: dict[str, Any], stage: str, choices: list[dict[str, A
     goes back to the same reviewer), or for Spec the person who accepted the intent. suggest=True also offers the
     first data steward, for the picker only."""
     names = [p["name"] for p in choices]
-    for name in (_assignee(req, stage), _assignee(req, "intent_review") if stage == "spec" else None):
+    builder = req.get("created_by") if stage in ENGINEER_STAGES else None  # the engineer who wrote the request
+    for name in (_assignee(req, stage), _assignee(req, "intent_review") if stage == "spec" else None, builder):
         if name in names:
             return name
     if suggest:
-        return next((p["name"] for p in choices if p.get("role") == "steward"), None)
+        role = "engineer" if stage in ENGINEER_STAGES else "steward"
+        return next((p["name"] for p in choices if p.get("role") == role), None)
     return None
 
 
@@ -763,18 +773,26 @@ def _next_assignee(settings: Settings, req: dict[str, Any], stage: str, assignee
     return name
 
 
+def _does(stage: str) -> str:
+    if stage == "review":
+        return "review it"
+    if stage in ENGINEER_STAGES:
+        return "build, verify and fix it"
+    return f"accept {STAGE_FILE[stage]}.md"
+
+
 def _hand_over(req: dict[str, Any], stage: str, name: str | None, who: str) -> None:
     before = _assignee(req, stage)
-    what = "review it" if stage == "review" else f"accept {STAGE_FILE[stage]}.md"
+    what = _does(stage)
     if name and name == before:
         _event(req, who, "person", "assigned", f"back with {name}, who will {what}")
         return
     if name:
-        req.setdefault("assignees", {})[stage] = {"user": name, "by": who, "time": _now()}
+        req.setdefault("assignees", {})[_slot(stage)] = {"user": name, "by": who, "time": _now()}
         _event(req, who, "person", "reassigned" if before else "assigned",
                f"named {name} to {what}" + (f" in place of {before}" if before else ""))
     elif before:
-        (req.get("assignees") or {}).pop(stage, None)
+        (req.get("assignees") or {}).pop(_slot(stage), None)
         _event(req, who, "person", "reassigned", f"{before} is no longer named; anyone allowed can {what}")
 
 
@@ -782,9 +800,21 @@ def _not_assignee(req: dict[str, Any], who: str | None) -> str | None:
     name = _assignee(req)
     if not name or not who or who == "anonymous" or who == name:
         return None
+    if req.get("stage") in ENGINEER_STAGES:
+        return (f"The build is with {name}, the engineer. Only {name} builds, verifies, fixes and answers its flags. "
+                f"You come back at Review, or earlier if {name} asks to change the spec. Ask {name} to sign in, or "
+                "change who it is with.")
     verb = "approve" if req.get("stage") == "review" else "accept"
     return (f"This stage is with {name}. Only {name} can decide its flags, send it back or {verb} it. Ask {name} "
             "to sign in, or change who it is with.")
+
+
+def _owner_only(req: dict[str, Any], who: str | None) -> None:
+    """Only the person named on the current stage changes its checks and fixes (D165); with no one named, anyone
+    allowed may, as before."""
+    why = _not_assignee(req, who)
+    if why:
+        raise RequestError(why)
 
 
 def _reassign_refusal(req: dict[str, Any], who: str | None, roles: dict[str, str]) -> str | None:
@@ -792,10 +822,11 @@ def _reassign_refusal(req: dict[str, Any], who: str | None, roles: dict[str, str
     them and a platform admin can; with no one named, anyone who is not read-only can."""
     stage = req.get("stage")
     if stage not in ASSIGNED_STAGES:
-        return ("A person is not named here: only Intent review, Spec and Review are handed to someone.")
+        return ("A person is not named here: only Intent review, Spec, the build stages and Review are handed to "
+                "someone.")
     if not who or who == "anonymous" or roles.get(who) == "admin":
         return None
-    current = (req.get("assignees") or {}).get(stage)
+    current = (req.get("assignees") or {}).get(_slot(stage))
     if current:
         if who in (current["user"], current["by"]):
             return None
@@ -813,7 +844,7 @@ def assign_view(settings: Settings, req: dict[str, Any]) -> dict[str, Any]:
     current = None
     if stage in ASSIGNED_STAGES:
         current = {"stage": stage, "title": STAGE_TITLES[stage], "choices": _choices(req, stage, everyone),
-                   **((req.get("assignees") or {}).get(stage) or {})}
+                   **((req.get("assignees") or {}).get(_slot(stage)) or {})}
     nxt = None
     if stage in NEXT_ASSIGNED:
         target = NEXT_ASSIGNED[stage]
@@ -1015,7 +1046,9 @@ def accept(settings: Settings, domain: str, req_id: str, actor: str | None = Non
             raise RequestError(f"{who} wrote this request or one of its files, so another person approves it. "
                                "Sign in as someone else (for example the data steward) to approve.")
         nxt = STAGES[STAGES.index(stage) + 1]
-        named = _next_assignee(settings, req, nxt, assignee) if nxt in ASSIGNED_STAGES else None
+        # Plan to Build to Verify stays with the same engineer unless a new name is given (D165).
+        hand_over = nxt in ASSIGNED_STAGES and (_slot(nxt) != _slot(stage) or assignee is not None)
+        named = _next_assignee(settings, req, nxt, assignee) if hand_over else None
         if stage == "review":
             _record_overrides(settings, req)
         name = STAGE_FILE[stage]
@@ -1027,7 +1060,7 @@ def accept(settings: Settings, domain: str, req_id: str, actor: str | None = Non
                f"version {version}" + (" (self-accept: the originator accepted their own request)"
                                        if self_accepted else ""))
         _stage(req, nxt, who, "person")
-        if nxt in ASSIGNED_STAGES:
+        if hand_over:
             _hand_over(req, nxt, named, who)
         if nxt == "spec":
             _spec_turn(settings, req, llm)
@@ -1169,6 +1202,7 @@ def write_examples(settings: Settings, domain: str, req_id: str, actor: str | No
     who = _actor(actor)
     with _lock:
         req = _load(settings, domain, req_id)
+        _owner_only(req, who)
         if req["stage"] not in ("build", "verify") or not req.get("build"):
             raise RequestError("example tests are written in Build or Verify")
         _with_current(settings, req)
@@ -1232,6 +1266,7 @@ def confirm_check(settings: Settings, domain: str, req_id: str, check_id: str, r
     note = _clean_text(note, 2000, "The note")
     with _lock:
         req = _load(settings, domain, req_id)
+        _owner_only(req, who)
         _need_stage(req, "verify")
         line = next((r for r in (req.get("verify") or {}).get("results", []) if r["id"] == check_id), None)
         if line is None:
@@ -1313,6 +1348,7 @@ def automate_check(settings: Settings, domain: str, req_id: str, line_id: str, s
     sql = _clean_text(sql, 8000, "The query").rstrip(";")
     with _lock:
         req = _load(settings, domain, req_id)
+        _owner_only(req, who)
         _need_stage(req, "verify")
         _verify_line(req, line_id)
         result = request_delivery.try_check(settings, req, sql)
@@ -1333,6 +1369,7 @@ def manual_check(settings: Settings, domain: str, req_id: str, line_id: str, act
     who = _actor(actor)
     with _lock:
         req = _load(settings, domain, req_id)
+        _owner_only(req, who)
         _need_stage(req, "verify")
         if line_id not in (req.get("automated") or {}):
             raise RequestError(f"{line_id} has no check query to remove")
@@ -1417,6 +1454,7 @@ def apply_fix(settings: Settings, domain: str, req_id: str, line_id: str, option
     who = _actor(actor)
     with _lock:
         req = _load(settings, domain, req_id)
+        _owner_only(req, who)
         _need_stage(req, "verify")
         fix = (req.get("fixes") or {}).get(line_id)
         option = next((o for o in (fix or {}).get("options", []) if o["id"] == option_id), None)
@@ -1542,6 +1580,37 @@ def send_back(settings: Settings, domain: str, req_id: str, note: str, actor: st
             _carry_confirmations(settings, req)
             _build_turn(settings, req, llm, note)
         _save(settings, req)
+    return get_request(settings, domain, req_id)
+
+
+def reopen_spec(settings: Settings, domain: str, req_id: str, note: str, actor: str | None = None, *,
+                llm: llm_mod.LLMSettings | None = None) -> dict[str, Any]:
+    """Plan, Build or Verify: a fix would change what was agreed (a business rule, an expected number), so the
+    engineer asks for a spec change (D165). The request goes back to Spec with the note, named to the person who
+    accepted the spec; the agent redrafts spec.md with the note. The engineer stays named for the build, so
+    accepting the new spec hands it straight back."""
+    who = _actor(actor)
+    note = _clean_text(note, 4000, "The note")
+    with _lock:
+        req = _load(settings, domain, req_id)
+        _need_stage(req, *ENGINEER_STAGES)
+        _owner_only(req, who)
+        accepted_by = (req.get("accepted", {}).get("spec") or {}).get("by")
+        steward = _assignee(req, "spec") or accepted_by
+        req["messages"].append({"id": len(req["messages"]) + 1, "role": "person", "author": who, "time": _now(),
+                                "text": note, "kind": "review_note"})
+        _ai_outcome(settings, req, req["stage"], "sent back", who)
+        _event(req, who, "person", "spec_change_asked", note)
+        req.pop("queued_fixes", None)  # fixes were for the old spec
+        _stage(req, "spec", who, "person")
+        everyone, _error = _everyone(settings)
+        person = next((p for p in everyone if p["name"] == steward), None)
+        if person and _cannot_take(req, "spec", person) is None:
+            _hand_over(req, "spec", steward, who)
+        _spec_turn(settings, req, llm, note)
+        _save(settings, req)
+    activity.record(settings, "request_spec_change", who, f"{req_id} back to Spec: {note[:120]}", domain=domain,
+                    request=req_id)
     return get_request(settings, domain, req_id)
 
 
@@ -1851,8 +1920,8 @@ def assign(settings: Settings, domain: str, req_id: str, user: str, actor: str |
         req = _load(settings, domain, req_id)
         stage = stage or req["stage"]
         if stage not in ASSIGNED_STAGES:
-            raise RequestError("A person is not named here: only Intent review, Spec and Review are handed to "
-                               "someone.")
+            raise RequestError("A person is not named here: only Intent review, Spec, the build stages and Review "
+                               "are handed to someone.")
         if stage != req["stage"]:
             raise RequestError(f"The request is at {STAGE_TITLES[req['stage']]}. Change who a stage is with while "
                                "the request is at that stage.")

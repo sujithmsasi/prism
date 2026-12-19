@@ -19,7 +19,7 @@ from prism.core.ledger import Ledger
 
 KINDS = ("sign_in", "sign_out", "domain_created", "domain_updated", "domain_deleted", "assistant_draft",
          "model_deleted", "request_created", "request_accepted", "request_live",
-         "request_deleted", "request_archived", "request_assigned")
+         "request_deleted", "request_archived", "request_assigned", "request_spec_change")
 _lock = threading.Lock()
 
 
