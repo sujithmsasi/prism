@@ -110,7 +110,7 @@ def test_send_to_review_names_the_reviewer_and_a_second_round_goes_back_to_them(
     with pytest.raises(cr.RequestError, match="with Data steward"):
         cr.send_back(settings, D, req["id"], "Please drop pan_token.", ADMIN)
     req = cr.send_back(settings, D, req["id"], "Please drop pan_token.", STEWARD)
-    assert req["stage"] == "build"
+    assert req["stage"] == "build" and req["waiting_for"] == ENGINEER  # the engineer makes the change (D165)
     req = cr.accept(settings, D, req["id"], ENGINEER)  # build -> verify
     for line in req["verify"]["results"]:
         if line["status"] != "passed":
@@ -140,8 +140,10 @@ def test_reassign_by_the_namer_the_named_person_or_an_admin(settings):
     assert req["waiting_for"] is None
     kinds = [e["event"] for e in req["timeline"]]
     assert kinds.count("assigned") == 1 and kinds.count("reassigned") == 3
-    with pytest.raises(cr.RequestError, match="not named here"):
+    with pytest.raises(cr.RequestError, match="at that stage"):
         cr.assign(settings, D, req["id"], STEWARD, ENGINEER, stage="plan")
+    with pytest.raises(cr.RequestError, match="not named here"):
+        cr.assign(settings, D, req["id"], STEWARD, ENGINEER, stage="live")
 
 
 def test_the_requests_list_says_who_it_waits_for(settings):
@@ -149,6 +151,69 @@ def test_the_requests_list_says_who_it_waits_for(settings):
     cr.submit_intent(settings, D, req["id"], ENGINEER, assignee=STEWARD)
     row = cr.list_requests(settings, D)[0]
     assert row["waiting_for"] == STEWARD
+
+
+# The engineer owns Plan, Build and Verify (D165) ---------------------------------------------------------
+
+def _to_spec(settings):
+    req = cr.create_request(settings, D, "Refunds show as negative amounts; one row per transaction; ready by "
+                                         "06:00 UTC.", ENGINEER, model="card_transaction")
+    cr.submit_intent(settings, D, req["id"], ENGINEER, assignee=STEWARD)
+    return _clear_spec_flags(settings, cr.accept(settings, D, req["id"], STEWARD), STEWARD)
+
+
+def test_accepting_the_spec_hands_the_build_to_the_engineer(settings):
+    req = _to_spec(settings)
+    nxt = req["assign"]["next"]
+    assert nxt["stage"] == "plan" and nxt["default"] == ENGINEER  # the engineer who wrote the request
+    req = cr.accept(settings, D, req["id"], STEWARD)  # spec -> plan, no one picked
+    assert req["stage"] == "plan" and req["waiting_for"] == ENGINEER
+    assert req["assignees"]["engineer"]["by"] == STEWARD
+    assert "named Data engineer to build, verify and fix it" in req["timeline"][-3:][0]["detail"] or any(
+        "named Data engineer to build, verify and fix it" in e["detail"] for e in req["timeline"])
+    seen = cr.for_viewer(cr.get_request(settings, D, req["id"]), STEWARD)
+    assert seen["viewer_waits"] and "The build is with Data engineer" in seen["accept_block"]
+    with pytest.raises(cr.RequestError, match="The build is with Data engineer"):
+        cr.accept(settings, D, req["id"], STEWARD)
+    assigned = sum(e["event"] in ("assigned", "reassigned") for e in req["timeline"])
+    cr.accept(settings, D, req["id"], ENGINEER)  # plan -> build
+    req = cr.accept(settings, D, req["id"], ENGINEER)  # build -> verify
+    assert req["stage"] == "verify" and req["waiting_for"] == ENGINEER
+    assert sum(e["event"] in ("assigned", "reassigned") for e in req["timeline"]) == assigned  # no noise per step
+    line = next(r for r in req["verify"]["results"] if r["status"] != "passed")
+    for step in (lambda: cr.confirm_check(settings, D, req["id"], line["id"], "passed", "seen", STEWARD),
+                 lambda: cr.send_back(settings, D, req["id"], "change it", STEWARD),
+                 lambda: cr.reopen_spec(settings, D, req["id"], "change it", STEWARD),
+                 lambda: cr.write_examples(settings, D, req["id"], STEWARD)):
+        with pytest.raises(cr.RequestError, match="The build is with Data engineer"):
+            step()
+    cr.confirm_check(settings, D, req["id"], line["id"], "passed", "seen", ENGINEER)
+
+
+def test_the_steward_names_another_engineer(settings):
+    req = _to_spec(settings)
+    with pytest.raises(cr.RequestError, match="can only read"):
+        cr.accept(settings, D, req["id"], STEWARD, assignee=VIEWER)
+    req = cr.accept(settings, D, req["id"], STEWARD, assignee=ADMIN)
+    assert req["waiting_for"] == ADMIN
+    req = cr.assign(settings, D, req["id"], ENGINEER, ADMIN)  # the engineer hands it on, as at any hand-off
+    assert req["waiting_for"] == ENGINEER
+
+
+def test_a_fix_that_changes_the_spec_goes_back_to_the_steward_then_to_the_engineer(settings):
+    req = _to_spec(settings)
+    cr.accept(settings, D, req["id"], STEWARD)  # spec -> plan
+    cr.accept(settings, D, req["id"], ENGINEER)  # plan -> build
+    req = cr.accept(settings, D, req["id"], ENGINEER)  # build -> verify
+    with pytest.raises(cr.RequestError, match="The note is empty"):
+        cr.reopen_spec(settings, D, req["id"], " ", ENGINEER)
+    req = cr.reopen_spec(settings, D, req["id"], "Refunds can be zero, so the agreed rule needs a change.", ENGINEER)
+    assert req["stage"] == "spec" and req["waiting_for"] == STEWARD
+    assert any(e["event"] == "spec_change_asked" for e in req["timeline"])
+    assert len(req["files"]["spec"]) == 2  # the agent redrafted the spec with the note
+    req = _clear_spec_flags(settings, req, STEWARD)
+    req = cr.accept(settings, D, req["id"], STEWARD)  # the new spec goes straight back to the engineer
+    assert req["stage"] == "plan" and req["waiting_for"] == ENGINEER
 
 
 # API -----------------------------------------------------------------------------------------------------
@@ -169,3 +234,14 @@ def test_people_assign_and_submit_through_the_api(client):
     r = client.post(f"/api/domains/{D}/requests/{rid}/accept", json={})
     assert r.status_code == 200 and r.json()["stage"] == "spec"
     assert client.post(f"/api/domains/{D}/requests/{rid}/accept").status_code in (200, 409)  # body is optional
+
+
+def test_the_engineer_asks_for_a_spec_change_through_the_api(client, settings):
+    req = _to_spec(settings)
+    cr.accept(settings, D, req["id"], STEWARD)
+    client.post("/api/auth/login", json={"username": "steward", "password": "prism"})
+    r = client.post(f"/api/domains/{D}/requests/{req['id']}/spec-change", json={"text": "change the rule"})
+    assert r.status_code == 409 and "The build is with Data engineer" in r.json()["detail"]
+    client.post("/api/auth/login", json={"username": "engineer", "password": "prism"})
+    r = client.post(f"/api/domains/{D}/requests/{req['id']}/spec-change", json={"text": "change the rule"})
+    assert r.status_code == 200 and r.json()["stage"] == "spec" and r.json()["waiting_for"] == STEWARD
