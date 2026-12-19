@@ -866,6 +866,19 @@ describe("RequestPage", () => {
     expect(screen.getByLabelText("Check A2").textContent).toContain("It holds");
   });
 
+  it("in Verify, checks on sample rows ask for data first, not a fix", async () => {
+    const v = later("verify");
+    v.verify!.sample_inputs = ["adyen_payments_accounting"];
+    v.verify!.results[0] = { ...v.verify!.results[0], how: "sql", status: "not_observed", on_sample: true, sample_result: "failed", message: "Not checked on real data yet. On the sample rows: 1 rows break it" };
+    mockFetch({ "GET /api/domains/fin/requests/REQ-1": v });
+    wrap(<RequestPage domain="fin" id="REQ-1" />);
+    const next = (await screen.findByLabelText("Next step")).textContent ?? "";
+    expect(next).toContain("Load data for adyen_payments_accounting first.");
+    expect(next).toContain("press Run again here");
+    expect(next).not.toContain("Fix with agent");
+    expect(screen.getByText(/sample rows of/)).toBeTruthy();
+  });
+
   it("in Verify, Fix with agent shows what it will do and changes nothing until Do it", async () => {
     const v = later("verify");
     v.verify!.results[0] = { ...v.verify!.results[0], how: "test", check: "no_card_numbers", status: "failed", message: "risk_profile_reference has 11 values that look like card numbers", card_hits: { risk_profile_reference: 11 } };
