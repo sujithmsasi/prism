@@ -169,7 +169,9 @@ def test_model_can_read_another_model(settings):
             "key": ["card_scheme"]}
     result = modelling.preview(settings, D, spec)
     assert result["ok"], result
-    assert result["inputs"][0]["source"] == "computed"
+    # card_transaction is built here from objects nothing has loaded yet, so it carries their names (D164)
+    assert result["inputs"][0]["source"] == "computed from sample rows of onetimetransaction, paninfo"
+    assert modelling.sample_inputs(result["inputs"]) == ["onetimetransaction", "paninfo"]
 
 
 # Suggestion ------------------------------------------------------------------------------------
