@@ -298,8 +298,10 @@ def test_the_person_who_accepted_the_spec_cannot_build_it(settings):
     with pytest.raises(cr.RequestError, match="the spec, so someone else builds it"):
         cr.accept(settings, D, req["id"], STEWARD, assignee=STEWARD)
     req = cr.accept(settings, D, req["id"], STEWARD)  # spec -> plan, the engineer named
-    with pytest.raises(cr.RequestError, match="accepted the spec"):
+    with pytest.raises(cr.RequestError, match="accepts the spec"):
         cr.assign(settings, D, req["id"], STEWARD, ENGINEER)
+    with pytest.raises(cr.RequestError, match="cannot be left with no one"):
+        cr.assign(settings, D, req["id"], "", ENGINEER)
     assert STEWARD not in [p["name"] for p in req["assign"]["current"]["choices"]]
 
 
@@ -352,3 +354,14 @@ def test_a_change_check_does_not_look_for_the_model_or_step_names():
         skip)
     assert [c["done"] for c in made] == ["yes", "yes", "no"]
     assert "`settled_ts`" in made[2]["how"]
+
+
+def test_after_a_spec_change_the_engineer_who_accepts_the_spec_does_not_keep_the_build(settings):
+    req = _to_spec(settings)
+    req = cr.accept(settings, D, req["id"], STEWARD, assignee=ADMIN)  # the admin builds
+    req = cr.reopen_spec(settings, D, req["id"], "Refunds can be zero, so the rule needs a change.", ADMIN)
+    req = _clear_spec_flags(settings, cr.assign(settings, D, req["id"], ADMIN, STEWARD), ADMIN)
+    with pytest.raises(cr.RequestError, match="accepts the spec, so someone else builds it"):
+        cr.accept(settings, D, req["id"], ADMIN, assignee=ADMIN)
+    req = cr.accept(settings, D, req["id"], ADMIN)  # no name: the build goes to someone else
+    assert req["stage"] == "plan" and req["waiting_for"] not in (ADMIN, None)

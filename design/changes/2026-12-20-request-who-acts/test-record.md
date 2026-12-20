@@ -17,5 +17,24 @@ Not observed: the steps in the running app on the laptop's REQ-5 (the person che
 One older test changed: `test_a_live_request_rolls_back_through_a_new_request_with_the_old_spec` had the steward
 accept Verify and then approve Review, which D167 now refuses; the originator accepts Verify instead.
 
-`make verify`: RESULT: PASS (python 1309 passed, web 363 passed; not observed: gitleaks not installed, 41 skipped
-python tests for Spark, anthropic, cfn-lint, boto3, grpc). Personal patterns: PASS with a local `.scrub-patterns`.
+Also: `test_after_a_spec_change_the_engineer_who_accepts_the_spec_does_not_keep_the_build` (from review).
+
+`make verify` (personal patterns checked with a local `.scrub-patterns`):
+
+```
+PRISM verify summary: commit fa18b3b + review fixes, Linux 6.18.44-fc-v3140, Python 3.13.18, Node v22.23.5
+========================================================================
+PASS          python tests                       1310 passed, 41 skipped, 1 warning [127s]
+NOT OBSERVED  skipped python tests               41 skipped: 27 x Spark engine not available: PySpark is not installed; 6 x could not import 'anthropic'; 4 x cfn-lint is not installed; 3 x could not import 'boto3'; 1 x could not import 'grpc'
+PASS          web build (type check + bundle)     [10s]
+PASS          web tests                          363 passed [15s]
+PASS          line endings
+NOT OBSERVED  scrub: secrets                     gitleaks is not installed: https://github.com/gitleaks/gitleaks
+PASS          scrub: personal patterns
+PASS          scrub: home-folder paths
+PASS          scrub: files that must not travel
+PASS          scrub: notebooks with outputs
+PASS          scrub: licence and copyright
+------------------------------------------------------------------------
+RESULT: PASS (2 not observed)
+```

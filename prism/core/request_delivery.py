@@ -17,7 +17,6 @@ With no LLM connection every step still runs on rules and says so.
 from __future__ import annotations
 
 import difflib
-import json
 import re
 from datetime import UTC, datetime
 from typing import Any
@@ -257,9 +256,18 @@ def change_scope(spec: ModelSpec) -> tuple[str, set[str]]:
     if spec.build.mode != "steps":
         return model_sql(spec), skip
     skip |= {st.name for st in spec.build.steps}
-    parts = [st.sql if isinstance(st, SqlStep) else json.dumps(st.model_dump(exclude_none=True))
+    parts = [st.sql if isinstance(st, SqlStep) else " ".join(_values(st.model_dump(exclude_none=True)))
              for st in spec.build.steps]
     return "\n".join(parts), skip
+
+
+def _values(data: Any) -> list[str]:
+    """The text values of a step (its expressions and column names), not its field names."""
+    if isinstance(data, dict):
+        return [v for value in data.values() for v in _values(value)]
+    if isinstance(data, list):
+        return [v for value in data for v in _values(value)]
+    return [str(data)] if isinstance(data, str) else []
 
 
 def check_changes(changes: list[dict[str, Any]], sql: str, columns: list[str], tables: set[str]

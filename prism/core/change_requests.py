@@ -720,9 +720,9 @@ def _wrote_or_built(req: dict[str, Any], name: str) -> str:
     return f"{name} {'wrote' if name == req.get('created_by') else 'built'} this request"
 
 
-def _spec_owner(req: dict[str, Any]) -> str | None:
-    """Who accepted the spec, or is named to accept it."""
-    return ((req.get("accepted") or {}).get("spec") or {}).get("by") or _assignee(req, "spec")
+def _spec_owners(req: dict[str, Any]) -> set[str]:
+    """Who accepted the spec and who is named to accept it now (after a spec change they can differ)."""
+    return {n for n in (((req.get("accepted") or {}).get("spec") or {}).get("by"), _assignee(req, "spec")) if n}
 
 
 def _cannot_take(req: dict[str, Any], stage: str, person: dict[str, Any]) -> str | None:
@@ -732,9 +732,9 @@ def _cannot_take(req: dict[str, Any], stage: str, person: dict[str, Any]) -> str
         return f"{name} can only read in PRISM, so {name} cannot accept a stage."
     if stage in OTHERS_ACCEPT and name == req.get("created_by"):
         return f"{name} started this request, so someone else accepts {STAGE_FILE[stage]}.md."
-    if stage in ENGINEER_STAGES and name == _spec_owner(req):
+    if stage in ENGINEER_STAGES and name in _spec_owners(req):
         # The person who agrees what to build does not build it too, so a steward never drives the build (D167).
-        return f"{name} accepted the spec, so someone else builds it."
+        return f"{name} accepts the spec, so someone else builds it."
     if stage == "review" and name in authors(req):
         return f"{_wrote_or_built(req, name)}, so someone else reviews it."
     return None
@@ -1081,13 +1081,12 @@ def accept(settings: Settings, domain: str, req_id: str, actor: str | None = Non
         if stage == "review" and who in authors(req):
             raise RequestError(f"{_wrote_or_built(req, who)}, so another person approves it. Sign in as someone "
                                "else (for example the data steward) to approve.")
-        if STAGES[STAGES.index(stage) + 1] in ENGINEER_STAGES and stage not in ENGINEER_STAGES and assignee \
-                and assignee.strip() == who:
-            raise RequestError(f"{who} accepts the spec, so someone else builds it.")
         nxt = STAGES[STAGES.index(stage) + 1]
         # Plan to Build to Verify stays with the same engineer unless a new name is given (D165).
         hand_over = nxt in ASSIGNED_STAGES and (_slot(nxt) != _slot(stage) or assignee is not None)
         named = _next_assignee(settings, req, nxt, assignee) if hand_over else None
+        if hand_over and nxt in ENGINEER_STAGES and named and named == who:
+            raise RequestError(f"{who} accepts the spec, so someone else builds it.")
         if stage == "review":
             _record_overrides(settings, req)
         name = STAGE_FILE[stage]
@@ -1625,12 +1624,12 @@ def send_back(settings: Settings, domain: str, req_id: str, note: str, actor: st
 
 
 def _engineer_back(settings: Settings, req: dict[str, Any], reviewer: str) -> None:
-    """Review sent a request with no engineer named back to Build (D167): it goes to who built it before (the
-    starter, else who accepted Verify or Build), never to the reviewer. With nobody fit, it waits to be named."""
+    """Review sent a request with no engineer named back to Build (D167): it goes to who built it before (who
+    accepted Verify or Build, else the starter), never to the reviewer. With nobody fit, it waits to be named."""
     everyone, _error = _everyone(settings)
     names = {p["name"] for p in _choices(req, "build", everyone)} - {reviewer, "anonymous"}
     accepted = req.get("accepted") or {}
-    for name in (req.get("created_by"), *((accepted.get(f) or {}).get("by") for f in ("test-record", "build"))):
+    for name in (*((accepted.get(f) or {}).get("by") for f in ("test-record", "build")), req.get("created_by")):
         if name in names:
             _hand_over(req, "build", name, reviewer)
             return
@@ -1982,6 +1981,8 @@ def assign(settings: Settings, domain: str, req_id: str, user: str, actor: str |
         why = _reassign_refusal(req, who, {p["name"]: p["role"] for p in everyone})
         if why:
             raise RequestError(why)
+        if stage in ENGINEER_STAGES and not (user or "").strip() and req.get("assignees"):
+            raise RequestError("Name an engineer: the build cannot be left with no one (D167).")
         name = _next_assignee(settings, req, stage, user or "")
         _hand_over(req, stage, name, who)
         _save(settings, req)

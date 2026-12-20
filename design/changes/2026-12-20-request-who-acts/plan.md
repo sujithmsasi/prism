@@ -5,8 +5,8 @@
 
 ## Commits, in order
 1. Failing tests: who builds and who reviews a request, change check names
-2. The fix in change_requests, request_delivery and the request page (D167)
-3. Change folder, test record; `make verify`; pull request
+2. The fix in change_requests, request_delivery and the request page (D167), with the change folder
+3. Review fixes, test record; `make verify`; pull request
 
 ## Done when
 - `make verify` ends `RESULT: PASS`
