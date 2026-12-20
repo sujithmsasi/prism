@@ -14,7 +14,7 @@ import { href } from "@/router";
 import { requestsApi, type RequestListItem, type RequestStage, type StoryHit } from "@/requestsApi";
 
 /** Stages handed to a named person (D152); with no one named, anyone allowed can take them. */
-const HAND_OFF: string[] = ["intent_review", "spec", "review"];
+const HAND_OFF: string[] = ["intent_review", "spec", "plan", "build", "verify", "review"];
 
 export const STAGE_TONE: Record<RequestStage, "info" | "warn" | "good" | "muted"> = {
   capture: "info",

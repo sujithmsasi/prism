@@ -634,15 +634,38 @@ def _agent_only(r: dict[str, Any], evidence: list[dict[str, Any]]) -> dict[str, 
     return {**r, "agent_only": unread, "message": f"{str(r['message']).rstrip('.')}. {AGENT_ONLY_NOTE}"}
 
 
+def sample_note(sample: list[str]) -> str:
+    """Why checks on this build cannot show real numbers (D164), in plain words."""
+    names = ", ".join(sample)
+    has = "has" if len(sample) == 1 else "have"
+    return (f"{names} {has} no loaded rows on the local engine or on Spark, so this build ran on sample rows. "
+            f"Counts and totals on sample rows are not the real ones. Load {names} (Run now on "
+            f"{'the object' if len(sample) == 1 else 'each object'}), then press Run again.")
+
+
+def _on_sample(r: dict[str, Any], sample: list[str]) -> dict[str, Any]:
+    """A check that read the build's output when an input was sample rows (D164). A failure there says nothing
+    about the real data, so it waits (NOT OBSERVED) instead of asking for a fix; a pass is marked as on sample rows."""
+    if r["status"] == "failed":
+        return {**r, "status": "not_observed", "on_sample": True, "sample_result": "failed",
+                "message": f"Not checked on real data yet. {sample_note(sample)} On the sample rows: {r['message']}"}
+    if r["status"] == "passed":
+        return {**r, "on_sample": True}
+    return r
+
+
 def _run_checks(output, tests: dict[str, dict[str, Any]], checks: list[dict[str, Any]],
-                confirmed: dict[str, dict[str, Any]], inputs: dict[str, Any] | None = None
-                ) -> list[dict[str, Any]]:
+                confirmed: dict[str, dict[str, Any]], inputs: dict[str, Any] | None = None,
+                sample: list[str] | None = None) -> list[dict[str, Any]]:
     by_cover = {line: t for t in tests.values() if t.get("kind") == "example" for line in t.get("covers") or []}
     columns = list(output.schema.names) if output is not None else []
     names = _table_names(inputs or {})
     results = []
     for c in checks:
-        r = _agent_only(_machine_result(output, tests, by_cover, c, inputs), _example_evidence(c, tests, by_cover))
+        examples = _example_evidence(c, tests, by_cover)
+        r = _agent_only(_machine_result(output, tests, by_cover, c, inputs), examples)
+        if sample and not examples and c["how"] in ("sql", "test"):
+            r = _on_sample(r, sample)  # a worked example brings its own rows, so it stands
         if r["status"] == "not_observed" and names:
             r = _compare_columns(r, inputs or {}, names) or r
         if r["status"] == "not_observed":
@@ -945,7 +968,8 @@ def change_report(settings: Settings, req: dict[str, Any], model: str, checks: l
         [c["name"] for c in report["columns"]["type_changed"]]
     report["impact"] = _impact(settings, domain, model, report["columns"]["removed"], changed_cols)
     tests = {t["name"]: t for t in after["tests"]}
-    results = _run_checks(out_a, tests, checks, {})
+    report["sample_inputs"] = modelling.sample_inputs(after.get("inputs") or [])
+    results = _run_checks(out_a, tests, checks, {}, sample=report["sample_inputs"])
     report["checks"] = results
     report["tests"] = tests_for_build(req, spec, checks, results, after["tests"])
     report["model_tests"] = [{k: t.get(k) for k in ("name", "kind", "status", "message")} for t in after["tests"]]
@@ -981,8 +1005,11 @@ def build_markdown(settings: Settings, req: dict[str, Any], build: dict[str, Any
     elif report:
         after = report.get("after") or {}
         before = report.get("before")
-        inputs = ", ".join(f"{i['alias']} {i['rows']} rows ({i.get('source') or 'local'})" for i in report.get("inputs") or [])
+        inputs = ", ".join(f"{i['alias']} {i['rows']} rows ({_source_words(i.get('source'))})"
+                           for i in report.get("inputs") or [])
         lines.append(f"Both versions built on the local engine from the same inputs: {inputs or 'none'}.")
+        if report.get("sample_inputs"):
+            lines += ["", f"**Sample rows only.** {sample_note(report['sample_inputs'])}"]
         lines.append("")
         if before is None:
             lines.append(f"- A new model: {after.get('rows', 0)} rows, {len(after.get('columns', []))} columns.")
@@ -1043,6 +1070,13 @@ def build_markdown(settings: Settings, req: dict[str, Any], build: dict[str, Any
 
 
 LABEL = {"passed": "PASS", "failed": "FAIL", "not_observed": "NOT OBSERVED", "warned": "WARN"}
+
+
+def _source_words(source: str | None) -> str:
+    """Where an input's rows came from, as build.md says it."""
+    if source == modelling.SAMPLE_SOURCE:
+        return "sample rows, nothing loaded yet"
+    return source or "local"
 
 
 # Verify -----------------------------------------------------------------------------------------------
@@ -1155,7 +1189,8 @@ def verify(settings: Settings, req: dict[str, Any], checks: list[dict[str, Any]]
                 "time": _now(), "model": model}
     output = built["output"]
     tests = {t["name"]: t for t in built["tests"]}
-    results = _run_checks(output, tests, checks, confirmed, check_tables(settings, spec, built))
+    sample = modelling.sample_inputs(built.get("inputs") or [])
+    results = _run_checks(output, tests, checks, confirmed, check_tables(settings, spec, built), sample=sample)
     rows = {e.name: e for e in spec.tests.examples}
     for r in results:
         if r.get("how") == "sql":
@@ -1164,7 +1199,9 @@ def verify(settings: Settings, req: dict[str, Any], checks: list[dict[str, Any]]
             r["agent_examples"] = [{"name": n, "description": rows[n].description, "inputs": rows[n].inputs,
                                     "expect": rows[n].expect, "match": rows[n].match}
                                    for n in r["agent_only"] if n in rows]
-    return {"ok": True, "error": None, "row_count": output.num_rows,
+    return {"ok": True, "error": None, "row_count": output.num_rows, "sample_inputs": sample,
+            "inputs": [{"alias": i.get("alias"), "ref": i.get("ref"), "rows": i.get("rows"), "source": i.get("source")}
+                       for i in built.get("inputs") or []],
             "columns": [f.name for f in output.schema], "results": results, "time": _now(), "model": model,
             "spec_status": status, "tests": [{k: t[k] for k in ("name", "status", "message")} for t in built["tests"]]}
 
@@ -1176,6 +1213,11 @@ def test_record(req: dict[str, Any], result: dict[str, Any]) -> str:
              f"- Run: {result['time']}", f"- Output rows: {result['row_count']}",
              f"- Result: {overall} ({counts['passed']} pass, {counts['failed']} fail, "
              f"{counts['not_observed']} not observed)"]
+    if result.get("inputs"):
+        lines.append("- Inputs: " + ", ".join(f"{i['alias']} {i['rows']} rows ({_source_words(i.get('source'))})"
+                                              for i in result["inputs"]))
+    if result.get("sample_inputs"):
+        lines += ["", "## Sample rows only", sample_note(result["sample_inputs"])]
     if result.get("error"):
         lines += ["", "## Problem", result["error"]]
     lines += ["", "## Acceptance lines", "", "| # | Acceptance | How | Result | Evidence |", "|---|---|---|---|---|"]

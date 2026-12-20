@@ -370,7 +370,18 @@ def test_build_verify_review_live(settings):
         cr.open_pull_request(settings, D, rid, "steward")  # no domain repo linked in tests
 
 
-def test_failing_check_blocks_and_send_back_rebuilds(settings):
+def _load_aps_inputs(settings, monkeypatch):
+    """Load the APS objects the FIN-102 model reads from the sample database, so checks run on real rows (D164)."""
+    from data.synthetic.sample_db import SAMPLE_URL
+    from prism.core import catalog
+
+    monkeypatch.setenv("PRISM_APS_URL", SAMPLE_URL)
+    for name in ("paninfo", "onetimetransaction"):
+        catalog.run_object(settings, catalog.load_object(settings, D, name))
+
+
+def test_failing_check_blocks_and_send_back_rebuilds(settings, monkeypatch):
+    _load_aps_inputs(settings, monkeypatch)
     req = _to_plan(settings)
     rid = req["id"]
     plan = req["current"]["plan"].replace(
@@ -378,11 +389,39 @@ def test_failing_check_blocks_and_send_back_rebuilds(settings):
     cr.edit_file(settings, D, rid, "plan", plan, "owner")
     cr.accept(settings, D, rid, "owner")
     req = cr.accept(settings, D, rid, "owner")
+    assert req["verify"]["sample_inputs"] == []
     a8 = next(r for r in req["verify"]["results"] if r["id"] == "A8")
     assert a8["status"] == "failed" and a8["failed_rows"] > 0 and "Lines fail: A8" in req["accept_block"]
     req = cr.send_back(settings, D, rid, "Filter the rows", "owner")
     assert req["stage"] == "build" and len(req["files"]["build"]) == 2
     assert "Failing lines: A8" in req["messages"][-2]["text"] or "Failing lines: A8" in req["timeline"][-3]["detail"]
+
+
+def test_a_check_that_fails_on_sample_rows_waits_for_data(settings):
+    """No input has loaded rows, so the build reads sample rows. A failure there says nothing about the real data:
+    the line waits, says which objects to load, and asks for no fix (D164)."""
+    req = _to_plan(settings)
+    rid = req["id"]
+    plan = req["current"]["plan"].replace(
+        "| A1 |", "| A8 | never happens | sql | `SELECT * FROM output` |\n| A1 |")
+    cr.edit_file(settings, D, rid, "plan", plan, "owner")
+    req = cr.accept(settings, D, rid, "owner")
+    report = req["build"]["report"]
+    names = ", ".join(report["sample_inputs"])
+    assert sorted(report["sample_inputs"]) == ["onetimetransaction", "paninfo"]  # read directly and through ct
+    assert f"**Sample rows only.** {names} have no loaded rows" in req["current"]["build"]
+    assert f"Load {names}" in req["messages"][-1]["text"]
+    req = cr.accept(settings, D, rid, "owner")
+    v = req["verify"]
+    assert v["sample_inputs"] == report["sample_inputs"]
+    a8 = next(r for r in v["results"] if r["id"] == "A8")
+    assert a8["status"] == "not_observed" and a8["on_sample"] and a8["sample_result"] == "failed"
+    assert a8["message"].startswith("Not checked on real data yet.") and "rows break it" in a8["message"]
+    assert "Lines fail" not in (req["accept_block"] or "")
+    assert "## Sample rows only" in req["current"]["test-record"]
+    assert "sample rows" in req["messages"][-1]["text"]
+    a1 = next(r for r in v["results"] if r["id"] == "A1")
+    assert a1["status"] == "passed" and a1["on_sample"]
 
 
 def test_verify_sql_cannot_read_files(settings):

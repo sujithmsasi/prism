@@ -102,16 +102,9 @@ class _Reader:
                 return self._local.catalog.load_table(f"{layer}.{name}")
             except NoSuchTableError:
                 return None
-        from pyiceberg.table import StaticTable
+        from prism.engine.spark_iceberg import static_table
 
-        from prism.engine.spark_iceberg import file_io_properties, spark_warehouse
-
-        meta = spark_warehouse(self.settings) / layer / name / "metadata"
-        hint = meta / "version-hint.text"
-        if not hint.exists():
-            return None
-        path = meta / f"v{hint.read_text(encoding='utf-8').strip()}.metadata.json"
-        return StaticTable.from_metadata(str(path), properties=file_io_properties())
+        return static_table(self.settings, layer, name)
 
     def arrow(self, tbl) -> pa.Table:
         data = tbl.scan().to_arrow()

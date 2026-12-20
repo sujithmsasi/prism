@@ -866,6 +866,48 @@ describe("RequestPage", () => {
     expect(screen.getByLabelText("Check A2").textContent).toContain("It holds");
   });
 
+  it("in Verify, the steward waits for the engineer and sees no next step to do", async () => {
+    const v = later("verify", {
+      viewer_waits: true, can_accept: false, waiting_for: "Data engineer",
+      accept_block: "The build is with Data engineer, the engineer. Only Data engineer builds, verifies, fixes and answers its flags.",
+      assign: { source: "prism", current: { stage: "verify", title: "Verify", choices: PEOPLE, user: "Data engineer", by: "Data steward", time: "2026-12-13T04:00:00Z" }, next: null, error: null, roles: {} },
+    } as Partial<ChangeRequest>);
+    v.verify!.results[0] = { ...v.verify!.results[0], status: "failed", message: "3 duplicate keys" };
+    mockFetch({ "GET /api/domains/fin/requests/REQ-1": v });
+    wrap(<RequestPage domain="fin" id="REQ-1" />);
+    expect((await screen.findByLabelText("Waiting for another person")).textContent).toContain("Waiting for Data engineer");
+    expect(screen.getByLabelText("Who this stage is with").textContent).toContain("With Data engineer, who will build, verify and fix it.");
+    expect(screen.queryByLabelText("Next step")).toBeNull();
+    expect(screen.queryByRole("button", { name: /Ask to change the spec/ })).toBeNull();
+  });
+
+  it("in Build, the engineer can ask to change the spec with a note", async () => {
+    const b = later("build");
+    const fetchMock = mockFetch({ "GET /api/domains/fin/requests/REQ-1": b, "POST /api/domains/fin/requests/REQ-1/spec-change": later("spec") });
+    wrap(<RequestPage domain="fin" id="REQ-1" />);
+    fireEvent.click(await screen.findByRole("button", { name: /Ask to change the spec/ }));
+    expect(screen.getByText(/goes back to Spec, to the person who accepted it/)).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Ask to change the spec"), { target: { value: "Expect 52 rows, not 50" } });
+    fireEvent.click(screen.getAllByRole("button", { name: "Ask to change the spec" }).at(-1)!);
+    await waitFor(() => {
+      const call = fetchMock.mock.calls.find(([u]) => String(u).endsWith("/requests/REQ-1/spec-change"));
+      expect(call && JSON.parse(String((call[1] as RequestInit).body))).toEqual({ text: "Expect 52 rows, not 50" });
+    });
+  });
+
+  it("in Verify, checks on sample rows ask for data first, not a fix", async () => {
+    const v = later("verify");
+    v.verify!.sample_inputs = ["adyen_payments_accounting"];
+    v.verify!.results[0] = { ...v.verify!.results[0], how: "sql", status: "not_observed", on_sample: true, sample_result: "failed", message: "Not checked on real data yet. On the sample rows: 1 rows break it" };
+    mockFetch({ "GET /api/domains/fin/requests/REQ-1": v });
+    wrap(<RequestPage domain="fin" id="REQ-1" />);
+    const next = (await screen.findByLabelText("Next step")).textContent ?? "";
+    expect(next).toContain("Load data for adyen_payments_accounting first.");
+    expect(next).toContain("press Run again here");
+    expect(next).not.toContain("Fix with agent");
+    expect(screen.getByText(/sample rows of/)).toBeTruthy();
+  });
+
   it("in Verify, Fix with agent shows what it will do and changes nothing until Do it", async () => {
     const v = later("verify");
     v.verify!.results[0] = { ...v.verify!.results[0], how: "test", check: "no_card_numbers", status: "failed", message: "risk_profile_reference has 11 values that look like card numbers", card_hits: { risk_profile_reference: 11 } };
