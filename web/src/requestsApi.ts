@@ -384,9 +384,11 @@ export interface ChangeRequest {
   rolled_back_by?: string | null;
   /** Seconds spent in each stage so far. */
   durations?: Partial<Record<RequestStage, number>>;
-  /** People who wrote the request or its files; none of them can approve it. */
+  /** The person who started the request and everyone who built it (D167); none of them can approve it. */
   authors?: string[];
-  /** The signed-in person wrote this request or one of its files: in Review they wait for another person. */
+  /** Plan, Build or Verify with no engineer named: it waits until someone names one (D167). */
+  needs_engineer?: boolean;
+  /** The signed-in person started or built this request: in Review they wait for another person. */
   viewer_is_author?: boolean;
   /** Someone else accepts this stage (intent and spec: not the starter; review: not an author), so it is locked for the viewer. */
   viewer_waits?: boolean;

@@ -294,7 +294,9 @@ def test_whoever_accepted_the_build_cannot_review_it(settings):
 def test_the_person_who_accepted_the_spec_cannot_build_it(settings):
     req = _to_spec(settings)
     choices = [p["name"] for p in req["assign"]["next"]["choices"]]
-    assert STEWARD in choices  # not accepted yet
+    assert STEWARD not in choices and ENGINEER in choices  # the steward named to accept the spec
+    with pytest.raises(cr.RequestError, match="the spec, so someone else builds it"):
+        cr.accept(settings, D, req["id"], STEWARD, assignee=STEWARD)
     req = cr.accept(settings, D, req["id"], STEWARD)  # spec -> plan, the engineer named
     with pytest.raises(cr.RequestError, match="accepted the spec"):
         cr.assign(settings, D, req["id"], STEWARD, ENGINEER)

@@ -17,6 +17,7 @@ With no LLM connection every step still runs on rules and says so.
 from __future__ import annotations
 
 import difflib
+import json
 import re
 from datetime import UTC, datetime
 from typing import Any
@@ -25,7 +26,7 @@ from prism.core import ai_log, context_budget, grounding, llm as llm_mod, model_
 from prism.core import request_agent
 from prism.core.ai_draft import extract_json
 from prism.core.config import Settings
-from prism.core.model_spec import ModelSpec, model_sql
+from prism.core.model_spec import ModelSpec, SqlStep, model_sql
 
 HOW = ("test", "sql", "person")
 TESTS = ("key_unique", "key_not_null", "row_counts")
@@ -249,6 +250,18 @@ _NAME = re.compile(r"`([a-z_][a-z0-9_]*)`")
 _REMOVAL = re.compile(r"\b(remove|removes|removed|drop|drops|delete|leave out|take out|without|no longer|stop)\b", re.I)
 
 
+def change_scope(spec: ModelSpec) -> tuple[str, set[str]]:
+    """What a change check reads (D167): the model's SQL, or every step of a multi-step model, and the names it
+    does not look for in that SQL because they name a table, not a column: the inputs, the model and its steps."""
+    skip = {i.ref for i in spec.inputs} | {i.alias for i in spec.inputs if i.alias} | {spec.model}
+    if spec.build.mode != "steps":
+        return model_sql(spec), skip
+    skip |= {st.name for st in spec.build.steps}
+    parts = [st.sql if isinstance(st, SqlStep) else json.dumps(st.model_dump(exclude_none=True))
+             for st in spec.build.steps]
+    return "\n".join(parts), skip
+
+
 def check_changes(changes: list[dict[str, Any]], sql: str, columns: list[str], tables: set[str]
                   ) -> list[dict[str, Any]]:
     """The agent's word on each change, checked against the model it saved: a change it calls made (or already in
@@ -405,10 +418,8 @@ def build_model(settings: Settings, llm: llm_mod.LLMSettings, req: dict[str, Any
                 "error": f"The draft could not be saved: {exc}"}
     preview = out["preview"]
     if changes:
-        saved = modelling.load_model(settings, domain, name)[0]
-        tables = {i.ref for i in saved.inputs} | {i.alias for i in saved.inputs if i.alias}
-        changes = check_changes(changes, model_sql(saved) if saved.build.mode != "steps" else "",
-                                [c["name"] for c in preview.get("columns") or []], tables)
+        sql, skip = change_scope(modelling.load_model(settings, domain, name)[0])
+        changes = check_changes(changes, sql, [c["name"] for c in preview.get("columns") or []], skip)
     notice = " ".join(x for x in (notice, _rule_names_notice(req, spec, preview)) if x) or None
     return {"ok": bool(preview.get("ok")), "model": name, "drafter": out["drafter"], "notice": notice, "ai_down": ai_down,
             "changes": changes,
