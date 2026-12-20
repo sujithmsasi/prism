@@ -110,7 +110,36 @@ describe("RequestsPage", () => {
     fireEvent.click(screen.getByRole("button", { name: /Start request/ }));
     await waitFor(() => expect(window.location.hash).toBe("#/requests/fin/REQ-7"));
     const post = fetchMock.mock.calls.find(([, init]) => init?.method === "POST");
-    expect(JSON.parse(String(post?.[1]?.body))).toEqual({ text: "for the morning check", model: null, story: "FIN-101" });
+    expect(JSON.parse(String(post?.[1]?.body))).toEqual({ text: "for the morning check", model: null, story: "FIN-101", type: "new_asset" });
+  });
+
+  it("offers only the request types switched on, and says what each is for (D170)", async () => {
+    const t = (id: string, label: string, enabled: boolean) => ({ id, label, use_for: `${label} is for this.`, enabled, steps: [], steps_label: "" });
+    const fetchMock = mockFetch({
+      "GET /api/domains/fin/requests": [],
+      "GET /api/access": { request_types: [t("new_asset", "New asset", true), t("change", "Change", true), t("minor_fix", "Minor fix", false), t("emergency", "Emergency", true)] },
+      "POST /api/domains/fin/requests": { id: "REQ-8" },
+    });
+    wrap(<RequestsPage domain="fin" model="card_daily" />);
+    const select = (await screen.findByLabelText("Type")) as HTMLSelectElement;
+    await waitFor(() => expect([...select.options].map((o) => o.value)).toEqual(["change", "emergency"]));
+    expect(screen.getByLabelText("What this type is for").textContent).toBe("Change is for this.");
+    fireEvent.change(select, { target: { value: "emergency" } });
+    expect(screen.getByLabelText("What this type is for").textContent).toBe("Emergency is for this.");
+    fireEvent.change(screen.getByLabelText("Describe the need"), { target: { value: "the load is broken" } });
+    fireEvent.click(screen.getByRole("button", { name: /Start request/ }));
+    await waitFor(() => expect(fetchMock.mock.calls.some(([, i]) => i?.method === "POST")).toBe(true));
+    const post = fetchMock.mock.calls.find(([, init]) => init?.method === "POST");
+    expect(JSON.parse(String(post?.[1]?.body)).type).toBe("emergency");
+  });
+
+  it("a Minor fix at Capture goes straight to the engineer (D170)", async () => {
+    mockFetch({
+      "GET /api/domains/fin/requests/REQ-1": req({ type: "minor_fix", type_label: "Minor fix", assign: { source: "prism", current: null, next: { stage: "build", title: "Build", choices: [], default: null }, error: null, roles: {} } }),
+    });
+    wrap(<RequestPage domain="fin" id="REQ-1" />);
+    expect(await screen.findByRole("button", { name: /Send to the engineer/ })).toBeTruthy();
+    expect(screen.getByText(/skips intent, spec and plan/)).toBeTruthy();
   });
 
   it("lists requests with their stage and what is open", async () => {
@@ -386,6 +415,17 @@ describe("RequestPage", () => {
     expect(screen.getByText(/as you would tell a colleague/).textContent).toContain("Payments without a card are missing");
   });
 
+  it("in Verify, an Emergency's button says Make it live and that a lead reviews it later (D170)", async () => {
+    mockFetch({
+      "GET /api/domains/fin/requests/REQ-1": later("verify", { type: "emergency", type_label: "Emergency", review_within_days: 2, accept_block: null, can_accept: true }),
+    });
+    wrap(<RequestPage domain="fin" id="REQ-1" />);
+    expect(await screen.findByRole("button", { name: /^Make it live$/ })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Send to review/ })).toBeNull();
+    expect(screen.getByText(/This publishes the model in PRISM\. A lead reviews it within 2 days\./)).toBeTruthy();
+    expect(screen.getByLabelText("Why Make it live is off").textContent).toContain("Make it live stays off");
+  });
+
   it("in Build, links to the model draft and shows the diff in build.md", async () => {
     mockFetch({ "GET /api/domains/fin/requests/REQ-1": later("build", { can_accept: true, accept_block: null }) });
     wrap(<RequestPage domain="fin" id="REQ-1" />);
@@ -547,6 +587,23 @@ describe("RequestPage", () => {
     wrap(<RequestPage domain="fin" id="REQ-1" />);
     expect(await screen.findByRole("button", { name: /^Approve$/ })).toBeTruthy();
     expect(screen.getByText(/Next, Data engineer makes it live/)).toBeTruthy();
+  });
+
+  it("a live emergency fix asks a lead to review it, and skipped steps are marked (D170)", async () => {
+    const stages = later("live").stages.map((s) => (["intent_review", "spec", "plan", "review"].includes(s.id) ? { ...s, skipped: true } : s));
+    const live = later("live", {
+      type: "emergency", type_label: "Emergency", stages, late_review: { due: "2026-12-22T10:00:00+00:00", done: null },
+      live: { model: "settled_totals", version: 3, by: "Data engineer", time: "2026-12-20T10:00:00Z", pull_request: null },
+    });
+    const fetchMock = mockFetch({ "GET /api/domains/fin/requests/REQ-1": live, "POST /api/domains/fin/requests/REQ-1/late-review": live });
+    wrap(<RequestPage domain="fin" id="REQ-1" />);
+    expect(await screen.findByText(/Emergency fix: a lead must review it by/)).toBeTruthy();
+    expect(screen.getAllByText("Emergency").length).toBeGreaterThan(0);
+    expect(screen.getByLabelText("Stages").textContent).toContain("(an Emergency leaves out this step)");
+    fireEvent.click(screen.getByRole("button", { name: /Mark it as reviewed/ }));
+    fireEvent.change(await screen.findByPlaceholderText(/What did you check/), { target: { value: "The load is right again." } });
+    fireEvent.click(screen.getByRole("button", { name: /Mark it as reviewed/ }));
+    await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u).includes("/late-review"))).toBe(true));
   });
 
   it("says when PRISM could not make a setting change (D168)", async () => {
