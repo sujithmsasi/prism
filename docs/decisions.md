@@ -1076,6 +1076,17 @@ Revisit if: a team wants the steward to accept the plan's checks before the buil
 Why: a request made before D165 had no engineer named, so the steward accepted the plan, the build and Verify, sent the review's changes back to Build, rebuilt and verified them, and named themselves reviewer again. In another request the steward corrected the intent, which counted as writing the request, so the steward was left out of the reviewer list and only an admin could approve. Separately, two asked changes were marked Not made because the change named the model, and the check looked for that name inside the SQL.
 Revisit if: roles from directory groups decide who builds and approves (the next slice of this redesign), or a team allows one person to both accept the spec and build it.
 
+## D168. The agent reviews a request's build once, in Build, and Review only asks about what changed since
+- When the build is made, the agent reviews it against the team's rules in Build, not at Review. Its points are flags on Build, and the engineer decides them before Mark build ready, while the model is still being built.
+- Review shows the Build decisions, marked "decided in Build", and asks the AI nothing when the model has not changed since. When the model did change (a rebuild after a send-back), the agent gets the diff and the points already decided, and a new point is kept only when it names something that changed.
+- A suggestion that only changes a setting PRISM can make itself (make a warning check stop the run, add the missing key checks) is made at once on the model with no agent and no rebuild; Verify runs again when the request is at Verify or Review. Every other suggestion is queued as a change for one rebuild. "Use all suggestions" takes every open suggestion of the stage in one go.
+- When the agent's build leaves an asked change not made, the agent tries once more by itself before the build is shown. It does not loop.
+- Review cannot be approved when Verify lines fail after the last change.
+- A point someone asked to change opens again after the rebuild, in Build and in Review, even when it was kept earlier. A setting change PRISM cannot make stays open and says why; using it again sends it to Build.
+- A reviewer who presses "Make this change now" is not counted as a builder: both setting changes only make the model's checks stricter.
+Why: the agent did a new full review at every Review round. Each round raised new points on SQL nobody had changed. Points like "make this check stop the run" went to Build as a rebuild that could not make them, so they came back the next round. Asking at Build means the person who builds decides the points once, and PRISM changes settings directly instead of through the agent.
+Revisit if: teams want a second full AI review at Review, or a setting change ever needs the agent (for example, a rule whose SQL must change).
+
 ## Open
 - Where Spark runs: locally in-process (D64); Glue or EMR Serverless for AWS (D47). CLAUDE.md's engine line still names SDP; D63 and D64 chose our own runner on MERGE
 - LLM provider: config chooses (D29); `anthropic` with an API key, `bedrock` where only Bedrock is reachable
@@ -1083,7 +1094,7 @@ Revisit if: roles from directory groups decide who builds and approves (the next
 - Payout-balance rule: confirm on the first realistic sample
 - Editor dependencies: approved; Tailwind, shadcn/ui, TanStack Query and TanStack Table are in (D26); React Hook Form, React Flow, Monaco and openapi-typescript come with week 3
 - Raw YAML editing in the UI: read-only preview for now
-- Role-based permissions: roles are shown (D47) but not enforced; requests keep the starter from accepting the intent and spec (D148) and authors from approving Review (D136), and a named person owns each hand-off stage (D152), with one named engineer for Plan, Build and Verify (D165) who is never the spec acceptor and never the reviewer (D167)
+- Role-based permissions: roles are shown (D47) but not enforced; requests keep the starter from accepting the intent and spec (D148) and authors from approving Review (D136), and a named person owns each hand-off stage (D152), with one named engineer for Plan, Build and Verify (D165) who is never the spec acceptor and never the reviewer (D167); the agent reviews the build once, in Build (D168)
 - Requests (D134, D136, D147, D152): the company directory as the people source, data snapshot rollback, the MCP client for the organisation's Jira and Confluence servers, Word and PDF uploads (python-docx, pypdf not approved), turnaround measures across requests
 - Engines for Kafka and Salesforce sources (D53): proposed adapters in D79 (EMR Serverless Spark streaming for Kafka, AppFlow through CloudFormation); Salesforce Bulk API and Pub/Sub API designed in D107, AppFlow built in D112; CDC files run (Qlik D61, AWS DMS D98)
 - AWS DMS (D98): where the endpoint's timestamp column sits in real files, and whether LUMEN's first DMS reader covers Parquet as well as CSV

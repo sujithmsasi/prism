@@ -128,6 +128,13 @@ export interface RequestFlag {
   asked_result?: string | null;
   /** Checks the agent added in this build, decided together as one point. */
   rules?: string[];
+  /** A setting PRISM can change itself (a check that should stop the run, missing key checks): using the suggestion
+   * makes the change at once, with no rebuild (D168). */
+  fix?: { kind: string; [key: string]: unknown } | null;
+  /** The stage where this point was decided first; Review shows the Build decision instead of asking again (D168). */
+  decided_in?: RequestStage | null;
+  /** PRISM tried to make the setting change and could not; using the suggestion again queues it for Build. */
+  fix_error?: string | null;
 }
 
 /** A review round that ended with changes sent to Build; the next Review is round + 1. */
@@ -473,6 +480,11 @@ export const requestsApi = {
   specChange: (d: string, id: string, text: string) => request<ChangeRequest>(`${one(d, id)}/spec-change`, post({ text })),
   resolveFlag: (d: string, id: string, flag: string, text: string, change = false) =>
     request<ChangeRequest>(`${one(d, id)}/flags/${encodeURIComponent(flag)}/resolve`, post(change ? { text, change } : { text })),
+  /** Use the agent's suggestion on one flag: a setting change is made now, any other change is queued (D168). */
+  useSuggestion: (d: string, id: string, flag: string) =>
+    request<ChangeRequest>(`${one(d, id)}/flags/${encodeURIComponent(flag)}/use`, { method: "POST" }),
+  /** Use the agent's suggestion on every open flag of this stage that has one (D168). */
+  useAll: (d: string, id: string) => request<ChangeRequest>(`${one(d, id)}/flags/use-all`, { method: "POST" }),
   reopenFlag: (d: string, id: string, flag: string) =>
     request<ChangeRequest>(`${one(d, id)}/flags/${encodeURIComponent(flag)}/reopen`, { method: "POST" }),
   confirmCheck: (d: string, id: string, check: string, result: "passed" | "failed", note: string) =>
