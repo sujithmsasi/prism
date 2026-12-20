@@ -25,7 +25,7 @@ from typing import Any
 
 import yaml
 
-from prism.core import (activity, ai_log, ai_review, catalog, domain_publish, llm as llm_mod, modelling, people,
+from prism.core import (access, activity, ai_log, ai_review, catalog, domain_publish, llm as llm_mod, modelling, people,
                         request_agent, request_delivery, request_fixes, work_items)
 from prism.core.config import Settings
 
@@ -70,7 +70,10 @@ def _load(settings: Settings, domain: str, req_id: str) -> dict[str, Any]:
     path = _dir(settings, domain, req_id) / "request.json"
     if not path.exists():
         raise catalog.NotFound(f"request {req_id} not found")
-    return json.loads(path.read_text(encoding="utf-8"))
+    req = json.loads(path.read_text(encoding="utf-8"))
+    # Each known person's roles in this domain when steps are locked to roles (D169); not saved with the request.
+    req["people"] = access.roles_by_name(settings, domain)
+    return req
 
 
 def _json_default(value: Any) -> Any:
@@ -89,7 +92,8 @@ def _save(settings: Settings, req: dict[str, Any]) -> None:
     folder = _dir(settings, req["domain"], req["id"])
     folder.mkdir(parents=True, exist_ok=True)
     tmp = folder / "request.json.tmp"
-    tmp.write_text(json.dumps({k: v for k, v in req.items() if k != "current"}, indent=1, default=_json_default),
+    tmp.write_text(json.dumps({k: v for k, v in req.items() if k not in ("current", "people")}, indent=1,
+                              default=_json_default),
                    encoding="utf-8", newline="\n")
     tmp.replace(folder / "request.json")
 
@@ -635,6 +639,7 @@ def create_request(settings: Settings, domain: str, text: str, actor: str | None
     if layer is not None and layer not in request_agent.LAYERS:
         raise RequestError(f"layer must be one of {', '.join(request_agent.LAYERS)}")
     who = _actor(actor)
+    _may_raise(settings, domain, layer, who)
     story_item = work_items.fetch_story(settings, story) if story else None
     text = (text or "").strip()
     if not text and story_item:
@@ -728,6 +733,7 @@ def get_request(settings: Settings, domain: str, req_id: str) -> dict[str, Any]:
     req["accept_block"] = _accept_block(req, settings)
     req["can_accept"] = req["accept_block"] is None
     req["needs_engineer"] = needs_engineer(req)
+    req["releasing"] = _releasing(req)
     req["durations"] = durations(req)
     req["authors"] = sorted(authors(req))
     req["overrides"] = overrides(req)
@@ -758,6 +764,8 @@ def _waits(req: dict[str, Any], who: str | None) -> str | None:
     stage = req.get("stage")
     if not who:
         return None
+    if _releasing(req):
+        return _not_assignee(req, who)
     if stage in OTHERS_ACCEPT and _starter(req, who):
         name = STAGE_FILE[stage]
         return (f"You started this request, so someone else accepts {name}.md. Ask a product owner or the data "
@@ -777,10 +785,13 @@ def for_viewer(req: dict[str, Any], viewer: str | None) -> dict[str, Any]:
         req["can_accept"] = False
         req["accept_block"] = why
     req["can_reassign"] = _reassign_refusal(req, viewer, (req.get("assign") or {}).get("roles") or {}) is None
+    req.pop("people", None)  # used by the checks in core; the page gets the people list from assign
     return req
 
 
 def _reviewer_only(req: dict[str, Any], who: str) -> None:
+    if _releasing(req):
+        raise RequestError("This request is approved, so its Review flags are closed. It waits to be made live.")
     if req["stage"] in OTHERS_ACCEPT and _starter(req, who):
         raise RequestError(f"{who} started this request, so someone else decides these flags. Ask a product owner "
                            "or the data steward to sign in.")
@@ -803,14 +814,37 @@ ASSIGNED_STAGES = ("intent_review", "spec", *ENGINEER_STAGES, "review")
 NEXT_ASSIGNED = {"capture": "intent_review", "intent_review": "spec", "spec": "plan", "verify": "review"}
 
 
+# After Review is approved, the request goes back to the engineer, who makes it live and can hand that to another
+# engineer (D169). The request stays at Review with "approved" set; its named person sits in the "release" slot.
+RELEASE = "release"
+STEP_TITLES = {**STAGE_TITLES, RELEASE: "Make it live"}
+
+
+def _releasing(req: dict[str, Any]) -> bool:
+    return req.get("stage") == "review" and bool(req.get("approved"))
+
+
+def _draft_yaml(settings: Settings, req: dict[str, Any]) -> str | None:
+    """The model draft as it is now, to tell whether it changed after approval."""
+    try:
+        return modelling.dump_model(modelling.load_model(settings, req["domain"], _model_of(req))[0])
+    except (catalog.NotFound, ValueError):
+        return None
+
+
+def _current_step(req: dict[str, Any]) -> str:
+    """The current stage, or "release" once Review is approved and the request waits to be made live."""
+    return RELEASE if _releasing(req) else req.get("stage", "")
+
+
 def _slot(stage: str) -> str:
     """Where a stage's named person is kept: the engineer's three stages share one name."""
     return "engineer" if stage in ENGINEER_STAGES else stage
 
 
 def _assignee(req: dict[str, Any], stage: str | None = None) -> str | None:
-    stage = stage or req.get("stage")
-    if stage not in ASSIGNED_STAGES:
+    stage = stage or _current_step(req)
+    if stage not in ASSIGNED_STAGES and stage != RELEASE:
         return None
     return ((req.get("assignees") or {}).get(_slot(stage)) or {}).get("user")
 
@@ -824,11 +858,44 @@ def _spec_owners(req: dict[str, Any]) -> set[str]:
     return {n for n in (((req.get("accepted") or {}).get("spec") or {}).get("by"), _assignee(req, "spec")) if n}
 
 
+def _role_refusal(req: dict[str, Any], step: str, who: str | None) -> str | None:
+    """In role mode, why this person's roles in the domain do not allow this step (D169). A person PRISM does not
+    know (sign-in off, or the people list cannot answer) is not checked."""
+    known = req.get("people")
+    if known is None:
+        return None
+    roles = known.get(who or "")
+    if roles is None:  # in role mode PRISM must know who acts, so signing out does not skip the checks
+        return (f"{who or 'Someone not signed in'} is not in the people list, so cannot act on requests. Sign in "
+                "with your own id.") if who and who != "anonymous" else "Sign in first: each step here is open only to its role."
+    return access.refusal(step, req.get("layer"), who or "", roles)
+
+
+def _may_raise(settings: Settings, domain: str, layer: str | None, who: str) -> None:
+    """In role mode only the roles that own a need raise a request or a roll-back (D169)."""
+    known = access.roles_by_name(settings, domain)
+    if known is None:
+        return
+    roles = known.get(who)
+    why = (access.refusal("raise", layer, who, roles) if roles is not None
+           else "Sign in with your own id first: each step here is open only to its role.")
+    if why:
+        raise RequestError(why if roles is None else f"{why} Ask a product owner, a lead or an engineer to raise it.")
+
+
 def _cannot_take(req: dict[str, Any], stage: str, person: dict[str, Any]) -> str | None:
     """Why this person cannot be named on this stage, or None."""
     name = person["name"]
-    if person.get("role") == "viewer":
+    if stage == RELEASE and name == (req.get("approved") or {}).get("by"):
+        return f"{name} approved it, so someone else makes it live."
+    if person.get("role") == "viewer" and "roles" not in person:
         return f"{name} can only read in PRISM, so {name} cannot accept a stage."
+    if "roles" in person:  # steps are locked to roles (D169)
+        why = access.refusal(stage, req.get("layer"), name, person["roles"])
+        if why:
+            return why
+    elif stage == RELEASE and person.get("role") not in ("engineer", "admin"):
+        return f"{name} is not an engineer, so {name} cannot make it live."
     if stage in OTHERS_ACCEPT and name == req.get("created_by"):
         return f"{name} started this request, so someone else accepts {STAGE_FILE[stage]}.md."
     if stage in ENGINEER_STAGES and name in _spec_owners(req):
@@ -839,9 +906,9 @@ def _cannot_take(req: dict[str, Any], stage: str, person: dict[str, Any]) -> str
     return None
 
 
-def _everyone(settings: Settings) -> tuple[list[dict[str, Any]], str | None]:
+def _everyone(settings: Settings, domain: str | None = None) -> tuple[list[dict[str, Any]], str | None]:
     try:
-        return people.list_people(settings), None
+        return people.list_people(settings, domain), None
     except people.PeopleUnavailable as exc:
         return [], str(exc)
 
@@ -868,7 +935,7 @@ def _default_assignee(req: dict[str, Any], stage: str, choices: list[dict[str, A
 
 def _next_assignee(settings: Settings, req: dict[str, Any], stage: str, assignee: str | None) -> str | None:
     """Check the person named for a stage before anything moves. None keeps the default; "" names no one."""
-    everyone, error = _everyone(settings)
+    everyone, error = _everyone(settings, req["domain"])
     if assignee is None:
         return _default_assignee(req, stage, _choices(req, stage, everyone))
     name = assignee.strip()
@@ -886,6 +953,8 @@ def _next_assignee(settings: Settings, req: dict[str, Any], stage: str, assignee
 
 
 def _does(stage: str) -> str:
+    if stage == RELEASE:
+        return "make it live"
     if stage == "review":
         return "review it"
     if stage in ENGINEER_STAGES:
@@ -921,12 +990,18 @@ def needs_engineer(req: dict[str, Any]) -> bool:
 
 def _not_assignee(req: dict[str, Any], who: str | None) -> str | None:
     name = _assignee(req)
+    why = _role_refusal(req, _current_step(req), who) if who else None
+    if why:
+        return why
     if not who or who == "anonymous":
         return None
     if not name and needs_engineer(req):
         return NO_ENGINEER
     if not name or who == name:
         return None
+    if _releasing(req):
+        return (f"This request is approved. It is with {name}, who makes it live. Ask {name} to sign in, or {name} "
+                "can hand it to another engineer.")
     if req.get("stage") in ENGINEER_STAGES:
         return (f"The build is with {name}, the engineer. Only {name} builds, verifies, fixes and answers its flags. "
                 f"You come back at Review, or earlier if {name} asks to change the spec. Ask {name} to sign in, or "
@@ -947,13 +1022,17 @@ def _owner_only(req: dict[str, Any], who: str | None) -> None:
 def _reassign_refusal(req: dict[str, Any], who: str | None, roles: dict[str, str]) -> str | None:
     """Why this person cannot change who the current stage is with, or None. The person named, the person who named
     them and a platform admin can; with no one named, anyone who is not read-only can."""
-    stage = req.get("stage")
-    if stage not in ASSIGNED_STAGES:
+    stage = _current_step(req)
+    if stage not in ASSIGNED_STAGES and stage != RELEASE:
         return ("A person is not named here: only Intent review, Spec, the build stages and Review are handed to "
                 "someone.")
     if not who or who == "anonymous" or roles.get(who) == "admin":
         return None
     current = (req.get("assignees") or {}).get(_slot(stage))
+    if stage == RELEASE:  # the engineer who owns the delivery hands it on, or an admin; not the approver (D169)
+        return None if current and who == current["user"] else (
+            f"Only {current['user'] if current else 'the engineer'} or a platform admin can hand Make it live to "
+            "someone else.")
     if current:
         if who in (current["user"], current["by"]):
             return None
@@ -966,14 +1045,14 @@ def _reassign_refusal(req: dict[str, Any], who: str | None, roles: dict[str, str
 
 def assign_view(settings: Settings, req: dict[str, Any]) -> dict[str, Any]:
     """Who can be named on the current stage and on the stage the next step hands over to, for the page."""
-    everyone, error = _everyone(settings)
-    stage = req["stage"]
+    everyone, error = _everyone(settings, req["domain"])
+    stage = _current_step(req)
     current = None
-    if stage in ASSIGNED_STAGES:
-        current = {"stage": stage, "title": STAGE_TITLES[stage], "choices": _choices(req, stage, everyone),
+    if stage in ASSIGNED_STAGES or stage == RELEASE:
+        current = {"stage": stage, "title": STEP_TITLES[stage], "choices": _choices(req, stage, everyone),
                    **((req.get("assignees") or {}).get(_slot(stage)) or {})}
     nxt = None
-    if stage in NEXT_ASSIGNED:
+    if stage in NEXT_ASSIGNED and not _releasing(req):
         target = NEXT_ASSIGNED[stage]
         choices = _choices(req, target, everyone)
         nxt = {"stage": target, "title": STAGE_TITLES[target], "choices": choices,
@@ -1177,6 +1256,16 @@ def accept(settings: Settings, domain: str, req_id: str, actor: str | None = Non
         if block:
             raise RequestError(block)
         stage = req["stage"]
+        if _releasing(req):  # the engineer makes it live after the approval (D169)
+            if _draft_yaml(settings, req) != req["approved"].get("yaml"):
+                raise RequestError("The model draft changed after it was approved, so it cannot go live as it is. "
+                                   "Press Take back the approval and send it back to Build, so the change is reviewed.")
+            _stage(req, "live", who, "person")
+            _go_live(settings, req, who)
+            _event(req, who, "person", "made_live", f"made it live after {req['approved']['by']} approved it")
+            _save(settings, req)
+            activity.record(settings, "request_live", who, f"Made {req_id} live", domain=domain, request=req_id)
+            return get_request(settings, domain, req_id)
         if stage == "build":
             _refresh_build(settings, req, who)
         if stage in OTHERS_ACCEPT and _starter(req, who):
@@ -1193,6 +1282,24 @@ def accept(settings: Settings, domain: str, req_id: str, actor: str | None = Non
             raise RequestError(f"{who} accepts the spec, so someone else builds it.")
         if stage == "review":
             _record_overrides(settings, req)
+        engineer = _assignee(req, "plan") if stage == "review" else None
+        if engineer:
+            # Approval hands the request back to the engineer who owns the delivery; they make it live (D169).
+            if assignee:
+                engineer = _next_assignee(settings, req, RELEASE, assignee) or engineer
+            name = STAGE_FILE[stage]
+            version = req["files"][name][-1]["version"]
+            _ai_outcome(settings, req, stage, "accepted", who)
+            req["accepted"][name] = {"by": who, "time": _now(), "version": version, "self_accepted": False}
+            req["approved"] = {"by": who, "time": _now(), "version": version, "yaml": _draft_yaml(settings, req)}
+            _event(req, who, "person", "accepted", f"approved review.md version {version}")
+            req.setdefault("assignees", {})[RELEASE] = {"user": engineer, "by": who, "time": _now()}
+            _event(req, who, "person", "assigned", f"named {engineer} to make it live")
+            _agent_says(req, f"{who} approved it. It is back with {engineer}, who makes it live.")
+            _save(settings, req)
+            activity.record(settings, "request_accepted", who, f"Approved review.md of {req_id}", domain=domain,
+                            request=req_id)
+            return get_request(settings, domain, req_id)
         name = STAGE_FILE[stage]
         version = req["files"][name][-1]["version"]
         _ai_outcome(settings, req, stage, "accepted", who)
@@ -1431,6 +1538,7 @@ def read_example(settings: Settings, domain: str, req_id: str, example: str, act
     with _lock:
         req = _load(settings, domain, req_id)
         _need_stage(req, "verify")
+        _owner_only(req, who)  # marking an example as read by a person is the engineer's act (D169)
         model = (req.get("build") or {}).get("model") or req.get("model") or req.get("model_name")
         spec, _ = modelling.load_model(settings, domain, model)
         data = spec.model_dump(exclude_none=True)
@@ -1678,6 +1786,8 @@ def send_back(settings: Settings, domain: str, req_id: str, note: str, actor: st
     with _lock:
         req = _load(settings, domain, req_id)
         _need_stage(req, "intent_review", "spec", "plan", "build", "verify", "review")
+        if _releasing(req):
+            raise RequestError("This request is approved and waits to be made live, so it cannot be sent back now.")
         why = _not_assignee(req, who)
         if why:
             raise RequestError(why)
@@ -1735,7 +1845,7 @@ def send_back(settings: Settings, domain: str, req_id: str, note: str, actor: st
 def _engineer_back(settings: Settings, req: dict[str, Any], reviewer: str) -> None:
     """Review sent a request with no engineer named back to Build (D167): it goes to who built it before (who
     accepted Verify or Build, else the starter), never to the reviewer. With nobody fit, it waits to be named."""
-    everyone, _error = _everyone(settings)
+    everyone, _error = _everyone(settings, req["domain"])
     names = {p["name"] for p in _choices(req, "build", everyone)} - {reviewer, "anonymous"}
     accepted = req.get("accepted") or {}
     for name in (*((accepted.get(f) or {}).get("by") for f in ("test-record", "build")), req.get("created_by")):
@@ -1840,7 +1950,7 @@ def reopen_spec(settings: Settings, domain: str, req_id: str, note: str, actor: 
         _event(req, who, "person", "spec_change_asked", note)
         req.pop("queued_fixes", None)  # fixes were for the old spec
         _stage(req, "spec", who, "person")
-        everyone, _error = _everyone(settings)
+        everyone, _error = _everyone(settings, req["domain"])
         person = next((p for p in everyone if p["name"] == steward), None)
         if person and _cannot_take(req, "spec", person) is None:
             _hand_over(req, "spec", steward, who)
@@ -2101,6 +2211,7 @@ def rollback_request(settings: Settings, domain: str, req_id: str, reason: str, 
             raise RequestError(plan["reason"])
         model, to, frm = plan["model"], plan["to_version"], plan["from_version"]
         old = modelling.model_version_spec(settings, domain, model, to)
+        _may_raise(settings, domain, old.layer, who)
         original = _load(settings, domain, req_id)
         new_id = _next_id(settings, domain)
         now = _now()
@@ -2159,14 +2270,16 @@ def assign(settings: Settings, domain: str, req_id: str, user: str, actor: str |
     who = _actor(actor)
     with _lock:
         req = _load(settings, domain, req_id)
-        stage = stage or req["stage"]
-        if stage not in ASSIGNED_STAGES:
+        stage = stage or _current_step(req)
+        if stage not in ASSIGNED_STAGES and stage != RELEASE:
             raise RequestError("A person is not named here: only Intent review, Spec, the build stages and Review "
                                "are handed to someone.")
-        if stage != req["stage"]:
-            raise RequestError(f"The request is at {STAGE_TITLES[req['stage']]}. Change who a stage is with while "
-                               "the request is at that stage.")
-        everyone, _error = _everyone(settings)
+        if stage != _current_step(req):
+            raise RequestError(f"The request is at {STEP_TITLES[_current_step(req)]}. Change who a stage is with "
+                               "while the request is at that stage.")
+        if stage == RELEASE and not (user or "").strip():
+            raise RequestError("Name an engineer: someone must make it live.")
+        everyone, _error = _everyone(settings, req["domain"])
         why = _reassign_refusal(req, who, {p["name"]: p["role"] for p in everyone})
         if why:
             raise RequestError(why)
@@ -2176,7 +2289,39 @@ def assign(settings: Settings, domain: str, req_id: str, user: str, actor: str |
         _hand_over(req, stage, name, who)
         _save(settings, req)
     activity.record(settings, "request_assigned", who,
-                    f"{req_id} {STAGE_TITLES[stage]} is now with {name or 'anyone allowed'}", domain=domain,
+                    f"{req_id} {STEP_TITLES[stage]} is now with {name or 'anyone allowed'}", domain=domain,
+                    request=req_id)
+    return get_request(settings, domain, req_id)
+
+
+def withdraw_approval(settings: Settings, domain: str, req_id: str, note: str, actor: str | None = None
+                      ) -> dict[str, Any]:
+    """Take back a Review approval before the request goes live (D169): the engineer found something wrong, the
+    draft changed, or Make it live failed. The request is back at Review with the approver, who can approve again
+    or send it back to Build."""
+    who = _actor(actor)
+    note = _clean_text(note, 4000, "The note")
+    with _lock:
+        req = _load(settings, domain, req_id)
+        if not _releasing(req):
+            raise RequestError("This request is not waiting to be made live, so there is no approval to take back.")
+        approver = req["approved"]["by"]
+        release = _assignee(req)
+        roles = (req.get("people") or {}).get(who) or []
+        admin = "admin" in roles or (req.get("people") is None and (people.find(settings, who) or {}).get("role")
+                                     == "admin")
+        if who not in (approver, release) and not admin:
+            raise RequestError(f"Only {release}, {approver} who approved it, or a platform admin can take back the "
+                               "approval.")
+        req.pop("approved")
+        (req.get("assignees") or {}).pop(RELEASE, None)
+        req["accepted"].pop("review", None)
+        req.setdefault("assignees", {})["review"] = {"user": approver, "by": who, "time": _now()}
+        _event(req, who, "person", "approval_withdrawn", f"took back {approver}'s approval: {note}")
+        req["messages"].append({"id": len(req["messages"]) + 1, "role": "person", "author": who, "time": _now(),
+                                "text": note, "kind": "review_note"})
+        _save(settings, req)
+    activity.record(settings, "request_assigned", who, f"Took back the approval of {req_id}", domain=domain,
                     request=req_id)
     return get_request(settings, domain, req_id)
 

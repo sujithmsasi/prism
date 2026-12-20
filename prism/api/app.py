@@ -44,7 +44,7 @@ from prism.core import (
     system_renames,
     workflows,
 )
-from prism.core import change_requests, object_card, people, request_agent, sensitive_data, work_items
+from prism.core import access, change_requests, object_card, people, request_agent, sensitive_data, work_items
 from prism.core import query as query_ops
 from prism.core import system_methods
 from prism.core import domains as domain_ops
@@ -1480,6 +1480,10 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
         return request_call(change_requests.resolve_flag, settings, domain, req_id, flag_id,
                             req.text, actor=actor(), change=req.change)
 
+    @app.post("/api/domains/{domain}/requests/{req_id}/withdraw-approval")
+    def request_withdraw_approval(domain: str, req_id: str, req: RequestText) -> dict[str, Any]:
+        return request_call(change_requests.withdraw_approval, settings, domain, req_id, req.text, actor=actor())
+
     @app.post("/api/domains/{domain}/requests/{req_id}/flags/use-all")
     def request_use_all(domain: str, req_id: str) -> dict[str, Any]:
         return request_call(change_requests.use_suggestion, settings, domain, req_id, None, actor=actor())
@@ -1566,6 +1570,44 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
             return work_items.search_stories(settings, q)
         except work_items.WorkItemsUnavailable as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    # Access (D169): roles, what each may do, the groups PRISM proposes to IS, and where people come from.
+    def access_guard(request: Request) -> None:
+        if not settings_store.is_local_client(request.client.host if request.client else None):
+            raise HTTPException(status_code=403, detail="Settings can only be changed from this machine")
+        why = access.can_manage(settings, actor())
+        if why:
+            raise HTTPException(status_code=403, detail=why)
+
+    def access_call(fn, *args) -> dict[str, Any]:
+        try:
+            return fn(settings, *args)
+        except access.AccessError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.get("/api/access")
+    def access_view() -> dict[str, Any]:
+        return access.view(settings)
+
+    @app.put("/api/access/source")
+    def access_source(request: Request, req: dict[str, Any]) -> dict[str, Any]:
+        access_guard(request)
+        return access_call(access.set_source, str(req.get("source") or ""))
+
+    @app.post("/api/access/groups/sent")
+    def access_groups_sent(request: Request, req: dict[str, Any]) -> dict[str, Any]:
+        access_guard(request)
+        return access_call(access.mark_sent, [str(n) for n in req.get("names") or []])
+
+    @app.get("/api/access/groups.csv")
+    def access_groups_csv() -> Response:
+        return Response(access.groups_csv(settings), media_type="text/csv",
+                        headers={"Content-Disposition": 'attachment; filename="prism-groups.csv"'})
+
+    @app.put("/api/access/groups/{name}")
+    def access_group(name: str, request: Request, req: dict[str, Any]) -> dict[str, Any]:
+        access_guard(request)
+        return access_call(access.set_real_name, name, req.get("real_name"))
 
     @app.get("/api/settings/work-items")
     def work_items_settings() -> dict[str, Any]:

@@ -520,6 +520,35 @@ describe("RequestPage", () => {
     await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u).includes("/flags/use-all"))).toBe(true));
   });
 
+  it("after approval, the engineer sees Make it live and others wait (D169)", async () => {
+    const approved = later("review", {
+      releasing: true, approved: { by: "Data engineering lead", time: "2026-12-20T10:00:00Z", version: 1 }, waiting_for: "Data engineer",
+      can_accept: true, accept_block: null, viewer_is_author: true, viewer_waits: false,
+    });
+    const fetchMock = mockFetch({ "GET /api/domains/fin/requests/REQ-1": approved, "POST /api/domains/fin/requests/REQ-1/accept": approved });
+    wrap(<RequestPage domain="fin" id="REQ-1" />);
+    const card = await screen.findByLabelText("Make it live");
+    expect(card.textContent).toContain("Data engineering lead approved it.");
+    expect(screen.queryByLabelText("Review pending")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /Make it live/ }));
+    await waitFor(() => expect(fetchMock.mock.calls.some(([u, i]) => String(u).includes("/accept") && i?.method === "POST")).toBe(true));
+    cleanup();
+    mockFetch({
+      "GET /api/domains/fin/requests/REQ-1": { ...approved, can_accept: false, viewer_is_author: false, viewer_waits: true, accept_block: "This request is approved. It is with Data engineer, who makes it live." },
+    });
+    wrap(<RequestPage domain="fin" id="REQ-1" />);
+    expect(await screen.findByText("Approved. Waiting for Data engineer to make it live")).toBeTruthy();
+  });
+
+  it("at Review with an engineer named, the lead's button reads Approve (D169)", async () => {
+    mockFetch({
+      "GET /api/domains/fin/requests/REQ-1": later("review", { can_accept: true, accept_block: null, assignees: { engineer: { user: "Data engineer", by: "lead", time: "x" } } }),
+    });
+    wrap(<RequestPage domain="fin" id="REQ-1" />);
+    expect(await screen.findByRole("button", { name: /^Approve$/ })).toBeTruthy();
+    expect(screen.getByText(/Next, Data engineer makes it live/)).toBeTruthy();
+  });
+
   it("says when PRISM could not make a setting change (D168)", async () => {
     const flag = {
       id: "F7", kind: "review_finding", stage: "build" as const, severity: "medium" as const, text: "The check gone_rule only warns.",
