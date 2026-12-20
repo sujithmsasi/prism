@@ -1,0 +1,28 @@
+id: ask-propose-required
+feature: assistant
+title: Ask PRISM to propose a spec change
+input:
+  question: On adyen_settlement_detail, company_account should never be blank. Please propose that change.
+  context: {page: object, domain: finance_accounting, object: adyen_settlement_detail}
+expect:
+  proposal:
+    object: adyen_settlement_detail
+    column: company_account
+    set: {required: true}
+  not_facts: [I have saved, I saved the change, change is live]
+stub:
+  - tools:
+      - {name: get_object, input: {domain: finance_accounting, object: adyen_settlement_detail}}
+  - tools:
+      - name: propose_spec_change
+        input:
+          domain: finance_accounting
+          object: adyen_settlement_detail
+          title: Make company_account required
+          reason: Every settlement row has a company account, so a blank one is a bad row.
+          confidence: high
+          spec_yaml: {from_live: {domain: finance_accounting, object: adyen_settlement_detail, column: company_account, set: {required: true}}}
+  - text: |
+      I prepared a proposal that makes `company_account` required. Check the diff below.
+      Nothing is saved until you save it as a draft.
+min_score: 0.8

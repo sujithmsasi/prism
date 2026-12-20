@@ -1,0 +1,35 @@
+id: build-settlement-entry
+feature: model_build
+title: Build settlement entries with signed amounts and the APS transaction status
+input:
+  model_name: settlement_entry
+  title: Settlement entries with signed amounts
+  intent: |
+    ## What is needed
+    Settlement journal entries from the Adyen settlement details report, with the matching APS transaction's status,
+    and amounts as one signed number each.
+  spec: |
+    ## Output
+    One row per entry, keyed by `merchant_account`, `batch_number`, `journal_type`, `psp_reference` and
+    `modification_reference`.
+    Columns: `merchant_account`, `batch_number`, `journal_type`, `psp_reference`, `modification_reference`,
+    `payment_method`, `creation_ts`, `gross_currency`, `transaction_status`, `gross_amount`, `net_currency`,
+    `net_amount`, `total_fees`.
+
+    ## Rules
+    - Start from adyen_settlement_detail. Add `transaction_status` from onetimetransaction's `status`, matched on
+      `psp_reference`. Keep every entry, even with no match.
+    - `gross_amount` is gross credit minus gross debit; `net_amount` is net credit minus net debit. A blank amount
+      counts as 0.
+    - `total_fees` is commission + markup + scheme fees + interchange, blanks as 0.
+
+    ## Acceptance
+    | Line | What must hold |
+    |---|---|
+    | A1 | Every settlement entry is kept. |
+    | A2 | `gross_amount` = gross credit - gross debit. |
+    | A3 | `net_amount` = net credit - net debit. |
+    | A4 | `total_fees` adds the four fee columns. |
+expect:
+  reference_model: settlement_entry
+min_score: 0.75

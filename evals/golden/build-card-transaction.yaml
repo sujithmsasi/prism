@@ -1,0 +1,30 @@
+id: build-card-transaction
+feature: model_build
+title: Build a base table of card transactions with their card details
+input:
+  model_name: card_transaction
+  title: Card transactions with card details
+  intent: |
+    ## What is needed
+    One row per one-time card transaction from APS, with the card it was paid with.
+    Refunds must count as negative money.
+  spec: |
+    ## Output
+    One row per transaction, keyed by `transaction_id`.
+    Columns: `transaction_id`, `transaction_ts`, `merchant_account`, `psp_reference`, `transaction_type`,
+    `currency_code`, `signed_amount`, `status`, and from the card: `pan_token`, `card_scheme`, `issuer_country`.
+
+    ## Rules
+    - Join each transaction (onetimetransaction) to its card (paninfo) on `pan_id`. Keep every transaction, even
+      when no card matches.
+    - `signed_amount` is `amount`, made negative when `transaction_type` is 'refund'.
+
+    ## Acceptance
+    | Line | What must hold |
+    |---|---|
+    | A1 | One row per `transaction_id`. |
+    | A2 | Every transaction is kept, with or without a card. |
+    | A3 | Refunds have a negative `signed_amount`. |
+expect:
+  reference_model: card_transaction
+min_score: 0.8
