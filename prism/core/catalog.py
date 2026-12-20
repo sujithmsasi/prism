@@ -568,7 +568,7 @@ def start_draft(settings: Settings, domain: str, obj: str, source_event: str | N
                 "good.")
     if existing and source_event and _untouched(existing) and existing.get("source_event") != source_event:
         # The editor was opened and left without edits; reviewing a schema change replaces that draft.
-        lifecycle.discard_draft(settings, existing["id"])
+        lifecycle.discard_draft(settings, existing["id"], release=False)  # the new draft keeps the lock (D171)
         existing = None
     if existing:
         return existing
@@ -1086,6 +1086,9 @@ def rename_object(settings: Settings, domain: str, old: str, new: str) -> dict[s
     check = rename_check(settings, domain, old)
     if not check["allowed"]:
         raise lifecycle.LifecycleError(check["reason"])
+    from prism.core import asset_locks
+
+    asset_locks.guard(settings, "object", domain, old, published=exists, action="rename")  # D171
     with _run_lock:
         tables: list[str] = []
         if exists:
@@ -1105,6 +1108,7 @@ def rename_object(settings: Settings, domain: str, old: str, new: str) -> dict[s
         from prism.core import query
 
         query.rename_scope(settings, domain, "object", old, new)  # saved queries follow the object (D102)
+    asset_locks.renamed(settings, "object", domain, old, new)
     return {"domain": domain, "old": old, "object": new, "tables_renamed": tables}
 
 
@@ -1133,7 +1137,9 @@ def delete_object(settings: Settings, domain: str, obj: str) -> dict[str, Any]:
     check = delete_check(settings, domain, obj)
     if not check["allowed"]:
         raise lifecycle.LifecycleError(check["reason"])
-    from prism.core import jdbc_source
+    from prism.core import asset_locks, jdbc_source
+
+    asset_locks.guard(settings, "object", domain, obj, published=bool(exists), action="delete")  # D171
     from prism.core.run_control import RunControl, object_key
 
     dropped: dict[str, list[str]] = {"local": [], "spark": []}
@@ -1172,6 +1178,7 @@ def delete_object(settings: Settings, domain: str, obj: str) -> dict[str, Any]:
             from prism.core import local_overrides
 
             local_overrides.hide_object(settings, domain, obj)
+    asset_locks.done(settings, "object", domain, obj, "deleted")
     return {"domain": domain, "object": obj, "tables_dropped": dropped, "drafts_discarded": drafts,
             "seeded": seeded}
 
