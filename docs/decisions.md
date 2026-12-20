@@ -1096,6 +1096,15 @@ Revisit if: teams want a second full AI review at Review, or a setting change ev
 Why: anyone signed in could be named on any step, so an admin approved a request when no steward was listed, and the reviewer published the model instead of the engineer who owns the delivery. Tying each step to a role from the directory makes the rules the same for everyone and moves who belongs where to the team that owns the groups.
 Revisit if: the organisation picks Entra ID or on-premises AD (the directory source needs a new library), one set of groups for all domains is preferred, or an admin needs an emergency approve.
 
+## D170. A request's type sets its steps: New asset, Change, Minor fix and Emergency
+- The person who raises a request picks its type. A request for a model that exists is a Change by default, a new one a New asset. Minor fix and Change need a model that is already there.
+- New asset and Change go through every step. A Minor fix (a description, a label, a test threshold) skips intent, spec and plan: the raiser names the engineer and the agent builds at once. An Emergency (a broken load in production) skips them too, goes live after Verify, and a lead reviews it afterwards within a set number of days (2 by default); someone who built it cannot.
+- PRISM checks a Minor fix against the published model at Mark build ready. If the logic, the key, the inputs or a listed output column changed, or it makes a new model, the request moves up to Change and goes back to Intent review, with the reason on its timeline. Asking to change the spec moves a Minor fix or Emergency up the same way.
+- A platform admin or the data governance lead sets the types once on Settings > Access: what each is for, whether Minor fix and Emergency are on, and the Emergency review days. The steps of each type are fixed in PRISM. New asset and Change are always on. The choices are kept in the gitignored settings.local.yaml.
+- Requests made before types have every step, as before.
+Why: one full path for every change made small fixes slow, and a broken load could not wait for intent, spec and plan. A type set once for everyone keeps the light paths in the open, and the check against the published model stops a light path from carrying a real change past review.
+Revisit if: teams want their own steps per type, an Emergency needs a second person before it goes live, or ingestion requests are built (they take the same types).
+
 ## Open
 - Where Spark runs: locally in-process (D64); Glue or EMR Serverless for AWS (D47). CLAUDE.md's engine line still names SDP; D63 and D64 chose our own runner on MERGE
 - LLM provider: config chooses (D29); `anthropic` with an API key, `bedrock` where only Bedrock is reachable

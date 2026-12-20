@@ -65,6 +65,11 @@ import { usageLine } from "@/pages/AiUsePage";
 import { STAGE_TONE } from "@/pages/RequestsPage";
 
 
+/** "an Emergency", "a Minor fix": the type name with its article. */
+function withArticle(name: string): string {
+  return `${/^[aeiou]/i.test(name) ? "an" : "a"} ${name}`;
+}
+
 function StageBar({ req }: { req: ChangeRequest }) {
   const at = req.stages.findIndex((s) => s.id === req.stage);
   return (
@@ -79,12 +84,14 @@ function StageBar({ req }: { req: ChangeRequest }) {
             i === at && "border-primary bg-info-soft font-medium text-primary",
             i > at && "text-muted-foreground",
             !s.built && i > at && "border-dashed",
+            s.skipped && "border-dashed opacity-50 line-through",
           )}
           title={s.entered ? `Entered ${formatTime(s.entered)}${req.durations?.[s.id] != null ? `, ${formatDuration(req.durations[s.id]!)} so far` : ""}` : undefined}
         >
           {i < at || (s.id === "live" && i === at) ? <Check className="size-3" /> : <span className="tabular-nums">{i + 1}</span>}
           {s.title}
-          {!s.built && i > at && <span className="text-[10px] uppercase">later</span>}
+          {!s.built && i > at && !s.skipped && <span className="text-[10px] uppercase">later</span>}
+          {s.skipped && <span className="sr-only">({withArticle(req.type_label ?? "request of this type")} leaves out this step)</span>}
         </li>
       ))}
     </ol>
@@ -1380,7 +1387,7 @@ function VerifyCard({ req, run, busy }: { req: ChangeRequest; run: Run; busy: bo
           ? { tone: "warn" as const, text: `Check ${ids(waiting)}. Press ? on a line to see what to look at.` }
           : agentOnly.length > 0
             ? { tone: "warn" as const, text: `Read the agent's example rows for ${ids(agentOnly)}. If they are right, press I read it.` }
-            : { tone: "good" as const, text: "Every check passes. Press Send to review below." };
+            : { tone: "good" as const, text: `Every check passes. Press ${req.review_within_days != null ? "Make it live" : "Send to review"} below.` };
   return (
     <Card id="acceptance-checks">
       <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-2">
@@ -1765,6 +1772,10 @@ const ENGINEER_STAGES: RequestStage[] = ["plan", "build", "verify"];
 const SPEC_CHANGE_HELP =
   "Use this only when a fix would change what was agreed: a business rule, an expected number, or a column. The request goes back to Spec, to the person who accepted it. When they accept the new spec, it comes back to you.";
 
+/** A Minor fix or Emergency has no spec, so asking for a change makes it a Change (D170). */
+const NO_SPEC_CHANGE_HELP =
+  "Use this only when a fix would change what was agreed: a business rule, an expected number, or a column. This request has no spec, so it becomes a Change. Then intent.md and spec.md are written and accepted first.";
+
 /** What the person named on each hand-off does, for the picker label (D152). */
 const HAND_OFF_DOES: Partial<Record<RequestStage, string>> = {
   intent_review: "accept intent.md",
@@ -1853,6 +1864,37 @@ function AssigneeBar({ req, run, busy }: { req: ChangeRequest; run: Run; busy: b
   );
 }
 
+/** An Emergency went live before Review; a lead reviews it afterwards, by the due date (D170). */
+function LateReviewBox({ req, run }: { req: ChangeRequest; run: Run }) {
+  const late = req.late_review!;
+  if (late.done) {
+    return (
+      <Callout tone="good" icon={<Check />} title={`Reviewed after it went live by ${late.done.by}, ${formatTime(late.done.time)}.`}>
+        {late.done.late ? "The review came after the due date. " : ""}
+        {late.done.note}
+      </Callout>
+    );
+  }
+  const overdue = new Date(late.due).getTime() < Date.now();
+  return (
+    <Callout
+      tone={overdue ? "bad" : "warn"}
+      icon={<Flag />}
+      title={`Emergency fix: a lead must review it by ${formatTime(late.due)}${overdue ? ". This is overdue." : "."}`}
+      action={
+        <NoteAction
+          label="Mark it as reviewed"
+          icon={<Check />}
+          placeholder="What did you check? For example: the load is right again and the fix is safe"
+          onSubmit={(n) => run(() => requestsApi.lateReview(req.domain, req.id, n))}
+        />
+      }
+    >
+      It went live without Review, to fix production. Someone who did not build it reviews it now.
+    </Callout>
+  );
+}
+
 function StageActions({ req, run, busy }: { req: ChangeRequest; run: Run; busy: boolean }) {
   const d = req.domain;
   const [rollback, setRollback] = useState<RollbackPlan | null>(null);
@@ -1872,11 +1914,17 @@ function StageActions({ req, run, busy }: { req: ChangeRequest; run: Run; busy: 
         title="When intent.md says what you mean, submit it."
         action={
           <Button onClick={() => run(() => requestsApi.submit(d, req.id, assignee))} disabled={busy}>
-            Submit for review <ArrowRight />
+            {next?.stage === "build" ? "Send to the engineer" : "Submit for review"} <ArrowRight />
           </Button>
         }
       >
-        A product owner reads it next. They accept it or send it back with a note. Questions can stay open; they show in the intent.
+        {next?.stage === "build"
+          ? `A ${req.type_label?.toLowerCase() ?? "light"} request skips intent, spec and plan. The engineer you name builds it now.${
+              req.review_within_days != null
+                ? ` It goes live after Verify, with no review first. A lead reviews it within ${req.review_within_days} ${req.review_within_days === 1 ? "day" : "days"} after that.`
+                : ""
+            }`
+          : "A product owner reads it next. They accept it or send it back with a note. Questions can stay open; they show in the intent."}
         {picker && <div className="mt-2">{picker}</div>}
       </Callout>
     );
@@ -1931,6 +1979,7 @@ function StageActions({ req, run, busy }: { req: ChangeRequest; run: Run; busy: 
       </Callout>
       {planError != null && <ErrorState error={planError} />}
       {rollback && <RollbackDialog req={req} plan={rollback} onClose={() => setRollback(null)} />}
+      {req.late_review && <LateReviewBox req={req} run={run} />}
       </>
     );
   }
@@ -1972,7 +2021,14 @@ function StageActions({ req, run, busy }: { req: ChangeRequest; run: Run; busy: 
       </Card>
     );
   }
-  const a = ACTIONS[req.stage]!;
+  const lateReview = req.stage === "verify" && req.review_within_days != null;
+  const a = lateReview
+    ? {
+        ...ACTIONS.verify!,
+        accept: "Make it live",
+        next: `This publishes the model in PRISM. A lead reviews it within ${req.review_within_days} ${req.review_within_days === 1 ? "day" : "days"}.`,
+      }
+    : ACTIONS[req.stage]!;
   const handsBack = req.stage === "review" && !!req.assignees?.engineer?.user;
   const others = req.stage === "review" && req.authors?.length ? ` Approval is by someone other than ${req.authors.join(", ")}.` : "";
   const waiting = req.stage === "verify" ? (req.verify?.results ?? []).filter((r) => r.status !== "passed") : [];
@@ -2010,7 +2066,7 @@ function StageActions({ req, run, busy }: { req: ChangeRequest; run: Run; busy: 
             label="Ask to change the spec"
             icon={<Undo2 />}
             placeholder="What agreed rule or number must change, and why?"
-            help={SPEC_CHANGE_HELP}
+            help={req.stages.some((s) => s.id === "spec" && s.skipped) ? NO_SPEC_CHANGE_HELP : SPEC_CHANGE_HELP}
             onSubmit={(n) => run(() => requestsApi.specChange(d, req.id, n))}
           />
         )}
@@ -2035,8 +2091,8 @@ function StageActions({ req, run, busy }: { req: ChangeRequest; run: Run; busy: 
           </div>
         )}
         {waiting.length > 0 && (
-          <div className="basis-full text-xs text-muted-foreground" aria-label="Why Send to review is off">
-            Send to review stays off until every check passes. Still open: {waiting.map((r) => `${r.id} (${r.status === "failed" ? "fails" : "not checked yet"})`).join(", ")}.{" "}
+          <div className="basis-full text-xs text-muted-foreground" aria-label={`Why ${a.accept} is off`}>
+            {a.accept} stays off until every check passes. Still open: {waiting.map((r) => `${r.id} (${r.status === "failed" ? "fails" : "not checked yet"})`).join(", ")}.{" "}
             <a href="#acceptance-checks" onClick={(e) => { e.preventDefault(); document.getElementById("acceptance-checks")?.scrollIntoView({ behavior: "smooth" }); }}>
               Go to the checks
             </a>{" "}
@@ -2195,6 +2251,11 @@ export function RequestPage({ domain, id }: { domain: string; id: string }) {
           title={
             <>
               {req.title} <Badge tone={STAGE_TONE[req.stage]}>{req.stages.find((s) => s.id === req.stage)?.title}</Badge>
+              {req.type_label && (
+                <Badge tone={req.type === "emergency" ? "bad" : "outline"} className="ml-1">
+                  {req.type_label}
+                </Badge>
+              )}
             </>
           }
           meta={

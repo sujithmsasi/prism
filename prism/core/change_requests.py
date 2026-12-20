@@ -18,7 +18,7 @@ import json
 import re
 import shutil
 import threading
-from datetime import UTC, date, datetime, time as clock
+from datetime import UTC, date, datetime, time as clock, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -536,6 +536,7 @@ def _verify_turn(settings: Settings, req: dict[str, Any], actor: str = "agent", 
     _with_current(settings, req)
     checks = _plan_checks(settings, req)
     result = request_delivery.verify(settings, req, checks, req.get("confirmed") or {})
+    result["yaml"] = _draft_yaml(settings, req)  # what Verify ran on, so an Emergency goes live only as verified
     req["verify"] = result
     req.pop("fixes", None)  # a fix plan describes the results it was made from
     _write_file(settings, req, "test-record", request_delivery.test_record(req, result), actor, kind,
@@ -630,8 +631,18 @@ def _review_turn(settings: Settings, req: dict[str, Any], llm: llm_mod.LLMSettin
 
 def create_request(settings: Settings, domain: str, text: str, actor: str | None = None, *,
                    model: str | None = None, story: str | None = None, layer: str | None = None,
-                   llm: llm_mod.LLMSettings | None = None) -> dict[str, Any]:
+                   llm: llm_mod.LLMSettings | None = None, kind: str | None = None) -> dict[str, Any]:
     catalog.load_domain(settings, domain)
+    kind = kind or ("change" if model else "new_asset")  # the request type sets its steps (D170)
+    try:
+        chosen = access.request_type(settings, kind)
+    except access.AccessError as exc:
+        raise RequestError(str(exc)) from exc
+    if not chosen["enabled"]:
+        raise RequestError(f"The request type {chosen['label']} is switched off on the Access page.")
+    if kind in ("change", "minor_fix", "emergency") and not model:
+        raise RequestError(f"A {chosen['label']} changes a model that is already there. Pick the model, or raise a "
+                           "New asset.")
     if model:
         from prism.core import modelling
 
@@ -651,7 +662,7 @@ def create_request(settings: Settings, domain: str, text: str, actor: str | None
             "id": req_id, "domain": domain, "title": request_agent._title(story_item["summary"] if story_item else text),
             "title_from": "story" if story_item else "agent", "stage": "capture", "created": _now(),
             "created_by": who, "model": model, "model_name": model, "layer": layer, "layer_set": layer,
-            "inputs": [], "messages": [], "sources": [], "questions": [], "assumptions": [], "files": {},
+            "type": kind, "inputs": [], "messages": [], "sources": [], "questions": [], "assumptions": [], "files": {},
             "accepted": {}, "flags": [], "timeline": [], "stage_entered": {"capture": _now()},
         }
         _event(req, who, "person", "created", f"for model {model}" if model else "new model")
@@ -694,6 +705,7 @@ def list_requests(settings: Settings, domain: str, model: str | None = None) -> 
             continue
         out.append({
             "id": req["id"], "title": req["title"], "stage": req["stage"], "stage_title": STAGE_TITLES[req["stage"]],
+            "type": req.get("type"), "late_review": req.get("late_review"),
             "created": req["created"], "created_by": req["created_by"], "updated": req.get("updated"),
             "model": req.get("model"), "model_name": req.get("model_name"), "layer": req.get("layer"),
             "built_model": req.get("built_model"),
@@ -728,8 +740,12 @@ def publish_refusal(settings: Settings, domain: str, model: str) -> str | None:
 
 def get_request(settings: Settings, domain: str, req_id: str) -> dict[str, Any]:
     req = _with_current(settings, _load(settings, domain, req_id))
-    req["stages"] = [{"id": s, "title": STAGE_TITLES[s], "built": s in BUILT, "entered": req["stage_entered"].get(s)}
-                     for s in STAGES]
+    steps = _steps(req)
+    req["stages"] = [{"id": s, "title": STAGE_TITLES[s], "built": s in BUILT, "entered": req["stage_entered"].get(s),
+                      **({"skipped": True} if s not in steps else {})} for s in STAGES]
+    req["type_label"] = access.REQUEST_TYPES.get(req.get("type") or "", {}).get("label")
+    if "review" not in steps:  # an Emergency: Verify makes it live and a lead reviews it later (D170)
+        req["review_within_days"] = access.request_type(settings, req["type"])["review_within_days"]
     req["accept_block"] = _accept_block(req, settings)
     req["can_accept"] = req["accept_block"] is None
     req["needs_engineer"] = needs_engineer(req)
@@ -835,6 +851,60 @@ def _draft_yaml(settings: Settings, req: dict[str, Any]) -> str | None:
 def _current_step(req: dict[str, Any]) -> str:
     """The current stage, or "release" once Review is approved and the request waits to be made live."""
     return RELEASE if _releasing(req) else req.get("stage", "")
+
+
+def _steps(req: dict[str, Any]) -> tuple[str, ...]:
+    """The steps this request's type goes through (D170); requests made before types have every step."""
+    return access.steps_of(req.get("type"))
+
+
+def _next_stage(req: dict[str, Any], stage: str) -> str:
+    steps = _steps(req)
+    return next(s for s in STAGES[STAGES.index(stage) + 1:] if s in steps)
+
+
+def _move_up(req: dict[str, Any], who: str, why: str) -> None:
+    """A Minor fix or Emergency that turns out to change what was agreed becomes a Change and goes back for the
+    intent and the spec, so a light path cannot skip review (D170)."""
+    before = access.REQUEST_TYPES[req["type"]]["label"]
+    req["type"] = "change"
+    req.pop("queued_fixes", None)  # fixes were for the light path
+    req.pop("fixes", None)
+    _event(req, who, "agent" if who == "agent" else "person", "type_changed", f"{before} moved up to Change: {why}")
+    _stage(req, "intent_review", who, "agent" if who == "agent" else "person")
+    _agent_says(req, f"This is more than a {before.lower()}: {why} It is now a Change, so the intent and the spec are "
+                     "agreed first. The intent waits for a lead or the product owner to accept it.")
+
+
+def _beyond_minor(settings: Settings, req: dict[str, Any]) -> str | None:
+    """Why the built draft is more than a minor fix (logic, keys, inputs or output columns changed), or None."""
+    model = _model_of(req)
+    try:
+        draft, _ = modelling.load_model(settings, req["domain"], model)
+        live, _ = modelling.load_model(settings, req["domain"], model, prefer_draft=False)
+    except catalog.NotFound:
+        return "it makes a new model."
+    new, old = draft.model_dump(exclude_none=True), live.model_dump(exclude_none=True)
+    if new.get("build") != old.get("build"):
+        return "it changes the model's logic."
+    if list(draft.key or []) != list(live.key or []):
+        return "it changes the model's key."
+    if [i.ref for i in draft.inputs] != [i.ref for i in live.inputs]:
+        return "it changes what the model reads."
+    # A published model with no column list gets one filled in by the build; only a list that was there counts.
+    if live.columns and [(c.name, c.type) for c in draft.columns] != [(c.name, c.type) for c in live.columns]:
+        return "it changes the output columns."
+    tests_new, tests_old = new.get("tests") or {}, old.get("tests") or {}
+    if set(tests_old.get("generated") or []) - set(tests_new.get("generated") or []):
+        return "it switches off a basic check."
+    if {r["name"] for r in tests_old.get("business") or []} - {r["name"] for r in tests_new.get("business") or []}:
+        return "it removes a check."
+    # Only wording, owner and checks may change in a Minor fix; anything else (how it loads, its table, its
+    # parameters, its layer) is a real change.
+    light = {"build", "key", "inputs", "columns", "tests", "description", "owner", "agent", "spec_version"}
+    if {k: v for k, v in new.items() if k not in light} != {k: v for k, v in old.items() if k not in light}:
+        return "it changes how the model loads or where it is kept."
+    return None
 
 
 def _slot(stage: str) -> str:
@@ -1052,8 +1122,10 @@ def assign_view(settings: Settings, req: dict[str, Any]) -> dict[str, Any]:
         current = {"stage": stage, "title": STEP_TITLES[stage], "choices": _choices(req, stage, everyone),
                    **((req.get("assignees") or {}).get(_slot(stage)) or {})}
     nxt = None
-    if stage in NEXT_ASSIGNED and not _releasing(req):
-        target = NEXT_ASSIGNED[stage]
+    target = NEXT_ASSIGNED.get(stage) if not _releasing(req) else None
+    if target and target not in _steps(req):  # a Minor fix or Emergency hands Capture straight to the engineer
+        target = _next_stage(req, stage)
+    if target in ASSIGNED_STAGES:
         choices = _choices(req, target, everyone)
         nxt = {"stage": target, "title": STAGE_TITLES[target], "choices": choices,
                "default": _default_assignee(req, target, choices, suggest=True)}
@@ -1168,7 +1240,7 @@ def edit_file(settings: Settings, domain: str, req_id: str, name: str, content: 
 
 
 def submit_intent(settings: Settings, domain: str, req_id: str, actor: str | None = None, *,
-                  assignee: str | None = None) -> dict[str, Any]:
+                  assignee: str | None = None, llm: llm_mod.LLMSettings | None = None) -> dict[str, Any]:
     """Send intent.md for review. assignee names who accepts it (D152); None keeps who was named before, if
     anyone, and "" names no one."""
     who = _actor(actor)
@@ -1177,6 +1249,17 @@ def submit_intent(settings: Settings, domain: str, req_id: str, actor: str | Non
         _need_stage(req, "capture")
         if not req["files"].get("intent"):
             raise RequestError("there is no intent.md to submit yet")
+        nxt = _next_stage(req, "capture")
+        if nxt == "build":
+            # A Minor fix or an Emergency goes straight to the engineer (D170); the raiser names who builds it.
+            name = _next_assignee(settings, req, "build", assignee)
+            if not name:
+                raise RequestError("Name the engineer who builds this fix.")
+            _stage(req, "build", who, "person")
+            _hand_over(req, "build", name, who)
+            _build_turn(settings, req, llm)
+            _save(settings, req)
+            return get_request(settings, domain, req_id)
         name = _next_assignee(settings, req, "intent_review", assignee)
         _stage(req, "intent_review", who, "person")
         _hand_over(req, "intent_review", name, who)
@@ -1268,13 +1351,27 @@ def accept(settings: Settings, domain: str, req_id: str, actor: str | None = Non
             return get_request(settings, domain, req_id)
         if stage == "build":
             _refresh_build(settings, req, who)
+            why = _beyond_minor(settings, req) if req.get("type") == "minor_fix" else None
+            if why:
+                _move_up(req, who, why)
+                _save(settings, req)
+                return get_request(settings, domain, req_id)
         if stage in OTHERS_ACCEPT and _starter(req, who):
             raise RequestError(f"{who} started this request, so someone else accepts {STAGE_FILE[stage]}.md. Sign in "
                                "as someone else (a product owner or the data steward) to accept it.")
         if stage == "review" and who in authors(req):
             raise RequestError(f"{_wrote_or_built(req, who)}, so another person approves it. Sign in as someone "
                                "else (for example the data steward) to approve.")
-        nxt = STAGES[STAGES.index(stage) + 1]
+        if req.get("type") == "minor_fix" and stage in ("verify", "review"):
+            why = _beyond_minor(settings, req)  # the draft can change after Build; check again before it moves on
+            if why:
+                _move_up(req, who, why)
+                _save(settings, req)
+                return get_request(settings, domain, req_id)
+        nxt = _next_stage(req, stage)
+        if stage == "verify" and nxt == "live" and _draft_yaml(settings, req) != (req.get("verify") or {}).get("yaml"):
+            raise RequestError("The model draft changed after Verify ran, so it cannot go live as it is. Press Run "
+                               "again in Verify first.")
         # Plan to Build to Verify stays with the same engineer unless a new name is given (D165).
         hand_over = nxt in ASSIGNED_STAGES and (_slot(nxt) != _slot(stage) or assignee is not None)
         named = _next_assignee(settings, req, nxt, assignee) if hand_over else None
@@ -1323,6 +1420,11 @@ def accept(settings: Settings, domain: str, req_id: str, actor: str | None = Non
             _review_turn(settings, req, llm)
         elif nxt == "live":
             _go_live(settings, req, who)
+            if "review" not in _steps(req):  # an Emergency is reviewed after it is live (D170)
+                days = access.request_type(settings, req["type"])["review_within_days"]
+                due = (datetime.now(UTC) + timedelta(days=days)).isoformat(timespec="seconds")
+                req["late_review"] = {"due": due, "done": None}
+                _agent_says(req, f"It is live. A lead must review this emergency fix by {due[:10]}.")
         _save(settings, req)
     activity.record(settings, "request_live" if req["stage"] == "live" else "request_accepted", who,
                     f"{'Approved' if stage == 'review' else 'Accepted'} {name}.md of {req_id}", domain=domain,
@@ -1942,6 +2044,13 @@ def reopen_spec(settings: Settings, domain: str, req_id: str, note: str, actor: 
         req = _load(settings, domain, req_id)
         _need_stage(req, *ENGINEER_STAGES)
         _owner_only(req, who)
+        if "spec" not in _steps(req):  # a Minor fix or Emergency has no spec: changing what was agreed makes it a Change
+            _event(req, who, "person", "spec_change_asked", note)
+            req["messages"].append({"id": len(req["messages"]) + 1, "role": "person", "author": who, "time": _now(),
+                                    "text": note, "kind": "review_note"})
+            _move_up(req, who, f"the engineer asked to change what was agreed ({note[:200]}).")
+            _save(settings, req)
+            return get_request(settings, domain, req_id)
         accepted_by = (req.get("accepted", {}).get("spec") or {}).get("by")
         steward = _assignee(req, "spec") or accepted_by
         req["messages"].append({"id": len(req["messages"]) + 1, "role": "person", "author": who, "time": _now(),
@@ -2290,6 +2399,32 @@ def assign(settings: Settings, domain: str, req_id: str, user: str, actor: str |
         _save(settings, req)
     activity.record(settings, "request_assigned", who,
                     f"{req_id} {STEP_TITLES[stage]} is now with {name or 'anyone allowed'}", domain=domain,
+                    request=req_id)
+    return get_request(settings, domain, req_id)
+
+
+def late_review(settings: Settings, domain: str, req_id: str, note: str, actor: str | None = None
+                ) -> dict[str, Any]:
+    """An Emergency went live without Review; a lead reviews it afterwards, by the due date (D170). Someone who
+    built it cannot."""
+    who = _actor(actor)
+    note = _clean_text(note, 4000, "The note")
+    with _lock:
+        req = _load(settings, domain, req_id)
+        late = req.get("late_review")
+        if req["stage"] != "live" or not late:
+            raise RequestError("Only an emergency fix that went live waits for a late review.")
+        if late.get("done"):
+            raise RequestError(f"{late['done']['by']} already reviewed it.")
+        if who in authors(req):
+            raise RequestError(f"{_wrote_or_built(req, who)}, so someone else reviews it.")
+        why = _role_refusal(req, "late_review", who)
+        if why:
+            raise RequestError(why)
+        late["done"] = {"by": who, "time": _now(), "note": note, "late": _now() > late["due"]}
+        _event(req, who, "person", "late_review", f"reviewed the emergency fix after it went live: {note}")
+        _save(settings, req)
+    activity.record(settings, "request_accepted", who, f"Reviewed emergency fix {req_id}", domain=domain,
                     request=req_id)
     return get_request(settings, domain, req_id)
 

@@ -39,7 +39,7 @@ ROLES: dict[str, dict[str, str]] = {
     "admin": {"label": "Platform admin",
               "does": "Changes settings and who a step is with. Cannot accept or approve a request."},
     "governance_lead": {"label": "Data governance lead",
-                        "does": "Looks after the Access page and the groups sent to IS."},
+                        "does": "Looks after the Access page, the groups sent to IS and the request types."},
     "product_owner": {"label": "Product owner",
                       "does": "Raises requests. Accepts the intent of a request an engineer raised."},
     "de_lead": {"label": "Data engineering technical lead",
@@ -69,7 +69,10 @@ POLICIES = [
     {"step": "Plan, Build, Verify", "who": "The named engineer (a data scientist for mart)", "blocked": "Everyone else"},
     {"step": "Review", "who": "The area lead", "blocked": "Anyone who built the request"},
     {"step": "Make it live", "who": "The named engineer, or the engineer they hand it to",
-     "blocked": "Leads and admins; only after Review is approved"},
+     "blocked": "Leads and admins; only after Review is approved (an Emergency goes live from Verify, and Review "
+                "comes after)"},
+    {"step": "Review an emergency fix after it is live", "who": "The area lead", "blocked": "Anyone who built it"},
+    {"step": "Change the request types", "who": "A platform admin or the data governance lead", "blocked": "Everyone else"},
     {"step": "Change who a step is with", "who": "The person named, who named them, or an admin", "blocked": "Viewers"},
 ]
 AREAS = [
@@ -92,6 +95,22 @@ MOCK_USERS: list[dict[str, Any]] = [
     {"id": "e100301", "name": "Platform admin", "roles": ["admin"]},
     {"id": "e100401", "name": "Read-only viewer", "roles": ["viewer"]},
 ]
+
+
+# Request types (D170): defined once for everyone. The type sets a request's steps; nobody picks steps per request.
+ALL_STEPS = ("capture", "intent_review", "spec", "plan", "build", "verify", "review", "live")
+REQUEST_TYPES: dict[str, dict[str, Any]] = {
+    "new_asset": {"label": "New asset", "use_for": "A new model or ingestion object.", "steps": ALL_STEPS},
+    "change": {"label": "Change", "use_for": "Changing the logic, columns, keys or rules of a published asset.",
+               "steps": ALL_STEPS},
+    "minor_fix": {"label": "Minor fix",
+                  "use_for": "A description, a label or a test threshold. No change to logic, keys or output columns.",
+                  "steps": ("capture", "build", "verify", "review", "live")},
+    "emergency": {"label": "Emergency", "use_for": "A broken load in production that must be fixed now.",
+                  "steps": ("capture", "build", "verify", "live"), "review_within_days": 2},
+}
+STEP_LABELS = {"capture": "Capture", "intent_review": "Intent review", "spec": "Spec", "plan": "Plan",
+               "build": "Build", "verify": "Verify", "review": "Review", "live": "Live"}
 
 
 class AccessError(ValueError):
@@ -152,6 +171,7 @@ def allowed(step: str, layer: str | None) -> tuple[str, ...]:
         "verify": (BUILDERS[where],),
         "release": (BUILDERS[where],),
         "review": (LEADS[where],),
+        "late_review": (LEADS[where],),
     }.get(step, ())
 
 
@@ -162,7 +182,8 @@ def refusal(step: str, layer: str | None, name: str, roles: list[str] | set[str]
         return None
     who = " or ".join(label(r).lower() if r != "product_owner" else "product owner" for r in wanted)
     what = {"raise": "raise a request", "intent_review": "accept the intent", "spec": "accept the spec",
-            "review": "approve at Review", "release": "make it live"}.get(step, "build this request")
+            "review": "approve at Review", "release": "make it live",
+            "late_review": "review this emergency fix"}.get(step, "build this request")
     return f"{name} is not a {who} here, so {name} cannot {what}."
 
 
@@ -314,6 +335,61 @@ def can_manage(settings: Settings, who: str | None) -> str | None:
             "first.")
 
 
+def request_types(settings: Settings) -> list[dict[str, Any]]:
+    """The request types with the admin's or governance lead's edits (wording, on or off, review days)."""
+    saved = _state(settings).get("request_types") or {}
+    out = []
+    for key, base in REQUEST_TYPES.items():
+        mine = saved.get(key) or {}
+        item = {"id": key, "label": base["label"], "use_for": mine.get("use_for") or base["use_for"],
+                "enabled": mine.get("enabled", True), "steps": list(base["steps"]),
+                "steps_label": ", ".join(STEP_LABELS[s] for s in base["steps"])}
+        if "review_within_days" in base:
+            item["review_within_days"] = int(mine.get("review_within_days") or base["review_within_days"])
+            item["steps_label"] += f", then Review within {item['review_within_days']} days"
+        out.append(item)
+    return out
+
+
+def request_type(settings: Settings, key: str) -> dict[str, Any]:
+    found = next((t for t in request_types(settings) if t["id"] == key), None)
+    if found is None:
+        raise AccessError(f"Pick a request type: {', '.join(t['label'] for t in REQUEST_TYPES.values())}.")
+    return found
+
+
+def steps_of(key: str | None) -> tuple[str, ...]:
+    """The steps a request of this type goes through; requests made before types have every step."""
+    return tuple(REQUEST_TYPES.get(key or "", {}).get("steps") or ALL_STEPS)
+
+
+def set_request_type(settings: Settings, key: str, values: dict[str, Any]) -> dict[str, Any]:
+    request_type(settings, key)
+    mine: dict[str, Any] = {}
+    if "use_for" in values:
+        text = " ".join(str(values.get("use_for") or "").split())
+        if not 3 <= len(text) <= 300:
+            raise AccessError("Say what the type is for in 3 to 300 characters.")
+        mine["use_for"] = text
+    if "enabled" in values:
+        if not values["enabled"] and key in ("new_asset", "change"):
+            raise AccessError("New asset and Change are always on: every request needs one of them.")
+        if not isinstance(values["enabled"], bool):
+            raise AccessError("On must be true or false.")
+        mine["enabled"] = values["enabled"]
+    if "review_within_days" in values:
+        if "review_within_days" not in REQUEST_TYPES[key]:
+            raise AccessError("Only Emergency has a late Review.")
+        days = values["review_within_days"]
+        if not isinstance(days, int) or isinstance(days, bool) or not 1 <= days <= 30:
+            raise AccessError("Review within 1 to 30 days.")
+        mine["review_within_days"] = days
+    state = _state(settings)
+    state.setdefault("request_types", {})[key] = {**(state.get("request_types") or {}).get(key, {}), **mine}
+    _write_state(settings, state)
+    return view(settings)
+
+
 def view(settings: Settings) -> dict[str, Any]:
     src = source(settings)
     return {
@@ -324,6 +400,7 @@ def view(settings: Settings) -> dict[str, Any]:
         "policies": POLICIES,
         "areas": [{**a, "approver_label": label(a["approver"]), "builder_label": label(a["builder"])} for a in AREAS],
         "groups": groups_view(settings),
+        "request_types": request_types(settings),
         "mock_users": [{**u, "role_labels": [label(r) for r in u["roles"]], "groups": _user_groups(settings, u)}
                        for u in MOCK_USERS],
     }
