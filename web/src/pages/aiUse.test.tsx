@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import type { AiCall, AiTotals, AiUse } from "../api";
+import type { AiCall, AiEvals, AiTotals, AiUse, EvalRun } from "../api";
 import { parseRoute, href } from "../router";
 import { crumbsFor } from "../App";
 import { AiUsePage, cost, featureLabel, limitLine, tokens, usageLine } from "./AiUsePage";
+import { EvalRunsCard, changeText, percent } from "./AiEvals";
 
 afterEach(() => {
   cleanup();
@@ -123,5 +124,60 @@ describe("AiUsePage", () => {
     );
     wrap(<AiUsePage feature="assistant" request={null} />);
     await waitFor(() => expect(screen.getByText("No AI calls yet")).toBeTruthy());
+  });
+});
+
+describe("AI test runs (D166)", () => {
+  const run = (over: Partial<EvalRun> = {}): EvalRun => ({
+    id: "r2", time: "2026-12-20T08:00:00+00:00", mode: "live", provider: "anthropic", model: "claude-opus-5-5",
+    commit: "abc1234", score: 0.82, result: "WORSE", below_floor: [], worse: ["build-card-transaction"],
+    prompts_changed: ["model_build"], compared_with: { id: "r1", time: "2026-12-19T08:00:00+00:00", model: "claude-opus-5-5" },
+    usage: { calls: 14, cost_usd: 0.42 },
+    cases: [
+      { id: "build-card-transaction", feature: "model_build", title: "Build card transactions", score: 0.7,
+        min_score: 0.6, status: "pass", previous: 0.95, change: -0.25, worse: true,
+        checks: [{ name: "same rows as the known good model", score: 0.5, weight: 4, detail: "50% of rows match on 11 columns", gate: false },
+                 { name: "key", score: 1, weight: 2, detail: "ok", gate: false }] },
+      { id: "ask-reprocess", feature: "assistant", title: "Ask how to load a file again", score: 1, min_score: 0.8,
+        status: "pass", previous: 1, change: 0, worse: false, checks: [] },
+    ],
+    ...over,
+  });
+
+  it("formats scores and changes", () => {
+    expect(percent(0.875)).toBe("88%");
+    expect(changeText(-0.25)).toBe("-25");
+    expect(changeText(0.05)).toBe("+5");
+    expect(changeText(0.001)).toBe("");
+    expect(changeText(null)).toBe("");
+  });
+
+  it("lists runs with the result and opens a run to show each question and the checks that fell short", async () => {
+    const body: AiEvals = {
+      runs: [run(), run({ id: "r1", mode: "stub", provider: "stub", model: "golden-answers", score: 1, result: "PASS", worse: [], prompts_changed: [], cases: [] })],
+      cases: 10, file: "/x/logs/ai-evals.jsonl", tolerance: 0.1,
+      features: { object_draft: "Object drafts", model_build: "Build the model", fix_with_agent: "Fix with agent", assistant: "Ask PRISM" },
+    };
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(JSON.stringify(body), { status: 200 }));
+    wrap(<EvalRunsCard />);
+    await waitFor(() => expect(screen.getByText("AI test runs")).toBeTruthy());
+    await waitFor(() => expect(screen.getByText("Worse")).toBeTruthy());
+    expect(screen.getByText("Worse").getAttribute("title")).toContain("build-card-transaction");
+    expect(screen.getByText("Stand-in AI")).toBeTruthy();
+    expect(screen.getByText("Build the model")).toBeTruthy(); // prompt changed
+    expect(screen.getByText("$0.42")).toBeTruthy();
+    expect(screen.getByText("2 of 2 passed")).toBeTruthy();
+    fireEvent.click(screen.getByText("claude-opus-5-5"));
+    expect(screen.getByText("70% (-25)")).toBeTruthy();
+    expect(screen.getByText("same rows as the known good model: 50%. 50% of rows match on 11 columns")).toBeTruthy();
+    expect(screen.queryByText(/^key:/)).toBeNull(); // checks at 100% stay hidden
+  });
+
+  it("says how to start when there are no runs", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      new Response(JSON.stringify({ runs: [], cases: 10, file: "f", features: {}, tolerance: 0.1 }), { status: 200 }),
+    );
+    wrap(<EvalRunsCard />);
+    await waitFor(() => expect(screen.getByText("No test runs yet. Run make eval-live (or python -m prism eval --live) on this computer.")).toBeTruthy());
   });
 });

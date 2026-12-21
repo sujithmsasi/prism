@@ -1,0 +1,44 @@
+id: fix-settlement-fees
+feature: fix_with_agent
+title: Fix with agent adds the missing fee to total_fees
+input:
+  model_name: settlement_entry
+  title: Settlement entries with signed amounts
+  intent: |
+    ## What is needed
+    Settlement journal entries with the matching APS transaction's status, and amounts as one signed number each.
+  spec: |
+    ## Output
+    One row per entry, keyed by `merchant_account`, `batch_number`, `journal_type`, `psp_reference` and
+    `modification_reference`. Columns as in the current model.
+
+    ## Acceptance
+    | Line | What must hold |
+    |---|---|
+    | A2 | `gross_amount` = gross credit - gross debit. |
+    | A4 | `total_fees` = commission + markup + scheme fees + interchange, blanks as 0. |
+  # The model Verify failed on: total_fees leaves out interchange.
+  earlier_sql: |
+    SELECT
+      sd.merchant_account AS merchant_account,
+      sd.batch_number AS batch_number,
+      sd.journal_type AS journal_type,
+      sd.psp_reference AS psp_reference,
+      sd.modification_reference AS modification_reference,
+      sd.payment_method AS payment_method,
+      sd.creation_ts AS creation_ts,
+      sd.gross_currency AS gross_currency,
+      txn.status AS transaction_status,
+      COALESCE(sd.gross_credit, 0) - COALESCE(sd.gross_debit, 0) AS gross_amount,
+      sd.net_currency AS net_currency,
+      COALESCE(sd.net_credit, 0) - COALESCE(sd.net_debit, 0) AS net_amount,
+      COALESCE(sd.commission, 0) + COALESCE(sd.markup, 0) + COALESCE(sd.scheme_fees, 0) AS total_fees
+    FROM sd
+    LEFT JOIN txn ON sd.psp_reference = txn.psp_reference
+  line:
+    id: A4
+    text: "`total_fees` = commission + markup + scheme fees + interchange, blanks as 0."
+    message: "21 rows break this line: total_fees is less than the four fee columns added up"
+expect:
+  reference_model: settlement_entry
+min_score: 0.8

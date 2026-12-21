@@ -9,6 +9,9 @@ from __future__ import annotations
 import os
 import re
 import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -238,9 +241,28 @@ def bedrock_region(llm: LLMSettings) -> str | None:
         return None
 
 
+# A stand-in for the provider (D166): the eval harness answers every call from its golden set, so `make eval` and
+# `make verify` run PRISM's AI features end to end with no key, no SDK and no network. Set only through `stubbed`.
+_STUB: ContextVar[Callable[[str, dict[str, Any]], Any] | None] = ContextVar("prism_llm_stub", default=None)
+
+
+@contextmanager
+def stubbed(responder: Callable[[str, dict[str, Any]], Any]) -> Iterator[None]:
+    """Inside the block every AI call goes to `responder(model, params)` instead of the provider. It returns an
+    object shaped like the SDK's Message (content blocks, stop_reason, usage) or raises LLMUnavailable. Everything
+    else runs as usual: the plain-English rules, the sensitive-data guard, cache marks and the AI use log."""
+    token = _STUB.set(responder)
+    try:
+        yield
+    finally:
+        _STUB.reset(token)
+
+
 def status(llm: LLMSettings) -> dict[str, Any]:
     """Whether a call can be attempted, and if not, why (for the UI). Makes no network call."""
     out = {**llm.public(), "available": False, "reason": None}
+    if _STUB.get() is not None:
+        return {**out, "available": True}
     try:
         import anthropic  # noqa: F401
     except ImportError:
@@ -481,6 +503,9 @@ def _send(llm: LLMSettings, model: str | None = None, **params: Any):
     if "messages" in params:
         params["messages"] = prepared_messages(params["messages"], llm.prompt_cache)
     extra: dict[str, Any] = {"output_config": {"effort": llm.effort}}
+    stub = _STUB.get()
+    if stub is not None:
+        return stub(model, {**extra, **params})
     for _ in range(3):  # at most two parts dropped: the cache marks and the effort setting
         try:
             out = _client(llm).messages.create(model=model, **extra, **params)

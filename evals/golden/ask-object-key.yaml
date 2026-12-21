@@ -1,0 +1,18 @@
+id: ask-object-key
+feature: assistant
+title: Ask PRISM what identifies a settlement detail row
+input:
+  question: What is the key of adyen_settlement_detail, and why can psp_reference be blank in it?
+  context: {page: object, domain: finance_accounting, object: adyen_settlement_detail}
+expect:
+  tools: [[get_object, search_catalog]]
+  facts: [merchant_account, batch_number, journal_type, psp_reference, modification_reference]
+  any_facts: [MerchantPayout, Fee rows, fee and merchantpayout]
+# Known good conversation for offline runs: read the spec, then answer.
+stub:
+  - tools:
+      - {name: get_object, input: {domain: finance_accounting, object: adyen_settlement_detail}}
+  - text: |
+      The key is `merchant_account`, `batch_number`, `journal_type`, `psp_reference` and `modification_reference`.
+      Fee and MerchantPayout rows have no PSP reference. So `psp_reference` can be blank, and blank key parts count as empty text.
+min_score: 0.8
