@@ -808,6 +808,49 @@ describe("RequestPage", () => {
     expect(screen.queryByRole("button", { name: "Roll back" })).toBeNull();
   });
 
+  it("opened again while PRISM works on the request, shows the work, keeps the buttons off and shows the result (D172)", async () => {
+    const flags = [
+      { id: "F3", kind: "review_finding", stage: "review" as const, severity: "medium" as const, text: "Totals use gross amounts.", resolved_by: "engineer", resolution: "Change: use net amounts", resolved_time: "x", change: "use net amounts" },
+    ];
+    const working = { action: "send_back", label: "Sending the changes back and building again", by: "engineer", since: "2026-12-21T07:02:52+00:00" };
+    let gets = 0;
+    mockFetch({
+      "GET /api/domains/fin/requests/REQ-1": () => {
+        gets += 1;
+        return { status: 200, body: gets === 1 ? later("review", { flags, working }) : later("build", { working: null }) };
+      },
+    });
+    wrap(<RequestPage domain="fin" id="REQ-1" />);
+    const status = await screen.findByRole("status", { name: "Agent working" });
+    expect(status.textContent).toContain("PRISM is still working on this request");
+    expect(status.textContent).toContain("Sending the changes back and building again");
+    expect(status.textContent).toContain("engineer");
+    const send = screen.getByRole("button", { name: /Send 1 queued change to Build/ }) as HTMLButtonElement;
+    expect(send.closest("fieldset")?.disabled || send.disabled).toBe(true);
+    // The page asks again until the work is done, then shows the new state.
+    await waitFor(() => expect(screen.queryByRole("status", { name: "Agent working" })).toBeNull(), { timeout: 5000 });
+    expect(screen.queryByRole("button", { name: /queued change/ })).toBeNull();
+  });
+
+  it("when an action is refused, reads the request again so the page shows the latest state (D172)", async () => {
+    const flags = [
+      { id: "F3", kind: "review_finding", stage: "review" as const, severity: "medium" as const, text: "Totals use gross amounts.", resolved_by: "engineer", resolution: "Change: use net amounts", resolved_time: "x", change: "use net amounts" },
+    ];
+    let gets = 0;
+    mockFetch({
+      "GET /api/domains/fin/requests/REQ-1": () => {
+        gets += 1;
+        return { status: 200, body: gets === 1 ? later("review", { flags }) : later("build") };
+      },
+      "POST /api/domains/fin/requests/REQ-1/send-back": () => ({ status: 409, body: { detail: "There is nothing to send." } }),
+    });
+    wrap(<RequestPage domain="fin" id="REQ-1" />);
+    fireEvent.click(await screen.findByRole("button", { name: /Send 1 queued change to Build/ }));
+    expect(await screen.findByText(/There is nothing to send/)).toBeTruthy();
+    await waitFor(() => expect(gets).toBeGreaterThan(1));
+    await waitFor(() => expect(screen.queryByRole("button", { name: /queued change/ })).toBeNull());
+  });
+
   it("in Review, queues flag changes, undoes a decision and sends every queued change to Build at once", async () => {
     const flags = [
       { id: "F3", kind: "review_finding", stage: "review" as const, severity: "medium" as const, text: "Totals use gross amounts.", resolved_by: null, resolution: null, resolved_time: null },
