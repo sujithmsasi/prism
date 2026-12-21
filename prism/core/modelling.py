@@ -26,7 +26,7 @@ import pyarrow as pa
 import yaml
 from pydantic import ValidationError
 
-from prism.core import activity, catalog, lifecycle, local_overrides
+from prism.core import activity, asset_locks, catalog, lifecycle, local_overrides
 from prism.core.config import Settings
 from prism.core import model_steps
 from prism.core.ledger import Ledger
@@ -110,6 +110,16 @@ def dump_model(spec: ModelSpec) -> str:
 
 def _read(path: Path) -> ModelSpec:
     return ModelSpec.model_validate(safe_load(path.read_text(encoding="utf-8")))
+
+
+def _published(p: dict[str, Path]) -> bool:
+    return p["published"].exists() or p["baseline"].exists()
+
+
+def _guard(settings: Settings, domain: str, model: str, action: str, layer: str | None = None) -> None:
+    """Only the person who holds the model's lock changes it (D171)."""
+    asset_locks.guard(settings, "model", domain, model, published=_published(_paths(settings, domain, model)),
+                      action=action, layer=layer)
 
 
 def _paths(settings: Settings, domain: str, model: str) -> dict[str, Path]:
@@ -320,6 +330,7 @@ def save_model(settings: Settings, domain: str, data: dict[str, Any]) -> dict[st
             raise ModelError(f"input {inp.ref!r} is not an object in {domain}")
         if inp.kind == "model" and inp.ref not in model_names(settings, domain):
             raise ModelError(f"input {inp.ref!r} is not a model in {domain}")
+    _guard(settings, domain, spec.model, "save", spec.layer)  # after the checks: a refused save locks nothing
     try:
         spec = spec.model_copy(update={"columns": target_columns(settings, spec)})
     except (ModelError, catalog.NotFound):
@@ -341,6 +352,7 @@ def publish_model(settings: Settings, domain: str, model: str, via_request: str 
     p = _paths(settings, domain, model)
     if not p["draft"].exists():
         raise ModelError(f"model {domain}.{model} has no draft to publish")
+    _guard(settings, domain, model, "publish")
     spec = _read(p["draft"])
     try:
         columns = target_columns(settings, spec)
@@ -360,6 +372,7 @@ def publish_model(settings: Settings, domain: str, model: str, via_request: str 
     with p["versions"].open("a", encoding="utf-8") as fh:
         fh.write(json.dumps({"version": version, "published_by": lifecycle.approver_name(),
                              "published_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}) + "\n")
+    asset_locks.done(settings, "model", domain, model, "published")
     return model_detail(settings, domain, model)
 
 
@@ -380,7 +393,9 @@ def model_version_spec(settings: Settings, domain: str, model: str, version: int
 def discard_draft(settings: Settings, domain: str, model: str) -> dict[str, Any] | None:
     p = _paths(settings, domain, model)
     if p["draft"].exists():
+        _guard(settings, domain, model, "discard")
         p["draft"].unlink()
+        asset_locks.done(settings, "model", domain, model, "draft discarded")
     try:
         return model_detail(settings, domain, model)
     except catalog.NotFound:
@@ -419,9 +434,15 @@ def delete_model(settings: Settings, domain: str, model: str, actor: str | None 
     that another model or a workflow reads is refused, with the readers named. The output table is left as it is.
     """
     load_model(settings, domain, model)  # NotFound for an unknown model
+    from prism.core import change_requests  # it imports this module
+
+    open_req = change_requests.open_request_for(settings, domain, model)
+    if open_req is not None:  # its draft is the request's work (D171)
+        raise ModelError(f"{open_req['id']} is changing {model}. Finish or delete {open_req['id']} first.")
     users = model_users(settings, domain, model)
     if users:
         raise ModelError(f"{model} is still used by {', '.join(users)}; remove it there first")
+    _guard(settings, domain, model, "delete")
     p = _paths(settings, domain, model)
     local = _local_dir(settings, domain, model)
     if local.exists():
@@ -431,6 +452,7 @@ def delete_model(settings: Settings, domain: str, model: str, actor: str | None 
         local_overrides.hide_model(settings, domain, model)
     verb = "Hid repo model" if hidden else "Deleted model"
     activity.record(settings, "model_deleted", actor, f"{verb} {domain}.{model}", domain=domain, model=model)
+    asset_locks.done(settings, "model", domain, model, "deleted")
     return {"model": model, "deleted": True, "hidden_in_workspace": hidden}
 
 

@@ -29,6 +29,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { formatTime } from "@/format";
 import { cn } from "@/lib/utils";
 import { useEngines, useLlmStatus, useModel, useModelData, useModelInputs, useModelSkills } from "@/queries";
+import { AssetLock } from "@/components/AssetLock";
 import { href } from "@/router";
 import { MODEL_STATUS } from "./ModelsPage";
 import { EngineBadge } from "./ObjectPage";
@@ -800,6 +801,7 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
           </>
         }
       />
+      {!isNew && <AssetLock domain={domain} kind="model" name={model} />}
       {!isNew && <OpenRequestBanner domain={domain} model={spec.model} />}
       <Stepper current={step} reachable={reachable} onGo={setStep} />
       {isNew && startPrompt && step < 2 && (

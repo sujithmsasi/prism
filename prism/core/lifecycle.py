@@ -24,6 +24,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
+from prism.core import asset_locks
 from prism.core.config import Settings
 from prism.core.ledger import Ledger
 from prism.core.spec import ObjectSpec
@@ -217,6 +218,7 @@ def create_draft(settings: Settings, domain: str, obj: str, spec_data: dict[str,
                  published: ObjectSpec | None, *, source: str = "edit",
                  source_event: str | None = None, extra: dict[str, Any] | None = None) -> dict[str, Any]:
     """Start a draft, or return the object's open draft: one open draft per object (D11)."""
+    asset_locks.guard(settings, "object", domain, obj, published=published is not None, action="save")  # D171
     with _lock:
         existing = open_draft(settings, domain, obj)
         if existing:
@@ -251,6 +253,7 @@ def save_draft(settings: Settings, draft_id: str, spec_data: dict[str, Any],
     """Save edits. Saving an approved draft sends it back to draft: approval covers what was approved."""
     with _lock:
         draft = get_draft(settings, draft_id)
+        _guard(settings, draft, published is not None, "save")
         if draft["status"] not in OPEN_STATES:
             raise LifecycleError(f"draft is {draft['status']}; start a new draft to edit again")
         check = _validate(spec_data, published)
@@ -265,6 +268,7 @@ def approve_draft(settings: Settings, draft_id: str, published: ObjectSpec | Non
     fields to keep on the approved draft."""
     with _lock:
         draft = get_draft(settings, draft_id)
+        _guard(settings, draft, published is not None, "approve")
         if draft["status"] != DRAFT:
             raise LifecycleError(f"only a draft can be approved; this one is {draft['status']}")
         extra = before(draft) if before else None
@@ -285,6 +289,7 @@ def publish_draft(settings: Settings, draft_id: str, published: ObjectSpec | Non
     """Write the approved spec as the next version and make it the live spec."""
     with _lock:
         draft = get_draft(settings, draft_id)
+        _guard(settings, draft, published is not None, "publish")
         if draft["status"] != APPROVED:
             raise LifecycleError("approve the draft before publishing")
         if published is not None and draft["base_version"] != published.spec_version:
@@ -307,16 +312,28 @@ def publish_draft(settings: Settings, draft_id: str, published: ObjectSpec | Non
                 draft["source_event"], decision="accepted", resolved_in_version=version)
         draft.update(status=PUBLISHED, published_version=version, published_at=meta["published_at"],
                      spec=spec.model_dump(mode="json"))
-        return _write(settings, draft)
+        out = _write(settings, draft)
+    asset_locks.done(settings, "object", spec.domain, spec.object, "published")
+    return out
 
 
-def discard_draft(settings: Settings, draft_id: str) -> dict[str, Any]:
+def discard_draft(settings: Settings, draft_id: str, *, release: bool = True) -> dict[str, Any]:
+    """Discard an open draft. release=False when a new draft replaces it at once, so the lock stays (D171)."""
     with _lock:
         draft = get_draft(settings, draft_id)
+        _guard(settings, draft, draft.get("base_version") is not None, "discard")
         if draft["status"] not in OPEN_STATES:
             raise LifecycleError(f"draft is already {draft['status']}")
         draft["status"] = DISCARDED
-        return _write(settings, draft)
+        out = _write(settings, draft)
+    if release:
+        asset_locks.done(settings, "object", draft["domain"], draft["object"], "draft discarded")
+    return out
+
+
+def _guard(settings: Settings, draft: dict[str, Any], published: bool, action: str) -> None:
+    """Only the person who holds the object's lock changes its draft (D171)."""
+    asset_locks.guard(settings, "object", draft["domain"], draft["object"], published=published, action=action)
 
 
 def delete_store(settings: Settings, domain: str, obj: str) -> int:

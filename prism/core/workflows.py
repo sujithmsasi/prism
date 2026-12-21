@@ -20,7 +20,7 @@ from typing import Any
 import yaml
 from pydantic import ValidationError
 
-from prism.core import catalog, conditions, model_steps, modelling, run_groups
+from prism.core import asset_locks, catalog, conditions, model_steps, modelling, run_groups
 from prism.core.config import Settings
 from prism.core.run_log import log
 from prism.core.spec_io import safe_load
@@ -257,6 +257,13 @@ def preview(settings: Settings, domain: str, data: dict[str, Any]) -> dict[str, 
             "spec": spec.model_dump(mode="json")}
 
 
+def _guard(settings: Settings, domain: str, name: str, action: str) -> None:
+    """Only the person who holds the workflow's lock changes it (D171)."""
+    p = _paths(settings, domain, name)
+    asset_locks.guard(settings, "workflow", domain, name, published=p["published"].exists() or p["baseline"].exists(),
+                      action=action)
+
+
 def save_draft(settings: Settings, domain: str, name: str, data: dict[str, Any]) -> dict[str, Any]:
     catalog.load_domain(settings, domain)
     if not catalog._safe_name(name):
@@ -265,6 +272,7 @@ def save_draft(settings: Settings, domain: str, name: str, data: dict[str, Any])
     found = analyse(settings, spec)
     if found["problems"]:
         raise WorkflowError("; ".join(found["problems"]))
+    _guard(settings, domain, name, "save")  # after the checks: a refused save locks nothing
     path = _paths(settings, domain, name)["draft"]
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(dump_workflow(spec), encoding="utf-8")
@@ -275,6 +283,7 @@ def publish(settings: Settings, domain: str, name: str) -> dict[str, Any]:
     p = _paths(settings, domain, name)
     if not p["draft"].exists():
         raise WorkflowError(f"workflow {domain}.{name} has no draft to publish")
+    _guard(settings, domain, name, "publish")
     spec = _read(p["draft"])
     found = analyse(settings, spec)
     if found["problems"]:
@@ -289,6 +298,7 @@ def publish(settings: Settings, domain: str, name: str) -> dict[str, Any]:
         fh.write(json.dumps({"version": version, "published_by": lifecycle.approver_name(), "published_at": _now(),
                              "digest": spec_digest(text), "nodes": len(spec.nodes)}) + "\n")
     p["draft"].unlink()
+    asset_locks.done(settings, "workflow", domain, name, "published")
     return detail(settings, domain, name)
 
 
@@ -326,7 +336,9 @@ def rename_node(data: dict[str, Any], old: str, new: str) -> dict[str, Any]:
 def discard_draft(settings: Settings, domain: str, name: str) -> dict[str, Any] | None:
     p = _paths(settings, domain, name)
     if p["draft"].exists():
+        _guard(settings, domain, name, "discard")
         p["draft"].unlink()
+        asset_locks.done(settings, "workflow", domain, name, "draft discarded")
     try:
         return detail(settings, domain, name)
     except catalog.NotFound:

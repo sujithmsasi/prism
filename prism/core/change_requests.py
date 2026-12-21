@@ -14,6 +14,7 @@ domain repo's design/changes/ folder when the request is published, in a later s
 
 from __future__ import annotations
 
+import functools
 import json
 import re
 import shutil
@@ -25,7 +26,7 @@ from typing import Any
 
 import yaml
 
-from prism.core import (access, activity, ai_log, ai_review, catalog, domain_publish, llm as llm_mod, modelling, people,
+from prism.core import (access, activity, ai_log, ai_review, asset_locks, catalog, domain_publish, llm as llm_mod, modelling, people,
                         request_agent, request_delivery, request_fixes, work_items)
 from prism.core.config import Settings
 
@@ -1255,6 +1256,7 @@ def submit_intent(settings: Settings, domain: str, req_id: str, actor: str | Non
             name = _next_assignee(settings, req, "build", assignee)
             if not name:
                 raise RequestError("Name the engineer who builds this fix.")
+            _lock_model(settings, req, name, who)
             _stage(req, "build", who, "person")
             _hand_over(req, "build", name, who)
             _build_turn(settings, req, llm)
@@ -1377,6 +1379,8 @@ def accept(settings: Settings, domain: str, req_id: str, actor: str | None = Non
         named = _next_assignee(settings, req, nxt, assignee) if hand_over else None
         if hand_over and nxt in ENGINEER_STAGES and named and named == who:
             raise RequestError(f"{who} accepts the spec, so someone else builds it.")
+        if nxt in ENGINEER_STAGES:
+            _lock_model(settings, req, (named if hand_over else None) or _assignee(req, nxt), who)
         if stage == "review":
             _record_overrides(settings, req)
         engineer = _assignee(req, "plan") if stage == "review" else None
@@ -1535,6 +1539,7 @@ def draft_stage(settings: Settings, domain: str, req_id: str, actor: str | None 
             raise RequestError(f"{STAGE_TITLES[stage]} already has its file")
         if stage == "build" and not req["files"].get("plan"):
             raise RequestError("there is no plan.md to build from")
+        _owner_only(req, who)  # only the person the stage is with asks the agent for its file
         _event(req, who, "person", "draft", f"asked the agent for {name}.md")
         turn = {"spec": lambda: _spec_turn(settings, req, llm), "plan": lambda: _plan_turn(settings, req, llm),
                 "build": lambda: _build_turn(settings, req, llm), "verify": lambda: _verify_turn(settings, req),
@@ -2350,9 +2355,12 @@ def rollback_request(settings: Settings, domain: str, req_id: str, reason: str, 
             req["accepted"][name] = {"by": who, "time": now, "version": 1, "self_accepted": True}
         data = old.model_dump(exclude_none=True)
         try:
-            modelling.save_model(settings, domain, data)
+            with asset_locks.for_request(req):  # the roll back is its own request, with its own lock (D171)
+                modelling.save_model(settings, domain, data)
         except (modelling.ModelError, ValueError) as exc:
             raise RequestError(f"Version {to} could not be restored: {exc}") from exc
+        except asset_locks.LockError as exc:
+            raise RequestError(str(exc)) from exc
         result = modelling.preview(settings, domain, data, limit=1)
         build = {"ok": bool(result.get("ok")), "model": model, "drafter": None, "time": now, "ai_down": None,
                  "changes": [], "error": None if result.get("ok") else (result.get("error") or "it does not build"),
@@ -2485,3 +2493,61 @@ def open_count(settings: Settings, domain: str) -> int:
         except (OSError, ValueError):
             continue
     return count
+
+
+# Asset locks (D171) ----------------------------------------------------------------------------------------------
+
+def _lock_model(settings: Settings, req: dict[str, Any], engineer: str | None, who: str) -> None:
+    """The request reaches the engineer's steps: its model is locked to the engineer until it is live or dropped."""
+    model = req.get("model")
+    if not model or not engineer:
+        return
+    try:
+        asset_locks.take_for_request(settings, req["domain"], model, req["id"], engineer, who)
+    except asset_locks.LockError as exc:
+        raise RequestError(str(exc)) from exc
+
+
+def _sync_locks(settings: Settings, domain: str, req_id: str) -> None:
+    """After a request action, even one that failed: a request holds its model's lock only from Plan (Build for a
+    light type) until it is live, archived or deleted, only on the models it still works on, and the lock follows
+    its engineer (none named: no owner)."""
+    path = _dir(settings, domain, req_id) / "request.json"
+    with _lock:
+        req = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    if req is None:
+        asset_locks.sync_request(settings, req_id, models=set(), engineer=None, holds=False,
+                                 why="the request was deleted")
+        return
+    stage = req.get("stage")
+    holds = stage in (*ENGINEER_STAGES, "review") and not req.get("archived")
+    why = "the request is live" if stage == "live" else "the request was archived" if req.get("archived") else \
+        "the request went back before Plan"
+    engineer = ((req.get("assignees") or {}).get("engineer") or {}).get("user")
+    asset_locks.sync_request(settings, req_id, models=asset_locks.request_models(req), engineer=engineer,
+                             holds=holds, why=why)
+
+
+def _in_request_scope(fn):
+    """Run a request action as the request: model changes it makes are the request's own, under its lock (D171)."""
+    @functools.wraps(fn)
+    def wrapper(settings: Settings, domain: str, req_id: str, *args: Any, **kwargs: Any) -> Any:
+        try:
+            req = json.loads((_dir(settings, domain, req_id) / "request.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError, catalog.NotFound):
+            return fn(settings, domain, req_id, *args, **kwargs)  # it raises the usual "not found"
+        try:
+            with asset_locks.for_request({**req, "id": req_id}):
+                return fn(settings, domain, req_id, *args, **kwargs)
+        finally:
+            _sync_locks(settings, domain, req_id)
+    return wrapper
+
+
+for _name in ("send_message", "answer_question", "add_source", "edit_file", "submit_intent", "accept",
+              "open_pull_request", "draft_stage", "write_examples", "refresh_report", "confirm_check", "read_example",
+              "suggest_check", "automate_check", "manual_check", "fix_plan", "apply_fix", "unqueue_fix",
+              "rerun_verify", "send_back", "use_suggestion", "reopen_spec", "reopen_flag", "resolve_flag",
+              "build_new_model", "delete_request", "assign", "late_review", "withdraw_approval",
+              "archive_request"):
+    globals()[_name] = _in_request_scope(globals()[_name])

@@ -35,6 +35,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { formatTime } from "@/format";
 import { cn } from "@/lib/utils";
 import { useEngines, useRunGroup } from "@/queries";
+import { AssetLock } from "@/components/AssetLock";
 import { href } from "@/router";
 
 const TABS = ["members", "runs", "spec"] as const;
@@ -153,6 +154,7 @@ export function RunGroupPage({ domain, group, tab, run }: { domain: string; grou
           </>
         }
       />
+      <AssetLock domain={domain} kind="run_group" name={g.name} />
       {confirmDelete && (
         <Callout
           tone="bad"

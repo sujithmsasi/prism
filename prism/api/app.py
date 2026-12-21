@@ -44,7 +44,7 @@ from prism.core import (
     system_renames,
     workflows,
 )
-from prism.core import access, change_requests, object_card, people, request_agent, sensitive_data, work_items
+from prism.core import access, asset_locks, change_requests, object_card, people, request_agent, sensitive_data, work_items
 from prism.core import query as query_ops
 from prism.core import system_methods
 from prism.core import domains as domain_ops
@@ -494,7 +494,8 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
                 return JSONResponse({"detail": "Sign in first"}, status_code=401)
         token = auth.current_user.set(user)
         try:
-            return await call_next(request)
+            with asset_locks.web_call():  # changes made through the API meet the asset locks (D171)
+                return await call_next(request)
         finally:
             auth.current_user.reset(token)
 
@@ -523,6 +524,12 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
             return response
         finally:
             app_log.request_id.reset(token)
+
+    @app.exception_handler(asset_locks.LockError)
+    async def locked(request: Request, exc: asset_locks.LockError):
+        """A change refused by an asset lock (D171), from any route: the message says who holds it."""
+        _http_log.info("%s %s refused by a lock: %s", request.method, request.url.path, exc)
+        return JSONResponse({"detail": str(exc), "request_id": app_log.request_id.get()}, status_code=409)
 
     @app.exception_handler(StarletteHTTPException)
     async def logged_http_error(request: Request, exc: StarletteHTTPException):
@@ -1593,6 +1600,37 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
     @app.get("/api/access")
     def access_view() -> dict[str, Any]:
         return access.view(settings)
+
+    # Asset locks (D171) ------------------------------------------------------------------------------------
+    @app.get("/api/domains/{domain}/locks")
+    def lock_list(domain: str) -> list[dict[str, Any]]:
+        return asset_locks.locks(settings, domain)
+
+    @app.get("/api/domains/{domain}/locks/{kind}/{name}")
+    def lock_page(domain: str, kind: str, name: str) -> dict[str, Any]:
+        return lock_call(asset_locks.page, settings, kind, domain, name, actor())
+
+    @app.post("/api/domains/{domain}/locks/{kind}/{name}/open")
+    def lock_open(domain: str, kind: str, name: str, req: dict[str, Any]) -> dict[str, Any]:
+        return asset_locks.open_for_change(settings, kind, domain, name, str(req.get("engineer") or ""),
+                                           str(req.get("reason") or ""), actor())
+
+    @app.post("/api/domains/{domain}/locks/{kind}/{name}/hand-over")
+    def lock_hand_over(domain: str, kind: str, name: str, req: dict[str, Any]) -> dict[str, Any]:
+        return asset_locks.hand_over(settings, kind, domain, name, str(req.get("to") or ""), actor())
+
+    @app.post("/api/domains/{domain}/locks/{kind}/{name}/release")
+    def lock_release(domain: str, kind: str, name: str, req: dict[str, Any]) -> dict[str, Any]:
+        return asset_locks.release(settings, kind, domain, name, str(req.get("reason") or ""), actor())
+
+    def lock_call(fn, *args) -> dict[str, Any]:
+        """Reading a lock: an unknown kind or asset is not found, not refused."""
+        try:
+            return fn(*args)
+        except asset_locks.LockError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except catalog.NotFound as exc:
+            raise _not_found(exc) from exc
 
     @app.put("/api/access/source")
     def access_source(request: Request, req: dict[str, Any]) -> dict[str, Any]:

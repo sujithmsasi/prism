@@ -74,6 +74,13 @@ POLICIES = [
     {"step": "Review an emergency fix after it is live", "who": "The area lead", "blocked": "Anyone who built it"},
     {"step": "Change the request types", "who": "A platform admin or the data governance lead", "blocked": "Everyone else"},
     {"step": "Change who a step is with", "who": "The person named, who named them, or an admin", "blocked": "Viewers"},
+    {"step": "Create a new asset", "who": "An engineer, a data scientist (mart) or the area lead. It stays locked to "
+                                          "them until its first publish", "blocked": "Everyone else"},
+    {"step": "Change a published asset", "who": "A model: the engineer of a request on it. Ingestion, run groups and "
+                                                "workflows: the engineer the area lead opens it for",
+     "blocked": "Everyone else, admins too"},
+    {"step": "Release an asset lock", "who": "The person who holds it, or a platform admin with a reason",
+     "blocked": "Everyone else"},
 ]
 AREAS = [
     {"area": "Ingestion", "approver": "de_lead", "builder": "engineer"},
