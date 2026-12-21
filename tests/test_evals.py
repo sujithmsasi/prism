@@ -396,3 +396,32 @@ def test_a_model_that_casts_the_timestamp_to_timestamp_still_has_the_same_rows(s
     out = evals.run(settings, golden=_golden(tmp_path, "build-card-transaction", edit=cast), record=False)
     check = next(k for k in out["cases"][0]["checks"] if k["name"] == "same rows as the known good model")
     assert check["score"] == 1.0, check
+
+
+# After the baseline live run: the AI gaps it showed --------------------------------------------------------------
+
+def test_the_drafting_rules_allow_a_key_part_that_is_blank_on_some_rows_and_avoid_times():
+    # The reviewed Adyen key has psp_reference, blank on fee and payout rows; the AI swapped it for a timestamp.
+    from prism.core import ai_draft
+
+    rules = " ".join(ai_draft.SYSTEM_PROMPT.split())
+    assert "Key columns must be required" not in rules
+    assert "every key column must have no blanks" not in rules
+    assert "blank key part" in rules and "date or time column" in rules
+
+
+def test_the_assistant_reads_the_spec_before_it_proposes_even_on_an_object_page():
+    from prism.core import assistant
+
+    rules = " ".join(assistant.SYSTEM_PROMPT.split())
+    assert "call get_object first, even when the page context shows the spec" in rules
+    tool = next(t for t in assistant.TOOLS if t["name"] == "propose_spec_change")
+    assert "get_object" in tool["description"]
+
+
+def test_the_writing_rules_name_every_data_term_and_aim_for_15_words():
+    from prism.core import plain_language as pl
+
+    for term in ("left join", "grain", "coalesce", "null", "scd2", "upsert", "dedupe"):
+        assert term in pl.WRITING_RULES
+    assert "15 words" in pl.WRITING_RULES and "utilize" not in pl.WRITING_RULES
