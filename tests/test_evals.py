@@ -363,3 +363,36 @@ def test_floors_note_the_live_run_they_came_from():
         raw = (evals.GOLDEN_DIR / c.path).read_text(encoding="utf-8")
         assert "First live run" in raw, c.id
         assert 0.7 <= c.min_score <= 0.9, c.id
+
+
+# After the second live run ------------------------------------------------------------------------------------------
+
+def test_rows_from_a_preview_compare_timestamps_and_amounts_by_value():
+    # modelling.preview gives timestamps as ISO text and amounts as Decimal text, so the values arrive as strings.
+    aware, naive = "2026-01-10T17:40:00+00:00", "2026-01-10T17:40:00"
+    assert evals.rows_match([{"t": naive}], [{"t": aware}], ["t"]) == 1.0
+    assert evals.rows_match([{"t": "2026-01-10T23:10:00+05:30"}], [{"t": aware}], ["t"]) == 1.0
+    assert evals.rows_match([{"t": "2026-01-10T18:40:00"}], [{"t": aware}], ["t"]) == 0.0
+    assert evals.rows_match([{"a": 12.5}], [{"a": "12.50"}], ["a"]) == 1.0
+    assert evals.rows_match([{"a": "-3.10"}], [{"a": -3.1}], ["a"]) == 1.0
+    # Text that only looks like a number keeps its form: a code with a leading zero is not the number.
+    assert evals.rows_match([{"c": "0012"}], [{"c": "12"}], ["c"]) == 0.0
+    assert evals.rows_match([{"c": "2026-01-10"}], [{"c": "2026-01-10"}], ["c"]) == 1.0
+
+
+def test_a_model_that_casts_the_timestamp_to_timestamp_still_has_the_same_rows(settings, tmp_path):
+    def cast(data):
+        from prism.core import modelling
+        from prism.core.config import load_settings
+        from prism.core.model_spec import model_sql
+
+        sql = model_sql(modelling.load_model(load_settings(), "finance_accounting", "card_transaction")[0])
+        sql = sql.replace("txn.transaction_ts,", "CAST(txn.transaction_ts AS TIMESTAMP) AS transaction_ts,", 1)
+        sql = sql.replace("THEN -txn.amount ELSE txn.amount END",
+                          "THEN -CAST(txn.amount AS DOUBLE) ELSE CAST(txn.amount AS DOUBLE) END", 1)
+        data["stub"] = [json.dumps({"requirements": ["x"], "sql": sql, "key": ["transaction_id"],
+                                    "description": "d", "business_rules": [], "rationale": ["r"],
+                                    "changes": []})]
+    out = evals.run(settings, golden=_golden(tmp_path, "build-card-transaction", edit=cast), record=False)
+    check = next(k for k in out["cases"][0]["checks"] if k["name"] == "same rows as the known good model")
+    assert check["score"] == 1.0, check
