@@ -372,6 +372,14 @@ export interface RollbackPlan {
   reason: string | null;
 }
 
+/** An action running on a request now (D172): only one runs at a time. */
+export interface RequestWork {
+  action: string;
+  label: string;
+  by: string;
+  since: string;
+}
+
 export interface ChangeRequest {
   id: string;
   domain: string;
@@ -417,6 +425,8 @@ export interface ChangeRequest {
   viewer_waits?: boolean;
   /** The person named on the current stage (D152): only they act on it. */
   waiting_for?: string | null;
+  /** What PRISM is doing on this request right now, for example a build another page started (D172). */
+  working?: RequestWork | null;
   assign?: AssignView;
   /** The viewer may change who the current stage is with (the person named, who named them, or an admin). */
   can_reassign?: boolean;

@@ -1124,6 +1124,15 @@ Revisit if: teams want their own steps per type, an Emergency needs a second per
 Why: anyone signed in could edit a published asset or a draft someone else was working on, so two changes could mix and a change could skip review. A lock with one named owner, taken by the request, keeps each change in one place and on the record.
 Revisit if: ingestion requests are built (ingestion objects then lock through a request like models), published models must be deleted through a request, an idle lock should remind its owner after some days, the lead's approval must be required (not only allowed), or source system and workspace settings need the same lock.
 
+## D172. One action runs on a request at a time, and the request page shows it
+- While a request action runs (a build, a rebuild with queued changes, Verify, a redraft), PRISM marks the request as busy: what it is doing, who started it and when. The request's API answer carries it as `working`.
+- A second action on the same request is refused at once with a plain reason ("PRISM is still working on this request ..."). It no longer waits for the first one and then runs on a state nobody has seen.
+- The request page shows the work in its status bar, keeps every button off, and asks again every two seconds until the work is done; then it shows the new state. This holds when the page is opened again, in another tab, or by another person. The page also reads the request again when the window gets focus and after any refused action.
+- Sending queued changes when nothing is queued and the note is empty says so plainly: the changes were already sent and the page now shows the latest state.
+- The mark is kept in the server's memory only. A server restart stops the work, so it also clears the mark.
+Why: the page kept its "working" state only in the browser. Opened again during a build, it read the request from disk, which still had the state from before the build, with the buttons on. A second click on Send queued changes then waited for the build to finish and failed with "The note is empty", and other buttons (Mark build ready, Approve) could have acted on a result nobody had seen.
+Revisit if: PRISM runs on more than one server process (the mark must then live in shared storage), or long actions move to a background job queue.
+
 ## Open
 - Where Spark runs: locally in-process (D64); Glue or EMR Serverless for AWS (D47). CLAUDE.md's engine line still names SDP; D63 and D64 chose our own runner on MERGE
 - LLM provider: config chooses (D29); `anthropic` with an API key, `bedrock` where only Bedrock is reachable
