@@ -44,6 +44,7 @@ RESULT: FAIL
 - **Prompts changed**: the parts of PRISM whose fixed prompt or skills changed since that run, so you know where a
   change in score may come from.
 - If the AI's answer was not used at all (PRISM fell back to its own rules), the case scores 0.
+- With `--repeat`, a case shows each run's score in brackets, and the checks listed are from its weakest run.
 
 Runs are kept in `ai-evals.jsonl` in the app log folder, beside the AI use log. The AI use page lists them under
 **AI test runs**; click a run to see each case. The AI calls of a live run are in the AI use log tagged with the
@@ -79,6 +80,7 @@ min_score: 0.75                 # the floor
 - Ask PRISM cases need a `stub`: the tool calls and the final text a good answer would give. A spec change can use
   `spec_yaml: {from_live: {domain, object, column, set}}` instead of a whole spec.
 - Synthetic data only: a file under `data/` or `sample_generator: adyen_settlement`.
-- Set the floor from live runs: a little under what the current model scores with `--repeat 3`.
+- Set the floor from a live run (D174): the case's score less 0.1, rounded down to 0.05, kept between 0.7 and 0.9.
+  Note in the case file which run the floor came from. Never lower a floor to get green.
 - Good sources for new cases: an answer a person sent back (the AI use log shows them), and every bug an AI answer
   caused.
