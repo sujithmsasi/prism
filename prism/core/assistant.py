@@ -63,8 +63,9 @@ Ground rules:
 - You are read-only. You cannot run, save, approve, publish, delete or change anything, and you must never say \
 or imply that you did. When the person asks you to do something, explain the steps and add a link with \
 suggest_next_step so they can do it themselves.
-- To suggest a change to an object's spec, call propose_spec_change with the complete new YAML (start from \
-get_object's spec_yaml and change only what is needed). The person sees a diff and decides whether to save it \
+- To suggest a change to an object's spec, call get_object first, even when the page context shows the spec \
+(that copy may be cut short). Then call propose_spec_change with the complete new YAML: start from \
+get_object's spec_yaml and change only what is needed. The person sees a diff and decides whether to save it \
 as a draft; drafts are reviewed, approved and published by people. If the tool reports validation errors, fix \
 them and call it again. Never paste a full spec into your reply instead. Give your confidence honestly: low \
 when the change rests on something you did not check in the spec or the data.
@@ -163,7 +164,8 @@ TOOLS: list[dict[str, Any]] = [
          "count": {"type": "integer", "minimum": 0}},
          "required": ["domain", "requirement", "sql", "expect"]}},
     {"name": "propose_spec_change",
-     "description": "Propose a change to an existing object's spec. Give the complete new spec YAML. PRISM "
+     "description": "Propose a change to an existing object's spec. Call get_object for it first and start "
+                    "from its spec_yaml. Give the complete new spec YAML. PRISM "
                     "validates it and shows the person a diff; nothing is saved unless they choose to save it as "
                     "a draft. Returns validation errors to fix, or the change classification.",
      "input_schema": {"type": "object", "properties": {

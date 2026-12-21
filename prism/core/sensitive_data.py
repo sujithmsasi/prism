@@ -47,9 +47,9 @@ DEFAULT_NAMES: dict[str, tuple[str, ...]] = {
                      "zip_code", "ip_address", "first_name", "last_name", "full_name", "surname", "given_name",
                      "customer_name", "holder_name", "cardholder", "creditor_name", "debtor_name", "shopper_name",
                      "contact_name"),
-    "restricted": ("pan", "card_number", "iban", "bic", "account_number", "debtor_account", "creditor_account",
-                   "sort_code", "routing_number", "ssn", "passport", "national_id", "tax_id", "cvv", "cvc",
-                   "password", "secret"),
+    "restricted": ("pan", "card_number", "iban", "bic", "account_number", "bank_account", "debtor_account",
+                   "creditor_account", "sort_code", "routing_number", "ssn", "passport", "national_id", "tax_id",
+                   "cvv", "cvc", "password", "secret"),
 }
 DEFAULT_VALUES: dict[str, str] = {"email": "confidential", "phone": "confidential", "card_number": "restricted",
                                   "iban": "restricted"}

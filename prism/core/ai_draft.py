@@ -49,15 +49,18 @@ currency_code). Names must be unique.
 decimal (use decimal(18,2) unless the data needs more scale). Never pick a type the profile's examples would \
 not parse as; identifiers with leading zeros stay string. Prefer the profiled type when unsure.
 - columns[].required: true only when the column has no blanks in the profile and the business needs it \
-(keys, amounts, currency, dates). Key columns must be required.
+(keys, amounts, currency, dates). Key columns are required unless they are blank on some rows (see key).
 - columns[].pattern: a regular expression only where the format is a clear standard, for example \
 ^[A-Z]{3}$ for ISO currency codes. Otherwise null. Patterns must match every example value.
 - columns[].description: one short plain-English sentence on what the column holds.
 - columns[].time_zone_from: always null.
 - columns[].classification: keep the starting draft's sensitivity label. You may give a column that holds \
 personal, card or bank details a higher label from the same list, never a lower one.
-- key: the column names that identify a row. Use the profile's candidate key unless the sample rows show a \
-better business key; every key column must have no blanks and the combination must be unique in the sample.
+- key: the column names that together identify one row. Start from the profile's candidate key, then prefer \
+a business key made of identifiers: references, ids, numbers, codes and record types. Do not put a date or time \
+column or an amount in the key unless no identifiers make rows unique. A reference that is blank on some kinds \
+of row (for example fee or payout rows) can stay in the key: PRISM reads a blank key part as empty text. Leave \
+that column not required and say so in key_description. The combination must be unique in the sample.
 - key_description, description: one or two sentences each.
 - datalake.history: always scd2 (the platform standard).
 - base.history: scd1 unless rows describe changing state that needs history; base.dedupe: exact_duplicates.

@@ -66,7 +66,7 @@ sensitive_data:                          # what the AI model may see of table va
   unlabelled: internal                   # a column with no label on its spec that no name part or value check flags
   names:                                 # name parts that flag a column (also file headers: "Shopper Email" has email)
     confidential: [email, phone, mobile, dob, birth, date_of_birth, address, postcode, zip_code, ip_address, first_name, last_name, full_name, surname, given_name, customer_name, holder_name, cardholder, creditor_name, debtor_name, shopper_name, contact_name]
-    restricted: [pan, card_number, iban, bic, account_number, debtor_account, creditor_account, sort_code, routing_number, ssn, passport, national_id, tax_id, cvv, cvc, password, secret]
+    restricted: [pan, card_number, iban, bic, account_number, bank_account, debtor_account, creditor_account, sort_code, routing_number, ssn, passport, national_id, tax_id, cvv, cvc, password, secret]
   values:                                # value checks over sample rows (half the filled values must match); none = off
     email: confidential
     phone: confidential
