@@ -1,0 +1,19 @@
+id: ask-reprocess
+feature: assistant
+title: Ask PRISM how to load a file again
+input:
+  question: I changed a test on an object. How do I run a file again that PRISM already loaded?
+  context: {page: object, domain: finance_accounting, object: adyen_settlement_detail}
+expect:
+  tools: [[search_docs, read_doc]]
+  any_facts: [Reprocess]
+  not_facts: [delete the file, rename the file]
+stub:
+  - tools:
+      - {name: search_docs, input: {query: reprocess file already loaded}}
+  - text: |
+      PRISM skips a file it has loaded before, so it never loads twice.
+      To run it again with your new test, press **Reprocess** on the run.
+      You can also pick "Reprocess the selected file" in the object menu.
+      It runs as a new batch with the live spec.
+min_score: 0.8

@@ -711,11 +711,13 @@ def _offline(settings: Settings, question: str, reason: str) -> dict[str, Any]:
             "links": [{"label": "Open LLM connection settings", "href": page_href("settings", section="llm")}]}
 
 
-def chat(settings: Settings, messages: list[dict[str, Any]], context: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Answer the last user message. Returns the reply (Markdown), the tool steps taken, proposals and links."""
+def chat(settings: Settings, messages: list[dict[str, Any]], context: dict[str, Any] | None = None,
+         llm: llm_mod.LLMSettings | None = None) -> dict[str, Any]:
+    """Answer the last user message. Returns the reply (Markdown), the tool steps taken, proposals and links.
+    `llm` defaults to the connection in Settings; the eval harness passes its own (D166)."""
     transcript = _transcript(messages)
     ctx = clean_context(context)
-    llm = llm_mod.load_llm_settings(settings)
+    llm = llm or llm_mod.load_llm_settings(settings)
     base = {"model": llm.public(), "steps": [], "proposals": [], "links": [], "checks": [], "notice": None}
     available = llm_mod.status(llm)
     if not available["available"]:

@@ -1,0 +1,15 @@
+id: draft-adyen-settlement
+feature: object_draft
+title: Draft the spec for an Adyen settlement details file
+# Input: a synthetic settlement details report, as a person uploads it on New object.
+input:
+  sample_generator: adyen_settlement
+  batch: 9001
+  rows: 40
+  system: adyen
+  object: adyen_settlement_detail
+# Known good answer: the reviewed spec in the repo. Names, types, required flags, patterns and the key are compared
+# by source header. Exchange Rate may be any decimal; amounts must be decimals, not floats or text.
+expect:
+  reference_spec: specs/finance_accounting/adyen_settlement_detail.yaml
+min_score: 0.75

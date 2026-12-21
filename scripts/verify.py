@@ -1,6 +1,6 @@
 """make verify (D105): every check a change must pass before anyone calls it done, with one summary to paste.
 
-Runs the Python tests, installs the web dependencies when they are missing or older than package-lock.json, builds
+Runs the Python tests, the AI evals with a stand-in AI (D166), installs the web dependencies when they are missing or older than package-lock.json, builds
 the UI (type check and bundle), runs the UI tests, checks line endings and runs the scrub check. Standard library
 only, so it works the same on Windows (`python scripts/verify.py`) and wherever `make` exists (`make verify`).
 
@@ -157,6 +157,25 @@ def python_steps() -> list[Step]:
     return steps
 
 
+def eval_counts(output: str) -> str:
+    """'Score 1.00 over 10 cases; ...' and 'RESULT: PASS' from `prism eval` into one detail line."""
+    score = re.search(r"^Score (\S+) over (\d+) cases?", output, re.M)
+    below = len(re.findall(r"^BELOW FLOOR ", output, re.M))
+    if not score:
+        return ""
+    return f"{score.group(2)} golden cases, score {score.group(1)}" + (f", {below} below floor" if below else "")
+
+
+def eval_step() -> Step:
+    """The golden set with the stand-in AI: no key, no network. It proves the AI features' code paths and the
+    harness still work; `make eval-live` scores the real model."""
+    step, output = run("AI evals (stand-in AI)", [sys.executable, "-m", "prism", "eval", "--no-record"], ROOT)
+    detail = eval_counts(output)
+    if detail:
+        step.detail = detail + (f"; {step.detail}" if step.detail else "")
+    return step
+
+
 def web_steps(skip: bool, install: bool) -> list[Step]:
     names = ["web build (type check + bundle)", "web tests"]
     if skip:
@@ -254,6 +273,7 @@ def main(argv: list[str] | None = None) -> int:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
     steps = python_steps()
+    steps.append(eval_step())
     steps += web_steps(args.skip_web, not args.no_install)
     steps.append(line_endings_step())
     steps += scrub_steps()
