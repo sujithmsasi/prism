@@ -59,6 +59,7 @@ import {
   type Person,
   type RequestQuestion,
   type RequestStage,
+  type RequestWork,
   type TimelineEvent,
 } from "@/requestsApi";
 import { usageLine } from "@/pages/AiUsePage";
@@ -2109,11 +2110,19 @@ function StageActions({ req, run, busy }: { req: ChangeRequest; run: Run; busy: 
  * What the agent is doing, or what went wrong, shown where the person acts: it sits under the stage actions and
  * sticks to the bottom of the screen while the request's cards are in view, so it never covers the Timeline.
  */
-function StatusBar({ busy, error, stage, onDismiss }: { busy: boolean; error: unknown; stage: RequestStage; onDismiss: () => void }) {
-  if (!busy && !error) return null;
+function StatusBar({ busy, working, error, stage, onDismiss }: { busy: boolean; working: RequestWork | null; error: unknown; stage: RequestStage; onDismiss: () => void }) {
+  if (!busy && !working && !error) return null;
   return (
     <div className="sticky bottom-3 z-30 rounded-lg bg-card shadow-lg">
-      {busy ? (
+      {working ? (
+        // Started earlier, here or on another page: the page shows the result when PRISM finishes (D172).
+        <div role="status" aria-label="Agent working">
+          <Callout tone="info" icon={<Sparkles className="animate-pulse" />} title="PRISM is still working on this request">
+            {working.label}, started by {working.by} {formatTime(working.since)}. The buttons come back when it finishes, and
+            this page then shows the new state. You can leave this page; the work goes on.
+          </Callout>
+        </div>
+      ) : busy ? (
         <div role="status" aria-label="Agent working">
           <Callout tone="info" icon={<Sparkles className="animate-pulse" />} title="Working…">
             {BUSY_TEXT[stage] ?? "The agent reads everything in the request and updates the files."} The buttons come back when it finishes.
@@ -2130,6 +2139,8 @@ function StatusBar({ busy, error, stage, onDismiss }: { busy: boolean; error: un
     </div>
   );
 }
+
+const WORK_POLL_MS = 2000;
 
 const BUSY_TEXT: Partial<Record<RequestStage, string>> = {
   build: "The agent builds the model on this computer and runs its tests. This can take a minute. The page moves to the result.",
@@ -2160,7 +2171,14 @@ export function formatDuration(secs: number): string {
 export function RequestPage({ domain, id }: { domain: string; id: string }) {
   const qc = useQueryClient();
   const key = ["request", domain, id];
-  const query = useQuery({ queryKey: key, queryFn: () => requestsApi.get(domain, id) });
+  // While PRISM works on the request (a build started here or on another page), ask again every few seconds so the
+  // page shows the result when it is done; the buttons stay off until then (D172).
+  const query = useQuery({
+    queryKey: key,
+    queryFn: () => requestsApi.get(domain, id),
+    refetchInterval: (q) => (q.state.data?.working ? WORK_POLL_MS : false),
+    refetchOnWindowFocus: true,
+  });
   const [busy, setBusy] = useState(false);
   const [deleting, setDeleting] = useState<DeletePlan | null>(null);
   const [error, setError] = useState<unknown>(null);
@@ -2189,6 +2207,8 @@ export function RequestPage({ domain, id }: { domain: string; id: string }) {
       return true;
     } catch (e) {
       setError(e);
+      // The page may have shown an old state (another action ran meanwhile): read the request again.
+      void qc.invalidateQueries({ queryKey: key });
       return false;
     } finally {
       setBusy(false);
@@ -2198,6 +2218,8 @@ export function RequestPage({ domain, id }: { domain: string; id: string }) {
   if (query.error) return <ErrorState error={query.error} />;
   if (!query.data) return <PageSkeleton />;
   const req = query.data;
+  const working = busy ? null : req.working ?? null;
+  const locked = busy || !!working;
   const files = FILE_ORDER.filter((f) => req.files[f]?.length);
   const preferred = STAGE_FILE[req.stage];
   const shown = tab && files.includes(tab) ? tab : preferred && files.includes(preferred) ? preferred : files[0];
@@ -2284,15 +2306,15 @@ export function RequestPage({ domain, id }: { domain: string; id: string }) {
             </>
           }
           actions={
-            <Button variant="ghost" size="sm" onClick={askDelete} disabled={busy} aria-label={req.stage === "live" ? "Archive request" : "Delete request"}>
+            <Button variant="ghost" size="sm" onClick={askDelete} disabled={locked} aria-label={req.stage === "live" ? "Archive request" : "Delete request"}>
               <Trash2 /> {req.stage === "live" ? "Archive" : "Delete"}
             </Button>
           }
         />
-        {deleting && <DeleteDialog plan={deleting} busy={busy} onDelete={(m) => void remove(m)} onArchive={() => void archive()} onClose={() => setDeleting(null)} />}
+        {deleting && <DeleteDialog plan={deleting} busy={locked} onDelete={(m) => void remove(m)} onArchive={() => void archive()} onClose={() => setDeleting(null)} />}
         <StageBar req={req} />
         <RollbackNotes req={req} />
-        <AssigneeBar req={req} run={run} busy={busy} />
+        <AssigneeBar req={req} run={run} busy={locked} />
         {pending &&
           (req.stage === "review" && !req.releasing ? (
             <div aria-label="Review pending">
@@ -2322,7 +2344,7 @@ export function RequestPage({ domain, id }: { domain: string; id: string }) {
             </div>
           ))}
         {/* While the agent works every control in the request is off, so a second action cannot start on a stale page. */}
-        <fieldset disabled={busy} aria-busy={busy} aria-label="Request actions" className="m-0 min-w-0 space-y-5 border-0 p-0">
+        <fieldset disabled={locked} aria-busy={locked} aria-label="Request actions" className="m-0 min-w-0 space-y-5 border-0 p-0">
         {files.length > 1 && (
           <div className="flex gap-1" role="tablist" aria-label="Files">
             {files.map((f) => (
@@ -2340,15 +2362,15 @@ export function RequestPage({ domain, id }: { domain: string; id: string }) {
             <div className={cn("grid gap-5", open && "xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]")}>
               <div className="min-w-0 space-y-4">
                 {/* The engineer's cards stay readable for everyone, but only the person named acts on them (D165). */}
-                {req.stage === "build" && <BuildCard req={req} run={run} busy={busy || pending} />}
-                {req.verify && req.stage === "verify" && <VerifyCard req={req} run={run} busy={busy || pending} />}
+                {req.stage === "build" && <BuildCard req={req} run={run} busy={locked || pending} />}
+                {req.verify && req.stage === "verify" && <VerifyCard req={req} run={run} busy={locked || pending} />}
                 <FileCard key={shown} req={req} file={shown} editable={editable} run={run} />
                 <fieldset disabled={pending} className="m-0 min-w-0 space-y-4 border-0 p-0">
-                  {req.verify && ["review", "live"].includes(req.stage) && <VerifyCard req={req} run={run} busy={busy} />}
-                  {req.flags.length > 0 && <FlagList req={req} run={run} busy={busy} locked={pending} />}
+                  {req.verify && ["review", "live"].includes(req.stage) && <VerifyCard req={req} run={run} busy={locked} />}
+                  {req.flags.length > 0 && <FlagList req={req} run={run} busy={locked} locked={pending} />}
                 </fieldset>
-                <StageActions req={req} run={run} busy={busy} />
-                <StatusBar busy={busy} error={error} stage={req.stage} onDismiss={() => setError(null)} />
+                <StageActions req={req} run={run} busy={locked} />
+                <StatusBar busy={busy} working={working} error={error} stage={req.stage} onDismiss={() => setError(null)} />
               </div>
               {open ? (
                 <div className="min-w-0 space-y-2">
@@ -2357,7 +2379,7 @@ export function RequestPage({ domain, id }: { domain: string; id: string }) {
                       <PanelRightClose /> Hide panel
                     </Button>
                   </div>
-                  <AgentPanel req={req} run={run} busy={busy} />
+                  <AgentPanel req={req} run={run} busy={locked} />
                 </div>
               ) : (
                 <button

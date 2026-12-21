@@ -15,6 +15,7 @@ domain repo's design/changes/ folder when the request is published, in a later s
 from __future__ import annotations
 
 import functools
+import inspect
 import json
 import re
 import shutil
@@ -757,6 +758,7 @@ def get_request(settings: Settings, domain: str, req_id: str) -> dict[str, Any]:
     req["ai_use"] = ai_log.totals(ai_log.calls(ai_log.log_dir(settings), request=_ai_key(req)))  # D145
     req["waiting_for"] = _assignee(req)
     req["assign"] = assign_view(settings, req)
+    req["working"] = working_on(domain, req_id)
     return req
 
 
@@ -1915,6 +1917,10 @@ def send_back(settings: Settings, domain: str, req_id: str, note: str, actor: st
         fixes = (req.pop("queued_fixes", None) or {}) if stage == "verify" else {}
         if fixes:
             changes = " ".join([changes] + [f"{line}: {q['note']}" for line, q in sorted(fixes.items())]).strip()
+        if not changes and not (note or "").strip():
+            raise RequestError("There is nothing to send. No change waits in the queue and the note is empty. If you "
+                               "just sent the queued changes, they are already done: the page now shows the latest "
+                               "state. To ask for something else, write a note.")
         if (note or "").strip() or not changes:
             note = _clean_text(note, 4000, "The note")
             note = f"{note} {changes}".strip() if changes else note
@@ -2528,8 +2534,76 @@ def _sync_locks(settings: Settings, domain: str, req_id: str) -> None:
                              holds=holds, why=why)
 
 
+# What PRISM is doing on each request right now (D172): one action at a time per request. Kept in memory only, so a
+# server restart (which stops the work) also clears it.
+_working: dict[tuple[str, str], dict[str, Any]] = {}
+_working_guard = threading.Lock()
+WORKING_LABELS = {
+    "send_message": "Reading your message and updating the request",
+    "answer_question": "Reading your answer and updating the request",
+    "submit_intent": "Sending the intent for review",
+    "accept": "Accepting this stage and starting the next one",
+    "draft_stage": "Writing the next file",
+    "write_examples": "Writing example rows",
+    "refresh_report": "Comparing the build and running the tests",
+    "suggest_check": "Suggesting a check",
+    "automate_check": "Running the check",
+    "fix_plan": "Working out a fix",
+    "apply_fix": "Applying the fix",
+    "rerun_verify": "Running Verify again",
+    "send_back": "Sending the changes back and building again",
+    "use_suggestion": "Using the suggestion",
+    "reopen_spec": "Sending the request back to Spec",
+    "build_new_model": "Building the new model",
+    "delete_request": "Deleting the request",
+    "open_pull_request": "Opening the pull request",
+}
+
+
+def working_on(domain: str, req_id: str) -> dict[str, Any] | None:
+    """The action running on this request now (what, who started it and when), or None. An action reading its own
+    request back at the end sees None: its answer is the state after the work."""
+    with _working_guard:
+        w = _working.get((domain, req_id))
+        if not w or w["thread"] == threading.get_ident():
+            return None
+        return {k: w[k] for k in ("action", "label", "by", "since")}
+
+
+def _busy_text(w: dict[str, Any]) -> str:
+    return (f"PRISM is still working on this request: {w['label'].lower()} (started by {w['by']} at {w['since']} "
+            "UTC). Please wait for it to finish. The page shows the new state when it is done.")
+
+
+def _start_work(domain: str, req_id: str, action: str, who: str) -> None:
+    """Mark the request as busy, or refuse at once if another action runs on it. Before this, a second click on a
+    page that still showed the old state waited for the first action and then ran on a state nobody had seen."""
+    me = threading.get_ident()
+    with _working_guard:
+        w = _working.get((domain, req_id))
+        if w and w["thread"] != me:
+            raise RequestError(_busy_text(w))
+        if w:
+            w["depth"] += 1  # an action that calls another request action on the same request
+            return
+        _working[(domain, req_id)] = {"action": action, "label": WORKING_LABELS.get(action, "Working on this request"),
+                                      "by": who, "since": _now(), "thread": me, "depth": 1}
+
+
+def _end_work(domain: str, req_id: str) -> None:
+    with _working_guard:
+        w = _working.get((domain, req_id))
+        if w and w["thread"] == threading.get_ident():
+            w["depth"] -= 1
+            if w["depth"] <= 0:
+                del _working[(domain, req_id)]
+
+
 def _in_request_scope(fn):
-    """Run a request action as the request: model changes it makes are the request's own, under its lock (D171)."""
+    """Run a request action as the request: model changes it makes are the request's own, under its lock (D171).
+    Only one action runs on a request at a time; the request shows it as `working` while it runs (D172)."""
+    signature = inspect.signature(fn)
+
     @functools.wraps(fn)
     def wrapper(settings: Settings, domain: str, req_id: str, *args: Any, **kwargs: Any) -> Any:
         try:
@@ -2537,10 +2611,18 @@ def _in_request_scope(fn):
         except (OSError, ValueError, catalog.NotFound):
             return fn(settings, domain, req_id, *args, **kwargs)  # it raises the usual "not found"
         try:
+            actor = signature.bind_partial(settings, domain, req_id, *args, **kwargs).arguments.get("actor")
+        except TypeError:
+            actor = None  # the call itself is wrong and fails below with Python's own message
+        _start_work(domain, req_id, fn.__name__, _actor(actor if isinstance(actor, str) else None))
+        try:
             with asset_locks.for_request({**req, "id": req_id}):
                 return fn(settings, domain, req_id, *args, **kwargs)
         finally:
-            _sync_locks(settings, domain, req_id)
+            try:
+                _sync_locks(settings, domain, req_id)
+            finally:
+                _end_work(domain, req_id)
     return wrapper
 
 
