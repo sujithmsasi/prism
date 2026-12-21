@@ -550,6 +550,8 @@ function BackInReview({ rounds, made }: { rounds: ReviewRound[]; made?: BuildCha
   );
 }
 
+const STAGE_WORD: Partial<Record<RequestStage, string>> = { spec: "Spec", plan: "Plan", build: "Build", verify: "Verify", review: "Review" };
+
 const SENT_NOTE = " (sent with the last redraft. Check the new draft, and press Undo if the change is not there)";
 
 function FlagList({ req, run, busy, locked = false }: { req: ChangeRequest; run: Run; busy: boolean; locked?: boolean }) {
@@ -564,6 +566,11 @@ function FlagList({ req, run, busy, locked = false }: { req: ChangeRequest; run:
   const queues = ["spec", "plan", "build", "verify", "review"].includes(stage);
   const redraft = stage === "spec" || stage === "plan";
   const changeLabel = "Ask for a change";
+  // Settings PRISM can change itself (a check that should stop the run, missing key checks) are made at once (D168).
+  const fixes = ["build", "verify", "review"].includes(stage);
+  const open = flags.filter((f) => !f.resolved_by && f.suggestion);
+  const useOne = (f: RequestFlag) => run(() => requestsApi.useSuggestion(req.domain, req.id, f.id));
+  const useAll = () => run(() => requestsApi.useAll(req.domain, req.id));
   const decide = (f: RequestFlag, text: string) => run(() => requestsApi.resolveFlag(req.domain, req.id, f.id, text));
   const undo = (f: RequestFlag) => run(() => requestsApi.reopenFlag(req.domain, req.id, f.id));
   const change = async (f: RequestFlag, text?: string) => {
@@ -581,10 +588,16 @@ function FlagList({ req, run, busy, locked = false }: { req: ChangeRequest; run:
     <Card>
       <CardHeader>
         <CardTitle className="flex items-center gap-2">
-          <Flag className="size-4 text-warning" /> Flags for the reviewer
+          <Flag className="size-4 text-warning" /> {stage === "build" ? "The agent's review of the build" : "Flags for the reviewer"}
         </CardTitle>
       </CardHeader>
       <CardContent className="space-y-2">
+        {stage === "build" && (
+          <p className="text-sm text-muted-foreground">
+            The agent checked the build against the team's rules once, here. Decide each point now. Review shows your
+            decisions and does not ask them again.
+          </p>
+        )}
         {stage === "review" && (req.review_rounds?.length ?? 0) > 0 && <BackInReview rounds={req.review_rounds!} made={req.build?.changes} />}
         {locked ? (
           <p className="text-sm text-muted-foreground">
@@ -609,6 +622,12 @@ function FlagList({ req, run, busy, locked = false }: { req: ChangeRequest; run:
               Or write your own answer and press <strong>Save my answer</strong>.
             </li>
           </ul>
+          {fixes && flags.some((f) => f.fix && !f.resolved_by) && (
+            <p>
+              When a suggestion only changes a setting (for example, make a check stop the run), PRISM makes it at once.
+              No rebuild is needed.
+            </p>
+          )}
           <p>
             You can undo until this step is accepted.
             {queues && (
@@ -619,6 +638,15 @@ function FlagList({ req, run, busy, locked = false }: { req: ChangeRequest; run:
             )}
           </p>
         </div>
+        )}
+        {!locked && queues && open.length > 1 && (
+          <div className="flex flex-wrap items-center gap-2 rounded-md border border-primary/25 bg-info-soft p-2 text-sm">
+            <Sparkles className="size-4 shrink-0 text-primary" />
+            <span className="min-w-0 flex-1">The agent has a suggestion on {open.length} flags. Press Use all suggestions to use every one.</span>
+            <Button size="sm" disabled={busy} onClick={useAll}>
+              Use all suggestions
+            </Button>
+          </div>
         )}
         {flags.length === 0 && <p className="text-sm text-muted-foreground">No flags at this stage.</p>}
         {flags.map((f) => (
@@ -641,6 +669,11 @@ function FlagList({ req, run, busy, locked = false }: { req: ChangeRequest; run:
               </span>
               <Mono className="text-xs text-muted-foreground">{f.id}</Mono>
             </div>
+            {f.fix_error && !f.resolved_by && (
+              <div className="rounded border border-danger/30 bg-danger-soft px-2 py-1 text-xs" aria-label={`${f.id} not made`}>
+                {f.fix_error} Use the suggestion again to send it to Build.
+              </div>
+            )}
             {f.asked_before && (
               <div className="rounded border border-warning/30 bg-warning-soft px-2 py-1 text-xs" aria-label={`${f.id} asked before`}>
                 You asked for this in the last round ({f.asked_before}).
@@ -651,14 +684,18 @@ function FlagList({ req, run, busy, locked = false }: { req: ChangeRequest; run:
               f.resolved_by && (
                 <div className="text-xs text-muted-foreground">
                   {f.resolved_by} decided: {shownResolution(f.resolution)}
-                  {f.carried && (f.sent ? SENT_NOTE : " (kept from the last time)")}
+                  {f.decided_in && f.decided_in !== stage
+                    ? ` (decided in ${STAGE_WORD[f.decided_in] ?? f.decided_in})`
+                    : f.carried && (f.sent ? SENT_NOTE : " (kept from the last time)")}
                 </div>
               )
             ) : f.resolved_by ? (
               <div className="flex items-center gap-2 text-xs text-muted-foreground">
                 <span className="min-w-0 flex-1">
                   {f.resolved_by} decided: {shownResolution(f.resolution)}
-                  {f.carried && (f.sent ? SENT_NOTE : " (kept from the last time)")}
+                  {f.decided_in && f.decided_in !== stage
+                    ? ` (decided in ${STAGE_WORD[f.decided_in] ?? f.decided_in})`
+                    : f.carried && (f.sent ? SENT_NOTE : " (kept from the last time)")}
                 </span>
                 <Button size="sm" variant="ghost" disabled={busy} onClick={() => undo(f)} aria-label={`Undo ${f.id}`}>
                   <Undo2 /> Undo
@@ -672,8 +709,8 @@ function FlagList({ req, run, busy, locked = false }: { req: ChangeRequest; run:
                     <span className="min-w-0 flex-1">
                       <strong>Agent suggests:</strong> {f.suggestion}
                     </span>
-                    <Button size="sm" disabled={busy} onClick={() => change(f, f.suggestion!)}>
-                      {queues ? "Use this suggestion" : "Ask the agent to do this"}
+                    <Button size="sm" disabled={busy} onClick={() => (queues ? useOne(f) : change(f, f.suggestion!))}>
+                      {queues ? (fixes && f.fix ? "Make this change now" : "Use this suggestion") : "Ask the agent to do this"}
                     </Button>
                   </div>
                 )}

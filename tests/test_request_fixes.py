@@ -8,6 +8,7 @@ import pytest
 
 from prism.core import change_requests as cr
 from prism.core import request_delivery, request_fixes
+from tests.request_helpers import accept_build
 
 D = "finance_accounting"
 TICKED = ["key", "load", "sensitive", "scope", "rules"]  # every check list item id (D153)
@@ -22,7 +23,7 @@ def _to_verify(settings):
         req = cr.resolve_flag(settings, D, req["id"], f["id"], "ok", "owner")
     cr.accept(settings, D, req["id"], "owner")  # spec -> plan
     cr.accept(settings, D, req["id"], "owner")  # plan -> build
-    return cr.accept(settings, D, req["id"], "owner")  # build -> verify
+    return accept_build(settings, D, req["id"], "owner")  # build -> verify
 
 
 def _set_result(settings, req_id, line_id, **result):

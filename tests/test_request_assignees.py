@@ -6,6 +6,7 @@ from fastapi.testclient import TestClient
 from prism.api.app import create_app
 from prism.core import change_requests as cr
 from prism.core import llm, people
+from tests.request_helpers import accept_build
 
 D = "finance_accounting"
 TEXT = "I need the settled amount per merchant per day for the reconciliation team"
@@ -94,7 +95,7 @@ def _to_review(settings, reviewer):
     req = _clear_spec_flags(settings, cr.accept(settings, D, req["id"], STEWARD), STEWARD)
     cr.accept(settings, D, req["id"], STEWARD)  # spec -> plan
     cr.accept(settings, D, req["id"], ENGINEER)  # plan -> build
-    req = cr.accept(settings, D, req["id"], ENGINEER)  # build -> verify
+    req = accept_build(settings, D, req["id"], ENGINEER)  # build -> verify
     for line in req["verify"]["results"]:
         if line["status"] != "passed":
             req = cr.confirm_check(settings, D, req["id"], line["id"], "passed", "looked at it", ENGINEER)
@@ -104,7 +105,7 @@ def _to_review(settings, reviewer):
 def test_send_to_review_names_the_reviewer_and_a_second_round_goes_back_to_them(settings):
     req = _to_review(settings, STEWARD)
     assert req["stage"] == "review" and req["waiting_for"] == STEWARD
-    flag = next(f for f in req["flags"] if f["stage"] == "review" and not f.get("resolved_by"))
+    flag = next(f for f in req["flags"] if f["stage"] == "review")
     with pytest.raises(cr.RequestError, match="with Data steward"):
         cr.resolve_flag(settings, D, req["id"], flag["id"], "fine", ADMIN)
     with pytest.raises(cr.RequestError, match="with Data steward"):
@@ -177,7 +178,7 @@ def test_accepting_the_spec_hands_the_build_to_the_engineer(settings):
         cr.accept(settings, D, req["id"], STEWARD)
     assigned = sum(e["event"] in ("assigned", "reassigned") for e in req["timeline"])
     cr.accept(settings, D, req["id"], ENGINEER)  # plan -> build
-    req = cr.accept(settings, D, req["id"], ENGINEER)  # build -> verify
+    req = accept_build(settings, D, req["id"], ENGINEER)  # build -> verify
     assert req["stage"] == "verify" and req["waiting_for"] == ENGINEER
     assert sum(e["event"] in ("assigned", "reassigned") for e in req["timeline"]) == assigned  # no noise per step
     line = next(r for r in req["verify"]["results"] if r["status"] != "passed")
@@ -204,7 +205,7 @@ def test_a_fix_that_changes_the_spec_goes_back_to_the_steward_then_to_the_engine
     req = _to_spec(settings)
     cr.accept(settings, D, req["id"], STEWARD)  # spec -> plan
     cr.accept(settings, D, req["id"], ENGINEER)  # plan -> build
-    req = cr.accept(settings, D, req["id"], ENGINEER)  # build -> verify
+    req = accept_build(settings, D, req["id"], ENGINEER)  # build -> verify
     with pytest.raises(cr.RequestError, match="The note is empty"):
         cr.reopen_spec(settings, D, req["id"], " ", ENGINEER)
     req = cr.reopen_spec(settings, D, req["id"], "Refunds can be zero, so the agreed rule needs a change.", ENGINEER)
@@ -272,7 +273,7 @@ def test_a_steward_who_corrected_the_intent_can_still_review(settings):
     req = _clear_spec_flags(settings, cr.accept(settings, D, req["id"], STEWARD), STEWARD)
     cr.accept(settings, D, req["id"], STEWARD)  # spec -> plan, the engineer named
     cr.accept(settings, D, req["id"], ENGINEER)
-    req = _clear_verify(settings, cr.accept(settings, D, req["id"], ENGINEER), ENGINEER)
+    req = _clear_verify(settings, accept_build(settings, D, req["id"], ENGINEER), ENGINEER)
     choices = [p["name"] for p in cr.get_request(settings, D, req["id"])["assign"]["next"]["choices"]]
     assert STEWARD in choices and ENGINEER not in choices  # shaping the need is not building it
     req = cr.accept(settings, D, req["id"], ENGINEER, assignee=STEWARD)
@@ -284,7 +285,7 @@ def test_whoever_accepted_the_build_cannot_review_it(settings):
     req = _to_spec(settings)
     req = cr.accept(settings, D, req["id"], STEWARD, assignee=ADMIN)  # the admin builds this one
     cr.accept(settings, D, req["id"], ADMIN)  # plan -> build
-    req = _clear_verify(settings, cr.accept(settings, D, req["id"], ADMIN), ADMIN)
+    req = _clear_verify(settings, accept_build(settings, D, req["id"], ADMIN), ADMIN)
     choices = [p["name"] for p in cr.get_request(settings, D, req["id"])["assign"]["next"]["choices"]]
     assert ADMIN not in choices and STEWARD in choices
     with pytest.raises(cr.RequestError, match="built this request"):
@@ -324,7 +325,7 @@ def test_review_sends_an_old_request_back_to_the_engineer_not_the_reviewer(setti
     req = _to_spec(settings)
     cr.accept(settings, D, req["id"], STEWARD)
     cr.accept(settings, D, req["id"], ENGINEER)
-    req = _clear_verify(settings, cr.accept(settings, D, req["id"], ENGINEER), ENGINEER)
+    req = _clear_verify(settings, accept_build(settings, D, req["id"], ENGINEER), ENGINEER)
     req = cr.accept(settings, D, req["id"], ENGINEER, assignee=STEWARD)  # verify -> review
     _drop_engineer(settings, req["id"])
     req = cr.send_back(settings, D, req["id"], "Please drop pan_token.", STEWARD)

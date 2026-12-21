@@ -23,6 +23,8 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
+import yaml
+
 from prism.core import (activity, ai_log, ai_review, catalog, domain_publish, llm as llm_mod, modelling, people,
                         request_agent, request_delivery, request_fixes, work_items)
 from prism.core.config import Settings
@@ -325,15 +327,26 @@ def _flag_key(f: dict[str, Any]) -> str:
     return f["kind"] if f["kind"] not in ("agent_concern", "review_finding") else f"{f['kind']}:{f['text']}"
 
 
-def _set_flags(req: dict[str, Any], stage: str, flags: list[dict[str, Any]]) -> None:
+def _set_flags(req: dict[str, Any], stage: str, flags: list[dict[str, Any]], carry_from: tuple[str, ...] = ()
+               ) -> None:
     """Replace one stage's flags. A flag about the same point that a person already cleared stays cleared
-    (marked carried); numbers continue after every flag the request has had, earlier review rounds included."""
+    (marked carried); numbers continue after every flag the request has had, earlier review rounds included.
+    carry_from: stages whose decisions also carry, so Review shows what the engineer decided in Build (D168)."""
     # A decision carries to the same flag on a redraft. After a rebuild, a change a person asked for does not: the
     # new build must show it was made, so the finding is open again if it comes back. A spec or plan flag raised by
     # a rule on the inputs comes back after any redraft, so there the change sent is carried as sent.
     sent = stage in REDRAFT_STAGES
+    rounds = req.get("review_rounds") or []
+    # A point someone asked to change, at any stage or in the last review round, opens again here: an older
+    # decision on it (say, "Kept as it is" in Build) must not hide that the change is still to be shown (D168).
+    asked = set() if sent else {_flag_key(f) for f in req.get("flags", []) + (rounds[-1].get("flags") or [] if rounds
+                                                                              else []) if f.get("change")}
     old = {_flag_key(f): f for f in _stage_flags(req, stage)
-           if f.get("resolved_by") and (sent or not f.get("change"))}
+           if f.get("resolved_by") and (sent or (not f.get("change") and _flag_key(f) not in asked))}
+    for other in carry_from:
+        for f in _stage_flags(req, other):
+            if f.get("resolved_by") and not f.get("change") and _flag_key(f) not in old and _flag_key(f) not in asked:
+                old[_flag_key(f)] = {**f, "decided_in": other}
     others = [f for f in req.get("flags", []) if f.get("stage", "spec") != stage]
     used = others + [f for r in req.get("review_rounds") or [] for f in r.get("flags") or []]
     start = max((int(f["id"][1:]) for f in used), default=0)
@@ -346,7 +359,8 @@ def _set_flags(req: dict[str, Any], stage: str, flags: list[dict[str, Any]]) -> 
         fresh.append({**f, "stage": stage, "id": f"F{i}", "resolved_by": kept and kept["resolved_by"],
                       "resolution": resolution, "resolved_time": kept and kept["resolved_time"],
                       "carried": bool(kept), **({"sent": True} if kept and (kept.get("change") or kept.get("sent"))
-                                                else {})})
+                                                else {}),
+                      **({"decided_in": kept["decided_in"]} if kept and kept.get("decided_in") else {})})
     req["flags"] = others + fresh
 
 
@@ -366,8 +380,59 @@ def _plan_turn(settings: Settings, req: dict[str, Any], llm: llm_mod.LLMSettings
                 out["drafter"], out["notice"])
 
 
-def _build_turn(settings: Settings, req: dict[str, Any], llm: llm_mod.LLMSettings | None, note: str | None = None
-                ) -> None:
+FINDING_KEYS = ("rule", "rules", "model", "suggestion", "key", "asked_before", "asked_result", "fix")
+
+
+def _finding_flags(found: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [{"kind": "review_finding", "severity": f["severity"], "text": f["text"],
+             **{k: f[k] for k in FINDING_KEYS if f.get(k)}} for f in found]
+
+
+def _decided_points(req: dict[str, Any]) -> list[str]:
+    """What people already decided on the agent's findings, so a later look does not raise it again (D168)."""
+    flags = req.get("flags", []) + [f for r in req.get("review_rounds") or [] for f in r.get("flags") or []]
+    return list(dict.fromkeys(f"{f['text']} (decided: {f.get('resolution') or ''})" for f in flags
+                              if f.get("kind") == "review_finding" and f.get("resolved_by") and not f.get("change")))
+
+
+def _agent_review(settings: Settings, req: dict[str, Any], llm: llm_mod.LLMSettings | None) -> dict[str, Any]:
+    """The agent's review of the model draft (D168). The first one reads the whole model; every later one reads only
+    what changed since the last one, and never raises a point people already decided."""
+    with _ai_scope(req, "review"):
+        review = request_delivery.review_findings(settings, _llm(settings, llm), req, req.get("review_base"),
+                                                  _decided_points(req))
+    if review.get("yaml"):
+        req["review_base"] = review["yaml"]
+    return review
+
+
+def _build_review(settings: Settings, req: dict[str, Any], llm: llm_mod.LLMSettings | None) -> int:
+    """Review the build in Build, so the engineer sees every point once, before Verify and Review (D168). Returns
+    how many points wait for a decision."""
+    review = _agent_review(settings, req, llm)
+    req["build_review"] = {k: review.get(k) for k in ("drafter", "summary", "findings", "model", "notice",
+                                                      "changed_only", "yaml")}
+    _set_flags(req, "build", _finding_flags([f for f in review["findings"] if f["severity"] in ("high", "medium")]))
+    return sum(1 for f in _stage_flags(req, "build") if not f.get("resolved_by"))
+
+
+def _apply_fixes(settings: Settings, req: dict[str, Any], model: str, flags: list[dict[str, Any]], who: str
+                 ) -> list[tuple[bool, str]]:
+    """Setting changes PRISM makes itself, with no agent (D168): a check that stops the run, the key checks.
+    Returns (made, what was said) for each flag; a change PRISM could not make is said as such."""
+    done = []
+    for f in flags:
+        try:
+            done.append((True, request_delivery.apply_fix(settings, req["domain"], model, f["fix"])))
+            _event(req, who, "person", "fix_applied", f"{f['id']}: {done[-1][1]}")
+        except (ValueError, catalog.NotFound) as exc:
+            done.append((False, f"PRISM could not make this change: {exc}"))
+            _event(req, who, "person", "fix_failed", f"{f['id']}: {exc}")
+    return done
+
+
+def _build_turn(settings: Settings, req: dict[str, Any], llm: llm_mod.LLMSettings | None, note: str | None = None,
+                fixes: list[dict[str, Any]] | None = None, who: str = "agent") -> None:
     _with_current(settings, req)
     said = _accepted_intent_edit(settings, req) + _catalog_turn(settings, req)
     if not req.get("model") and req.get("built_model") and req["built_model"] != req.get("model_name") \
@@ -377,8 +442,20 @@ def _build_turn(settings: Settings, req: dict[str, Any], llm: llm_mod.LLMSetting
     checks = _plan_checks(settings, req)
     with _ai_scope(req):
         build = request_delivery.build_model(settings, _llm(settings, llm), req, note, checks)
+        missed = [c["change"] for c in build.get("changes") or [] if c.get("done") == "no"]
+        if build["ok"] and note and missed and build.get("drafter") == "ai":
+            # The agent checks its own work once: a change it did not make gets one more try, then it says so (D168).
+            again = request_delivery.build_model(settings, _llm(settings, llm), req, f"{note} These asked changes are "
+                                                 f"still not in the model: {' '.join(missed)}", checks)
+            if again["ok"]:
+                build = {**again, "retried": missed}
+            else:  # the second try did not build: keep the first one, which build_model had already replaced
+                modelling.save_model(settings, req["domain"], yaml.safe_load(build["yaml"]))
     if not req.get("model"):
         req["built_model"] = build["model"]
+    made = _apply_fixes(settings, req, build["model"], fixes or [], who) if build["ok"] and fixes else []
+    if made:
+        build["yaml"] = modelling.dump_model(modelling.load_model(settings, req["domain"], build["model"])[0])
     if build["ok"]:
         _examples_into_build(settings, req, build, checks, None, llm)
     _attach_report(settings, req, build, checks)
@@ -395,6 +472,14 @@ def _build_turn(settings: Settings, req: dict[str, Any], llm: llm_mod.LLMSetting
                 "Mark the build ready to verify it.")
         if report.get("sample_inputs"):
             text += " " + request_delivery.sample_note(report["sample_inputs"])
+        if any(ok for ok, _ in made):
+            text += " PRISM made these changes itself: " + " ".join(said for ok, said in made if ok)
+        if not all(ok for ok, _ in made):
+            text += " " + " ".join(said for ok, said in made if not ok)
+        points = _build_review(settings, req, llm)
+        text += (f" I also checked it against the team's rules: {points} point{'' if points == 1 else 's'} for you "
+                 "to decide here, before Verify." if points else " I also checked it against the team's rules: "
+                 "nothing to decide.")
     else:
         text = f"The build needs attention: {build['error']}"
     if said:
@@ -464,15 +549,16 @@ def _names(text: str) -> set[str]:
 
 
 def _later_round(findings: list[dict[str, Any]], last_flags: list[dict[str, Any]],
-                 changes: list[dict[str, Any]]) -> list[dict[str, Any]]:
+                 changes: list[dict[str, Any]], in_build: set[str] | None = None) -> list[dict[str, Any]]:
     """A later review round looks at what the last round asked for. A finding about a change asked last time says
     so, with what the build did with it (Made, Not made and why). Checks the agent added in this build are one
-    point, not one flag each: they only warn, and the reviewer decides them together."""
+    point, not one flag each: they only warn, and the reviewer decides them together. A check the engineer already
+    decided in Build (in_build keys) stays its own flag, so that decision carries (D168)."""
     asked = [(f["id"], _names(f["change"])) for f in last_flags if f.get("change")]
     seen = {f.get("key") for f in last_flags if f.get("key")}
     out, added = [], []
     for f in findings:
-        if f.get("agent_rule") and f.get("key") not in seen:
+        if f.get("agent_rule") and f.get("key") not in seen and f.get("key") not in (in_build or set()):
             added.append(f)
             continue
         names = _names(f"{f.get('text', '')} {f.get('suggestion') or ''}")
@@ -494,24 +580,37 @@ def _later_round(findings: list[dict[str, Any]], last_flags: list[dict[str, Any]
                     "text": f"In this build the agent added {n} new check{'' if n == 1 else 's'} that only "
                             f"warn{'s' if n == 1 else ''}: {said}. {'It is' if n == 1 else 'They are'} not in your "
                             "request. Keep them as warnings, or ask to make them stop the run.",
-                    "suggestion": f"Make these checks stop the run: {', '.join(names)}."})
+                    "suggestion": f"Make these checks stop the run: {', '.join(names)}.",
+                    "fix": {"kind": "rule_stops_run", "rules": names}})
     return out
 
 
 def _review_turn(settings: Settings, req: dict[str, Any], llm: llm_mod.LLMSettings | None) -> None:
     _with_current(settings, req)
-    with _ai_scope(req):
-        review = request_delivery.review_findings(settings, _llm(settings, llm), req)
+    try:
+        model = (req.get("build") or {}).get("model") or req.get("model") or req.get("model_name")
+        yaml_now = modelling.dump_model(modelling.load_model(settings, req["domain"], model)[0])
+    except (catalog.NotFound, ValueError):
+        yaml_now = None
+    built = req.get("build_review") or {}
+    if built and yaml_now and yaml_now == built.get("yaml"):
+        # Build already reviewed this model: no new AI look (D168). The rule findings are made again, so a setting
+        # PRISM changed since (a check that now stops the run) is not shown as still open.
+        with _ai_scope(req, "review"):
+            rules = request_delivery.review_findings(settings, _llm(settings, llm), req, yaml_now)
+        review = {**built, "notice": None,
+                  "findings": rules["findings"] + [f for f in built.get("findings") or [] if f.get("by") == "agent"]}
+    else:
+        review = _agent_review(settings, req, llm)
     req["review"] = {k: review[k] for k in ("drafter", "summary", "findings", "model")}
     rounds = req.get("review_rounds") or []
     before = {_flag_key(f) for f in (rounds[-1].get("flags") or [])} if rounds else set()
     found = [f for f in review["findings"] if f["severity"] in ("high", "medium")]
     if rounds:
-        found = _later_round(found, rounds[-1].get("flags") or [], (req.get("build") or {}).get("changes") or [])
-    _set_flags(req, "review", [{"kind": "review_finding", "severity": f["severity"], "text": f["text"],
-                                **{k: f[k] for k in ("rule", "rules", "model", "suggestion", "key", "asked_before",
-                                                     "asked_result") if f.get(k)}}
-                               for f in found])
+        in_build = {f.get("key") for f in _stage_flags(req, "build") if f.get("resolved_by") and f.get("key")}
+        found = _later_round(found, rounds[-1].get("flags") or [], (req.get("build") or {}).get("changes") or [],
+                             in_build)
+    _set_flags(req, "review", _finding_flags(found), carry_from=("build",))
     if rounds:  # a later round: mark what was not raised last time
         for f in _stage_flags(req, "review"):
             f["new"] = _flag_key(f) not in before
@@ -1046,6 +1145,11 @@ def _accept_block(req: dict[str, Any], settings: Settings | None = None) -> str 
     if stage == "build" and not build.get("ok") and build["model"] not in (modelling.model_names(settings, req["domain"]) if settings else []):
         why = str(build.get("error") or "it does not build").rstrip(".")
         return f"The build made no model ({why}). Press Rebuild with a note and say what to change."
+    if stage == "review":
+        failed = [r["id"] for r in (req.get("verify") or {}).get("results") or [] if r["status"] == "failed"]
+        if failed:
+            return (f"After the last change, lines fail: {', '.join(failed)}. Send it back to Build with what to "
+                    "fix.")
     if stage == "verify":
         results = (req.get("verify") or {}).get("results") or []
         if not (req.get("verify") or {}).get("ok"):
@@ -1579,7 +1683,12 @@ def send_back(settings: Settings, domain: str, req_id: str, note: str, actor: st
             raise RequestError(why)
         stage = req["stage"]
         queued = [f for f in _stage_flags(req, stage) if f.get("change")]
-        changes = " ".join(f"{f['id']} ({f['text']}): {f['change']}." for f in queued)
+        direct = [f for f in queued if f.get("fix") and f["change"] == f.get("suggestion")]
+        changes = " ".join(f"{f['id']} ({f['text']}): {f['change']}." for f in queued if f not in direct)
+        if direct and not changes and not (note or "").strip() and stage in FIX_STAGES:
+            _use(settings, req, direct, who)  # only setting changes: PRISM makes them, nothing is rebuilt (D168)
+            _save(settings, req)
+            return get_request(settings, domain, req_id)
         if stage == "review":  # this review round ends; the next Review starts round n+1 and says why
             own = (note or "").strip()
             req.setdefault("review_rounds", []).append({
@@ -1618,7 +1727,7 @@ def send_back(settings: Settings, domain: str, req_id: str, note: str, actor: st
             if stage == "review" and not _assignee(req, "build"):
                 _engineer_back(settings, req, who)
             _carry_confirmations(settings, req)
-            _build_turn(settings, req, llm, note)
+            _build_turn(settings, req, llm, note, fixes=direct, who=who)
         _save(settings, req)
     return get_request(settings, domain, req_id)
 
@@ -1633,6 +1742,82 @@ def _engineer_back(settings: Settings, req: dict[str, Any], reviewer: str) -> No
         if name in names:
             _hand_over(req, "build", name, reviewer)
             return
+
+
+# Stages where "Use this suggestion" on a setting change is made by PRISM at once (D168).
+FIX_STAGES = ("build", "verify", "review")
+
+
+def _model_of(req: dict[str, Any]) -> str:
+    return (req.get("build") or {}).get("model") or req.get("model") or req.get("model_name")
+
+
+def _use(settings: Settings, req: dict[str, Any], flags: list[dict[str, Any]], who: str) -> None:
+    """Use the agent's suggestion on each flag (D168). A setting change PRISM can make itself is made now, with no
+    agent and no rebuild; every other suggestion is queued as a change, to go to Build in one rebuild."""
+    direct = [f for f in flags if f.get("fix") and req["stage"] in FIX_STAGES]
+    for f in flags:
+        if f in direct:
+            continue
+        f.update(resolved_by=who, resolution=f"Change: {f['suggestion']}", resolved_time=_now(), change=f["suggestion"])
+        _event(req, who, "person", "change_queued", f"{f['id']}: {f['suggestion']}")
+    if not direct:
+        return
+    model = _model_of(req)
+    done = _apply_fixes(settings, req, model, direct, who)
+    for f, (ok, said) in zip(direct, done, strict=True):
+        f.pop("change", None)
+        if ok:
+            f.pop("fix_error", None)
+            f.update(resolved_by=who, resolution=f"Done by PRISM: {said}", resolved_time=_now())
+        else:  # stays open; using the suggestion again queues it for Build like any other change
+            f.pop("fix", None)
+            f.update(resolved_by=None, resolution=None, resolved_time=None, fix_error=said)
+    if not any(ok for ok, _ in done):
+        return
+    _with_current(settings, req)
+    if req.get("build"):
+        spec = modelling.load_model(settings, req["domain"], model)[0]
+        req["build"] = {**req["build"], "yaml": modelling.dump_model(spec)}
+        _attach_report(settings, req, req["build"], _plan_checks(settings, req))
+        _write_file(settings, req, "build", request_delivery.build_markdown(settings, req, req["build"]), "agent",
+                    "agent", f"PRISM made the setting changes {who} picked")
+    if req.get("review_base") and req.get("build"):
+        old = req["review_base"]
+        req["review_base"] = req["build"]["yaml"]  # a setting change is not a new point to review
+        if (req.get("build_review") or {}).get("yaml") == old:
+            req["build_review"]["yaml"] = req["review_base"]
+    if req["stage"] in ("verify", "review"):
+        _verify_turn(settings, req)  # the checks run again on the changed model
+
+
+def use_suggestion(settings: Settings, domain: str, req_id: str, flag_id: str | None = None,
+                   actor: str | None = None) -> dict[str, Any]:
+    """Use the agent's suggestion on one flag, or on every open flag of the stage when flag_id is None (Use all
+    suggestions, D168)."""
+    who = _actor(actor)
+    with _lock:
+        req = _load(settings, domain, req_id)
+        _reviewer_only(req, who)
+        if flag_id is None:
+            flags = [f for f in _stage_flags(req, req["stage"]) if f.get("suggestion") and not f.get("resolved_by")]
+            if not flags:
+                raise RequestError("No open flag here has a suggestion to use.")
+        else:
+            flag = next((f for f in req["flags"] if f["id"] == flag_id), None)
+            if flag is None:
+                raise catalog.NotFound(f"flag {flag_id} not found")
+            _need_stage(req, flag.get("stage", "spec"))
+            if not flag.get("suggestion"):
+                raise RequestError(f"{flag_id} has no suggestion to use. Write what to change instead.")
+            if flag.get("resolved_by"):
+                raise RequestError(f"{flag_id} is already decided. Press Undo first to change the decision.")
+            flags = [flag]
+        if req["stage"] not in REDRAFT_STAGES + ("build", "verify", "review"):
+            raise RequestError("Suggestions are used from Spec to Review; at this stage send it back with a note.")
+        _use(settings, req, flags, who)
+        _save(settings, req)
+    return get_request(settings, domain, req_id)
 
 
 def reopen_spec(settings: Settings, domain: str, req_id: str, note: str, actor: str | None = None, *,
@@ -1758,8 +1943,12 @@ def _override_reason(flag: dict[str, Any], text: str) -> str:
 
 def overrides(req: dict[str, Any]) -> list[dict[str, Any]]:
     """High findings a person chose to go past, with their reason, for the approver and the evidence."""
+    flags = [f for f in req.get("flags", []) if (f.get("resolution") or "").startswith("Override: ")]
+    review = {_flag_key(f) for f in flags if f.get("stage") == "review"}
+    # A Build decision carried to Review is one override, named once by its Review flag (D168).
+    flags = [f for f in flags if f.get("stage") == "review" or _flag_key(f) not in review]
     return [{"id": f["id"], "text": f["text"], "by": f["resolved_by"], "reason": f["resolution"][len("Override: "):]}
-            for f in req.get("flags", []) if (f.get("resolution") or "").startswith("Override: ")]
+            for f in flags]
 
 
 def build_new_model(settings: Settings, domain: str, req_id: str, actor: str | None = None, *,

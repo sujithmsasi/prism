@@ -482,15 +482,65 @@ describe("RequestPage", () => {
     };
     const fetchMock = mockFetch({
       "GET /api/domains/fin/requests/REQ-1": later("review", { flags: [flag] }),
-      "POST /api/domains/fin/requests/REQ-1/flags/F12/resolve": later("review", { flags: [{ ...flag, resolved_by: "engineer", resolution: "Change", change: flag.suggestion }] }),
+      "POST /api/domains/fin/requests/REQ-1/flags/F12/use": later("review", { flags: [{ ...flag, resolved_by: "engineer", resolution: "Change", change: flag.suggestion }] }),
     });
     wrap(<RequestPage domain="fin" id="REQ-1" />);
     const box = await screen.findByLabelText("Suggestion for F12");
     expect(box.textContent).toContain("Agent suggests: Keep the latest adyen_payment_report row per psp_reference.");
     fireEvent.click(screen.getByRole("button", { name: "Use this suggestion" }));
-    await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u).includes("/flags/F12/resolve"))).toBe(true));
-    const resolve = fetchMock.mock.calls.find(([u]) => String(u).includes("/flags/F12/resolve"));
-    expect(JSON.parse(String(resolve?.[1]?.body))).toEqual({ text: flag.suggestion, change: true });
+    await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u).includes("/flags/F12/use"))).toBe(true));
+    const use = fetchMock.mock.calls.find(([u]) => String(u).includes("/flags/F12/use"));
+    expect(use?.[1]?.method).toBe("POST");
+  });
+
+  it("in Build, shows the agent's one review with Use all suggestions and a setting change made at once (D168)", async () => {
+    const rule = {
+      id: "F1", kind: "review_finding", stage: "build" as const, severity: "medium" as const,
+      text: "The check settled_not_null only warns.", suggestion: "Make settled_not_null stop the run.",
+      fix: { kind: "rule_stops_run", rule: "settled_not_null" }, resolved_by: null, resolution: null, resolved_time: null,
+    };
+    const dedupe = {
+      id: "F2", kind: "review_finding", stage: "build" as const, severity: "medium" as const,
+      text: "Nothing removes repeated rows.", suggestion: "Keep the latest row per psp_reference.",
+      resolved_by: null, resolution: null, resolved_time: null,
+    };
+    const built = later("build", { flags: [rule, dedupe], can_accept: false, accept_block: null });
+    const fetchMock = mockFetch({
+      "GET /api/domains/fin/requests/REQ-1": built,
+      "POST /api/domains/fin/requests/REQ-1/flags/use-all": built,
+      "POST /api/domains/fin/requests/REQ-1/flags/F1/use": built,
+    });
+    wrap(<RequestPage domain="fin" id="REQ-1" />);
+    expect(await screen.findByText("The agent's review of the build")).toBeTruthy();
+    expect(screen.getByText(/Review shows your decisions and does not ask them again/)).toBeTruthy();
+    expect(screen.getByText(/PRISM makes it at once/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Make this change now" }));
+    await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u).includes("/flags/F1/use"))).toBe(true));
+    fireEvent.click(screen.getByRole("button", { name: "Use all suggestions" }));
+    await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u).includes("/flags/use-all"))).toBe(true));
+  });
+
+  it("says when PRISM could not make a setting change (D168)", async () => {
+    const flag = {
+      id: "F7", kind: "review_finding", stage: "build" as const, severity: "medium" as const, text: "The check gone_rule only warns.",
+      suggestion: "Make gone_rule stop the run.", fix_error: "PRISM could not make this change: the check gone_rule is not in model card_daily",
+      resolved_by: null, resolution: null, resolved_time: null,
+    };
+    mockFetch({ "GET /api/domains/fin/requests/REQ-1": later("build", { flags: [flag] }) });
+    wrap(<RequestPage domain="fin" id="REQ-1" />);
+    expect((await screen.findByLabelText("F7 not made")).textContent).toContain("Use the suggestion again to send it to Build.");
+    expect(screen.getByRole("button", { name: "Use this suggestion" })).toBeTruthy();
+  });
+
+  it("in Review, a point decided in Build says so and is not asked again (D168)", async () => {
+    const kept = {
+      id: "F4", kind: "review_finding", stage: "review" as const, severity: "medium" as const, text: "A warn-only check.",
+      resolved_by: "engineer", resolution: "Kept it as a warning", resolved_time: "x", carried: true, decided_in: "build" as const,
+    };
+    mockFetch({ "GET /api/domains/fin/requests/REQ-1": later("review", { flags: [kept] }) });
+    wrap(<RequestPage domain="fin" id="REQ-1" />);
+    expect(await screen.findByText(/\(decided in Build\)/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Use all suggestions" })).toBeNull();
   });
 
   it("in Build, says what the agent did with each change it was sent, and marks flags sent to Build", async () => {

@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 from prism.api.app import create_app
 from prism.core import change_requests as cr
 from prism.core import llm, request_agent, request_delivery, settings_store, work_items
+from tests.request_helpers import accept_build
 
 D = "finance_accounting"
 TEXT = "I need the settled amount per merchant per day for the reconciliation team"
@@ -336,7 +337,7 @@ def test_build_verify_review_live(settings):
     assert model == req["model_name"] and "A new model" in req["current"]["build"]
     from prism.core import modelling
     assert modelling.load_model(settings, D, model)[1] == "draft"
-    req = cr.accept(settings, D, rid, "owner")  # build ready: verify runs
+    req = accept_build(settings, D, rid, "owner")  # build ready: verify runs
     assert req["stage"] == "verify"
     results = {r["id"]: r for r in req["verify"]["results"]}
     assert results["A1"]["status"] == "passed" and results["A9"]["status"] == "passed"
@@ -351,7 +352,9 @@ def test_build_verify_review_live(settings):
     assert req["stage"] == "review" and "## Evidence" in req["current"]["review"]
     review_flags = [f for f in req["flags"] if f["stage"] == "review"]
     assert any("personal or card details" in f["text"] for f in review_flags)
-    assert review_flags[0]["id"] == f"F{len([f for f in req['flags'] if f['stage'] == 'spec']) + 1}"
+    assert review_flags[0]["id"] == f"F{len([f for f in req['flags'] if f['stage'] != 'review']) + 1}"
+    # The agent reviewed the build in Build; the engineer's decisions there come to Review already made (D168).
+    assert all(f["resolved_by"] == "owner" and f["decided_in"] == "build" for f in review_flags)
     for f in review_flags:
         req = cr.resolve_flag(settings, D, rid, f["id"], "Token only, allowed", "steward")
     with pytest.raises(cr.RequestError, match="another person approves"):
@@ -388,7 +391,7 @@ def test_failing_check_blocks_and_send_back_rebuilds(settings, monkeypatch):
         "| A1 |", "| A8 | never happens | sql | `SELECT * FROM output` |\n| A1 |")
     cr.edit_file(settings, D, rid, "plan", plan, "owner")
     cr.accept(settings, D, rid, "owner")
-    req = cr.accept(settings, D, rid, "owner")
+    req = accept_build(settings, D, rid, "owner")
     assert req["verify"]["sample_inputs"] == []
     a8 = next(r for r in req["verify"]["results"] if r["id"] == "A8")
     assert a8["status"] == "failed" and a8["failed_rows"] > 0 and "Lines fail: A8" in req["accept_block"]
@@ -411,7 +414,7 @@ def test_a_check_that_fails_on_sample_rows_waits_for_data(settings):
     assert sorted(report["sample_inputs"]) == ["onetimetransaction", "paninfo"]  # read directly and through ct
     assert f"**Sample rows only.** {names} have no loaded rows" in req["current"]["build"]
     assert f"Load {names}" in req["messages"][-1]["text"]
-    req = cr.accept(settings, D, rid, "owner")
+    req = accept_build(settings, D, rid, "owner")
     v = req["verify"]
     assert v["sample_inputs"] == report["sample_inputs"]
     a8 = next(r for r in v["results"] if r["id"] == "A8")
@@ -466,6 +469,8 @@ def test_new_stage_api(client):
     rep = client.post(f"{base}/{rid}/report").json()
     assert rep["stage"] == "build" and rep["build"]["report"]["tests"]
     assert any(e["event"] == "report" for e in rep["timeline"])
+    for f in [f for f in rep["flags"] if f["stage"] == "build" and not f["resolved_by"]]:
+        client.post(f"{base}/{rid}/flags/{f['id']}/resolve", json={"text": "Checked with the data owner, it is safe"})
     req = client.post(f"{base}/{rid}/accept").json()  # build -> verify
     assert client.post(f"{base}/{rid}/report").status_code == 409
     assert req["stage"] == "verify"
@@ -586,7 +591,7 @@ def _to_verify_on_card_transaction(settings):
         req = cr.resolve_flag(settings, D, req["id"], f["id"], "ok", "owner")
     cr.accept(settings, D, req["id"], "owner")  # spec -> plan
     cr.accept(settings, D, req["id"], "owner")  # plan -> build
-    return cr.accept(settings, D, req["id"], "owner")  # build -> verify
+    return accept_build(settings, D, req["id"], "owner")  # build -> verify
 
 
 def test_agent_writes_example_tests_for_waiting_lines_and_they_observe_them(settings, monkeypatch):
@@ -701,8 +706,10 @@ def test_review_changes_are_queued_and_sent_to_build_in_one_rebuild(settings):
     assert f"{a['id']} (" in note and "drop pan_token" in note
     spec, _ = modelling.load_model(settings, D, "card_transaction")
     assert "refund_is_negative" in [e.name for e in spec.tests.examples]
+    # the asked change was not made (no AI here), so that point is open again in Build for the engineer (D168)
+    assert any(f["stage"] == "build" and not f.get("resolved_by") for f in req["flags"])
     # the person's confirmation of a person line is carried; it says so
-    req = cr.accept(settings, D, req["id"], "engineer")
+    req = accept_build(settings, D, req["id"], "engineer")
     carried = [r for r in req["verify"]["results"] if r["how"] == "person"]
     assert carried and all(r["status"] == "passed" and "before the rebuild" in r["message"] for r in carried)
 
@@ -942,6 +949,9 @@ def test_review_findings_name_real_tables_and_carry_a_suggestion(settings, monke
                            "suggestion": f"Keep the latest {inp.alias} row per key."}], "summary": "ok"}
     monkeypatch.setattr(llm, "status", lambda _l: {"available": True, "reason": None})
     monkeypatch.setattr(llm, "complete", lambda *_a, **_k: json.dumps(reply))
+    old = cr._load(settings, D, req["id"])  # a request built before D168 has no review from Build: Review looks in full
+    old.pop("build_review"), old.pop("review_base")
+    cr._save(settings, old)
     for line in req["verify"]["results"]:
         if line["status"] != "passed":
             req = cr.confirm_check(settings, D, req["id"], line["id"], "passed", "looked at the schedule", "engineer")
@@ -955,7 +965,7 @@ def test_review_findings_name_real_tables_and_carry_a_suggestion(settings, monke
 
 def test_the_author_sees_review_as_read_only_and_cannot_decide_its_flags(settings):
     req = _to_review_on_card_transaction(settings)  # written by "originator"
-    flag = next(f for f in req["flags"] if f["stage"] == "review" and not f.get("resolved_by"))
+    flag = next(f for f in req["flags"] if f["stage"] == "review")
     with pytest.raises(cr.RequestError, match="reviewer decides"):
         cr.resolve_flag(settings, D, req["id"], flag["id"], "fine for now, it is masked", "originator")
     with pytest.raises(cr.RequestError, match="reviewer decides"):
@@ -989,7 +999,7 @@ def test_yes_no_and_count_columns_are_not_personal_details():
 def _send_review_back_and_return(settings, req):
     req = cr.send_back(settings, D, req["id"], "", "steward")
     assert req["stage"] == "build"
-    req = cr.accept(settings, D, req["id"], "owner")  # build -> verify
+    req = accept_build(settings, D, req["id"], "owner")  # build -> verify
     for line in req["verify"]["results"]:
         if line["status"] != "passed":
             req = cr.confirm_check(settings, D, req["id"], line["id"], "passed", "looked at the schedule", "engineer")

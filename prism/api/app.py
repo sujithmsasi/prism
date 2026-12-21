@@ -1480,6 +1480,14 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
         return request_call(change_requests.resolve_flag, settings, domain, req_id, flag_id,
                             req.text, actor=actor(), change=req.change)
 
+    @app.post("/api/domains/{domain}/requests/{req_id}/flags/use-all")
+    def request_use_all(domain: str, req_id: str) -> dict[str, Any]:
+        return request_call(change_requests.use_suggestion, settings, domain, req_id, None, actor=actor())
+
+    @app.post("/api/domains/{domain}/requests/{req_id}/flags/{flag_id}/use")
+    def request_use_suggestion(domain: str, req_id: str, flag_id: str) -> dict[str, Any]:
+        return request_call(change_requests.use_suggestion, settings, domain, req_id, flag_id, actor=actor())
+
     @app.post("/api/domains/{domain}/requests/{req_id}/flags/{flag_id}/reopen")
     def request_reopen_flag(domain: str, req_id: str, flag_id: str) -> dict[str, Any]:
         return request_call(change_requests.reopen_flag, settings, domain, req_id, flag_id, actor=actor())
