@@ -395,6 +395,11 @@ export interface ChangeRequest {
   authors?: string[];
   /** Plan, Build or Verify with no engineer named: it waits until someone names one (D167). */
   needs_engineer?: boolean;
+  /** Review is approved and the request waits for the named engineer to make it live (D169). */
+  releasing?: boolean;
+  approved?: { by: string; time: string; version: number } | null;
+  /** Who is named per hand-off; engineer holds Plan, Build and Verify (D165). */
+  assignees?: Record<string, { user: string; by: string; time: string }>;
   /** The signed-in person started or built this request: in Review they wait for another person. */
   viewer_is_author?: boolean;
   /** Someone else accepts this stage (intent and spec: not the starter; review: not an author), so it is locked for the viewer. */
@@ -478,6 +483,8 @@ export const requestsApi = {
   sendBack: (d: string, id: string, text: string) => request<ChangeRequest>(`${one(d, id)}/send-back`, post({ text })),
   /** The engineer asks the steward to change what was agreed: back to Spec with the note (D165). */
   specChange: (d: string, id: string, text: string) => request<ChangeRequest>(`${one(d, id)}/spec-change`, post({ text })),
+  /** Take back a Review approval before the request goes live: back at Review with the approver (D169). */
+  withdrawApproval: (d: string, id: string, text: string) => request<ChangeRequest>(`${one(d, id)}/withdraw-approval`, post({ text })),
   resolveFlag: (d: string, id: string, flag: string, text: string, change = false) =>
     request<ChangeRequest>(`${one(d, id)}/flags/${encodeURIComponent(flag)}/resolve`, post(change ? { text, change } : { text })),
   /** Use the agent's suggestion on one flag: a setting change is made now, any other change is queued (D168). */

@@ -1808,7 +1808,7 @@ function AssigneeBar({ req, run, busy }: { req: ChangeRequest; run: Run; busy: b
   const [editing, setEditing] = useState(false);
   const [picked, setPicked] = useState<string | null>(null);
   if (!current) return null;
-  const does = HAND_OFF_DOES[req.stage] ?? "take it";
+  const does = req.releasing ? "make it live" : (HAND_OFF_DOES[req.stage] ?? "take it");
   const value = picked ?? current.user ?? "";
   return (
     <div aria-label="Who this stage is with" className="flex flex-wrap items-center gap-2 rounded-md border bg-card px-3 py-2 text-sm">
@@ -1863,7 +1863,7 @@ function StageActions({ req, run, busy }: { req: ChangeRequest; run: Run; busy: 
   const picker = next && next.choices.length > 0 && (
     <PersonPicker label={`Who will ${HAND_OFF_DOES[next.stage] ?? "take it"}?`} people={next.choices} value={assignee ?? ""} onChange={setPicked} />
   );
-  if (req.viewer_waits || (req.stage === "review" && req.viewer_is_author)) return null; // the waiting banner says why
+  if (req.viewer_waits || (req.stage === "review" && req.viewer_is_author && !req.releasing)) return null; // the waiting banner says why
   if (req.stage === "capture") {
     return (
       <Callout
@@ -1951,7 +1951,29 @@ function StageActions({ req, run, busy }: { req: ChangeRequest; run: Run; busy: 
       </Callout>
     );
   }
+  if (req.releasing && req.approved) {
+    return (
+      <Card aria-label="Make it live">
+        <CardContent className="flex flex-wrap items-center gap-2 pt-6">
+          {picker}
+          <Button onClick={() => run(() => requestsApi.accept(d, req.id))} disabled={busy || !req.can_accept}>
+            <Check /> Make it live
+          </Button>
+          <NoteAction
+            label="Take back the approval"
+            icon={<Undo2 />}
+            placeholder="What is wrong? The request goes back to Review with the approver"
+            onSubmit={(n) => run(() => requestsApi.withdrawApproval(d, req.id, n))}
+          />
+          <span className="text-xs text-muted-foreground">
+            {req.approved.by} approved it. {req.accept_block ?? `${req.waiting_for ?? "The engineer"} makes it live: this publishes the model in PRISM.`}
+          </span>
+        </CardContent>
+      </Card>
+    );
+  }
   const a = ACTIONS[req.stage]!;
+  const handsBack = req.stage === "review" && !!req.assignees?.engineer?.user;
   const others = req.stage === "review" && req.authors?.length ? ` Approval is by someone other than ${req.authors.join(", ")}.` : "";
   const waiting = req.stage === "verify" ? (req.verify?.results ?? []).filter((r) => r.status !== "passed") : [];
   const queuedFlags = req.flags.filter((f) => (f.stage ?? "spec") === req.stage && f.change);
@@ -1964,7 +1986,7 @@ function StageActions({ req, run, busy }: { req: ChangeRequest; run: Run; busy: 
       <CardContent className="flex flex-wrap items-center gap-2 pt-6">
         {picker}
         <Button onClick={() => run(() => requestsApi.accept(d, req.id, assignee))} disabled={busy || !req.can_accept}>
-          <Check /> {a.accept}
+          <Check /> {handsBack ? "Approve" : a.accept}
         </Button>
         {queued.length > 0 && (
           <Button onClick={() => run(() => requestsApi.sendBack(d, req.id, ""))} disabled={busy}>
@@ -1993,7 +2015,7 @@ function StageActions({ req, run, busy }: { req: ChangeRequest; run: Run; busy: 
           />
         )}
         <span className="text-xs text-muted-foreground">
-          {req.accept_block ?? a.next} PRISM records who accepted it.{others}
+          {req.accept_block ?? (handsBack ? `Next, ${req.assignees!.engineer.user} makes it live.` : a.next)} PRISM records who accepted it.{others}
         </span>
         {WHOSE_STEP[req.stage] && (
           <div className="basis-full text-xs text-muted-foreground" aria-label="Whose step">
@@ -2124,7 +2146,7 @@ export function RequestPage({ domain, id }: { domain: string; id: string }) {
   const preferred = STAGE_FILE[req.stage];
   const shown = tab && files.includes(tab) ? tab : preferred && files.includes(preferred) ? preferred : files[0];
   const editable = (EDITABLE[shown] ?? []).includes(req.stage);
-  const pending = !!req.viewer_waits || (req.stage === "review" && !!req.viewer_is_author);
+  const pending = !!req.viewer_waits || (req.stage === "review" && !!req.viewer_is_author && !req.releasing);
   const spent = Object.entries(req.durations ?? {}) as [RequestStage, number][];
   const story = req.sources.find((s) => s.kind === "jira");
 
@@ -2211,7 +2233,7 @@ export function RequestPage({ domain, id }: { domain: string; id: string }) {
         <RollbackNotes req={req} />
         <AssigneeBar req={req} run={run} busy={busy} />
         {pending &&
-          (req.stage === "review" ? (
+          (req.stage === "review" && !req.releasing ? (
             <div aria-label="Review pending">
               <Callout tone="info" icon={<Lock />} title={req.waiting_for ? `Review pending with ${req.waiting_for}` : "Review pending"}>
                 You started or built this request, so another person reviews and approves it. Review is locked for you.{" "}
@@ -2223,7 +2245,17 @@ export function RequestPage({ domain, id }: { domain: string; id: string }) {
             </div>
           ) : (
             <div aria-label="Waiting for another person">
-              <Callout tone="info" icon={<Lock />} title={req.waiting_for ? `Waiting for ${req.waiting_for}` : `Waiting for another person to accept ${STAGE_FILE[req.stage]}.md`}>
+              <Callout
+                tone="info"
+                icon={<Lock />}
+                title={
+                  req.releasing
+                    ? `Approved. Waiting for ${req.waiting_for ?? "the engineer"} to make it live`
+                    : req.waiting_for
+                      ? `Waiting for ${req.waiting_for}`
+                      : `Waiting for another person to accept ${STAGE_FILE[req.stage]}.md`
+                }
+              >
                 {req.accept_block}
               </Callout>
             </div>

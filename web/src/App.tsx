@@ -24,6 +24,7 @@ import { AiUsePage } from "@/pages/AiUsePage";
 import { LoggingSettingsPage, LogsPage } from "@/pages/LogsPage";
 import { SettingsPage } from "@/pages/SettingsPage";
 import { SensitiveDataSettingsPage } from "@/pages/SensitiveDataSettings";
+import { AccessSettingsPage } from "@/pages/AccessSettings";
 import { SettingsNav } from "@/components/SettingsNav";
 import { SourceSystemPage } from "@/pages/SourceSystemPage";
 import { useDomains, useObject } from "@/queries";
@@ -119,6 +120,8 @@ export function App() {
             <WorkItemsSettingsPage />
           ) : route.section === "sensitive-data" ? (
             <SensitiveDataSettingsPage />
+          ) : route.section === "access" ? (
+            <AccessSettingsPage />
           ) : (
             <SettingsPage />
           )}

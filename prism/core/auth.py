@@ -35,6 +35,12 @@ ROLES = {
     "engineer": "Data engineer: onboard, edit, run and publish specs",
     "steward": "Data steward: review and approve specs",
     "viewer": "Viewer: read-only",
+    # Roles from directory groups (D169); see prism.core.access for what each may do on a request.
+    "governance_lead": "Data governance lead: the Access page and the groups sent to IS",
+    "product_owner": "Product owner: raises requests and accepts their intent",
+    "de_lead": "Data engineering technical lead: accepts and approves ingestion, base and master requests",
+    "ds_lead": "Data science lead: accepts and approves mart requests",
+    "data_scientist": "Data scientist: builds mart models",
 }
 DEFAULT_USERS = [
     {"username": "admin", "name": "Platform admin", "role": "admin"},
@@ -76,10 +82,19 @@ def _raw(settings: Settings) -> dict[str, Any]:
     return {}
 
 
+def _directory_users(settings: Settings) -> list[dict[str, str]] | None:
+    """With the mock directory as the people source (D169), people sign in with their employee id."""
+    from prism.core import access
+
+    if access.source(settings) != "mock":
+        return None
+    return [{"username": u["id"], "name": u["name"], "role": access.main_role(u["roles"])} for u in access.MOCK_USERS]
+
+
 def load_config(settings: Settings) -> AuthConfig:
     raw = _raw(settings)
     users = []
-    for u in raw.get("users") or DEFAULT_USERS:
+    for u in _directory_users(settings) or raw.get("users") or DEFAULT_USERS:
         if not isinstance(u, dict) or not u.get("username"):
             continue
         role = u.get("role") if u.get("role") in ROLES else "viewer"
@@ -154,6 +169,10 @@ def sign_in(settings: Settings, username: str, password: str) -> tuple[dict[str,
     user = find_user(settings, (username or "").strip().lower())
     if user is None or not hmac.compare_digest((password or "").encode(), cfg.password().encode()):
         raise AuthError("Unknown user or wrong password")
+    from prism.core import access
+
+    if access.source(settings) == "mock":
+        access.mark_seen(settings, user["username"])  # these groups work: they show Active on the Access page
     return user, make_token(user["username"], cfg.session_hours)
 
 

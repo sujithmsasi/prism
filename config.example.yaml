@@ -83,7 +83,7 @@ auth:                                    # demo sign-in only (D45); a real deplo
   - {username: steward, name: Data steward, role: steward}
   - {username: viewer, name: Read-only viewer, role: viewer}
 people:                                  # who can be named on a request stage (D152)
-  source: prism                          # prism = the sign-in users above | directory = company directory (not built yet)
+  source: prism                          # prism = the sign-in users above | mock = mock directory, roles locked (D169) | directory = company directory (not built yet); Settings > Access can change it
 logging:                                 # the app log (D89): file + console + the App logs page; secrets are masked
   level: INFO                            # DEBUG | INFO | WARNING | ERROR; Settings > Logging and PRISM_LOG_LEVEL win
   dir: ./logs                            # gitignored; PRISM_LOG_DIR wins. Kept outside the warehouse so Reset never meets it

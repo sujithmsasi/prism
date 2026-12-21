@@ -118,6 +118,8 @@ Core (`prism/core/`):
   agent options; the check list a person ticks before accepting, enforced by the callers). Web: `AiReview.tsx`.
 - Sensitive data (D154): `sensitive_data` (labels from the scheme in config, masks or hides values before any AI
   call; `llm` runs its last line on every call and the AI action log records what it masked, never a value).
+- Access (D169): `access` (roles, what each may do on a request, the mock directory, the groups proposed to IS,
+  the people source), `people` (who can be named on a request stage).
 - Platform: `settings_store`, `aws_profiles`, `auth`, `app_log`, `secret_store` (connection secrets encrypted at
   rest, key outside the repo, D111), `web_bundle` (serve warns when web/dist is older than web/src, D139).
 
