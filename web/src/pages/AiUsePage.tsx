@@ -11,6 +11,7 @@ import { NativeSelect } from "@/components/ui/input";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { formatTime } from "@/format";
 import { href } from "@/router";
+import { EvalRunsCard } from "./AiEvals";
 
 /** Plain names for the parts of PRISM that call the AI. */
 export const FEATURE_LABEL: Record<string, string> = {
@@ -303,6 +304,7 @@ export function AiUsePage({ feature, request }: { feature: string | null; reques
           {data.file && <p className="text-xs text-muted-foreground">Kept in {data.file.replace(/\\/g, "/").split("/").slice(-2).join("/")} on this computer.</p>}
         </>
       )}
+      {!request && <EvalRunsCard />}
     </div>
   );
 }

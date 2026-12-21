@@ -44,7 +44,8 @@ from prism.core import (
     system_renames,
     workflows,
 )
-from prism.core import access, asset_locks, change_requests, object_card, people, request_agent, sensitive_data, work_items
+from prism.core import access, asset_locks, change_requests, evals, object_card, people, request_agent, sensitive_data
+from prism.core import work_items
 from prism.core import query as query_ops
 from prism.core import system_methods
 from prism.core import domains as domain_ops
@@ -575,6 +576,11 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
     def ai_use(request: str | None = None, feature: str | None = None, limit: int = 200) -> dict[str, Any]:
         """The AI action log (D145): totals, totals by feature and the latest calls."""
         return ai_log.summary(ai_log.log_dir(settings), request=request or None, feature=feature or None, limit=limit)
+
+    @app.get("/api/ai-evals")
+    def ai_evals(limit: int = 20) -> dict[str, Any]:
+        """Eval runs of the golden set, newest first (D166). Runs start from the command line: make eval."""
+        return evals.view(settings, limit=max(1, min(limit, 200)))
 
     @app.get("/api/settings/logging")
     def logging_settings() -> dict[str, Any]:

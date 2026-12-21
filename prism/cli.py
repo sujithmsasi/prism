@@ -220,6 +220,29 @@ def cmd_engines(args, settings: Settings) -> int:
     return 0
 
 
+def cmd_eval(args, settings: Settings) -> int:
+    """AI evals (D166): run the golden cases with the stand-in AI (default) or the real one (--live), print the
+    scores and record the run beside the AI use log. Exit 1 when a case is below its floor (or worse, with
+    --fail-on-worse), 2 when the run could not start."""
+    import json
+
+    from prism.core import evals
+
+    try:
+        out = evals.run(settings, live=args.live, feature=args.feature, case_ids=args.case or None,
+                        repeat=args.repeat, record=not args.no_record, against=args.against,
+                        progress=None if args.json else (lambda m: print(f"  running {m}", flush=True)))
+    except evals.EvalError as exc:
+        print(f"eval did not run: {exc}", file=sys.stderr)
+        return 2
+    print(json.dumps(out, indent=1, default=str) if args.json else evals.report_text(out))
+    if out.get("file") and not args.json:
+        print(f"Recorded in {out['file']}")
+    if out["result"] == "FAIL" or (args.fail_on_worse and out["result"] == "WORSE"):
+        return 1
+    return 0
+
+
 def cmd_runs(args, settings: Settings) -> int:
     """The run control: runs with their business date, type, engine and status, and each layer's counts."""
     from prism.core.run_control import RunControl
@@ -352,6 +375,17 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--object", help="part of domain.system.object to filter on")
     s.add_argument("--limit", type=int, default=20)
     s.set_defaults(func=cmd_runs)
+
+    s = sub.add_parser("eval", help="score the AI features on the golden set (stand-in AI unless --live)")
+    s.add_argument("--live", action="store_true", help="use the AI provider in Settings > LLM connection (costs money)")
+    s.add_argument("--feature", help="only one feature: object_draft, model_build, fix_with_agent or assistant")
+    s.add_argument("--case", action="append", help="only this case id (repeat for more)")
+    s.add_argument("--repeat", type=int, default=1, help="run each case this many times and average (live runs vary)")
+    s.add_argument("--against", help="compare with this recorded run id (default: the last run of the same model)")
+    s.add_argument("--no-record", action="store_true", help="do not write the run to ai-evals.jsonl")
+    s.add_argument("--fail-on-worse", action="store_true", help="also exit 1 when a case dropped since the last run")
+    s.add_argument("--json", action="store_true", help="print the whole run as JSON")
+    s.set_defaults(func=cmd_eval)
 
     s = sub.add_parser("serve", help="start the API and the built UI (local only)")
     s.add_argument("--host", default=None, help="default: PRISM_HOST, else 127.0.0.1")

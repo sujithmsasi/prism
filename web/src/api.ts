@@ -1573,6 +1573,55 @@ export interface AiUse {
   file: string | null;
 }
 
+/** One check of an eval case (D166): 0 to 1, with its weight; a gate that fails makes the case 0. */
+export interface EvalCheck {
+  name: string;
+  score: number;
+  weight: number;
+  detail: string;
+  gate: boolean;
+}
+
+export interface EvalCase {
+  id: string;
+  feature: string;
+  title: string;
+  score: number;
+  min_score: number;
+  status: "pass" | "below floor";
+  previous: number | null;
+  change: number | null;
+  worse: boolean;
+  checks: EvalCheck[];
+  usage?: { calls: number; cost_usd: number | null };
+}
+
+/** One run of the golden set: stand-in AI (stub) or the real provider (live). */
+export interface EvalRun {
+  id: string;
+  time: string;
+  mode: "stub" | "live";
+  provider: string;
+  model: string;
+  commit: string | null;
+  score: number;
+  result: "PASS" | "WORSE" | "FAIL";
+  cases: EvalCase[];
+  below_floor: string[];
+  worse: string[];
+  prompts_changed: string[];
+  compared_with: { id: string; time: string; model: string } | null;
+  usage?: { calls: number; cost_usd: number | null };
+}
+
+export interface AiEvals {
+  runs: EvalRun[];
+  cases: number;
+  file: string;
+  features: Record<string, string>;
+  tolerance: number;
+}
+
 export interface LoggingView {
   level: AppLogLevel;
   source: string;
@@ -2094,6 +2143,7 @@ export const api = {
   sensitiveData: () => request<SensitiveScheme>("/api/sensitive-data"),
   aiUse: (p: { request?: string | null; feature?: string | null; limit?: number } = {}) =>
     request<AiUse>(`/api/ai-use${query(p)}`),
+  aiEvals: () => request<AiEvals>("/api/ai-evals"),
   loggingSettings: () => request<LoggingView>("/api/settings/logging"),
   saveLogLevel: (level: string | null) =>
     request<LoggingView>("/api/settings/logging", { method: "PUT", body: JSON.stringify({ level }) }),

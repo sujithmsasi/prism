@@ -114,6 +114,9 @@ Core (`prism/core/`):
 - AI use (D145): `ai_log` (AI action log: tokens, cache, cost, latency, what became of each answer, per request),
   `grounding` (names in agent SQL, worked examples and checks against the real schema), `context_budget`
   (compact inputs, trimmed rows, catalog in focus). `llm` marks the fixed prompt for the provider's cache.
+- AI evals (D166): `evals` (golden set in `evals/golden/`, rule-based scores, stand-in AI through `llm.stubbed`,
+  runs recorded in `ai-evals.jsonl` beside the AI use log; `make eval`, `make eval-live`, a step of `make verify`).
+  Web: `AiEvals.tsx` (AI test runs on the AI use page).
 - AI review (D153): `ai_review` (confidence level and reasons for AI drafts, assistant proposals and Fix with
   agent options; the check list a person ticks before accepting, enforced by the callers). Web: `AiReview.tsx`.
 - Sensitive data (D154): `sensitive_data` (labels from the scheme in config, masks or hides values before any AI

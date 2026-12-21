@@ -286,8 +286,11 @@ def _read(log_dir: Path | None) -> list[dict[str, Any]]:
         return [dict(e) for e in _ring]
 
 
-def calls(log_dir: Path | None, *, request: str | None = None, feature: str | None = None) -> list[dict[str, Any]]:
-    """Call lines, oldest first, each with `result` (what core did) and `outcome` (what a person did) filled in."""
+def calls(log_dir: Path | None, *, request: str | None = None, feature: str | None = None,
+          eval_run: str | None = None) -> list[dict[str, Any]]:
+    """Call lines, oldest first, each with `result` (what core did) and `outcome` (what a person did) filled in.
+    Calls made by an eval run (D166) carry its id in `eval` and are left out, unless `eval_run` asks for that
+    run's calls ("*" for every eval call): the AI use page shows how people use the AI, and eval runs show apart."""
     entries = _read(log_dir)
     results: dict[str, dict[str, Any]] = {}
     settled: dict[str, dict[str, Any]] = {}
@@ -308,6 +311,8 @@ def calls(log_dir: Path | None, *, request: str | None = None, feature: str | No
         if request and e.get("request") != request:
             continue
         if feature and e.get("feature") != feature:
+            continue
+        if (e.get("eval") or None) != (eval_run or None) and not (eval_run == "*" and e.get("eval")):
             continue
         r, o = results.get(e["id"]) or {}, settled.get(e["id"]) or {}
         out.append({**e, "result": r.get("result"), "reason": r.get("reason"), "outcome": o.get("outcome"),
