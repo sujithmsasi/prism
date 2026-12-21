@@ -191,6 +191,11 @@ def workspace(settings: Settings) -> Iterator[Settings]:
 
 # Values and rows ----------------------------------------------------------------------------------------------
 
+# A decimal amount written as text (no leading zero unless it is "0.x"), and an ISO date-time with a time part.
+_DECIMAL_TEXT = re.compile(r"^-?(0|[1-9]\d*)\.\d+$")
+_TIMESTAMP_TEXT = re.compile(r"^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}")
+
+
 def _norm(value: Any) -> Any:
     if value is None or isinstance(value, bool):
         return value
@@ -205,6 +210,15 @@ def _norm(value: Any) -> Any:
     if isinstance(value, date):
         return value.isoformat()
     text = str(value).strip()
+    # Model previews give timestamps as ISO text and amounts as Decimal text, so compare those by value too:
+    # "12.50" is 12.5, and "...T17:40:00+00:00" is "...T17:40:00" (the second live run marked rows wrong over this).
+    if _DECIMAL_TEXT.match(text):
+        return round(float(text), 4)
+    if _TIMESTAMP_TEXT.match(text):
+        try:
+            return _norm(datetime.fromisoformat(text))
+        except ValueError:
+            pass
     return text or None
 
 
