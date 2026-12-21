@@ -123,3 +123,11 @@ def test_skill_points_at_the_word_list():
     assert "prism/core/plain_language.py" in skill and "JARGON" in skill
     for term in ("null", "left join", "grain", "scd2", "orchestrator", "e.g."):
         assert term in JARGON
+
+
+def test_each_list_item_is_its_own_sentence():
+    # A reply with a short lead-in and short bullets has no long sentence, even without full stops.
+    text = ("Start the reprocess in one of two ways:\n- Open the object and press Reprocess on the file row\n"
+            "- Open Runs, pick the run and press Run again for the same file\n1. Then check the run result")
+    assert [p for p in check_text(text) if p.kind == "long"] == []
+    assert len([p for p in check_text("- " + " ".join(["word"] * 21)) if p.kind == "long"]) == 1
