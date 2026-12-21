@@ -295,3 +295,71 @@ def test_api_lists_eval_runs(settings, tmp_path):
     body = client.get("/api/ai-evals").json()
     assert body["runs"][0]["cases"][0]["id"] == "ask-reprocess"
     assert body["features"]["fix_with_agent"] == "Fix with agent" and body["cases"] >= 8
+
+
+# After the first live run (D174) ----------------------------------------------------------------------------------
+
+def test_a_timestamp_without_a_time_zone_is_the_same_utc_value():
+    from datetime import UTC, datetime, timedelta, timezone
+
+    aware = datetime(2026, 1, 10, 17, 40, tzinfo=UTC)
+    assert evals.rows_match([{"t": datetime(2026, 1, 10, 17, 40)}], [{"t": aware}], ["t"]) == 1.0
+    ist = aware.astimezone(timezone(timedelta(hours=5, minutes=30)))
+    assert evals.rows_match([{"t": ist}], [{"t": aware}], ["t"]) == 1.0
+    assert evals.rows_match([{"t": datetime(2026, 1, 10, 18, 40)}], [{"t": aware}], ["t"]) == 0.0
+
+
+def test_a_row_mismatch_names_the_columns_that_differ(settings, tmp_path):
+    def as_text(data):
+        from prism.core.config import load_settings
+        from prism.core import modelling
+        from prism.core.model_spec import model_sql
+
+        sql = model_sql(modelling.load_model(load_settings(), "finance_accounting", "settlement_entry")[0])
+        sql = sql.replace("sd.payment_method AS payment_method", "UPPER(sd.payment_method) AS payment_method")
+        data["stub"] = [json.dumps({"requirements": ["x"], "sql": sql, "key": data["input"].get("key") or
+                                    ["merchant_account", "batch_number", "journal_type", "psp_reference",
+                                     "modification_reference"], "description": "d", "business_rules": [],
+                                    "rationale": ["r"], "changes": []})]
+    out = evals.run(settings, golden=_golden(tmp_path, "build-settlement-entry", edit=as_text), record=False)
+    check = next(k for k in out["cases"][0]["checks"] if k["name"] == "same rows as the known good model")
+    assert check["score"] == 0 and check["detail"].endswith("values differ in payment_method")
+
+
+def test_aliases_accept_other_names_a_reviewer_would(settings, monkeypatch):
+    def renamed(spec):
+        for c in spec["columns"]:
+            if c["name"] == "gross_debit":
+                c["name"] = "gross_debit_amount"
+            if c["name"] == "markup":
+                c["name"] = "markup_fee"
+    _bad_draft(monkeypatch, renamed)
+    out = evals.run(settings, case_ids=["draft-adyen-settlement"], record=False)
+    names = next(k for k in out["cases"][0]["checks"] if k["name"] == "column names")
+    assert "gross_debit_amount" not in names["detail"] and "markup_fee" in names["detail"]
+
+
+def test_repeats_keep_the_weakest_runs_checks_and_the_report_shows_each_score(settings, monkeypatch):
+    real, seen = evals.run_assistant, []
+
+    def flaky(ws, llm_cfg, case, script):
+        checks, info = real(ws, llm_cfg, case, script)
+        seen.append(1)
+        if len(seen) == 2:
+            checks = [Check("AI answered", 0.0, 0, "The model returned no answer.", gate=True)]
+        return checks, info
+
+    monkeypatch.setitem(evals.RUNNERS, "assistant", flaky)
+    out = evals.run(settings, case_ids=["ask-reprocess"], repeat=3, record=False)
+    case = out["cases"][0]
+    assert case["scores"] == [1.0, 0.0, 1.0] and case["score"] == pytest.approx(0.667, abs=0.001)
+    assert case["checks"][0]["detail"] == "The model returned no answer."
+    text = evals.report_text(out)
+    assert "[1.00, 0.00, 1.00]" in text and "lowest of the 3 runs" in text
+
+
+def test_floors_note_the_live_run_they_came_from():
+    for c in evals.load_cases():
+        raw = (evals.GOLDEN_DIR / c.path).read_text(encoding="utf-8")
+        assert "First live run" in raw, c.id
+        assert 0.7 <= c.min_score <= 0.9, c.id

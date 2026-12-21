@@ -37,6 +37,7 @@ from prism.core.system_methods import method_key
 _log = logging.getLogger("prism.assistant")
 
 MAX_ROUNDS = 8            # model calls per question; each round may run several tools
+ASK_AGAIN = "Please give your answer now, in plain words, from what you found."
 MAX_TURNS = 20            # earlier messages kept from the client's transcript
 MAX_MESSAGE_CHARS = 8000  # per message from the client
 MAX_TOOL_CHARS = 12000    # per tool result sent to the model
@@ -729,8 +730,10 @@ def chat(settings: Settings, messages: list[dict[str, Any]], context: dict[str, 
     convo: list[dict[str, Any]] = [dict(m) for m in transcript]
     session = _Session(settings)
     reply, notice = "", None
+    said, asked_again = "", False  # text written beside a lookup; whether PRISM asked once more for the answer
+    lookups = 0
     try:
-        for _ in range(MAX_ROUNDS):
+        while lookups < MAX_ROUNDS:
             with ai_log.scope(feature="assistant"):
                 response = llm_mod.converse(llm, system, convo, TOOLS)
             text = "".join(b.text for b in response.content if getattr(b, "type", None) == "text").strip()
@@ -742,7 +745,18 @@ def chat(settings: Settings, messages: list[dict[str, Any]], context: dict[str, 
                 reply = text
                 if response.stop_reason == "max_tokens":
                     notice = "The answer was cut off at the length limit."
+                elif not reply and session.steps and not session.proposals and not asked_again:
+                    # After its lookups the model sometimes ends its turn with no text (seen in live evals, D166).
+                    # Ask once for the answer, in the same user turn as the last tool results.
+                    asked_again = True
+                    last = convo[-1]
+                    convo[-1] = {**last, "content": [*last["content"], {"type": "text", "text": ASK_AGAIN}]}
+                    continue
+                reply = reply or said
                 break
+            if text:
+                said = text
+            lookups += 1
             convo.append({"role": "assistant", "content": response.content})  # unchanged, thinking blocks included
             results = []
             for use in uses:

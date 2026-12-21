@@ -41,4 +41,5 @@ input:
     message: "21 rows break this line: total_fees is less than the four fee columns added up"
 expect:
   reference_model: settlement_entry
-min_score: 0.8
+# First live run (claude-opus-5-5, 2026-12-21): 1.00. Floor: that score less 0.1, rounded down to 0.05, at most 0.9.
+min_score: 0.9
