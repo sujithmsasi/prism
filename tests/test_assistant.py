@@ -249,3 +249,30 @@ def test_real_sdk_round_trip_passes_blocks_back(settings, monkeypatch):
     assert second["messages"][1]["content"][0] == {"type": "thinking", "thinking": "", "signature": "sig"}
     assert second["messages"][2]["content"][0]["tool_use_id"] == "tu1"
     assert D in second["messages"][2]["content"][0]["content"]
+
+
+def test_an_empty_last_turn_asks_once_more_for_the_answer(settings, online):
+    """Live eval (D166): after its lookups the model sometimes ended its turn with no text, and the panel said
+    "The model returned no answer". PRISM asks once more for the answer from what was found."""
+    replies, calls = online
+    replies += [response(tool("search_docs", query="reprocess")), response(stop="end_turn"),
+                response(text("Press **Reprocess** on the run."))]
+    out = ask(settings, "How do I load a file again?")
+    assert out["reply"] == "Press **Reprocess** on the run." and out["notice"] is None
+    nudge = calls[2]["messages"][-1]["content"]
+    assert nudge[0]["type"] == "tool_result" and "answer" in nudge[-1]["text"].lower()
+
+
+def test_text_written_beside_a_lookup_is_kept_when_the_last_turn_is_empty(settings, online):
+    replies, _ = online
+    replies += [response(text("Reprocess runs the file again."), tool("search_docs", query="reprocess")),
+                response(stop="end_turn"), response(stop="end_turn")]
+    out = ask(settings, "How do I load a file again?")
+    assert out["reply"] == "Reprocess runs the file again." and out["notice"] is None
+
+
+def test_still_no_answer_after_asking_again_says_so(settings, online):
+    replies, calls = online
+    replies += [response(tool("search_docs", query="x")), response(stop="end_turn"), response(stop="end_turn")]
+    out = ask(settings, "?")
+    assert out["notice"] == "The model returned no answer." and len(calls) == 3
