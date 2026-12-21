@@ -184,6 +184,7 @@ def test_stages_accept_self_accept_flags_and_spec(settings):
     assert [s["id"] for s in req["stages"]] == list(cr.STAGES)
     assert cr.list_requests(settings, D)[0] | {"updated": None, "created": None} == {
         "id": rid, "title": req["title"], "stage": "plan", "stage_title": "Plan", "created": None,
+        "type": "new_asset", "late_review": None,
         "created_by": "originator", "updated": None, "model": None,
         "model_name": "settled_amount_merchant_day_reconciliation", "layer": "mart", "built_model": None, "open_questions": 0,
         "open_flags": 0, "jira": None, "live": None, "archived": False, "waiting_for": None}

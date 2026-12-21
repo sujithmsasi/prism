@@ -26,6 +26,17 @@ export interface RequestListItem {
   archived?: boolean;
   /** The person named on the current stage (D152); null when anyone allowed may act. */
   waiting_for?: string | null;
+  /** The request type (D170): new_asset, change, minor_fix or emergency. */
+  type?: RequestType | null;
+  /** An Emergency went live before Review: a lead reviews it by the due date. */
+  late_review?: LateReview | null;
+}
+
+export type RequestType = "new_asset" | "change" | "minor_fix" | "emergency";
+export const REQUEST_TYPE_LABEL: Record<RequestType, string> = { new_asset: "New asset", change: "Change", minor_fix: "Minor fix", emergency: "Emergency" };
+export interface LateReview {
+  due: string;
+  done: { by: string; time: string; note: string; late: boolean } | null;
 }
 
 /** Someone who can be named on a stage. The list comes from PRISM's sign-in users now, the company directory later. */
@@ -424,7 +435,13 @@ export interface ChangeRequest {
   target_hint?: { layer: string; model_name: string } | null;
   flags: RequestFlag[];
   timeline: TimelineEvent[];
-  stages: { id: RequestStage; title: string; built: boolean; entered: string | null }[];
+  /** skipped: the request type leaves this step out (D170). */
+  stages: { id: RequestStage; title: string; built: boolean; entered: string | null; skipped?: boolean }[];
+  type?: RequestType | null;
+  type_label?: string | null;
+  late_review?: LateReview | null;
+  /** Set when the type leaves out Review (an Emergency): days a lead has to review it after it is live (D170). */
+  review_within_days?: number;
   can_accept: boolean;
   accept_block: string | null;
 }
@@ -456,7 +473,7 @@ const post = (body: unknown) => ({ method: "POST", body: JSON.stringify(body) })
 export const requestsApi = {
   list: (d: string, model?: string | null) =>
     request<RequestListItem[]>(`${base(d)}${model ? `?model=${encodeURIComponent(model)}` : ""}`),
-  create: (d: string, body: { text: string; model?: string | null; story?: string | null; layer?: string | null }) =>
+  create: (d: string, body: { text: string; model?: string | null; story?: string | null; layer?: string | null; type?: RequestType | null }) =>
     request<ChangeRequest>(base(d), post(body)),
   get: (d: string, id: string) => request<ChangeRequest>(one(d, id)),
   remove: (d: string, id: string, modelDraft: "keep" | "remove" = "keep") =>
@@ -483,6 +500,8 @@ export const requestsApi = {
   sendBack: (d: string, id: string, text: string) => request<ChangeRequest>(`${one(d, id)}/send-back`, post({ text })),
   /** The engineer asks the steward to change what was agreed: back to Spec with the note (D165). */
   specChange: (d: string, id: string, text: string) => request<ChangeRequest>(`${one(d, id)}/spec-change`, post({ text })),
+  /** A lead reviews an Emergency after it went live (D170). */
+  lateReview: (d: string, id: string, text: string) => request<ChangeRequest>(`${one(d, id)}/late-review`, post({ text })),
   /** Take back a Review approval before the request goes live: back at Review with the approver (D169). */
   withdrawApproval: (d: string, id: string, text: string) => request<ChangeRequest>(`${one(d, id)}/withdraw-approval`, post({ text })),
   resolveFlag: (d: string, id: string, flag: string, text: string, change = false) =>
