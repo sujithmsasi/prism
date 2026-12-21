@@ -14,16 +14,19 @@ domain repo's design/changes/ folder when the request is published, in a later s
 
 from __future__ import annotations
 
+import functools
 import json
 import re
 import shutil
 import threading
-from datetime import UTC, date, datetime, time as clock
+from datetime import UTC, date, datetime, time as clock, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-from prism.core import (activity, ai_log, ai_review, catalog, domain_publish, llm as llm_mod, modelling, people,
+import yaml
+
+from prism.core import (access, activity, ai_log, ai_review, asset_locks, catalog, domain_publish, llm as llm_mod, modelling, people,
                         request_agent, request_delivery, request_fixes, work_items)
 from prism.core.config import Settings
 
@@ -68,7 +71,10 @@ def _load(settings: Settings, domain: str, req_id: str) -> dict[str, Any]:
     path = _dir(settings, domain, req_id) / "request.json"
     if not path.exists():
         raise catalog.NotFound(f"request {req_id} not found")
-    return json.loads(path.read_text(encoding="utf-8"))
+    req = json.loads(path.read_text(encoding="utf-8"))
+    # Each known person's roles in this domain when steps are locked to roles (D169); not saved with the request.
+    req["people"] = access.roles_by_name(settings, domain)
+    return req
 
 
 def _json_default(value: Any) -> Any:
@@ -87,7 +93,8 @@ def _save(settings: Settings, req: dict[str, Any]) -> None:
     folder = _dir(settings, req["domain"], req["id"])
     folder.mkdir(parents=True, exist_ok=True)
     tmp = folder / "request.json.tmp"
-    tmp.write_text(json.dumps({k: v for k, v in req.items() if k != "current"}, indent=1, default=_json_default),
+    tmp.write_text(json.dumps({k: v for k, v in req.items() if k not in ("current", "people")}, indent=1,
+                              default=_json_default),
                    encoding="utf-8", newline="\n")
     tmp.replace(folder / "request.json")
 
@@ -325,15 +332,26 @@ def _flag_key(f: dict[str, Any]) -> str:
     return f["kind"] if f["kind"] not in ("agent_concern", "review_finding") else f"{f['kind']}:{f['text']}"
 
 
-def _set_flags(req: dict[str, Any], stage: str, flags: list[dict[str, Any]]) -> None:
+def _set_flags(req: dict[str, Any], stage: str, flags: list[dict[str, Any]], carry_from: tuple[str, ...] = ()
+               ) -> None:
     """Replace one stage's flags. A flag about the same point that a person already cleared stays cleared
-    (marked carried); numbers continue after every flag the request has had, earlier review rounds included."""
+    (marked carried); numbers continue after every flag the request has had, earlier review rounds included.
+    carry_from: stages whose decisions also carry, so Review shows what the engineer decided in Build (D168)."""
     # A decision carries to the same flag on a redraft. After a rebuild, a change a person asked for does not: the
     # new build must show it was made, so the finding is open again if it comes back. A spec or plan flag raised by
     # a rule on the inputs comes back after any redraft, so there the change sent is carried as sent.
     sent = stage in REDRAFT_STAGES
+    rounds = req.get("review_rounds") or []
+    # A point someone asked to change, at any stage or in the last review round, opens again here: an older
+    # decision on it (say, "Kept as it is" in Build) must not hide that the change is still to be shown (D168).
+    asked = set() if sent else {_flag_key(f) for f in req.get("flags", []) + (rounds[-1].get("flags") or [] if rounds
+                                                                              else []) if f.get("change")}
     old = {_flag_key(f): f for f in _stage_flags(req, stage)
-           if f.get("resolved_by") and (sent or not f.get("change"))}
+           if f.get("resolved_by") and (sent or (not f.get("change") and _flag_key(f) not in asked))}
+    for other in carry_from:
+        for f in _stage_flags(req, other):
+            if f.get("resolved_by") and not f.get("change") and _flag_key(f) not in old and _flag_key(f) not in asked:
+                old[_flag_key(f)] = {**f, "decided_in": other}
     others = [f for f in req.get("flags", []) if f.get("stage", "spec") != stage]
     used = others + [f for r in req.get("review_rounds") or [] for f in r.get("flags") or []]
     start = max((int(f["id"][1:]) for f in used), default=0)
@@ -346,7 +364,8 @@ def _set_flags(req: dict[str, Any], stage: str, flags: list[dict[str, Any]]) -> 
         fresh.append({**f, "stage": stage, "id": f"F{i}", "resolved_by": kept and kept["resolved_by"],
                       "resolution": resolution, "resolved_time": kept and kept["resolved_time"],
                       "carried": bool(kept), **({"sent": True} if kept and (kept.get("change") or kept.get("sent"))
-                                                else {})})
+                                                else {}),
+                      **({"decided_in": kept["decided_in"]} if kept and kept.get("decided_in") else {})})
     req["flags"] = others + fresh
 
 
@@ -366,8 +385,59 @@ def _plan_turn(settings: Settings, req: dict[str, Any], llm: llm_mod.LLMSettings
                 out["drafter"], out["notice"])
 
 
-def _build_turn(settings: Settings, req: dict[str, Any], llm: llm_mod.LLMSettings | None, note: str | None = None
-                ) -> None:
+FINDING_KEYS = ("rule", "rules", "model", "suggestion", "key", "asked_before", "asked_result", "fix")
+
+
+def _finding_flags(found: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [{"kind": "review_finding", "severity": f["severity"], "text": f["text"],
+             **{k: f[k] for k in FINDING_KEYS if f.get(k)}} for f in found]
+
+
+def _decided_points(req: dict[str, Any]) -> list[str]:
+    """What people already decided on the agent's findings, so a later look does not raise it again (D168)."""
+    flags = req.get("flags", []) + [f for r in req.get("review_rounds") or [] for f in r.get("flags") or []]
+    return list(dict.fromkeys(f"{f['text']} (decided: {f.get('resolution') or ''})" for f in flags
+                              if f.get("kind") == "review_finding" and f.get("resolved_by") and not f.get("change")))
+
+
+def _agent_review(settings: Settings, req: dict[str, Any], llm: llm_mod.LLMSettings | None) -> dict[str, Any]:
+    """The agent's review of the model draft (D168). The first one reads the whole model; every later one reads only
+    what changed since the last one, and never raises a point people already decided."""
+    with _ai_scope(req, "review"):
+        review = request_delivery.review_findings(settings, _llm(settings, llm), req, req.get("review_base"),
+                                                  _decided_points(req))
+    if review.get("yaml"):
+        req["review_base"] = review["yaml"]
+    return review
+
+
+def _build_review(settings: Settings, req: dict[str, Any], llm: llm_mod.LLMSettings | None) -> int:
+    """Review the build in Build, so the engineer sees every point once, before Verify and Review (D168). Returns
+    how many points wait for a decision."""
+    review = _agent_review(settings, req, llm)
+    req["build_review"] = {k: review.get(k) for k in ("drafter", "summary", "findings", "model", "notice",
+                                                      "changed_only", "yaml")}
+    _set_flags(req, "build", _finding_flags([f for f in review["findings"] if f["severity"] in ("high", "medium")]))
+    return sum(1 for f in _stage_flags(req, "build") if not f.get("resolved_by"))
+
+
+def _apply_fixes(settings: Settings, req: dict[str, Any], model: str, flags: list[dict[str, Any]], who: str
+                 ) -> list[tuple[bool, str]]:
+    """Setting changes PRISM makes itself, with no agent (D168): a check that stops the run, the key checks.
+    Returns (made, what was said) for each flag; a change PRISM could not make is said as such."""
+    done = []
+    for f in flags:
+        try:
+            done.append((True, request_delivery.apply_fix(settings, req["domain"], model, f["fix"])))
+            _event(req, who, "person", "fix_applied", f"{f['id']}: {done[-1][1]}")
+        except (ValueError, catalog.NotFound) as exc:
+            done.append((False, f"PRISM could not make this change: {exc}"))
+            _event(req, who, "person", "fix_failed", f"{f['id']}: {exc}")
+    return done
+
+
+def _build_turn(settings: Settings, req: dict[str, Any], llm: llm_mod.LLMSettings | None, note: str | None = None,
+                fixes: list[dict[str, Any]] | None = None, who: str = "agent") -> None:
     _with_current(settings, req)
     said = _accepted_intent_edit(settings, req) + _catalog_turn(settings, req)
     if not req.get("model") and req.get("built_model") and req["built_model"] != req.get("model_name") \
@@ -377,8 +447,20 @@ def _build_turn(settings: Settings, req: dict[str, Any], llm: llm_mod.LLMSetting
     checks = _plan_checks(settings, req)
     with _ai_scope(req):
         build = request_delivery.build_model(settings, _llm(settings, llm), req, note, checks)
+        missed = [c["change"] for c in build.get("changes") or [] if c.get("done") == "no"]
+        if build["ok"] and note and missed and build.get("drafter") == "ai":
+            # The agent checks its own work once: a change it did not make gets one more try, then it says so (D168).
+            again = request_delivery.build_model(settings, _llm(settings, llm), req, f"{note} These asked changes are "
+                                                 f"still not in the model: {' '.join(missed)}", checks)
+            if again["ok"]:
+                build = {**again, "retried": missed}
+            else:  # the second try did not build: keep the first one, which build_model had already replaced
+                modelling.save_model(settings, req["domain"], yaml.safe_load(build["yaml"]))
     if not req.get("model"):
         req["built_model"] = build["model"]
+    made = _apply_fixes(settings, req, build["model"], fixes or [], who) if build["ok"] and fixes else []
+    if made:
+        build["yaml"] = modelling.dump_model(modelling.load_model(settings, req["domain"], build["model"])[0])
     if build["ok"]:
         _examples_into_build(settings, req, build, checks, None, llm)
     _attach_report(settings, req, build, checks)
@@ -395,6 +477,14 @@ def _build_turn(settings: Settings, req: dict[str, Any], llm: llm_mod.LLMSetting
                 "Mark the build ready to verify it.")
         if report.get("sample_inputs"):
             text += " " + request_delivery.sample_note(report["sample_inputs"])
+        if any(ok for ok, _ in made):
+            text += " PRISM made these changes itself: " + " ".join(said for ok, said in made if ok)
+        if not all(ok for ok, _ in made):
+            text += " " + " ".join(said for ok, said in made if not ok)
+        points = _build_review(settings, req, llm)
+        text += (f" I also checked it against the team's rules: {points} point{'' if points == 1 else 's'} for you "
+                 "to decide here, before Verify." if points else " I also checked it against the team's rules: "
+                 "nothing to decide.")
     else:
         text = f"The build needs attention: {build['error']}"
     if said:
@@ -447,6 +537,7 @@ def _verify_turn(settings: Settings, req: dict[str, Any], actor: str = "agent", 
     _with_current(settings, req)
     checks = _plan_checks(settings, req)
     result = request_delivery.verify(settings, req, checks, req.get("confirmed") or {})
+    result["yaml"] = _draft_yaml(settings, req)  # what Verify ran on, so an Emergency goes live only as verified
     req["verify"] = result
     req.pop("fixes", None)  # a fix plan describes the results it was made from
     _write_file(settings, req, "test-record", request_delivery.test_record(req, result), actor, kind,
@@ -464,15 +555,16 @@ def _names(text: str) -> set[str]:
 
 
 def _later_round(findings: list[dict[str, Any]], last_flags: list[dict[str, Any]],
-                 changes: list[dict[str, Any]]) -> list[dict[str, Any]]:
+                 changes: list[dict[str, Any]], in_build: set[str] | None = None) -> list[dict[str, Any]]:
     """A later review round looks at what the last round asked for. A finding about a change asked last time says
     so, with what the build did with it (Made, Not made and why). Checks the agent added in this build are one
-    point, not one flag each: they only warn, and the reviewer decides them together."""
+    point, not one flag each: they only warn, and the reviewer decides them together. A check the engineer already
+    decided in Build (in_build keys) stays its own flag, so that decision carries (D168)."""
     asked = [(f["id"], _names(f["change"])) for f in last_flags if f.get("change")]
     seen = {f.get("key") for f in last_flags if f.get("key")}
     out, added = [], []
     for f in findings:
-        if f.get("agent_rule") and f.get("key") not in seen:
+        if f.get("agent_rule") and f.get("key") not in seen and f.get("key") not in (in_build or set()):
             added.append(f)
             continue
         names = _names(f"{f.get('text', '')} {f.get('suggestion') or ''}")
@@ -494,24 +586,37 @@ def _later_round(findings: list[dict[str, Any]], last_flags: list[dict[str, Any]
                     "text": f"In this build the agent added {n} new check{'' if n == 1 else 's'} that only "
                             f"warn{'s' if n == 1 else ''}: {said}. {'It is' if n == 1 else 'They are'} not in your "
                             "request. Keep them as warnings, or ask to make them stop the run.",
-                    "suggestion": f"Make these checks stop the run: {', '.join(names)}."})
+                    "suggestion": f"Make these checks stop the run: {', '.join(names)}.",
+                    "fix": {"kind": "rule_stops_run", "rules": names}})
     return out
 
 
 def _review_turn(settings: Settings, req: dict[str, Any], llm: llm_mod.LLMSettings | None) -> None:
     _with_current(settings, req)
-    with _ai_scope(req):
-        review = request_delivery.review_findings(settings, _llm(settings, llm), req)
+    try:
+        model = (req.get("build") or {}).get("model") or req.get("model") or req.get("model_name")
+        yaml_now = modelling.dump_model(modelling.load_model(settings, req["domain"], model)[0])
+    except (catalog.NotFound, ValueError):
+        yaml_now = None
+    built = req.get("build_review") or {}
+    if built and yaml_now and yaml_now == built.get("yaml"):
+        # Build already reviewed this model: no new AI look (D168). The rule findings are made again, so a setting
+        # PRISM changed since (a check that now stops the run) is not shown as still open.
+        with _ai_scope(req, "review"):
+            rules = request_delivery.review_findings(settings, _llm(settings, llm), req, yaml_now)
+        review = {**built, "notice": None,
+                  "findings": rules["findings"] + [f for f in built.get("findings") or [] if f.get("by") == "agent"]}
+    else:
+        review = _agent_review(settings, req, llm)
     req["review"] = {k: review[k] for k in ("drafter", "summary", "findings", "model")}
     rounds = req.get("review_rounds") or []
     before = {_flag_key(f) for f in (rounds[-1].get("flags") or [])} if rounds else set()
     found = [f for f in review["findings"] if f["severity"] in ("high", "medium")]
     if rounds:
-        found = _later_round(found, rounds[-1].get("flags") or [], (req.get("build") or {}).get("changes") or [])
-    _set_flags(req, "review", [{"kind": "review_finding", "severity": f["severity"], "text": f["text"],
-                                **{k: f[k] for k in ("rule", "rules", "model", "suggestion", "key", "asked_before",
-                                                     "asked_result") if f.get(k)}}
-                               for f in found])
+        in_build = {f.get("key") for f in _stage_flags(req, "build") if f.get("resolved_by") and f.get("key")}
+        found = _later_round(found, rounds[-1].get("flags") or [], (req.get("build") or {}).get("changes") or [],
+                             in_build)
+    _set_flags(req, "review", _finding_flags(found), carry_from=("build",))
     if rounds:  # a later round: mark what was not raised last time
         for f in _stage_flags(req, "review"):
             f["new"] = _flag_key(f) not in before
@@ -527,8 +632,18 @@ def _review_turn(settings: Settings, req: dict[str, Any], llm: llm_mod.LLMSettin
 
 def create_request(settings: Settings, domain: str, text: str, actor: str | None = None, *,
                    model: str | None = None, story: str | None = None, layer: str | None = None,
-                   llm: llm_mod.LLMSettings | None = None) -> dict[str, Any]:
+                   llm: llm_mod.LLMSettings | None = None, kind: str | None = None) -> dict[str, Any]:
     catalog.load_domain(settings, domain)
+    kind = kind or ("change" if model else "new_asset")  # the request type sets its steps (D170)
+    try:
+        chosen = access.request_type(settings, kind)
+    except access.AccessError as exc:
+        raise RequestError(str(exc)) from exc
+    if not chosen["enabled"]:
+        raise RequestError(f"The request type {chosen['label']} is switched off on the Access page.")
+    if kind in ("change", "minor_fix", "emergency") and not model:
+        raise RequestError(f"A {chosen['label']} changes a model that is already there. Pick the model, or raise a "
+                           "New asset.")
     if model:
         from prism.core import modelling
 
@@ -536,6 +651,7 @@ def create_request(settings: Settings, domain: str, text: str, actor: str | None
     if layer is not None and layer not in request_agent.LAYERS:
         raise RequestError(f"layer must be one of {', '.join(request_agent.LAYERS)}")
     who = _actor(actor)
+    _may_raise(settings, domain, layer, who)
     story_item = work_items.fetch_story(settings, story) if story else None
     text = (text or "").strip()
     if not text and story_item:
@@ -547,7 +663,7 @@ def create_request(settings: Settings, domain: str, text: str, actor: str | None
             "id": req_id, "domain": domain, "title": request_agent._title(story_item["summary"] if story_item else text),
             "title_from": "story" if story_item else "agent", "stage": "capture", "created": _now(),
             "created_by": who, "model": model, "model_name": model, "layer": layer, "layer_set": layer,
-            "inputs": [], "messages": [], "sources": [], "questions": [], "assumptions": [], "files": {},
+            "type": kind, "inputs": [], "messages": [], "sources": [], "questions": [], "assumptions": [], "files": {},
             "accepted": {}, "flags": [], "timeline": [], "stage_entered": {"capture": _now()},
         }
         _event(req, who, "person", "created", f"for model {model}" if model else "new model")
@@ -590,6 +706,7 @@ def list_requests(settings: Settings, domain: str, model: str | None = None) -> 
             continue
         out.append({
             "id": req["id"], "title": req["title"], "stage": req["stage"], "stage_title": STAGE_TITLES[req["stage"]],
+            "type": req.get("type"), "late_review": req.get("late_review"),
             "created": req["created"], "created_by": req["created_by"], "updated": req.get("updated"),
             "model": req.get("model"), "model_name": req.get("model_name"), "layer": req.get("layer"),
             "built_model": req.get("built_model"),
@@ -624,10 +741,16 @@ def publish_refusal(settings: Settings, domain: str, model: str) -> str | None:
 
 def get_request(settings: Settings, domain: str, req_id: str) -> dict[str, Any]:
     req = _with_current(settings, _load(settings, domain, req_id))
-    req["stages"] = [{"id": s, "title": STAGE_TITLES[s], "built": s in BUILT, "entered": req["stage_entered"].get(s)}
-                     for s in STAGES]
+    steps = _steps(req)
+    req["stages"] = [{"id": s, "title": STAGE_TITLES[s], "built": s in BUILT, "entered": req["stage_entered"].get(s),
+                      **({"skipped": True} if s not in steps else {})} for s in STAGES]
+    req["type_label"] = access.REQUEST_TYPES.get(req.get("type") or "", {}).get("label")
+    if "review" not in steps:  # an Emergency: Verify makes it live and a lead reviews it later (D170)
+        req["review_within_days"] = access.request_type(settings, req["type"])["review_within_days"]
     req["accept_block"] = _accept_block(req, settings)
     req["can_accept"] = req["accept_block"] is None
+    req["needs_engineer"] = needs_engineer(req)
+    req["releasing"] = _releasing(req)
     req["durations"] = durations(req)
     req["authors"] = sorted(authors(req))
     req["overrides"] = overrides(req)
@@ -637,7 +760,7 @@ def get_request(settings: Settings, domain: str, req_id: str) -> dict[str, Any]:
     return req
 
 
-AUTHOR_WAITS = ("You wrote this request or one of its files, so another person reviews and approves it. Review is "
+AUTHOR_WAITS = ("You wrote this request or built it, so another person reviews and approves it. Review is "
                 "pending. Ask someone else, for example the data steward, to sign in and review it.")
 
 # Who accepts each stage. The person who started a request says what they need and corrects the drafts; someone
@@ -658,6 +781,8 @@ def _waits(req: dict[str, Any], who: str | None) -> str | None:
     stage = req.get("stage")
     if not who:
         return None
+    if _releasing(req):
+        return _not_assignee(req, who)
     if stage in OTHERS_ACCEPT and _starter(req, who):
         name = STAGE_FILE[stage]
         return (f"You started this request, so someone else accepts {name}.md. Ask a product owner or the data "
@@ -677,16 +802,19 @@ def for_viewer(req: dict[str, Any], viewer: str | None) -> dict[str, Any]:
         req["can_accept"] = False
         req["accept_block"] = why
     req["can_reassign"] = _reassign_refusal(req, viewer, (req.get("assign") or {}).get("roles") or {}) is None
+    req.pop("people", None)  # used by the checks in core; the page gets the people list from assign
     return req
 
 
 def _reviewer_only(req: dict[str, Any], who: str) -> None:
+    if _releasing(req):
+        raise RequestError("This request is approved, so its Review flags are closed. It waits to be made live.")
     if req["stage"] in OTHERS_ACCEPT and _starter(req, who):
         raise RequestError(f"{who} started this request, so someone else decides these flags. Ask a product owner "
                            "or the data steward to sign in.")
     if req["stage"] == "review" and who in authors(req):
-        raise RequestError(f"{who} wrote this request or one of its files, so a reviewer decides the Review flags. "
-                           "Ask someone else, for example the data steward, to sign in and review it.")
+        raise RequestError(f"{_wrote_or_built(req, who)}, so a reviewer decides the Review flags. Ask someone else, "
+                           "for example the data steward, to sign in and review it.")
     why = _not_assignee(req, who)
     if why:
         raise RequestError(why)
@@ -703,33 +831,155 @@ ASSIGNED_STAGES = ("intent_review", "spec", *ENGINEER_STAGES, "review")
 NEXT_ASSIGNED = {"capture": "intent_review", "intent_review": "spec", "spec": "plan", "verify": "review"}
 
 
+# After Review is approved, the request goes back to the engineer, who makes it live and can hand that to another
+# engineer (D169). The request stays at Review with "approved" set; its named person sits in the "release" slot.
+RELEASE = "release"
+STEP_TITLES = {**STAGE_TITLES, RELEASE: "Make it live"}
+
+
+def _releasing(req: dict[str, Any]) -> bool:
+    return req.get("stage") == "review" and bool(req.get("approved"))
+
+
+def _draft_yaml(settings: Settings, req: dict[str, Any]) -> str | None:
+    """The model draft as it is now, to tell whether it changed after approval."""
+    try:
+        return modelling.dump_model(modelling.load_model(settings, req["domain"], _model_of(req))[0])
+    except (catalog.NotFound, ValueError):
+        return None
+
+
+def _current_step(req: dict[str, Any]) -> str:
+    """The current stage, or "release" once Review is approved and the request waits to be made live."""
+    return RELEASE if _releasing(req) else req.get("stage", "")
+
+
+def _steps(req: dict[str, Any]) -> tuple[str, ...]:
+    """The steps this request's type goes through (D170); requests made before types have every step."""
+    return access.steps_of(req.get("type"))
+
+
+def _next_stage(req: dict[str, Any], stage: str) -> str:
+    steps = _steps(req)
+    return next(s for s in STAGES[STAGES.index(stage) + 1:] if s in steps)
+
+
+def _move_up(req: dict[str, Any], who: str, why: str) -> None:
+    """A Minor fix or Emergency that turns out to change what was agreed becomes a Change and goes back for the
+    intent and the spec, so a light path cannot skip review (D170)."""
+    before = access.REQUEST_TYPES[req["type"]]["label"]
+    req["type"] = "change"
+    req.pop("queued_fixes", None)  # fixes were for the light path
+    req.pop("fixes", None)
+    _event(req, who, "agent" if who == "agent" else "person", "type_changed", f"{before} moved up to Change: {why}")
+    _stage(req, "intent_review", who, "agent" if who == "agent" else "person")
+    _agent_says(req, f"This is more than a {before.lower()}: {why} It is now a Change, so the intent and the spec are "
+                     "agreed first. The intent waits for a lead or the product owner to accept it.")
+
+
+def _beyond_minor(settings: Settings, req: dict[str, Any]) -> str | None:
+    """Why the built draft is more than a minor fix (logic, keys, inputs or output columns changed), or None."""
+    model = _model_of(req)
+    try:
+        draft, _ = modelling.load_model(settings, req["domain"], model)
+        live, _ = modelling.load_model(settings, req["domain"], model, prefer_draft=False)
+    except catalog.NotFound:
+        return "it makes a new model."
+    new, old = draft.model_dump(exclude_none=True), live.model_dump(exclude_none=True)
+    if new.get("build") != old.get("build"):
+        return "it changes the model's logic."
+    if list(draft.key or []) != list(live.key or []):
+        return "it changes the model's key."
+    if [i.ref for i in draft.inputs] != [i.ref for i in live.inputs]:
+        return "it changes what the model reads."
+    # A published model with no column list gets one filled in by the build; only a list that was there counts.
+    if live.columns and [(c.name, c.type) for c in draft.columns] != [(c.name, c.type) for c in live.columns]:
+        return "it changes the output columns."
+    tests_new, tests_old = new.get("tests") or {}, old.get("tests") or {}
+    if set(tests_old.get("generated") or []) - set(tests_new.get("generated") or []):
+        return "it switches off a basic check."
+    if {r["name"] for r in tests_old.get("business") or []} - {r["name"] for r in tests_new.get("business") or []}:
+        return "it removes a check."
+    # Only wording, owner and checks may change in a Minor fix; anything else (how it loads, its table, its
+    # parameters, its layer) is a real change.
+    light = {"build", "key", "inputs", "columns", "tests", "description", "owner", "agent", "spec_version"}
+    if {k: v for k, v in new.items() if k not in light} != {k: v for k, v in old.items() if k not in light}:
+        return "it changes how the model loads or where it is kept."
+    return None
+
+
 def _slot(stage: str) -> str:
     """Where a stage's named person is kept: the engineer's three stages share one name."""
     return "engineer" if stage in ENGINEER_STAGES else stage
 
 
 def _assignee(req: dict[str, Any], stage: str | None = None) -> str | None:
-    stage = stage or req.get("stage")
-    if stage not in ASSIGNED_STAGES:
+    stage = stage or _current_step(req)
+    if stage not in ASSIGNED_STAGES and stage != RELEASE:
         return None
     return ((req.get("assignees") or {}).get(_slot(stage)) or {}).get("user")
+
+
+def _wrote_or_built(req: dict[str, Any], name: str) -> str:
+    return f"{name} {'wrote' if name == req.get('created_by') else 'built'} this request"
+
+
+def _spec_owners(req: dict[str, Any]) -> set[str]:
+    """Who accepted the spec and who is named to accept it now (after a spec change they can differ)."""
+    return {n for n in (((req.get("accepted") or {}).get("spec") or {}).get("by"), _assignee(req, "spec")) if n}
+
+
+def _role_refusal(req: dict[str, Any], step: str, who: str | None) -> str | None:
+    """In role mode, why this person's roles in the domain do not allow this step (D169). A person PRISM does not
+    know (sign-in off, or the people list cannot answer) is not checked."""
+    known = req.get("people")
+    if known is None:
+        return None
+    roles = known.get(who or "")
+    if roles is None:  # in role mode PRISM must know who acts, so signing out does not skip the checks
+        return (f"{who or 'Someone not signed in'} is not in the people list, so cannot act on requests. Sign in "
+                "with your own id.") if who and who != "anonymous" else "Sign in first: each step here is open only to its role."
+    return access.refusal(step, req.get("layer"), who or "", roles)
+
+
+def _may_raise(settings: Settings, domain: str, layer: str | None, who: str) -> None:
+    """In role mode only the roles that own a need raise a request or a roll-back (D169)."""
+    known = access.roles_by_name(settings, domain)
+    if known is None:
+        return
+    roles = known.get(who)
+    why = (access.refusal("raise", layer, who, roles) if roles is not None
+           else "Sign in with your own id first: each step here is open only to its role.")
+    if why:
+        raise RequestError(why if roles is None else f"{why} Ask a product owner, a lead or an engineer to raise it.")
 
 
 def _cannot_take(req: dict[str, Any], stage: str, person: dict[str, Any]) -> str | None:
     """Why this person cannot be named on this stage, or None."""
     name = person["name"]
-    if person.get("role") == "viewer":
+    if stage == RELEASE and name == (req.get("approved") or {}).get("by"):
+        return f"{name} approved it, so someone else makes it live."
+    if person.get("role") == "viewer" and "roles" not in person:
         return f"{name} can only read in PRISM, so {name} cannot accept a stage."
+    if "roles" in person:  # steps are locked to roles (D169)
+        why = access.refusal(stage, req.get("layer"), name, person["roles"])
+        if why:
+            return why
+    elif stage == RELEASE and person.get("role") not in ("engineer", "admin"):
+        return f"{name} is not an engineer, so {name} cannot make it live."
     if stage in OTHERS_ACCEPT and name == req.get("created_by"):
         return f"{name} started this request, so someone else accepts {STAGE_FILE[stage]}.md."
+    if stage in ENGINEER_STAGES and name in _spec_owners(req):
+        # The person who agrees what to build does not build it too, so a steward never drives the build (D167).
+        return f"{name} accepts the spec, so someone else builds it."
     if stage == "review" and name in authors(req):
-        return f"{name} wrote this request or one of its files, so someone else reviews it."
+        return f"{_wrote_or_built(req, name)}, so someone else reviews it."
     return None
 
 
-def _everyone(settings: Settings) -> tuple[list[dict[str, Any]], str | None]:
+def _everyone(settings: Settings, domain: str | None = None) -> tuple[list[dict[str, Any]], str | None]:
     try:
-        return people.list_people(settings), None
+        return people.list_people(settings, domain), None
     except people.PeopleUnavailable as exc:
         return [], str(exc)
 
@@ -756,7 +1006,7 @@ def _default_assignee(req: dict[str, Any], stage: str, choices: list[dict[str, A
 
 def _next_assignee(settings: Settings, req: dict[str, Any], stage: str, assignee: str | None) -> str | None:
     """Check the person named for a stage before anything moves. None keeps the default; "" names no one."""
-    everyone, error = _everyone(settings)
+    everyone, error = _everyone(settings, req["domain"])
     if assignee is None:
         return _default_assignee(req, stage, _choices(req, stage, everyone))
     name = assignee.strip()
@@ -774,6 +1024,8 @@ def _next_assignee(settings: Settings, req: dict[str, Any], stage: str, assignee
 
 
 def _does(stage: str) -> str:
+    if stage == RELEASE:
+        return "make it live"
     if stage == "review":
         return "review it"
     if stage in ENGINEER_STAGES:
@@ -796,10 +1048,31 @@ def _hand_over(req: dict[str, Any], stage: str, name: str | None, who: str) -> N
         _event(req, who, "person", "reassigned", f"{before} is no longer named; anyone allowed can {what}")
 
 
+NO_ENGINEER = ("No engineer is named to build this request. Press Name a person and pick the engineer first. Only "
+               "the engineer builds, verifies and fixes it.")
+
+
+def needs_engineer(req: dict[str, Any]) -> bool:
+    """A request in Plan, Build or Verify with nobody named for the build: one made before D165, or sent back from
+    Review with no engineer to take it. It waits until someone names the engineer (D167). A request that names
+    nobody at any hand-off (people are not in the people list) stays open to anyone allowed, as before D152."""
+    return req.get("stage") in ENGINEER_STAGES and not _assignee(req) and bool(req.get("assignees"))
+
+
 def _not_assignee(req: dict[str, Any], who: str | None) -> str | None:
     name = _assignee(req)
-    if not name or not who or who == "anonymous" or who == name:
+    why = _role_refusal(req, _current_step(req), who) if who else None
+    if why:
+        return why
+    if not who or who == "anonymous":
         return None
+    if not name and needs_engineer(req):
+        return NO_ENGINEER
+    if not name or who == name:
+        return None
+    if _releasing(req):
+        return (f"This request is approved. It is with {name}, who makes it live. Ask {name} to sign in, or {name} "
+                "can hand it to another engineer.")
     if req.get("stage") in ENGINEER_STAGES:
         return (f"The build is with {name}, the engineer. Only {name} builds, verifies, fixes and answers its flags. "
                 f"You come back at Review, or earlier if {name} asks to change the spec. Ask {name} to sign in, or "
@@ -820,13 +1093,17 @@ def _owner_only(req: dict[str, Any], who: str | None) -> None:
 def _reassign_refusal(req: dict[str, Any], who: str | None, roles: dict[str, str]) -> str | None:
     """Why this person cannot change who the current stage is with, or None. The person named, the person who named
     them and a platform admin can; with no one named, anyone who is not read-only can."""
-    stage = req.get("stage")
-    if stage not in ASSIGNED_STAGES:
+    stage = _current_step(req)
+    if stage not in ASSIGNED_STAGES and stage != RELEASE:
         return ("A person is not named here: only Intent review, Spec, the build stages and Review are handed to "
                 "someone.")
     if not who or who == "anonymous" or roles.get(who) == "admin":
         return None
     current = (req.get("assignees") or {}).get(_slot(stage))
+    if stage == RELEASE:  # the engineer who owns the delivery hands it on, or an admin; not the approver (D169)
+        return None if current and who == current["user"] else (
+            f"Only {current['user'] if current else 'the engineer'} or a platform admin can hand Make it live to "
+            "someone else.")
     if current:
         if who in (current["user"], current["by"]):
             return None
@@ -839,15 +1116,17 @@ def _reassign_refusal(req: dict[str, Any], who: str | None, roles: dict[str, str
 
 def assign_view(settings: Settings, req: dict[str, Any]) -> dict[str, Any]:
     """Who can be named on the current stage and on the stage the next step hands over to, for the page."""
-    everyone, error = _everyone(settings)
-    stage = req["stage"]
+    everyone, error = _everyone(settings, req["domain"])
+    stage = _current_step(req)
     current = None
-    if stage in ASSIGNED_STAGES:
-        current = {"stage": stage, "title": STAGE_TITLES[stage], "choices": _choices(req, stage, everyone),
+    if stage in ASSIGNED_STAGES or stage == RELEASE:
+        current = {"stage": stage, "title": STEP_TITLES[stage], "choices": _choices(req, stage, everyone),
                    **((req.get("assignees") or {}).get(_slot(stage)) or {})}
     nxt = None
-    if stage in NEXT_ASSIGNED:
-        target = NEXT_ASSIGNED[stage]
+    target = NEXT_ASSIGNED.get(stage) if not _releasing(req) else None
+    if target and target not in _steps(req):  # a Minor fix or Emergency hands Capture straight to the engineer
+        target = _next_stage(req, stage)
+    if target in ASSIGNED_STAGES:
         choices = _choices(req, target, everyone)
         nxt = {"stage": target, "title": STAGE_TITLES[target], "choices": choices,
                "default": _default_assignee(req, target, choices, suggest=True)}
@@ -962,7 +1241,7 @@ def edit_file(settings: Settings, domain: str, req_id: str, name: str, content: 
 
 
 def submit_intent(settings: Settings, domain: str, req_id: str, actor: str | None = None, *,
-                  assignee: str | None = None) -> dict[str, Any]:
+                  assignee: str | None = None, llm: llm_mod.LLMSettings | None = None) -> dict[str, Any]:
     """Send intent.md for review. assignee names who accepts it (D152); None keeps who was named before, if
     anyone, and "" names no one."""
     who = _actor(actor)
@@ -971,6 +1250,18 @@ def submit_intent(settings: Settings, domain: str, req_id: str, actor: str | Non
         _need_stage(req, "capture")
         if not req["files"].get("intent"):
             raise RequestError("there is no intent.md to submit yet")
+        nxt = _next_stage(req, "capture")
+        if nxt == "build":
+            # A Minor fix or an Emergency goes straight to the engineer (D170); the raiser names who builds it.
+            name = _next_assignee(settings, req, "build", assignee)
+            if not name:
+                raise RequestError("Name the engineer who builds this fix.")
+            _lock_model(settings, req, name, who)
+            _stage(req, "build", who, "person")
+            _hand_over(req, "build", name, who)
+            _build_turn(settings, req, llm)
+            _save(settings, req)
+            return get_request(settings, domain, req_id)
         name = _next_assignee(settings, req, "intent_review", assignee)
         _stage(req, "intent_review", who, "person")
         _hand_over(req, "intent_review", name, who)
@@ -978,13 +1269,21 @@ def submit_intent(settings: Settings, domain: str, req_id: str, actor: str | Non
     return get_request(settings, domain, req_id)
 
 
+def builders(req: dict[str, Any]) -> set[str]:
+    """People who built what Review looks at (D167): the engineer named for the build, anyone who wrote a version of
+    plan.md or build.md (a model edit on the Models page counts), and anyone who accepted Plan, Build or Verify."""
+    people = {v["author"] for name in ("plan", "build") for v in req["files"].get(name) or []
+              if v["actor_kind"] == "person"}
+    people |= {a["by"] for name in ("plan", "build", "test-record") if (a := (req.get("accepted") or {}).get(name))}
+    engineer = _assignee(req, "plan")
+    return people | ({engineer} if engineer else set())
+
+
 def authors(req: dict[str, Any]) -> set[str]:
-    """People who wrote the request, or a version of what gets built (intent, spec, plan, build): none of them
-    approves it. Confirming a check in Verify is reviewing, not writing, so it does not count."""
-    people = {req["created_by"]}
-    for name in ("intent", "spec", "plan", "build"):
-        people |= {v["author"] for v in req["files"].get(name) or [] if v["actor_kind"] == "person"}
-    return people
+    """People who may not approve the request at Review: the person who started it and everyone who built it
+    (builders). Correcting intent.md or spec.md shapes the need, not the build, so it does not count (D167); nor
+    does confirming a check in Verify, which is reviewing."""
+    return {req["created_by"]} | builders(req)
 
 
 def _accept_block(req: dict[str, Any], settings: Settings | None = None) -> str | None:
@@ -1010,6 +1309,11 @@ def _accept_block(req: dict[str, Any], settings: Settings | None = None) -> str 
     if stage == "build" and not build.get("ok") and build["model"] not in (modelling.model_names(settings, req["domain"]) if settings else []):
         why = str(build.get("error") or "it does not build").rstrip(".")
         return f"The build made no model ({why}). Press Rebuild with a note and say what to change."
+    if stage == "review":
+        failed = [r["id"] for r in (req.get("verify") or {}).get("results") or [] if r["status"] == "failed"]
+        if failed:
+            return (f"After the last change, lines fail: {', '.join(failed)}. Send it back to Build with what to "
+                    "fix.")
     if stage == "verify":
         results = (req.get("verify") or {}).get("results") or []
         if not (req.get("verify") or {}).get("ok"):
@@ -1037,20 +1341,66 @@ def accept(settings: Settings, domain: str, req_id: str, actor: str | None = Non
         if block:
             raise RequestError(block)
         stage = req["stage"]
+        if _releasing(req):  # the engineer makes it live after the approval (D169)
+            if _draft_yaml(settings, req) != req["approved"].get("yaml"):
+                raise RequestError("The model draft changed after it was approved, so it cannot go live as it is. "
+                                   "Press Take back the approval and send it back to Build, so the change is reviewed.")
+            _stage(req, "live", who, "person")
+            _go_live(settings, req, who)
+            _event(req, who, "person", "made_live", f"made it live after {req['approved']['by']} approved it")
+            _save(settings, req)
+            activity.record(settings, "request_live", who, f"Made {req_id} live", domain=domain, request=req_id)
+            return get_request(settings, domain, req_id)
         if stage == "build":
             _refresh_build(settings, req, who)
+            why = _beyond_minor(settings, req) if req.get("type") == "minor_fix" else None
+            if why:
+                _move_up(req, who, why)
+                _save(settings, req)
+                return get_request(settings, domain, req_id)
         if stage in OTHERS_ACCEPT and _starter(req, who):
             raise RequestError(f"{who} started this request, so someone else accepts {STAGE_FILE[stage]}.md. Sign in "
                                "as someone else (a product owner or the data steward) to accept it.")
         if stage == "review" and who in authors(req):
-            raise RequestError(f"{who} wrote this request or one of its files, so another person approves it. "
-                               "Sign in as someone else (for example the data steward) to approve.")
-        nxt = STAGES[STAGES.index(stage) + 1]
+            raise RequestError(f"{_wrote_or_built(req, who)}, so another person approves it. Sign in as someone "
+                               "else (for example the data steward) to approve.")
+        if req.get("type") == "minor_fix" and stage in ("verify", "review"):
+            why = _beyond_minor(settings, req)  # the draft can change after Build; check again before it moves on
+            if why:
+                _move_up(req, who, why)
+                _save(settings, req)
+                return get_request(settings, domain, req_id)
+        nxt = _next_stage(req, stage)
+        if stage == "verify" and nxt == "live" and _draft_yaml(settings, req) != (req.get("verify") or {}).get("yaml"):
+            raise RequestError("The model draft changed after Verify ran, so it cannot go live as it is. Press Run "
+                               "again in Verify first.")
         # Plan to Build to Verify stays with the same engineer unless a new name is given (D165).
         hand_over = nxt in ASSIGNED_STAGES and (_slot(nxt) != _slot(stage) or assignee is not None)
         named = _next_assignee(settings, req, nxt, assignee) if hand_over else None
+        if hand_over and nxt in ENGINEER_STAGES and named and named == who:
+            raise RequestError(f"{who} accepts the spec, so someone else builds it.")
+        if nxt in ENGINEER_STAGES:
+            _lock_model(settings, req, (named if hand_over else None) or _assignee(req, nxt), who)
         if stage == "review":
             _record_overrides(settings, req)
+        engineer = _assignee(req, "plan") if stage == "review" else None
+        if engineer:
+            # Approval hands the request back to the engineer who owns the delivery; they make it live (D169).
+            if assignee:
+                engineer = _next_assignee(settings, req, RELEASE, assignee) or engineer
+            name = STAGE_FILE[stage]
+            version = req["files"][name][-1]["version"]
+            _ai_outcome(settings, req, stage, "accepted", who)
+            req["accepted"][name] = {"by": who, "time": _now(), "version": version, "self_accepted": False}
+            req["approved"] = {"by": who, "time": _now(), "version": version, "yaml": _draft_yaml(settings, req)}
+            _event(req, who, "person", "accepted", f"approved review.md version {version}")
+            req.setdefault("assignees", {})[RELEASE] = {"user": engineer, "by": who, "time": _now()}
+            _event(req, who, "person", "assigned", f"named {engineer} to make it live")
+            _agent_says(req, f"{who} approved it. It is back with {engineer}, who makes it live.")
+            _save(settings, req)
+            activity.record(settings, "request_accepted", who, f"Approved review.md of {req_id}", domain=domain,
+                            request=req_id)
+            return get_request(settings, domain, req_id)
         name = STAGE_FILE[stage]
         version = req["files"][name][-1]["version"]
         _ai_outcome(settings, req, stage, "accepted", who)
@@ -1074,6 +1424,11 @@ def accept(settings: Settings, domain: str, req_id: str, actor: str | None = Non
             _review_turn(settings, req, llm)
         elif nxt == "live":
             _go_live(settings, req, who)
+            if "review" not in _steps(req):  # an Emergency is reviewed after it is live (D170)
+                days = access.request_type(settings, req["type"])["review_within_days"]
+                due = (datetime.now(UTC) + timedelta(days=days)).isoformat(timespec="seconds")
+                req["late_review"] = {"due": due, "done": None}
+                _agent_says(req, f"It is live. A lead must review this emergency fix by {due[:10]}.")
         _save(settings, req)
     activity.record(settings, "request_live" if req["stage"] == "live" else "request_accepted", who,
                     f"{'Approved' if stage == 'review' else 'Accepted'} {name}.md of {req_id}", domain=domain,
@@ -1184,6 +1539,7 @@ def draft_stage(settings: Settings, domain: str, req_id: str, actor: str | None 
             raise RequestError(f"{STAGE_TITLES[stage]} already has its file")
         if stage == "build" and not req["files"].get("plan"):
             raise RequestError("there is no plan.md to build from")
+        _owner_only(req, who)  # only the person the stage is with asks the agent for its file
         _event(req, who, "person", "draft", f"asked the agent for {name}.md")
         turn = {"spec": lambda: _spec_turn(settings, req, llm), "plan": lambda: _plan_turn(settings, req, llm),
                 "build": lambda: _build_turn(settings, req, llm), "verify": lambda: _verify_turn(settings, req),
@@ -1289,6 +1645,7 @@ def read_example(settings: Settings, domain: str, req_id: str, example: str, act
     with _lock:
         req = _load(settings, domain, req_id)
         _need_stage(req, "verify")
+        _owner_only(req, who)  # marking an example as read by a person is the engineer's act (D169)
         model = (req.get("build") or {}).get("model") or req.get("model") or req.get("model_name")
         spec, _ = modelling.load_model(settings, domain, model)
         data = spec.model_dump(exclude_none=True)
@@ -1536,12 +1893,19 @@ def send_back(settings: Settings, domain: str, req_id: str, note: str, actor: st
     with _lock:
         req = _load(settings, domain, req_id)
         _need_stage(req, "intent_review", "spec", "plan", "build", "verify", "review")
+        if _releasing(req):
+            raise RequestError("This request is approved and waits to be made live, so it cannot be sent back now.")
         why = _not_assignee(req, who)
         if why:
             raise RequestError(why)
         stage = req["stage"]
         queued = [f for f in _stage_flags(req, stage) if f.get("change")]
-        changes = " ".join(f"{f['id']} ({f['text']}): {f['change']}." for f in queued)
+        direct = [f for f in queued if f.get("fix") and f["change"] == f.get("suggestion")]
+        changes = " ".join(f"{f['id']} ({f['text']}): {f['change']}." for f in queued if f not in direct)
+        if direct and not changes and not (note or "").strip() and stage in FIX_STAGES:
+            _use(settings, req, direct, who)  # only setting changes: PRISM makes them, nothing is rebuilt (D168)
+            _save(settings, req)
+            return get_request(settings, domain, req_id)
         if stage == "review":  # this review round ends; the next Review starts round n+1 and says why
             own = (note or "").strip()
             req.setdefault("review_rounds", []).append({
@@ -1577,8 +1941,98 @@ def send_back(settings: Settings, domain: str, req_id: str, note: str, actor: st
             _event(req, who, "person", "sent_back" if stage != "build" else "redraft", note)
             if stage != "build":
                 _stage(req, "build", who, "person")
+            if stage == "review" and not _assignee(req, "build"):
+                _engineer_back(settings, req, who)
             _carry_confirmations(settings, req)
-            _build_turn(settings, req, llm, note)
+            _build_turn(settings, req, llm, note, fixes=direct, who=who)
+        _save(settings, req)
+    return get_request(settings, domain, req_id)
+
+
+def _engineer_back(settings: Settings, req: dict[str, Any], reviewer: str) -> None:
+    """Review sent a request with no engineer named back to Build (D167): it goes to who built it before (who
+    accepted Verify or Build, else the starter), never to the reviewer. With nobody fit, it waits to be named."""
+    everyone, _error = _everyone(settings, req["domain"])
+    names = {p["name"] for p in _choices(req, "build", everyone)} - {reviewer, "anonymous"}
+    accepted = req.get("accepted") or {}
+    for name in (*((accepted.get(f) or {}).get("by") for f in ("test-record", "build")), req.get("created_by")):
+        if name in names:
+            _hand_over(req, "build", name, reviewer)
+            return
+
+
+# Stages where "Use this suggestion" on a setting change is made by PRISM at once (D168).
+FIX_STAGES = ("build", "verify", "review")
+
+
+def _model_of(req: dict[str, Any]) -> str:
+    return (req.get("build") or {}).get("model") or req.get("model") or req.get("model_name")
+
+
+def _use(settings: Settings, req: dict[str, Any], flags: list[dict[str, Any]], who: str) -> None:
+    """Use the agent's suggestion on each flag (D168). A setting change PRISM can make itself is made now, with no
+    agent and no rebuild; every other suggestion is queued as a change, to go to Build in one rebuild."""
+    direct = [f for f in flags if f.get("fix") and req["stage"] in FIX_STAGES]
+    for f in flags:
+        if f in direct:
+            continue
+        f.update(resolved_by=who, resolution=f"Change: {f['suggestion']}", resolved_time=_now(), change=f["suggestion"])
+        _event(req, who, "person", "change_queued", f"{f['id']}: {f['suggestion']}")
+    if not direct:
+        return
+    model = _model_of(req)
+    done = _apply_fixes(settings, req, model, direct, who)
+    for f, (ok, said) in zip(direct, done, strict=True):
+        f.pop("change", None)
+        if ok:
+            f.pop("fix_error", None)
+            f.update(resolved_by=who, resolution=f"Done by PRISM: {said}", resolved_time=_now())
+        else:  # stays open; using the suggestion again queues it for Build like any other change
+            f.pop("fix", None)
+            f.update(resolved_by=None, resolution=None, resolved_time=None, fix_error=said)
+    if not any(ok for ok, _ in done):
+        return
+    _with_current(settings, req)
+    if req.get("build"):
+        spec = modelling.load_model(settings, req["domain"], model)[0]
+        req["build"] = {**req["build"], "yaml": modelling.dump_model(spec)}
+        _attach_report(settings, req, req["build"], _plan_checks(settings, req))
+        _write_file(settings, req, "build", request_delivery.build_markdown(settings, req, req["build"]), "agent",
+                    "agent", f"PRISM made the setting changes {who} picked")
+    if req.get("review_base") and req.get("build"):
+        old = req["review_base"]
+        req["review_base"] = req["build"]["yaml"]  # a setting change is not a new point to review
+        if (req.get("build_review") or {}).get("yaml") == old:
+            req["build_review"]["yaml"] = req["review_base"]
+    if req["stage"] in ("verify", "review"):
+        _verify_turn(settings, req)  # the checks run again on the changed model
+
+
+def use_suggestion(settings: Settings, domain: str, req_id: str, flag_id: str | None = None,
+                   actor: str | None = None) -> dict[str, Any]:
+    """Use the agent's suggestion on one flag, or on every open flag of the stage when flag_id is None (Use all
+    suggestions, D168)."""
+    who = _actor(actor)
+    with _lock:
+        req = _load(settings, domain, req_id)
+        _reviewer_only(req, who)
+        if flag_id is None:
+            flags = [f for f in _stage_flags(req, req["stage"]) if f.get("suggestion") and not f.get("resolved_by")]
+            if not flags:
+                raise RequestError("No open flag here has a suggestion to use.")
+        else:
+            flag = next((f for f in req["flags"] if f["id"] == flag_id), None)
+            if flag is None:
+                raise catalog.NotFound(f"flag {flag_id} not found")
+            _need_stage(req, flag.get("stage", "spec"))
+            if not flag.get("suggestion"):
+                raise RequestError(f"{flag_id} has no suggestion to use. Write what to change instead.")
+            if flag.get("resolved_by"):
+                raise RequestError(f"{flag_id} is already decided. Press Undo first to change the decision.")
+            flags = [flag]
+        if req["stage"] not in REDRAFT_STAGES + ("build", "verify", "review"):
+            raise RequestError("Suggestions are used from Spec to Review; at this stage send it back with a note.")
+        _use(settings, req, flags, who)
         _save(settings, req)
     return get_request(settings, domain, req_id)
 
@@ -1595,6 +2049,13 @@ def reopen_spec(settings: Settings, domain: str, req_id: str, note: str, actor: 
         req = _load(settings, domain, req_id)
         _need_stage(req, *ENGINEER_STAGES)
         _owner_only(req, who)
+        if "spec" not in _steps(req):  # a Minor fix or Emergency has no spec: changing what was agreed makes it a Change
+            _event(req, who, "person", "spec_change_asked", note)
+            req["messages"].append({"id": len(req["messages"]) + 1, "role": "person", "author": who, "time": _now(),
+                                    "text": note, "kind": "review_note"})
+            _move_up(req, who, f"the engineer asked to change what was agreed ({note[:200]}).")
+            _save(settings, req)
+            return get_request(settings, domain, req_id)
         accepted_by = (req.get("accepted", {}).get("spec") or {}).get("by")
         steward = _assignee(req, "spec") or accepted_by
         req["messages"].append({"id": len(req["messages"]) + 1, "role": "person", "author": who, "time": _now(),
@@ -1603,7 +2064,7 @@ def reopen_spec(settings: Settings, domain: str, req_id: str, note: str, actor: 
         _event(req, who, "person", "spec_change_asked", note)
         req.pop("queued_fixes", None)  # fixes were for the old spec
         _stage(req, "spec", who, "person")
-        everyone, _error = _everyone(settings)
+        everyone, _error = _everyone(settings, req["domain"])
         person = next((p for p in everyone if p["name"] == steward), None)
         if person and _cannot_take(req, "spec", person) is None:
             _hand_over(req, "spec", steward, who)
@@ -1706,8 +2167,12 @@ def _override_reason(flag: dict[str, Any], text: str) -> str:
 
 def overrides(req: dict[str, Any]) -> list[dict[str, Any]]:
     """High findings a person chose to go past, with their reason, for the approver and the evidence."""
+    flags = [f for f in req.get("flags", []) if (f.get("resolution") or "").startswith("Override: ")]
+    review = {_flag_key(f) for f in flags if f.get("stage") == "review"}
+    # A Build decision carried to Review is one override, named once by its Review flag (D168).
+    flags = [f for f in flags if f.get("stage") == "review" or _flag_key(f) not in review]
     return [{"id": f["id"], "text": f["text"], "by": f["resolved_by"], "reason": f["resolution"][len("Override: "):]}
-            for f in req.get("flags", []) if (f.get("resolution") or "").startswith("Override: ")]
+            for f in flags]
 
 
 def build_new_model(settings: Settings, domain: str, req_id: str, actor: str | None = None, *,
@@ -1860,6 +2325,7 @@ def rollback_request(settings: Settings, domain: str, req_id: str, reason: str, 
             raise RequestError(plan["reason"])
         model, to, frm = plan["model"], plan["to_version"], plan["from_version"]
         old = modelling.model_version_spec(settings, domain, model, to)
+        _may_raise(settings, domain, old.layer, who)
         original = _load(settings, domain, req_id)
         new_id = _next_id(settings, domain)
         now = _now()
@@ -1889,9 +2355,12 @@ def rollback_request(settings: Settings, domain: str, req_id: str, reason: str, 
             req["accepted"][name] = {"by": who, "time": now, "version": 1, "self_accepted": True}
         data = old.model_dump(exclude_none=True)
         try:
-            modelling.save_model(settings, domain, data)
+            with asset_locks.for_request(req):  # the roll back is its own request, with its own lock (D171)
+                modelling.save_model(settings, domain, data)
         except (modelling.ModelError, ValueError) as exc:
             raise RequestError(f"Version {to} could not be restored: {exc}") from exc
+        except asset_locks.LockError as exc:
+            raise RequestError(str(exc)) from exc
         result = modelling.preview(settings, domain, data, limit=1)
         build = {"ok": bool(result.get("ok")), "model": model, "drafter": None, "time": now, "ai_down": None,
                  "changes": [], "error": None if result.get("ok") else (result.get("error") or "it does not build"),
@@ -1918,22 +2387,84 @@ def assign(settings: Settings, domain: str, req_id: str, user: str, actor: str |
     who = _actor(actor)
     with _lock:
         req = _load(settings, domain, req_id)
-        stage = stage or req["stage"]
-        if stage not in ASSIGNED_STAGES:
+        stage = stage or _current_step(req)
+        if stage not in ASSIGNED_STAGES and stage != RELEASE:
             raise RequestError("A person is not named here: only Intent review, Spec, the build stages and Review "
                                "are handed to someone.")
-        if stage != req["stage"]:
-            raise RequestError(f"The request is at {STAGE_TITLES[req['stage']]}. Change who a stage is with while "
-                               "the request is at that stage.")
-        everyone, _error = _everyone(settings)
+        if stage != _current_step(req):
+            raise RequestError(f"The request is at {STEP_TITLES[_current_step(req)]}. Change who a stage is with "
+                               "while the request is at that stage.")
+        if stage == RELEASE and not (user or "").strip():
+            raise RequestError("Name an engineer: someone must make it live.")
+        everyone, _error = _everyone(settings, req["domain"])
         why = _reassign_refusal(req, who, {p["name"]: p["role"] for p in everyone})
         if why:
             raise RequestError(why)
+        if stage in ENGINEER_STAGES and not (user or "").strip() and req.get("assignees"):
+            raise RequestError("Name an engineer: the build cannot be left with no one (D167).")
         name = _next_assignee(settings, req, stage, user or "")
         _hand_over(req, stage, name, who)
         _save(settings, req)
     activity.record(settings, "request_assigned", who,
-                    f"{req_id} {STAGE_TITLES[stage]} is now with {name or 'anyone allowed'}", domain=domain,
+                    f"{req_id} {STEP_TITLES[stage]} is now with {name or 'anyone allowed'}", domain=domain,
+                    request=req_id)
+    return get_request(settings, domain, req_id)
+
+
+def late_review(settings: Settings, domain: str, req_id: str, note: str, actor: str | None = None
+                ) -> dict[str, Any]:
+    """An Emergency went live without Review; a lead reviews it afterwards, by the due date (D170). Someone who
+    built it cannot."""
+    who = _actor(actor)
+    note = _clean_text(note, 4000, "The note")
+    with _lock:
+        req = _load(settings, domain, req_id)
+        late = req.get("late_review")
+        if req["stage"] != "live" or not late:
+            raise RequestError("Only an emergency fix that went live waits for a late review.")
+        if late.get("done"):
+            raise RequestError(f"{late['done']['by']} already reviewed it.")
+        if who in authors(req):
+            raise RequestError(f"{_wrote_or_built(req, who)}, so someone else reviews it.")
+        why = _role_refusal(req, "late_review", who)
+        if why:
+            raise RequestError(why)
+        late["done"] = {"by": who, "time": _now(), "note": note, "late": _now() > late["due"]}
+        _event(req, who, "person", "late_review", f"reviewed the emergency fix after it went live: {note}")
+        _save(settings, req)
+    activity.record(settings, "request_accepted", who, f"Reviewed emergency fix {req_id}", domain=domain,
+                    request=req_id)
+    return get_request(settings, domain, req_id)
+
+
+def withdraw_approval(settings: Settings, domain: str, req_id: str, note: str, actor: str | None = None
+                      ) -> dict[str, Any]:
+    """Take back a Review approval before the request goes live (D169): the engineer found something wrong, the
+    draft changed, or Make it live failed. The request is back at Review with the approver, who can approve again
+    or send it back to Build."""
+    who = _actor(actor)
+    note = _clean_text(note, 4000, "The note")
+    with _lock:
+        req = _load(settings, domain, req_id)
+        if not _releasing(req):
+            raise RequestError("This request is not waiting to be made live, so there is no approval to take back.")
+        approver = req["approved"]["by"]
+        release = _assignee(req)
+        roles = (req.get("people") or {}).get(who) or []
+        admin = "admin" in roles or (req.get("people") is None and (people.find(settings, who) or {}).get("role")
+                                     == "admin")
+        if who not in (approver, release) and not admin:
+            raise RequestError(f"Only {release}, {approver} who approved it, or a platform admin can take back the "
+                               "approval.")
+        req.pop("approved")
+        (req.get("assignees") or {}).pop(RELEASE, None)
+        req["accepted"].pop("review", None)
+        req.setdefault("assignees", {})["review"] = {"user": approver, "by": who, "time": _now()}
+        _event(req, who, "person", "approval_withdrawn", f"took back {approver}'s approval: {note}")
+        req["messages"].append({"id": len(req["messages"]) + 1, "role": "person", "author": who, "time": _now(),
+                                "text": note, "kind": "review_note"})
+        _save(settings, req)
+    activity.record(settings, "request_assigned", who, f"Took back the approval of {req_id}", domain=domain,
                     request=req_id)
     return get_request(settings, domain, req_id)
 
@@ -1962,3 +2493,61 @@ def open_count(settings: Settings, domain: str) -> int:
         except (OSError, ValueError):
             continue
     return count
+
+
+# Asset locks (D171) ----------------------------------------------------------------------------------------------
+
+def _lock_model(settings: Settings, req: dict[str, Any], engineer: str | None, who: str) -> None:
+    """The request reaches the engineer's steps: its model is locked to the engineer until it is live or dropped."""
+    model = req.get("model")
+    if not model or not engineer:
+        return
+    try:
+        asset_locks.take_for_request(settings, req["domain"], model, req["id"], engineer, who)
+    except asset_locks.LockError as exc:
+        raise RequestError(str(exc)) from exc
+
+
+def _sync_locks(settings: Settings, domain: str, req_id: str) -> None:
+    """After a request action, even one that failed: a request holds its model's lock only from Plan (Build for a
+    light type) until it is live, archived or deleted, only on the models it still works on, and the lock follows
+    its engineer (none named: no owner)."""
+    path = _dir(settings, domain, req_id) / "request.json"
+    with _lock:
+        req = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    if req is None:
+        asset_locks.sync_request(settings, req_id, models=set(), engineer=None, holds=False,
+                                 why="the request was deleted")
+        return
+    stage = req.get("stage")
+    holds = stage in (*ENGINEER_STAGES, "review") and not req.get("archived")
+    why = "the request is live" if stage == "live" else "the request was archived" if req.get("archived") else \
+        "the request went back before Plan"
+    engineer = ((req.get("assignees") or {}).get("engineer") or {}).get("user")
+    asset_locks.sync_request(settings, req_id, models=asset_locks.request_models(req), engineer=engineer,
+                             holds=holds, why=why)
+
+
+def _in_request_scope(fn):
+    """Run a request action as the request: model changes it makes are the request's own, under its lock (D171)."""
+    @functools.wraps(fn)
+    def wrapper(settings: Settings, domain: str, req_id: str, *args: Any, **kwargs: Any) -> Any:
+        try:
+            req = json.loads((_dir(settings, domain, req_id) / "request.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError, catalog.NotFound):
+            return fn(settings, domain, req_id, *args, **kwargs)  # it raises the usual "not found"
+        try:
+            with asset_locks.for_request({**req, "id": req_id}):
+                return fn(settings, domain, req_id, *args, **kwargs)
+        finally:
+            _sync_locks(settings, domain, req_id)
+    return wrapper
+
+
+for _name in ("send_message", "answer_question", "add_source", "edit_file", "submit_intent", "accept",
+              "open_pull_request", "draft_stage", "write_examples", "refresh_report", "confirm_check", "read_example",
+              "suggest_check", "automate_check", "manual_check", "fix_plan", "apply_fix", "unqueue_fix",
+              "rerun_verify", "send_back", "use_suggestion", "reopen_spec", "reopen_flag", "resolve_flag",
+              "build_new_model", "delete_request", "assign", "late_review", "withdraw_approval",
+              "archive_request"):
+    globals()[_name] = _in_request_scope(globals()[_name])

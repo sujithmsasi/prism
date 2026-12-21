@@ -47,6 +47,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { formatTime } from "@/format";
 import { cn } from "@/lib/utils";
 import { useModel, useModelInputs, useRunGroups, useWorkflow, useWorkflows } from "@/queries";
+import { AssetLock } from "@/components/AssetLock";
 import { href } from "@/router";
 
 type Tone = "good" | "bad" | "warn" | "info" | "muted" | "outline";
@@ -1107,6 +1108,7 @@ export function WorkflowPage({ domain, workflow }: { domain: string; workflow: s
           </div>
         }
       />
+      {!isNew && <AssetLock domain={domain} kind="workflow" name={workflow} />}
       <ErrorState error={error} stripStatus />
       {fieldErrors.length > 0 && (
         <Callout tone="bad" title="Fix these fields">

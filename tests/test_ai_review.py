@@ -13,6 +13,7 @@ from prism.core import ai_draft, ai_review, assistant, catalog, lifecycle, llm, 
 from prism.core import change_requests as cr
 from prism.core.spec import ObjectSpec
 from prism.core.spec_io import dump_object_spec
+from tests.request_helpers import accept_build
 
 D = "finance_accounting"
 O = "adyen_settlement_detail"
@@ -254,7 +255,7 @@ def _to_verify(settings):
         req = cr.resolve_flag(settings, D, req["id"], f["id"], "ok", "owner")
     cr.accept(settings, D, req["id"], "owner")
     cr.accept(settings, D, req["id"], "owner")
-    return cr.accept(settings, D, req["id"], "owner")
+    return accept_build(settings, D, req["id"], "owner")
 
 
 def _fail(settings, req_id, line_id, **result):

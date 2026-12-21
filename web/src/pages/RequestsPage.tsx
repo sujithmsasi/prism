@@ -7,11 +7,12 @@ import { Callout, EmptyState, ErrorState, Mono, PageHeader, PageSkeleton } from 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
-import { Input, Textarea } from "@/components/ui/input";
+import { Input, Label, NativeSelect, Textarea } from "@/components/ui/input";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { formatTime } from "@/format";
 import { href } from "@/router";
-import { requestsApi, type RequestListItem, type RequestStage, type StoryHit } from "@/requestsApi";
+import { accessApi } from "@/pages/AccessSettings";
+import { REQUEST_TYPE_LABEL, requestsApi, type RequestListItem, type RequestStage, type RequestType, type StoryHit } from "@/requestsApi";
 
 /** Stages handed to a named person (D152); with no one named, anyone allowed can take them. */
 const HAND_OFF: string[] = ["intent_review", "spec", "plan", "build", "verify", "review"];
@@ -63,6 +64,13 @@ function StartBox({ domain, model, story: startStory }: { domain: string; model:
   const [picking, setPicking] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
+  const [kind, setKind] = useState<RequestType>(model ? "change" : "new_asset");
+  // The types an admin or governance lead switched on, with what each is for (D170). If Access cannot be read,
+  // every type shows and PRISM still refuses one that is off.
+  const access = useQuery({ queryKey: ["settings", "access"], queryFn: accessApi.view, retry: false });
+  const fits: RequestType[] = model ? ["change", "minor_fix", "emergency"] : ["new_asset"];
+  const types = fits.filter((k) => access.data?.request_types.find((t) => t.id === k)?.enabled ?? true);
+  const useFor = access.data?.request_types.find((t) => t.id === kind)?.use_for;
   const ready = !!text.trim() || !!story;
 
   const start = async () => {
@@ -70,7 +78,7 @@ function StartBox({ domain, model, story: startStory }: { domain: string; model:
     setBusy(true);
     setError(null);
     try {
-      const req = await requestsApi.create(domain, { text: text.trim(), model, story: story?.key ?? null });
+      const req = await requestsApi.create(domain, { text: text.trim(), model, story: story?.key ?? null, type: kind });
       window.location.hash = href.request(domain, req.id);
     } catch (e) {
       setError(e);
@@ -122,6 +130,21 @@ function StartBox({ domain, model, story: startStory }: { domain: string; model:
           )}
           <ErrorState error={error} stripStatus />
           <div className="flex flex-wrap items-center gap-2">
+            <Label htmlFor="request-type" className="text-xs">
+              Type
+            </Label>
+            <NativeSelect id="request-type" value={kind} onChange={(e) => setKind(e.target.value as RequestType)} className="h-8 w-40">
+              {types.map((k) => (
+                <option key={k} value={k}>
+                  {REQUEST_TYPE_LABEL[k]}
+                </option>
+              ))}
+            </NativeSelect>
+            {useFor && types.length > 1 && (
+              <span className="text-xs text-muted-foreground" aria-label="What this type is for">
+                {useFor}
+              </span>
+            )}
             <Button size="sm" onClick={start} disabled={!ready || busy}>
               <Sparkles /> {busy ? "The agent is reading…" : "Start request"}
             </Button>
@@ -155,8 +178,10 @@ function RequestRow({ domain, r }: { domain: string; r: RequestListItem }) {
       <TableCell className="max-w-md">
         <div className="truncate font-medium">{r.title}</div>
         <div className="text-xs text-muted-foreground">
+          {r.type && r.type !== "change" && r.type !== "new_asset" && <Badge tone={r.type === "emergency" ? "bad" : "outline"} className="mr-1">{REQUEST_TYPE_LABEL[r.type]}</Badge>}
           {r.model ? `Change to ${r.model}` : `New ${r.layer ?? ""} model ${r.model_name ?? ""}`}
           {r.jira && ` · ${r.jira}`}
+          {r.late_review && !r.late_review.done && <span className="ml-1 text-warning">· review due {formatTime(r.late_review.due)}</span>}
         </div>
       </TableCell>
       <TableCell>

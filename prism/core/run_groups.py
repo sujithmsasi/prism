@@ -30,7 +30,7 @@ from typing import Any
 import yaml
 from pydantic import ValidationError
 
-from prism.core import catalog, lifecycle
+from prism.core import asset_locks, catalog, lifecycle
 from prism.core.config import Settings
 from prism.core.run_group_spec import RunGroupSpec, run_order, waits_on
 from prism.core.spec_io import safe_load
@@ -288,6 +288,13 @@ def preview(settings: Settings, domain: str, data: dict[str, Any]) -> dict[str, 
 
 # Lifecycle ---------------------------------------------------------------------------------------------------
 
+def _guard(settings: Settings, domain: str, name: str, action: str) -> None:
+    """Only the person who holds the run group's lock changes it (D171)."""
+    p = _paths(settings, domain, name)
+    asset_locks.guard(settings, "run_group", domain, name, published=p["published"].exists() or p["baseline"].exists(),
+                      action=action)
+
+
 def save_draft(settings: Settings, domain: str, name: str, data: dict[str, Any]) -> dict[str, Any]:
     """Validate and save the draft. Raises ValidationError (field errors) or RunGroupError (member problems)."""
     catalog.load_domain(settings, domain)
@@ -295,6 +302,7 @@ def save_draft(settings: Settings, domain: str, name: str, data: dict[str, Any])
     found = problems(settings, spec)
     if found:
         raise RunGroupError("; ".join(found))
+    _guard(settings, domain, name, "save")  # after the checks: a refused save locks nothing
     live = None
     try:
         live = live_group(settings, domain, name)
@@ -302,7 +310,9 @@ def save_draft(settings: Settings, domain: str, name: str, data: dict[str, Any])
         pass
     spec = spec.model_copy(update={"spec_version": live.spec_version + 1 if live else 1})
     if live and dump_group(live) == dump_group(spec.model_copy(update={"spec_version": live.spec_version})):
-        discard_draft(settings, domain, name)  # back to the published version: nothing to publish
+        draft = _paths(settings, domain, name)["draft"]  # back to the published version: nothing to publish
+        if draft.exists():
+            draft.unlink()
         return group_detail(settings, domain, name)
     path = _paths(settings, domain, name)["draft"]
     with _lock:
@@ -316,6 +326,7 @@ def publish(settings: Settings, domain: str, name: str) -> dict[str, Any]:
     p = _paths(settings, domain, name)
     if not p["draft"].exists():
         raise RunGroupError(f"run group {name} has no draft to publish")
+    _guard(settings, domain, name, "publish")
     spec = _read(p["draft"])
     found = problems(settings, spec)
     if found:
@@ -332,13 +343,16 @@ def publish(settings: Settings, domain: str, name: str) -> dict[str, Any]:
                                  "published_at": _now(), "digest": spec_digest(text),
                                  "members": len(spec.members)}) + "\n")
         p["draft"].unlink()
+    asset_locks.done(settings, "run_group", domain, name, "published")
     return group_detail(settings, domain, name)
 
 
 def discard_draft(settings: Settings, domain: str, name: str) -> dict[str, Any] | None:
     p = _paths(settings, domain, name)
     if p["draft"].exists():
+        _guard(settings, domain, name, "discard")
         p["draft"].unlink()
+        asset_locks.done(settings, "run_group", domain, name, "draft discarded")
     try:
         return group_detail(settings, domain, name)
     except catalog.NotFound:
@@ -355,8 +369,10 @@ def delete_group(settings: Settings, domain: str, name: str) -> dict[str, Any]:
     if p["baseline"].exists():
         raise RunGroupError(f"run group {name} is defined in the repository ({p['baseline'].name}); "
                             "remove it there")
+    _guard(settings, domain, name, "delete")
     with _lock:
         shutil.rmtree(_local_dir(settings, domain, name), ignore_errors=True)
+    asset_locks.done(settings, "run_group", domain, name, "deleted")
     from prism.core import lumen_pins
 
     lumen_pins.forget(settings, domain, "run_groups", name)

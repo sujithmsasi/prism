@@ -110,7 +110,36 @@ describe("RequestsPage", () => {
     fireEvent.click(screen.getByRole("button", { name: /Start request/ }));
     await waitFor(() => expect(window.location.hash).toBe("#/requests/fin/REQ-7"));
     const post = fetchMock.mock.calls.find(([, init]) => init?.method === "POST");
-    expect(JSON.parse(String(post?.[1]?.body))).toEqual({ text: "for the morning check", model: null, story: "FIN-101" });
+    expect(JSON.parse(String(post?.[1]?.body))).toEqual({ text: "for the morning check", model: null, story: "FIN-101", type: "new_asset" });
+  });
+
+  it("offers only the request types switched on, and says what each is for (D170)", async () => {
+    const t = (id: string, label: string, enabled: boolean) => ({ id, label, use_for: `${label} is for this.`, enabled, steps: [], steps_label: "" });
+    const fetchMock = mockFetch({
+      "GET /api/domains/fin/requests": [],
+      "GET /api/access": { request_types: [t("new_asset", "New asset", true), t("change", "Change", true), t("minor_fix", "Minor fix", false), t("emergency", "Emergency", true)] },
+      "POST /api/domains/fin/requests": { id: "REQ-8" },
+    });
+    wrap(<RequestsPage domain="fin" model="card_daily" />);
+    const select = (await screen.findByLabelText("Type")) as HTMLSelectElement;
+    await waitFor(() => expect([...select.options].map((o) => o.value)).toEqual(["change", "emergency"]));
+    expect(screen.getByLabelText("What this type is for").textContent).toBe("Change is for this.");
+    fireEvent.change(select, { target: { value: "emergency" } });
+    expect(screen.getByLabelText("What this type is for").textContent).toBe("Emergency is for this.");
+    fireEvent.change(screen.getByLabelText("Describe the need"), { target: { value: "the load is broken" } });
+    fireEvent.click(screen.getByRole("button", { name: /Start request/ }));
+    await waitFor(() => expect(fetchMock.mock.calls.some(([, i]) => i?.method === "POST")).toBe(true));
+    const post = fetchMock.mock.calls.find(([, init]) => init?.method === "POST");
+    expect(JSON.parse(String(post?.[1]?.body)).type).toBe("emergency");
+  });
+
+  it("a Minor fix at Capture goes straight to the engineer (D170)", async () => {
+    mockFetch({
+      "GET /api/domains/fin/requests/REQ-1": req({ type: "minor_fix", type_label: "Minor fix", assign: { source: "prism", current: null, next: { stage: "build", title: "Build", choices: [], default: null }, error: null, roles: {} } }),
+    });
+    wrap(<RequestPage domain="fin" id="REQ-1" />);
+    expect(await screen.findByRole("button", { name: /Send to the engineer/ })).toBeTruthy();
+    expect(screen.getByText(/skips intent, spec and plan/)).toBeTruthy();
   });
 
   it("lists requests with their stage and what is open", async () => {
@@ -386,6 +415,17 @@ describe("RequestPage", () => {
     expect(screen.getByText(/as you would tell a colleague/).textContent).toContain("Payments without a card are missing");
   });
 
+  it("in Verify, an Emergency's button says Make it live and that a lead reviews it later (D170)", async () => {
+    mockFetch({
+      "GET /api/domains/fin/requests/REQ-1": later("verify", { type: "emergency", type_label: "Emergency", review_within_days: 2, accept_block: null, can_accept: true }),
+    });
+    wrap(<RequestPage domain="fin" id="REQ-1" />);
+    expect(await screen.findByRole("button", { name: /^Make it live$/ })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Send to review/ })).toBeNull();
+    expect(screen.getByText(/This publishes the model in PRISM\. A lead reviews it within 2 days\./)).toBeTruthy();
+    expect(screen.getByLabelText("Why Make it live is off").textContent).toContain("Make it live stays off");
+  });
+
   it("in Build, links to the model draft and shows the diff in build.md", async () => {
     mockFetch({ "GET /api/domains/fin/requests/REQ-1": later("build", { can_accept: true, accept_block: null }) });
     wrap(<RequestPage domain="fin" id="REQ-1" />);
@@ -482,15 +522,111 @@ describe("RequestPage", () => {
     };
     const fetchMock = mockFetch({
       "GET /api/domains/fin/requests/REQ-1": later("review", { flags: [flag] }),
-      "POST /api/domains/fin/requests/REQ-1/flags/F12/resolve": later("review", { flags: [{ ...flag, resolved_by: "engineer", resolution: "Change", change: flag.suggestion }] }),
+      "POST /api/domains/fin/requests/REQ-1/flags/F12/use": later("review", { flags: [{ ...flag, resolved_by: "engineer", resolution: "Change", change: flag.suggestion }] }),
     });
     wrap(<RequestPage domain="fin" id="REQ-1" />);
     const box = await screen.findByLabelText("Suggestion for F12");
     expect(box.textContent).toContain("Agent suggests: Keep the latest adyen_payment_report row per psp_reference.");
     fireEvent.click(screen.getByRole("button", { name: "Use this suggestion" }));
-    await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u).includes("/flags/F12/resolve"))).toBe(true));
-    const resolve = fetchMock.mock.calls.find(([u]) => String(u).includes("/flags/F12/resolve"));
-    expect(JSON.parse(String(resolve?.[1]?.body))).toEqual({ text: flag.suggestion, change: true });
+    await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u).includes("/flags/F12/use"))).toBe(true));
+    const use = fetchMock.mock.calls.find(([u]) => String(u).includes("/flags/F12/use"));
+    expect(use?.[1]?.method).toBe("POST");
+  });
+
+  it("in Build, shows the agent's one review with Use all suggestions and a setting change made at once (D168)", async () => {
+    const rule = {
+      id: "F1", kind: "review_finding", stage: "build" as const, severity: "medium" as const,
+      text: "The check settled_not_null only warns.", suggestion: "Make settled_not_null stop the run.",
+      fix: { kind: "rule_stops_run", rule: "settled_not_null" }, resolved_by: null, resolution: null, resolved_time: null,
+    };
+    const dedupe = {
+      id: "F2", kind: "review_finding", stage: "build" as const, severity: "medium" as const,
+      text: "Nothing removes repeated rows.", suggestion: "Keep the latest row per psp_reference.",
+      resolved_by: null, resolution: null, resolved_time: null,
+    };
+    const built = later("build", { flags: [rule, dedupe], can_accept: false, accept_block: null });
+    const fetchMock = mockFetch({
+      "GET /api/domains/fin/requests/REQ-1": built,
+      "POST /api/domains/fin/requests/REQ-1/flags/use-all": built,
+      "POST /api/domains/fin/requests/REQ-1/flags/F1/use": built,
+    });
+    wrap(<RequestPage domain="fin" id="REQ-1" />);
+    expect(await screen.findByText("The agent's review of the build")).toBeTruthy();
+    expect(screen.getByText(/Review shows your decisions and does not ask them again/)).toBeTruthy();
+    expect(screen.getByText(/PRISM makes it at once/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Make this change now" }));
+    await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u).includes("/flags/F1/use"))).toBe(true));
+    fireEvent.click(screen.getByRole("button", { name: "Use all suggestions" }));
+    await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u).includes("/flags/use-all"))).toBe(true));
+  });
+
+  it("after approval, the engineer sees Make it live and others wait (D169)", async () => {
+    const approved = later("review", {
+      releasing: true, approved: { by: "Data engineering lead", time: "2026-12-20T10:00:00Z", version: 1 }, waiting_for: "Data engineer",
+      can_accept: true, accept_block: null, viewer_is_author: true, viewer_waits: false,
+    });
+    const fetchMock = mockFetch({ "GET /api/domains/fin/requests/REQ-1": approved, "POST /api/domains/fin/requests/REQ-1/accept": approved });
+    wrap(<RequestPage domain="fin" id="REQ-1" />);
+    const card = await screen.findByLabelText("Make it live");
+    expect(card.textContent).toContain("Data engineering lead approved it.");
+    expect(screen.queryByLabelText("Review pending")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /Make it live/ }));
+    await waitFor(() => expect(fetchMock.mock.calls.some(([u, i]) => String(u).includes("/accept") && i?.method === "POST")).toBe(true));
+    cleanup();
+    mockFetch({
+      "GET /api/domains/fin/requests/REQ-1": { ...approved, can_accept: false, viewer_is_author: false, viewer_waits: true, accept_block: "This request is approved. It is with Data engineer, who makes it live." },
+    });
+    wrap(<RequestPage domain="fin" id="REQ-1" />);
+    expect(await screen.findByText("Approved. Waiting for Data engineer to make it live")).toBeTruthy();
+  });
+
+  it("at Review with an engineer named, the lead's button reads Approve (D169)", async () => {
+    mockFetch({
+      "GET /api/domains/fin/requests/REQ-1": later("review", { can_accept: true, accept_block: null, assignees: { engineer: { user: "Data engineer", by: "lead", time: "x" } } }),
+    });
+    wrap(<RequestPage domain="fin" id="REQ-1" />);
+    expect(await screen.findByRole("button", { name: /^Approve$/ })).toBeTruthy();
+    expect(screen.getByText(/Next, Data engineer makes it live/)).toBeTruthy();
+  });
+
+  it("a live emergency fix asks a lead to review it, and skipped steps are marked (D170)", async () => {
+    const stages = later("live").stages.map((s) => (["intent_review", "spec", "plan", "review"].includes(s.id) ? { ...s, skipped: true } : s));
+    const live = later("live", {
+      type: "emergency", type_label: "Emergency", stages, late_review: { due: "2026-12-22T10:00:00+00:00", done: null },
+      live: { model: "settled_totals", version: 3, by: "Data engineer", time: "2026-12-20T10:00:00Z", pull_request: null },
+    });
+    const fetchMock = mockFetch({ "GET /api/domains/fin/requests/REQ-1": live, "POST /api/domains/fin/requests/REQ-1/late-review": live });
+    wrap(<RequestPage domain="fin" id="REQ-1" />);
+    expect(await screen.findByText(/Emergency fix: a lead must review it by/)).toBeTruthy();
+    expect(screen.getAllByText("Emergency").length).toBeGreaterThan(0);
+    expect(screen.getByLabelText("Stages").textContent).toContain("(an Emergency leaves out this step)");
+    fireEvent.click(screen.getByRole("button", { name: /Mark it as reviewed/ }));
+    fireEvent.change(await screen.findByPlaceholderText(/What did you check/), { target: { value: "The load is right again." } });
+    fireEvent.click(screen.getByRole("button", { name: /Mark it as reviewed/ }));
+    await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u).includes("/late-review"))).toBe(true));
+  });
+
+  it("says when PRISM could not make a setting change (D168)", async () => {
+    const flag = {
+      id: "F7", kind: "review_finding", stage: "build" as const, severity: "medium" as const, text: "The check gone_rule only warns.",
+      suggestion: "Make gone_rule stop the run.", fix_error: "PRISM could not make this change: the check gone_rule is not in model card_daily",
+      resolved_by: null, resolution: null, resolved_time: null,
+    };
+    mockFetch({ "GET /api/domains/fin/requests/REQ-1": later("build", { flags: [flag] }) });
+    wrap(<RequestPage domain="fin" id="REQ-1" />);
+    expect((await screen.findByLabelText("F7 not made")).textContent).toContain("Use the suggestion again to send it to Build.");
+    expect(screen.getByRole("button", { name: "Use this suggestion" })).toBeTruthy();
+  });
+
+  it("in Review, a point decided in Build says so and is not asked again (D168)", async () => {
+    const kept = {
+      id: "F4", kind: "review_finding", stage: "review" as const, severity: "medium" as const, text: "A warn-only check.",
+      resolved_by: "engineer", resolution: "Kept it as a warning", resolved_time: "x", carried: true, decided_in: "build" as const,
+    };
+    mockFetch({ "GET /api/domains/fin/requests/REQ-1": later("review", { flags: [kept] }) });
+    wrap(<RequestPage domain="fin" id="REQ-1" />);
+    expect(await screen.findByText(/\(decided in Build\)/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Use all suggestions" })).toBeNull();
   });
 
   it("in Build, says what the agent did with each change it was sent, and marks flags sent to Build", async () => {
@@ -879,6 +1015,21 @@ describe("RequestPage", () => {
     expect(screen.getByLabelText("Who this stage is with").textContent).toContain("With Data engineer, who will build, verify and fix it.");
     expect(screen.queryByLabelText("Next step")).toBeNull();
     expect(screen.queryByRole("button", { name: /Ask to change the spec/ })).toBeNull();
+  });
+
+  it("an old request with no engineer asks for one before anyone builds", async () => {
+    const b = later("build", {
+      needs_engineer: true, viewer_waits: true, can_accept: false, waiting_for: null, can_reassign: true,
+      accept_block: "No engineer is named to build this request. Press Name a person and pick the engineer first.",
+      assign: { source: "prism", current: { stage: "build", title: "Build", choices: PEOPLE }, next: null, error: null, roles: {} },
+    } as Partial<ChangeRequest>);
+    mockFetch({ "GET /api/domains/fin/requests/REQ-1": b });
+    wrap(<RequestPage domain="fin" id="REQ-1" />);
+    const bar = await screen.findByLabelText("Who this stage is with");
+    expect(bar.textContent).toContain("No engineer is named yet. Name the engineer first");
+    expect(bar.textContent).not.toContain("Anyone allowed");
+    expect(screen.getByRole("button", { name: /Name a person/ })).toBeTruthy();
+    expect(screen.queryByLabelText("Next step")).toBeNull();
   });
 
   it("in Build, the engineer can ask to change the spec with a note", async () => {

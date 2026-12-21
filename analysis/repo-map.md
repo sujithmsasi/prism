@@ -121,6 +121,12 @@ Core (`prism/core/`):
   agent options; the check list a person ticks before accepting, enforced by the callers). Web: `AiReview.tsx`.
 - Sensitive data (D154): `sensitive_data` (labels from the scheme in config, masks or hides values before any AI
   call; `llm` runs its last line on every call and the AI action log records what it masked, never a value).
+- Access (D169): `access` (roles, what each may do on a request, the mock directory, the groups proposed to IS,
+  the people source), `people` (who can be named on a request stage).
+- Asset locks (D171): `asset_locks` (who may change an ingestion object, model, run group or workflow; every save,
+  publish, discard, rename and delete calls `guard`; requests take and release their model's lock: the public
+  request actions in `change_requests` are wrapped at the end of the module to run in the request's scope). Web:
+  `AssetLock.tsx` on each asset page.
 - Platform: `settings_store`, `aws_profiles`, `auth`, `app_log`, `secret_store` (connection secrets encrypted at
   rest, key outside the repo, D111), `web_bundle` (serve warns when web/dist is older than web/src, D139).
 
@@ -144,6 +150,8 @@ PostgreSQL, MySQL, Teradata, SQLite), `jdbc/extract`; `salesforce/auth` (OAuth f
   `settings_store` writes keys into `.env`; `secret_store` makes a key file in the user's settings folder (tests
   point `PRISM_SECRET_KEY_FILE` at `tmp_path` in `conftest.py`; a lost key means signing in again); `local_overrides`, `system_renames` and rename/delete in `catalog`
   move local data. Test with `tmp_path` and fakes only.
+- **Asset locks (D171).** A new function that changes an asset must call `asset_locks.guard`, and a new public
+  request action must be added to the wrapped list at the end of `change_requests`, or it skips the lock.
 - **Safety guards.** `query` (must stay one read-only SELECT), `rules` (expression language, no eval), `app_log`
   (secret masking), `auth` (demo only, not a security boundary).
 - **Contracts with other repos.** `job_bundle` output, `prism_check.py` and the LUMEN capability manifest are read

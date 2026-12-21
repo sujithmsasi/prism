@@ -52,6 +52,7 @@ import { cn } from "@/lib/utils";
 import { pushRecent } from "@/lib/recent";
 import { Input } from "@/components/ui/input";
 import { afterObjectDeleted, queryClient, useData, useEngines, useObject, useReset, useRunNow, useRunOptions, useRuns, useSchemaEvents } from "@/queries";
+import { AssetLock } from "@/components/AssetLock";
 import { href } from "@/router";
 
 const TABS = ["spec", "runs", "tests", "alerts", "data"] as const;
@@ -275,6 +276,7 @@ export function ObjectPage({ domain, object, tab }: { domain: string; object: st
           </>
         }
       />
+      <AssetLock domain={domain} kind="object" name={object} />
 
       {confirmReset && (
         <Callout

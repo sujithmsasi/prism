@@ -25,7 +25,7 @@ from prism.core import ai_log, context_budget, grounding, llm as llm_mod, model_
 from prism.core import request_agent
 from prism.core.ai_draft import extract_json
 from prism.core.config import Settings
-from prism.core.model_spec import ModelSpec, model_sql
+from prism.core.model_spec import ModelSpec, SqlStep, model_sql
 
 HOW = ("test", "sql", "person")
 TESTS = ("key_unique", "key_not_null", "row_counts")
@@ -75,6 +75,16 @@ change in the model and why, so a person can accept it with one click.
 Reply with one JSON object and nothing else:
 {"findings": [{"severity": "high|medium|low", "text": "<one sentence>", "suggestion": "<one sentence>"}], \
 "summary": "<two sentences>"}"""
+
+
+# A later look at the same model (D168): the agent sees what changed and what people already decided, so it does
+# not start again from scratch and raise new points about parts nobody touched.
+CHANGE_REVIEW = """This is a later look at a model you reviewed before. "Changed since the last review" shows the lines \
+that changed (- old, + new). Only report a problem in a changed line, or a change a person asked for that the \
+model does not make yet. Never raise a point listed under "Already decided". If nothing that changed has a \
+problem, reply with no findings."""
+
+_IDENT = re.compile(r"[a-z_][a-z0-9_]*")
 
 
 def name_tables(text: str, inputs: list[Any]) -> str:
@@ -249,6 +259,27 @@ _NAME = re.compile(r"`([a-z_][a-z0-9_]*)`")
 _REMOVAL = re.compile(r"\b(remove|removes|removed|drop|drops|delete|leave out|take out|without|no longer|stop)\b", re.I)
 
 
+def change_scope(spec: ModelSpec) -> tuple[str, set[str]]:
+    """What a change check reads (D167): the model's SQL, or every step of a multi-step model, and the names it
+    does not look for in that SQL because they name a table, not a column: the inputs, the model and its steps."""
+    skip = {i.ref for i in spec.inputs} | {i.alias for i in spec.inputs if i.alias} | {spec.model}
+    if spec.build.mode != "steps":
+        return model_sql(spec), skip
+    skip |= {st.name for st in spec.build.steps}
+    parts = [st.sql if isinstance(st, SqlStep) else " ".join(_values(st.model_dump(exclude_none=True)))
+             for st in spec.build.steps]
+    return "\n".join(parts), skip
+
+
+def _values(data: Any) -> list[str]:
+    """The text values of a step (its expressions and column names), not its field names."""
+    if isinstance(data, dict):
+        return [v for value in data.values() for v in _values(value)]
+    if isinstance(data, list):
+        return [v for value in data for v in _values(value)]
+    return [str(data)] if isinstance(data, str) else []
+
+
 def check_changes(changes: list[dict[str, Any]], sql: str, columns: list[str], tables: set[str]
                   ) -> list[dict[str, Any]]:
     """The agent's word on each change, checked against the model it saved: a change it calls made (or already in
@@ -405,10 +436,8 @@ def build_model(settings: Settings, llm: llm_mod.LLMSettings, req: dict[str, Any
                 "error": f"The draft could not be saved: {exc}"}
     preview = out["preview"]
     if changes:
-        saved = modelling.load_model(settings, domain, name)[0]
-        tables = {i.ref for i in saved.inputs} | {i.alias for i in saved.inputs if i.alias}
-        changes = check_changes(changes, model_sql(saved) if saved.build.mode != "steps" else "",
-                                [c["name"] for c in preview.get("columns") or []], tables)
+        sql, skip = change_scope(modelling.load_model(settings, domain, name)[0])
+        changes = check_changes(changes, sql, [c["name"] for c in preview.get("columns") or []], skip)
     notice = " ".join(x for x in (notice, _rule_names_notice(req, spec, preview)) if x) or None
     return {"ok": bool(preview.get("ok")), "model": name, "drafter": out["drafter"], "notice": notice, "ai_down": ai_down,
             "changes": changes,
@@ -1409,7 +1438,11 @@ def try_check(settings: Settings, req: dict[str, Any], sql: str) -> dict[str, An
 
 # Review -----------------------------------------------------------------------------------------------
 
-def review_findings(settings: Settings, llm: llm_mod.LLMSettings, req: dict[str, Any]) -> dict[str, Any]:
+def review_findings(settings: Settings, llm: llm_mod.LLMSettings, req: dict[str, Any], before: str | None = None,
+                    decided: list[str] | None = None) -> dict[str, Any]:
+    """The agent's review of the model draft: rule findings every time, and the AI's. With before (the model as it
+    was last reviewed) the AI looks only at what changed, and drops points not about a changed line (D168);
+    decided lists points people already decided, which it does not raise again."""
     model = (req.get("build") or {}).get("model") or req.get("model") or req.get("model_name")
     findings: list[dict[str, str]] = []
     try:
@@ -1434,13 +1467,16 @@ def review_findings(settings: Settings, llm: llm_mod.LLMSettings, req: dict[str,
                              "description": (rule.description or "").strip().rstrip("."),
                              "text": _warn_only_text(rule, rule.name.startswith(prefix)),
                              "suggestion": f"Make the check {rule.name} stop the run, so a row that breaks it is "
-                                           "never published."})
+                                           "never published.",
+                             "fix": {"kind": "rule_stops_run", "rule": rule.name}})
     missing = [t for t in ("key_unique", "key_not_null") if t not in spec.tests.generated]
     if missing:
-        findings.append({"severity": "medium", "text": f"The basic key checks are switched off: {', '.join(missing)}. "
-                                                       "Repeated or empty keys will not be caught.",
+        findings.append({"severity": "medium", "key": "key_checks", "text": f"The basic key checks are switched off: "
+                                                       f"{', '.join(missing)}. Repeated or empty keys will not be "
+                                                       "caught.",
                          "suggestion": f"Turn on {', '.join(missing)} for this model, so repeated or empty keys stop "
-                                       "the run."})
+                                       "the run.",
+                         "fix": {"kind": "key_checks", "tests": missing}})
     if not spec.description:
         findings.append({"severity": "low", "text": "The model has no short description. Add one so others know "
                                                     "what it holds."})
@@ -1449,27 +1485,84 @@ def review_findings(settings: Settings, llm: llm_mod.LLMSettings, req: dict[str,
         findings.append({"severity": "low", "text": "A person said these lines hold, PRISM did not check them: "
                                                     + ", ".join(f"{r['id']} ({r['by']})" for r in person) + "."})
     summary, notice, drafter = "", None, "rules"
+    yaml_now = modelling.dump_model(spec)
+    changed = review_diff(before, yaml_now) if before is not None else None
     status = llm_mod.status(llm)
-    if status["available"]:
+    if changed == []:
+        summary = "Nothing in the model changed since the last review, so the agent did not look again."
+    elif status["available"]:
         try:
             user = (f"Spec:\n{req['current'].get('spec', '')}\n\nModel spec:\n{_model_for_review(spec)}\n\n"
                     f"Already found:\n" + "\n".join(f"- {f['text']}" for f in findings))
+            if decided:
+                user += "\n\nAlready decided (do not raise again):\n" + "\n".join(f"- {d}" for d in decided[:40])
+            system = REVIEW_SYSTEM
+            if changed is not None:
+                user += "\n\nChanged since the last review:\n" + "\n".join(changed[:200])
+                system = f"{REVIEW_SYSTEM}\n{CHANGE_REVIEW}"
             with ai_log.scope(feature="review"):
-                reply = extract_json(llm_mod.complete(llm, REVIEW_SYSTEM, [{"role": "user", "content": user}]))
+                reply = extract_json(llm_mod.complete(llm, system, [{"role": "user", "content": user}]))
                 ai_log.result("used")
+            touched = {w for line in changed or [] for w in _IDENT.findall(line[1:].lower())}
+            # A change someone asked for that the build did not make touches no line; keep points about it too.
+            touched |= {w for c in (req.get("build") or {}).get("changes") or [] if c.get("done") != "yes"
+                        for w in _names(str(c.get("change") or ""))}
             for f in reply.get("findings") or []:
                 if isinstance(f, dict) and str(f.get("text") or "").strip():
                     sev = f.get("severity") if f.get("severity") in ("high", "medium", "low") else "medium"
                     found = {"severity": sev, "text": name_tables(str(f["text"]).strip(), spec.inputs), "by": "agent"}
                     if str(f.get("suggestion") or "").strip():
                         found["suggestion"] = name_tables(str(f["suggestion"]).strip(), spec.inputs)
+                    if changed is not None and not (_names(found["text"]) & touched):
+                        continue  # a later look raises only points about what changed (D168)
                     findings.append(found)
             summary, drafter = str(reply.get("summary") or ""), "ai"
         except (llm_mod.LLMUnavailable, ValueError, KeyError, TypeError) as exc:
             notice = f"AI reviewer unavailable ({str(exc).rstrip('.')}). The rule-based review ran alone."
     else:
         notice = f"AI reviewer unavailable: {status['reason']} The rule-based review ran alone."
-    return {"drafter": drafter, "notice": notice, "summary": summary, "findings": findings, "model": model}
+    return {"drafter": drafter, "notice": notice, "summary": summary, "findings": findings, "model": model,
+            "yaml": yaml_now, "changed_only": changed is not None}
+
+
+def review_diff(before: str, after: str) -> list[str]:
+    """The model lines that changed between two reviews, as - old and + new lines."""
+    return [line for line in difflib.unified_diff(before.splitlines(), after.splitlines(), lineterm="", n=0)
+            if line[:1] in "+-" and not line.startswith(("+++", "---"))]
+
+
+def _names(text: str) -> set[str]:
+    """Names a finding is about: words in backticks, else every snake_case word with an underscore."""
+    marked = set(_NAME.findall(text or ""))
+    return marked or {w for w in _IDENT.findall((text or "").lower()) if "_" in w}
+
+
+def apply_fix(settings: Settings, domain: str, model: str, fix: dict[str, Any]) -> str:
+    """Make a setting change on the model draft that needs no agent and no rebuild (D168). Returns what was done,
+    in plain words."""
+    spec, status = modelling.load_model(settings, domain, model)
+    if status != "draft":
+        raise ValueError(f"model {model} has no draft to change")
+    data = spec.model_dump(exclude_none=True)
+    tests = data.setdefault("tests", {})
+    if fix.get("kind") == "rule_stops_run":
+        names = list(fix.get("rules") or [fix.get("rule")])
+        rules = {r.get("name"): r for r in tests.get("business") or []}
+        lost = [n for n in names if n not in rules]
+        if lost:
+            raise ValueError(f"the check {', '.join(map(str, lost))} is not in model {model}")
+        for n in names:
+            rules[n]["status"] = "active"
+        done = (f"The check {names[0]} now stops the run." if len(names) == 1
+                else f"The checks {', '.join(names)} now stop the run.")
+    elif fix.get("kind") == "key_checks":
+        wanted = [t for t in fix.get("tests") or [] if t in ("key_unique", "key_not_null")]
+        tests["generated"] = list(dict.fromkeys([*(tests.get("generated") or []), *wanted]))
+        done = f"Turned on {', '.join(wanted)}."
+    else:
+        raise ValueError("PRISM cannot make this change by itself")
+    modelling.save_model(settings, domain, data)
+    return done
 
 
 def _warn_only_text(rule: Any, from_request: bool) -> str:
