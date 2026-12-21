@@ -245,3 +245,123 @@ def test_the_engineer_asks_for_a_spec_change_through_the_api(client, settings):
     client.post("/api/auth/login", json={"username": "engineer", "password": "prism"})
     r = client.post(f"/api/domains/{D}/requests/{req['id']}/spec-change", json={"text": "change the rule"})
     assert r.status_code == 200 and r.json()["stage"] == "spec" and r.json()["waiting_for"] == STEWARD
+
+
+# Who acts after the spec, and who may review (D167) -------------------------------------------------------
+
+def _drop_engineer(settings, req_id):
+    """A request made before D165 has no engineer named for Plan, Build and Verify."""
+    req = cr._load(settings, D, req_id)
+    (req.get("assignees") or {}).pop("engineer", None)
+    cr._save(settings, req)
+
+
+def _clear_verify(settings, req, who):
+    for line in req["verify"]["results"]:
+        if line["status"] != "passed":
+            req = cr.confirm_check(settings, D, req["id"], line["id"], "passed", "looked at it", who)
+    return req
+
+
+def test_a_steward_who_corrected_the_intent_can_still_review(settings):
+    req = cr.create_request(settings, D, "Refunds show as negative amounts; one row per transaction; ready by "
+                                         "06:00 UTC.", ENGINEER, model="card_transaction")
+    cr.submit_intent(settings, D, req["id"], ENGINEER, assignee=STEWARD)
+    intent = cr.get_request(settings, D, req["id"])["current"]["intent"]
+    cr.edit_file(settings, D, req["id"], "intent", intent + "\nRefunds keep their own reference.\n", STEWARD)
+    req = _clear_spec_flags(settings, cr.accept(settings, D, req["id"], STEWARD), STEWARD)
+    cr.accept(settings, D, req["id"], STEWARD)  # spec -> plan, the engineer named
+    cr.accept(settings, D, req["id"], ENGINEER)
+    req = _clear_verify(settings, cr.accept(settings, D, req["id"], ENGINEER), ENGINEER)
+    choices = [p["name"] for p in cr.get_request(settings, D, req["id"])["assign"]["next"]["choices"]]
+    assert STEWARD in choices and ENGINEER not in choices  # shaping the need is not building it
+    req = cr.accept(settings, D, req["id"], ENGINEER, assignee=STEWARD)
+    assert req["stage"] == "review" and STEWARD not in req["authors"]
+    assert cr.for_viewer(cr.get_request(settings, D, req["id"]), STEWARD)["viewer_waits"] is False
+
+
+def test_whoever_accepted_the_build_cannot_review_it(settings):
+    req = _to_spec(settings)
+    req = cr.accept(settings, D, req["id"], STEWARD, assignee=ADMIN)  # the admin builds this one
+    cr.accept(settings, D, req["id"], ADMIN)  # plan -> build
+    req = _clear_verify(settings, cr.accept(settings, D, req["id"], ADMIN), ADMIN)
+    choices = [p["name"] for p in cr.get_request(settings, D, req["id"])["assign"]["next"]["choices"]]
+    assert ADMIN not in choices and STEWARD in choices
+    with pytest.raises(cr.RequestError, match="built this request"):
+        cr.accept(settings, D, req["id"], ADMIN, assignee=ADMIN)
+
+
+def test_the_person_who_accepted_the_spec_cannot_build_it(settings):
+    req = _to_spec(settings)
+    choices = [p["name"] for p in req["assign"]["next"]["choices"]]
+    assert STEWARD not in choices and ENGINEER in choices  # the steward named to accept the spec
+    with pytest.raises(cr.RequestError, match="the spec, so someone else builds it"):
+        cr.accept(settings, D, req["id"], STEWARD, assignee=STEWARD)
+    req = cr.accept(settings, D, req["id"], STEWARD)  # spec -> plan, the engineer named
+    with pytest.raises(cr.RequestError, match="accepts the spec"):
+        cr.assign(settings, D, req["id"], STEWARD, ENGINEER)
+    with pytest.raises(cr.RequestError, match="cannot be left with no one"):
+        cr.assign(settings, D, req["id"], "", ENGINEER)
+    assert STEWARD not in [p["name"] for p in req["assign"]["current"]["choices"]]
+
+
+def test_an_old_request_with_no_engineer_waits_for_one(settings):
+    req = _to_spec(settings)
+    req = cr.accept(settings, D, req["id"], STEWARD)  # spec -> plan
+    _drop_engineer(settings, req["id"])
+    seen = cr.for_viewer(cr.get_request(settings, D, req["id"]), STEWARD)
+    assert seen["needs_engineer"] is True and seen["can_accept"] is False
+    assert "No engineer is named" in seen["accept_block"]
+    for who in (STEWARD, ENGINEER):
+        with pytest.raises(cr.RequestError, match="No engineer is named"):
+            cr.accept(settings, D, req["id"], who)
+    req = cr.assign(settings, D, req["id"], ENGINEER, ENGINEER)  # anyone allowed names the engineer
+    assert req["waiting_for"] == ENGINEER and req["needs_engineer"] is False
+    assert cr.accept(settings, D, req["id"], ENGINEER)["stage"] == "build"
+
+
+def test_review_sends_an_old_request_back_to_the_engineer_not_the_reviewer(settings):
+    req = _to_spec(settings)
+    cr.accept(settings, D, req["id"], STEWARD)
+    cr.accept(settings, D, req["id"], ENGINEER)
+    req = _clear_verify(settings, cr.accept(settings, D, req["id"], ENGINEER), ENGINEER)
+    req = cr.accept(settings, D, req["id"], ENGINEER, assignee=STEWARD)  # verify -> review
+    _drop_engineer(settings, req["id"])
+    req = cr.send_back(settings, D, req["id"], "Please drop pan_token.", STEWARD)
+    assert req["stage"] == "build" and req["waiting_for"] == ENGINEER  # who built it before, never the reviewer
+    with pytest.raises(cr.RequestError, match="The build is with Data engineer"):
+        cr.accept(settings, D, req["id"], STEWARD)
+
+
+def test_a_change_check_does_not_look_for_the_model_or_step_names():
+    from prism.core import request_delivery as rd
+    from prism.core.model_spec import ModelSpec
+
+    spec = ModelSpec.model_validate({
+        "model": "payment_gateway_base", "layer": "base", "domain": D,
+        "inputs": [{"ref": "adyen_payments", "alias": "p"}],
+        "key": ["event_ref"],
+        "build": {"mode": "steps", "output": "out", "steps": [
+            {"name": "typed", "type": "sql", "sql": "SELECT CAST(booking AS TIMESTAMP_NTZ) AS booking_ts, ref FROM p"},
+            {"name": "out", "type": "sql", "sql": "SELECT ref AS event_ref, booking_ts, "
+                                                  "CAST(current_timestamp() AS TIMESTAMP_NTZ) AS load_ts_utc FROM typed"}]}})
+    sql, skip = rd.change_scope(spec)
+    assert "TIMESTAMP_NTZ" in sql and {"payment_gateway_base", "typed", "out", "p"} <= skip
+    made = rd.check_changes([
+        {"change": "Add `load_ts_utc` in `payment_gateway_base`, in UTC.", "done": "yes"},
+        {"change": "Cast `booking_ts` in the `typed` step to TIMESTAMP_NTZ.", "done": "yes"},
+        {"change": "Add `settled_ts` to the output.", "done": "yes"}], sql, ["event_ref", "booking_ts", "load_ts_utc"],
+        skip)
+    assert [c["done"] for c in made] == ["yes", "yes", "no"]
+    assert "`settled_ts`" in made[2]["how"]
+
+
+def test_after_a_spec_change_the_engineer_who_accepts_the_spec_does_not_keep_the_build(settings):
+    req = _to_spec(settings)
+    req = cr.accept(settings, D, req["id"], STEWARD, assignee=ADMIN)  # the admin builds
+    req = cr.reopen_spec(settings, D, req["id"], "Refunds can be zero, so the rule needs a change.", ADMIN)
+    req = _clear_spec_flags(settings, cr.assign(settings, D, req["id"], ADMIN, STEWARD), ADMIN)
+    with pytest.raises(cr.RequestError, match="accepts the spec, so someone else builds it"):
+        cr.accept(settings, D, req["id"], ADMIN, assignee=ADMIN)
+    req = cr.accept(settings, D, req["id"], ADMIN)  # no name: the build goes to someone else
+    assert req["stage"] == "plan" and req["waiting_for"] not in (ADMIN, None)

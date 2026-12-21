@@ -1103,7 +1103,7 @@ def test_a_live_request_rolls_back_through_a_new_request_with_the_old_spec(setti
     for line in req["verify"]["results"]:
         if line["status"] != "passed":
             req = cr.confirm_check(settings, D, req["id"], line["id"], "passed", "report shows the old logic", "steward")
-    req = cr.accept(settings, D, req["id"], "steward")  # verify -> review
+    req = cr.accept(settings, D, req["id"], "originator")  # verify -> review; whoever accepts Verify built it (D167)
     for f in [f for f in req["flags"] if f["stage"] == "review" and not f.get("resolved_by")]:
         reason = "pan_token is a vault token, not a card number" if f["severity"] == "high" else "ok"
         req = cr.resolve_flag(settings, D, req["id"], f["id"], reason, "steward")

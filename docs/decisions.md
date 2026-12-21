@@ -1067,6 +1067,15 @@ Revisit if: request Build and Verify can run on Spark or on AWS, or the local an
 Why: with no one named after the spec, the steward who accepted it kept accepting the plan, the build and Verify and queuing fixes, so the business owner ended up doing the engineer's build and test loop. Building, testing and fixing is the engineer's work; the steward decides what is agreed and signs off the result.
 Revisit if: a team wants the steward to accept the plan's checks before the build starts, a directory source can give the engineer from a team or group, or one request is built by more than one engineer.
 
+## D167. The spec's acceptor never builds, builders never review, and a request with names always has an engineer
+- Who may approve at Review is the person who started the request and everyone who built it: the named engineer, anyone who wrote a version of plan.md or build.md (a model edit on the Models page counts) and anyone who accepted Plan, Build or Verify. Correcting intent.md or spec.md no longer counts: that shapes the need, not the build, so the steward who corrected the wording can still be the reviewer. Confirming a check stays a review act, as before.
+- The person who accepts the spec, or is named to accept it, cannot be named for Plan, Build and Verify. Accepting the spec with yourself as the engineer is refused.
+- A request that names people at its hand-offs (D152) and is in Plan, Build or Verify with no engineer named waits: nobody signed in can act on those stages until someone names the engineer ("Name a person" on the page). This covers requests made before D165. A request that names nobody, because its people are not in the people list, stays open to anyone allowed.
+- Review's send-back to Build on a request with no engineer named gives the build to who built it before: the person who started it, else who accepted Verify or Build. It is never the reviewer who sent it back; with nobody fit, the request waits for a name.
+- A rebuild's change check reads every step of a multi-step model and does not look for the model's own name, its step names or its inputs in the SQL, so a change that names the model it changes is no longer marked Not made.
+Why: a request made before D165 had no engineer named, so the steward accepted the plan, the build and Verify, sent the review's changes back to Build, rebuilt and verified them, and named themselves reviewer again. In another request the steward corrected the intent, which counted as writing the request, so the steward was left out of the reviewer list and only an admin could approve. Separately, two asked changes were marked Not made because the change named the model, and the check looked for that name inside the SQL.
+Revisit if: roles from directory groups decide who builds and approves (the next slice of this redesign), or a team allows one person to both accept the spec and build it.
+
 ## Open
 - Where Spark runs: locally in-process (D64); Glue or EMR Serverless for AWS (D47). CLAUDE.md's engine line still names SDP; D63 and D64 chose our own runner on MERGE
 - LLM provider: config chooses (D29); `anthropic` with an API key, `bedrock` where only Bedrock is reachable
@@ -1074,7 +1083,7 @@ Revisit if: a team wants the steward to accept the plan's checks before the buil
 - Payout-balance rule: confirm on the first realistic sample
 - Editor dependencies: approved; Tailwind, shadcn/ui, TanStack Query and TanStack Table are in (D26); React Hook Form, React Flow, Monaco and openapi-typescript come with week 3
 - Raw YAML editing in the UI: read-only preview for now
-- Role-based permissions: roles are shown (D47) but not enforced; requests keep the starter from accepting the intent and spec (D148) and authors from approving Review (D136), and a named person owns each hand-off stage (D152), with one named engineer for Plan, Build and Verify (D165)
+- Role-based permissions: roles are shown (D47) but not enforced; requests keep the starter from accepting the intent and spec (D148) and authors from approving Review (D136), and a named person owns each hand-off stage (D152), with one named engineer for Plan, Build and Verify (D165) who is never the spec acceptor and never the reviewer (D167)
 - Requests (D134, D136, D147, D152): the company directory as the people source, data snapshot rollback, the MCP client for the organisation's Jira and Confluence servers, Word and PDF uploads (python-docx, pypdf not approved), turnaround measures across requests
 - Engines for Kafka and Salesforce sources (D53): proposed adapters in D79 (EMR Serverless Spark streaming for Kafka, AppFlow through CloudFormation); Salesforce Bulk API and Pub/Sub API designed in D107, AppFlow built in D112; CDC files run (Qlik D61, AWS DMS D98)
 - AWS DMS (D98): where the endpoint's timestamp column sits in real files, and whether LUMEN's first DMS reader covers Parquet as well as CSV

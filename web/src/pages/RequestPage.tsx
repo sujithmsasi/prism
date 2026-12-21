@@ -1786,7 +1786,9 @@ function AssigneeBar({ req, run, busy }: { req: ChangeRequest; run: Run; busy: b
         </span>
       ) : (
         <span>
-          No one is named. Anyone allowed can {does}.
+          {req.needs_engineer
+            ? "No engineer is named yet. Name the engineer first: only they build, verify and fix it."
+            : `No one is named. Anyone allowed can ${does}.`}
         </span>
       )}
       {req.assign?.error && <span className="text-xs text-warning">{req.assign.error}</span>}
@@ -2175,7 +2177,7 @@ export function RequestPage({ domain, id }: { domain: string; id: string }) {
           (req.stage === "review" ? (
             <div aria-label="Review pending">
               <Callout tone="info" icon={<Lock />} title={req.waiting_for ? `Review pending with ${req.waiting_for}` : "Review pending"}>
-                You wrote this request, so another person reviews and approves it. Review is locked for you.{" "}
+                You started or built this request, so another person reviews and approves it. Review is locked for you.{" "}
                 {req.waiting_for
                   ? `${req.waiting_for} is named to review it.`
                   : "Ask someone else, for example the data steward, to sign in and review it."}{" "}

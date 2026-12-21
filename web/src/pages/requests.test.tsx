@@ -881,6 +881,21 @@ describe("RequestPage", () => {
     expect(screen.queryByRole("button", { name: /Ask to change the spec/ })).toBeNull();
   });
 
+  it("an old request with no engineer asks for one before anyone builds", async () => {
+    const b = later("build", {
+      needs_engineer: true, viewer_waits: true, can_accept: false, waiting_for: null, can_reassign: true,
+      accept_block: "No engineer is named to build this request. Press Name a person and pick the engineer first.",
+      assign: { source: "prism", current: { stage: "build", title: "Build", choices: PEOPLE }, next: null, error: null, roles: {} },
+    } as Partial<ChangeRequest>);
+    mockFetch({ "GET /api/domains/fin/requests/REQ-1": b });
+    wrap(<RequestPage domain="fin" id="REQ-1" />);
+    const bar = await screen.findByLabelText("Who this stage is with");
+    expect(bar.textContent).toContain("No engineer is named yet. Name the engineer first");
+    expect(bar.textContent).not.toContain("Anyone allowed");
+    expect(screen.getByRole("button", { name: /Name a person/ })).toBeTruthy();
+    expect(screen.queryByLabelText("Next step")).toBeNull();
+  });
+
   it("in Build, the engineer can ask to change the spec with a note", async () => {
     const b = later("build");
     const fetchMock = mockFetch({ "GET /api/domains/fin/requests/REQ-1": b, "POST /api/domains/fin/requests/REQ-1/spec-change": later("spec") });
