@@ -32,4 +32,5 @@ input:
     | A4 | `total_fees` adds the four fee columns. |
 expect:
   reference_model: settlement_entry
+# First live run (claude-opus-5-5, 2026-12-21): 0.85, every row marked different, most likely the timestamp written without a time zone; that now counts as the same UTC value. Floor: 0.75.
 min_score: 0.75

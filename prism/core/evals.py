@@ -196,7 +196,13 @@ def _norm(value: Any) -> Any:
         return value
     if isinstance(value, (int, float, Decimal)):
         return round(float(value), 4)
-    if isinstance(value, (datetime, date)):
+    if isinstance(value, datetime):
+        # PRISM keeps timestamps in UTC, so a value without a time zone is UTC: the same moment written as
+        # TIMESTAMP or TIMESTAMPTZ is the same value (the first live run marked every row wrong over this).
+        if value.tzinfo is not None:
+            value = value.astimezone(UTC).replace(tzinfo=None)
+        return value.isoformat()
+    if isinstance(value, date):
         return value.isoformat()
     text = str(value).strip()
     return text or None
@@ -211,6 +217,14 @@ def rows_match(candidate: list[dict[str, Any]], reference: list[dict[str, Any]],
     have, want = Counter(map(key, candidate)), Counter(map(key, reference))
     matched = sum((have & want).values())
     return matched / max(len(candidate), len(reference))
+
+
+def columns_differing(candidate: list[dict[str, Any]], reference: list[dict[str, Any]],
+                      columns: list[str]) -> list[str]:
+    """The columns whose values differ between the outputs (compared as multisets, row order aside), so a low
+    row score says where to look."""
+    return [c for c in columns
+            if Counter(_norm(r.get(c)) for r in candidate) != Counter(_norm(r.get(c)) for r in reference)]
 
 
 def _fraction(hits: int, total: int) -> float:
@@ -273,8 +287,10 @@ def expected_columns(case: Case) -> tuple[list[dict[str, Any]], list[str]]:
         from prism.core.spec_io import load_object_spec
 
         spec = load_object_spec(REPO_ROOT / expect["reference_spec"])
-        cols = [{"source": c.source, "names": [c.name], "type": c.type, "required": c.required,
-                 "pattern": c.pattern, "classification": getattr(c, "classification", None)} for c in spec.columns]
+        aliases = expect.get("aliases") or {}  # other names a reviewer accepts, by source header
+        cols = [{"source": c.source, "names": [c.name, *aliases.get(c.source, [])], "type": c.type,
+                 "required": c.required, "pattern": c.pattern, "classification": getattr(c, "classification", None)}
+                for c in spec.columns]
         return cols, list(spec.key)
     cols = []
     for c in expect.get("columns") or []:
@@ -483,8 +499,10 @@ def run_model_build(ws: Settings, llm: llm_mod.LLMSettings, case: Case,
                         f"{got['row_count']} rows, expected {want['row_count']}"))
     compare = [c for c in (expect.get("compare") or want_cols) if c in have_cols]
     share = rows_match(got["rows"], want["rows"], compare) if compare else 0.0
+    differ = columns_differing(got["rows"], want["rows"], compare) if share < 1 else []
     checks.append(Check("same rows as the known good model", share, 4,
-                        f"{share:.0%} of rows match on {len(compare)} columns"))
+                        f"{share:.0%} of rows match on {len(compare)} columns"
+                        + (f"; values differ in {_names(differ)}" if differ else "")))
     if fixing and inp["line"].get("check_sql"):
         try:
             bad = _query_rows(got["rows"], inp["line"]["check_sql"])
@@ -715,7 +733,8 @@ def _run_case(ws: Settings, llm: llm_mod.LLMSettings, case: Case, live: bool, ru
             errors.append(f"{type(exc).__name__}: {exc}"[:300])
         scores.append(score_of(checks))
         tries_list.append(info.get("tries", 0))
-        last_checks, last_info = checks, info
+        if len(scores) == 1 or scores[-1] < min(scores[:-1]):  # keep the weakest run's checks: they say what broke
+            last_checks, last_info = checks, info
     score = round(sum(scores) / len(scores), 3)
     return {"id": case.id, "feature": case.feature, "title": case.title, "score": score, "scores": scores,
             "min_score": case.min_score, "status": "pass" if score >= case.min_score else "below floor",
@@ -758,7 +777,10 @@ def report_text(run_out: dict[str, Any]) -> str:
     for c in run_out["cases"]:
         change = f" ({c['change']:+.2f})" if c.get("change") else ""
         flag = "WORSE" if c["worse"] else ("PASS" if c["status"] == "pass" else "BELOW FLOOR")
-        lines.append(f"{flag:<11}  {c['id']:<{width}}  {c['score']:.2f} (floor {c['min_score']:.2f}){change}")
+        each = (" [" + ", ".join(f"{x:.2f}" for x in c["scores"]) + "]") if len(c.get("scores") or []) > 1 else ""
+        lines.append(f"{flag:<11}  {c['id']:<{width}}  {c['score']:.2f}{each} (floor {c['min_score']:.2f}){change}")
+        if each:
+            lines.append(f"{'':<13}{'':<{width}}  checks below are from the lowest of the {len(c['scores'])} runs")
         for chk in c["checks"]:
             if chk["score"] < 1:
                 lines.append(f"{'':<13}{'':<{width}}  - {chk['name']}: {chk['score']:.2f}, {chk['detail']}")
