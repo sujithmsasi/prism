@@ -523,9 +523,12 @@ def _examples_into_build(settings: Settings, req: dict[str, Any], build: dict[st
         spec, _ = modelling.load_model(settings, req["domain"], build["model"])
     except catalog.NotFound:
         return {"examples": [], "skipped": [], "notice": None}
-    lines = request_delivery.lines_needing_examples(spec, checks, results)
+    published = request_delivery._published_spec(settings, req["domain"], build["model"])
+    earlier = request_delivery.earlier_examples(spec, req["id"], published)
+    lines = request_delivery.lines_needing_examples(request_delivery.scoped_examples(spec, req["id"], published),
+                                                    checks, results)
     with _ai_scope(req):
-        out = request_delivery.draft_examples(settings, _llm(settings, llm), spec, lines)
+        out = request_delivery.draft_examples(settings, _llm(settings, llm), spec, lines, req["id"], set(earlier))
     request_delivery.add_examples(settings, req["domain"], build["model"], out["examples"])
     spec, _ = modelling.load_model(settings, req["domain"], build["model"])
     build["yaml"] = modelling.dump_model(spec)

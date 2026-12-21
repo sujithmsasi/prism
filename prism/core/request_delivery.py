@@ -623,10 +623,35 @@ def _check_personal_columns(output) -> dict[str, Any]:
     return {"status": "passed", "failed_rows": 0, "message": detail, "samples": []}
 
 
+def earlier_examples(spec: ModelSpec, req_id: str, published: ModelSpec | None) -> dict[str, str | None]:
+    """Examples on the model that another request wrote (name -> that request, None when not recorded) (D173).
+    Their covers name that request's lines, not this one's. An example with no request recorded counts as earlier
+    work when the published model already has it."""
+    before = {e.name for e in published.tests.examples} if published is not None else set()
+    return {e.name: e.request for e in spec.tests.examples
+            if (e.request is not None and e.request != req_id) or (e.request is None and e.name in before)}
+
+
+def scoped_examples(spec: ModelSpec, req_id: str, published: ModelSpec | None) -> ModelSpec:
+    """The model as one request reads it: examples other requests wrote keep running, but cover none of its lines."""
+    earlier = earlier_examples(spec, req_id, published)
+    if not earlier:
+        return spec
+    examples = [e.model_copy(update={"covers": []}) if e.name in earlier else e for e in spec.tests.examples]
+    return spec.model_copy(update={"tests": spec.tests.model_copy(update={"examples": examples})})
+
+
+def _scope_tests(tests: dict[str, dict[str, Any]], earlier: dict[str, str | None]) -> dict[str, dict[str, Any]]:
+    return {n: {**t, "covers": [], "earlier": True, "request": earlier[n]} if n in earlier and t.get("kind") == "example"
+            else t for n, t in tests.items()}
+
+
 def _from_test(c: dict[str, Any], t: dict[str, Any]) -> dict[str, Any]:
     status = {"passed": "passed", "failed": "failed", "error": "failed"}.get(t["status"], "not_observed")
     via = f"example {t['name']}: " if t.get("kind") == "example" and t["name"] != c["check"] else ""
     out = {**c, "status": status, "message": via + t["message"], "samples": t.get("samples") or []}
+    if t.get("compare"):
+        out["compare"] = t["compare"]
     if t.get("missing_columns"):
         out.update(missing_columns=t["missing_columns"], example=t["name"])
     if t.get("example_broken"):
@@ -739,7 +764,8 @@ def _machine_result(output, tests: dict[str, dict[str, Any]], by_cover: dict[str
 
 def tests_for_build(req: dict[str, Any], spec: ModelSpec, checks: list[dict[str, Any]],
                     results: list[dict[str, Any]] | None = None,
-                    model_tests: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+                    model_tests: list[dict[str, Any]] | None = None,
+                    earlier: dict[str, str | None] | None = None) -> list[dict[str, Any]]:
     """Every test this build carries, with the acceptance lines it covers, why it exists, when it runs and its
     latest result: the model's own tests (every Run locally), the request's rules (every Run locally), core's
     request checks and SQL checks (Build and Verify), and the lines a person confirms."""
@@ -772,10 +798,13 @@ def tests_for_build(req: dict[str, Any], spec: ModelSpec, checks: list[dict[str,
         covers = list(ex.covers) or lines_for.get(ex.name, [])
         status = ran.get(ex.name)
         n_in = sum(len(v) for v in ex.inputs.values())
-        out.append({"name": ex.name, "kind": "example", "covers": covers,
-                    "why": ex.description or f"{n_in} input rows give {len(ex.expect)} expected output rows",
-                    "runs": "every Run locally", "check": ex.name, "status": status,
-                    "written_by": ex.written_by, "read_by": ex.read_by})
+        entry = {"name": ex.name, "kind": "example", "covers": covers,
+                 "why": ex.description or f"{n_in} input rows give {len(ex.expect)} expected output rows",
+                 "runs": "every Run locally", "check": ex.name, "status": status,
+                 "written_by": ex.written_by, "read_by": ex.read_by}
+        if earlier and ex.name in earlier:  # another request's example: a model test here, not this request's evidence
+            entry.update(covers=[], earlier=True, request=earlier[ex.name])
+        out.append(entry)
     covered = {line for ex in spec.tests.examples for line in ex.covers}
     rules = {rule_name(req, c["id"]) for c in checks} & {r.name for r in spec.tests.business}
     for c in checks:
@@ -838,8 +867,8 @@ def _output_columns(settings: Settings, spec: ModelSpec) -> list[str] | None:
     return list(output.schema.names) if output is not None else None
 
 
-def draft_examples(settings: Settings, llm: llm_mod.LLMSettings, spec: ModelSpec, lines: list[dict[str, Any]]
-                   ) -> dict[str, Any]:
+def draft_examples(settings: Settings, llm: llm_mod.LLMSettings, spec: ModelSpec, lines: list[dict[str, Any]],
+                   request: str | None = None, earlier: set[str] | frozenset[str] = frozenset()) -> dict[str, Any]:
     """Ask the agent for worked examples for these lines, check every name against the real schema, run each,
     keep the ones that run. An example with a wrong or missing name goes back to the agent with the reason, at
     most twice; then it is dropped and said (D145). Returns {examples, results, skipped, notice, drafter}."""
@@ -901,8 +930,11 @@ def draft_examples(settings: Settings, llm: llm_mod.LLMSettings, spec: ModelSpec
                     if not isinstance(raw, dict):
                         raise ValueError("not an object")
                     # Only core says who wrote an example; the agent cannot claim a person wrote or read it (D162).
-                    raw = {**{k: v for k, v in raw.items() if k not in ("written_by", "read_by")},
-                           "written_by": "agent"}
+                    raw = {**{k: v for k, v in raw.items() if k not in ("written_by", "read_by", "request")},
+                           "written_by": "agent", **({"request": request} if request else {})}
+                    # Another request's example of the same name stays: it checks the lines it was written for (D173).
+                    if request and raw.get("name") in earlier:
+                        raw["name"] = f"{raw['name']}_{request.lower().replace('-', '_')}"
                     ex = ModelExample.model_validate(raw)
                 except Exception as exc:  # noqa: BLE001 - a malformed example is sent back or dropped, and said
                     problems.append(f"{label}: {str(exc).splitlines()[0]}")
@@ -960,6 +992,7 @@ def change_report(settings: Settings, req: dict[str, Any], model: str, checks: l
     domain = req["domain"]
     spec, _ = modelling.load_model(settings, domain, model)
     published = _published_spec(settings, domain, model)
+    earlier = earlier_examples(spec, req["id"], published)
     report: dict[str, Any] = {"model": model, "time": _now(), "new": published is None, "error": None}
     report["spec_diff"] = _diff(modelling.dump_model(published), modelling.dump_model(spec), "published", "draft") \
         if published is not None else []
@@ -969,7 +1002,7 @@ def change_report(settings: Settings, req: dict[str, Any], model: str, checks: l
         after = _build_output(settings, spec)
     except Exception as exc:  # noqa: BLE001 - reported on the request
         report["error"] = f"The draft does not build: {exc}"
-        report["tests"] = tests_for_build(req, spec, checks)
+        report["tests"] = tests_for_build(req, scoped_examples(spec, req["id"], published), checks, earlier=earlier)
         return report
     out_a = after["output"]
     report["inputs"] = [{"alias": i.get("alias"), "rows": i.get("rows"), "source": i.get("source")}
@@ -996,11 +1029,12 @@ def change_report(settings: Settings, req: dict[str, Any], model: str, checks: l
     changed_cols = [c["name"] for c in (report["rows"] or {}).get("changed_columns", [])] + \
         [c["name"] for c in report["columns"]["type_changed"]]
     report["impact"] = _impact(settings, domain, model, report["columns"]["removed"], changed_cols)
-    tests = {t["name"]: t for t in after["tests"]}
+    tests = _scope_tests({t["name"]: t for t in after["tests"]}, earlier)
     report["sample_inputs"] = modelling.sample_inputs(after.get("inputs") or [])
     results = _run_checks(out_a, tests, checks, {}, sample=report["sample_inputs"])
     report["checks"] = results
-    report["tests"] = tests_for_build(req, spec, checks, results, after["tests"])
+    report["tests"] = tests_for_build(req, scoped_examples(spec, req["id"], published), checks, results,
+                                      after["tests"], earlier)
     report["model_tests"] = [{k: t.get(k) for k in ("name", "kind", "status", "message")} for t in after["tests"]]
     return report
 
@@ -1217,7 +1251,8 @@ def verify(settings: Settings, req: dict[str, Any], checks: list[dict[str, Any]]
                 "results": [{**c, "status": "not_observed", "message": "the model did not build"} for c in checks],
                 "time": _now(), "model": model}
     output = built["output"]
-    tests = {t["name"]: t for t in built["tests"]}
+    earlier = earlier_examples(spec, req["id"], _published_spec(settings, req["domain"], model))
+    tests = _scope_tests({t["name"]: t for t in built["tests"]}, earlier)
     sample = modelling.sample_inputs(built.get("inputs") or [])
     results = _run_checks(output, tests, checks, confirmed, check_tables(settings, spec, built), sample=sample)
     rows = {e.name: e for e in spec.tests.examples}
@@ -1232,7 +1267,10 @@ def verify(settings: Settings, req: dict[str, Any], checks: list[dict[str, Any]]
             "inputs": [{"alias": i.get("alias"), "ref": i.get("ref"), "rows": i.get("rows"), "source": i.get("source")}
                        for i in built.get("inputs") or []],
             "columns": [f.name for f in output.schema], "results": results, "time": _now(), "model": model,
-            "spec_status": status, "tests": [{k: t[k] for k in ("name", "status", "message")} for t in built["tests"]]}
+            "spec_status": status,
+            "tests": [{**{k: t[k] for k in ("name", "status", "message")},
+                       **({"earlier": True, "request": earlier[t["name"]]} if t["name"] in earlier else {})}
+                      for t in built["tests"]]}
 
 
 def test_record(req: dict[str, Any], result: dict[str, Any]) -> str:

@@ -383,6 +383,9 @@ class ModelExample(_Model):
         None, description="Who wrote the rows (D162): agent (PRISM's test agent) or person. Blank: not recorded")
     read_by: str | None = Field(
         None, description="The person who read an agent's example and agreed its expected rows are right (D162)")
+    request: str | None = Field(
+        None, description="The request that wrote it (D173). Its covers name that request's acceptance lines, so "
+                          "another request runs it as a model test but does not read it as evidence for its own lines")
 
     def independent(self) -> bool:
         """Evidence from someone other than the agent that built the model: a person wrote it, or read it (D162)."""

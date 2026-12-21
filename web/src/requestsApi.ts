@@ -194,6 +194,8 @@ export interface CheckResult {
   personal_open?: Record<string, number>;
   /** A worked example expects these columns and the output has none of them. */
   missing_columns?: string[];
+  /** A failing worked example: each expected row beside the output row most like it, and the columns that differ (D173). */
+  compare?: ExampleCompare[];
   /** It passes, but only on example rows the agent wrote and no person has read yet (D162). */
   agent_only?: string[];
   /** The rows of those examples, so a person can read them in place. */
@@ -273,6 +275,14 @@ export interface CheckSuggestion {
   time: string;
 }
 
+export interface ExampleCompare {
+  expected: Record<string, unknown>;
+  /** The output row most like the expected row; null when the model gave no rows. */
+  closest: Record<string, unknown> | null;
+  differs: { column: string; expected: unknown; actual: unknown }[];
+  same: number;
+}
+
 export interface BuildTest {
   name: string;
   /** model test | model rule | model rule from this request | request check | SQL check | person */
@@ -286,6 +296,9 @@ export interface BuildTest {
   /** Examples only: who wrote the rows, and the person who read the agent's rows (D162). */
   written_by?: "agent" | "person" | null;
   read_by?: string | null;
+  /** Another request wrote this example for its own lines: it runs here as a model test only (D173). */
+  earlier?: boolean;
+  request?: string | null;
 }
 
 export interface ChangeReport {
