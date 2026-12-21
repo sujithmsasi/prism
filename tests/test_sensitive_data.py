@@ -101,6 +101,15 @@ def test_file_headers_are_matched_like_column_names():
     assert scheme.label_from_name("Merchant Account") is None
 
 
+def test_a_bank_account_column_is_restricted_by_name():
+    # Payout files carry the receiving bank account; its id column is flagged too, as the scheme matches name parts.
+    scheme = sd.Scheme()
+    assert scheme.label_from_name("Bank Account") == "restricted"
+    assert scheme.label_from_name("bank_account") == "restricted"
+    assert scheme.label_from_name("bank_account_id") == "restricted"
+    assert scheme.label_from_name("bank_name") is None
+
+
 def test_one_value_in_many_does_not_flag_a_column():
     guard = sd.Guard()
     rows = [{"ref": EMAIL}] + [{"ref": f"PO{i}"} for i in range(5)]
