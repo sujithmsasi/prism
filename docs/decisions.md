@@ -1125,6 +1125,15 @@ Revisit if: ingestion requests are built (ingestion objects then lock through a 
 Why: the page kept its "working" state only in the browser. Opened again during a build, it read the request from disk, which still had the state from before the build, with the buttons on. A second click on Send queued changes then waited for the build to finish and failed with "The note is empty", and other buttons (Mark build ready, Approve) could have acted on a result nobody had seen.
 Revisit if: PRISM runs on more than one server process (the mark must then live in shared storage), or long actions move to a background job queue.
 
+## D173. A request's lines are checked only by its own worked examples, and a failing example says what differs
+- Every worked example records the request that wrote it (`request` on the example). Its `covers` name that request's acceptance lines.
+- In another request, that example still runs as a model test on every build, and the Build report lists it as "written for REQ-n", but it decides none of this request's lines. A line it covered there waits for this request's own example or a person.
+- An example with no request recorded (written before this) counts as earlier work when the published model already has it; otherwise it belongs to the open request.
+- When the agent writes an example whose name another request's example already has, the new one gets the request id as a suffix (for example `_req_6`), so the earlier example keeps its rows and its lines.
+- A failing example shows, for each expected row, the output row most like it and only the columns that differ ("Example expects" / "Model gave", blank for empty), with the first few named in the message. The full rows stay one click away.
+Why: acceptance line ids start at A1 in every request, so another request's example for its own A3 was read as this request's A3. Verify then failed lines the build had made (or passed lines nothing checked), and Fix with agent asked the build to bring back the old behaviour. The raw JSON rows could not be compared by eye.
+Revisit if: examples from earlier requests that fail on a deliberate change need their own step (rewrite or retire them inside the request), or acceptance lines get ids that are unique across requests.
+
 ## Open
 - Where Spark runs: locally in-process (D64); Glue or EMR Serverless for AWS (D47). CLAUDE.md's engine line still names SDP; D63 and D64 chose our own runner on MERGE
 - LLM provider: config chooses (D29); `anthropic` with an API key, `bedrock` where only Bedrock is reachable

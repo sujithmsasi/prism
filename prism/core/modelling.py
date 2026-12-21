@@ -1382,6 +1382,25 @@ def _same(expected: Any, actual: Any) -> bool:
     return str(expected) == str(actual)
 
 
+def _closest(expected: dict[str, Any], actual: list[dict[str, Any]]) -> dict[str, Any]:
+    """The output row most like an expected row (most equal columns), and the columns where they differ, so a
+    person reads what is wrong instead of comparing two long rows (D173)."""
+    best, same = None, -1
+    for a in actual:
+        n = sum(1 for k, v in expected.items() if _same(v, a.get(k)))
+        if n > same:
+            best, same = a, n
+    if best is None:
+        return {"expected": expected, "closest": None, "differs": [], "same": 0}
+    row = {k: catalog._json_value(v) for k, v in best.items()}
+    differs = [{"column": k, "expected": v, "actual": row.get(k)} for k, v in expected.items() if not _same(v, best.get(k))]
+    return {"expected": expected, "closest": row, "differs": differs, "same": same}
+
+
+def _said(value: Any) -> str:
+    return "blank" if value is None or value == "" else str(value)
+
+
 def _plain_example_error(text: str) -> str:
     m = re.search(r'Values list "([^"]+)" does not have a column named "([^"]+)"', text)
     if m:
@@ -1398,7 +1417,7 @@ def run_example(settings: Settings, spec: ModelSpec, example: Any) -> dict[str, 
     duckdb = _duckdb()
     base = {"name": example.name, "kind": "example", "covers": list(example.covers), "failed_rows": 0,
             "description": example.description, "written_by": getattr(example, "written_by", None),
-            "read_by": getattr(example, "read_by", None)}
+            "read_by": getattr(example, "read_by", None), "request": getattr(example, "request", None)}
     unknown_aliases = sorted(set(example.inputs) - {i.alias for i in spec.inputs})
     if unknown_aliases:
         return {**base, "status": "error", "samples": [], "example_broken": True,
@@ -1444,12 +1463,26 @@ def run_example(settings: Settings, spec: ModelSpec, example: Any) -> dict[str, 
     unmatched = [e for e in example.expect if not any(all(_same(v, a.get(k)) for k, v in e.items()) for a in actual)]
     extra = example.match == "exact" and len(actual) != len(example.expect)
     if unmatched or extra:
+        compare = [_closest(e, actual) for e in unmatched[:3]]
         why = []
         if unmatched:
-            why.append(f"{len(unmatched)} of {len(example.expect)} expected rows not in the output")
+            n = len(example.expect)
+            why.append("the expected row is not in what the model gave" if n == 1 else
+                       f"{len(unmatched)} of the {n} expected rows {'is' if len(unmatched) == 1 else 'are'} not in "
+                       "what the model gave")
+        for c in compare:
+            if c["closest"] is None:
+                why.append("the model gave no rows")
+                break
+            shown_cols = ", ".join(f"{d['column']} (expected {_said(d['expected'])}, got {_said(d['actual'])})"
+                                   for d in c["differs"][:3])
+            more = f" and {len(c['differs']) - 3} more" if len(c["differs"]) > 3 else ""
+            why.append(f"the closest row differs in {len(c['differs'])} column"
+                       f"{'s' if len(c['differs']) != 1 else ''}: {shown_cols}{more}")
         if extra:
-            why.append(f"the output has {len(actual)} rows, expected exactly {len(example.expect)}")
-        return {**base, "status": "failed", "failed_rows": len(unmatched),
+            n = len(example.expect)
+            why.append(f"the example expects exactly {n} row{'s' if n != 1 else ''}, and the model gave {len(actual)}")
+        return {**base, "status": "failed", "failed_rows": len(unmatched), "compare": compare,
                 "samples": [{"expected": e} for e in unmatched[:3]] + [{"actual": a} for a in shown[:3]],
                 "message": "; ".join(why)}
     return {**base, "status": "passed", "samples": [],

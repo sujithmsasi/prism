@@ -381,6 +381,30 @@ describe("RequestPage", () => {
     await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u).endsWith("/requests/REQ-1/examples"))).toBe(true));
   });
 
+  it("in Verify, a failing example shows only the columns that differ, in a small table (D173)", async () => {
+    const v = later("verify", {
+      verify: {
+        ok: true, error: null, row_count: 3, columns: ["psp_reference"], time: "2026-12-21T07:06:00Z", model: "payment_gateway_base",
+        results: [
+          { id: "A2", text: "Every source column appears", how: "test", check: "all_source_columns_present", status: "failed",
+            message: "example all_source_columns_present: 1 of the 1 expected row is not in what the model gave",
+            samples: [{ expected: { psp_reference: "P1", arp_company_account: "CoA" } }, { actual: { psp_reference: "P1", arp_company_account: null } }],
+            compare: [{ expected: { psp_reference: "P1", arp_company_account: "CoA" }, closest: { psp_reference: "P1", arp_company_account: null },
+                        differs: [{ column: "arp_company_account", expected: "CoA", actual: null }], same: 1 }] },
+        ],
+      },
+    } as Partial<ChangeRequest>);
+    mockFetch({ "GET /api/domains/fin/requests/REQ-1": v });
+    wrap(<RequestPage domain="fin" id="REQ-1" />);
+    const diff = await screen.findByLabelText("What differs for A2");
+    expect(diff.textContent).toContain("The expected row beside the closest row the model gave: 1 column matches, 1 differs.");
+    expect(diff.textContent).toContain("arp_company_account");
+    expect(diff.textContent).toContain("CoA");
+    expect(diff.textContent).toContain("blank");
+    expect(diff.textContent).not.toContain("psp_reference");
+    expect(screen.getByText("Full rows (2)")).toBeTruthy();
+  });
+
   it("in Verify, keeps a line only the agent's own example checks in view until a person reads it (D162)", async () => {
     const example = { name: "refund_is_negative", description: "A refund of 25.50 gives -25.50.", match: "exact" as const,
       inputs: { txn: [{ transaction_id: 1, amount: "25.50" }] }, expect: [{ transaction_id: 1, signed_amount: "-25.50" }] };
@@ -458,6 +482,7 @@ describe("RequestPage", () => {
         { name: "key_unique", kind: "model test", covers: ["A1"], why: "one row per key (merchant)", runs: "every Run locally", check: "key_unique", status: "passed" },
         { name: "req1_a2", kind: "model rule from this request", covers: ["A2"], why: "REQ-1 A2: amounts never null", runs: "every Run locally", check: "NOT (amount IS NULL)", status: "failed" },
         { name: "A3", kind: "person", covers: ["A3"], why: "ready by 06:00", runs: "a person, in Verify", check: "look", status: "not_observed" },
+        { name: "old_rule", kind: "example", covers: [], why: "one row per event", runs: "every Run locally", check: "old_rule", status: "failed", written_by: "agent", read_by: "engineer", earlier: true, request: "REQ-5" },
       ],
     };
     const built = later("build", { build: { ok: true, model: "settled_totals", drafter: "rules", notice: null, error: null, time: "x", report }, can_accept: true, accept_block: null });
@@ -472,6 +497,8 @@ describe("RequestPage", () => {
     expect(table.textContent).toContain("req1_a2");
     expect(table.textContent).toContain("A2");
     expect(table.textContent).toContain("every Run locally");
+    // Another request's example runs as a model test and says it checks none of this request's lines (D173).
+    expect(table.textContent).toContain("written for REQ-5; runs as a model test, checks none of this request's lines");
     expect(screen.getByText(/SQL changes \(2 lines\)/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
     await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u).endsWith("/requests/REQ-1/report"))).toBe(true));

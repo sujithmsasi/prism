@@ -94,7 +94,8 @@ def test_examples_the_agent_writes_are_marked_with_the_request_and_never_replace
                               "expect": [{"transaction_id": 1, "signed_amount": 5}]}])
     reply = {"examples": [{"name": "refund_is_negative", "description": "A refund of 25.50 gives -25.50.",
                            "covers": [line],
-                           "inputs": {"txn": [{"transaction_id": 1, "transaction_type": "refund", "amount": "25.50"}]},
+                           "inputs": {"txn": [{"transaction_id": 1, "transaction_type": "refund", "amount": "25.50",
+                                               "pan_id": None}]},
                            "expect": [{"transaction_id": 1, "signed_amount": "-25.50"}], "match": "exact"}],
              "skipped": []}
     monkeypatch.setattr(llm, "status", lambda _l: {"available": True, "reason": None})
