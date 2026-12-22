@@ -14,7 +14,7 @@ from test_domain_publish import DOMAIN, REPO, _file, _run_checks, _write_repo, f
 from test_run_groups import _published_group
 
 JSON = "json_split"
-READY = "0.8.0"  # the first LUMEN release that can run it
+READY = "0.7.0"  # the first LUMEN release that can run it
 WHERE = "_prism/json/finance_accounting/customer_mdm/customer"
 
 
@@ -35,15 +35,15 @@ def _template(bundle):
 # The release that can run it ------------------------------------------------------------------------------------
 
 def test_an_older_release_shows_the_files_but_cannot_be_published(settings, fake):
-    bundle = _bundle(settings, lumen_version="0.7.0")
+    bundle = _bundle(settings, lumen_version="0.6.0")
     assert bundle.adapter == JSON and bundle.blocked and not bundle.publishable
     assert {"spec", "job", "infra"} <= {f.kind for f in bundle.files}
-    assert "LUMEN 0.8.0" in bundle.warnings[0] and "0.7.0" in bundle.warnings[0]
+    assert "LUMEN 0.7.0" in bundle.warnings[0] and "0.6.0" in bundle.warnings[0]
     assert "cannot be published" in bundle.warnings[0]
     shown = domain_publish.preview(settings, DOMAIN, "customer")
     assert not shown["publishable"] and shown["refusal"] == bundle.warnings[0]
     assert len(shown["warnings"]) > 1  # what the AWS side needs is told too, as notes
-    with pytest.raises(domain_publish.PublishError, match="LUMEN 0.8.0"):
+    with pytest.raises(domain_publish.PublishError, match="LUMEN 0.7.0"):
         domain_publish.open_pull_request(settings, DOMAIN, "customer")
 
 
@@ -196,9 +196,9 @@ def test_lowering_the_domains_release_never_moves_a_json_job_below_what_it_needs
     link(settings, {**REPO, "lumen_version": READY})
     domain_publish.open_pull_request(settings, DOMAIN, "customer")
     fake.merge(1)
-    link(settings, {**REPO, "lumen_version": "0.7.0"})
+    link(settings, {**REPO, "lumen_version": "0.6.0"})
     for step in (domain_publish.preview, domain_publish.open_pull_request):
-        with pytest.raises(domain_publish.PublishError, match="customer_mdm/customer needs LUMEN 0.8.0"):
+        with pytest.raises(domain_publish.PublishError, match="customer_mdm/customer needs LUMEN 0.7.0"):
             step(settings, DOMAIN, "adyen_settlement_detail")
     assert len(fake.pulls) == 1
     # The way out that the message names.
