@@ -380,3 +380,12 @@ def test_choices_reach_the_draft_and_the_editor_finds_the_other_lists(client):
     assert len(ObjectSpec.model_validate(spec).child_specs()) == 5
     bad = client.post(f"/api/samples/{sample['id']}/json-profile", json={"lists": {"$.lines": "x"}})
     assert bad.status_code == 422
+
+
+def test_a_table_added_later_fills_from_the_next_file(settings, tmp_path):
+    text = _spec(profile(tmp_path, LISTS, lists={"*": "text"}))
+    assert len(_load(settings, text, tmp_path / "a.json")["po"]) == 6
+    split = _spec(profile(tmp_path, [*LISTS[1:], {**LISTS[0], "no": "P9"}], name="b.json"), spec_version=2)
+    rows = _load(settings, split, tmp_path / "b.json")
+    assert {r["no"] for r in rows["po_line"]} == {"P1", "P2", "P3", "P4", "P5", "P9"}
+    assert len({r["no"] for r in rows["po"] if r["latest_row_indicator"] == "Y"}) == 7

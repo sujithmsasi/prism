@@ -88,6 +88,32 @@ once. A second kill, with 19 of the 49 tables saved, ended the same way. A file 
 The first load works this way in the local engine, for an object without a 1:1 base table, and only while its tables are
 empty. The Spark engine loads part after part.
 
+## Tables only where they are needed
+
+The split works from the shape of the file, so no field name is known to the code. Each list has one of three choices:
+
+| Choice | Use it when | Suggested for |
+| --- | --- | --- |
+| Its own table | People filter, join or count the items | A list whose items have named fields |
+| One column, as JSON text | The list is only looked at now and then | A list of plain values, of lists, or a mix |
+| Leave out | Nobody needs it. The landed file still has it | Never |
+
+The choice is made at onboarding, and can change later in the spec editor. "Keep as one column" turns a table into a
+column. "Find lists without a table" reads the newest file and offers a table for each list that has none. A new table
+fills from the next load. A record that is not in that file gets its rows when it comes again.
+
+How each shape is read:
+
+| Shape in the file | What PRISM suggests |
+| --- | --- |
+| An object inside the record | Its values are columns of the same table |
+| A list of objects, at any depth | A table, linked to the table around it |
+| A list of plain values, such as `["a", "b"]` | JSON text. As a table it has a place and a value |
+| One item sent without a list, where other records have a list | A list with one item |
+| A list that is always empty in the sample | Nothing. Its first items are flagged as a new attribute |
+| The whole file is one record | Set "Where the records are" to "The file itself" |
+| Field names that are ids or dates, such as `{"2026-01-01": {...}}` | One column for each name. Not handled well yet, see Limits |
+
 ## File layouts
 
 The reader finds the layout from the first characters. No setting is needed for the first two.
@@ -134,7 +160,7 @@ child_tables:
 
 - **`source` of a column** is a path in the record. When the path holds a list of values, the winner is taken. If no
   value is marked as the winner, the column is blank.
-  `pick` changes that: `first`, `all` (kept as JSON text) or `count`.
+  `pick` changes that: `first`, `all` (all values as JSON text), `count`, or `json` (the whole list as the file has it).
 - **A child table** has one row for each item. It carries the key of its record and has its own history. When an
   address is gone from a changed customer, its row is closed. `@index` gives the place in the list, for items that
   have no id.
@@ -240,6 +266,9 @@ changes-only export needs a way to see deletes: a status in the record, or a ful
 - The place in a list (`@index`) counts over the whole record. When an item near the start goes, the places after it
   move, and those rows change. An id in the item is a better key.
 - New values inside a group of a list item, such as a new field of the geo location, are not flagged.
+- An object whose field names are data, such as ids or dates, gives a column for each name. Use one column with the path
+  of the object instead. Its JSON text then holds all of them. A table with one row for each name is not built.
+- A record must be an object with named fields. A file of plain lists, such as `[[1, "a"], [2, "b"]]`, is refused.
 - One record must fit in memory. A record of a few MB is fine.
 - A record counts as changed when its text changes, also when only the order of its fields does. The datalake then
   finds no real change and adds no version, so this costs time, not wrong data.

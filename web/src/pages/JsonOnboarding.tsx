@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { Braces, KeyRound, ListTree, ScanSearch, Sparkles, Upload, Wand2 } from "lucide-react";
-import { api, isJsonName, JSON_SAMPLE_BYTES, type ColumnProfile, type JsonProfile, type LoadedBefore } from "@/api";
+import { api, isJsonName, JSON_SAMPLE_BYTES, type ColumnProfile, type JsonChoices, type JsonProfile, type ListChoice, type LoadedBefore } from "@/api";
 import { ActionBar } from "@/components/ActionBar";
 import { MANY_TABLES, useFold } from "@/components/Fold";
 import { LongList } from "@/components/LongList";
@@ -35,13 +35,68 @@ function childNote(t: JsonProfile["child_tables"][number]): string {
   return `One row for each item of ${t.path}. One list has up to ${t.most_items} of them.${inside}`;
 }
 
+const LIST_CHOICES: [ListChoice, string][] = [["table", "Its own table"], ["text", "One column, as text"], ["leave_out", "Leave out"]];
+
+/** One choice for each list in the record. */
+function ListChoices({ profile, choice, busy, onRead }: { profile: JsonProfile; choice: JsonChoices; busy: boolean; onRead: (next: JsonChoices) => void }) {
+  const lists = choice.lists ?? {};
+  const set = (next: JsonChoices["lists"]) => onRead({ ...choice, lists: next });
+  return (
+    <Card>
+      <CardHeader>
+        <div>
+          <CardTitle>What to do with each list</CardTitle>
+          <CardDescription>
+            Make a table when people need to filter, join or count the items. Else keep the list as JSON text in one column. A list left out stays only in the
+            landed file.
+          </CardDescription>
+        </div>
+        <div className="ml-auto flex flex-wrap gap-2">
+          <Button size="sm" variant="outline" disabled={busy} onClick={() => set({ "*": "text" })}>Keep all as text</Button>
+          <Button size="sm" variant="outline" disabled={busy || Object.keys(lists).length === 0} onClick={() => set(undefined)}>Use the suggestions</Button>
+        </div>
+      </CardHeader>
+      <LongList items={profile.lists} text={(l) => l.path} what="lists">
+        {(rows) => (
+          <Table>
+            <TableHeader>
+              <TableRow className="hover:bg-transparent">
+                <TableHead>List</TableHead>
+                <TableHead>What is in it</TableHead>
+                <TableHead className="text-right">Most items</TableHead>
+                <TableHead>Becomes</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {rows.map(({ item: l }) => (
+                <TableRow key={l.path}>
+                  <TableCell className="py-2 font-mono text-xs">{l.path}</TableCell>
+                  <TableCell className="py-2">{l.objects ? "Items with fields" : "Values without field names"}</TableCell>
+                  <TableCell className="py-2 text-right tabular-nums">{l.most_items.toLocaleString()}</TableCell>
+                  <TableCell className="py-2">
+                    <NativeSelect aria-label={`${l.path} becomes`} className="min-w-44" value={l.choice} disabled={busy} onChange={(e) => set({ ...lists, [l.path]: e.target.value as ListChoice })}>
+                      {LIST_CHOICES.map(([value, label]) => (
+                        <option key={value} value={value}>{label}{value === l.suggested ? " (suggested)" : ""}</option>
+                      ))}
+                    </NativeSelect>
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        )}
+      </LongList>
+    </Card>
+  );
+}
+
 /** Onboard a JSON object from a sample (D178). For a very large file only its first part is sent. */
 export function JsonOnboarding({ domain, system: initialSystem = null }: { domain: string; system?: string | null }) {
   const dom = useDomain(domain);
   const [system, setSystem] = useState<string | null>(initialSystem);
   const [newSystem, setNewSystem] = useState("");
   const [profile, setProfile] = useState<JsonProfile | null>(null);
-  const [choice, setChoice] = useState<{ records_path?: string; kind?: string }>({});
+  const [choice, setChoice] = useState<JsonChoices>({});
   const [loadedBefore, setLoadedBefore] = useState<LoadedBefore[]>([]);
   const [objectName, setObjectName] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
@@ -95,7 +150,7 @@ export function JsonOnboarding({ domain, system: initialSystem = null }: { domai
     }
     void loadSample(() => api.uploadSample(file, true));
   };
-  const read = (next: { records_path?: string; kind?: string }) =>
+  const read = (next: JsonChoices) =>
     during("read", async () => {
       if (!profile) return;
       setProfile(await api.jsonProfile(profile.sample.id, next));
@@ -268,6 +323,8 @@ export function JsonOnboarding({ domain, system: initialSystem = null }: { domai
             </CardContent>
           </Card>
 
+          {profile.lists.length > 0 && <ListChoices profile={profile} choice={choice} busy={busy !== null} onRead={read} />}
+
           {!profile.deleted_when && (
             <Callout tone="info" title="How does the file show a deleted record?">
               PRISM found no sign of one in this sample. If later files hold only changes, a missing record stays as it is. Set “A record is deleted
@@ -297,7 +354,7 @@ export function JsonOnboarding({ domain, system: initialSystem = null }: { domai
             <CardHeader>
               <div>
                 <CardTitle>4. Draft the spec</CardTitle>
-                <CardDescription>Name the object. You can remove columns and tables in the editor before you publish.</CardDescription>
+                <CardDescription>Name the object. You can still change columns and tables in the editor before you publish.</CardDescription>
               </div>
             </CardHeader>
             <CardContent>

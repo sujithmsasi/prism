@@ -1,5 +1,6 @@
-import { Plus, Trash2 } from "lucide-react";
-import type { ChildTable, Column, FieldError, ObjectSpec, SpecSource } from "@/api";
+import { useState } from "react";
+import { Columns3, ListTree, Plus, Trash2 } from "lucide-react";
+import { api, type ChildTable, type Column, type FieldError, type ObjectSpec, type SpecSource } from "@/api";
 import { MANY_TABLES, useFold } from "@/components/Fold";
 import { LongList } from "@/components/LongList";
 import { Button } from "@/components/ui/button";
@@ -17,6 +18,7 @@ export function PickSelect({ column, label, winners, onChange }: { column: Colum
       <option value="first">First value</option>
       <option value="all">All values, as text</option>
       <option value="count">How many values</option>
+      {(winners || column.pick === "json") && <option value="json">The whole list, as text</option>}
     </NativeSelect>
   );
 }
@@ -119,13 +121,99 @@ const newColumn = (n: number): Column => ({
   name: `new_column_${n}`, source: `$.new_column_${n}`, type: "string", required: false, pattern: null, time_zone_from: null, description: null,
 });
 
+/** The list around a list, and the path inside its items: $.lines[].taxes is $.lines and $.taxes. */
+export function splitItemPath(path: string): [string, string] {
+  const marks = [...path.matchAll(/\['(?:[^'\\]|\\.)+'\]|(\[\])/g)].filter((m) => m[1]);
+  const last = marks[marks.length - 1];
+  return last ? [path.slice(0, last.index), `$${path.slice(last.index! + 2)}`] : ["", path];
+}
+
+/** The spec with one table less: its list is then a column, with the JSON text, in the table around it. */
+export function asColumn(spec: ObjectSpec, table: ChildTable): ObjectSpec {
+  const [outer, source] = splitItemPath(table.path);
+  const under = (path: string) => path === table.path || path.startsWith(`${table.path}[]`);
+  const tables = (spec.child_tables ?? []).filter((t) => !under(t.path));
+  const add = (columns: Column[], short: string): Column[] => {
+    let name = short;
+    while (columns.some((c) => c.name === name)) name += "_list";
+    return [...columns, { ...newColumn(1), name, source, ...(spec.source.values ? { pick: "json" as const } : {}) }];
+  };
+  if (!outer) return { ...spec, columns: add(spec.columns, table.name), child_tables: tables };
+  return { ...spec, child_tables: tables.map((t) => (t.path === outer ? { ...t, columns: add(t.columns, table.name.replace(`${t.name}_`, "")) } : t)) };
+}
+
+/** The spec with a table for a list. A column that held the text of the same list goes. */
+export function asTable(spec: ObjectSpec, table: ChildTable): ObjectSpec {
+  const [outer, source] = splitItemPath(table.path);
+  const rest = <T extends { columns: Column[]; key: string[] }>(t: T): T => {
+    const columns = t.columns.filter((c) => c.source !== source || t.key.includes(c.name));
+    return columns.length ? { ...t, columns } : t;
+  };
+  const tables = (spec.child_tables ?? []).map((t) => (t.path === outer ? rest(t) : t));
+  let name = table.name;
+  while (tables.some((t) => t.name === name)) name += "_2";
+  return { ...(outer ? spec : rest(spec)), child_tables: [...tables, { ...table, name }] };
+}
+
+/** Lists in the object's data that have no table yet, each one click away from one. */
+function OtherLists({ draftId, draft, onChange }: { draftId: string; draft: ObjectSpec; onChange: (spec: ObjectSpec) => void }) {
+  const [found, setFound] = useState<Awaited<ReturnType<typeof api.jsonLists>> | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const find = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const keep = draft.source.keep?.equals;
+      setFound(await api.jsonLists(draftId, { records_path: draft.source.records_path, kind: Array.isArray(keep) ? keep[0] : keep }));
+    } catch (e) {
+      setError(e instanceof Error ? e.message.replace(/^\d+: /, "") : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const open = found?.lists.filter((l) => !(draft.child_tables ?? []).some((t) => t.path === l.path)) ?? [];
+  return (
+    <div className="space-y-3 border-t pt-4">
+      <div className="flex flex-wrap items-center gap-3">
+        <Button variant="outline" size="sm" disabled={busy} onClick={find}>
+          <ListTree /> {busy ? "Reading the file…" : "Find lists without a table"}
+        </Button>
+        <span className="text-xs text-muted-foreground">Looks in the newest landed file, or in the sample.</span>
+      </div>
+      {error && <p className="text-xs text-danger">{error}</p>}
+      {found && open.length === 0 && <p className="text-sm text-muted-foreground">Every list in {found.file} has a table.</p>}
+      {open.length > 0 && (
+        <ul className="divide-y rounded-lg border">
+          {open.map((l) => (
+            <li key={l.path} className="flex flex-wrap items-center gap-3 px-3 py-2 text-sm">
+              <span className="font-mono text-xs">{l.path}</span>
+              <span className="text-xs text-muted-foreground">up to {l.most_items.toLocaleString()} items, {l.table.columns.length} columns</span>
+              <Button variant="outline" size="sm" className="ml-auto" aria-label={`Make a table of ${l.path}`} onClick={() => onChange(asTable(draft, l.table))}>
+                <Plus /> Make a table
+              </Button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {open.length > 0 && (
+        <p className="text-xs text-muted-foreground">
+          A new table fills from the next load. A record that is not in that file gets its rows when it comes again.
+        </p>
+      )}
+    </div>
+  );
+}
+
 /** The lists inside a JSON record that become their own tables (D178). */
 export function ChildTablesCard({
   draft,
+  draftId,
   errors,
   onChange,
   sensitivity,
 }: {
+  draftId?: string;
   draft: ObjectSpec;
   errors: FieldError[];
   onChange: (spec: ObjectSpec) => void;
@@ -164,7 +252,7 @@ export function ChildTablesCard({
         </Button>
       </CardHeader>
       <CardContent className="space-y-5">
-        {tables.length === 0 && <p className="text-sm text-muted-foreground">No tables yet. Lists you do not add stay in the landed file.</p>}
+        {tables.length === 0 && <p className="text-sm text-muted-foreground">No tables yet. A list without a table can be a column with its JSON text. Else it stays only in the landed file.</p>}
         {tables.map((t, i) => {
           const errs = errorsAt(errors, ["child_tables", i]);
           return (
@@ -179,6 +267,11 @@ export function ChildTablesCard({
                 <JsonField label="Path of the list" errors={[]} className="min-w-40 flex-1">
                   <Input aria-label={`Table ${i + 1} path`} className={mono} value={t.path} onChange={(e) => update(i, { path: e.target.value })} />
                 </JsonField>
+                {(!splitItemPath(t.path)[0] || tables.some((o) => o.path === splitItemPath(t.path)[0])) && (
+                  <Button variant="ghost" size="sm" aria-label={`Keep ${t.name} as one column`} onClick={() => onChange(asColumn(draft, t))}>
+                    <Columns3 /> Keep as one column
+                  </Button>
+                )}
                 <Button variant="ghost" size="sm" aria-label={`Remove table ${t.name}`} onClick={() => setTables(tables.filter((_, j) => j !== i))}>
                   <Trash2 /> Remove table
                 </Button>
@@ -278,6 +371,7 @@ export function ChildTablesCard({
             <option key={t} value={t} />
           ))}
         </datalist>
+        {draftId && <OtherLists draftId={draftId} draft={draft} onChange={onChange} />}
       </CardContent>
     </Card>
   );

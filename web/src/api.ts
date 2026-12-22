@@ -365,7 +365,7 @@ export interface Column {
   /** Sensitivity label from the scheme in config; decides what the AI sees of this column's values (D154). */
   classification?: string | null;
   /** JSON files: which value to take when the path holds a list (D178). */
-  pick?: "winner" | "first" | "all" | "count" | null;
+  pick?: "winner" | "first" | "all" | "count" | "json" | null;
 }
 
 /** A list inside a JSON record, kept as its own table: one row per item (D178). */
@@ -868,6 +868,24 @@ export interface Profile {
   candidate_key: string[];
 }
 
+/** What becomes of a list in a JSON record: its own table, one column with its JSON text, or nothing (D178). */
+export type ListChoice = "table" | "text" | "leave_out";
+/** A person's choices when a JSON sample is read again. In `lists`, * is any list without its own choice. */
+export interface JsonChoices {
+  records_path?: string | null;
+  kind?: string | null;
+  lists?: Record<string, ListChoice>;
+}
+export interface JsonList {
+  path: string;
+  choice: ListChoice;
+  suggested: ListChoice;
+  objects: boolean; // every item has named fields
+  items: number;
+  records: number;
+  most_items: number;
+}
+
 /** What a JSON sample holds (D178). */
 export interface JsonProfile extends Profile {
   format: "json";
@@ -881,6 +899,7 @@ export interface JsonProfile extends Profile {
   deleted_when: JsonMatch | null;
   updated_column: string | null;
   child_tables: { name: string; path: string; key: string[]; columns: ColumnProfile[]; items: number; records: number; most_items: number; more_columns: number }[];
+  lists: JsonList[];
   more_columns: number;
   max_columns: number;
 }
@@ -2076,11 +2095,14 @@ export const api = {
   syntheticSamples: () => request<Sample[]>("/api/samples/synthetic"),
   createSynthetic: (name: string) => request<SampleFile>(`/api/samples/synthetic/${name}`, { method: "POST" }),
   profile: (sampleId: string) => request<Profile>(`/api/samples/${sampleId}/profile`),
-  jsonProfile: (sampleId: string, choice: { records_path?: string | null; kind?: string | null } = {}) => {
+  jsonProfile: (sampleId: string, choice: JsonChoices = {}) =>
+    request<JsonProfile>(`/api/samples/${sampleId}/json-profile`, { method: "POST", body: JSON.stringify(choice) }),
+  /** Every list in the object's data, each with the table it would give (D178). */
+  jsonLists: (draftId: string, choice: { records_path?: string | null; kind?: string | null }) => {
     const q = new URLSearchParams();
     if (choice.records_path) q.set("records_path", choice.records_path);
     if (choice.kind) q.set("kind", choice.kind);
-    return request<JsonProfile>(`/api/samples/${sampleId}/profile${q.size ? `?${q}` : ""}`);
+    return request<{ file: string; lists: (JsonList & { table: ChildTable })[] }>(`/api/drafts/${draftId}/json-lists?${q}`);
   },
   suggest: (domain: string, system: string, sampleId: string) =>
     request<OnboardSuggestion>(
@@ -2106,7 +2128,7 @@ export const api = {
     key?: string[];
     sample_id?: string | null;
   }) => request<Draft>("/api/onboard/connector", { method: "POST", body: JSON.stringify(body) }),
-  onboard: (body: { domain: string; system: string; object: string; sample_id: string; use_ai?: boolean; records_path?: string | null; kind?: string | null }) =>
+  onboard: (body: { domain: string; system: string; object: string; sample_id: string; use_ai?: boolean } & JsonChoices) =>
     request<Draft>("/api/onboard", { method: "POST", body: JSON.stringify(body) }),
   getDraft: (id: string) => request<Draft>(`/api/drafts/${id}`),
   saveDraft: (id: string, spec: ObjectSpec) =>

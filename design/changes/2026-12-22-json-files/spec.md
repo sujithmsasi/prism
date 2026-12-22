@@ -33,6 +33,7 @@ In `docs/json-files.md`.
 | A13 | cli | the same load, killed halfway | run again | only the missing parts are prepared, no row twice |
 | A14 | cli | then a file with only changes | load | changed records get a new version, records not in the file stay open |
 | A15 | test | a list inside a list item | load | its own table, joined to its item, rows close when items go |
+| A16 | ui | a sample with lists of every shape | set a list to one column, then in the editor back to a table | the draft, the editor and the loaded rows follow the choice |
 
 ## Tests to write first
 - A1, A2, A5: `tests/test_json_split.py`

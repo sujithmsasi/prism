@@ -686,6 +686,7 @@ export function SpecEditor({ domain, object, event }: Props) {
 
           {isJson && <ChildTablesCard
               draft={draft}
+              draftId={record?.id}
               errors={errors}
               onChange={set}
               sensitivity={(label, value, onChange) => <SensitivitySelect index={0} label={label} value={value} scheme={scheme} onChange={onChange} />}

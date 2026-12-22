@@ -4,7 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { api, JSON_SAMPLE_BYTES, type ObjectSpec, type Run } from "../api";
 import { LongList } from "@/components/LongList";
-import { ChildTablesCard, JsonSourceFields } from "../editor/ChildTables";
+import { asColumn, asTable, ChildTablesCard, JsonSourceFields, splitItemPath } from "../editor/ChildTables";
 import { JsonOnboarding } from "./JsonOnboarding";
 import { quotedNames, RunResults } from "./ObjectPage";
 
@@ -23,6 +23,7 @@ const PROFILE = {
   keep: { path: "$.type", equals: "person" }, deleted_when: null, updated_column: null,
   columns: [column("$.uri", "uri"), column("$.name", "name")], candidate_key: ["$.uri"],
   child_tables: [{ name: "phone", path: "$.phones", key: ["phone_uri"], columns: [column("$.uri", "phone_uri")], items: 5, records: 3, most_items: 2, more_columns: 0 }],
+  lists: [{ path: "$.phones", choice: "table", suggested: "table", objects: true, items: 5, records: 3, most_items: 2 }],
   more_columns: 0, max_columns: 2000,
 };
 
@@ -30,7 +31,7 @@ function mockApi(calls: { url: string; body: unknown }[]) {
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const url = String(input);
     calls.push({ url, body: init?.body });
-    const answer = url.includes("/profile") ? PROFILE
+    const answer = url.includes("/json-profile") ? PROFILE
       : url.includes("/api/samples/") ? { id: "abc", name: "customers_1.jsonl" }
         : url.includes("/suggest") ? { object: "hub_customers", file_pattern: "customers_*.jsonl", loaded_before: [] }
           : url.endsWith("/api/onboard") ? { id: "d1" }
@@ -51,12 +52,16 @@ describe("JSON onboarding", () => {
     expect(await screen.findByText("hub_customers_phone")).toBeTruthy();
     expect(screen.getByText("How does the file show a deleted record?")).toBeTruthy(); // the sample has none
     fireEvent.change(screen.getByLabelText("Kind of record to load"), { target: { value: "company" } });
-    await waitFor(() => expect(calls.some((c) => c.url.endsWith("/profile?kind=company"))).toBe(true));
+    const read = () => calls.filter((c) => c.url.endsWith("/json-profile")).map((c) => JSON.parse(String(c.body)));
+    await waitFor(() => expect(read()[1]).toEqual({ kind: "company" }));
+    await waitFor(() => expect((screen.getByLabelText("$.phones becomes") as HTMLSelectElement).disabled).toBe(false));
+    fireEvent.change(screen.getByLabelText("$.phones becomes"), { target: { value: "text" } });
+    await waitFor(() => expect(read()[2]).toEqual({ kind: "company", lists: { "$.phones": "text" } }));
     await waitFor(() => expect(screen.getByText("Draft and open the editor").closest("button")?.disabled).toBe(false));
     fireEvent.click(screen.getByText("Draft and open the editor"));
     await waitFor(() => expect(calls.some((c) => c.url.endsWith("/api/onboard"))).toBe(true));
     expect(JSON.parse(String(calls.find((c) => c.url.endsWith("/api/onboard"))!.body))).toEqual({
-      domain: "fin", system: "hub", object: "hub_customers", sample_id: "abc", kind: "company",
+      domain: "fin", system: "hub", object: "hub_customers", sample_id: "abc", kind: "company", lists: { "$.phones": "text" },
     });
   });
 
@@ -93,6 +98,37 @@ describe("Spec editor for JSON", () => {
     expect(onChange.mock.calls[0][0].child_tables).toHaveLength(2);
     fireEvent.click(screen.getByLabelText("Remove table phone"));
     expect(onChange.mock.calls[1][0].child_tables).toEqual([]);
+  });
+
+  it("turns a table into one column with the text of its list, and back", () => {
+    const col = (name: string, source: string) => ({ name, source, type: "string", required: false, pattern: null, time_zone_from: null, description: null });
+    const plain = { ...SPEC, source: { ...SPEC.source, values: null }, columns: [col("no", "$.no")], key: ["no"], child_tables: [
+      { name: "line", path: "$.lines", description: null, key: ["id"], columns: [col("id", "$.id")] },
+      { name: "line_tax", path: "$.lines[].taxes", description: null, key: ["rate"], columns: [col("rate", "$.rate")] }] } as unknown as ObjectSpec;
+    const [line, tax] = plain.child_tables!;
+    const one = asColumn(plain, tax);
+    expect(one.child_tables).toHaveLength(1);
+    expect(one.child_tables![0].columns[1]).toMatchObject({ name: "tax", source: "$.taxes" });
+    expect(asTable(one, tax)).toEqual(plain);
+    const none = asColumn(plain, line); // the table inside it goes too
+    expect(none.child_tables).toEqual([]);
+    expect(none.columns[1]).toMatchObject({ name: "line", source: "$.lines" });
+    expect(asTable(none, line).columns).toEqual(plain.columns);
+    expect(asColumn({ ...plain, source: SPEC.source }, line).columns[1].pick).toBe("json"); // not only the winner
+    expect(splitItemPath("$['a[]'].b")).toEqual(["", "$['a[]'].b"]);
+  });
+
+  it("finds lists without a table in the file, and adds one", async () => {
+    const table = { name: "note", path: "$.notes", description: null, key: ["item_number"], columns: [] };
+    vi.spyOn(api, "jsonLists").mockResolvedValue({ file: "a.json", lists: [
+      { path: "$.phones", choice: "table", suggested: "table", objects: true, items: 1, records: 1, most_items: 1, table: SPEC.child_tables![0] },
+      { path: "$.notes", choice: "table", suggested: "text", objects: false, items: 4, records: 2, most_items: 3, table }] });
+    const onChange = vi.fn();
+    render(<ChildTablesCard draft={SPEC} draftId="d1" errors={[]} onChange={onChange} sensitivity={() => null} />);
+    fireEvent.click(screen.getByText("Find lists without a table"));
+    fireEvent.click(await screen.findByLabelText("Make a table of $.notes"));
+    expect(screen.queryByLabelText("Make a table of $.phones")).toBeNull();
+    expect(onChange.mock.calls[0][0].child_tables.map((t: { name: string }) => t.name)).toEqual(["phone", "note"]);
   });
 
   it("clears a rule when both its fields are blank", () => {
