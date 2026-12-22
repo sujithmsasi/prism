@@ -4,6 +4,7 @@ model: settlement_entry
 layer: base
 description: Settlement journal entries with the APS transaction they settle and signed amounts, one row per entry.
 owner: domain owner
+freshness_tier: end_of_day
 inputs:
 - ref: adyen_settlement_detail
   alias: sd

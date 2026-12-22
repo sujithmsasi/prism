@@ -48,6 +48,7 @@ class Settings:
     json_files: dict[str, Any] = field(default_factory=dict)  # the json_files: block: part_records, part_mb, workers (D178)
     salesforce: dict[str, Any] = field(default_factory=dict)  # the salesforce: block of config.yaml: api_version (D110)
     sensitive_data: dict[str, Any] = field(default_factory=dict)  # the sensitive_data: block: labels for the AI guard (D154)
+    freshness: dict[str, Any] = field(default_factory=dict)  # the freshness: block: the standard of each speed (D182)
 
     def col(self, logical: str) -> str:
         """Physical name of a landing column, for example col('batch_id')."""
@@ -99,4 +100,5 @@ def load_settings(root: str | Path | None = None, config_file: str | Path | None
         json_files=dict(raw.get("json_files") or {}),
         salesforce=dict(raw.get("salesforce") or {}),
         sensitive_data=dict(raw.get("sensitive_data") or {}),
+        freshness=dict(raw.get("freshness") or {}),
     )

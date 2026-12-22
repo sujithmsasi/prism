@@ -46,7 +46,7 @@ from prism.core import (
     workflows,
 )
 from prism.core import access, asset_locks, change_requests, evals, object_card, people, request_agent, sensitive_data
-from prism.core import work_items
+from prism.core import freshness, register, work_items
 from prism.core import query as query_ops
 from prism.core import system_methods
 from prism.core import domains as domain_ops
@@ -739,6 +739,26 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
             return navigation.sidebar(settings, domain)
         except catalog.NotFound as exc:
             raise _not_found(exc) from exc
+
+    @app.get("/api/freshness/standards")
+    def freshness_standards() -> dict[str, Any]:
+        return freshness.standards(settings)
+
+    @app.get("/api/domains/{domain}/register")
+    def table_register(domain: str) -> dict[str, Any]:
+        try:
+            return register.register(settings, domain)
+        except catalog.NotFound as exc:
+            raise _not_found(exc) from exc
+
+    @app.get("/api/domains/{domain}/register/export")
+    def table_register_export(domain: str, format: Literal["csv", "json"] = "csv") -> Response:
+        try:
+            text = register.export(settings, domain, format)
+        except catalog.NotFound as exc:
+            raise _not_found(exc) from exc
+        return Response(text, media_type="text/csv" if format == "csv" else "application/json",
+                        headers={"Content-Disposition": f'attachment; filename="{domain}-register.{format}"'})
 
     @app.get("/api/domains/{domain}/systems/{system}")
     def source_system(domain: str, system: str) -> dict[str, Any]:
