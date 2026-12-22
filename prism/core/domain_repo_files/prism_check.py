@@ -306,6 +306,7 @@ def check_model(ev: Evidence, repo: Path, job_path: Path, job: dict, lock: Lock)
                expected=spec.get("digest"), actual={"digest": actual, "problems": problems},
                reason=f"{'; '.join(problems)}. {REPUBLISH}" if problems else None)
     check_compiled(ev, subject, job)
+    check_column_settings(ev, subject, job)
     check_lumen_pin(ev, repo, subject, job, rel_job, lock)
     if (job.get("deploy") or {}).get("template"):
         check_template(ev, repo, subject, job, rel_job)
@@ -336,6 +337,23 @@ def check_compiled(ev: Evidence, subject: dict, job: dict) -> None:
     ev.add(subject, "PRISM-MODEL-01", "compiled_sql", criterion, "passed" if ok else "failed",
            expected=block.get("digest"), actual=actual,
            reason=None if ok else f"The compiled Spark SQL was changed after PRISM wrote it. {REPUBLISH}")
+
+
+def check_column_settings(ev: Evidence, subject: dict, job: dict) -> None:
+    """A model that reads an object names the landing and history columns (D181): LUMEN reads the object's current
+    rows, batch and load time by these names, and refuses the model without them."""
+    criterion = "The job config names the landing and history columns its object inputs are read by"
+    if not any((i or {}).get("kind") == "object" for i in job.get("inputs") or []):
+        ev.add(subject, "PRISM-MODEL-02", "column_settings", criterion, "not_applicable",
+               reason="the model reads no object, only other models")
+        return
+    settings = job.get("settings") or {}
+    missing = [name for name in ("landing_columns", "scd2") if not isinstance(settings.get(name), dict)]
+    ev.add(subject, "PRISM-MODEL-02", "column_settings", criterion, "failed" if missing else "passed",
+           expected=["landing_columns", "scd2"], actual=sorted(k for k in settings if k in ("landing_columns", "scd2")),
+           reason=(f"This model job config has no {' or '.join(missing)} in its settings, so LUMEN cannot read the "
+                   "objects it uses. It was published by an older PRISM. Publish the model again from PRISM.")
+           if missing else None)
 
 
 def _member_drift(member: dict, ms: dict, path: Path, group) -> str:
