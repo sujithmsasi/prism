@@ -25,7 +25,7 @@ import {
   Upload,
   SquareTerminal,
 } from "lucide-react";
-import { api, type ObjectSpec, type Run, type SchemaEvent, type SpecVersion } from "@/api";
+import { api, type ChildTableSummary, type JsonRun, type ChildTable, type ObjectSpec, type Run, type SchemaEvent, type SpecVersion } from "@/api";
 import { ChecksTable } from "@/components/ChecksTable";
 import { DataTable } from "@/components/DataTable";
 import { DomainRepoPanel } from "@/components/DomainRepoPublish";
@@ -34,6 +34,8 @@ import { RenameObject } from "@/components/RenameObject";
 import { LiveRunLog, SavedRunLog } from "@/components/RunLog";
 import { Callout, EmptyState, ErrorState, Meta, Mono, PageHeader, PageSkeleton } from "@/components/page";
 import { RunStatusBadge } from "@/components/status";
+import { MANY_TABLES, useFold } from "@/components/Fold";
+import { LongList } from "@/components/LongList";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -50,7 +52,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { changeKind, changeLines, formatTime, humanize, runStatus } from "@/format";
 import { cn } from "@/lib/utils";
 import { pushRecent } from "@/lib/recent";
-import { Input } from "@/components/ui/input";
+import { Input, NativeSelect } from "@/components/ui/input";
 import { afterObjectDeleted, queryClient, useData, useEngines, useObject, useReset, useRunNow, useRunOptions, useRuns, useSchemaEvents } from "@/queries";
 import { AssetLock } from "@/components/AssetLock";
 import { href } from "@/router";
@@ -233,12 +235,12 @@ export function ObjectPage({ domain, object, tab }: { domain: string; object: st
             <input
               ref={fileInput}
               type="file"
-              accept=".csv,text/csv"
+              accept={summary.connector === "file_json" ? ".json,.jsonl,.ndjson,.gz,.zip" : ".csv,text/csv"}
               className="hidden"
               aria-label="Upload a file and run"
               onChange={(e) => uploadAndRun(e.target.files?.[0])}
             />
-            {summary.connector === "file_csv" && (
+            {(summary.connector === "file_csv" || summary.connector === "file_json") && (
               <Button variant="outline" onClick={() => fileInput.current?.click()} disabled={runNow.isPending || uploading}>
                 <Upload /> {uploading ? "Uploading…" : "Upload file and run"}
               </Button>
@@ -416,7 +418,12 @@ export function ObjectPage({ domain, object, tab }: { domain: string; object: st
           title="Schema change flagged"
           action={<EventActions event={pending[0]} domain={domain} object={object} reviewLabel="Review in spec editor" />}
         >
-          {describeEvent(pending[0])} {pending[0].loaded ? "The records are loaded without it. Review to add a column." : "The load stopped before staging."}
+          {describeEvent(pending[0])}{" "}
+          {pending[0].loaded
+            ? "The records are loaded without it. Review to add a column."
+            : pending[0].policy === "load_and_flag"
+              ? "The other columns loaded. Review this to add the new ones."
+              : "The load stopped before staging."}
           {pending[0].actions_note ? ` Load with blanks is not offered: ${pending[0].actions_note}.` : ""}
           {pending.length > 1 && <span className="text-muted-foreground"> {pending.length} files flagged in total.</span>}
         </Callout>
@@ -471,7 +478,7 @@ export function ObjectPage({ domain, object, tab }: { domain: string; object: st
           <AlertsTab events={events.data ?? []} domain={domain} object={object} />
         </TabsContent>
         <TabsContent value="data">
-          <DataTab domain={domain} object={object} />
+          <DataTab domain={domain} object={object} childTables={summary.child_tables} />
         </TabsContent>
       </Tabs>
     </div>
@@ -484,10 +491,19 @@ function Count({ children, tone }: { children: React.ReactNode; tone?: "good" | 
   return <span className={cn("rounded-full px-1.5 py-px text-[11px] font-semibold tabular-nums", cls)}>{children}</span>;
 }
 
+/** The first few names in quotes; a wide JSON file can bring dozens of new ones. */
+const MANY = 12; // names shown for one flag; the editor lists them all
+
+export function quotedNames(names: string[], most = 6): string {
+  const shown = names.length > most + 1 ? names.slice(0, most) : names;
+  const more = names.length - shown.length;
+  return shown.map((n) => `"${n}"`).join(", ") + (more ? ` and ${more} more` : "");
+}
+
 function describeEvent(e: SchemaEvent): string {
   const parts = [];
-  if (e.added.length) parts.push(`new column${e.added.length > 1 ? "s" : ""} ${e.added.map((a) => `"${a}"`).join(", ")}`);
-  if (e.missing.length) parts.push(`missing ${e.missing.map((a) => `"${a}"`).join(", ")}`);
+  if (e.added.length) parts.push(`new column${e.added.length > 1 ? "s" : ""} ${quotedNames(e.added)}`);
+  if (e.missing.length) parts.push(`missing ${quotedNames(e.missing)}`);
   return `${e.file} has ${parts.join(" and ")}.`;
 }
 
@@ -528,10 +544,88 @@ export function RunResults({
           <div key={r.batch_id} className="flex flex-wrap items-center gap-2">
             <RunStatusBadge status={r.status} /> <Mono className="text-xs">{r.file}</Mono>
             <span className="text-muted-foreground">{r.message}</span>
+            {r.json && r.json.records > 0 && <JsonRunDetails run={r.json} />}
           </div>
         ))}
       </div>
     </Callout>
+  );
+}
+
+/** How a JSON file was split, and what changed in each of the object's tables (D178). */
+export function JsonRunDetails({ run }: { run: JsonRun }) {
+  const n = (v: number) => v.toLocaleString();
+  return (
+    <div className="mt-1 w-full space-y-2 text-sm">
+      <p className="text-muted-foreground">
+        Read {n(run.records)} records ({n(run.megabytes)} MB) in {run.split_seconds < 1 ? "under a second" : run.split_seconds < 2 ? "1 second" : `${n(Math.floor(run.split_seconds))} seconds`}. {n(run.changed)} new or changed records went into{" "}
+        {n(run.parts)} {run.parts === 1 ? "part" : "parts"}. {n(run.unchanged)} were unchanged.
+        {run.left_out > 0 && ` ${n(run.left_out)} are of a kind the spec leaves out.`}
+      </p>
+      <table className="text-xs" aria-label="Changes by table">
+        <thead>
+          <tr className="text-left text-muted-foreground">
+            <th className="py-1 pr-6 font-medium">Table</th>
+            {["New", "Changed", "Unchanged", "Closed"].map((h) => (
+              <th key={h} className="py-1 pr-6 text-right font-medium">{h}</th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {run.tables.map((t) => (
+            <tr key={t.ref} className="border-t">
+              <td className="py-1 pr-6 font-mono">{t.ref}</td>
+              {[t.new, t.changed, t.unchanged, t.closed].map((v, i) => (
+                <td key={i} className="py-1 pr-6 text-right tabular-nums">{n(v)}</td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function ChildTableCard({ spec, table: t, closed }: { spec: ObjectSpec; table: ChildTable; closed: boolean }) {
+  const { open, toggle } = useFold(t.name, t.columns.length, closed);
+  return (
+    <Card>
+      <CardHeader>
+        <div>
+          <CardTitle>
+            Table <Mono>{spec.object}_{t.name}</Mono>
+          </CardTitle>
+          <CardDescription>
+            {t.description ? `${t.description}. ` : ""}One row for each item of {t.path}. Every row also carries {spec.key.join(", ")}.
+          </CardDescription>
+        </div>
+        {closed && <div className="ml-auto">{toggle}</div>}
+      </CardHeader>
+      {open && <LongList items={t.columns} text={(c) => `${c.name} ${c.source}`} what={`columns of ${t.name}`}>
+        {(rows) => (
+          <Table>
+            <TableBody>
+              {rows.map(({ item: c }) => (
+                <TableRow key={c.name}>
+                  <TableCell className="py-2 font-mono text-[13px]">{c.name}</TableCell>
+                  <TableCell className="py-2 text-muted-foreground">{c.source === "@index" ? "Place in the list" : c.source === "@parent_index" ? "Place of the outer item" : c.source}</TableCell>
+                  <TableCell className="py-2">
+                    <Badge tone="outline" className="font-mono">{c.type}</Badge>
+                  </TableCell>
+                  <TableCell className="py-2">
+                    {t.key.includes(c.name) && (
+                      <Badge tone="muted">
+                        <KeyRound /> Key
+                      </Badge>
+                    )}
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        )}
+      </LongList>}
+    </Card>
   );
 }
 
@@ -546,42 +640,49 @@ function SpecTab({ spec, yaml, versions }: { spec: ObjectSpec; yaml: string; ver
               <CardDescription>{spec.columns.length} columns · key of {spec.key.length}</CardDescription>
             </div>
           </CardHeader>
-          <Table>
-            <TableHeader>
-              <TableRow className="hover:bg-transparent">
-                <TableHead>Name</TableHead>
-                <TableHead>Source header</TableHead>
-                <TableHead>Type</TableHead>
-                <TableHead>Required</TableHead>
-                <TableHead>Key</TableHead>
-                <TableHead>Pattern</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {spec.columns.map((c) => {
-                const k = spec.key.indexOf(c.name);
-                return (
-                  <TableRow key={c.name}>
-                    <TableCell className="py-2 font-mono text-[13px]">{c.name}</TableCell>
-                    <TableCell className="py-2 text-muted-foreground">{c.source}</TableCell>
-                    <TableCell className="py-2">
-                      <Badge tone="outline" className="font-mono">{c.type}</Badge>
-                    </TableCell>
-                    <TableCell className="py-2">{c.required ? <Badge tone="info">Required</Badge> : null}</TableCell>
-                    <TableCell className="py-2">
-                      {k >= 0 ? (
-                        <Badge tone="muted">
-                          <KeyRound /> {k + 1}
-                        </Badge>
-                      ) : null}
-                    </TableCell>
-                    <TableCell className="py-2 font-mono text-xs text-muted-foreground">{c.pattern}</TableCell>
+          <LongList items={spec.columns} text={(c) => `${c.name} ${c.source}`} what="columns">
+            {(rows) => (
+              <Table>
+                <TableHeader>
+                  <TableRow className="hover:bg-transparent">
+                    <TableHead>Name</TableHead>
+                    <TableHead>{spec.source.connector === "file_json" ? "Path in the record" : "Source header"}</TableHead>
+                    <TableHead>Type</TableHead>
+                    <TableHead>Required</TableHead>
+                    <TableHead>Key</TableHead>
+                    <TableHead>Pattern</TableHead>
                   </TableRow>
-                );
-              })}
-            </TableBody>
-          </Table>
+                </TableHeader>
+                <TableBody>
+                  {rows.map(({ item: c }) => {
+                    const k = spec.key.indexOf(c.name);
+                    return (
+                      <TableRow key={c.name}>
+                        <TableCell className="py-2 font-mono text-[13px]">{c.name}</TableCell>
+                        <TableCell className="py-2 text-muted-foreground">{c.source}</TableCell>
+                        <TableCell className="py-2">
+                          <Badge tone="outline" className="font-mono">{c.type}</Badge>
+                        </TableCell>
+                        <TableCell className="py-2">{c.required ? <Badge tone="info">Required</Badge> : null}</TableCell>
+                        <TableCell className="py-2">
+                          {k >= 0 ? (
+                            <Badge tone="muted">
+                              <KeyRound /> {k + 1}
+                            </Badge>
+                          ) : null}
+                        </TableCell>
+                        <TableCell className="py-2 font-mono text-xs text-muted-foreground">{c.pattern}</TableCell>
+                      </TableRow>
+                    );
+                  })}
+                </TableBody>
+              </Table>
+            )}
+          </LongList>
         </Card>
+        {(spec.child_tables ?? []).map((t) => (
+          <ChildTableCard key={t.name} spec={spec} table={t} closed={(spec.child_tables ?? []).length > MANY_TABLES} />
+        ))}
         <div className="grid gap-6 md:grid-cols-2">
           <Card>
             <CardHeader>
@@ -833,7 +934,8 @@ function AlertsTab({ events, domain, object }: { events: SchemaEvent[]; domain: 
                 {e.actions_note && <div className="mt-1 max-w-xs font-sans text-muted-foreground">{e.actions_note}</div>}
               </TableCell>
               <TableCell>
-                {e.added.length ? e.added.map((a) => <Badge key={a} tone="good" className="mr-1">+ {a}{e.counts?.[a] ? ` · ${e.counts[a].toLocaleString()} records` : ""}</Badge>) : "—"}
+                  {e.added.length ? e.added.slice(0, MANY).map((a) => <Badge key={a} tone="good" className="mr-1">+ {a}{e.counts?.[a] ? ` · ${e.counts[a].toLocaleString()} records` : ""}</Badge>) : "—"}
+                  {e.added.length > MANY && <span className="text-xs text-muted-foreground">and {e.added.length - MANY} more</span>}
               </TableCell>
               <TableCell>
                 {e.missing.length ? e.missing.map((a) => <Badge key={a} tone="bad" className="mr-1">− {a}</Badge>) : "—"}
@@ -934,7 +1036,8 @@ export function EngineBadge({ engine }: { engine?: string }) {
   return <Badge tone={spark ? "info" : "muted"}>{spark ? "Spark" : "Local"}</Badge>;
 }
 
-export function DataTab({ domain, object }: { domain: string; object: string }) {
+export function DataTab({ domain, object: parent, childTables = [] }: { domain: string; object: string; childTables?: ChildTableSummary[] }) {
+  const [object, setObject] = useState(parent); // the object's own table, or one of its child tables (D178)
   // Objects show staging and the datalake; base and master are built as models (D50, D62).
   // Each engine writes its own tables (D64): show the ones the chosen engine wrote.
   const [layer, setLayer] = useState("datalake");
@@ -959,6 +1062,14 @@ export function DataTab({ domain, object }: { domain: string; object: string }) 
             </button>
           ))}
         </div>
+        {childTables.length > 0 && (
+          <NativeSelect aria-label="Table" className="w-auto font-mono text-xs" value={object} onChange={(e) => setObject(e.target.value)}>
+            <option value={parent}>{parent}</option>
+            {childTables.map((t) => (
+              <option key={t.object} value={t.object}>{t.object} ({t.datalake_rows.toLocaleString()} rows)</option>
+            ))}
+          </NativeSelect>
+        )}
         {showEngines && (
           <div className="inline-flex rounded-lg border bg-muted/40 p-0.5" role="group" aria-label="Engine tables">
             {["local", "spark"].map((e) => (
@@ -1018,7 +1129,9 @@ export function KeyAndBaseBadges({ spec }: { spec: ObjectSpec }) {
       ) : (
         <Badge tone="outline">No 1:1 base table</Badge>
       )}
-      <Badge tone="outline">Schema change {humanize(spec.schema_change)}</Badge>
+      <Badge tone="outline">
+        {spec.source.connector === "file_json" ? "New attributes are flagged" : `Schema change ${humanize(spec.schema_change)}`}
+      </Badge>
     </div>
   );
 }

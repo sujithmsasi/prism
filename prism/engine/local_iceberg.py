@@ -7,7 +7,6 @@ by load date; or append-only), base.<table> (SCD1 or SCD2 MERGE).
 from __future__ import annotations
 
 import os
-import re
 import warnings
 from collections import defaultdict
 from datetime import date, datetime, time, timezone
@@ -22,7 +21,7 @@ from pyiceberg.expressions import And, EqualTo, In, IsNull, Or
 from prism.connectors.file_csv.connector import OP_BEFORE_IMAGE
 from prism.core.config import Settings
 from prism.core.spec import ObjectSpec
-from prism.core.staging import key_hash
+from prism.core.staging import effective_time, key_hash
 from prism.core.types import arrow_type
 from prism.engine.base import MergeResult
 
@@ -306,28 +305,7 @@ class LocalIcebergEngine(TableSchemas):
         tbl.append(self._arrow(spec, "datalake", enriched))
 
     def effective_time(self, spec: ObjectSpec, row: dict[str, Any], now: datetime) -> datetime:
-        """record_effective_date of a new version (D59): arrival time by default, else the run's business
-        date, a date or timestamp column, or a date in the file name."""
-        dl = spec.datalake
-        how = dl.effective_date or "arrival"
-        if how == "business_date":
-            day = row.get(self.settings.col("etl_business_date"))
-            return datetime.combine(day, time(), timezone.utc) if day else now
-        if how == "column":
-            value = row.get(dl.effective_date_column)
-            if isinstance(value, datetime):
-                return value
-            if isinstance(value, date):
-                return datetime.combine(value, time(), timezone.utc)
-            return now
-        if how == "file_name":
-            name = str(row.get(self.settings.col("source_file")) or "")
-            m = re.search(dl.effective_date_pattern or "", name)
-            if not m:
-                raise ValueError(f"file name {name!r} does not match datalake.effective_date_pattern "
-                                 f"{dl.effective_date_pattern!r}")
-            return datetime.strptime(m.group(1), dl.effective_date_format or "%Y%m%d").replace(tzinfo=timezone.utc)
-        return now
+        return effective_time(self.settings, spec, row, now)
 
     def _changes(self, spec: ObjectSpec, rows: list[dict[str, Any]]) -> tuple[dict[str, list[dict[str, Any]]], int]:
         """Changes per null-safe key. CDC: every change in sequence order, so each becomes a version.
@@ -447,6 +425,31 @@ class LocalIcebergEngine(TableSchemas):
             tx.delete(And(In("key_hash", sorted({r["key_hash"] for r in gone})), self._current_filter()))
             tx.append(self._arrow(spec, "datalake", closed))
         return len(gone)
+
+    def close_rows(self, spec: ObjectSpec, column: str, values: dict[str, datetime], keep: set[str]) -> int:
+        """Close the current datalake versions whose `column` is in `values`, at the time given there, except the keys
+        in `keep` (D178): list items a JSON record no longer has, or every row of a record that is gone. Returns the
+        number closed."""
+        if not values:
+            return 0
+        s = self.settings.scd2
+        tbl = self.table(spec, "datalake")
+        keys = tbl.scan(row_filter=And(In(column, sorted(values)), self._current_filter()),
+                        selected_fields=("key_hash",)).to_arrow()["key_hash"].to_pylist()
+        gone_keys = sorted(set(keys) - keep)
+        if not gone_keys:
+            return 0  # mostly so: whole rows are read only when some of them close
+        gone = tbl.scan(row_filter=And(In("key_hash", gone_keys), self._current_filter())).to_arrow().to_pylist()
+        closed = [{**r, s("effective_to"): values[r[column]], s("is_current"): self._flag["expired"]} for r in gone]
+        with tbl.transaction() as tx:
+            tx.delete(And(In("key_hash", gone_keys), self._current_filter()))
+            tx.append(self._arrow(spec, "datalake", closed))
+        return len(gone)
+
+    def current_keys(self, spec: ObjectSpec) -> list[str]:
+        """key_hash of every current datalake row."""
+        return self.table(spec, "datalake").scan(row_filter=self._current_filter(),
+                                                 selected_fields=("key_hash",)).to_arrow()["key_hash"].to_pylist()
 
     def _datalake_to_scd2(self, spec: ObjectSpec, tbl) -> None:
         """Convert an append-only datalake table to SCD2 in place: per key, rows in load order, repeats of the

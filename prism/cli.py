@@ -111,7 +111,7 @@ def cmd_run(args, settings: Settings) -> int:
         for r in results:
             print(f"{r['status']:24} {r['file']}  {r['message']}")
         return 0 if all(r["status"] in ("succeeded", "skipped_already_loaded") for r in results) else 2
-    if spec.source.connector not in ("file_csv", "cdc"):
+    if spec.source.connector not in ("file_csv", "file_json", "cdc"):
         print(f"run is not available yet for {spec.source.connector} objects")
         return 1
     engine = _engine(settings, args.engine)
@@ -125,10 +125,70 @@ def cmd_run(args, settings: Settings) -> int:
         print("no landed files found")
         return 1
     business_date = date.fromisoformat(args.business_date) if args.business_date else None
+    if spec.is_json:
+        from prism.core import json_source
+
+        runs = json_source.run(settings, spec, engine, files, force=args.force, business_date=business_date)
+        for r in runs:
+            print_json_run(r)
+        return 0 if all(r["status"] in ("succeeded", "skipped_already_loaded") for r in runs) else 2
     results = [run_file(settings, spec, f, engine, force=args.force, business_date=business_date) for f in files]
     for r in results:
         print_result(r)
     return 0 if all(r.ok for r in results) else 2
+
+
+def print_json_run(run: dict) -> None:
+    j = run["json"]
+    print(f"\n== {run['file']}  ->  {run['status'].upper()}\n   {run['message']}")
+    if j["records"]:
+        print(f"   split: {j['records']:,} records, {j['megabytes']:,} MB in {j['split_seconds']} s, {j['parts']} parts "
+              f"({j['changed']:,} new or changed, {j['unchanged']:,} unchanged, {j['left_out']:,} left out)")
+    for t in j["tables"] if run["status"] == "succeeded" else ():
+        print(f"   {t['ref']:30} new {t['new']:,}, changed {t['changed']:,}, unchanged {t['unchanged']:,}, "
+              f"closed {t['closed']:,}")
+    for c in run["checks"]:
+        if c["status"] != "PASS":
+            print(f"   [{c['status']:4}] {c['layer']:8} {c['name']:26} {c['detail']}")
+
+
+def cmd_json_split(args, settings: Settings) -> int:
+    """Split a JSON file into parts, without a spec: to see how a real, very large file behaves (D178)."""
+    from prism.core.json_onboard import JsonSampleError
+    from prism.core.json_source import JsonSplitError, split_only
+
+    told = 0
+
+    def progress(s) -> None:
+        nonlocal told
+        if s.bytes_read - told > 1_000_000_000:
+            told = s.bytes_read
+            print(f"  {s.bytes_read / 1e9:,.0f} GB read, {s.records:,} records, {len(s.parts)} parts", flush=True)
+
+    try:
+        result, found = split_only(args.file, args.out, key=args.key, records_path=args.records_path, index=args.index,
+                                   part_records=args.part_records, part_mb=args.part_mb, progress=progress)
+    except (JsonSplitError, JsonSampleError, OSError) as exc:
+        print(f"{exc}")
+        return 1
+    print(f"records at   {found['records_path']} ({result.layout})")
+    print(f"key          {found['key']}")
+    print(f"records      {result.records:,}: {result.changed:,} new or changed, {result.unchanged:,} unchanged")
+    print(f"parts        {len(result.parts)} in {args.out}")
+    print(f"time         {result.seconds:,.1f} s for {result.bytes_read / 1e6:,.0f} MB of JSON "
+          f"({result.mb_per_second:,.0f} MB a second)")
+    for t in found["child_tables"]:
+        print(f"list inside  {t['path']}: up to {t['most_items']} items in a record")
+    return 0
+
+
+def cmd_json_sample(args, settings: Settings) -> int:
+    from data.synthetic.mdm_json import write_mdm
+
+    path = write_mdm(args.out, 10**9, day=args.day, extra=60, layout=args.layout, max_bytes=int(args.mb * 1_000_000),
+                     wide=args.wide)
+    print(f"wrote {path} ({path.stat().st_size / 1e6:,.0f} MB)")
+    return 0
 
 
 def cmd_show(args, settings: Settings) -> int:
@@ -352,6 +412,24 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--engine", choices=["local", "spark"], help="default: engine in config.yaml (local)")
     s.add_argument("--business-date", help="etl_business_date of the run, YYYY-MM-DD (default today, UTC)")
     s.set_defaults(func=cmd_run)
+
+    s = sub.add_parser("json-split", help="split a large JSON file into parts, to try a real file without a spec")
+    s.add_argument("file", help=".json, .jsonl or .ndjson, also inside .gz or .zip")
+    s.add_argument("--out", required=True, help="folder for the part files")
+    s.add_argument("--records-path", help="where the list of records is, such as $.entities (default: found)")
+    s.add_argument("--key", help="path of the value that names a record, such as $.uri (default: found)")
+    s.add_argument("--index", help="file that remembers what was split; the next file then gives only its changes")
+    s.add_argument("--part-records", type=int, default=20_000)
+    s.add_argument("--part-mb", type=int, default=128)
+    s.set_defaults(func=cmd_json_split)
+
+    s = sub.add_parser("json-sample", help="write a synthetic customer master export of any size")
+    s.add_argument("--out", required=True, help="file to write; .gz or .zip at the end compresses it")
+    s.add_argument("--mb", type=float, default=1000, help="size of the JSON text (default 1000)")
+    s.add_argument("--day", type=int, choices=[1, 2], default=1, help="day 2 is the same export with a few changes")
+    s.add_argument("--layout", choices=["lines", "array", "wrapped"], default="array")
+    s.add_argument("--wide", action="store_true", help="about 1000 attributes in each record, with products and preferences")
+    s.set_defaults(func=cmd_json_sample)
 
     s = with_spec(sub.add_parser("show", help="print rows from a layer"))
     s.add_argument("--layer", choices=["staging", "datalake", "base"], default="base")

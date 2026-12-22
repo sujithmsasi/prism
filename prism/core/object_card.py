@@ -79,7 +79,7 @@ def card(settings: Settings, domain: str, ref: str, column: str | None = None) -
         out["column"] = {"name": column, "found": column in names,
                          "closest": [] if column in names else _close(column, names)}
     if item["kind"] == "object":
-        spec = catalog.load_object(settings, domain, ref)
+        spec = catalog.load_table_spec(settings, domain, ref)
         out["table"] = spec.table_name
         out["loads"] = _loads(settings, spec.table_name)
         out["sample"] = _sample(settings, domain, spec, [x["engine"] for x in out["loads"]])

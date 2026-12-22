@@ -1120,6 +1120,41 @@ class SparkIcebergEngine(TableSchemas):
         gone.unpersist()
         return n
 
+    def close_rows(self, spec: ObjectSpec, column: str, values: dict[str, datetime], keep: set[str]) -> int:
+        """Close the current datalake versions whose `column` is in `values`, at the time given there, except the keys
+        in `keep` (D178), with one MERGE. Same result as the local engine."""
+        if not values:
+            return 0
+        from pyspark.sql import functions as F
+        from pyspark.sql.types import StringType, StructField, StructType, TimestampType
+
+        ident = self.table(spec, "datalake")
+        cur_col, exp_col = self._cur, self.settings.scd2("effective_to")
+        gone_at = self.spark.createDataFrame(list(values.items()), StructType([StructField("_in", StringType()),
+                                                                               StructField("_close_at", TimestampType())]))
+        kept = self.spark.createDataFrame([(k,) for k in keep], StructType([StructField("key_hash", StringType())]))
+
+        gone = (self.spark.table(ident).where(self._is_current_col()).select("key_hash", F.col(column).alias("_in"))
+                .join(gone_at, "_in").join(kept, "key_hash", "left_anti")
+                .select(F.col("key_hash").alias("_merge_key"), "_close_at").cache())
+        n = gone.count()
+        if n:
+            view = f"prism_close_{spec.table_name}"
+            gone.createOrReplaceTempView(view)
+            self.spark.sql(f"""
+                MERGE INTO {ident} t USING {view} s
+                ON t.key_hash = s._merge_key AND (t.{_q(cur_col)} = '{self._flag['current']}' OR t.{_q(cur_col)} IS NULL)
+                WHEN MATCHED THEN UPDATE SET t.{_q(exp_col)} = s._close_at, t.{_q(cur_col)} = '{self._flag['expired']}'
+            """)
+            self.spark.catalog.dropTempView(view)
+        gone.unpersist()
+        return n
+
+    def current_keys(self, spec: ObjectSpec) -> list[str]:
+        """key_hash of every current datalake row."""
+        found = self.spark.table(self.table(spec, "datalake")).where(self._is_current_col()).select("key_hash")
+        return [r[0] for r in found.collect()]
+
     def merge_base(self, spec: ObjectSpec, rows: list[dict[str, Any]], now: datetime) -> MergeResult:
         """SCD1 MERGE on the null-safe key: insert new keys, update changed rows, skip exact duplicates, delete a
         key whose last change is a delete. SCD2 keeps history instead."""

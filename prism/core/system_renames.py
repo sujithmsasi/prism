@@ -111,11 +111,12 @@ def _landing(settings: Settings, domain: str, names: dict[str, str]) -> list[str
 
 
 def _tables(settings: Settings, domain: str, names: dict[str, str]) -> list[str]:
-    from prism.core import catalog, jdbc_source
+    from prism.core import catalog, jdbc_source, json_source
     from prism.core.ledger import Ledger
 
     renamed_to = {new: old for old, new in names.items()}
     moves = []
+    children: list[tuple[str, str]] = []  # child tables of JSON objects (D178)
     for obj in catalog._object_paths(settings, domain):
         try:
             spec = catalog.load_object(settings, domain, obj)
@@ -125,6 +126,7 @@ def _tables(settings: Settings, domain: str, names: dict[str, str]) -> list[str]
         if old_system:
             before = spec.model_copy(update={"source": spec.source.model_copy(update={"system": old_system})})
             moves.append((obj, before.table_name, spec.table_name))
+            children += [(a.table_name, b.table_name) for a, b in zip(before.child_specs(), spec.child_specs())]
     if not moves:
         return []
     done = []
@@ -135,10 +137,14 @@ def _tables(settings: Settings, domain: str, names: dict[str, str]) -> list[str]
         for obj, old_table, new_table in moves:
             layers = engine.rename_tables(old_table, new_table)
             ledger.rename_object(obj, obj, old_table, new_table)
+            json_source.rename(settings, old_table, new_table)
             if old_table in state and new_table not in state:
                 state[new_table] = state.pop(old_table)
             if layers:
                 done.append(f"tables {old_table} -> {new_table}")
+        for old_table, new_table in children:
+            engine.rename_tables(old_table, new_table)
+            ledger.rename_table(old_table, new_table)
     if state:
         state_path.write_text(json.dumps(state, indent=2), encoding="utf-8")
     return done
@@ -177,7 +183,7 @@ def rename_system(settings: Settings, domain: str, old: str, new: str) -> dict[s
     holds the system), loaded-file records, runs, run-control keys and jdbc watermarks. The connection setting
     in .env keeps its name. Spark tables cannot be renamed in the local Hadoop catalog: they are dropped and the
     next Spark run rebuilds them (Reprocess); their load state is cleared."""
-    from prism.core import catalog, domain_store, jdbc_source, lifecycle, local_systems, watermarks
+    from prism.core import catalog, domain_store, jdbc_source, json_source, lifecycle, local_systems, watermarks
     from prism.core.ledger import Ledger
     from prism.core.run_control import RunControl, object_key
     from prism.core.spec import method_only_name
@@ -233,6 +239,12 @@ def rename_system(settings: Settings, domain: str, old: str, new: str) -> dict[s
                 ledger.rename_object(spec.object, spec.object, old_t, new_t)
                 ledger.forget_spark_files(old_t)
                 rc.rename_key(object_key(spec), object_key(after))
+                json_source.rename(settings, old_t, new_t)
+                for a, b in zip(spec.child_specs(), after.child_specs()):
+                    engine.rename_tables(a.table_name, b.table_name)
+                    drop_spark_tables(settings, a.table_name)
+                    ledger.rename_table(a.table_name, b.table_name)
+                    rc.rename_key(object_key(a), object_key(b))
                 watermarks.rename_table(settings, old_t, new_t)
                 if old_t in state:
                     state[new_t] = state.pop(old_t)

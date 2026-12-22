@@ -19,7 +19,7 @@ from typing import Any, Iterator
 
 from pydantic import ValidationError
 
-from prism.core import domain_store, lifecycle, local_systems, onboard
+from prism.core import domain_store, json_path, lifecycle, local_systems, onboard
 from prism.core.config import Settings
 from prism.core.ledger import Ledger
 from prism.core.spec import DomainSpec, ObjectSpec
@@ -239,6 +239,49 @@ def load_object(settings: Settings, domain: str, obj: str) -> ObjectSpec:
     return load_object_spec(path)
 
 
+def load_table_spec(settings: Settings, domain: str, ref: str) -> ObjectSpec:
+    """The spec behind a table name: an object, or a child table of a JSON object such as customer_address (D178)."""
+    try:
+        return load_object(settings, domain, ref)
+    except NotFound:
+        parent, name = _child_table(settings, domain, ref)
+        if parent is None:
+            raise
+        return parent.child_spec(name)
+
+
+def live_tables(settings: Settings, domain: str) -> list[ObjectSpec]:
+    """Every object of the domain, each followed by its child tables."""
+    return [t for spec in live_specs(settings, domain) for t in (spec, *spec.child_specs())]
+
+
+def table_owner(settings: Settings, domain: str, ref: str) -> str:
+    """The object a table belongs to: itself, or the object whose child table it is."""
+    parent, _ = _child_table(settings, domain, ref)
+    return parent.object if parent is not None else ref
+
+
+def _child_table(settings: Settings, domain: str, ref: str) -> tuple[ObjectSpec | None, str]:
+    for spec in live_specs(settings, domain):
+        for child in spec.child_tables:
+            if ref == f"{spec.object}_{child.name}":
+                return spec, child.name
+    return None, ""
+
+
+def _check_table_names(settings: Settings, domain: str, spec: ObjectSpec | None, obj: str) -> None:
+    """A child table takes the name <object>_<child>, so no object may have that name, and the other way round."""
+    others = {s.object: s for s in live_specs(settings, domain) if s.object != obj}
+    for child in spec.child_specs() if spec else []:
+        if child.object in others:
+            raise lifecycle.LifecycleError(f"{domain} already has an object named {child.object}. Give the child "
+                                           "table another name")
+    parent, child_name = _child_table(settings, domain, obj)
+    if parent is not None and parent.object != obj:
+        raise lifecycle.LifecycleError(f"{obj} is already the {child_name} table of {parent.object}. Pick another "
+                                       "name")
+
+
 def object_yaml(settings: Settings, domain: str, obj: str) -> str:
     load_object(settings, domain, obj)
     return _object_paths(settings, domain)[obj].read_text(encoding="utf-8")
@@ -355,7 +398,8 @@ def test_summary(run: dict[str, Any] | None) -> dict[str, int]:
     }
 
 
-RUNNABLE_CONNECTORS = {"file_csv", "jdbc", "cdc"}  # jdbc extracts to landing, then runs like a file (D49); cdc files (D61)
+# jdbc extracts to landing, then runs like a file (D49); cdc files (D61); JSON files are split first (D178)
+RUNNABLE_CONNECTORS = {"file_csv", "file_json", "jdbc", "cdc"}
 
 
 def runs_locally(spec: ObjectSpec) -> bool:
@@ -411,6 +455,8 @@ def source_details(spec: ObjectSpec) -> dict[str, Any]:
     out = {"location": src.location, "file_pattern": src.file_pattern}
     if src.connector == "cdc":
         out.update(op_column=src.op_column, sequence_column=src.sequence_column)
+    if src.connector == "file_json":
+        out.update(records_path=src.records_path, child_tables=[t.name for t in spec.child_tables])
     return out
 
 
@@ -452,6 +498,7 @@ def object_summary(settings: Settings, spec: ObjectSpec, engine=None, *, all_run
         "base_enabled": spec.base.enabled,
         "table_name": spec.table_name,
         "column_count": len(spec.columns),
+        "child_tables": _child_summaries(settings, spec, bool(runs), engine),
         "key": spec.key,
         "spec_version": spec.spec_version,
         "last_run": _run_brief(last),
@@ -462,6 +509,17 @@ def object_summary(settings: Settings, spec: ObjectSpec, engine=None, *, all_run
         "base_rows": base_rows,
         "datalake_rows": datalake_rows,
     }
+
+
+def _child_summaries(settings: Settings, spec: ObjectSpec, has_run: bool, engine) -> list[dict[str, Any]]:
+    """The child tables of a JSON object, each with its current rows (D178)."""
+    if not spec.child_tables:
+        return []
+    with nullcontext(engine) if engine is not None or not has_run else count_session(settings) as e:
+        return [{"name": t.name, "object": c.object, "path": t.path, "description": t.description, "key": t.key,
+                 "column_count": len(t.columns), "table_name": c.table_name,
+                 "datalake_rows": e.count_current(c, "datalake") if has_run else 0}
+                for t, c in zip(spec.child_tables, spec.child_specs())]
 
 
 def _run_brief(run: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -662,6 +720,11 @@ def approve_draft(settings: Settings, draft_id: str, confirm_breaking: bool = Fa
             raise lifecycle.LifecycleError(str(exc)) from exc
         return {"review_checked": {"by": lifecycle.approver_name(), "items": ticked}}
 
+    draft = lifecycle.get_draft(settings, draft_id)
+    try:
+        _check_table_names(settings, draft["domain"], ObjectSpec.model_validate(draft["spec"]), draft["object"])
+    except ValidationError:
+        pass  # approving says what is wrong with the spec
     lifecycle.approve_draft(settings, draft_id, live, confirm_breaking=confirm_breaking, before=review)
     return get_draft(settings, draft_id)
 
@@ -741,7 +804,7 @@ def landed_files(settings: Settings, spec: ObjectSpec) -> list[Path]:
 
     if appflow.is_appflow(spec):  # the flows' executions, keys snapshots left out (D112)
         return [p for kind, p in appflow.executions_in_landing(settings, spec) if kind != "keys"]
-    if spec.source.connector not in ("file_csv", "cdc"):
+    if spec.source.connector not in ("file_csv", "file_json", "cdc"):
         return []
     location = Path(spec.source.location)
     if location.parts and location.parts[0] == "landing":
@@ -779,6 +842,13 @@ def cdc_tool(settings: Settings, spec: ObjectSpec) -> str | None:
     method = systems[spec.source.system].method("cdc") if spec.source.system in systems else None
     return (method.cdc_tool if method else None) or "qlik"
 
+
+MDM_SAMPLES = {  # synthetic customer master exports for JSON objects (D178): label, description
+    "mdm_day1": ("Day 1: full export", "300 records: 294 customers and 6 companies, which the spec leaves out"),
+    "mdm_day2": ("Day 2: small changes", "The same records with a few changed, 1 deleted, 2 new and 1 new attribute"),
+    "mdm_large": ("Large file: about 200 MB", "11,000 records in one long list, to see the file split into parts"),
+}
+MDM_LARGE_BYTES = 200_000_000
 
 FIXTURE_FILES = {
     "clean": "settlement_detail_report_batch_101.csv",
@@ -827,6 +897,10 @@ def run_options(settings: Settings, spec: ObjectSpec) -> list[dict[str, str]]:
             if fnmatch.fnmatch(QLIK_FILES[name.removeprefix("qlik_")], pattern):
                 out.append({"value": name, "label": f"Qlik file {i}: {name.removeprefix('qlik_').capitalize()}",
                             "hint": description})
+    elif spec.source.connector == "file_json" and spec.source.system == "customer_mdm":
+        for name, (label, description) in MDM_SAMPLES.items():
+            if fnmatch.fnmatch(_mdm_file(name), pattern):
+                out.append({"value": name, "label": label, "hint": description})
     n = 0
     for name, description in SAMPLES.items() if spec.source.connector == "file_csv" else ():
         if fnmatch.fnmatch(FIXTURE_FILES[name], pattern):
@@ -834,10 +908,16 @@ def run_options(settings: Settings, spec: ObjectSpec) -> list[dict[str, str]]:
             out.append({"value": name, "label": f"Sample {n}: {name.replace('_', ' ').capitalize()}",
                         "hint": description})
     for s in onboard.list_samples(settings):
-        if fnmatch.fnmatch(s["name"], pattern):
+        if fnmatch.fnmatch(s["name"], pattern) and not s.get("partial"):
             out.append({"value": f"upload:{s['id']}", "label": f"Uploaded: {s['name']}",
                         "hint": f"Uploaded {s['uploaded'][:16].replace('T', ' ')} UTC"})
     return out
+
+
+def _mdm_file(sample: str) -> str:
+    from data.synthetic.mdm_json import FILES as MDM_FILES
+
+    return MDM_FILES.get(sample.removeprefix("mdm_"), "customers_large_20261222.json")
 
 
 def run_object(settings: Settings, spec: ObjectSpec, *, sample: str | None = None,
@@ -855,7 +935,7 @@ def run_object(settings: Settings, spec: ObjectSpec, *, sample: str | None = Non
 
     if not runs_locally(spec):
         raise NotRunnable(f"Run is not available yet for {spec.source.connector} objects; "
-                          "file_csv, jdbc, cdc, Salesforce and REST API objects run in the prototype")
+                          "file, JSON, JDBC, CDC, Salesforce and REST API objects run here")
     if spec.source.connector == "salesforce":
         from prism.core import appflow, salesforce_pubsub, salesforce_pull
 
@@ -905,6 +985,10 @@ def _run_with(settings: Settings, spec: ObjectSpec, eng, *, sample: str | None, 
         files = [land_file(settings, spec, sample_file(settings, sample))]
     else:
         files = landed_files(settings, spec)
+    if spec.is_json:
+        from prism.core import json_source
+
+        return json_source.run(settings, spec, eng, files, force=force, business_date=business_date)
     return [run_file(settings, spec, f, eng, force=force, business_date=business_date).to_dict() for f in files]
 
 
@@ -924,6 +1008,16 @@ def sample_file(settings: Settings, name: str) -> Path:
             return Path(onboard.get_sample(settings, name.removeprefix("upload:"))["path"])
         except LookupError as exc:
             raise NotFound(str(exc)) from exc
+    if name in MDM_SAMPLES:
+        from data.synthetic.mdm_json import write_files as write_mdm_files, write_mdm
+
+        out = settings.root / "data" / "synthetic" / "out" / "mdm_json"
+        if name != "mdm_large":
+            return write_mdm_files(out)[name.removeprefix("mdm_")]
+        large = out / _mdm_file(name)
+        if not large.exists():
+            write_mdm(large, 10**9, extra=60, layout="array", max_bytes=MDM_LARGE_BYTES)
+        return large
     if name in DMS_SAMPLES:
         from data.synthetic.dms_cdc import write_files as write_dms
 
@@ -935,7 +1029,8 @@ def sample_file(settings: Settings, name: str) -> Path:
 
         return write_files(settings.root / "data" / "synthetic" / "out" / "qlik_cdc")[name.removeprefix("qlik_")]
     if name not in SAMPLES:
-        raise NotFound(f"sample {name!r} not found; use one of {list(SAMPLES) + list(QLIK_SAMPLES) + list(DMS_SAMPLES)}")
+        raise NotFound(f"sample {name!r} not found; use one of "
+                       f"{[*SAMPLES, *QLIK_SAMPLES, *DMS_SAMPLES, *MDM_SAMPLES]}")
     from data.synthetic.generate import write_fixtures
 
     return write_fixtures(settings.root / "data" / "synthetic" / "out")[name]
@@ -1003,27 +1098,8 @@ def classify_change(old: ObjectSpec, new: ObjectSpec) -> dict[str, Any]:
     """Compatible: new optional column, tests, descriptions, owner. Breaking: anything that changes data in base."""
     breaking: list[str] = []
     compatible: list[str] = []
-    old_cols = {c.name: c for c in old.columns}
-    new_cols = {c.name: c for c in new.columns}
-    for name in old_cols.keys() - new_cols.keys():
-        breaking.append(f"column {name} removed or renamed")
-    for name in sorted(new_cols.keys() - old_cols.keys()):
-        if new_cols[name].required:
-            breaking.append(f"new column {name} is required")
-        else:
-            compatible.append(f"new optional column {name}")
-    for name in sorted(old_cols.keys() & new_cols.keys()):
-        a, b = old_cols[name], new_cols[name]
-        if a.type != b.type:
-            breaking.append(f"column {name} type {a.type} -> {b.type}")
-        if b.required and not a.required:
-            breaking.append(f"column {name} is now required")
-        if a.source != b.source:
-            breaking.append(f"column {name} source header changed")
-        if (a.pattern, a.description, a.required) != (b.pattern, b.description, b.required) and not (
-            b.required and not a.required
-        ):
-            compatible.append(f"column {name} pattern, description or required flag changed")
+    _column_changes(old.columns, new.columns, "", breaking, compatible)
+    _child_table_changes(old, new, breaking, compatible)
     if old.key != new.key:
         breaking.append("key changed")
     if old.datalake.history != new.datalake.history:
@@ -1034,12 +1110,57 @@ def classify_change(old: ObjectSpec, new: ObjectSpec) -> dict[str, Any]:
         compatible.append("1:1 base table turned " + ("on" if new.base.enabled else "off"))
     if old.tests != new.tests:
         compatible.append("tests changed")
-    rest = {"columns", "key", "datalake", "base", "tests"}
+    if new.is_json and any(getattr(old.source, f, None) != getattr(new.source, f)
+                             for f in ("records_path", "keep", "values")):
+        breaking.append("which records or values are read from the file changed")
+    rest = {"columns", "key", "datalake", "base", "tests", "child_tables"}
     if old.model_dump(exclude=rest) != new.model_dump(exclude=rest) or old.base.dedupe != new.base.dedupe \
             or old.base.description != new.base.description:
         compatible.append("basics, source or base settings changed")
     kind = "breaking" if breaking else "compatible" if compatible else "none"
     return {"kind": kind, "breaking": breaking, "compatible": compatible}
+
+
+def _child_table_changes(old: ObjectSpec, new: ObjectSpec, breaking: list[str], compatible: list[str]) -> None:
+    """Child tables of a JSON object (D178): a new one is compatible, a removed or re-keyed one is breaking."""
+    before, after = ({t.name: t for t in s.child_tables} for s in (old, new))
+    for name in sorted(before.keys() - after.keys()):
+        breaking.append(f"child table {name} removed or renamed")
+    for name in sorted(after.keys() - before.keys()):
+        compatible.append(f"new child table {name}")
+    for name in sorted(before.keys() & after.keys()):
+        a, b = before[name], after[name]
+        _column_changes(a.columns, b.columns, f"child table {name}: ", breaking, compatible)
+        if a.key != b.key:
+            breaking.append(f"child table {name}: key changed")
+        if a.path != b.path:
+            breaking.append(f"child table {name}: path changed")
+        if a.description != b.description:
+            compatible.append(f"child table {name}: description changed")
+
+
+def _column_changes(old: list[Any], new: list[Any], where: str, breaking: list[str], compatible: list[str]) -> None:
+    old_cols = {c.name: c for c in old}
+    new_cols = {c.name: c for c in new}
+    for name in old_cols.keys() - new_cols.keys():
+        breaking.append(f"{where}column {name} removed or renamed")
+    for name in sorted(new_cols.keys() - old_cols.keys()):
+        if new_cols[name].required:
+            breaking.append(f"{where}new column {name} is required")
+        else:
+            compatible.append(f"{where}new optional column {name}")
+    for name in sorted(old_cols.keys() & new_cols.keys()):
+        a, b = old_cols[name], new_cols[name]
+        if a.type != b.type:
+            breaking.append(f"{where}column {name} type {a.type} -> {b.type}")
+        if b.required and not a.required:
+            breaking.append(f"{where}column {name} is now required")
+        if (a.source, a.pick) != (b.source, b.pick):
+            breaking.append(f"{where}column {name} source header changed")
+        if (a.pattern, a.description, a.required) != (b.pattern, b.description, b.required) and not (
+            b.required and not a.required
+        ):
+            compatible.append(f"{where}column {name} pattern, description or required flag changed")
 
 
 def snake_case(header: str) -> str:
@@ -1052,13 +1173,19 @@ def snake_case(header: str) -> str:
 def draft_from_schema_event(settings: Settings, spec: ObjectSpec, event: dict[str, Any]) -> dict[str, Any]:
     """The current spec with the event's new columns added as optional strings, for the editor."""
     data = spec.model_dump(mode="json")
-    taken = {c["name"] for c in data["columns"]}
+    lists = {t["path"]: t for t in data.get("child_tables") or []} if spec.is_json else {}
     for header in event.get("added", []):
-        name = snake_case(header)
+        table = data
+        where, inside = json_path.split_item_path(header) if spec.is_json else ("", header)
+        if where:  # an attribute inside a list goes to the table of that list
+            if where not in lists:
+                continue  # that table is no longer in the spec
+            table, header = lists[where], inside
+        taken = {c["name"] for c in table["columns"]} | set(table["key"]) | (set(spec.key) if table is not data else set())
+        name = onboard.snake_case(json_path.parse_path(header)[-1]) if spec.is_json else snake_case(header)
         while name in taken:
             name += "_new"
-        taken.add(name)
-        data["columns"].append({
+        table["columns"].append({
             "name": name, "source": header, "type": "string", "required": False,
             "pattern": None, "time_zone_from": None,
             "description": f"Added from the schema change in {event.get('file')}",
@@ -1117,10 +1244,20 @@ def rename_object(settings: Settings, domain: str, old: str, new: str) -> dict[s
         if exists:
             spec = load_object(settings, domain, old)
             renamed = spec.model_copy(update={"object": new})
+            _check_table_names(settings, domain, renamed, new)
             if renamed.table_name != spec.table_name:
                 with engine_session(settings) as engine:
                     tables = engine.rename_tables(spec.table_name, renamed.table_name)
-            Ledger(settings.warehouse).rename_object(old, new, spec.table_name, renamed.table_name)
+                    for a, b in zip(spec.child_specs(), renamed.child_specs()):
+                        engine.rename_tables(a.table_name, b.table_name)
+            ledger = Ledger(settings.warehouse)
+            for a, b in zip(spec.child_specs(), renamed.child_specs()):
+                ledger.rename_table(a.table_name, b.table_name)
+            ledger.rename_object(old, new, spec.table_name, renamed.table_name)
+            if spec.is_json:
+                from prism.core import json_source
+
+                json_source.rename(settings, spec.table_name, renamed.table_name)
             watermarks.rename_table(settings, spec.table_name, renamed.table_name)
         lifecycle.rename_store(settings, domain, old, new)
         from prism.core import lumen_pins
@@ -1142,6 +1279,11 @@ def delete_check(settings: Settings, domain: str, obj: str) -> dict[str, Any]:
     from prism.core import modelling
 
     users = modelling.models_using(settings, domain, obj)
+    try:
+        children = [c.object for c in load_object(settings, domain, obj).child_specs()]
+    except NotFound:  # onboarded but not published yet
+        children = []
+    users = sorted({*users, *(m for c in children for m in modelling.models_using(settings, domain, c))})
     if users:
         return {"allowed": False, "reason": f"Models use this object: {', '.join(users)}. Remove it from them first."}
     group = _run_group_of(settings, domain, obj)
@@ -1170,21 +1312,30 @@ def delete_object(settings: Settings, domain: str, obj: str) -> dict[str, Any]:
     with _run_lock:
         if exists:
             spec = load_object(settings, domain, obj)
+            names = [spec.table_name, *(c.table_name for c in spec.child_specs())]
             with engine_session(settings, "local") as engine:
-                for layer in LAYERS:
-                    try:
-                        engine.catalog.drop_table(f"{layer}.{spec.table_name}")
-                        dropped["local"].append(layer)
-                    except Exception:  # noqa: BLE001 - never created on this engine
-                        pass
+                for name in names:
+                    for layer in LAYERS:
+                        try:
+                            engine.catalog.drop_table(f"{layer}.{name}")
+                            dropped["local"].append(layer) if name == spec.table_name else None
+                        except Exception:  # noqa: BLE001 - never created on this engine
+                            pass
             try:
                 from prism.engine.spark_iceberg import drop_spark_tables
 
                 dropped["spark"] = drop_spark_tables(settings, spec.table_name)
+                for name in names[1:]:
+                    drop_spark_tables(settings, name)
             except ImportError:
                 pass
             Ledger(settings.warehouse).forget_object(obj, spec.table_name)
-            RunControl(settings.warehouse).forget_object(object_key(spec))
+            for s in (spec, *spec.child_specs()):
+                RunControl(settings.warehouse).forget_object(object_key(s))
+            if spec.is_json:
+                from prism.core import json_source
+
+                json_source.forget(settings, spec.table_name)
             jdbc_source.forget_watermark(settings, spec.table_name)
             from prism.core import rest_pull, salesforce_pubsub, salesforce_pull
 
@@ -1210,9 +1361,10 @@ def delete_object(settings: Settings, domain: str, obj: str) -> dict[str, Any]:
 
 # Onboarding ---------------------------------------------------------------------------------------
 
-def profile_sample(settings: Settings, sample_id: str) -> dict[str, Any]:
+def profile_sample(settings: Settings, sample_id: str, records_path: str | None = None,
+                   kind: str | None = None, lists: dict[str, str] | None = None) -> dict[str, Any]:
     try:
-        return onboard.profile_sample(settings, sample_id)
+        return onboard.profile_sample(settings, sample_id, records_path, kind, lists)
     except LookupError as exc:
         raise NotFound(str(exc)) from exc
 
@@ -1257,15 +1409,22 @@ def ai_status(settings: Settings) -> dict[str, Any]:
 
 
 def onboard_draft(settings: Settings, domain: str, system: str, obj: str, sample_id: str,
-                  use_ai: bool = False) -> dict[str, Any]:
-    """Start a draft for a new object from a profiled sample: rule-based, or AI with a rule-based fallback."""
+                  use_ai: bool = False, records_path: str | None = None, kind: str | None = None,
+                  lists: dict[str, str] | None = None) -> dict[str, Any]:
+    """Start a draft for a new object from a profiled sample: rule-based, or AI with a rule-based fallback. A JSON
+    sample is always drafted by rules; records_path, kind and lists are the person's choices for it (D178)."""
     dom = load_domain(settings, domain)
     systems = {s.name: s for s in dom.source_systems}
     if system not in systems:
         raise lifecycle.LifecycleError(f"{system!r} is not a source system of {domain}")
-    if not systems[system].method("file_csv"):  # the method is added first (D104)
-        raise lifecycle.LifecycleError(f"{system!r} has no File based method; add it to the system, then onboard "
-                                       "from a sample file")
+    try:
+        is_json = onboard.is_json_sample(onboard.get_sample(settings, sample_id)["name"])
+    except LookupError as exc:
+        raise NotFound(str(exc)) from exc
+    method = systems[system].method("file_json" if is_json else "file_csv")
+    if not method:  # the method is added first (D104)
+        raise lifecycle.LifecycleError(f"{system!r} has no {'JSON files' if is_json else 'File based'} method; add it "
+                                       "to the system, then onboard from a sample file")
     if not _safe_name(obj):
         raise lifecycle.LifecycleError("object name must be snake_case (lowercase letters, digits, underscores)")
     if obj in _object_paths(settings, domain):
@@ -1273,9 +1432,12 @@ def onboard_draft(settings: Settings, domain: str, system: str, obj: str, sample
     existing = lifecycle.open_draft(settings, domain, obj)
     if existing:
         return existing
-    profile = profile_sample(settings, sample_id)
+    _check_table_names(settings, domain, None, obj)
+    profile = profile_sample(settings, sample_id, records_path, kind, lists)
+    if is_json:
+        return _json_draft(settings, profile, domain, system, obj, dom.owner, method.landing_location, sample_id)
     data = onboard.draft_from_profile(profile, domain=domain, system=system, obj=obj, owner=dom.owner,
-                                      landing=systems[system].method("file_csv").landing_location)
+                                      landing=method.landing_location)
     extra: dict[str, Any] = {"sample_id": sample_id, "drafter": "rules", "ai": None}
     from prism.core import ai_draft, sensitive_data
 
@@ -1292,3 +1454,54 @@ def onboard_draft(settings: Settings, domain: str, system: str, obj: str, sample
         extra["drafter"] = result["drafter"]
         extra["ai"] = result
     return lifecycle.create_draft(settings, domain, obj, data, None, source="onboard", extra=extra)
+
+
+def json_lists(settings: Settings, draft_id: str, records_path: str | None = None, kind: str | None = None
+               ) -> dict[str, Any]:
+    """Every list in the object's data, each with the table it would give, for the spec editor (D178). Reads the
+    newest landed file, else the sample the draft was made from."""
+    from prism.core import json_onboard
+
+    try:
+        draft = lifecycle.get_draft(settings, draft_id)
+    except LookupError as exc:
+        raise NotFound(str(exc)) from exc
+    path = None
+    try:
+        landed = landed_files(settings, ObjectSpec.model_validate(draft["spec"]))
+        path = landed[-1] if landed else None
+    except ValidationError:
+        pass  # a draft with a mistake in it can still use its sample
+    try:
+        path = path or Path(onboard.get_sample(settings, draft.get("sample_id") or "")["path"])
+        found = json_onboard.profile(path, records_path=records_path, kind=kind,
+                                     lists={json_onboard.ANY_LIST: json_onboard.TABLE})
+    except LookupError as exc:
+        raise lifecycle.LifecycleError("There is no landed file and no sample to read. Load a file first") from exc
+    except json_onboard.JsonSampleError as exc:
+        raise lifecycle.LifecycleError(str(exc)) from exc
+    tables = {t["path"]: t for t in json_onboard.child_table_specs(found)}
+    return {"file": path.name, "lists": [{**one, "table": tables[one["path"]]} for one in found["lists"]
+                                         if one["path"] in tables]}
+
+
+def _json_draft(settings: Settings, profile: dict[str, Any], domain: str, system: str, obj: str, owner: str,
+                landing: str | None, sample_id: str) -> dict[str, Any]:
+    from prism.core import ai_draft, json_onboard, json_source, sensitive_data
+
+    data = json_onboard.draft(profile, domain=domain, system=system, obj=obj, owner=owner, landing=landing)
+    guard = sensitive_data.Guard.for_settings(settings)
+    for table, found in ((data, profile), *zip(data["child_tables"],
+                                               [t for t in profile["child_tables"] if t["columns"]])):
+        # The guard looks at plain names and values, so it reads a column by its name, not by its path (D154).
+        named = {"columns": [{"source": c["name"], "classification": None} for c in table["columns"]]}
+        labels = ai_draft.label_columns(named, guard, json_onboard.example_rows(found["columns"]))["columns"]
+        for column, label in zip(table["columns"], labels):
+            if label.get("classification"):
+                column["classification"] = label["classification"]
+    try:
+        json_source.learn(settings, ObjectSpec.model_validate(data), profile["attributes"])
+    except ValidationError:
+        pass  # the editor shows what to correct; the first load then only learns
+    return lifecycle.create_draft(settings, domain, obj, data, None, source="onboard",
+                                  extra={"sample_id": sample_id, "drafter": "rules", "ai": None})

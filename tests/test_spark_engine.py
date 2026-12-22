@@ -309,3 +309,22 @@ def test_spark_monitor_logs_a_stage_that_ends_between_polls(spark_ok, tmp_path, 
         spark.range(10).selectExpr("sum(id)").collect()
     assert any(t.startswith("Spark stage") and "started" in t for t in lines)
     assert any(t.startswith("Spark stage") and "finished" in t for t in lines)
+
+
+def test_json_object_and_child_tables_match_the_local_engine(settings, spark_ok, tmp_path):
+    """D178: the same two exports, split and opened into four tables, on both engines."""
+    from data.synthetic.mdm_json import write_files
+    from prism.core import json_source
+
+    spec = catalog.load_object(settings, D, "customer")
+    files = list(write_files(tmp_path / "mdm").values())
+    results, tables = {}, {}
+    for name in ("local", "spark"):
+        with catalog.engine_session(settings, name) as eng:
+            results[name] = [json_source.run_json_file(settings, spec, eng, f, now=T0 + timedelta(days=i))
+                             for i, f in enumerate(files)]
+            tables[name] = [_rows(eng, s, "datalake") for s in (spec, *spec.child_specs())]
+    for a, b in zip(results["local"], results["spark"]):
+        assert a["status"] == b["status"] == "succeeded", b["message"]
+        assert a["json"]["tables"] == b["json"]["tables"]
+    assert tables["local"] == tables["spark"]

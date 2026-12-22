@@ -47,7 +47,8 @@ def parse_type(type_name: str) -> tuple[str, int | None, int | None]:
 
 class Column(_Model):
     name: str
-    source: str = Field(description="Exact header text in the delivered file")
+    source: str = Field(description="Exact header text in the delivered file; for a JSON object, the path of the "
+                                    "value in a record, such as $.site.code")
     type: str
     required: bool = False
     pattern: str | None = None
@@ -58,6 +59,9 @@ class Column(_Model):
     classification: str | None = Field(
         default=None, description="Sensitivity label from the organisation's scheme; decides what the AI sees (D154)"
     )
+    pick: Literal["winner", "first", "all", "count", "json"] | None = Field(
+        default=None, description="file_json: which value to take when the path holds a list (D178). Left out: the "
+                                  "winner of a list of values, else the whole list as JSON text")
 
     @field_validator("name")
     @classmethod
@@ -88,10 +92,10 @@ class Column(_Model):
         return v
 
 
-Connector = Literal["file_csv", "jdbc", "cdc", "kafka", "salesforce", "rest_api"]
+Connector = Literal["file_csv", "file_json", "jdbc", "cdc", "kafka", "salesforce", "rest_api"]
 CdcTool = Literal["qlik", "aws_dms"]
 SalesforceApi = Literal["bulk_api", "rest_api", "appflow", "pubsub_api"]
-LANDING_CONNECTORS = ("file_csv", "cdc")  # systems whose data arrives as files in landing
+LANDING_CONNECTORS = ("file_csv", "file_json", "cdc")  # systems whose data arrives as files in landing
 CONNECTION_CONNECTORS = ("jdbc", "kafka", "salesforce", "rest_api")  # systems reached through a named connection secret
 ENV_VAR = re.compile(r"^[A-Z][A-Z0-9_]*$")
 
@@ -113,6 +117,58 @@ class FileSource(_SourceBase):
     location: str
     file_pattern: str
     description: str | None = None
+
+
+class JsonValues(_Model):
+    """How a customer master (MDM) export marks its values: every attribute is a list, and one item is the winner."""
+
+    winner_flag: str = Field(description="The field that is true on the winning value, for example ov")
+    value_field: str = Field(default="value", description="The field that holds the value itself")
+
+
+class JsonMatch(_Model):
+    path: str = Field(description="Path of a value in the record, such as $.type")
+    equals: str | list[str] = Field(description="The value, or any one of these values")
+
+    @field_validator("path")
+    @classmethod
+    def _path(cls, v: str) -> str:
+        return _check_json_path(v)
+
+    @property
+    def wanted(self) -> set[str]:
+        return {self.equals} if isinstance(self.equals, str) else set(self.equals)
+
+
+def _check_json_path(value: str) -> str:
+    from prism.core.json_path import parse_path
+
+    parse_path(value)
+    return value
+
+
+class JsonFileSource(_SourceBase):
+    """JSON files delivered to landing, of any size: split part by part, then opened into tables (D178)."""
+
+    system: str
+    connector: Literal["file_json"] = "file_json"
+    location: str
+    file_pattern: str
+    records_path: str = Field(default="$", description="Where the list of records is. $ when the file is itself a "
+                                                       "list, or has one record per line")
+    values: JsonValues | None = Field(default=None, description="Set when every attribute is a list of values with "
+                                                                "a winner. Left out for plain JSON")
+    keep: JsonMatch | None = Field(default=None, description="Load only these records, for example one entity type")
+    deleted_when: JsonMatch | None = Field(default=None, description="Records that mean the row was deleted")
+    updated_column: str | None = Field(
+        default=None, description="Column with the time the record last changed. It is left out of the record hash, "
+                                  "so a record touched without a real change adds no new version")
+    description: str | None = None
+
+    @field_validator("records_path")
+    @classmethod
+    def _records_path(cls, v: str) -> str:
+        return _check_json_path(v)
 
 
 class JdbcSource(_SourceBase):
@@ -386,7 +442,7 @@ def looks_secret(name: str) -> bool:
 REST_TIME_FORMATS = ("iso_utc", "date", "epoch_seconds", "epoch_millis")
 
 
-def _check_json_path(value: str | None, what: str) -> str | None:
+def _optional_json_path(value: str | None, what: str) -> str | None:
     from prism.core.json_path import PathError, parse_path
 
     text = (value or "").strip()
@@ -443,7 +499,7 @@ class RestResponse(_Model):
     @field_validator("records_path", "total_path", mode="before")
     @classmethod
     def _paths(cls, v: Any, info: Any) -> Any:
-        return _check_json_path(v, info.field_name) or ("$" if info.field_name == "records_path" else None)
+        return _optional_json_path(v, info.field_name) or ("$" if info.field_name == "records_path" else None)
 
 
 RestPagingStyle = Literal["none", "page_number", "offset", "cursor", "next_link", "link_header"]
@@ -469,7 +525,7 @@ class RestPaging(_Model):
     @field_validator("next_path", "more_path", mode="before")
     @classmethod
     def _paths(cls, v: Any, info: Any) -> Any:
-        return _check_json_path(v, info.field_name)
+        return _optional_json_path(v, info.field_name)
 
     @model_validator(mode="after")
     def _by_style(self) -> "RestPaging":
@@ -519,7 +575,7 @@ class RestDeletedWhen(_Model):
     @field_validator("path")
     @classmethod
     def _path(cls, v: str) -> str:
-        found = _check_json_path(v, "deleted_when.path")
+        found = _optional_json_path(v, "deleted_when.path")
         if not found or found == "$":
             raise ValueError("deleted_when needs the path of one field, for example $.status")
         return found
@@ -603,7 +659,8 @@ class RestApiSource(_SourceBase):
         return self
 
 
-Source = Annotated[Union[FileSource, JdbcSource, CdcSource, KafkaSource, SalesforceSource, RestApiSource],
+Source = Annotated[Union[FileSource, JsonFileSource, JdbcSource, CdcSource, KafkaSource, SalesforceSource,
+                         RestApiSource],
                    Field(discriminator="connector")]
 
 
@@ -666,6 +723,48 @@ class Tests(_Model):
     business: list[BusinessTest] = Field(default_factory=list)
 
 
+PARENT_KEY = "parent_key_hash"  # on every child table row: the key of the record it came from
+
+
+class ChildTable(_Model):
+    """A list inside a JSON record, kept as its own table: one row per item (D178). Its rows carry the record's key
+    columns, and follow the record: when a record changes, items it no longer has are closed."""
+
+    name: str = Field(description="Added to the object's name: address on customer gives customer_address")
+    path: str = Field(description="Path of the list in the record, such as $.attributes.address. A list inside the "
+                                  "items of another list is $.lines[].taxes")
+    description: str | None = None
+    columns: list[Column] = Field(min_length=1, description="Paths start at the list item. $ is the item itself and "
+                                                            "@index is its position in the record, from 1. For a list "
+                                                            "inside a list, @parent.uri is a value of the item around "
+                                                            "it and @parent_index is that item's position")
+    key: list[str] = Field(min_length=1, description="What makes an item unique inside its record")
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, v: str) -> str:
+        return _check_snake(v, "child table name")
+
+    @field_validator("path")
+    @classmethod
+    def _path(cls, v: str) -> str:
+        from prism.core.json_path import list_steps
+
+        list_steps(v)
+        return v
+
+    @model_validator(mode="after")
+    def _columns(self) -> "ChildTable":
+        names = [c.name for c in self.columns]
+        dupes = sorted({n for n in names if names.count(n) > 1})
+        if dupes:
+            raise ValueError(f"child table {self.name} has the same column twice: {dupes}")
+        missing = [k for k in self.key if k not in names]
+        if missing:
+            raise ValueError(f"child table {self.name}: key columns not in its columns: {missing}")
+        return self
+
+
 class ObjectSpec(_Model):
     spec_version: int = 1
     domain: str
@@ -680,6 +779,8 @@ class ObjectSpec(_Model):
     columns: list[Column] = Field(min_length=1)
     key: list[str] = Field(min_length=1)
     key_description: str | None = None
+    child_tables: list[ChildTable] = Field(
+        default_factory=list, description="file_json: lists inside the record that become their own tables (D178)")
     datalake: DatalakeLayer = Field(default_factory=DatalakeLayer)
     base: BaseLayer = Field(default_factory=BaseLayer)
     schema_change: Literal["stop_and_flag", "allow_new_columns"] = "stop_and_flag"
@@ -696,8 +797,8 @@ class ObjectSpec(_Model):
         dupes = sorted({n for n in names if names.count(n) > 1})
         if dupes:
             raise ValueError(f"duplicate column names: {dupes}")
-        sources = [c.source for c in self.columns]
-        dup_src = sorted({s for s in sources if sources.count(s) > 1})
+        sources = [(c.source, c.pick) if self.is_json else c.source for c in self.columns]
+        dup_src = sorted({str(s[0] if self.is_json else s) for s in sources if sources.count(s) > 1})
         if dup_src:
             raise ValueError(f"duplicate source headers: {dup_src}")
         for c in self.columns:
@@ -719,7 +820,8 @@ class ObjectSpec(_Model):
                 raise ValueError(f"datalake.effective_date_column names an unknown column: {name}")
             if parse_type(self.column(name).type)[0] not in ("date", "timestamp"):
                 raise ValueError(f"datalake.effective_date_column must be a date or timestamp column: {name}")
-        for field in ("watermark_column", "op_column", "sequence_column", "timestamp_column"):
+        self._check_json()
+        for field in ("watermark_column", "op_column", "sequence_column", "timestamp_column", "updated_column"):
             ref = getattr(self.source, field, None)
             if ref is not None and ref not in names:
                 raise ValueError(f"source.{field} names an unknown column: {ref}")
@@ -747,9 +849,75 @@ class ObjectSpec(_Model):
                                  "condition every row must meet, for example net_amount = gross_amount - fees") from exc
         return self
 
+    @property
+    def is_json(self) -> bool:
+        return self.source.connector == "file_json"
+
+    def _check_json(self) -> None:
+        """A JSON object's paths can be read, and its child tables do not clash with the record's own columns."""
+        from prism.core.json_path import ITEM_NUMBER, OUTER, OUTER_NUMBER, outer_path, split_item_path
+
+        tables = [("", self.columns, False)] + [(f"child table {t.name}: ", t.columns, bool(split_item_path(t.path)[0]))
+                                                for t in self.child_tables]
+        if not self.is_json:
+            if self.child_tables:
+                raise ValueError("child_tables are only for JSON files")
+            if any(c.pick for c in self.columns):
+                raise ValueError("pick is only for columns read from JSON files")
+            return
+        for where, columns, inside in tables:
+            for c in columns:
+                if c.source.startswith(OUTER) and not inside:
+                    raise ValueError(f"{where}column {c.name}: {OUTER} is only for a list inside a list, such as "
+                                     "$.lines[].taxes")
+                if c.source in (ITEM_NUMBER, OUTER_NUMBER):
+                    if not where:
+                        raise ValueError(f"column {c.name}: @index is only for child tables")
+                    continue
+                try:
+                    _check_json_path(outer_path(c.source) or c.source)
+                except ValueError as exc:
+                    raise ValueError(f"{where}column {c.name}: {exc}") from exc
+                if c.pick == "winner" and self.source.values is None:
+                    raise ValueError(f"{where}column {c.name}: pick winner needs source.values, which says how the "
+                                     "winner is marked")
+                if where and c.time_zone_from and c.time_zone_from not in {x.name for x in columns}:
+                    raise ValueError(f"{where}time_zone_from names an unknown column: {c.time_zone_from}")
+        names = [t.name for t in self.child_tables]
+        if len(set(names)) != len(names):
+            raise ValueError("two child tables have the same name")
+        for t in self.child_tables:
+            clash = sorted({c.name for c in t.columns} & {*self._carried(), PARENT_KEY})
+            if clash:
+                raise ValueError(f"child table {t.name}: {', '.join(clash)} comes from the record itself, so give "
+                                 "the child column another name")
+
+    def _carried(self) -> list[str]:
+        """Record columns every child row repeats: the key, and the column that dates a new version."""
+        date_from = self.datalake.effective_date_column if self.datalake.effective_date == "column" else None
+        return [*self.key, *([date_from] if date_from and date_from not in self.key else [])]
+
+    def child_spec(self, name: str) -> "ObjectSpec":
+        """The spec of one child table, so every engine, test and page handles it like any other table."""
+        t = next((t for t in self.child_tables if t.name == name), None)
+        if t is None:
+            raise KeyError(name)
+        parent = [c.model_copy(update={"required": c.name in self.key and c.required}) for n in self._carried()
+                  for c in [self.column(n)]]
+        link = Column(name=PARENT_KEY, source="$", type="string", required=True,
+                      description=f"Key of the {self.object} record this row came from")
+        return self.model_copy(update={
+            "object": f"{self.object}_{t.name}", "description": t.description, "columns": [*parent, link, *t.columns],
+            "key": [*self.key, *t.key], "key_description": None, "child_tables": [],
+            "load_mode": "incremental_file", "base": BaseLayer(),
+            "tests": Tests(generated=self.tests.generated)}, deep=True)
+
+    def child_specs(self) -> list["ObjectSpec"]:
+        return [self.child_spec(t.name) for t in self.child_tables]
+
     def _rest_checks(self, names: list[str]) -> None:
         for c in self.columns:
-            if _check_json_path(c.source, f"columns {c.name}") in (None, "$"):
+            if _optional_json_path(c.source, f"columns {c.name}") in (None, "$"):
                 raise ValueError(f"column {c.name} needs the path of its field, for example $.site.code")
         if self.load_mode != "incremental_file":
             raise ValueError("a REST API object uses load_mode incremental_file. To close records the API no longer "
@@ -779,7 +947,7 @@ DOMAIN_PREFIXES = {"finance_accounting": "fin"}
 
 # Words that name how data arrives, not which business system it comes from (D57).
 METHOD_WORDS = {
-    "jdbc", "odbc", "cdc", "csv", "file", "files", "extract", "extracts", "feed", "feeds", "system", "systems",
+    "jdbc", "odbc", "cdc", "csv", "json", "file", "files", "extract", "extracts", "feed", "feeds", "system", "systems",
     "source", "sources", "kafka", "topic", "stream", "salesforce", "api", "rest", "http", "sftp", "ftp", "db", "database",
     "qlik", "dms", "appflow", "bulk", "pubsub", "upload", "uploads", "landing", "load", "data", "sql",
 }
@@ -833,7 +1001,7 @@ class SystemMethod(_Model):
 
     connector: Connector
     cdc_tool: CdcTool | None = Field(default=None, description="cdc: the tool writing the change files (D53)")
-    landing_location: str | None = Field(default=None, description="Where files arrive (file_csv and cdc)")
+    landing_location: str | None = Field(default=None, description="Where files arrive (file_csv, file_json and cdc)")
     connection_ref: str | None = Field(
         default=None,
         description="jdbc, kafka, salesforce, rest_api: name of the env var or secret holding the connection, never a URL",
@@ -935,8 +1103,9 @@ def default_method(domain: str, system: SourceSystem | str, connector: str,
     data: dict[str, Any] = {"connector": connector}
     if connector in LANDING_CONNECTORS:
         loc = f"landing/{domain}/{name}/"
+        folder = {'file_csv': 'files', 'file_json': 'json'}.get(connector, connector)
         if any(m.get("landing_location") == loc for m in others):
-            loc = f"{loc}{'files' if connector == 'file_csv' else connector}/"
+            loc = f"{loc}{folder}/"
         data["landing_location"] = loc
     if connector in CONNECTION_CONNECTORS:
         stem = "PRISM_" + re.sub(r"[^A-Z0-9]+", "_", name.upper()).strip("_")

@@ -54,6 +54,15 @@ class Ledger:
             (self.dir / name).write_text("".join(json.dumps(r, default=str) + "\n" for r in records),
                                          encoding="utf-8")
 
+    def rename_table(self, old_table: str, new_table: str) -> None:
+        """The runs of a child table, whose object is renamed with it (D178)."""
+        runs = self._read("runs.jsonl")
+        for r in runs:
+            if r.get("table") == old_table:
+                r["table"] = new_table
+        (self.dir / "runs.jsonl").write_text("".join(json.dumps(r, default=str) + "\n" for r in runs),
+                                             encoding="utf-8")
+
     def forget_object(self, obj: str, table: str) -> None:
         """An object was deleted (D72): forget its loaded files (every engine's scope), runs and schema events."""
         loaded = {k: v for k, v in self._loaded().items() if k.split(":", 1)[0].rsplit("/", 1)[-1] != table}

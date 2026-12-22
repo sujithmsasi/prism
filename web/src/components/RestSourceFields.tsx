@@ -257,7 +257,7 @@ export function RestSourceFields({
               </datalist>
             </Field>
             <Field label="Value that means deleted" errors={at("deleted_when", "equals")}>
-              <Input className="font-mono text-xs" placeholder="deleted" value={source.deleted_when?.equals ?? ""} onChange={(e) => onChange({ deleted_when: { path: "", ...source.deleted_when, equals: e.target.value } })} />
+              <Input className="font-mono text-xs" placeholder="deleted" value={String(source.deleted_when?.equals ?? "")} onChange={(e) => onChange({ deleted_when: { path: "", ...source.deleted_when, equals: e.target.value } })} />
             </Field>
           </>
         )}

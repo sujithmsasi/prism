@@ -29,6 +29,10 @@ spark:                                   # the Spark engine (pip install -e ".[s
 jdbc:                                    # database extracts (D69): large tables stream in chunks, never all in memory
   chunk_rows: 100000                     # rows per landing file part; a bigger table loads as several parts in one run
   profile_rows: 1000                     # rows read to profile a table at import (the database limits the query)
+json_files:                              # JSON files (D178): a file of any size is split into parts that load one by one
+  part_records: 20000                    # records per part at most
+  part_mb: 128                           # MB of JSON text per part at most, whichever comes first
+  # workers: 4                           # first load only: parts prepared at the same time, each needs up to 1 GB of memory (default: cores, at most 4)
 salesforce:                              # Salesforce connections (D110): the sign-in itself is kept encrypted by PRISM (D111), never here
   api_version: "68.0"                    # REST API version for listing and describing objects, and in every job config
   oauth:                                 # Sign in with Salesforce (D111): the org's one external client app for PRISM

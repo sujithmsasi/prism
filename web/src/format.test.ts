@@ -57,3 +57,16 @@ describe("router", () => {
     expect(plainError("")).toBe("Something went wrong. Please try again.");
   });
 });
+
+describe("diffLines on a spec with a thousand columns", () => {
+  it("finds changes far apart quickly", () => {
+    const before = Array.from({ length: 8000 }, (_, i) => (i % 2 ? "type: string" : `name: c${i}`));
+    const after = [...before];
+    after[10] = "name: first";
+    after[7990] = "name: last";
+    const began = performance.now();
+    const changed = diffLines(before.join("\n"), after.join("\n")).filter((d) => d.kind !== "same");
+    expect(changed.map((d) => `${d.kind} ${d.text}`)).toEqual(["del name: c10", "add name: first", "del name: c7990", "add name: last"]);
+    expect(performance.now() - began).toBeLessThan(1000);
+  });
+});

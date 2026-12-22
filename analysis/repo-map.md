@@ -1,6 +1,6 @@
 # PRISM repo map
 
-Checked against `feature/prism-demo` at `e3b290c` (2026-12-09); model stages added 2026-12-17 (D156); side menu 2026-12-17 (D157); sticky action bar 2026-12-18 (D159). Refresh with the comprehend skill before each cycle.
+Checked against `feature/prism-demo` at `e3b290c` (2026-12-09); model stages added 2026-12-17 (D156); side menu 2026-12-17 (D157); sticky action bar 2026-12-18 (D159); JSON files 2026-12-22 (D178). Refresh with the comprehend skill before each cycle.
 
 PRISM is a pipeline studio: people onboard source objects and design models from a React UI; one YAML spec per
 object drives landing -> staging -> datalake (SCD2), model specs build base and master, and PRISM publishes specs
@@ -12,13 +12,13 @@ runs the jobs in AWS and IRIS gates releases; both are separate repositories.
 |---|---|
 | `prism/core/` | All logic: specs, lifecycle, catalog, pipeline, models, publish, assistant, settings |
 | `prism/engine/` | Engines behind one interface: local PyIceberg, Spark |
-| `prism/connectors/` | `file_csv` (land, read, hash, schema change), `jdbc` (drivers, vendors, extract) and `salesforce` (OAuth sign-in, REST metadata, REST and Bulk API 2.0 queries, demo org) |
+| `prism/connectors/` | `file_csv` (land, read, hash, schema change), `file_json` (split a large JSON file, D178), `jdbc` (drivers, vendors, extract) and `salesforce` (OAuth sign-in, REST metadata, REST and Bulk API 2.0 queries, demo org) |
 | `prism/api/app.py` | FastAPI routes (thin, ~1,100 lines); serves `web/dist` |
-| `prism/cli.py` | `python -m prism ...`: validate, fmt, schema, generate, land, run, show, demo, engines, runs, serve |
+| `prism/cli.py` | `python -m prism ...`: validate, fmt, schema, generate, land, run, json-split, json-sample, show, demo, engines, runs, serve |
 | `prism/mcp/`, `prism/agents/onboard/` | Placeholders for the MCP server and agent; empty today |
 | `web/src/` | React app: `pages/` (one file per screen), `editor/` (spec editor), `assistant/`, `components/`, `api.ts` |
-| `specs/finance_accounting/` | `_domain.yaml`, objects per system (`adyen`, `aps`, `bank_gateway`, `fin`, `treasury`), `models/` |
-| `data/synthetic/` | Generators: `catalog_seed` (seeded specs), `generate` (Adyen), `qlik_cdc`, `dms_cdc`, `sample_db`, `payouts` |
+| `specs/finance_accounting/` | `_domain.yaml`, objects per system (`adyen`, `aps`, `bank_gateway`, `customer_mdm`, `fin`, `treasury`), `models/` |
+| `data/synthetic/` | Generators: `catalog_seed` (seeded specs), `generate` (Adyen), `qlik_cdc`, `dms_cdc`, `mdm_json` (customer export of any size), `sample_db`, `payouts` |
 | `skills/` | Runtime skills the AI drafter and assistant read (Adyen report, file CSV, platform standards) |
 | `prism/core/model_skills/` | Modelling agent skills (latest record, conform and join, reconcile, golden record) |
 | `.claude/skills/`, `.claude/agents/` | Development standards, reviewer and verifier (D105) |
@@ -55,6 +55,10 @@ Local state, all gitignored: `landing/`, `warehouse/` (Iceberg tables, SQLite ca
    (window, raw pages and part files in landing, deletes, watermark) -> flow 2.
 4. **CDC files** (D61, D97, D98). Qlik and AWS DMS change files are file objects with an op column and a CDC tool
    on the system method (`system_methods`, `catalog.cdc_tool`); flow 2 applies inserts, updates and deletes.
+   **JSON files** (D178). `JsonOnboarding.tsx` -> `json_onboard` (profile and rule draft) -> editor (`ChildTables.tsx`).
+   Run now -> `catalog.run_object` -> `json_source.run`: `file_json/splitter` streams the file and writes only new and
+   changed records to parts, `file_json/flatten` opens each part into rows for the object and its child tables
+   (`spec.child_spec(name)`), and `pipeline.run_file` loads each table; child rows a record no longer has are closed.
 5. **Models** (D50 to D54, D94, D115). `ModelsPage.tsx`, `ModelDesigner.tsx` (Steps tab: `ModelSteps.tsx`) ->
    `model_spec`, `modelling` (preview and run on DuckDB, or Spark; declared load with record hash and audit
    before publish), `model_steps` (compiles typed steps to one WITH query, binds `:name` parameters, cuts stages at kept steps, D156),
@@ -98,6 +102,8 @@ Core (`prism/core/`):
 - Domains and systems: `domains`, `domain_store`, `local_systems`, `system_methods`, `system_renames` (one-time
   local migration, D57), `local_overrides`.
 - Onboarding: `onboard`, `source_types`, `ai_draft`, `llm`, `jdbc_source`, `salesforce_source`.
+- JSON files (D178): `json_path` (paths such as `$.a.b`), `json_source` (split, load part by part, carry on after a stop),
+  `json_first_load` (into empty tables: parts prepared at the same time, one save per table), `json_onboard` (profile a sample, find lists and kinds, rule-based draft).
 - Salesforce AppFlow (D112): `appflow` (flow names and landing layout, job config section, the flows in
   CloudFormation on top of the split load, simulated AppFlow output for Run now, the keys snapshot guard).
 - Salesforce pulls (D120): `salesforce_pull` (Run now on Bulk API and REST API objects: SystemModstamp window and
@@ -141,7 +147,9 @@ Core (`prism/core/`):
 Engines (`prism/engine/`): `base` (interface), `local_iceberg` (PyIceberg + SQLite catalog, default),
 `spark_iceberg` (PySpark 4.1 MERGE INTO, run control tables, model stages with cache/persist/work tables).
 
-Connectors (`prism/connectors/`): `file_csv/connector`; `jdbc/drivers`, `jdbc/vendors` (SQL Server, Oracle,
+Connectors (`prism/connectors/`): `file_csv/connector`; `file_json/reader` (one record at a time, every layout),
+`file_json/index` (record hashes in SQLite), `file_json/splitter` (parts and checkpoints), `file_json/flatten` (records to
+rows); `jdbc/drivers`, `jdbc/vendors` (SQL Server, Oracle,
 PostgreSQL, MySQL, Teradata, SQLite), `jdbc/extract`; `salesforce/auth` (OAuth flows, connection JSON),
 `salesforce/client` (REST session with token refresh, REST query pages, Bulk API 2.0 query jobs),
 `salesforce/mock_org` (demo org for the UI and tests, with records, paging, Bulk jobs and change events),

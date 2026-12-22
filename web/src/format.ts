@@ -43,10 +43,47 @@ export function formatCell(value: unknown): string {
 
 export type DiffLine = { kind: "same" | "add" | "del"; text: string };
 
-/** Line diff (longest common subsequence). Specs are small, so O(n*m) is fine. */
+const lines = (text: string) => text.replace(/\n$/, "").split("\n");
+
+/** Line diff (longest common subsequence), quick also for a spec with a thousand columns. */
 export function diffLines(before: string, after: string): DiffLine[] {
-  const a = before.replace(/\n$/, "").split("\n");
-  const b = after.replace(/\n$/, "").split("\n");
+  return diffOf(lines(before), lines(after));
+}
+
+const MAX_CELLS = 1_000_000; // a bigger comparison is cut in two
+
+function diffOf(a: string[], b: string[]): DiffLine[] {
+  const same = (text: string): DiffLine => ({ kind: "same", text });
+  let head = 0;
+  while (head < a.length && head < b.length && a[head] === b[head]) head++;
+  let tail = 0;
+  while (tail < a.length - head && tail < b.length - head && a[a.length - 1 - tail] === b[b.length - 1 - tail]) tail++;
+  const midA = a.slice(head, a.length - tail);
+  const midB = b.slice(head, b.length - tail);
+  const at = midA.length * midB.length > MAX_CELLS ? anchor(midA, midB) : null;
+  const middle = at
+    ? [...diffOf(midA.slice(0, at[0]), midB.slice(0, at[1])), ...diffOf(midA.slice(at[0]), midB.slice(at[1]))]
+    : shortDiff(midA, midB);
+  return [...a.slice(0, head).map(same), ...middle, ...a.slice(a.length - tail).map(same)];
+}
+
+/** The line nearest the middle that both texts have exactly once: where a long comparison is cut in two. */
+function anchor(a: string[], b: string[]): [number, number] | null {
+  const once = (list: string[]) => {
+    const at = new Map<string, number>();
+    list.forEach((text, i) => at.set(text, at.has(text) ? -1 : i));
+    return at;
+  };
+  const [inA, inB] = [once(a), once(b)];
+  let best: [number, number] | null = null;
+  for (const [text, i] of inA) {
+    const j = inB.get(text) ?? -1;
+    if (i > 0 && j > 0 && (!best || Math.abs(i - a.length / 2) < Math.abs(best[0] - a.length / 2))) best = [i, j];
+  }
+  return best;
+}
+
+function shortDiff(a: string[], b: string[]): DiffLine[] {
   const n = a.length;
   const m = b.length;
   const lcs: number[][] = Array.from({ length: n + 1 }, () => new Array<number>(m + 1).fill(0));

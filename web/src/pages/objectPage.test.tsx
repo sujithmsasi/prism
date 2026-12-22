@@ -9,6 +9,7 @@ afterEach(cleanup);
 describe("KeyAndBaseBadges", () => {
   it("wraps its badges so long values stay inside the card", () => {
     const spec = {
+      source: { connector: "file_csv" },
       datalake: { history: "scd2" },
       base: { enabled: true, history: "scd1", dedupe: "exact_duplicates" },
       schema_change: "stop_and_flag",

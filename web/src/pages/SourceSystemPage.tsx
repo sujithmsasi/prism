@@ -302,6 +302,7 @@ export function ObjectsGrid({
 /** Add-method choices, as onboarding names them (D53): CDC is one method per system, with its tool. */
 export const METHOD_CHOICES: { id: string; connector: string; cdc_tool?: "qlik" | "aws_dms"; label: string }[] = [
   { id: "file", connector: "file_csv", label: "CSV files" },
+  { id: "json", connector: "file_json", label: "JSON files" },
   { id: "jdbc", connector: "jdbc", label: "JDBC" },
   { id: "cdc_qlik", connector: "cdc", cdc_tool: "qlik", label: "CDC (Qlik)" },
   { id: "cdc_aws_dms", connector: "cdc", cdc_tool: "aws_dms", label: "CDC (AWS DMS)" },

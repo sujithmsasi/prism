@@ -124,9 +124,11 @@ def _reads(settings: Settings, domain: str, node: WorkflowNode) -> set[tuple[str
             spec, _ = modelling.load_model(settings, domain, node.model)
         except catalog.NotFound:
             return set()
-        return {(i.kind, i.ref) for i in spec.inputs}
+        # A child table of a JSON object is loaded by the object's own node (D178).
+        return {(i.kind, catalog.table_owner(settings, domain, i.ref) if i.kind == "object" else i.ref)
+                for i in spec.inputs}
     if node.wait:
-        return {("object", node.wait.object)} if node.wait.object else {("model", node.wait.model or "")}
+        return {("object", catalog.table_owner(settings, domain, node.wait.object))} if node.wait.object else {("model", node.wait.model or "")}
     return set()
 
 
@@ -413,7 +415,7 @@ def _model_params(node: WorkflowNode, params: dict[str, Any]) -> dict[str, Any]:
 def _has_data(settings: Settings, engine, domain: str, node: WorkflowNode, business_date: date) -> tuple[bool, str]:
     assert node.wait is not None
     if node.wait.object:
-        ospec = catalog.load_object(settings, domain, node.wait.object)
+        ospec = catalog.load_table_spec(settings, domain, node.wait.object)
         table = engine.load_arrow("datalake", ospec.table_name)
         what = f"{node.wait.object} in the datalake"
         col = settings.col("etl_business_date")

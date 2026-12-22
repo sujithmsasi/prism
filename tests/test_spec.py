@@ -26,8 +26,8 @@ def test_adyen_spec_validates(spec):
 
 def test_domain_spec_validates():
     domain = load_domain_spec(REPO / "specs" / "finance_accounting" / "_domain.yaml")
-    assert [s.name for s in domain.source_systems] == ["adyen", "aps", "bank_gateway", "fin", "treasury"]
-    assert [s.connectors for s in domain.source_systems] == [["file_csv"], ["jdbc"], ["file_csv"], ["cdc"], ["cdc"]]
+    assert [s.name for s in domain.source_systems] == ["adyen", "aps", "bank_gateway", "customer_mdm", "fin", "treasury"]
+    assert [s.connectors for s in domain.source_systems] == [["file_csv"], ["jdbc"], ["file_csv"], ["file_json"], ["cdc"], ["cdc"]]
 
 
 @pytest.mark.parametrize("type_name,expected", [

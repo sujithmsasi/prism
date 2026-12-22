@@ -61,7 +61,7 @@ def _domain_targets(settings: Settings, domain: str) -> list[dict[str, Any]]:
     """Every table a domain's objects and models can have, whether it exists yet or not."""
     catalog.load_domain(settings, domain)
     out = []
-    for spec in catalog.live_specs(settings, domain):
+    for spec in catalog.live_tables(settings, domain):
         for layer in OBJECT_LAYERS:
             out.append({"layer": layer, "table": spec.table_name, "kind": "object", "ref": spec.object,
                         "system": spec.source.system})
@@ -371,12 +371,15 @@ def starter(settings: Settings, domain: str, *, object: str | None = None,  # no
         sql = f"SELECT *\nFROM {table}\n" + (f"ORDER BY {key}\n" if key else "")
         return {"sql": sql, "table": table, "scope": {"kind": "model", "ref": spec.model}}
     if object:
-        spec = catalog.load_object(settings, domain, object)
+        spec = catalog.load_table_spec(settings, domain, object)
         layer = layer if layer in OBJECT_LAYERS else "datalake"
         table = f"{layer}.{spec.table_name}"
         if batch_id:
             batch = batch_id.replace("'", "''")
-            sql = f"SELECT *\nFROM {table}\nWHERE {settings.col('batch_id')} = '{batch}'\n"
+            where = f"= '{batch}'"
+            if spec.source.connector == "file_json":  # a big file loads in parts, each with its number at the end
+                where = f"LIKE '{batch}%'"
+            sql = f"SELECT *\nFROM {table}\nWHERE {settings.col('batch_id')} {where}\n"
         else:
             sql = f"SELECT *\nFROM {table}\n"
             cur = settings.scd2("is_current")
@@ -425,7 +428,7 @@ def _check_scope(settings: Settings, domain: str, kind: str, ref: str | None) ->
     if not ref:
         raise QueryError(f"a {kind} query needs the {kind} name")
     if kind == "object":
-        catalog.load_object(settings, domain, ref)
+        catalog.load_table_spec(settings, domain, ref)
     else:
         modelling.load_model(settings, domain, ref)
     return ref

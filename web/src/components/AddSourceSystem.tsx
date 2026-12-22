@@ -63,7 +63,7 @@ export function AddSourceSystem({
 
   const where = !type
     ? ""
-    : type.connector === "file_csv" || type.connector === "cdc"
+    : type.connector === "file_csv" || type.connector === "file_json" || type.connector === "cdc"
       ? `Files land in landing/${domain}/${trimmed || "system"}/`
       : `Connection secret: PRISM_${(trimmed || "system").toUpperCase()}_URL (set it in .env)`;
 

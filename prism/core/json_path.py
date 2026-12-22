@@ -126,3 +126,41 @@ def leaf_paths(record: Any, prefix: tuple[str, ...] = ()) -> list[tuple[tuple[st
     for name, value in record.items():
         out += leaf_paths(value, (*prefix, str(name)))
     return out
+
+
+# Lists inside a record (D178) ------------------------------------------------------------------------------------
+
+ITEM_NUMBER = "@index"  # the position of an item among the items of its record, from 1
+OUTER_NUMBER = "@parent_index"  # for a list inside a list: the position of the item around it
+OUTER = "@parent"  # and a value of the item around it: @parent.uri
+IN_ITEM = "[]"  # between the path of a list and a path inside its items: $.lines[].taxes
+
+
+# The mark, but not inside a quoted name such as $['tags[]']
+_IN_ITEM = re.compile(r"\['(?:[^'\\]|\\.)+'\]|(\[\])")
+
+
+def _marks(path: str) -> list[re.Match[str]]:
+    return [m for m in _IN_ITEM.finditer(path) if m.group(1)]
+
+
+def split_item_path(path: str) -> tuple[str, str]:
+    """The list a path goes through and the path inside its items: $.lines[].item is $.lines and $.item. The list is
+    blank for a path that goes through none."""
+    marks = _marks(path)
+    return (path[: marks[-1].start()], f"${path[marks[-1].end():]}") if marks else ("", path)
+
+
+def list_steps(path: str) -> list[tuple[str, ...]]:
+    """The steps to a list, one tuple for each list on the way: $.lines[].taxes is ("lines",) and ("taxes",)."""
+    marks = _marks(path)
+    ends = [*(m.start() for m in marks), len(path)]
+    steps = [parse_path(path[: ends[0]]), *(parse_path(f"${path[m.end():end]}") for m, end in zip(marks, ends[1:]))]
+    if not all(steps):
+        raise PathError(f"{path!r} must name a list, such as $.lines or $.lines[].taxes")
+    return steps
+
+
+def outer_path(source: str) -> str | None:
+    """`@parent.uri` as a path inside the item around the list, $.uri; None for any other source."""
+    return f"${source.removeprefix(OUTER)}" if source.startswith(OUTER) and source != OUTER_NUMBER else None

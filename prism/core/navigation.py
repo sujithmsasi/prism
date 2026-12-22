@@ -202,7 +202,7 @@ def search(settings: Settings, q: str, limit: int = SEARCH_LIMIT) -> list[dict[s
                 hits.append((s, kind_rank["object"], {"kind": "object", "domain": domain, "system": spec.source.system,
                                                        "object": name, "label": name,
                                                        "detail": f"{spec.source.system} · {spec.source.connector}"}))
-            for c in spec.columns:
+            for c in [*spec.columns, *(c for t in spec.child_tables for c in t.columns)]:
                 s = score(c.name, c.source)
                 if s is not None and (s < 3 or len(needle) >= 3):
                     hits.append((s, kind_rank["column"], {"kind": "column", "domain": domain,

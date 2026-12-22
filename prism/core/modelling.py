@@ -466,7 +466,7 @@ def input_catalog(settings: Settings, domain: str) -> dict[str, Any]:
     """What the page can pick: every source object (with columns, key and whether data is loaded) and models."""
     loaded = _loaded_tables(settings)
     objects = []
-    for spec in catalog.live_specs(settings, domain):
+    for spec in catalog.live_tables(settings, domain):
         name = spec.object
         objects.append({
             "ref": name, "kind": "object", "system": spec.source.system, "connector": spec.source.connector,
@@ -637,7 +637,7 @@ def sample_inputs(info: list[dict[str, Any]]) -> list[str]:
 def _raw_input(settings: Settings, engine, con, domain: str, inp: ModelInput,
                depth: int) -> tuple[pa.Table, str, list[str]]:
     if inp.kind == "object":
-        spec = catalog.load_object(settings, domain, inp.ref)
+        spec = catalog.load_table_spec(settings, domain, inp.ref)
         rows, missing = _object_rows(con, spec, engine.load_arrow("datalake", spec.table_name), inp.read, settings)
         if rows is not None:
             return rows, "datalake history" if inp.read == "history" else "datalake", missing
@@ -658,7 +658,7 @@ def _raw_input(settings: Settings, engine, con, domain: str, inp: ModelInput,
 def _input_schema(settings: Settings, domain: str, inp: ModelInput) -> pa.Schema:
     """The columns an input will have, without reading data: for planning a multi-step model's SQL."""
     if inp.kind == "object":
-        spec = catalog.load_object(settings, domain, inp.ref)
+        spec = catalog.load_table_spec(settings, domain, inp.ref)
         ts = pa.timestamp("us", tz="UTC")
         return pa.schema([pa.field(c.name, arrow_type(c.type)) for c in spec.columns]
                          + [pa.field(settings.col("batch_id"), pa.string()),
@@ -1123,7 +1123,7 @@ def _spark_inputs(settings: Settings, engine, spec: ModelSpec, depth: int,
     info = []
     for inp in spec.inputs:
         if inp.kind == "object":
-            ospec = catalog.load_object(settings, spec.domain, inp.ref)
+            ospec = catalog.load_table_spec(settings, spec.domain, inp.ref)
             history = inp.read == "history"
             df = engine.history_frame(ospec) if history else engine.current_state(ospec)
             source = "spark datalake history" if history else "spark datalake"
@@ -1748,7 +1748,7 @@ RESERVED = {"as", "at", "by", "do", "if", "in", "is", "of", "on", "or", "to", "a
 
 def _columns_of(settings: Settings, domain: str, inp: ModelInput) -> tuple[list[dict[str, Any]], list[str]]:
     if inp.kind == "object":
-        spec = catalog.load_object(settings, domain, inp.ref)
+        spec = catalog.load_table_spec(settings, domain, inp.ref)
         return [{"name": c.name, "type": c.type, "description": c.description} for c in spec.columns], list(spec.key)
     mspec, _ = load_model(settings, domain, inp.ref)
     if mspec.columns:

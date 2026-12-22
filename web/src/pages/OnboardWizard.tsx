@@ -6,6 +6,7 @@ import { METHOD_NAME_HINT, methodOnlyName } from "@/workspace";
 import { ConnectorIcon, connectorLabel, methodLabel, methodsLabel } from "@/components/health";
 import { SfObjectCombobox } from "@/components/SfObjectCombobox";
 import { AddDatabaseSource } from "./DatabaseSource";
+import { JsonOnboarding } from "./JsonOnboarding";
 import { sfKey, sfObjectName } from "./SalesforceSource";
 import { ActionBar } from "@/components/ActionBar";
 import { Callout, ErrorState, Mono, PageHeader, PageSkeleton, StatCard } from "@/components/page";
@@ -397,6 +398,7 @@ export function OnboardWizard({ domain, type = null, system = null }: { domain: 
   const sys = system ? dom.data?.source_systems.find((s) => s.name === system) : undefined;
   if (!type) return <SourceTypeStep domain={domain} types={types.data} error={types.error} system={system} sourceSystem={sys} />;
   if (type === "file") return <FileOnboarding domain={domain} system={system} />;
+  if (type === "json") return <JsonOnboarding domain={domain} system={system} />;
   if (types.error) return <ErrorState error={types.error} />;
   if (!types.data) return <PageSkeleton />;
   if (type === "jdbc") return <JdbcOnboarding domain={domain} system={system} />;
