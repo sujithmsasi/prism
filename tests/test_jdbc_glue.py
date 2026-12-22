@@ -141,15 +141,15 @@ def test_preview_of_a_file_object_has_no_database_notes(settings, monkeypatch):
     assert "Glue connection" not in notes and "JDBC" not in notes
 
 
-def test_lambda_jdbc_job_is_told_it_gets_no_network_path():
-    notes = job_bundle.connection_notes(DomainRepo(repo="o/r"), "lambda_pyiceberg",
+def test_lambda_jdbc_job_is_told_it_gets_no_network_path(settings):
+    notes = job_bundle.connection_notes(settings, DomainRepo(repo="o/r"), "lambda_pyiceberg",
                                         [{"system": "aps", "connection": {"ref": "PRISM_APS_URL", "glue_connection": None}}])
     assert any("Lambda function gets no network path" in n for n in notes)
     assert not any("No Glue connection" in n for n in notes)
 
 
-def test_missing_connection_ref_is_named():
-    notes = job_bundle.connection_notes(DomainRepo(repo="o/r", lumen_version="0.4.0"), "glue_spark",
+def test_missing_connection_ref_is_named(settings):
+    notes = job_bundle.connection_notes(settings, DomainRepo(repo="o/r", lumen_version="0.4.0"), "glue_spark",
                                         [{"system": "aps", "connection": {"ref": None, "glue_connection": "c"}}])
     assert notes == ["aps has no connection_ref, so the job cannot name the Secrets Manager secret that holds its "
                      "database connection."]
@@ -171,7 +171,7 @@ def test_run_group_job_attaches_its_database_members_connections(settings):
     assert "connection" not in by_object["adyen_settlement_detail"]
     props = infra(bundle)["Resources"]["Job"]["Properties"]
     assert props["Connections"] == {"Connections": [{"Fn::Sub": "${Environment}-aps"}]}
-    notes = job_bundle.connection_notes(repo, bundle.adapter, bundle.job["members"], bundle.lumen_version)
+    notes = job_bundle.connection_notes(settings, repo, bundle.adapter, bundle.job["members"], bundle.lumen_version)
     assert any("does not run JDBC" in n for n in notes)
 
 

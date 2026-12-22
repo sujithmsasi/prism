@@ -178,7 +178,10 @@ def test_describe_gives_the_default_the_pin_and_known_releases(settings):
     lumen_pins.set_pin(settings, DOMAIN, "run_groups", "g", "0.2.0")
     out = lumen_pins.describe(settings, DOMAIN, "objects", ADYEN, "adyen")
     assert out["default"] == "0.3.2" and out["override"] == "0.3.10" and out["effective"] == "0.3.10"
-    assert out["source"] == "job" and out["known"] == ["0.2.0", "0.3.2", "0.3.10"]
+    assert out["source"] == "job"
+    known = out["known"]  # LUMEN's releases and the ones this domain uses, in order (D186)
+    assert [v for v in known if v in ("0.2.0", "0.3.0", "0.3.2", "0.3.10")] == ["0.2.0", "0.3.0", "0.3.2", "0.3.10"]
+    assert out["latest"] == "0.3.0"
 
 
 # The check script ----------------------------------------------------------------------------------------------

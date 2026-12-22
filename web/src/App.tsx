@@ -28,6 +28,7 @@ import { SettingsPage } from "@/pages/SettingsPage";
 import { SensitiveDataSettingsPage } from "@/pages/SensitiveDataSettings";
 import { StandardsSettingsPage } from "@/pages/StandardsSettings";
 import { AccessSettingsPage } from "@/pages/AccessSettings";
+import { LumenReleasesPage } from "@/pages/LumenReleasesSettings";
 import { SettingsNav } from "@/components/SettingsNav";
 import { SourceSystemPage } from "@/pages/SourceSystemPage";
 import { useDomains, useObject } from "@/queries";
@@ -42,7 +43,7 @@ export function crumbsFor(route: Route, objectSystem: string | null): Crumb[] {
   if (route.page === "ai-use") return [{ label: "AI use" }];
   if (route.page === "settings") {
     const label =
-      { "domain-repos": "Domain repositories", logging: "Logging", "jira-confluence": "Jira and Confluence", "sensitive-data": "Sensitive data", standards: "Standards" }[route.section] ?? "LLM connection";
+      { "domain-repos": "Domain repositories", lumen: "LUMEN releases", logging: "Logging", "jira-confluence": "Jira and Confluence", "sensitive-data": "Sensitive data", standards: "Standards" }[route.section] ?? "LLM connection";
     return [{ label: "Settings", href: href.settings() }, { label }];
   }
   const domain: Crumb = { label: route.domain, href: href.domain(route.domain) };
@@ -121,6 +122,8 @@ export function App() {
           <SettingsNav section={route.section} />
           {route.section === "domain-repos" ? (
             <DomainReposPage />
+          ) : route.section === "lumen" ? (
+            <LumenReleasesPage />
           ) : route.section === "logging" ? (
             <LoggingSettingsPage />
           ) : route.section === "jira-confluence" ? (
