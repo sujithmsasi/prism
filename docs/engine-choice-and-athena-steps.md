@@ -249,6 +249,9 @@ and `requires` lists `step_compute:athena`, so the Publish gate (D90) refuses a 
 
 ## 4. The MDM JSON feed
 
+> Built differently in D178, see `docs/json-files.md`: the file is split and unchanged records are dropped before Spark
+> or Athena, and JSON columns and `child_tables` replace the `flatten` block. This section is kept as the first design.
+
 ### What the feed looks like
 
 An external customer identity (MDM) tool exports its golden records as JSON. In generic terms, typical of such tools:
