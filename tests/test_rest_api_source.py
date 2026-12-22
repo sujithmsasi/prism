@@ -264,7 +264,7 @@ def test_a_rest_api_object_cannot_be_published_to_the_domain_repository_yet(api)
     spec = onboard(api)
     bundle = job_bundle.render(api, spec, DomainRepo(repo="o/r"))
     assert bundle.adapter == "rest_pull" and not any(f.kind == "infra" for f in bundle.files)
-    assert any("cannot be published yet. It needs LUMEN 0.7.0" in w for w in bundle.warnings)
+    assert any("cannot be published yet. It needs LUMEN 0.8.0" in w for w in bundle.warnings)
     other = job_bundle.render(api, spec, DomainRepo(repo="o/r"), adapter="glue_spark")
     assert other.blocked and any("cannot read a REST API" in w for w in other.warnings)
 
