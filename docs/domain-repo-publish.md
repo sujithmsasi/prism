@@ -118,7 +118,7 @@ Every publish keeps the repository consistent: it writes the lock with the base 
 
 - **Digest**: SHA-256 of the spec file's exact bytes. LUMEN refuses to run when the spec it reads has another digest, so what runs is what was approved (D78).
 - **Names from config**: landing and SCD2 column names travel in `settings`, so another organisation's standard needs no LUMEN change (CLAUDE.md data standards).
-- **Engine**: chosen by the routing rules of D79 (`runtime.routing` in `config.yaml`, first match wins; default `jdbc -> glue_spark`, everything else `glue_spark` until size classes exist), or picked by the person in the publish dialog, which is recorded as the reason. The spec never names an engine. Templates exist for `glue_spark` and `lambda_pyiceberg`; `appflow` renders the flow with the split load (D112, `docs/salesforce-appflow.md`). `emr_serverless_spark` (Kafka, Salesforce Pub/Sub API) `salesforce_bulk` (Salesforce Bulk API, D114) and `salesforce_rest` (Salesforce REST API, D120) render a job config but are refused at publish until their templates exist.
+- **Engine**: chosen by the routing rules of D79 (`runtime.routing` in `config.yaml`, first match wins; default `jdbc -> glue_spark`, everything else `glue_spark` until size classes exist), or picked by the person in the publish dialog, which is recorded as the reason. The spec never names an engine. Templates exist for `glue_spark` and `lambda_pyiceberg`; `appflow` renders the flow with the split load (D112, `docs/salesforce-appflow.md`), and `json_split` renders a Lambda that splits a large JSON file before the split load (D180, `docs/json-files.md`). The preview shows the files of a JSON object, but publishing is refused until its job is on a LUMEN release that can run them. `emr_serverless_spark` (Kafka, Salesforce Pub/Sub API) `salesforce_bulk` (Salesforce Bulk API, D114) and `salesforce_rest` (Salesforce REST API, D120) render a job config but are refused at publish until their templates exist.
 - **Names in AWS**: `<environment>-prism-<domain>-<system>-<object>` with `_` turned into `-`. Lambda allows 64 characters, so a Lambda job's base name is held to 48 with a short hash when cut.
 
 ### CloudFormation
@@ -179,6 +179,8 @@ The template has `Function` (LUMEN's Lambda image) and `DatalakeJob` (Glue, one 
 ```
 
 and `deploy.datalake_job_name`. The limits come from `runtime.split` in config, else the small size class (`runtime.size_classes.small`), else the values above. `JobRoleArn` must trust both `lambda.amazonaws.com` and `glue.amazonaws.com`, read the landing bucket, and allow `glue:StartJobRun` and `glue:GetJobRuns` on the datalake job.
+
+A `json_split` job has the same stack and `split` section, without `whole_run_on_glue_above_mb`, and a `json` section with its own settings (D180, `docs/json-files.md`, "What PRISM publishes"). Only the orchestrator starts it.
 
 ### How the Lambda starts (D113)
 

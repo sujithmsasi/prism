@@ -1649,6 +1649,8 @@ export interface PublishPreview {
   digest: string;
   adapter: string;
   reason: string;
+  /** Which of the warnings stops the publish; the others are things to check. */
+  refusal?: string | null;
   adapters: { value: string; label: string; publishable: boolean }[];
   lumen_version: string;
   /** "job": the job's own LUMEN pin; "domain": the repository link's default (D96). */

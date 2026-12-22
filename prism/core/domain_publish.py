@@ -203,7 +203,7 @@ def preview(settings: Settings, domain: str, obj: str, adapter: str | None = Non
         gh = domain_repos.client(settings)
         tree = gh.tree(repo.repo, _base_sha(gh, repo))
         bundle.files.extend(refreshed_groups(gh, repo, tree, bundle, spec))
-        keep_lumen_consistent(gh, repo, tree, bundle, {bundle.job_path: _pin(bundle)})
+        keep_lumen_consistent(settings, gh, repo, tree, bundle, {bundle.job_path: _pin(bundle)})
         add_archive_parameter(gh, repo, tree, bundle)
     except GitHubError as exc:
         repo_error, repo_empty = str(exc), isinstance(exc, RepoEmpty)
@@ -216,6 +216,7 @@ def preview(settings: Settings, domain: str, obj: str, adapter: str | None = Non
     return {
         "domain": domain, "object": obj, "system": bundle.system, "version": bundle.version,
         "digest": bundle.digest, "adapter": bundle.adapter, "reason": bundle.reason,
+        "refusal": bundle.refusal,
         "adapters": [{"value": k, "label": v["label"], "publishable": v["iac"]} for k, v in job_bundle.ADAPTERS.items()],
         "lumen_version": bundle.lumen_version, "repo": repo.model_dump(), "branch": branch_name(repo, bundle),
         "links": [{"name": r.name, "repo": r.repo, "default": r.default, "systems": r.systems}
@@ -263,8 +264,29 @@ Generated files: do not edit them in this repository. Change the spec in PRISM a
 """
 
 
+def _json_text(bundle, repo: DomainRepo) -> str:
+    """How a JSON file job runs (D180), for the pull request description."""
+    job = bundle.job
+    section, on, deploy = job["json"], job["split"]["datalake"]["on_lambda_when"], job["deploy"]
+    landing = ("the repository variable `LANDING_BUCKET`" if repo.deploy == "github_actions"
+               else f"`LandingBucket` in `{repo.parameters_path()}`")
+    return f"""
+How it runs (D180): Control-M, through lumen-launch, starts Lambda `<environment>-{deploy['resource_name']}`. It reads
+each JSON file waiting in {landing} once, from start to end, and splits the new and changed records into parts of at
+most {section['split']['part_records']:,} records or {section['split']['part_mb']} MB. After {section['save_place_after_seconds'] // 60} minutes it saves its place and ends with exit code
+{section['more_exit_code']}: Control-M runs it again and it carries on.
+
+The first load, when every table is still empty, prepares up to {section['first_load']['parts_at_the_same_time']} parts at the same time and then saves each table
+once. Later loads take the changed records only. Their datalake step stays on the Lambda within {on['max_input_mb']} MB,
+{on['max_rows_in']:,} rows and a target of {on['max_target_rows']:,} rows. Bigger ones go to Glue job
+`<environment>-{deploy['datalake_job_name']}`.
+"""
+
+
 def _split_text(bundle, repo: DomainRepo) -> str:
-    """How a Lambda staging job runs and starts (D97, D113), for the pull request description."""
+    """How a Lambda staging job runs and starts (D97, D113, D180), for the pull request description."""
+    if bundle.adapter == job_bundle.JSON_ADAPTER:
+        return _json_text(bundle, repo)
     split = bundle.job.get("split") if bundle.adapter == job_bundle.SPLIT_ADAPTER else None
     if not split:
         return ""
@@ -362,7 +384,7 @@ def open_pull_request(settings: Settings, domain: str, obj: str, adapter: str | 
         base_sha = _base_sha(gh, repo)
         tree = gh.tree(repo.repo, base_sha)
         bundle.files.extend(refreshed_groups(gh, repo, tree, bundle, spec))
-        keep_lumen_consistent(gh, repo, tree, bundle, {bundle.job_path: _pin(bundle)})
+        keep_lumen_consistent(settings, gh, repo, tree, bundle, {bundle.job_path: _pin(bundle)})
         add_archive_parameter(gh, repo, tree, bundle)
         files = _compare(bundle, tree)
         writes = {f["path"]: f["content"] for f in files if f["status"] in ("new", "changed")}
@@ -599,14 +621,15 @@ def _put(bundle, path: str, content: str, kind: str, note: str) -> None:
     bundle.files.append(job_bundle.BundleFile(path, content, kind, note=note))
 
 
-def keep_lumen_consistent(gh, repo: DomainRepo, tree: dict[str, str], bundle,
+def keep_lumen_consistent(settings: Settings, gh, repo: DomainRepo, tree: dict[str, str], bundle,
                           own_pins: dict[str, str | None]) -> None:
     """Bring prism.lock and the job configs this pull request touches into line (D96).
 
     `own_pins` are the jobs this publish renders, each with its own pin or None (it follows the default). The lock
     keeps the base branch's other pins, so a job's pin only changes when that job is published. Every job config
     the bundle writes is checked, and, when the default differs from the base branch's lock, every PRISM job config
-    in the repository too: a job that follows the default moves with it (job config and template)."""
+    in the repository too: a job that follows the default moves with it (job config and template). A job that no
+    older release can run (D180) is never moved below the release it needs: the publish is refused instead."""
     lock = next((f for f in bundle.files if f.kind == "lock"), None)
     if lock is None:
         return
@@ -640,6 +663,12 @@ def keep_lumen_consistent(gh, repo: DomainRepo, tree: dict[str, str], bundle,
         if have == want:
             continue
         contract = job.get("contract")
+        adapter = (job.get("lumen") or {}).get("adapter")
+        since = job_bundle.lacks_adapter(settings, adapter, want) if adapter in job_bundle.HELD_BACK else None
+        if since:
+            raise PublishError(f"{job.get('system')}/{job.get('object')} needs LUMEN {since} or later, and this pull "
+                               f"request would move it from {have} to {want}. Pin that job to {have} and publish it "
+                               "first")
         job["lumen"] = {**(job.get("lumen") or {}), "version": want}
         if isinstance(job.get("resources"), dict):  # the link's current Glue version and workers (D135)
             job["resources"] = job_bundle.glue_resources(job["resources"], repo)
@@ -762,7 +791,7 @@ def group_preview(settings: Settings, domain: str, group: str, repo_name: str | 
         tree = gh.tree(repo.repo, _base_sha(gh, repo))
         pins = {bundle.job_path: _pin(bundle)}
         bundle.files.extend(refreshed_member_jobs(settings, gh, repo, tree, bundle, bundle.member_specs, pins))
-        keep_lumen_consistent(gh, repo, tree, bundle, pins)
+        keep_lumen_consistent(settings, gh, repo, tree, bundle, pins)
         add_archive_parameter(gh, repo, tree, bundle)
     except GitHubError as exc:
         repo_error, repo_empty = str(exc), isinstance(exc, RepoEmpty)
@@ -783,7 +812,8 @@ def group_preview(settings: Settings, domain: str, group: str, repo_name: str | 
                   for r in catalog.load_domain(settings, domain).repositories],
         "members": [{"object": m["object"], "system": m["system"], "version": m["spec"]["version"]}
                     for m in bundle.job["members"]],
-        "files": files, "warnings": (_group_warnings(files, tree, bundle) + _member_pin_notes(settings, bundle)
+        "refusal": bundle.refusal,
+        "files": files, "warnings": (bundle.warnings + _group_warnings(files, tree, bundle) + _member_pin_notes(settings, bundle)
                                      + job_bundle.archive_notes(repo, bundle.adapter, bundle.lumen_version)
                                      + job_bundle.connection_notes(repo, bundle.adapter, bundle.job["members"],
                                                                    bundle.lumen_version)
@@ -791,7 +821,8 @@ def group_preview(settings: Settings, domain: str, group: str, repo_name: str | 
                                      + job_bundle.glue_notes(repo, bundle.adapter, bundle.lumen_version)),
         "repo_error": repo_error,
         "repo_empty": repo_empty, "token_warning": token_warning,
-        "publishable": not repo_empty and (tree is None or bool(writes)), "up_to_date": tree is not None and not writes,
+        "publishable": bundle.publishable and not repo_empty and (tree is None or bool(writes)),
+        "up_to_date": tree is not None and not writes,
         "last": latest[-1] if latest else None,
     }
 
@@ -839,6 +870,8 @@ Generated files: do not edit them in this repository. Change the group in PRISM 
 def open_group_pull_request(settings: Settings, domain: str, group: str, repo_name: str | None = None
                             ) -> dict[str, Any]:
     spec, repo, bundle, meta = _group_bundle(settings, domain, group, repo_name)
+    if not bundle.publishable:
+        raise PublishError(bundle.refusal or f"run group {group} cannot be published yet")
     try:
         gh = domain_repos.client(settings)
         _log.info("Publishing run group %s.%s v%s to %s (%s)", domain, group, bundle.version, repo.repo,
@@ -847,7 +880,7 @@ def open_group_pull_request(settings: Settings, domain: str, group: str, repo_na
         tree = gh.tree(repo.repo, base_sha)
         pins = {bundle.job_path: _pin(bundle)}
         bundle.files.extend(refreshed_member_jobs(settings, gh, repo, tree, bundle, bundle.member_specs, pins))
-        keep_lumen_consistent(gh, repo, tree, bundle, pins)
+        keep_lumen_consistent(settings, gh, repo, tree, bundle, pins)
         add_archive_parameter(gh, repo, tree, bundle)
         files = _compare(bundle, tree)
         writes = {f["path"]: f["content"] for f in files if f["status"] in ("new", "changed")}
@@ -1083,7 +1116,7 @@ def model_preview(settings: Settings, domain: str, model: str, adapter: str | No
         gh = domain_repos.client(settings)
         tree = gh.tree(repo.repo, _base_sha(gh, repo))
         bundle = _model_bundle_on_tree(settings, gh, repo, tree, bundle, domain, model, adapter, repo_name)
-        keep_lumen_consistent(gh, repo, tree, bundle, {bundle.job_path: _pin(bundle)})
+        keep_lumen_consistent(settings, gh, repo, tree, bundle, {bundle.job_path: _pin(bundle)})
         add_archive_parameter(gh, repo, tree, bundle)
     except GitHubError as exc:
         repo_error, repo_empty = str(exc), isinstance(exc, RepoEmpty)
@@ -1175,7 +1208,7 @@ def open_model_pull_request(settings: Settings, domain: str, model: str, adapter
         base_sha = _base_sha(gh, repo)
         tree = gh.tree(repo.repo, base_sha)
         bundle = _model_bundle_on_tree(settings, gh, repo, tree, bundle, domain, model, adapter, repo_name)
-        keep_lumen_consistent(gh, repo, tree, bundle, {bundle.job_path: _pin(bundle)})
+        keep_lumen_consistent(settings, gh, repo, tree, bundle, {bundle.job_path: _pin(bundle)})
         add_archive_parameter(gh, repo, tree, bundle)
         files = _compare(bundle, tree)
         writes = {f["path"]: f["content"] for f in files if f["status"] in ("new", "changed")}

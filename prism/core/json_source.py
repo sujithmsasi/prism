@@ -55,6 +55,12 @@ def _number(settings: Settings, name: str, default: int) -> int:
         return default
 
 
+def part_limits(settings: Settings) -> tuple[int, int]:
+    """The most records and the most bytes of JSON text in one part."""
+    return (_number(settings, "part_records", PART_RECORDS),
+            _number(settings, "part_mb", PART_BYTES // 2**20) * 2**20)
+
+
 def _state(settings: Settings, folder: str, engine, spec: ObjectSpec, suffix: str = "") -> Path:
     scope = getattr(engine, "ledger_scope", "").replace("/", "_")
     return settings.warehouse / "_prism" / folder / f"{scope}{spec.table_name}{suffix}"
@@ -533,11 +539,10 @@ def run_json_file(settings: Settings, spec: ObjectSpec, engine, path: str | Path
         else:
             json_first_load.clear_unfinished(engine, spec)
             try:
+                part_records, part_bytes = part_limits(settings)
                 split = split_file(path, plan.clear(), key_of=load.records.short_key, records_path=spec.source.records_path,
                                    keep=load.records.kept, index=index, track_seen=full, reload_all=force,
-                                   part_records=_number(settings, "part_records", PART_RECORDS),
-                                   part_bytes=_number(settings, "part_mb", PART_BYTES // 2**20) * 2**20,
-                                   progress=progress)
+                                   part_records=part_records, part_bytes=part_bytes, progress=progress)
             except (JsonFileError, FlattenError) as exc:
                 return finish(FAILED, f"{exc}. Nothing was loaded")
         log(f"Split: {split.records:,} records in {split.seconds:.1f} seconds ({split.layout}): {split.changed:,} new "

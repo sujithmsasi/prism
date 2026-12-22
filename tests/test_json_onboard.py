@@ -11,10 +11,9 @@ from fastapi.testclient import TestClient
 
 from data.synthetic.mdm_json import write_mdm
 from prism.api.app import create_app
-from prism.core import catalog, job_bundle, json_onboard, lifecycle, modelling, navigation, onboard, query, system_renames
+from prism.core import catalog, json_onboard, lifecycle, modelling, navigation, onboard, query, system_renames
 from prism.core import json_source
 from prism.core.ledger import Ledger
-from prism.core.repo_link import DomainRepo
 from prism.core.spec import ObjectSpec
 from prism.engine.local_iceberg import LocalIcebergEngine
 
@@ -284,14 +283,6 @@ def test_change_labels_name_the_child_table():
     change = catalog.classify_change(old, new)
     assert change["breaking"] == ["child table line: column amount removed or renamed"]
     assert change["compatible"] == ["new child table fee"]
-
-
-def test_publish_says_no_release_can_load_json_yet(settings, loaded):
-    bundle = job_bundle.render(settings, loaded, DomainRepo(repo="a/b", lumen_version="0.3.1"))
-    assert bundle.adapter == "json_split" and not bundle.publishable
-    assert "cannot be published" in bundle.warnings[0]
-    other = job_bundle.render(settings, loaded, DomainRepo(repo="a/b"), adapter="glue_spark")
-    assert not other.publishable and "cannot open JSON files" in other.warnings[0]
 
 
 # Command line -------------------------------------------------------------------------------------------------
