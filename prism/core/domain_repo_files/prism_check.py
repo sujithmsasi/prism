@@ -14,8 +14,8 @@ For each run group job config (prism-run-group/v1) it checks the group spec's di
 against the digest the group names, the LUMEN pin and the template, the same way.
 
 For each model job config (prism-model/v1, D129) it checks the model spec's digest, the compiled Spark SQL
-block against its own digest (D155), the LUMEN pin and the template; a model on EMR Serverless has no template
-(lumen-launch starts its job runs).
+block against its own digest (D155), the landing and history column names when it reads an object (D181), the
+LUMEN pin and the template; a model on EMR Serverless has no template (lumen-launch starts its job runs).
 
 For each stack parameter file in <root>/deploy/ it checks that ArchiveUri, when set, is an s3:// location outside
 the Iceberg warehouse (D93). An empty or missing ArchiveUri is fine: files then stay in landing. When the
@@ -306,6 +306,7 @@ def check_model(ev: Evidence, repo: Path, job_path: Path, job: dict, lock: Lock)
                expected=spec.get("digest"), actual={"digest": actual, "problems": problems},
                reason=f"{'; '.join(problems)}. {REPUBLISH}" if problems else None)
     check_compiled(ev, subject, job)
+    check_column_settings(ev, subject, job)
     check_lumen_pin(ev, repo, subject, job, rel_job, lock)
     if (job.get("deploy") or {}).get("template"):
         check_template(ev, repo, subject, job, rel_job)
@@ -336,6 +337,33 @@ def check_compiled(ev: Evidence, subject: dict, job: dict) -> None:
     ev.add(subject, "PRISM-MODEL-01", "compiled_sql", criterion, "passed" if ok else "failed",
            expected=block.get("digest"), actual=actual,
            reason=None if ok else f"The compiled Spark SQL was changed after PRISM wrote it. {REPUBLISH}")
+
+
+def _dig(value, *keys):
+    """value[k1][k2]..., or None when a level is missing or not a mapping."""
+    for key in keys:
+        value = value.get(key) if isinstance(value, dict) else None
+    return value
+
+
+def check_column_settings(ev: Evidence, subject: dict, job: dict) -> None:
+    """A model that reads an object names the landing and history columns (D181): LUMEN reads the object's current
+    rows, batch and load time by these names, and refuses the model without them."""
+    criterion = "The job config names the landing and history columns its object inputs are read by"
+    if not any((i or {}).get("kind") == "object" for i in job.get("inputs") or []):
+        ev.add(subject, "PRISM-MODEL-02", "column_settings", criterion, "not_applicable",
+               reason="the model reads no object, only other models")
+        return
+    needed = {path: _dig(job.get("settings"), *path.split("."))
+              for path in ("landing_columns.batch_id", "landing_columns.load_timestamp", "scd2.columns.is_current",
+                           "scd2.flags.current")}
+    missing = [name for name, value in needed.items() if not value]
+    names = ", ".join(f"`{m}`" for m in missing)
+    ev.add(subject, "PRISM-MODEL-02", "column_settings", criterion, "failed" if missing else "passed",
+           expected=list(needed), actual={k: v for k, v in needed.items() if v},
+           reason=(f"The job config's settings do not name {names}. LUMEN needs them to read the objects this model "
+                   "uses. It was published by an older PRISM. Publish the model again from PRISM.")
+           if missing else None)
 
 
 def _member_drift(member: dict, ms: dict, path: Path, group) -> str:

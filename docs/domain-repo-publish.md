@@ -271,7 +271,9 @@ publish step, **Domain repository** panel), the same way as an object:
 - **Job config**: the spec by contract name (`prism-model-spec/v1`), path and digest, LUMEN release and runner, the target table and key, each input with
   the table LUMEN reads (`datalake.<table>` for objects, `<layer>.<model>` for models) and how (`current`, `history`,
   `changes`), the build mode and step types, the declared load (or `rebuild`), parameters, the capability ids the
-  model needs (`requires`, for D90's gate), audit column names and resources.
+  model needs (`requires`, for D90's gate), the column names in `settings` and resources. `settings` holds the
+  audit column names and, as in an object job config, `landing_columns` and `scd2` (columns, flags and open end),
+  so LUMEN reads an object input's current rows, batch and load time by the configured names (D181).
 - **Compiled Spark SQL** (D155): PRISM compiles the model with the same code Verify runs and writes the result in
   a `compiled` block, so LUMEN runs it and needs no SQL converter of its own:
   - `sql`: the whole model as one Spark SQL query (steps as common table expressions, ending with the output
@@ -387,6 +389,7 @@ With `include_checks` on (the default, in either deploy mode), PRISM adds `.gith
 | `lumen_pin` | `PRISM-BUNDLE-02` | The job config's LUMEN release is the one `prism.lock` gives it (its own pin under `jobs`, else the default), and its template deploys that release (D96) |
 | `template_matches_job` | `PRISM-BUNDLE-03` | The template exists and was rendered for this job config and spec digest |
 | `compiled_sql` | `PRISM-MODEL-01` | Model job configs only: the `compiled` block is there and matches its digest (D155); a model published by an older PRISM fails until it is published again |
+| `column_settings` | `PRISM-MODEL-02` | Model job configs that read an object: `settings` names `landing_columns` and `scd2` (D181); a model published by an older PRISM fails until it is published again |
 | `cfn_lint` | `PRISM-IAC-01` | cfn-lint reports no errors (warnings do not fail) |
 | `data_tests.<test>` | `PRISM-DATA-01` | LUMEN's `lumen.check`, at the pinned release, passes the spec's data tests on `prism/fixtures/<system>/<object>/` |
 
