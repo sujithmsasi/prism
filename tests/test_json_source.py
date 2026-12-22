@@ -66,9 +66,9 @@ def load(settings, engine, tmp_path):
     """Write records as one file and load it; each call is a day later."""
     calls = []
 
-    def go(spec, records, use=None, **kw):
+    def go(spec, records, use=None, name=None, **kw):
         calls.append(1)
-        file = tmp_path / f"orders_{len(calls)}.json"
+        file = tmp_path / (name or f"orders_{len(calls)}.json")
         file.write_text(records if isinstance(records, str) else json.dumps({"orders": records}))
         return json_source.run_json_file(use or settings, spec, engine, file, now=T0 + timedelta(days=len(calls)), **kw)
 

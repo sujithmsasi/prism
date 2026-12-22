@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, BinaryIO
 
 from prism.connectors.file_json import JsonFileError, RecordReader, no_garbage_checks, open_members
-from prism.connectors.file_json.flatten import Values, as_text, attribute_paths, item_paths, read_value
+from prism.connectors.file_json.flatten import FlattenError, Values, as_text, attribute_paths, item_paths, read_value
 from prism.core.json_path import (IN_ITEM, ITEM_NUMBER, OUTER, OUTER_NUMBER, format_path, outer_path, parse_path,
                                   to_text)
 
@@ -219,7 +219,11 @@ def _open_groups(items: list[Any], found: dict[str, _Attribute], values: Values 
             out[path] = a
             continue
         steps = parse_path(path)
-        inner = [read_value(item, steps, None, values, path) for item in items]
+        try:
+            inner = [read_value(item, steps, None, values, path) for item in items]
+        except FlattenError:  # another item has a plain list there
+            out[path] = a
+            continue
         for sub, b in _attributes(inner, values).items():
             out[format_path((*steps, *parse_path(sub)))] = b
     return out

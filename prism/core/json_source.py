@@ -148,15 +148,15 @@ class _Attributes:
         self.known: dict[str, str] | None = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
         src = spec.source
         self.declared = [json_path.parse_path(p) for p in (
-            *(c.source for c in spec.columns), *(t.path.partition(IN_ITEM)[0] for t in spec.child_tables),
+            *(c.source for c in spec.columns), *(t.path for t in spec.child_tables if not json_path.split_item_path(t.path)[0]),
             *(m.path for m in (src.keep, src.deleted_when) if m))]
         # For each list with a table: the paths declared inside its items, also the lists in them that have a table
         self.lists = {t.path: [json_path.parse_path(c.source) for c in t.columns if c.source.startswith("$")]
                       for t in spec.child_tables}
         for path in self.lists:
-            around, _, inside = path.rpartition(IN_ITEM)
+            around, inside = json_path.split_item_path(path)
             if around in self.lists:
-                self.lists[around].append(json_path.parse_path(f"${inside}"))
+                self.lists[around].append(json_path.parse_path(inside))
         self.found: set[str] = set()
 
     def look(self, record: dict[str, Any]) -> None:
@@ -166,14 +166,14 @@ class _Attributes:
                 self.found.update(item_paths(path, value, self.values, self.lists))
 
     def _is_declared(self, path: str) -> bool:
-        where, _, inside = path.rpartition(IN_ITEM)
-        steps = json_path.parse_path(f"${inside}" if where else path)
+        where, inside = json_path.split_item_path(path)
+        steps = json_path.parse_path(inside)
         declared = self.lists.get(where, []) if where else self.declared
         return any(steps[: len(d)] == d or d[: len(steps)] == steps for d in declared)
 
     def _is_new_list(self, path: str) -> bool:
         """The first time a child table is loaded, the attributes of its items are learned, not reported."""
-        where = path.rpartition(IN_ITEM)[0]
+        where = json_path.split_item_path(path)[0]
         return bool(where) and not any(k.startswith(where + IN_ITEM) for k in self.known or ())
 
     def new(self) -> list[str]:
@@ -246,7 +246,10 @@ class _Load:
                 if i < WALK_ALL or i % WALK_EVERY == 0:
                     self.attributes.look(record)
                 key = self.records.key_hash(record)
-                if self.part_of and self.part_of(_short(key)) != part.number:
+                last = self.part_of(_short(key)) if self.part_of else part.number
+                if last is None:  # counting it as repeated would lose it
+                    raise RuntimeError("the list of the records in this file is not complete. Load the file again")
+                if last != part.number:
                     self.repeated += 1  # a later part has this record again
                     continue
                 if found.pop(key, None) is not None:
@@ -474,7 +477,7 @@ def run_json_file(settings: Settings, spec: ObjectSpec, engine, path: str | Path
     full = spec.load_mode == "full_file"
     index_path = _state(settings, "json_index", engine, spec, ".db")
     index = RecordIndex(index_path, spec_digest(spec))
-    plan = json_first_load.Plan(parts_dir, file_hash, spec_digest(spec), business_date)
+    plan = json_first_load.Plan(parts_dir, settings, spec, path, file_hash, business_date)
     keep_parts = False  # after a stop in a first load, so the next run carries on
     told = 0
 
@@ -488,15 +491,14 @@ def run_json_file(settings: Settings, spec: ObjectSpec, engine, path: str | Path
     try:
         if not engine.count(spec, "datalake"):  # new, emptied or dropped tables: nothing counts as loaded
             index.forget_all()
-        ready = plan.read()
-        if ready and json_first_load.fits(settings, spec, engine, plan.saved):
+        ready = None if force else plan.read(index)
+        if ready and json_first_load.fits(settings, spec, engine, plan.id):
             split = ready
             log(f"Split: the {len(split.parts)} parts of the run that stopped are still here, so the file is not read again")
         else:
-            shutil.rmtree(parts_dir, ignore_errors=True)
-            plan.data = {}
+            json_first_load.clear_unfinished(engine, spec)
             try:
-                split = split_file(path, parts_dir, key_of=load.records.short_key, records_path=spec.source.records_path,
+                split = split_file(path, plan.clear(), key_of=load.records.short_key, records_path=spec.source.records_path,
                                    keep=load.records.kept, index=index, track_seen=full, reload_all=force,
                                    part_records=_number(settings, "part_records", PART_RECORDS),
                                    part_bytes=_number(settings, "part_mb", PART_BYTES // 2**20) * 2**20,
@@ -512,10 +514,10 @@ def run_json_file(settings: Settings, spec: ObjectSpec, engine, path: str | Path
             return finish("stopped_empty_file", f"none of the {split.records:,} records in the file is of the kind the "
                                                 "spec loads, so nothing was closed")
         index.start_loading()
-        first = bool(plan.data) or (len(split.parts) > 1 and json_first_load.fits(settings, spec, engine))
+        first = plan.started or (len(split.parts) > 1 and json_first_load.fits(settings, spec, engine))
         if first:
-            if not plan.data:
-                plan.start(split, now)
+            if not plan.started:
+                plan.start(split, now, index)
             keep_parts = True
             stopped = json_first_load.run(load, split, plan, index_path)
             if stopped is not None:

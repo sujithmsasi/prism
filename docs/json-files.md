@@ -64,8 +64,13 @@ The first load is the heavy one: every record is new, and the file fills many ta
 Nothing is in the tables before step 3. So wrong data in one part loads nothing.
 
 **After a stop**, run the same file again. The split and the finished parts are still on disk, and only the missing
-parts are prepared. This holds for the same file, the same spec and the same business date. Otherwise the load starts
-from the beginning.
+parts are prepared. A part that failed is prepared again. This holds for the same file under the same name, the same
+spec and the same business date. Otherwise, and with Reprocess, the load starts from the beginning. A stop in step 3
+can leave some tables filled and the record's own table empty. The same load then saves only the other tables. Any other
+load empties the filled ones first, so no list item stays without its record.
+
+A record that is in the file more than once gives one row, with its last values. A later load can give two versions of
+it, when the two are in different parts. The current row is the same in both.
 
 Measured on 2026-12-22 on one cloud machine with 4 cores, with the local engine. The synthetic file is a 1.0 GB `.gz`
 with one long list. It is 8.2 GB unpacked, with 95,753 records, 1,090 columns and 49 tables (`json-sample --wide`).

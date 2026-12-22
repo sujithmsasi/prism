@@ -80,6 +80,10 @@ class RecordIndex:
     def add_seen(self, keys: Iterable[bytes]) -> None:
         self.db.executemany("INSERT OR IGNORE INTO seen VALUES (?)", ((k,) for k in keys))
 
+    def waiting(self) -> int:
+        """How many records this run read and did not load yet."""
+        return self.db.execute("SELECT count(*) FROM pending").fetchone()[0]
+
     def flush(self) -> None:
         self.db.commit()
 

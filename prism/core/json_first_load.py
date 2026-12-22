@@ -10,23 +10,27 @@ time. Here the parts are prepared at the same time, each in its own process:
 
 Until step 2 nothing is in the tables, so wrong data in one part loads nothing. The part files and the finished work
 stay in the state folder: after a stop, the next run of the same file prepares only the parts that are missing.
+
+Each save carries the mark of its load. So a later run knows which tables took their rows, also when the state folder
+is lost: the same load does not save them again, and any other load empties them first (`clear_unfinished`).
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import multiprocessing
 import os
 import shutil
+import threading
+import uuid
 from collections.abc import Callable, Iterator
 from concurrent.futures import ProcessPoolExecutor, as_completed
-from contextlib import contextmanager
-from dataclasses import asdict, dataclass
+from contextlib import closing, contextmanager
+from dataclasses import asdict, dataclass, field
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
-from urllib.request import url2pathname
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -41,6 +45,8 @@ from prism.engine.local_iceberg import LocalIcebergEngine
 
 MOST_WORKERS = 4  # each holds one part in memory, up to about 1 GB
 PLAN = "plan.json"
+PLAN_VERSION = 1  # raise it when the files in the state folder change, so work of an older PRISM is not used
+MARK = "prism.first-load"  # on the save of each table: the load that made it
 FILE_BYTES = 128 * 1024 * 1024  # size of one file in a table, at most
 GROUP_BYTES = 64 * 1024 * 1024  # rows held in memory while files are joined
 
@@ -53,30 +59,71 @@ def workers(settings: Settings) -> int:
         return min(MOST_WORKERS, os.cpu_count() or 1)
 
 
-def fits(settings: Settings, spec: ObjectSpec, engine, saved: list[str] | None = None) -> bool:
+def fits(settings: Settings, spec: ObjectSpec, engine, load_id: str | None = None) -> bool:
     """Only for the local engine, and only while the tables are empty (or hold what this load already saved)."""
     return (workers(settings) > 0 and isinstance(engine, LocalIcebergEngine) and not spec.base.enabled
-            and not any(engine.count(t, "datalake") for t in (spec, *spec.child_specs()) if t.object not in (saved or [])))
+            and all(not engine.count(t, "datalake") or (load_id and saved_by(engine, t) == load_id)
+                    for t in (spec, *spec.child_specs())))
+
+
+def saved_by(engine: LocalIcebergEngine, spec: ObjectSpec) -> str | None:
+    """The first load that made the last save of this table, or None when anything else did."""
+    last = engine.table(spec, "datalake").current_snapshot()
+    return last.summary[MARK] if last and last.summary else None
+
+
+def clear_unfinished(engine, spec: ObjectSpec) -> None:
+    """A first load that stopped between two saves leaves child tables with rows and the record's own table empty.
+    A load that does not carry it on starts from empty tables, else those rows would stay without their record."""
+    if not isinstance(engine, LocalIcebergEngine) or engine.count(spec, "datalake"):
+        return
+    for child in spec.child_specs():
+        if engine.count(child, "datalake") and saved_by(engine, child):
+            log(f"First load: {child.table_name} has rows of a load that stopped, so it is emptied")
+            engine.table(child, "datalake").delete()
 
 
 # What is kept on disk between two runs ------------------------------------------------------------------------------
 
-class Plan:
-    """The split parts and what is ready, so a run after a stop carries on."""
+def _shape(settings: Settings, spec: ObjectSpec) -> str:
+    """Changes with anything that decides how rows look or which tests they must pass."""
+    return hashlib.sha256(json.dumps([
+        PLAN_VERSION, spec.model_dump(mode="json"), settings.landing_columns, settings.scd2_columns,
+        settings.scd2_flags, settings.scd2_open_end], sort_keys=True, default=str).encode()).hexdigest()
 
-    def __init__(self, folder: Path, file_hash: str, digest: str, business_date: date):
-        self.folder, self.path = folder, folder / PLAN
-        self.same = {"file_hash": file_hash, "digest": digest, "business_date": business_date.isoformat()}
+
+class Plan:
+    """The split parts and what is ready, so a run after a stop carries on. Each load has a folder of its own inside the
+    object's state folder, so a process left from an earlier load can never add to this one."""
+
+    def __init__(self, root: Path, settings: Settings, spec: ObjectSpec, path: Path, file_hash: str, business_date: date):
+        self.root, self.path = root, root / PLAN
+        self.same = {"file": path.name, "file_hash": file_hash, "business_date": business_date.isoformat(),
+                     "shape": _shape(settings, spec)}
         self.data: dict[str, Any] = {}
 
-    def read(self) -> SplitResult | None:
-        """The split of an earlier run over the same file with the same spec, when all its files are still there."""
+    @property
+    def id(self) -> str:
+        return self.data["id"]
+
+    @property
+    def folder(self) -> Path:
+        return self.root / self.id
+
+    @property
+    def now(self) -> datetime:
+        """The load time of every row, also of the parts a later run prepares: a stop may cross midnight."""
+        return datetime.fromisoformat(self.data["now"])
+
+    def read(self, index: RecordIndex) -> SplitResult | None:
+        """The split of an earlier run over the same file with the same spec, when all of it is still there: its files,
+        and the index that says which part has the last version of a record."""
         try:
             data = json.loads(self.path.read_text(encoding="utf-8"))
-            if {k: data[k] for k in self.same} != self.same or not data["now"]:
+            if {k: data[k] for k in self.same} != self.same or data["waiting"] != index.waiting():
                 return None
-            split = SplitResult(**{**data["split"], "checkpoint": None,
-                                   "parts": [Part(**{**p, "path": self.folder / p["path"]}) for p in data["split"]["parts"]]})
+            split = SplitResult(**{**data["split"], "checkpoint": None, "parts": [
+                Part(**{**p, "path": self.root / data["id"] / p["path"]}) for p in data["split"]["parts"]]})
         except (OSError, ValueError, KeyError, TypeError):
             return None
         if not all(p.path.exists() for p in split.parts):
@@ -84,35 +131,45 @@ class Plan:
         self.data = data
         return split
 
-    def start(self, split: SplitResult, now: datetime) -> None:
+    def clear(self) -> Path:
+        """Forget any earlier run. Returns the folder for the parts of a new one."""
+        self.path.unlink(missing_ok=True)
+        shutil.rmtree(self.root, ignore_errors=True)
+        self.data = {"id": uuid.uuid4().hex[:12]}
+        return self.folder
+
+    def start(self, split: SplitResult, now: datetime, index: RecordIndex) -> None:
         parts = [{**asdict(p), "path": p.path.name} for p in split.parts]
-        self.data = {**self.same, "split": {**asdict(split), "parts": parts, "checkpoint": None}, "saved": [],
-                     "now": now.isoformat()}
-        self._write()
-
-    @property
-    def now(self) -> datetime:
-        """The load time of every row, also of the parts a later run prepares: a stop may cross midnight."""
-        return datetime.fromisoformat(self.data["now"])
-
-    @property
-    def saved(self) -> list[str]:
-        """The tables that already took their files."""
-        return self.data.get("saved", [])
-
-    def table_saved(self, table: str) -> None:
-        self.data["saved"] = [*self.saved, table]
-        self._write()
-
-    def _write(self) -> None:
+        self.data = {**self.same, "id": self.id, "now": now.isoformat(), "waiting": index.waiting(),
+                     "split": {**asdict(split), "parts": parts, "checkpoint": None}}
         _write_whole(self.path, self.data)
+
+    @property
+    def started(self) -> bool:
+        return "now" in self.data
+
+    def ready(self, number: int) -> dict[str, Any] | None:
+        """What is known of a prepared part, or None when it is not there yet."""
+        try:
+            return json.loads(_ready(self.folder, number).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+
+
+def _ready(folder: Path, number: int) -> Path:
+    return folder / f"ready-{number:05d}.json"
 
 
 def _write_whole(path: Path, data: Any) -> None:
     """A stop while writing never leaves half a file under the final name."""
-    draft = path.with_suffix(".tmp")
+    draft = path.with_name(f"{path.name}.{_own()}")
     draft.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
     draft.replace(path)
+
+
+def _own() -> str:
+    """For the names of files, so two processes never write the same one."""
+    return uuid.uuid4().hex[:12]
 
 
 # One part, in its own process ---------------------------------------------------------------------------------------
@@ -132,37 +189,42 @@ class Job:
     total: int
 
 
-class _Files:
+@dataclass
+class _File:
     """Stands in for an empty Iceberg table: what is appended goes to one Parquet file."""
 
-    def __init__(self, path: Path):
-        self.path = path
+    path: Path
+    written: Callable[[str], None]
 
-    def scan(self, **_: Any) -> _Files:
+    def scan(self, **_: Any) -> _File:
         return self
 
     def to_arrow(self) -> pa.Table:
         return pa.table({})  # an empty table has no current rows
 
     @contextmanager
-    def transaction(self) -> Iterator[_Files]:
+    def transaction(self) -> Iterator[_File]:
         yield self
 
     def append(self, rows: pa.Table) -> None:
         if rows.num_rows:
             pq.write_table(rows, self.path, compression="zstd")
+            self.written(self.path.name)
 
     overwrite = append
 
 
+@dataclass
 class _PartEngine(LocalIcebergEngine):
     """The local engine over empty tables, writing files. The rows are made by the same code as in any other load."""
 
-    def __init__(self, settings: Settings, folder: Path, job: Job):
-        self.settings, self.folder, self.job = settings, folder, job
+    settings: Settings
+    job: Job
+    files: dict[str, dict[str, str]] = field(default_factory=lambda: {"staging": {}, "datalake": {}})
 
-    def table(self, spec: ObjectSpec, layer: str) -> _Files:
-        return _Files(self.folder / f"{layer}-{spec.table_name}-{self.job.number:05d}.parquet")
+    def table(self, spec: ObjectSpec, layer: str) -> _File:
+        name = f"{layer}-{spec.table_name}-{self.job.number:05d}-{_own()}.parquet"
+        return _File(self.job.folder / name, lambda file: self.files[layer].update({spec.table_name: file}))
 
     def write_staging(self, spec: ObjectSpec, rows: list[dict[str, Any]]) -> int:
         if self.job.number == self.job.total:  # staging holds the last part, as in any other load
@@ -173,16 +235,12 @@ class _PartEngine(LocalIcebergEngine):
         return 0  # nothing is there to close
 
 
-def _done(folder: Path, number: int) -> Path:
-    return folder / f"ready-{number:05d}.json"
-
-
 def prepare_part(job: Job) -> int:
     """Open a part, test it and write its Parquet files. The result goes to disk, for this run or the next one."""
     from prism.core.json_source import _Load
 
     spec = ObjectSpec.model_validate_json(job.spec)
-    engine = _PartEngine(job.settings, job.folder, job)
+    engine = _PartEngine(job.settings, job)
     load = _Load(job.settings, spec, engine, job.path, job.file_hash, job.now, job.business_date, job.batch_id)
     index = RecordIndex.read_only(job.index)
     try:
@@ -190,8 +248,9 @@ def prepare_part(job: Job) -> int:
         stopped = load.load_part(Part(job.number, job.folder / f"part-{job.number:05d}.jsonl.gz"), job.total)
     finally:
         index.close()
-    _write_whole(_done(job.folder, job.number), {
-        "batch_id": job.batch_id, "stopped": stopped is not None, "repeated": load.repeated, "attributes": sorted(load.attributes.found),
+    _write_whole(_ready(job.folder, job.number), {
+        "batch_id": job.batch_id, "stopped": stopped is not None, "repeated": load.repeated,
+        "attributes": sorted(load.attributes.found), "files": engine.files,
         "tables": {t.spec.object: r.to_dict() for t in load.tables for _, r in t.results}})
     return job.number
 
@@ -206,49 +265,63 @@ def _result(data: dict[str, Any]) -> RunResult:
 def run(load, split: SplitResult, plan: Plan, index: Path) -> RunResult | None:
     """Prepare the parts that are not ready, then save every table. Returns the result that stopped the run, or None."""
     total = len(split.parts)
-    jobs = [Job(load.settings, load.spec.model_dump_json(), plan.folder, index, load.path, load.file_hash, plan.now,
-                load.business_date, load.batch_id, p.number, total) for p in split.parts]
-    missing = [j for j in jobs if not _done(plan.folder, j.number).exists()]
-    many = min(workers(load.settings), len(missing)) if missing else 0
-    log(f"First load: {total} parts, {total - len(missing)} ready from an earlier run, {many} at the same time")
-    for n, number in enumerate(_prepared(missing, many), start=1):
-        log(f"First load: part {number} is ready ({total - len(missing) + n} of {total})")
+    ready = {p.number: done for p in split.parts if (done := plan.ready(p.number)) and not done["stopped"]}
+    missing = [Job(load.settings, load.spec.model_dump_json(), plan.folder, index, load.path, load.file_hash, plan.now,
+                   load.business_date, load.batch_id, p.number, total) for p in split.parts if p.number not in ready]
+    many = min(workers(load.settings), len(missing))
+    log(f"First load: {total} parts, {len(ready)} ready from an earlier run, {many} at the same time")
+    with closing(_at_the_same_time(many, prepare_part, [(j,) for j in missing])) as numbers:
+        for number in numbers:
+            done = plan.ready(number)
+            if done is None:
+                raise RuntimeError(f"part {number} was prepared, but its result is not in {plan.folder}")
+            if done["stopped"]:
+                return _stopped(load, number, total, done)
+            ready[number] = done
+            log(f"First load: part {number} is ready ({len(ready)} of {total})")
 
-    for part in split.parts:
-        done = json.loads(_done(plan.folder, part.number).read_text(encoding="utf-8"))
-        if done["batch_id"] != load.batch_id and not plan.saved:
-            _relabel(load, plan.folder, part.number, total, done)
+    saved = {t.spec.object for t in load.tables if saved_by(load.engine, t.spec) == plan.id}
+    for number, done in sorted(ready.items()):
+        if done["batch_id"] != load.batch_id and not saved:
+            done = ready[number] = _relabel(load, plan.folder, number, total, done)
         load.repeated += done["repeated"]
         load.attributes.found.update(done["attributes"])
         for table in load.tables:
             if table.spec.object in done["tables"]:
-                table.results.append((part.number, _result(done["tables"][table.spec.object])))
-        if done["stopped"]:
-            result = next(t.results[-1][1] for t in load.tables
-                          if t.results and t.results[-1][0] == part.number and t.results[-1][1].status != SUCCEEDED)
-            result.message = f"part {part.number} of {total}: {result.message}. Nothing was loaded"
-            return result
-    _save(load, plan)
+                table.results.append((number, _result(done["tables"][table.spec.object])))
+    _save(load, plan, [done["files"] for _, done in sorted(ready.items())], saved)
     return None
 
 
-def _relabel(load, folder: Path, number: int, total: int, done: dict[str, Any]) -> None:
+def _stopped(load, number: int, total: int, done: dict[str, Any]) -> RunResult:
+    """The result of the part that stopped the run. Its rows, and those of the other parts, reached no table."""
+    for table in load.tables:
+        if table.spec.object in done["tables"]:
+            result = _result(done["tables"][table.spec.object])
+            result.rows = {name: 0 if name.startswith("datalake") else n for name, n in result.rows.items()}
+            table.results.append((number, result))
+            if result.status != SUCCEEDED:
+                result.message = f"part {number} of {total}: {result.message}. Nothing was loaded"
+                return result
+    raise RuntimeError(f"part {number} of {total} stopped without a reason")
+
+
+def _relabel(load, folder: Path, number: int, total: int, done: dict[str, Any]) -> dict[str, Any]:
     """Rows made by the run that stopped are loaded by this one, so they carry the batch of this one."""
     column, batch_id = load.settings.col("batch_id"), load.part_batch_id(number, total)
-    for file in folder.glob(f"datalake-*-{number:05d}.parquet"):
-        rows = pq.read_table(file)
-        at = rows.schema.get_field_index(column)
-        draft = file.with_suffix(".tmp")
-        pq.write_table(rows.set_column(at, rows.schema.field(at), pa.array([batch_id] * rows.num_rows, pa.string())),
-                       draft, compression="zstd")
-        draft.replace(file)
-    for result in done["tables"].values():
-        result["batch_id"] = batch_id
-    _write_whole(_done(folder, number), {**done, "batch_id": load.batch_id})
-
-
-def _prepared(jobs: list[Job], many: int) -> Iterator[int]:
-    yield from _at_the_same_time(many, prepare_part, [(j,) for j in jobs])
+    files: dict[str, dict[str, str]] = {}
+    for layer, names in done["files"].items():
+        files[layer] = {}
+        for table, name in names.items():
+            rows = pq.read_table(folder / name)
+            at = rows.schema.get_field_index(column)
+            files[layer][table] = f"{layer}-{table}-{number:05d}-{_own()}.parquet"
+            pq.write_table(rows.set_column(at, rows.schema.field(at), pa.array([batch_id] * rows.num_rows, pa.string())),
+                           folder / files[layer][table], compression="zstd")
+    tables = {name: {**result, "batch_id": batch_id} for name, result in done["tables"].items()}
+    changed = {**done, "batch_id": load.batch_id, "files": files, "tables": tables}
+    _write_whole(_ready(folder, number), changed)
+    return changed
 
 
 def _at_the_same_time(many: int, work: Callable[..., Any], calls: list[tuple]) -> Iterator[Any]:
@@ -257,7 +330,7 @@ def _at_the_same_time(many: int, work: Callable[..., Any], calls: list[tuple]) -
         yield from (work(*c) for c in calls)
         return
     # A fresh process each: a copy of a running server would also copy its open connections and locks.
-    with ProcessPoolExecutor(many, mp_context=multiprocessing.get_context("spawn")) as pool:
+    with ProcessPoolExecutor(many, mp_context=multiprocessing.get_context("spawn"), initializer=_end_with_the_run) as pool:
         waiting = [pool.submit(work, *c) for c in calls]
         try:
             for ready in as_completed(waiting):
@@ -267,10 +340,20 @@ def _at_the_same_time(many: int, work: Callable[..., Any], calls: list[tuple]) -
             raise
 
 
+def _end_with_the_run() -> None:
+    """When the run is killed, its processes end too. Else they would go on with work that nobody waits for."""
+    run = multiprocessing.parent_process()
+
+    def watch() -> None:
+        run.join()
+        os._exit(1)
+
+    threading.Thread(target=watch, daemon=True).start()
+
+
 def join_files(folder: Path, files: list[Path]) -> list[Path]:
     """Write the rows of many small files into as few as possible, holding little in memory. A table with one file for
     each part would make every later load slow, because each file is looked into."""
-    shutil.rmtree(folder, ignore_errors=True)
     folder.mkdir(parents=True)
     groups: list[list[Path]] = []
     size = 0
@@ -295,49 +378,44 @@ def join_files(folder: Path, files: list[Path]) -> list[Path]:
     return out
 
 
-def _save(load, plan: Plan) -> None:
+def _save(load, plan: Plan, parts: list[dict[str, dict[str, str]]], saved: set[str]) -> None:
     """One save for each table. The record's own table is last: while it is empty, the load counts as not done."""
     engine = load.engine
-    waiting = {t.spec.table_name: sorted(plan.folder.glob(f"datalake-{t.spec.table_name}-?????.parquet"))
-               for t in load.tables if t.spec.object not in plan.saved}
-    calls = [(plan.folder / f"joined-{name}", files) for name, files in waiting.items() if files]
+
+    def files(layer: str, spec: ObjectSpec) -> list[Path]:
+        return [plan.folder / p[layer][spec.table_name] for p in parts if spec.table_name in p[layer]]
+
+    for old in plan.folder.glob("joined-*"):  # left by a run that stopped here
+        shutil.rmtree(old, ignore_errors=True)
+    waiting = [t for t in (*load.tables[1:], load.tables[0]) if t.spec.object not in saved]
+    joined = {t.spec.object: plan.folder / f"joined-{t.spec.table_name}-{_own()}" for t in waiting}
+    calls = [(joined[t.spec.object], small) for t in waiting if (small := files("datalake", t.spec))]
     for _ in _at_the_same_time(min(workers(load.settings), len(calls)), join_files, calls):
         pass
-    for table in (*load.tables[1:], load.tables[0]):
-        spec = table.spec
-        if spec.object in plan.saved:
-            continue
-        files = sorted((plan.folder / f"joined-{spec.table_name}").glob("*.parquet"))
-        if files:
-            add_files(engine, spec, files)
+    for table in waiting:  # all of them before the first save
+        table_files = sorted(joined[table.spec.object].glob("*.parquet"))
+        found = sum(pq.read_metadata(f).num_rows for f in table_files)
         wanted = sum(r.rows.get("datalake_inserted", r.rows["datalake"]) for _, r in table.results)
-        found = engine.count(spec, "datalake")
         if found != wanted:
-            raise RuntimeError(f"{spec.table_name} has {found:,} rows after the save, and the parts have {wanted:,}")
-        plan.table_saved(spec.object)
-        for file in plan.folder.glob(f"staging-{spec.table_name}-?????.parquet"):
-            staging = engine.table(spec, "staging")
-            staging.overwrite(pq.read_table(file, schema=engine.schema(spec, "staging")))
+            plan.path.unlink(missing_ok=True)  # so the next run starts from the file again
+            raise RuntimeError(f"the files for {table.spec.table_name} have {found:,} rows, and the parts have "
+                               f"{wanted:,}. Nothing more was saved")
+    for table in waiting:
+        table_files = sorted(joined[table.spec.object].glob("*.parquet"))
+        if table_files:
+            add_files(engine, table.spec, table_files, plan.id)
+    for table in load.tables:
+        for file in files("staging", table.spec):
+            engine.table(table.spec, "staging").overwrite(
+                pq.read_table(file, schema=engine.schema(table.spec, "staging")))
     log(f"First load: saved {len(load.tables)} tables")
 
 
-def local_path(location: str) -> Path:
-    """The folder behind a table location: a file:// address, or a plain path on Windows."""
-    return Path(url2pathname(urlparse(location).path) if location.startswith("file:") else location)
-
-
-def add_files(engine: LocalIcebergEngine, spec: ObjectSpec, files: list[Path]) -> None:
-    """Copy the files into the table's own folder and add them to the table in one save."""
+def add_files(engine: LocalIcebergEngine, spec: ObjectSpec, files: list[Path], load_id: str) -> None:
+    """Copy the files into the table's own folder and add them to the table in one save, with the mark of this load."""
     table = engine.table(spec, "datalake")
-    data = f"{table.location()}/data"
-    folder = local_path(data)
-    folder.mkdir(parents=True, exist_ok=True)
-    names = [f"first-{plan_id(file)}-{file.name}" for file in files]
+    names = [f"{table.location()}/data/first-{load_id}-{_own()}.parquet" for _ in files]
     for file, name in zip(files, names):
-        shutil.copyfile(file, folder / name)
-    table.add_files([f"{data}/{name}" for name in names])
-
-
-def plan_id(file: Path) -> str:
-    """Different for each load, so a file of an earlier load of a dropped table is never replaced."""
-    return f"{file.stat().st_mtime_ns:x}"
+        with open(file, "rb") as source, table.io.new_output(name).create() as target:
+            shutil.copyfileobj(source, target, 1024 * 1024)
+    table.add_files(names, snapshot_properties={MARK: load_id})

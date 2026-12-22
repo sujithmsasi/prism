@@ -422,7 +422,7 @@ class LocalIcebergEngine(TableSchemas):
             business_date and spec.datalake.effective_date == "business_date") else now
         closed = [{**r, s("effective_to"): at, s("is_current"): self._flag["expired"]} for r in gone]
         with tbl.transaction() as tx:
-            tx.delete(And(In("key_hash", gone_keys), self._current_filter()))
+            tx.delete(And(In("key_hash", sorted({r["key_hash"] for r in gone})), self._current_filter()))
             tx.append(self._arrow(spec, "datalake", closed))
         return len(gone)
 

@@ -606,9 +606,9 @@ class ObjectSpec(_Model):
 
     def _check_json(self) -> None:
         """A JSON object's paths can be read, and its child tables do not clash with the record's own columns."""
-        from prism.core.json_path import IN_ITEM, ITEM_NUMBER, OUTER, OUTER_NUMBER, outer_path
+        from prism.core.json_path import ITEM_NUMBER, OUTER, OUTER_NUMBER, outer_path, split_item_path
 
-        tables = [("", self.columns, False)] + [(f"child table {t.name}: ", t.columns, IN_ITEM in t.path)
+        tables = [("", self.columns, False)] + [(f"child table {t.name}: ", t.columns, bool(split_item_path(t.path)[0]))
                                                 for t in self.child_tables]
         if not self.is_json:
             if self.child_tables:

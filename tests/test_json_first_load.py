@@ -21,6 +21,8 @@ from tests.conftest import REPO
 from tests.test_json_source import (ORDER, _small_parts, current, engine, lines, load, order,  # noqa: F401 (fixtures)
                                     order_spec)
 
+DAY = date(2026, 12, 1)
+SAME = {"business_date": DAY, "name": "orders.json"}  # the same file on the same day: a run after a stop carries on
 ORDERS = [order(str(i), i, i + 1) for i in range(1, 8)]
 
 
@@ -95,12 +97,11 @@ def test_after_a_stop_only_the_missing_parts_are_prepared(settings, engine, load
         return prepare(job)
 
     monkeypatch.setattr(json_first_load, "prepare_part", dies)
-    day = date(2026, 12, 1)
-    r = load(spec, ORDERS, use=use, business_date=day)
+    r = load(spec, ORDERS, use=use, **SAME)
     assert r["status"] == "failed" and engine.count(spec, "datalake") == 0
     done.append(0)
     monkeypatch.setattr(json_source, "split_file", lambda *a, **kw: pytest.fail("the file was split again"))
-    r = load(spec, ORDERS, use=use, business_date=day)
+    r = load(spec, ORDERS, use=use, **SAME)
     assert r["status"] == "succeeded" and done == [1, 2, 0, 3, 4] and r["json"]["records"] == 7
     assert len(rows(engine, spec)) == 7 and len(rows(engine, spec, "line")) == 14
     assert {x["batch_id"][:-7] for x in engine.read_table(spec, "datalake")} == {r["batch_id"]}  # not the stopped run's
@@ -116,10 +117,10 @@ def test_after_a_stop_while_saving_no_row_is_there_twice(settings, engine, load,
         save(eng, table, *args)
 
     monkeypatch.setattr(json_first_load, "add_files", dies)
-    assert load(spec, ORDERS, use=use, business_date=date(2026, 12, 1))["status"] == "failed"
+    assert load(spec, ORDERS, use=use, **SAME)["status"] == "failed"
     assert engine.count(spec.child_spec("line"), "datalake") == 14 and engine.count(spec, "datalake") == 0
     monkeypatch.setattr(json_first_load, "add_files", save)
-    assert load(spec, ORDERS, use=use, business_date=date(2026, 12, 1))["status"] == "succeeded"
+    assert load(spec, ORDERS, use=use, **SAME)["status"] == "succeeded"
     assert len(rows(engine, spec)) == 7 and len(rows(engine, spec, "line")) == 14
 
 
@@ -132,9 +133,6 @@ def test_a_changed_spec_starts_again(settings, engine, load):
 
 # A run that stopped, and what may have changed before the next one -----------------------------------------------------
 
-DAY = date(2026, 12, 1)
-
-
 def _stopped_after_two_parts(load, monkeypatch, spec, use, **kw):
     prepare = json_first_load.prepare_part
 
@@ -145,7 +143,7 @@ def _stopped_after_two_parts(load, monkeypatch, spec, use, **kw):
 
     with monkeypatch.context() as m:
         m.setattr(json_first_load, "prepare_part", dies)
-        assert load(spec, ORDERS, use=use, business_date=DAY, **kw)["status"] == "failed"
+        assert load(spec, ORDERS, use=use, **SAME, **kw)["status"] == "failed"
 
 
 def _stopped_before_the_last_save(load, monkeypatch, spec, use):
@@ -158,7 +156,7 @@ def _stopped_before_the_last_save(load, monkeypatch, spec, use):
 
     with monkeypatch.context() as m:
         m.setattr(json_first_load, "add_files", dies)
-        assert load(spec, ORDERS, use=use, business_date=DAY)["status"] == "failed"
+        assert load(spec, ORDERS, use=use, **SAME)["status"] == "failed"
 
 
 def test_a_part_that_failed_is_prepared_again(settings, engine, load, monkeypatch):
@@ -169,23 +167,23 @@ def test_a_part_that_failed_is_prepared_again(settings, engine, load, monkeypatc
 
     with monkeypatch.context() as m:
         m.setattr(json_first_load.pq, "write_table", full)
-        assert load(order_spec(), ORDERS, use=use, business_date=DAY)["status"] == "failed"
-    assert load(order_spec(), ORDERS, use=use, business_date=DAY)["status"] == "succeeded"
+        assert load(order_spec(), ORDERS, use=use, **SAME)["status"] == "failed"
+    assert load(order_spec(), ORDERS, use=use, **SAME)["status"] == "succeeded"
 
 
 def test_a_rule_made_less_strict_starts_again(settings, engine, load):
     use, bad = _small_parts(settings, workers=1), [*ORDERS, order("8", 1, site={})]
     columns = copy.deepcopy(ORDER["columns"])
     columns[2]["required"] = True
-    assert load(order_spec(columns=columns), bad, use=use, business_date=DAY)["status"] == "stopped_tests_failed"
-    assert load(order_spec(), bad, use=use, business_date=DAY)["status"] == "succeeded"
+    assert load(order_spec(columns=columns), bad, use=use, **SAME)["status"] == "stopped_tests_failed"
+    assert load(order_spec(), bad, use=use, **SAME)["status"] == "succeeded"
 
 
 def test_all_rows_follow_the_spec_of_the_run_that_loads_them(settings, engine, load, monkeypatch):
     use = _small_parts(settings, workers=1)
     _stopped_after_two_parts(load, monkeypatch, order_spec(), use)
     spec = order_spec(spec_version=2, datalake={"effective_date": "business_date"})
-    assert load(spec, ORDERS, use=use, business_date=DAY)["status"] == "succeeded"
+    assert load(spec, ORDERS, use=use, **SAME)["status"] == "succeeded"
     found = engine.read_table(spec, "datalake")
     assert len(found) == 7 and {(r["schema_version"], r["record_effective_date"].date()) for r in found} == {(2, DAY)}
 
@@ -195,7 +193,7 @@ def test_a_lost_index_after_a_stop_loses_no_record(settings, engine, load, monke
     _stopped_after_two_parts(load, monkeypatch, order_spec(), use)
     for file in (use.warehouse / "_prism" / "json_index").glob("*.db"):
         file.unlink()
-    assert load(order_spec(), ORDERS, use=use, business_date=DAY)["status"] == "succeeded"
+    assert load(order_spec(), ORDERS, use=use, **SAME)["status"] == "succeeded"
     assert engine.count(order_spec(), "datalake") == 7
 
 
@@ -208,7 +206,7 @@ def test_another_file_after_a_stop_while_saving_leaves_no_line_without_its_order
     if state == "deleted":  # the state folder may be deleted at any time
         for file in (use.warehouse / "_prism" / "json_parts").rglob("plan.json"):
             file.unlink()
-    assert load(spec, ORDERS[3:], use=use, business_date=DAY)["status"] == "succeeded"
+    assert load(spec, ORDERS[3:], use=use, **SAME)["status"] == "succeeded"
     assert {x[0] for x in lines(engine, spec)} == {"4", "5", "6", "7"}
 
 
@@ -223,8 +221,8 @@ def test_a_stop_right_after_a_save_gives_no_row_twice(settings, engine, load, mo
     for _ in spec.child_specs() + [spec]:
         with monkeypatch.context() as m:
             m.setattr(json_first_load, "add_files", dies)
-            assert load(spec, ORDERS, use=use, business_date=DAY)["status"] == "failed"
-    r = load(spec, ORDERS, use=use, business_date=DAY)
+            assert load(spec, ORDERS, use=use, **SAME)["status"] == "failed"
+    r = load(spec, ORDERS, use=use, **SAME)
     assert r["status"] == "succeeded" and all(c["passed"] for c in r["checks"])
     assert engine.count(spec, "datalake") == 7 and engine.count(spec.child_spec("line"), "datalake") == 14
 
@@ -246,9 +244,9 @@ def test_a_late_process_of_an_earlier_run_changes_nothing(settings, engine, load
 
     with monkeypatch.context() as m:
         m.setattr(json_first_load, "prepare_part", keeps)
-        load(spec, [order(f"old{i}", i) for i in range(1, 8)], use=use, business_date=DAY)
+        load(spec, [order(f"old{i}", i) for i in range(1, 8)], use=use, **SAME)
     monkeypatch.setattr(json_first_load, "prepare_part", with_the_old_one)
-    assert load(spec, ORDERS, use=use, business_date=DAY)["status"] == "succeeded"
+    assert load(spec, ORDERS, use=use, **SAME)["status"] == "succeeded"
     assert [x[0] for x in current(engine, spec, "order_no")] == [str(i) for i in range(1, 8)]
     assert len(lines(engine, spec)) == 14
 
