@@ -64,6 +64,41 @@ def test_the_winner_flag_kinds_and_tables_of_a_customer_export(tmp_path):
     assert companies["rows"] == 4 and [c["header"] for c in companies["columns"]][-1] == "$.attributes.Name"
 
 
+def test_a_record_with_a_thousand_attributes_is_drafted_whole(tmp_path):
+    p = json_onboard.profile(write_mdm(tmp_path / "customers_1.json.gz", 300, layout="array", wide=True))
+    tables = {t["name"]: len(t["columns"]) for t in p["child_tables"]}
+    assert set(tables) == {"address", "crosswalk", "email", "marketing", "phone", "preference", "product"}
+    assert len(p["columns"]) + sum(tables.values()) > 980 and p["more_columns"] == 0
+    draft = json_onboard.draft(p, domain=D, system="customer_mdm", obj="customer_wide", owner="team")
+    spec = ObjectSpec.model_validate(draft)
+    assert len(spec.columns) == len(p["columns"]) > 500
+
+
+def test_a_group_inside_a_list_item_gives_columns(tmp_path):
+    """The geo location of an address is a list too, with one winner. Its values belong to the address."""
+    p = json_onboard.profile(write_mdm(tmp_path / "customers_1.json", 60, wide=True))
+    address = next(t for t in p["child_tables"] if t["name"] == "address")
+    found = {c["header"]: (c["name"], c["type"]) for c in address["columns"]}
+    assert found["$.value.GeoLocation.Latitude"] == ("latitude", "decimal(18,6)")
+    assert found["$.value.GeoLocation.Longitude"][0] == "longitude" and address["nested_lists"] == []
+
+
+def test_a_list_of_several_things_inside_an_item_is_named_as_left_out(tmp_path):
+    data = orders()
+    for order in data:
+        order["lines"][0]["taxes"] = [{"rate": 5}, {"rate": 10}]
+    (lines,) = profile(tmp_path, data)["child_tables"]
+    assert lines["nested_lists"] == ["$.taxes"] and "taxes" not in {c["name"] for c in lines["columns"]}
+
+
+def test_columns_over_the_limit_are_counted_not_hidden(tmp_path, monkeypatch):
+    monkeypatch.setattr(json_onboard, "MAX_COLUMNS", 3)
+    p = profile(tmp_path, [{f"field_{i}": f"{n}" for i in range(5)} | {"rows": [{f"x{i}": i for i in range(4)}]} for n in range(3)])
+    assert (len(p["columns"]), p["more_columns"]) == (3, 2)
+    (rows,) = p["child_tables"]
+    assert (len(rows["columns"]), rows["more_columns"]) == (3, 2)  # the place in the list is a column too
+
+
 def test_the_first_part_of_a_bigger_file_is_enough(tmp_path):
     whole = write_mdm(tmp_path / "a.json", 200, layout="array").read_bytes()
     (tmp_path / "cut.json").write_bytes(whole[: len(whole) // 2])
