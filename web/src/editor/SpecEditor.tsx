@@ -5,6 +5,7 @@ import { ActionBar } from "@/components/ActionBar";
 import { Callout, ErrorState, Mono, PageHeader, PageSkeleton } from "@/components/page";
 import { ConfidenceBadge, ReviewChecklist, useTicks } from "@/components/AiReview";
 import { GuardNote } from "@/components/GuardNote";
+import { LongList } from "@/components/LongList";
 import { RenameObject } from "@/components/RenameObject";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -140,6 +141,8 @@ export function SpecEditor({ domain, object, event }: Props) {
     setDraft((d) => (d ? { ...d, source: { ...d.source, ...patch } } : d));
   const colNames = draft.columns.map((c) => c.name);
   const isJson = draft.source.connector === "file_json";
+  const live = published.spec && new Set(published.spec.columns.map((c) => c.source));
+  const isNewColumn = (source: string) => live !== null && !live.has(source);
   const added = diff.filter((d) => d.kind === "add").length;
   const removed = diff.filter((d) => d.kind === "del").length;
   const dirty = JSON.stringify(draft) !== savedJson;
@@ -599,77 +602,86 @@ export function SpecEditor({ domain, object, event }: Props) {
                 <Plus /> Add column
               </Button>
             </CardHeader>
-            <div className="overflow-x-auto">
-              <table className="w-full text-sm">
-                <thead className="bg-muted/60">
-                  <tr className="border-b text-left text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
-                    <th className="px-3 py-2">Name</th>
-                    <th className="px-3 py-2">{isJson ? "Path in the record" : "Source header"}</th>
-                    {isJson && <th className="px-3 py-2" title="Which value to take when the path holds a list">Take</th>}
-                    <th className="px-3 py-2">Type</th>
-                    <th className="px-2 py-2 text-center" title="Required: blank values fail required_not_null">Req.</th>
-                    <th className="px-2 py-2 text-center">Key</th>
-                    <th className="px-3 py-2" title="Sensitivity decides what the AI may see of this column's values">Sensitivity</th>
-                    <th className="px-3 py-2">Pattern</th>
-                    <th className="px-3 py-2">Description</th>
-                    <th className="px-2 py-2" />
-                  </tr>
-                </thead>
-                <tbody>
-                  {draft.columns.map((c, i) => {
-                    const errs = errorsAt(errors, ["columns", i]);
-                    const bad = (f: string) => errorsAt(errors, ["columns", i, f]).length > 0;
-                    const isNew = published.spec !== null && !published.spec.columns.some((p) => p.source === c.source);
-                    return (
-                      <tr key={i} className={cn("border-b last:border-0", isNew && "bg-success-soft/60", errs.length > 0 && "bg-danger-soft/40")}>
-                        <td className="px-3 py-1.5 align-top">
-                          <Input aria-label={`Column ${i + 1} name`} aria-invalid={bad("name")} className="min-w-44 font-mono text-xs" value={c.name} onChange={(e) => set(updateColumn(draft, i, { name: e.target.value }))} />
-                          {errs.map((er) => (
-                            <div key={er.msg} className="mt-1 max-w-56 text-xs text-danger">{er.msg}</div>
-                          ))}
-                        </td>
-                        <td className="px-3 py-1.5 align-top">
-                          <Input aria-label={`Column ${i + 1} source header`} className="min-w-44" value={c.source} onChange={(e) => set(updateColumn(draft, i, { source: e.target.value }))} />
-                        </td>
-                        {isJson && (
-                          <td className="px-3 py-1.5 align-top">
-                            <PickSelect column={c} label={`Column ${i + 1} take`} winners={!!draft.source.values} onChange={(pick) => set(updateColumn(draft, i, { pick }))} />
-                          </td>
-                        )}
-                        <td className="px-3 py-1.5 align-top">
-                          <Input aria-label={`Column ${i + 1} type`} aria-invalid={bad("type")} className="min-w-32 font-mono text-xs" list="types" value={c.type} onChange={(e) => set(updateColumn(draft, i, { type: e.target.value }))} />
-                        </td>
-                        <td className="px-2 py-1.5 text-center align-middle">
-                          <Checkbox aria-label={`Column ${i + 1} required`} checked={c.required} onChange={(e) => set(updateColumn(draft, i, { required: e.target.checked }))} />
-                        </td>
-                        <td className="px-2 py-1.5 text-center align-middle">
-                          <Checkbox aria-label={`Column ${i + 1} in key`} checked={draft.key.includes(c.name)} onChange={() => set(toggleKey(draft, c.name))} />
-                        </td>
-                        <td className="px-3 py-1.5 align-top">
-                          <SensitivitySelect index={i} value={c.classification ?? null} scheme={scheme} onChange={(v) => set(updateColumn(draft, i, { classification: v }))} />
-                        </td>
-                        <td className="px-3 py-1.5 align-top">
-                          <Input aria-label={`Column ${i + 1} pattern`} aria-invalid={bad("pattern")} className="min-w-28 font-mono text-xs" value={c.pattern ?? ""} onChange={(e) => set(updateColumn(draft, i, { pattern: blankToNull(e.target.value) }))} />
-                        </td>
-                        <td className="px-3 py-1.5 align-top">
-                          <Input aria-label={`Column ${i + 1} description`} className="min-w-44" value={c.description ?? ""} onChange={(e) => set(updateColumn(draft, i, { description: blankToNull(e.target.value) }))} />
-                        </td>
-                        <td className="px-2 py-1.5 align-top">
-                          <Button variant="ghost" size="icon" title="Remove column" aria-label={`Remove column ${i + 1}`} onClick={() => set(removeColumn(draft, i))}>
-                            <Trash2 className="text-muted-foreground" />
-                          </Button>
-                        </td>
+            <LongList
+              items={draft.columns}
+              text={(c) => `${c.name} ${c.source}`}
+              what="columns"
+              always={(i) => errorsAt(errors, ["columns", i]).length > 0 || isNewColumn(draft.columns[i].source)}
+            >
+              {(rows) => (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-sm">
+                    <thead className="bg-muted/60">
+                      <tr className="border-b text-left text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                        <th className="px-3 py-2">Name</th>
+                        <th className="px-3 py-2">{isJson ? "Path in the record" : "Source header"}</th>
+                        {isJson && <th className="px-3 py-2" title="Which value to take when the path holds a list">Take</th>}
+                        <th className="px-3 py-2">Type</th>
+                        <th className="px-2 py-2 text-center" title="Required: blank values fail required_not_null">Req.</th>
+                        <th className="px-2 py-2 text-center">Key</th>
+                        <th className="px-3 py-2" title="Sensitivity decides what the AI may see of this column's values">Sensitivity</th>
+                        <th className="px-3 py-2">Pattern</th>
+                        <th className="px-3 py-2">Description</th>
+                        <th className="px-2 py-2" />
                       </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-              <datalist id="types">
-                {TYPES.map((t) => (
-                  <option key={t} value={t} />
-                ))}
-              </datalist>
-            </div>
+                    </thead>
+                    <tbody>
+                      {rows.map(({ item: c, index: i }) => {
+                        const errs = errorsAt(errors, ["columns", i]);
+                        const bad = (f: string) => errorsAt(errors, ["columns", i, f]).length > 0;
+                        const isNew = isNewColumn(c.source);
+                        return (
+                          <tr key={i} className={cn("border-b last:border-0", isNew && "bg-success-soft/60", errs.length > 0 && "bg-danger-soft/40")}>
+                            <td className="px-3 py-1.5 align-top">
+                              <Input aria-label={`Column ${i + 1} name`} aria-invalid={bad("name")} className="min-w-44 font-mono text-xs" value={c.name} onChange={(e) => set(updateColumn(draft, i, { name: e.target.value }))} />
+                              {errs.map((er) => (
+                                <div key={er.msg} className="mt-1 max-w-56 text-xs text-danger">{er.msg}</div>
+                              ))}
+                            </td>
+                            <td className="px-3 py-1.5 align-top">
+                              <Input aria-label={`Column ${i + 1} source header`} className="min-w-44" value={c.source} onChange={(e) => set(updateColumn(draft, i, { source: e.target.value }))} />
+                            </td>
+                            {isJson && (
+                              <td className="px-3 py-1.5 align-top">
+                                <PickSelect column={c} label={`Column ${i + 1} take`} winners={!!draft.source.values} onChange={(pick) => set(updateColumn(draft, i, { pick }))} />
+                              </td>
+                            )}
+                            <td className="px-3 py-1.5 align-top">
+                              <Input aria-label={`Column ${i + 1} type`} aria-invalid={bad("type")} className="min-w-32 font-mono text-xs" list="types" value={c.type} onChange={(e) => set(updateColumn(draft, i, { type: e.target.value }))} />
+                            </td>
+                            <td className="px-2 py-1.5 text-center align-middle">
+                              <Checkbox aria-label={`Column ${i + 1} required`} checked={c.required} onChange={(e) => set(updateColumn(draft, i, { required: e.target.checked }))} />
+                            </td>
+                            <td className="px-2 py-1.5 text-center align-middle">
+                              <Checkbox aria-label={`Column ${i + 1} in key`} checked={draft.key.includes(c.name)} onChange={() => set(toggleKey(draft, c.name))} />
+                            </td>
+                            <td className="px-3 py-1.5 align-top">
+                              <SensitivitySelect index={i} value={c.classification ?? null} scheme={scheme} onChange={(v) => set(updateColumn(draft, i, { classification: v }))} />
+                            </td>
+                            <td className="px-3 py-1.5 align-top">
+                              <Input aria-label={`Column ${i + 1} pattern`} aria-invalid={bad("pattern")} className="min-w-28 font-mono text-xs" value={c.pattern ?? ""} onChange={(e) => set(updateColumn(draft, i, { pattern: blankToNull(e.target.value) }))} />
+                            </td>
+                            <td className="px-3 py-1.5 align-top">
+                              <Input aria-label={`Column ${i + 1} description`} className="min-w-44" value={c.description ?? ""} onChange={(e) => set(updateColumn(draft, i, { description: blankToNull(e.target.value) }))} />
+                            </td>
+                            <td className="px-2 py-1.5 align-top">
+                              <Button variant="ghost" size="icon" title="Remove column" aria-label={`Remove column ${i + 1}`} onClick={() => set(removeColumn(draft, i))}>
+                                <Trash2 className="text-muted-foreground" />
+                              </Button>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                  <datalist id="types">
+                    {TYPES.map((t) => (
+                      <option key={t} value={t} />
+                    ))}
+                  </datalist>
+                </div>
+              )}
+            </LongList>
           </Card>
 
           {isJson && <ChildTablesCard

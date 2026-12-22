@@ -880,7 +880,9 @@ export interface JsonProfile extends Profile {
   keep: JsonMatch | null;
   deleted_when: JsonMatch | null;
   updated_column: string | null;
-  child_tables: { name: string; path: string; key: string[]; columns: ColumnProfile[]; items: number; records: number; most_items: number }[];
+  child_tables: { name: string; path: string; key: string[]; columns: ColumnProfile[]; items: number; records: number; most_items: number; more_columns: number; nested_lists: string[] }[];
+  more_columns: number;
+  max_columns: number;
 }
 
 /** A JSON file can be far bigger than a sample needs to be: its first part shows the columns (D178). */

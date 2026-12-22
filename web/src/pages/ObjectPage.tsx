@@ -34,6 +34,7 @@ import { RenameObject } from "@/components/RenameObject";
 import { LiveRunLog, SavedRunLog } from "@/components/RunLog";
 import { Callout, EmptyState, ErrorState, Meta, Mono, PageHeader, PageSkeleton } from "@/components/page";
 import { RunStatusBadge } from "@/components/status";
+import { LongList } from "@/components/LongList";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -478,6 +479,8 @@ function Count({ children, tone }: { children: React.ReactNode; tone?: "good" | 
 }
 
 /** The first few names in quotes; a wide JSON file can bring dozens of new ones. */
+const MANY = 12; // names shown for one flag; the editor lists them all
+
 export function quotedNames(names: string[], most = 6): string {
   const shown = names.length > most + 1 ? names.slice(0, most) : names;
   const more = names.length - shown.length;
@@ -581,41 +584,45 @@ function SpecTab({ spec, yaml, versions }: { spec: ObjectSpec; yaml: string; ver
               <CardDescription>{spec.columns.length} columns · key of {spec.key.length}</CardDescription>
             </div>
           </CardHeader>
-          <Table>
-            <TableHeader>
-              <TableRow className="hover:bg-transparent">
-                <TableHead>Name</TableHead>
-                <TableHead>{spec.source.connector === "file_json" ? "Path in the record" : "Source header"}</TableHead>
-                <TableHead>Type</TableHead>
-                <TableHead>Required</TableHead>
-                <TableHead>Key</TableHead>
-                <TableHead>Pattern</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {spec.columns.map((c) => {
-                const k = spec.key.indexOf(c.name);
-                return (
-                  <TableRow key={c.name}>
-                    <TableCell className="py-2 font-mono text-[13px]">{c.name}</TableCell>
-                    <TableCell className="py-2 text-muted-foreground">{c.source}</TableCell>
-                    <TableCell className="py-2">
-                      <Badge tone="outline" className="font-mono">{c.type}</Badge>
-                    </TableCell>
-                    <TableCell className="py-2">{c.required ? <Badge tone="info">Required</Badge> : null}</TableCell>
-                    <TableCell className="py-2">
-                      {k >= 0 ? (
-                        <Badge tone="muted">
-                          <KeyRound /> {k + 1}
-                        </Badge>
-                      ) : null}
-                    </TableCell>
-                    <TableCell className="py-2 font-mono text-xs text-muted-foreground">{c.pattern}</TableCell>
+          <LongList items={spec.columns} text={(c) => `${c.name} ${c.source}`} what="columns">
+            {(rows) => (
+              <Table>
+                <TableHeader>
+                  <TableRow className="hover:bg-transparent">
+                    <TableHead>Name</TableHead>
+                    <TableHead>{spec.source.connector === "file_json" ? "Path in the record" : "Source header"}</TableHead>
+                    <TableHead>Type</TableHead>
+                    <TableHead>Required</TableHead>
+                    <TableHead>Key</TableHead>
+                    <TableHead>Pattern</TableHead>
                   </TableRow>
-                );
-              })}
-            </TableBody>
-          </Table>
+                </TableHeader>
+                <TableBody>
+                  {rows.map(({ item: c }) => {
+                    const k = spec.key.indexOf(c.name);
+                    return (
+                      <TableRow key={c.name}>
+                        <TableCell className="py-2 font-mono text-[13px]">{c.name}</TableCell>
+                        <TableCell className="py-2 text-muted-foreground">{c.source}</TableCell>
+                        <TableCell className="py-2">
+                          <Badge tone="outline" className="font-mono">{c.type}</Badge>
+                        </TableCell>
+                        <TableCell className="py-2">{c.required ? <Badge tone="info">Required</Badge> : null}</TableCell>
+                        <TableCell className="py-2">
+                          {k >= 0 ? (
+                            <Badge tone="muted">
+                              <KeyRound /> {k + 1}
+                            </Badge>
+                          ) : null}
+                        </TableCell>
+                        <TableCell className="py-2 font-mono text-xs text-muted-foreground">{c.pattern}</TableCell>
+                      </TableRow>
+                    );
+                  })}
+                </TableBody>
+              </Table>
+            )}
+          </LongList>
         </Card>
         {(spec.child_tables ?? []).map((t) => (
           <Card key={t.name}>
@@ -629,26 +636,30 @@ function SpecTab({ spec, yaml, versions }: { spec: ObjectSpec; yaml: string; ver
                 </CardDescription>
               </div>
             </CardHeader>
-            <Table>
-              <TableBody>
-                {t.columns.map((c) => (
-                  <TableRow key={c.name}>
-                    <TableCell className="py-2 font-mono text-[13px]">{c.name}</TableCell>
-                    <TableCell className="py-2 text-muted-foreground">{c.source === "@index" ? "Place in the list" : c.source}</TableCell>
-                    <TableCell className="py-2">
-                      <Badge tone="outline" className="font-mono">{c.type}</Badge>
-                    </TableCell>
-                    <TableCell className="py-2">
-                      {t.key.includes(c.name) && (
-                        <Badge tone="muted">
-                          <KeyRound /> Key
-                        </Badge>
-                      )}
-                    </TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
+            <LongList items={t.columns} text={(c) => `${c.name} ${c.source}`} what={`columns of ${t.name}`}>
+              {(rows) => (
+                <Table>
+                  <TableBody>
+                    {rows.map(({ item: c }) => (
+                      <TableRow key={c.name}>
+                        <TableCell className="py-2 font-mono text-[13px]">{c.name}</TableCell>
+                        <TableCell className="py-2 text-muted-foreground">{c.source === "@index" ? "Place in the list" : c.source}</TableCell>
+                        <TableCell className="py-2">
+                          <Badge tone="outline" className="font-mono">{c.type}</Badge>
+                        </TableCell>
+                        <TableCell className="py-2">
+                          {t.key.includes(c.name) && (
+                            <Badge tone="muted">
+                              <KeyRound /> Key
+                            </Badge>
+                          )}
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              )}
+            </LongList>
           </Card>
         ))}
         <div className="grid gap-6 md:grid-cols-2">
@@ -901,7 +912,8 @@ function AlertsTab({ events, domain, object }: { events: SchemaEvent[]; domain: 
                 {e.actions_note && <div className="mt-1 max-w-xs font-sans text-muted-foreground">{e.actions_note}</div>}
               </TableCell>
               <TableCell>
-                {e.added.length ? e.added.map((a) => <Badge key={a} tone="good" className="mr-1">+ {a}</Badge>) : "—"}
+                {e.added.length ? e.added.slice(0, MANY).map((a) => <Badge key={a} tone="good" className="mr-1">+ {a}</Badge>) : "—"}
+                {e.added.length > MANY && <span className="text-xs text-muted-foreground">and {e.added.length - MANY} more</span>}
               </TableCell>
               <TableCell>
                 {e.missing.length ? e.missing.map((a) => <Badge key={a} tone="bad" className="mr-1">− {a}</Badge>) : "—"}

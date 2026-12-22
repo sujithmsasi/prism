@@ -2,6 +2,7 @@ import { useRef, useState } from "react";
 import { Braces, KeyRound, ListTree, ScanSearch, Sparkles, Upload, Wand2 } from "lucide-react";
 import { api, isJsonName, JSON_SAMPLE_BYTES, type ColumnProfile, type JsonProfile, type LoadedBefore } from "@/api";
 import { ActionBar } from "@/components/ActionBar";
+import { LongList } from "@/components/LongList";
 import { methodsLabel } from "@/components/health";
 import { Callout, ErrorState, Mono, PageHeader, PageSkeleton, StatCard } from "@/components/page";
 import { Badge } from "@/components/ui/badge";
@@ -22,6 +23,14 @@ const LAYOUT: Record<string, string> = {
   wrapped: "A list inside one object",
   concatenated: "Records one after another",
 };
+
+/** What a table of a list holds, and which lists inside its items are left out. */
+function childNote(t: JsonProfile["child_tables"][number]): string {
+  const left = t.nested_lists.length
+    ? ` The items have their own lists, which are left out: ${t.nested_lists.join(", ")}. To keep one, add a column with its path in the editor.`
+    : "";
+  return `One row for each item of ${t.path}. A record has up to ${t.most_items} of them.${left}`;
+}
 
 /** Onboard a JSON object from a sample (D178). For a very large file only its first part is sent. */
 export function JsonOnboarding({ domain, system: initialSystem = null }: { domain: string; system?: string | null }) {
@@ -104,6 +113,8 @@ export function JsonOnboarding({ domain, system: initialSystem = null }: { domai
     }
   };
 
+  const tooMany = profile ? [profile, ...profile.child_tables].reduce((n, t) => n + t.more_columns, 0) : 0;
+  const allColumns = profile ? [profile, ...profile.child_tables].reduce((n, t) => n + t.columns.length, 0) : 0;
   const nameOk = SNAKE.test(objectName);
   const taken = dom.data.objects.some((o) => o.object === objectName);
 
@@ -200,7 +211,7 @@ export function JsonOnboarding({ domain, system: initialSystem = null }: { domai
           <LoadedBeforeNote hits={loadedBefore} />
           <div className="grid grid-cols-2 gap-4 xl:grid-cols-4">
             <StatCard label="Records read" value={profile.rows.toLocaleString()} hint={LAYOUT[profile.layout] ?? profile.layout} icon={<ScanSearch />} />
-            <StatCard label="Columns" value={profile.columns.length} icon={<Braces />} />
+            <StatCard label="Columns" value={allColumns.toLocaleString()} hint={`${profile.columns.length.toLocaleString()} in the record's own table`} icon={<Braces />} />
             <StatCard label="Lists that become tables" value={profile.child_tables.length} hint={profile.child_tables.map((t) => t.name).join(", ")} icon={<ListTree />} />
             <StatCard label="Key" value={profile.candidate_key.length} hint={profile.candidate_key.join(", ")} icon={<KeyRound />} />
           </div>
@@ -254,12 +265,19 @@ export function JsonOnboarding({ domain, system: initialSystem = null }: { domai
             </CardContent>
           </Card>
 
-          <ProfileTable title="Columns of the record" note="Each value becomes a column. PRISM guessed the types from the sample." columns={profile.columns} keys={profile.candidate_key} />
+          {tooMany > 0 && (
+            <Callout tone="warn" title={`${tooMany.toLocaleString()} more columns are not in the draft`}>
+              A table can have up to {profile.max_columns.toLocaleString()} columns. So many often means that the field names are ids or dates. Check
+              where the records are.
+            </Callout>
+          )}
+          <ProfileTable title="Columns of the record" what="columns" note="Each value becomes a column. PRISM guessed the types from the sample." columns={profile.columns} keys={profile.candidate_key} />
           {profile.child_tables.map((t) => (
             <ProfileTable
               key={t.path}
               title={<>Table <Mono>{objectName || "object"}_{t.name}</Mono></>}
-              note={`One row for each item of ${t.path}. A record has up to ${t.most_items} of them.`}
+              what={`columns of ${t.name}`}
+              note={childNote(t)}
               columns={t.columns}
               keys={t.columns.filter((c) => t.key.includes(c.name)).map((c) => c.header)}
             />
@@ -306,7 +324,7 @@ export function JsonOnboarding({ domain, system: initialSystem = null }: { domai
   );
 }
 
-function ProfileTable({ title, note, columns, keys }: { title: React.ReactNode; note: string; columns: ColumnProfile[]; keys: string[] }) {
+function ProfileTable({ title, what, note, columns, keys }: { title: React.ReactNode; what: string; note: string; columns: ColumnProfile[]; keys: string[] }) {
   return (
     <Card>
       <CardHeader>
@@ -315,39 +333,43 @@ function ProfileTable({ title, note, columns, keys }: { title: React.ReactNode; 
           <CardDescription>{note}</CardDescription>
         </div>
       </CardHeader>
-      <Table>
-        <TableHeader>
-          <TableRow className="hover:bg-transparent">
-            <TableHead>Path in the record</TableHead>
-            <TableHead>Column name</TableHead>
-            <TableHead>Type</TableHead>
-            <TableHead className="text-right">Blanks</TableHead>
-            <TableHead>Examples</TableHead>
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {columns.map((c) => (
-            <TableRow key={c.header}>
-              <TableCell className="py-2 font-mono text-xs">{c.header === "@index" ? "Place in the list" : c.header}</TableCell>
-              <TableCell className="py-2 font-mono text-xs">
-                {c.name}{" "}
-                {keys.includes(c.header) && (
-                  <Badge tone="good" className="ml-1">
-                    <KeyRound /> Key
-                  </Badge>
-                )}
-              </TableCell>
-              <TableCell className="py-2">
-                <Badge tone="outline" className="font-mono">{c.type}</Badge>
-              </TableCell>
-              <TableCell className="py-2 text-right tabular-nums">
-                {c.nulls === 0 ? <span className="text-muted-foreground">0</span> : `${c.nulls} (${Math.round(c.null_rate * 100)}%)`}
-              </TableCell>
-              <TableCell className="max-w-72 truncate py-2 font-mono text-xs text-muted-foreground">{c.examples.join(" · ")}</TableCell>
-            </TableRow>
-          ))}
-        </TableBody>
-      </Table>
+      <LongList items={columns} text={(c) => `${c.name} ${c.header}`} what={what}>
+        {(rows) => (
+          <Table>
+            <TableHeader>
+              <TableRow className="hover:bg-transparent">
+                <TableHead>Path in the record</TableHead>
+                <TableHead>Column name</TableHead>
+                <TableHead>Type</TableHead>
+                <TableHead className="text-right">Blanks</TableHead>
+                <TableHead>Examples</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {rows.map(({ item: c }) => (
+                <TableRow key={c.header}>
+                  <TableCell className="py-2 font-mono text-xs">{c.header === "@index" ? "Place in the list" : c.header}</TableCell>
+                  <TableCell className="py-2 font-mono text-xs">
+                    {c.name}{" "}
+                    {keys.includes(c.header) && (
+                      <Badge tone="good" className="ml-1">
+                        <KeyRound /> Key
+                      </Badge>
+                    )}
+                  </TableCell>
+                  <TableCell className="py-2">
+                    <Badge tone="outline" className="font-mono">{c.type}</Badge>
+                  </TableCell>
+                  <TableCell className="py-2 text-right tabular-nums">
+                    {c.nulls === 0 ? <span className="text-muted-foreground">0</span> : `${c.nulls} (${Math.round(c.null_rate * 100)}%)`}
+                  </TableCell>
+                  <TableCell className="max-w-72 truncate py-2 font-mono text-xs text-muted-foreground">{c.examples.join(" · ")}</TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        )}
+      </LongList>
     </Card>
   );
 }

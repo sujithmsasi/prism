@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { api, JSON_SAMPLE_BYTES, type ObjectSpec, type Run } from "../api";
+import { LongList } from "@/components/LongList";
 import { ChildTablesCard, JsonSourceFields } from "../editor/ChildTables";
 import { JsonOnboarding } from "./JsonOnboarding";
 import { quotedNames, RunResults } from "./ObjectPage";
@@ -21,7 +22,8 @@ const PROFILE = {
   kinds: { path: "$.type", kinds: [{ value: "person", records: 294 }, { value: "company", records: 6 }] },
   keep: { path: "$.type", equals: "person" }, deleted_when: null, updated_column: null,
   columns: [column("$.uri", "uri"), column("$.name", "name")], candidate_key: ["$.uri"],
-  child_tables: [{ name: "phone", path: "$.phones", key: ["phone_uri"], columns: [column("$.uri", "phone_uri")], items: 5, records: 3, most_items: 2 }],
+  child_tables: [{ name: "phone", path: "$.phones", key: ["phone_uri"], columns: [column("$.uri", "phone_uri")], items: 5, records: 3, most_items: 2, more_columns: 0, nested_lists: ["$.uses"] }],
+  more_columns: 0, max_columns: 2000,
 };
 
 function mockApi(calls: { url: string; body: unknown }[]) {
@@ -47,6 +49,7 @@ describe("JSON onboarding", () => {
     wrap(<JsonOnboarding domain="fin" />);
     fireEvent.click(await screen.findByText("Use the synthetic customer sample"));
     expect(await screen.findByText("hub_customers_phone")).toBeTruthy();
+    expect(screen.getByText(/lists, which are left out: \$\.uses\./)).toBeTruthy();
     fireEvent.change(screen.getByLabelText("Kind of record to load"), { target: { value: "company" } });
     await waitFor(() => expect(calls.some((c) => c.url.endsWith("/profile?kind=company"))).toBe(true));
     await waitFor(() => expect(screen.getByText("Draft and open the editor").closest("button")?.disabled).toBe(false));
@@ -121,5 +124,46 @@ describe("Run of a JSON file", () => {
   it("names only the first few of many new attributes", () => {
     expect(quotedNames(["a", "b"])).toBe('"a", "b"');
     expect(quotedNames(Array.from({ length: 52 }, (_, i) => `c${i}`), 2)).toBe('"c0", "c1" and 50 more');
+  });
+});
+
+describe("a long list of columns", () => {
+  const names = (n: number) => Array.from({ length: n }, (_, i) => `column_${i + 1}`);
+  const list = (items: string[], always?: (i: number) => boolean) => (
+    <LongList items={items} text={(x) => x} what="columns" always={always}>
+      {(rows) => <ul>{rows.map(({ item, index }) => <li key={index}>{`${index}:${item}`}</li>)}</ul>}
+    </LongList>
+  );
+  const shown = () => screen.getAllByRole("listitem").map((li) => li.textContent);
+
+  it("shows 50 at a time, and a row with a problem in any case", () => {
+    render(list(names(1000), (i) => i === 900));
+    expect(shown()).toHaveLength(51);
+    expect(shown().at(-1)).toBe("900:column_901");
+    fireEvent.click(screen.getByText("Show 50 more"));
+    expect(shown()).toHaveLength(101);
+    fireEvent.click(screen.getByText("Show all"));
+    expect(shown()).toHaveLength(1000);
+  });
+
+  it("finds a column, and keeps its row while its name is changed", () => {
+    const { rerender } = render(list(names(1000)));
+    fireEvent.change(screen.getByLabelText("Find in columns"), { target: { value: "COLUMN_77" } });
+    expect(shown()).toHaveLength(11);
+    expect(screen.getByRole("status").textContent).toBe("11 found. Showing 11 of 1,000 columns");
+    rerender(list(names(1000).map((n) => (n === "column_77" ? "score" : n))));
+    expect(shown()[0]).toBe("76:score");
+  });
+
+  it("shows a column added on the page", () => {
+    const { rerender } = render(list(names(1000)));
+    rerender(list([...names(1000), "new_column"]));
+    expect(shown().at(-1)).toBe("1000:new_column");
+  });
+
+  it("has no find box for a short list", () => {
+    render(list(names(50)));
+    expect(shown()).toHaveLength(50);
+    expect(screen.queryByLabelText("Find in columns")).toBeNull();
   });
 });
