@@ -13,7 +13,7 @@ afterEach(() => {
 
 const BASE: AssetLockView = {
   enforced: true, published: true, lock: null, can_edit: false, why: "It is published, so it is read-only.", history: [],
-  can_open: false, open_self: null, can_hand_over: false, can_release: false, builders: ["Data engineer", "Second engineer"],
+  can_open: false, open_self: null, can_correct: false, can_hand_over: false, can_release: false, builders: ["Data engineer", "Second engineer"],
   lead: "Data engineering technical lead",
 };
 
@@ -122,6 +122,19 @@ describe("AssetLock", () => {
     await waitFor(() => {
       const post = fetchMock.mock.calls.find(([, i]) => i?.method === "POST");
       expect(JSON.parse(String(post?.[1]?.body))).toEqual({ engineer: "Data engineering lead", reason: "Set the speed.", no_engineer: "Both are on leave." });
+    });
+  });
+
+  it("the person who published it corrects it with a reason", async () => {
+    const fetchMock = mock({ ...BASE, can_correct: true });
+    wrap("object");
+    fireEvent.click(await screen.findByRole("button", { name: "Correct it" }));
+    fireEvent.change(screen.getByLabelText("What must be corrected?"), { target: { value: "Wrong column name." } });
+    fireEvent.click(screen.getAllByRole("button", { name: /Correct it/ }).at(-1)!);
+    await waitFor(() => {
+      const post = fetchMock.mock.calls.find(([, i]) => i?.method === "POST");
+      expect(String(post?.[0])).toContain("/locks/object/card_daily/correct");
+      expect(JSON.parse(String(post?.[1]?.body))).toEqual({ reason: "Wrong column name." });
     });
   });
 

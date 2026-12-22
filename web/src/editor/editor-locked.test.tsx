@@ -4,7 +4,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { api } from "../api";
+import { api, type Draft } from "../api";
 import { queryClient } from "../queries";
 import { href } from "../router";
 import { locksApi, type AssetLockView } from "../components/AssetLock";
@@ -13,7 +13,7 @@ import { SpecEditor } from "./SpecEditor";
 const READ_ONLY: AssetLockView = {
   enforced: true, published: true, lock: null, can_edit: false, history: [],
   why: "It is published, so it is read-only. As the data engineering technical lead, you can open it for an engineer.",
-  can_open: true, open_self: "Data engineering lead", can_hand_over: false, can_release: false, builders: ["Data engineer", "Second engineer"],
+  can_open: true, open_self: "Data engineering lead", can_correct: false, can_hand_over: false, can_release: false, builders: ["Data engineer", "Second engineer"],
   lead: "Data engineering technical lead",
 };
 const OPENED: AssetLockView = {
@@ -27,9 +27,11 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function openEditor(event: string | null = null) {
+function openEditor(event: string | null = null, draft?: Partial<Draft>) {
   vi.spyOn(api, "object").mockResolvedValue({ spec: null, yaml: "" } as never);
-  vi.spyOn(api, "startDraft").mockRejectedValue(new Error("409: Ingestion object o is published, so it is read-only."));
+  const start = vi.spyOn(api, "startDraft");
+  if (draft) start.mockResolvedValue(draft as Draft);
+  else start.mockRejectedValue(new Error("409: Ingestion object o is published, so it is read-only."));
   render(
     <QueryClientProvider client={queryClient}>
       <SpecEditor domain="d" object="o" event={event} />
@@ -69,6 +71,12 @@ describe("SpecEditor on an object the person may not change now", () => {
     openEditor("b1");
     expect(await screen.findByText("Published, so it is read-only.")).toBeTruthy();
     expect(screen.queryByText("No draft for this schema change")).toBeNull();
+  });
+
+  it("shows the lock when a draft is open but nobody holds the object", async () => {
+    vi.spyOn(locksApi, "get").mockResolvedValue(READ_ONLY); // the engineer released the lock and left the draft
+    openEditor(null, { id: "a1", status: "draft", source_event: null });
+    expect(await screen.findByText("Published, so it is read-only.")).toBeTruthy();
   });
 
   it("still shows the error when no lock is the reason", async () => {

@@ -1,6 +1,7 @@
 """Asset locks: a published asset changes only through a request (or a lead's opening); a new asset is locked to its
 creator; the lock holder alone changes it; hand-over and admin release (D171)."""
 
+import json
 from contextlib import contextmanager
 
 import pytest
@@ -165,6 +166,78 @@ def test_the_lead_opens_it_for_themselves_only_when_no_engineer_is_available(set
         catalog.start_draft(settings, D, OBJ)
 
 
+def _change(settings, text):
+    draft = catalog.start_draft(settings, D, OBJ)
+    catalog.save_draft(settings, draft["id"], {**draft["spec"], "description": text})
+    catalog.approve_draft(settings, draft["id"])
+    return catalog.publish_draft(settings, draft["id"])
+
+
+def _sent(settings, name, **entry):
+    """A pull request PRISM opened in the domain repository, as Publish to domain repo records it."""
+    path = settings.warehouse / "_prism" / "domain_publish" / D / f"{name}.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"publishes": [{"version": 2, "number": 7, **entry}]}), encoding="utf-8")
+
+
+def test_a_published_change_can_be_corrected_until_it_is_sent(settings):
+    access.set_source(settings, "mock")
+    _sent(settings, OBJ, opened_at="2026-01-01T00:00:00+00:00")  # an older version was sent; that does not count
+    asset_locks.open_for_change(settings, "object", D, OBJ, ENG, "New column from the bank.", LEAD)
+    with as_user(ENG):
+        _change(settings, "First try.")
+        with pytest.raises(asset_locks.LockError, match="you can open it again to correct it"):
+            catalog.start_draft(settings, D, OBJ)
+    assert asset_locks.page(settings, "object", D, OBJ, ENG)["can_correct"]
+    assert not asset_locks.page(settings, "object", D, OBJ, ENG2)["can_correct"]
+    with pytest.raises(asset_locks.LockError, match="Only the person who made the last change"):
+        asset_locks.correct(settings, "object", D, OBJ, "Wrong column name.", ENG2)
+    with pytest.raises(asset_locks.LockError, match="Say what must be corrected"):
+        asset_locks.correct(settings, "object", D, OBJ, "", ENG)
+    view = asset_locks.correct(settings, "object", D, OBJ, "Wrong column name.", ENG)
+    assert view["can_edit"] and view["lock"]["reason"] == "correction" and not view["can_correct"]
+    assert "correcting it" in asset_locks.page(settings, "object", D, OBJ, ENG2)["why"]
+    with as_user(ENG):
+        assert _change(settings, "Second try.")["published_version"] == 3
+    assert asset_locks.page(settings, "object", D, OBJ, ENG)["can_correct"]  # and again, while it is not sent
+    _sent(settings, OBJ, opened_at="2099-01-01T00:00:00+00:00")
+    assert not asset_locks.page(settings, "object", D, OBJ, ENG)["can_correct"]
+    with pytest.raises(asset_locks.LockError, match="already sent to the domain repository"):
+        asset_locks.correct(settings, "object", D, OBJ, "Wrong column name.", ENG)
+
+
+def test_a_change_sent_with_its_run_group_is_sent(settings):
+    access.set_source(settings, "mock")
+    asset_locks.open_for_change(settings, "object", D, OBJ, ENG, "New column from the bank.", LEAD)
+    with as_user(ENG):
+        _change(settings, "First try.")
+    _sent(settings, "_run_groups/other", opened_at="2099-01-01T00:00:00+00:00", members=["something_else"])
+    assert asset_locks.page(settings, "object", D, OBJ, ENG)["can_correct"]
+    _sent(settings, "_run_groups/daily", opened_at="2099-01-01T00:00:00+00:00", members=[OBJ])
+    assert not asset_locks.page(settings, "object", D, OBJ, ENG)["can_correct"]
+
+
+def test_only_a_published_change_can_be_corrected(settings):
+    access.set_source(settings, "mock")
+    assert not asset_locks.page(settings, "object", D, OBJ, ENG)["can_correct"]  # nobody changed it here
+    asset_locks.open_for_change(settings, "object", D, OBJ, ENG, "New column from the bank.", LEAD)
+    asset_locks.hand_over(settings, "object", D, OBJ, ENG2, ENG)
+    with as_user(ENG2):
+        _change(settings, "First try.")
+    assert asset_locks.page(settings, "object", D, OBJ, ENG2)["can_correct"]  # the last person who held it
+    assert not asset_locks.page(settings, "object", D, OBJ, ENG)["can_correct"]
+    asset_locks.open_for_change(settings, "object", D, OBJ, ENG, "Another change.", LEAD)
+    with as_user(ENG):
+        catalog.discard_draft(settings, catalog.start_draft(settings, D, OBJ)["id"])
+    assert not asset_locks.page(settings, "object", D, OBJ, ENG)["can_correct"]
+    with as_user(ENG):
+        modelling.save_model(settings, D, _copy(settings))
+        modelling.publish_model(settings, D, "card_copy")
+    assert not asset_locks.page(settings, "model", D, "card_copy", ENG)["can_correct"]  # a model needs a request
+    with pytest.raises(asset_locks.LockError, match="changes only through a request"):
+        asset_locks.correct(settings, "model", D, "card_copy", "Wrong column name.", ENG)
+
+
 def test_hand_over_and_the_admin_release(settings):
     access.set_source(settings, "mock")
     with as_user(ENG):
@@ -209,6 +282,8 @@ def test_the_api_shows_the_lock_and_refuses_with_409(settings, tmp_path):
     alone = client.post(f"/api/domains/{D}/locks/workflow/{FLOW}/open", json={
         "engineer": LEAD, "reason": "Add the refunds model.", "no_engineer": "Both engineers are on leave."})
     assert alone.status_code == 200 and alone.json()["can_edit"]
+    refused = client.post(f"/api/domains/{D}/locks/run_group/adyen/correct", json={"reason": "Wrong name."})
+    assert refused.status_code == 409
     assert client.get(f"/api/domains/{D}/locks/nothing/{OBJ}").status_code == 404
 
 
