@@ -235,8 +235,10 @@ def from_curl(settings: Settings, domain: str, system: str, text: str) -> dict[s
     new, saved = found.connection, False
     same = before is not None and before.origin == new.origin
     if found.hidden:  # the text PRISM showed after the first read: its key is saved already, or lost
-        if not same or before.flow != new.flow:
+        if not same or before.flow == "none":
             raise RestSourceError("the key in this command is hidden. Paste the command again with its real key")
+        if before.flow != new.flow:
+            notes.append(f"PRISM kept the sign-in saved for {system}.")
     elif before is None or (before.is_demo and not same):
         save_connection(settings, domain, system, json.loads(new.to_json()))
         saved = True

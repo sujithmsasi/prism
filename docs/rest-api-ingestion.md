@@ -54,8 +54,8 @@ method has a "REST API connection" tab.
   the page, and asks for page 2 before it trusts it.
 - **Missed runs.** A `date_range` pull starts from the last run when some days had none.
 - **Lists.** The AI never sees the text inside a list. A list column takes the strictest label found inside it.
-- **Checks stay with the sample.** Try it results are kept beside the sample with a fingerprint of the settings and the connection. A
-  change to either needs a new check, or a tick from a person before Approve.
+- **Checks stay with the sample.** Try it results are kept beside the sample with a fingerprint of the settings and the
+  connection. A change to either needs a new check, or a tick from a person before Approve.
 - **Run groups** do not take REST API objects yet, and there is one connection for each source system.
 
 The code is in `prism/connectors/rest_api/`, `prism/core/rest_pull.py`, `rest_curl.py` and `rest_source.py`.

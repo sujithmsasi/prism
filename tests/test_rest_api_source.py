@@ -321,6 +321,15 @@ def test_reading_the_cleaned_command_again_keeps_the_saved_key(api):
         rest_source.from_curl(api, D, SYS, first["clean"])
 
 
+def test_the_demo_command_can_be_read_twice(api):
+    from prism.connectors.rest_api.mock_api import DEMO_CURL
+
+    first = rest_source.from_curl(api, D, SYS, DEMO_CURL)  # the demo connection has another sign-in, which stays
+    again = rest_source.from_curl(api, D, SYS, first["clean"])
+    assert again["source"] == first["source"] and not again["connection_saved"]
+    assert "kept the sign-in" in " ".join(again["notes"])
+
+
 def test_a_new_key_keeps_the_address_and_certificate_file(api):
     base = "https://api.example.com/api/v2"
     rest_source.save_connection(api, D, SYS, {"base_url": base, "ca_bundle": "/certs/ca.pem", "auth": {
