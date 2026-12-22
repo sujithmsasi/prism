@@ -55,7 +55,7 @@ export function RestApiOnboarding({ domain, system: initial = null }: { domain: 
       <PageHeader
         eyebrow={<>Onboard a source object · {domain}{initial ? ` · ${initial}` : ""}</>}
         title="Onboard from a REST API"
-        description="Give PRISM a curl command or a sample answer. PRISM works out the settings, tests them with a few small calls, and writes a draft spec for you to check."
+        description="Give PRISM a curl command or a sample answer. PRISM works out the settings and tests them with a few small calls. Then it writes a draft spec for you to check."
       />
       <Stepper at={1} />
       <ChangeType domain={domain} label="REST API" system={initial} />
