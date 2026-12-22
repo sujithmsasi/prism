@@ -1,22 +1,19 @@
 import { useRef, useState } from "react";
 import { Braces, KeyRound, ListTree, ScanSearch, Sparkles, Upload, Wand2 } from "lucide-react";
-import { api, isJsonName, JSON_SAMPLE_BYTES, type ColumnProfile, type JsonChoices, type JsonProfile, type ListChoice, type LoadedBefore } from "@/api";
+import { api, isJsonName, JSON_SAMPLE_BYTES, type JsonChoices, type JsonProfile, type LoadedBefore } from "@/api";
 import { ActionBar } from "@/components/ActionBar";
-import { MANY_TABLES, useFold } from "@/components/Fold";
-import { LongList } from "@/components/LongList";
+import { MANY_TABLES } from "@/components/Fold";
+import { childNote, ListChoices, ProfileTable } from "@/components/JsonLists";
 import { methodsLabel } from "@/components/health";
 import { Callout, ErrorState, Mono, PageHeader, PageSkeleton, StatCard } from "@/components/page";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input, NativeSelect } from "@/components/ui/input";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { queryClient, useDomain } from "@/queries";
 import { href } from "@/router";
 import { METHOD_NAME_HINT, methodOnlyName } from "@/workspace";
 import { ChangeType, ensureMethod, LoadedBeforeNote, methodOf, Stepper } from "./OnboardWizard";
 
-const PLACES: Record<string, string> = { "@index": "Place in the list", "@parent_index": "Place of the outer item" };
 const SNAKE = /^[a-z][a-z0-9_]*$/;
 const errText = (e: unknown) => (e instanceof Error ? e.message.replace(/^\d+: /, "") : String(e));
 const LAYOUT: Record<string, string> = {
@@ -28,67 +25,6 @@ const LAYOUT: Record<string, string> = {
 
 const firstFew = (names: string[], most = 6) =>
   names.slice(0, most).join(", ") + (names.length > most ? ` and ${names.length - most} more` : "");
-
-/** Where the items of a table are, in words. */
-function childNote(t: JsonProfile["child_tables"][number]): string {
-  const inside = t.path.includes("[]") ? " This list is inside the items of another list." : "";
-  return `One row for each item of ${t.path}. One list has up to ${t.most_items} of them.${inside}`;
-}
-
-const LIST_CHOICES: [ListChoice, string][] = [["table", "Its own table"], ["text", "One column, as text"], ["leave_out", "Leave out"]];
-
-/** One choice for each list in the record. */
-function ListChoices({ profile, choice, busy, onRead }: { profile: JsonProfile; choice: JsonChoices; busy: boolean; onRead: (next: JsonChoices) => void }) {
-  const lists = choice.lists ?? {};
-  const set = (next: JsonChoices["lists"]) => onRead({ ...choice, lists: next });
-  return (
-    <Card>
-      <CardHeader>
-        <div>
-          <CardTitle>What to do with each list</CardTitle>
-          <CardDescription>
-            Make a table when people need to filter, join or count the items. Else keep the list as JSON text in one column. A list left out stays only in the
-            landed file.
-          </CardDescription>
-        </div>
-        <div className="ml-auto flex flex-wrap gap-2">
-          <Button size="sm" variant="outline" disabled={busy} onClick={() => set({ "*": "text" })}>Keep all as text</Button>
-          <Button size="sm" variant="outline" disabled={busy || Object.keys(lists).length === 0} onClick={() => set(undefined)}>Use the suggestions</Button>
-        </div>
-      </CardHeader>
-      <LongList items={profile.lists} text={(l) => l.path} what="lists">
-        {(rows) => (
-          <Table>
-            <TableHeader>
-              <TableRow className="hover:bg-transparent">
-                <TableHead>List</TableHead>
-                <TableHead>What is in it</TableHead>
-                <TableHead className="text-right">Most items</TableHead>
-                <TableHead>Becomes</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {rows.map(({ item: l }) => (
-                <TableRow key={l.path}>
-                  <TableCell className="py-2 font-mono text-xs">{l.path}</TableCell>
-                  <TableCell className="py-2">{l.objects ? "Items with fields" : "Values without field names"}</TableCell>
-                  <TableCell className="py-2 text-right tabular-nums">{l.most_items.toLocaleString()}</TableCell>
-                  <TableCell className="py-2">
-                    <NativeSelect aria-label={`${l.path} becomes`} className="min-w-44" value={l.choice} disabled={busy} onChange={(e) => set({ ...lists, [l.path]: e.target.value as ListChoice })}>
-                      {LIST_CHOICES.map(([value, label]) => (
-                        <option key={value} value={value}>{label}{value === l.suggested ? " (suggested)" : ""}</option>
-                      ))}
-                    </NativeSelect>
-                  </TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-        )}
-      </LongList>
-    </Card>
-  );
-}
 
 /** Onboard a JSON object from a sample (D178). For a very large file only its first part is sent. */
 export function JsonOnboarding({ domain, system: initialSystem = null }: { domain: string; system?: string | null }) {
@@ -323,7 +259,7 @@ export function JsonOnboarding({ domain, system: initialSystem = null }: { domai
             </CardContent>
           </Card>
 
-          {profile.lists.length > 0 && <ListChoices profile={profile} choice={choice} busy={busy !== null} onRead={read} />}
+          {profile.lists.length > 0 && <ListChoices lists={profile.lists} choices={choice.lists} busy={busy !== null} onChange={(lists) => read({ ...choice, lists })} />}
 
           {!profile.deleted_when && (
             <Callout tone="info" title="How does the file show a deleted record?">
@@ -388,57 +324,5 @@ export function JsonOnboarding({ domain, system: initialSystem = null }: { domai
         </>
       )}
     </div>
-  );
-}
-
-function ProfileTable({ title, what, note, columns, keys, closed = false }: { title: React.ReactNode; what: string; note: string; columns: ColumnProfile[]; keys: string[]; closed?: boolean }) {
-  const { open, toggle } = useFold(what.replace("columns of ", ""), columns.length, closed);
-  return (
-    <Card>
-      <CardHeader>
-        <div>
-          <CardTitle>{title}</CardTitle>
-          <CardDescription>{note}</CardDescription>
-        </div>
-        {closed && <div className="ml-auto">{toggle}</div>}
-      </CardHeader>
-      {open && <LongList items={columns} text={(c) => `${c.name} ${c.header}`} what={what}>
-        {(rows) => (
-          <Table>
-            <TableHeader>
-              <TableRow className="hover:bg-transparent">
-                <TableHead>Path in the record</TableHead>
-                <TableHead>Column name</TableHead>
-                <TableHead>Type</TableHead>
-                <TableHead className="text-right">Blanks</TableHead>
-                <TableHead>Examples</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {rows.map(({ item: c }) => (
-                <TableRow key={c.header}>
-                  <TableCell className="py-2 font-mono text-xs">{PLACES[c.header] ?? c.header}</TableCell>
-                  <TableCell className="py-2 font-mono text-xs">
-                    {c.name}{" "}
-                    {keys.includes(c.header) && (
-                      <Badge tone="good" className="ml-1">
-                        <KeyRound /> Key
-                      </Badge>
-                    )}
-                  </TableCell>
-                  <TableCell className="py-2">
-                    <Badge tone="outline" className="font-mono">{c.type}</Badge>
-                  </TableCell>
-                  <TableCell className="py-2 text-right tabular-nums">
-                    {c.nulls === 0 ? <span className="text-muted-foreground">0</span> : `${c.nulls} (${Math.round(c.null_rate * 100)}%)`}
-                  </TableCell>
-                  <TableCell className="max-w-72 truncate py-2 font-mono text-xs text-muted-foreground">{c.examples.join(" · ")}</TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-        )}
-      </LongList>}
-    </Card>
   );
 }

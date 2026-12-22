@@ -17,7 +17,7 @@ from __future__ import annotations
 import gzip
 import json
 import shutil
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -55,6 +55,12 @@ def _number(settings: Settings, name: str, default: int) -> int:
         return default
 
 
+def part_limits(settings: Settings) -> tuple[int, int]:
+    """The most records and the most bytes of JSON text in one part."""
+    return (_number(settings, "part_records", PART_RECORDS),
+            _number(settings, "part_mb", PART_BYTES // 2**20) * 2**20)
+
+
 def _state(settings: Settings, folder: str, engine, spec: ObjectSpec, suffix: str = "") -> Path:
     scope = getattr(engine, "ledger_scope", "").replace("/", "_")
     return settings.warehouse / "_prism" / folder / f"{scope}{spec.table_name}{suffix}"
@@ -78,6 +84,12 @@ def learn(settings: Settings, spec: ObjectSpec, paths: list[str]) -> None:
                         encoding="utf-8")
 
 
+def learned(settings: Settings, engine, spec: ObjectSpec) -> set[str]:
+    """The attributes of the sample an object was drafted from, and of earlier loads of a JSON file."""
+    path = _state(settings, "json_paths", engine, spec, ".json")
+    return set(json.loads(path.read_text(encoding="utf-8"))) if path.exists() else set()
+
+
 def rename(settings: Settings, old: str, new: str) -> None:
     for scope in ("", "spark_"):
         for folder, suffix in (("json_index", ".db"), ("json_paths", ".json")):
@@ -90,18 +102,20 @@ def rename(settings: Settings, old: str, new: str) -> None:
 
 # Records ---------------------------------------------------------------------------------------------------------
 
-class _Records:
+class Records:
     """What the spec says about a record: which ones to keep, which mean a delete, and the record's key."""
 
     def __init__(self, spec: ObjectSpec, plan: TablePlan):
         self.spec = spec
         self.values: Values | None = plan.values
         src = spec.source
-        self._keep = (json_path.parse_path(src.keep.path), src.keep.wanted, src.keep.path) if src.keep else None
-        gone = src.deleted_when
-        self._gone = (json_path.parse_path(gone.path), gone.wanted, gone.path) if gone else None
+        self._keep, self._gone = (self._rule(getattr(src, name, None)) for name in ("keep", "deleted_when"))
         readers = {r.name: r for r in plan.columns}
         self._key = [(spec.column(k), readers[k], readers.get(spec.column(k).time_zone_from or "")) for k in spec.key]
+
+    @staticmethod
+    def _rule(m) -> tuple[tuple[str, ...], set[str], str] | None:
+        return (json_path.parse_path(m.path), m.wanted, m.path) if m else None
 
     def _is(self, record: dict[str, Any], rule) -> bool:
         steps, wanted, path = rule
@@ -149,7 +163,7 @@ class _Attributes:
         src = spec.source
         self.declared = [json_path.parse_path(p) for p in (
             *(c.source for c in spec.columns), *(t.path for t in spec.child_tables if not json_path.split_item_path(t.path)[0]),
-            *(m.path for m in (src.keep, src.deleted_when) if m))]
+            *(m.path for m in (getattr(src, "keep", None), src.deleted_when) if m))]
         # For each list with a table: the paths declared inside its items, also the lists in them that have a table
         self.lists = {t.path: [json_path.parse_path(c.source) for c in t.columns if c.source.startswith("$")]
                       for t in spec.child_tables}
@@ -209,13 +223,18 @@ class _Table:
         return self.plan.spec
 
 
-class _Load:
+class TableLoad:
+    """One run of one object: its records, part by part, into its own table and its child tables. REST API objects
+    use it too, with their own way to read a part (D179)."""
+
+    records_from = "in the file"
+
     def __init__(self, settings: Settings, spec: ObjectSpec, engine, path: Path, file_hash: str, now: datetime,
                  business_date: date, batch_id: str):
         self.settings, self.spec, self.engine, self.path = settings, spec, engine, path
         self.file_hash, self.now, self.business_date, self.batch_id = file_hash, now, business_date, batch_id
         plans = table_plans(spec)
-        self.records = _Records(spec, plans[0])
+        self.records = self._records(plans[0])
         carried = set(spec._carried()) - set(spec.key)
         self.tables = []
         for i, plan in enumerate(plans):
@@ -224,6 +243,9 @@ class _Load:
         self.attributes = _Attributes(_state(settings, "json_paths", engine, spec, ".json"), spec, plans[0].values)
         self.repeated = 0
         self.part_of: Callable[[bytes], int | None] | None = None  # set when parts are opened at the same time
+
+    def _records(self, plan: TablePlan) -> Records:
+        return Records(self.spec, plan)
 
     def _row(self, table: _Table, values: list[str], batch_id: str, op: str) -> dict[str, Any]:
         c = self.settings.col
@@ -237,10 +259,8 @@ class _Load:
         row[c("source_file")] = self.path.name
         return row
 
-    @no_garbage_checks()
-    def _read(self, part: Part, batch_id: str) -> dict[str, datetime]:
-        """Open a part into rows of every table. Returns the keys of its records, each with the time that dates it.
-        When a record is in the part more than once, the last one is kept."""
+    def _by_key(self, part: Part) -> dict[str, dict[str, Any]]:
+        """The records of a part by the hash of their key. When one is in it more than once, the last one is kept."""
         found: dict[str, dict[str, Any]] = {}
         with gzip.open(part.path, "rb") as fh:
             for i, line in enumerate(fh):
@@ -257,6 +277,12 @@ class _Load:
                 if found.pop(key, None) is not None:
                     self.repeated += 1
                 found[key] = record
+        return found
+
+    @no_garbage_checks()
+    def _read(self, part: Part, batch_id: str) -> dict[str, datetime]:
+        """Open a part into rows of every table. Returns the keys of its records, each with the time that dates it."""
+        found = self._by_key(part)
         for table in self.tables:
             table.rows = []
         for key, record in found.items():
@@ -309,8 +335,7 @@ class _Load:
         return n
 
     def close_gone(self, index: RecordIndex) -> int:
-        """A full export: close the records the file no longer has, and their child rows. The records close last, so
-        a run that stops halfway finds them again."""
+        """A full export: close the records the file no longer has."""
         if self.spec.datalake.history != "scd2":
             return 0
         by_short = {_short(k): k for k in self.engine.current_keys(self.spec)}
@@ -318,10 +343,15 @@ class _Load:
         if not gone:
             return 0
         index.forget(gone)
+        return self.close_records(by_short[k] for k in gone)
+
+    def close_records(self, gone: Iterable[str]) -> int:
+        """Close records the source no longer has, by the hash of their key, and their child rows. The records close
+        last, so a run that stops halfway finds them again."""
         by_run = self.spec.datalake.effective_date in ("business_date", "file_name")
         at = self._dated({self.settings.col("etl_business_date"): self.business_date,
                           self.settings.col("source_file"): self.path.name}) if by_run else self.now
-        keys = {by_short[k]: at for k in gone}
+        keys = dict.fromkeys(gone, at)
         for table in self.tables[1:]:
             self.close(table, PARENT_KEY, keys, set())
         return self.close(self.tables[0], "key_hash", keys, set())
@@ -349,12 +379,39 @@ class _Load:
                 extra = f" + {self.repeated:,} repeated" if self.repeated else ""
                 out.checks.append(CheckResult(
                     "changed_records_loaded", "recon", split.changed == loaded + self.repeated,
-                    f"{split.changed:,} new or changed records in the file = {loaded:,} rows loaded{extra}"))
+                    f"{split.changed:,} new or changed records {self.records_from} = {loaded:,} rows loaded{extra}"))
             rows.update(file=split.records, unchanged_records=split.unchanged)
             if split.left_out:
                 rows["left_out_records"] = split.left_out
         out.rows = rows
         return out
+
+    def changes(self, results: list[RunResult]) -> list[dict[str, Any]]:
+        """What changed in each table, for the run's details on the page."""
+        return [{"ref": t.spec.object, "table": t.spec.table_name,
+                 "new": r.rows["datalake_inserted"], "changed": r.rows["datalake_updated"],
+                 "unchanged": r.rows["datalake_skipped"], "closed": r.rows.get("datalake_deleted", 0)}
+                for t, r in zip(self.tables, results)]
+
+    def record(self, results: list[RunResult], details: dict[str, Any], *, reprocess: bool = False) -> dict[str, Any]:
+        """Keep one run for each table that got rows. Returns the run of the object's own table, with the details."""
+        ledger = Ledger(self.settings.warehouse)
+        first: dict[str, Any] = {}
+        for i, (table, result) in enumerate(zip(self.tables, results)):
+            if i and not table.results and not table.closed:
+                continue  # nothing reached this child table: no run to show for it
+            control = _run_control(self.settings)
+            if control is not None:
+                try:
+                    result.run_type, _ = control.run_type(control.object_id(table.spec), self.business_date,
+                                                          reprocess=reprocess)
+                    record_run_control(control, table.spec, result, self.engine)
+                except Exception as exc:  # noqa: BLE001 - the run itself stands; say the record failed
+                    result.message += f" (run control not recorded: {exc})"
+            record = {**result.to_dict(), **(details if i == 0 else {})}
+            ledger.record_run({"object": self.spec.object, "table": table.spec.table_name, **record})
+            first = first or record
+        return first
 
 
 def _merge_checks(results: list[tuple[int, RunResult]], parts: int) -> list[CheckResult]:
@@ -432,7 +489,7 @@ def run_json_file(settings: Settings, spec: ObjectSpec, engine, path: str | Path
     start = mark()
     file_hash = file_sha256(path)
     batch_id = make_batch_id(spec, file_hash, now)
-    load = _Load(settings, spec, engine, path, file_hash, now, business_date, batch_id)
+    load = TableLoad(settings, spec, engine, path, file_hash, now, business_date, batch_id)
     split = SplitResult()
     log(f"{path.name}: {path.stat().st_size / 1e6:,.1f} MB, run on the {getattr(engine, 'name', 'local')} engine, "
         f"business date {business_date}, batch {batch_id}")
@@ -448,29 +505,11 @@ def run_json_file(settings: Settings, spec: ObjectSpec, engine, path: str | Path
         details = {"layout": split.layout, "records": split.records, "changed": split.changed,
                    "unchanged": split.unchanged, "left_out": split.left_out, "parts": len(split.parts),
                    "megabytes": round(split.bytes_read / 1e6, 1), "split_seconds": round(split.seconds, 1),
-                   "first_load": first,
-                   "tables": [{"ref": t.spec.object, "table": t.spec.table_name,
-                               "new": r.rows["datalake_inserted"], "changed": r.rows["datalake_updated"],
-                               "unchanged": r.rows["datalake_skipped"], "closed": r.rows.get("datalake_deleted", 0)}
-                              for t, r in zip(load.tables, results)]}
-        out: list[dict[str, Any]] = []
-        for i, (table, result) in enumerate(zip(load.tables, results)):
-            if previous:
+                   "first_load": first, "tables": load.changes(results)}
+        if previous:
+            for result in results:
                 result.reprocessed_from = previous["batch_id"] if status != SKIPPED else None
-            if i and not table.results and not table.closed:
-                continue  # nothing reached this child table: no run to show for it
-            control = _run_control(settings)
-            if control is not None:
-                try:
-                    result.run_type, _ = control.run_type(control.object_id(table.spec), business_date,
-                                                          reprocess=bool(previous))
-                    record_run_control(control, table.spec, result, engine)
-                except Exception as exc:  # noqa: BLE001 - the run itself stands; say the record failed
-                    result.message += f" (run control not recorded: {exc})"
-            record = {**result.to_dict(), **({"json": details} if i == 0 else {})}
-            ledger.record_run({"object": spec.object, "table": table.spec.table_name, **record})
-            out.append(record)
-        return out[0]
+        return load.record(results, {"json": details}, reprocess=bool(previous))
 
     if previous and not force:
         return finish(SKIPPED, skip_message(spec, previous))
@@ -500,11 +539,10 @@ def run_json_file(settings: Settings, spec: ObjectSpec, engine, path: str | Path
         else:
             json_first_load.clear_unfinished(engine, spec)
             try:
+                part_records, part_bytes = part_limits(settings)
                 split = split_file(path, plan.clear(), key_of=load.records.short_key, records_path=spec.source.records_path,
                                    keep=load.records.kept, index=index, track_seen=full, reload_all=force,
-                                   part_records=_number(settings, "part_records", PART_RECORDS),
-                                   part_bytes=_number(settings, "part_mb", PART_BYTES // 2**20) * 2**20,
-                                   progress=progress)
+                                   part_records=part_records, part_bytes=part_bytes, progress=progress)
             except (JsonFileError, FlattenError) as exc:
                 return finish(FAILED, f"{exc}. Nothing was loaded")
         log(f"Split: {split.records:,} records in {split.seconds:.1f} seconds ({split.layout}): {split.changed:,} new "
@@ -553,7 +591,7 @@ def run_json_file(settings: Settings, spec: ObjectSpec, engine, path: str | Path
             shutil.rmtree(parts_dir, ignore_errors=True)
 
 
-def _flag_new_attributes(ledger: Ledger, load: _Load) -> str:
+def _flag_new_attributes(ledger: Ledger, load: TableLoad) -> str:
     """Report attributes that were never seen before. The load does not stop: the landed file keeps them (D178)."""
     new = load.attributes.new()
     load.attributes.save(load.now.date().isoformat())

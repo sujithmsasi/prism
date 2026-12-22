@@ -19,7 +19,7 @@ export function addColumn(spec: ObjectSpec): ObjectSpec {
   while (spec.columns.some((c) => c.name === `new_column_${n}`)) n++;
   const col: Column = {
     name: `new_column_${n}`,
-    source: spec.source.connector === "file_json" ? `$.new_column_${n}` : `New Column ${n}`,
+    source: ["file_json", "rest_api"].includes(spec.source.connector) ? `$.new_column_${n}` : `New Column ${n}`,
     type: "string",
     required: false,
     pattern: null,

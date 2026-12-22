@@ -379,7 +379,7 @@ def starter(settings: Settings, domain: str, *, object: str | None = None,  # no
         if batch_id:
             batch = batch_id.replace("'", "''")
             where = f"= '{batch}'"
-            if spec.source.connector == "file_json":  # a big file loads in parts, each with its number at the end
+            if spec.has_lists:  # a big file or answer loads in parts, each with its number at the end
                 where = f"LIKE '{batch}%'"
             sql = f"SELECT *\nFROM {table}\nWHERE {settings.col('batch_id')} {where}\n"
         else:

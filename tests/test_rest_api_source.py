@@ -10,7 +10,7 @@ from rest_helpers import D, OBJ, PATH, SOURCE, SYS, add_system, draft, onboard
 from prism.api.app import create_app
 from prism.connectors.rest_api.client import forget_tokens
 from prism.connectors.rest_api.mock_api import API_KEY, demo_api, reset_demo_api
-from prism.core import ai_draft, catalog, job_bundle, llm, rest_curl, rest_pull, rest_source, source_types
+from prism.core import ai_draft, catalog, job_bundle, lifecycle, llm, rest_curl, rest_pull, rest_source, source_types
 from prism.core.repo_link import DomainRepo
 from prism.core.spec import looks_secret
 
@@ -238,12 +238,19 @@ def test_the_ai_never_sees_the_text_of_a_list_and_a_rename_is_followed(api, monk
     monkeypatch.setattr(ai_draft, "draft_with_ai", answer)
     monkeypatch.setattr(llm, "load_llm_settings", lambda s: None)
     r = rest_source.try_it(api, D, SYS, SOURCE)
-    d = rest_source.draft_object(api, D, SYS, OBJ, {**r["source"], **SOURCE}, r["sample_id"], use_ai=True)
+    d = rest_source.draft_object(api, D, SYS, OBJ, {**r["source"], **SOURCE}, r["sample_id"], use_ai=True,
+                                 lists={"$.slots": "text"})
     assert "hidden.person" not in seen["rows"] + seen["profile"] and "a list, kept as JSON text" in seen["rows"]
     assert d["spec"]["source"]["watermark_column"] == "last_changed_ts"
     slots = next(c for c in d["spec"]["columns"] if c["source"] == "$.slots")
     assert slots["classification"] == next(c for c in d["spec"]["columns"] if c["source"] == "$.guest.email"
                                            )["classification"]
+
+    lifecycle.discard_draft(api, d["id"])  # with a table of its own, the AI is not told of the list at all
+    d = rest_source.draft_object(api, D, SYS, OBJ, {**r["source"], **SOURCE}, r["sample_id"], use_ai=True)
+    assert "slots" not in seen["rows"] + seen["profile"]
+    [table] = d["spec"]["child_tables"]
+    assert {c["name"]: bool(c.get("classification")) for c in table["columns"]}["email"]
 
 
 # Its own source type ----------------------------------------------------------------------------------------

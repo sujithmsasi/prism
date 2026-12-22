@@ -52,7 +52,8 @@ Local state, all gitignored: `landing/`, `warehouse/` (Iceberg tables, SQLite ca
    generated flow plus the split load.
    REST API objects (D176, D177): `RestApiOnboarding.tsx` and `RestApiSource.tsx` -> `rest_source` (connection, sample,
    Try it checks, draft; `rest_curl` reads a pasted curl command) -> `connectors/rest_api`. Run now -> `rest_pull`
-   (window, raw pages and part files in landing, deletes, watermark) -> flow 2.
+   (window, raw pages and part files in landing, deletes, watermark) -> flow 2, or `rest_tables` when lists have their
+   own tables (D179: `json_source.TableLoad`, one run for the window).
 4. **CDC files** (D61, D97, D98). Qlik and AWS DMS change files are file objects with an op column and a CDC tool
    on the system method (`system_methods`, `catalog.cdc_tool`); flow 2 applies inserts, updates and deletes.
    **JSON files** (D178). `JsonOnboarding.tsx` -> `json_onboard` (profile and rule draft) -> editor (`ChildTables.tsx`).
@@ -81,7 +82,8 @@ Local state, all gitignored: `landing/`, `warehouse/` (Iceberg tables, SQLite ca
 6. **Publish to domain repo** (D86, D87, D90, D96, D113). Object page -> `domain_publish.preview` and
    `open_pull_request` -> `job_bundle` renders spec, job config pinned to LUMEN (`lumen_pins`), how a Lambda
    staging job starts (`job_start`: orchestrator by default, or file arrival with SNS alerts), CloudFormation,
-   CodePipeline files and the PR check (`domain_repo_files/prism_check.py`) -> `github_client` writes a branch and
+   CodePipeline files and the PR check (`domain_repo_files/prism_check.py`); a JSON object also gets a `json` section
+   and is held back until its LUMEN release can run it (D180) -> `github_client` writes a branch and
    PR. Repo links live on the domain (`repo_link`, `domain_repos`). PRISM never deploys; IRIS gates releases.
 7. **Run groups** (D80, D91, D92). `RunGroupEditor.tsx` -> `run_group_spec`, `run_groups.run_group` runs members
    locally; publish writes one group job config.
@@ -112,7 +114,8 @@ Core (`prism/core/`):
   changed records read again by Id, deletes closed, replay id).
 - REST API (D177): `rest_source` (connection, first answer to settings, checks with fingerprints, rule-based draft,
   open items before Approve), `rest_curl` (curl text to request, secrets taken out), `rest_pull` (Run now: windows,
-  slices, recheck, date range again, deletes, new-field events).
+  slices, recheck, date range again, deletes, new-field events), `rest_tables` (one window into the object's table and
+  its child tables, D179).
 - Shared by pulls: `watermarks` (last loaded window per object), `json_path` (`$.a.b` paths, numbers kept as text;
   also used for JSON files).
 - Running: `pipeline`, `staging`, `checks`, `rules`, `ledger`, `run_control`, `run_log`, `run_groups`,

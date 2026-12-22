@@ -246,8 +246,10 @@ def read_file(
     deleted = deleted_column(spec)  # a Salesforce row with IsDeleted true is a delete (D112)
     rows: list[dict[str, str]] = []
     for n, raw in enumerate(raw_rows):
-        values = [raw[index[col.source]] if col.source in index and index[col.source] < len(raw) else ""
-                  for col in spec.columns]
+        # A REST API part is already in the order of the columns, and two columns may read one list in two ways (D179)
+        values = raw if spec.source.connector == "rest_api" else [
+            raw[index[col.source]] if col.source in index and index[col.source] < len(raw) else ""
+            for col in spec.columns]
         row = {col.name: value for col, value in zip(spec.columns, values)}
         if fill_op:
             row[op_col] = spec.source.op_values.insert

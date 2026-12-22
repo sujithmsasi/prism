@@ -114,3 +114,6 @@ github:                                  # Publish to domain repo (D86); reposit
 #     datalake_on_lambda: {max_input_mb: 256, max_rows_in: 2000000, max_target_rows: 5000000}
 #     whole_run_on_glue_above_mb: 512    # a bigger file skips the Lambda: Glue loads both layers
 #     catch_up_minutes: 30               # file-arrival jobs only (D113): schedule for anything still waiting; 0 = none
+#   json_split:                          # large JSON files (D180); part sizes come from json_files above
+#     save_place_after_seconds: 1500     # then the Lambda saves its place, and Control-M runs the job again
+#     parts_at_the_same_time: 20         # first load only: parts prepared at the same time, one Lambda each

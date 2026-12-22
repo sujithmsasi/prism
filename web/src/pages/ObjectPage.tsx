@@ -53,7 +53,7 @@ import { changeKind, changeLines, formatTime, humanize, runStatus } from "@/form
 import { cn } from "@/lib/utils";
 import { pushRecent } from "@/lib/recent";
 import { Input, NativeSelect } from "@/components/ui/input";
-import { afterObjectDeleted, queryClient, useData, useEngines, useObject, useReset, useRunNow, useRunOptions, useRuns, useSchemaEvents, useStandardNames } from "@/queries";
+import { afterObjectDeleted, queryClient, useData, useEngines, useObject, useReset, useRowCounts, useRunNow, useRunOptions, useRuns, useSchemaEvents, useStandardNames } from "@/queries";
 import { stagingOnlyNote } from "@/editor/Datalake";
 import { AssetLock } from "@/components/AssetLock";
 import { href } from "@/router";
@@ -541,6 +541,7 @@ export function RunResults({
             <RunStatusBadge status={r.status} /> <Mono className="text-xs">{r.file}</Mono>
             <span className="text-muted-foreground">{r.message}</span>
             {r.json && r.json.records > 0 && <JsonRunDetails run={r.json} />}
+            {r.rest_api?.tables && <TableChanges tables={r.rest_api.tables} />}
           </div>
         ))}
       </div>
@@ -558,27 +559,35 @@ export function JsonRunDetails({ run }: { run: JsonRun }) {
         {n(run.parts)} {run.parts === 1 ? "part" : "parts"}. {n(run.unchanged)} were unchanged.
         {run.left_out > 0 && ` ${n(run.left_out)} are of a kind the spec leaves out.`}
       </p>
-      <table className="text-xs" aria-label="Changes by table">
-        <thead>
-          <tr className="text-left text-muted-foreground">
-            <th className="py-1 pr-6 font-medium">Table</th>
-            {["New", "Changed", "Unchanged", "Closed"].map((h) => (
-              <th key={h} className="py-1 pr-6 text-right font-medium">{h}</th>
+      <TableChanges tables={run.tables} />
+    </div>
+  );
+}
+
+/** What one run changed in each of the object's tables. */
+export function TableChanges({ tables }: { tables: JsonRun["tables"] }) {
+  const n = (v: number) => v.toLocaleString();
+  return (
+    <table className="text-xs" aria-label="Changes by table">
+      <thead>
+        <tr className="text-left text-muted-foreground">
+          <th className="py-1 pr-6 font-medium">Table</th>
+          {["New", "Changed", "Unchanged", "Closed"].map((h) => (
+            <th key={h} className="py-1 pr-6 text-right font-medium">{h}</th>
+          ))}
+        </tr>
+      </thead>
+      <tbody>
+        {tables.map((t) => (
+          <tr key={t.ref} className="border-t">
+            <td className="py-1 pr-6 font-mono">{t.ref}</td>
+            {[t.new, t.changed, t.unchanged, t.closed].map((v, i) => (
+              <td key={i} className="py-1 pr-6 text-right tabular-nums">{n(v)}</td>
             ))}
           </tr>
-        </thead>
-        <tbody>
-          {run.tables.map((t) => (
-            <tr key={t.ref} className="border-t">
-              <td className="py-1 pr-6 font-mono">{t.ref}</td>
-              {[t.new, t.changed, t.unchanged, t.closed].map((v, i) => (
-                <td key={i} className="py-1 pr-6 text-right tabular-nums">{n(v)}</td>
-              ))}
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
+        ))}
+      </tbody>
+    </table>
   );
 }
 
@@ -649,7 +658,7 @@ function SpecTab({ spec, yaml, versions }: { spec: ObjectSpec; yaml: string; ver
                 <TableHeader>
                   <TableRow className="hover:bg-transparent">
                     <TableHead>Name</TableHead>
-                    <TableHead>{spec.source.connector === "file_json" ? "Path in the record" : "Source header"}</TableHead>
+                    <TableHead>{["file_json", "rest_api"].includes(spec.source.connector) ? "Path in the record" : "Source header"}</TableHead>
                     <TableHead>Type</TableHead>
                     <TableHead>Rules</TableHead>
                     <TableHead>Key</TableHead>
@@ -1054,6 +1063,11 @@ export function DataTab({ domain, object: parent, childTables = [] }: { domain: 
   const engines = useEngines();
   const showEngines = (engines.data ?? []).some((e) => e.value === "spark" && e.available);
   const data = useData(domain, object, layer, engine);
+  const counts = useRowCounts(domain, parent, layer, engine, childTables.length > 0);
+  const withRows = (table: string) => {
+    const rows = counts.data?.rows[table];
+    return rows == null ? table : `${table} (${rows.toLocaleString()} rows)`; // no count beats a wrong one
+  };
   return (
     <Card>
       <CardHeader className="items-center">
@@ -1073,9 +1087,9 @@ export function DataTab({ domain, object: parent, childTables = [] }: { domain: 
         </div>
         {childTables.length > 0 && (
           <NativeSelect aria-label="Table" className="w-auto font-mono text-xs" value={object} onChange={(e) => setObject(e.target.value)}>
-            <option value={parent}>{parent}</option>
+            <option value={parent}>{withRows(parent)}</option>
             {childTables.map((t) => (
-              <option key={t.object} value={t.object}>{t.object} ({t.datalake_rows.toLocaleString()} rows)</option>
+              <option key={t.object} value={t.object}>{withRows(t.object)}</option>
             ))}
           </NativeSelect>
         )}

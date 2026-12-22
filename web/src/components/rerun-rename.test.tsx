@@ -87,6 +87,28 @@ describe("DataTab", () => {
     await waitFor(() => expect(data).toHaveBeenCalledWith("d", "o", "datalake", "spark"));
   });
 
+  it("counts the rows in the table list for the layer and engine on screen", async () => {
+    vi.spyOn(api, "engines").mockResolvedValue([
+      { value: "local", label: "Local", available: true, reason: "", default: true },
+      { value: "spark", label: "Spark", available: true, reason: "", default: false },
+    ]);
+    vi.spyOn(api, "data").mockResolvedValue({ layer: "datalake", table: "datalake.t", total: 0, columns: [], rows: [] } as never);
+    const counts = vi.spyOn(api, "rowCounts").mockImplementation(async (_d, _o, layer, engine) => {
+      if (layer === "staging") throw new Error("500 no answer");
+      return { rows: engine === "spark" ? { o: 1300, o_phone: 430 } : { o: 0, o_phone: 0 } };
+    });
+    const child = { name: "phone", object: "o_phone", path: "$.phones", description: "", key: ["uri"], column_count: 3, table_name: "t_o_phone", datalake_rows: 0 };
+    wrap(<DataTab domain="d" object="o" childTables={[child]} />);
+    expect(await screen.findByRole("option", { name: "o_phone (0 rows)" })).toBeTruthy();
+    fireEvent.click(await screen.findByRole("button", { name: "Spark tables" }));
+    expect(await screen.findByRole("option", { name: "o_phone (430 rows)" })).toBeTruthy();
+    expect(screen.getByRole("option", { name: "o (1,300 rows)" })).toBeTruthy();
+    expect(counts).toHaveBeenCalledWith("d", "o", "datalake", "spark");
+    // No count is better than a wrong one: while it loads, or when it cannot be read, only the name shows.
+    fireEvent.click(screen.getByRole("button", { name: "Staging" }));
+    expect(await screen.findByRole("option", { name: "o_phone" })).toBeTruthy();
+  });
+
   it("hides the engine switch when Spark cannot run", async () => {
     const engines = vi.spyOn(api, "engines").mockResolvedValue([
       { value: "local", label: "Local", available: true, reason: "", default: true },
