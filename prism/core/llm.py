@@ -263,6 +263,9 @@ def status(llm: LLMSettings) -> dict[str, Any]:
     out = {**llm.public(), "available": False, "reason": None}
     if _STUB.get() is not None:
         return {**out, "available": True}
+    if llm.provider not in ("anthropic", "bedrock"):  # the stand-in's settings, with no stand-in at work
+        out["reason"] = "The stand-in AI answers only while the AI tests run."
+        return out
     try:
         import anthropic  # noqa: F401
     except ImportError:
