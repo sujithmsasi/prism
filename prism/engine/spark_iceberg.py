@@ -53,6 +53,7 @@ DUPLICATE_KEY_LIMIT = 1000  # duplicate_current_keys returns at most this many k
 ICEBERG_VERSION = "1.11.0"  # the Iceberg release; the runtime artifact comes from the Spark PySpark starts (D88)
 TESTED_SPARK = "4.1"  # the Spark line PRISM pins (pyproject extra `spark`) and tests
 PINNED_PYSPARK = "4.1.4"  # fallback when the installed package metadata cannot be read; keep equal to pyproject
+FEW_KEYS = 200_000  # touched keys, at most, that Spark sends to every task to find their old rows (D186)
 PARTITION_BYTES = 64 * 2**20  # rows PRISM hands to Spark: one task, and so one data file, for each 64 MB
 DEFAULT_PACKAGES = f"org.apache.iceberg:iceberg-spark-runtime-{TESTED_SPARK}_2.13:{ICEBERG_VERSION}"
 TABLE_PROPERTIES = {
@@ -981,7 +982,7 @@ class SparkIcebergEngine(TableSchemas):
                 out.select(*cols).writeTo(ident).append()
         return MergeResult(inserted=n, updated=0, skipped=0)
 
-    # Change list (D185) ------------------------------------------------------------------------
+    # Change list (D186) ------------------------------------------------------------------------
     @contextmanager
     def _listed(self, spec: ObjectSpec, now: datetime, load, changes: Callable[[], Any]) -> Iterator[None]:
         """Write the change list, then let the datalake save inside carry its position. `load` is a Load, or a
@@ -1026,23 +1027,29 @@ class SparkIcebergEngine(TableSchemas):
             snap = table.snapshot(snap.parentId()) if snap.parentId() is not None else None
         return dict(snap.summary()) if snap is not None else None
 
-    def _net_changes(self, spec: ObjectSpec, kept, current, has_old: bool):
-        """What the batch did to each key it touched, from its last version (`kept`) and the row before the batch."""
+    def _net_changes(self, spec: ObjectSpec, kept, current, has_old: bool, few: bool):
+        """What the batch did to each key it touched, from its last version (`kept`) and the row before the batch.
+        With few keys their old rows are picked out first, so a small load does not sort the whole table."""
         from pyspark.sql import functions as F
 
         names, parent = change_list.compared_columns(spec), change_list.parent_columns(spec)
+        blank_now = change_list.left_out_columns(spec, current.columns, self.schema(spec, "datalake").names)
         gone = F.coalesce(F.col(self.settings.col("op_type")), F.lit("")) == OP_DELETE
         kind = F.when(gone, change_list.GONE).when(F.col("_has_cur"), change_list.CHANGED).otherwise(change_list.NEW)
         last = kept.where(F.col("_last"))
-        if not has_old or not names:
+        if not has_old or not (names or blank_now):
             blank = F.array().cast("array<string>")
             return last.select("key_hash", *parent, kind.alias("change_type"),
                                F.when(kind == change_list.CHANGED, blank).alias("changed_columns"))
         new = last.select("key_hash", *parent, kind.alias("change_type"),
                           *(F.col(n).alias(f"_new_{i}") for i, n in enumerate(names)))
-        old = current.select("key_hash", *(F.col(n).alias(f"_old_{i}") for i, n in enumerate(names)))
-        differs = F.filter(F.array(*(F.when(~F.col(f"_new_{i}").eqNullSafe(F.col(f"_old_{i}")), F.lit(n))
-                                     for i, n in enumerate(names))), lambda x: x.isNotNull())
+        old = current.select("key_hash", *(F.col(n).alias(f"_old_{i}") for i, n in enumerate([*names, *blank_now])))
+        if few:
+            old = old.join(F.broadcast(last.where(F.col("_has_cur")).select("key_hash")), "key_hash", "left_semi")
+        differs = F.filter(F.array(
+            *(F.when(~F.col(f"_new_{i}").eqNullSafe(F.col(f"_old_{i}")), F.lit(n)) for i, n in enumerate(names)),
+            *(F.when(F.col(f"_old_{i}").isNotNull(), F.lit(n)) for i, n in enumerate(blank_now, start=len(names))),
+        ), lambda x: x.isNotNull())
         return new.join(old, "key_hash", "left").select(
             "key_hash", *parent, "change_type",
             F.when(F.col("change_type") == change_list.CHANGED, differs).alias("changed_columns"))
@@ -1182,7 +1189,7 @@ class SparkIcebergEngine(TableSchemas):
         col_list = ", ".join(_q(n) for n in cols)
 
         def listed():
-            touched = self._net_changes(spec, kept, current, has_old=updated > 0)
+            touched = self._net_changes(spec, kept, current, has_old=updated > 0, few=size["keys"] <= FEW_KEYS)
             return touched.unionByName(self._gone_changes(spec, gone)) if spec.load_mode == "full_file" else touched
 
         with self._listed(spec, now, cached, listed):

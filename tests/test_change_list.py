@@ -1,8 +1,9 @@
-"""The change list (D185): each datalake load writes one row for each key it touched, with the columns that changed."""
+"""The change list (D186): each datalake load writes one row for each key it touched, with the columns that changed."""
 
 from __future__ import annotations
 
 import json
+import threading
 from datetime import date, datetime, timedelta, timezone
 
 import pytest
@@ -14,7 +15,7 @@ from prism.core import catalog, change_list, job_bundle, json_source, lifecycle,
 from prism.connectors.file_csv import land_file
 from prism.core.pipeline import run_file
 from prism.core.spec import ObjectSpec
-from prism.core.spec_io import dump_object_spec
+from prism.core.spec_io import dump_object_spec, parse_object_spec
 from prism.engine.local_iceberg import LocalIcebergEngine
 from tests.conftest import payment_term_spec
 from tests.test_datalake_scd2 import rows
@@ -71,7 +72,7 @@ def test_an_object_without_a_change_list_loads_as_before(settings, engine):
     assert change_list.POSITION not in last_save(engine, spec)
     assert "change_list" not in dump_object_spec(spec)
     text = dump_object_spec(terms())
-    assert "change_list: true" in text
+    assert "change_list: true" in text and parse_object_spec(text) == terms()
 
 
 def test_the_first_load_writes_one_row_that_says_everything(settings, engine):
@@ -121,6 +122,33 @@ def test_an_append_only_table_lists_its_new_rows_once_for_each_key(settings, eng
     assert listed(engine, spec, 1) == {"1": ("I", None), "2": ("I", None)}
 
 
+def test_a_load_with_no_rows_saves_nothing(settings, engine):
+    spec = terms(datalake={"history": "append", **ON})
+    engine.merge_datalake(spec, [], T0)
+    assert engine.table(spec, "datalake").current_snapshot() is None
+
+
+@pytest.mark.parametrize("gone", ["removed", "staging_only"])
+def test_a_column_that_leaves_the_datalake_is_named_while_it_had_a_value(settings, engine, gone):
+    spec = terms()
+    put(engine, spec, {1: "A", 2: "B"}, 0)
+    data = spec.model_dump(mode="json")
+    if gone == "removed":
+        data["columns"] = [c for c in data["columns"] if c["name"] != "days_due"]
+    else:
+        next(c for c in data["columns"] if c["name"] == "days_due")["staging_only"] = True
+    later = ObjectSpec.model_validate(data)
+
+    def again(n):
+        batch = [{**r, "updated_at": T0, "record_hash": f"{n}"} for r in rows(spec, settings, {1: "A"}, day(n))]
+        engine.merge_datalake(later, batch, day(n))
+
+    again(1)
+    assert listed(engine, later, 1) == {"1": ("U", ["days_due"])}
+    again(2)  # it was blank already
+    assert listed(engine, later, 2) == {"1": ("U", [])}
+
+
 def cdc_spec(settings, **over):
     data = catalog.load_object(settings, D, "payment_in_transit").model_dump(mode="json")
     data["datalake"]["change_list"] = True
@@ -147,8 +175,8 @@ def test_a_change_file_gives_the_net_result_for_each_key(settings, engine, tmp_p
     assert all(cols for kind, cols in got.values() if kind == "U")
 
 
-def test_a_key_that_came_and_went_or_changed_back(settings, engine):
-    spec = cdc_spec(settings)
+def odd_changes(settings, spec):
+    """Two batches: changed back, deleted and there again, came and went, and a delete of a key that never was."""
     c = settings.col
 
     def change(pid, seq, op, status, n):
@@ -158,12 +186,17 @@ def test_a_key_that_came_and_went_or_changed_back(settings, engine):
         return {**r, c("batch_id"): f"b{n}", c("load_timestamp"): day(n), c("op_type"): op, c("schema_version"): 1,
                 c("record_hash"): f"{pid}-{status}", c("source_file"): "f.csv", c("etl_business_date"): None}
 
-    engine.merge_datalake(spec, [change(1, "01", "I", "a", 0), change(2, "02", "I", "a", 0)], day(0))
-    engine.merge_datalake(spec, [
+    return [change(1, "01", "I", "a", 0), change(2, "02", "I", "a", 0)], [
         change(1, "03", "U", "b", 1), change(1, "04", "U", "a", 1),  # back to what it was
         change(2, "05", "D", "a", 1), change(2, "06", "I", "c", 1),  # deleted, then there again
         change(3, "07", "I", "a", 1), change(3, "08", "D", "a", 1),  # came and went
-        change(4, "09", "D", "a", 1)], day(1))  # was never here
+        change(4, "09", "D", "a", 1)]  # was never here
+
+
+def test_a_key_that_came_and_went_or_changed_back(settings, engine):
+    spec = cdc_spec(settings)
+    for n, batch in enumerate(odd_changes(settings, spec)):
+        engine.merge_datalake(spec, batch, day(n))
     got = listed(engine, spec, 1)
     assert got == {"1": ("U", []), "2": ("U", ["transit_status"]), "3": ("D", None)}
 
@@ -278,10 +311,20 @@ def test_two_tables_cannot_have_the_name_of_a_change_list():
     spec = terms(object="term")
     other = terms(object="term_changes", datalake={})
     with pytest.raises(lifecycle.LifecycleError, match="The change list of term and the table of term_changes"):
-        catalog._check_change_list_names(spec, [other])
+        catalog._check_change_list_names(spec, [other], lambda t: False)
     with pytest.raises(lifecycle.LifecycleError):
-        catalog._check_change_list_names(other, [spec])
-    catalog._check_change_list_names(terms(object="term", datalake={}), [other])
+        catalog._check_change_list_names(other, [spec], lambda t: False)
+    off = terms(object="term", datalake={})
+    catalog._check_change_list_names(off, [other], lambda t: False)
+    with pytest.raises(lifecycle.LifecycleError):  # turned off, but its table is still there
+        catalog._check_change_list_names(other, [off], lambda t: t == off.table_name)
+
+
+def test_a_change_list_is_found_after_it_is_turned_off(settings, engine):
+    assert not change_list.has_table(settings, terms().table_name)
+    put(engine, terms(), {1: "A"}, 0)
+    put(engine, terms(datalake={}), {1: "B"}, 1)
+    assert change_list.has_table(settings, terms().table_name)
 
 
 def test_turning_it_on_is_a_change_that_breaks_nothing():
@@ -289,9 +332,16 @@ def test_turning_it_on_is_a_change_that_breaks_nothing():
     assert change == {"kind": "compatible", "breaking": [], "compatible": ["change list turned on"]}
 
 
+def test_the_query_panel_lists_a_table_once(settings, monkeypatch):
+    monkeypatch.setattr(catalog, "live_tables", lambda *a: [terms(object="term", datalake={}),
+                                                            terms(object="term_changes", datalake={})])
+    names = [(t["layer"], t["table"]) for t in query._domain_targets(settings, D)]
+    assert len(names) == len(set(names))
+
+
 # The page ---------------------------------------------------------------------------------------------------------
 
-def test_recent_changes_by_load(settings, engine):
+def test_recent_changes_by_load(settings, engine, monkeypatch):
     spec = terms()
     start = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(days=3)
 
@@ -310,7 +360,18 @@ def test_recent_changes_by_load(settings, engine):
         "columns": [{"name": "term_code", "rows": 2}, {"name": "updated_at", "rows": 2}]}]
     assert got["loads"][1]["tables"][0]["all"] is True
     assert change_list.recent(settings, spec, days=1)["loads"] == []
+    monkeypatch.setattr(change_list, "SHOW_LOADS", 1)
+    got_one = change_list.recent(settings, spec)
+    assert (got_one["total_loads"], [x["batch_id"] for x in got_one["loads"]]) == (2, ["run_1"])
     assert date.fromisoformat(got["loads"][0]["time"][:10]) == (start + timedelta(days=1)).date()
+
+
+def test_the_page_does_not_wait_for_a_load(settings, engine):
+    put(engine, terms(), {1: "A"}, 0)
+    done = threading.Event()
+    with catalog.engine_session(settings, "local"):  # a load holds this lock while it runs
+        threading.Thread(target=lambda: (change_list.recent(settings, terms()), done.set()), daemon=True).start()
+        assert done.wait(20)
 
 
 def test_the_page_and_the_query_panel_read_the_list(settings, engine, tmp_path, monkeypatch):
@@ -426,6 +487,28 @@ def test_spark_lists_closed_rows_and_child_tables(spark_ok, settings, tmp_path):
     assert [(r["key_hash"], r["change_type"]) for r in last] == [(gone, "D")]
     check_position(engine, spec)
     out["local"][0].close()
+
+
+@pytest.mark.spark
+def test_spark_gives_the_same_net_result_for_odd_changes(spark_ok, settings):  # noqa: F811
+    spec, both = cdc_spec(settings), {}
+    data = spec.model_dump(mode="json")
+    data["columns"] = [c for c in data["columns"] if c["name"] != "payment_reference"]
+    later = ObjectSpec.model_validate(data)  # a column that leaves the datalake
+    first, second = odd_changes(settings, spec)
+    first = [{**r, "payment_reference": "r"} for r in first]
+    for name in ("local", "spark"):
+        s = settings.__class__(**{**settings.__dict__, "warehouse": settings.root / name / "warehouse"})
+        engine = catalog.make_engine(s, name)
+        for n, (use, batch) in enumerate([(spec, first), (later, second)]):
+            engine.write_staging(use, batch)
+            engine.merge_datalake(use, batch, day(n))
+        both[name] = (engine, None)
+    local, spark = both_lists(settings, later, both)
+    assert spark == local
+    assert sorted((r["change_type"], r["changed_columns"] or []) for r in local[1]) == [
+        ("A", []), ("D", []), ("U", ["payment_reference"]), ("U", ["transit_status", "payment_reference"])]
+    both["local"][0].close()
 
 
 @pytest.mark.spark

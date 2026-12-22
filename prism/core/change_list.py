@@ -1,4 +1,4 @@
-"""The change list of a datalake table (D185): one small row for each key a load touched, with the columns that changed.
+"""The change list of a datalake table (D186): one small row for each key a load touched, with the columns that changed.
 
 It is a table of its own, `datalake.<table>_changes`, that is only added to. The engine saves the list first. The
 datalake save after it carries the id of that list snapshot as a snapshot property. So a reader that takes the id from
@@ -11,7 +11,8 @@ A load that cannot give a complete list writes one row of type A: everything may
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
@@ -31,6 +32,7 @@ ALL_FROM = "prism.change-list-all"  # with it: the time of the load that wrote A
 NEW, CHANGED, GONE, ALL = "I", "U", "D", "A"
 LOAD_COLUMNS = ("batch_id", "load_timestamp", "etl_business_date", "load_date")
 SHOW_DAYS = 30
+SHOW_LOADS = 100
 PART = re.compile(r"_p\d{5}$")  # one part of a big JSON file
 
 
@@ -59,6 +61,13 @@ def compared_columns(spec: ObjectSpec) -> list[str]:
 
     hashed = hashed_columns(spec)
     return [c.name for c in spec.columns if c.name in hashed and c.name not in spec.key and c.name != PARENT_KEY]
+
+
+def left_out_columns(spec: ObjectSpec, in_table: Iterable[str], layout: Iterable[str]) -> list[str]:
+    """Columns the table still has and the spec no longer sends to the datalake. A new version has them blank, so a
+    value that was there is a change too."""
+    known = {*layout, *(c.name for c in spec.columns if not c.staging_only)}
+    return [n for n in in_table if n not in known]
 
 
 @dataclass(frozen=True)
@@ -99,15 +108,17 @@ def rows_of(settings: Settings, spec: ObjectSpec, load: Load, changes: Iterable[
 
 
 def net_changes(spec: ObjectSpec, types: Mapping[str, pa.DataType], before: Mapping[str, dict[str, Any]],
-                after: Mapping[str, dict[str, Any] | None]) -> list[dict[str, Any]]:
+                after: Mapping[str, dict[str, Any] | None], left_out: Iterable[str] = ()) -> list[dict[str, Any]]:
     """One change for each key with a new version: what the whole load did to it. `after` has no row for a key that is
-    gone, also when it came and went in the same load."""
+    gone, also when it came and went in the same load. `left_out` are the columns a new version has blank."""
     names, parent = compared_columns(spec), parent_columns(spec)
     pairs = [(k, before[k], new) for k, new in after.items() if new is not None and k in before]
     # The new values as a table gives them back, so 1.5 and 1.50 are the same amount
     typed = pa.Table.from_pylist([{n: new.get(n) for n in names} for _, _, new in pairs],
                                  schema=pa.schema([pa.field(n, types[n]) for n in names])).to_pylist()
-    differs = {k: [n for n in names if old.get(n) != new[n]] for (k, old, _), new in zip(pairs, typed)}
+    left_out = list(left_out)
+    differs = {k: [*(n for n in names if old.get(n) != new[n]), *(n for n in left_out if old.get(n) is not None)]
+               for (k, old, _), new in zip(pairs, typed)}
     out = []
     for k, new in after.items():
         kind = GONE if new is None else CHANGED if k in before else NEW
@@ -123,34 +134,62 @@ def gone(spec: ObjectSpec, rows: Iterable[Mapping[str, Any]]) -> list[dict[str, 
 
 # What the pages show ----------------------------------------------------------------------------------------------
 
+@contextmanager
+def _finder(settings: Settings, engine: str) -> Iterator[Callable[[str], Any]]:
+    """Opens a table of the datalake by name, or gives None when it is not there. Without the run lock, so a page does
+    not wait for a load (D125)."""
+    if engine == "spark":
+        from prism.engine.spark_iceberg import static_table
+
+        yield lambda name: static_table(settings, "datalake", name)
+        return
+    from prism.engine.local_iceberg import LocalTableCounts
+
+    tables = LocalTableCounts(settings)
+    try:
+        yield lambda name: tables.find("datalake", name)
+    finally:
+        tables.close()
+
+
+def has_table(settings: Settings, table: str) -> bool:
+    """Whether a datalake table has a change list on either engine. It stays when the list is turned off."""
+    for engine in ("local", "spark"):
+        with _finder(settings, engine) as find:
+            if find(table_name(table)) is not None:
+                return True
+    return False
+
+
 def recent(settings: Settings, spec: ObjectSpec, engine: str | None = None, days: int = SHOW_DAYS) -> dict[str, Any]:
-    """The changes of each load in the last days, for the object and its child tables, newest first. It reads the
-    list only, and creates nothing."""
+    """The changes of the newest loads in the last days, for the object and its child tables, newest first. It reads
+    the list only, and creates nothing."""
     from prism.core import catalog
-    from prism.core.query import _Reader
 
     name = catalog.resolve_engine(settings, engine)
     since = (datetime.now(timezone.utc) - timedelta(days=days)).date()
     loads: dict[str, dict[str, Any]] = {}
     found = False
-    with _Reader(settings, name) as reader:
+    with _finder(settings, name) as find:
         for part in (spec, *spec.child_specs()):
-            tbl = reader.table("datalake", table_name(part.table_name))
+            tbl = find(table_name(part.table_name))
             if tbl is None:
                 continue
             found = True
             for batch, at, counts in _by_batch(settings, tbl, since):
                 load = loads.setdefault(batch, {"batch_id": batch, "time": at.isoformat(), "tables": []})
                 load["tables"].append({"object": part.object, "table": part.table_name, **counts})
+    newest = sorted(loads.values(), key=lambda x: (x["time"], x["batch_id"]), reverse=True)
     return {"on": spec.datalake.change_list, "exists": found, "engine": name, "days": days,
-            "loads": sorted(loads.values(), key=lambda x: (x["time"], x["batch_id"]), reverse=True)}
+            "total_loads": len(newest), "loads": newest[:SHOW_LOADS]}
 
 
 def _by_batch(settings: Settings, tbl, since: date) -> list[tuple[str, datetime, dict[str, Any]]]:
     from pyiceberg.expressions import GreaterThanOrEqual
 
+    wanted = tuple(f.name for f in tbl.schema().fields if f.name not in ("key_hash", PARENT_KEY))
     data = standard_columns.arrange(settings, "datalake", tbl.scan(
-        row_filter=GreaterThanOrEqual("load_date", since)).to_arrow())
+        row_filter=GreaterThanOrEqual("load_date", since), selected_fields=wanted).to_arrow())
     batch, at = settings.col("batch_id"), settings.col("load_timestamp")
     out: dict[str, tuple[datetime, dict[str, Any]]] = {}
     for r in data.group_by([batch, "change_type"]).aggregate([("change_type", "count"), (at, "max")]).to_pylist():

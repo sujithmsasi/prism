@@ -147,12 +147,21 @@ class LocalTableCounts(TableSchemas):
                 self._where = {(ns, name): where for ns, name, where in rows if where}
         return self._where
 
-    def _table(self, spec: ObjectSpec, layer: str):
+    def find(self, layer: str, table: str):
+        """The table as it is stored, or None when it is not there."""
+        if (layer, table) not in self._locations():
+            return None
+        try:
+            return self._load(layer, table)
+        except NoSuchTableError:
+            return None
+
+    def _load(self, layer: str, table: str):
         if self._catalog is None:
             db = (self.settings.warehouse / "catalog.db").as_posix()
             self._catalog = SqlCatalog("prism", uri=f"sqlite:///{db}",
                                        warehouse=warehouse_location(self.settings.warehouse))
-        return self._catalog.load_table(f"{layer}.{spec.table_name}")
+        return self._catalog.load_table(f"{layer}.{table}")
 
     def _count(self, spec: ObjectSpec, layer: str, kind: str, scan) -> int:
         where = self._locations().get((layer, spec.table_name))
@@ -162,7 +171,7 @@ class LocalTableCounts(TableSchemas):
         if key in _COUNTS:
             return _COUNTS[key]
         try:
-            tbl = self._table(spec, layer)
+            tbl = self._load(layer, spec.table_name)
         except NoSuchTableError:
             return 0
         return _cached_count(tbl, kind, lambda: scan(tbl))
@@ -320,17 +329,19 @@ class LocalIcebergEngine(TableSchemas):
         return len(rows)
 
     def append_datalake(self, spec: ObjectSpec, rows: list[dict[str, Any]]) -> None:
+        if not rows:
+            return  # an empty save would have no change list
         tbl = self.table(spec, "datalake")
         ts_col = self.settings.col("load_timestamp")
         enriched = [{**r, "key_hash": key_hash(spec, r), "load_date": r[ts_col].date()} for r in rows]
         listed = {}
-        if spec.datalake.change_list and rows:
+        if spec.datalake.change_list:
             after = {r["key_hash"]: r for r in enriched}
             listed = self._list_changes(spec, tbl, change_list.Load.of(self.settings, rows[0]), rows[0][ts_col],
-                                        lambda: self._net_changes(spec, {}, after))
+                                        lambda: self._net_changes(spec, tbl, {}, after))
         tbl.append(self._arrow(spec, "datalake", enriched), snapshot_properties=listed)
 
-    # Change list (D185) ----------------------------------------------------------------------
+    # Change list (D186) ----------------------------------------------------------------------
     def _change_table(self, spec: ObjectSpec):
         ident, wanted = f"datalake.{change_list.table_name(spec.table_name)}", change_list.schema(self.settings, spec)
         try:
@@ -361,9 +372,11 @@ class LocalIcebergEngine(TableSchemas):
             snap = tbl.snapshot_by_id(snap.parent_snapshot_id) if snap.parent_snapshot_id is not None else None
         return dict(snap.summary.additional_properties) if snap is not None and snap.summary is not None else None
 
-    def _net_changes(self, spec: ObjectSpec, before: dict[str, dict[str, Any]],
+    def _net_changes(self, spec: ObjectSpec, tbl, before: dict[str, dict[str, Any]],
                      after: dict[str, dict[str, Any] | None]) -> list[dict[str, Any]]:
-        return change_list.net_changes(spec, {c.name: arrow_type(c.type) for c in spec.columns}, before, after)
+        blank = change_list.left_out_columns(spec, [f.name for f in tbl.schema().fields],
+                                             self.schema(spec, "datalake").names)
+        return change_list.net_changes(spec, {c.name: arrow_type(c.type) for c in spec.columns}, before, after, blank)
 
     def effective_time(self, spec: ObjectSpec, row: dict[str, Any], now: datetime) -> datetime:
         return effective_time(self.settings, spec, row, now)
@@ -467,7 +480,7 @@ class LocalIcebergEngine(TableSchemas):
 
         if versions or closed:
             listed = self._list_changes(spec, tbl, change_list.Load.of(self.settings, rows[0]), now,
-                                        lambda: self._net_changes(spec, current, after))
+                                        lambda: self._net_changes(spec, tbl, current, after))
             with tbl.transaction() as tx:
                 if replaced:
                     tx.delete(And(In("key_hash", sorted(replaced)), self._current_filter()), snapshot_properties=listed)
