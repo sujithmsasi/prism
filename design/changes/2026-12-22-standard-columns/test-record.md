@@ -1,7 +1,7 @@
 # Test record: all 10 acceptance lines pass
 
 - Spec: `./spec.md`
-- Commit: 9f107b4 on `feature/prism-datalake-columns`
+- Commit: 4b6ed9f on `feature/prism-datalake-columns`
 - Where: Linux (Ubuntu 24.04), Python 3.13.18, Node v22.24.0; local engine and Spark (PySpark 4.1.4)
 - Recorded by: the author of the change, 2026-12-22. The verifier agent did not run
 
@@ -11,13 +11,13 @@ the reason). A line nobody saw run is NOT OBSERVED, never PASS.
 ## make verify
 Run as `python scripts/verify.py`, with PySpark and Java, so the Spark tests ran too.
 ```
-PRISM verify summary: commit 9f107b4, Linux 6.18.44-fc-v4990, Python 3.13.18, Node v22.24.0
+PRISM verify summary: commit 4b6ed9f, Linux 6.18.44-fc-v4990, Python 3.13.18, Node v22.24.0
 ========================================================================
-PASS          python tests                       1815 passed, 13 skipped, 1 warning [493s]
-NOT OBSERVED  skipped python tests               13 skipped: 6 x could not import 'anthropic'; 4 x cfn-lint is not installed; 3 x could not import 'boto3'
+PASS          python tests                       1871 passed, 14 skipped, 1 warning [501s]
+NOT OBSERVED  skipped python tests               14 skipped: 6 x could not import 'anthropic'; 5 x cfn-lint is not installed; 3 x could not import 'boto3'
 PASS          AI evals (stand-in AI)             10 golden cases, score 1.00 [2s]
 PASS          web build (type check + bundle)     [14s]
-PASS          web tests                          418 passed [21s]
+PASS          web tests                          421 passed [22s]
 PASS          line endings
 NOT OBSERVED  scrub: secrets                     gitleaks is not installed: https://github.com/gitleaks/gitleaks
 NOT OBSERVED  scrub: personal patterns           no .scrub-patterns file (or only blank lines): add your personal details, one per line
@@ -52,5 +52,5 @@ was on an earlier commit. After the review fixes, A5 was repeated through the AP
 
 ## Not observed, and who checks it
 - Nothing ran on AWS. No LUMEN release has these settings yet -> LUMEN project, with its release.
-- Four template checks need cfn-lint, and nine tests need the AI or AWS packages -> a laptop with the extras.
+- Five template checks need cfn-lint, and nine tests need the AI or AWS packages -> a laptop with the extras.
 - The two scrub checks for secrets and personal patterns -> before the code is copied out of this repo.
