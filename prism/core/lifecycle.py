@@ -206,12 +206,12 @@ def open_draft(settings: Settings, domain: str, obj: str) -> dict[str, Any] | No
     return drafts[0] if drafts else None
 
 
-def _validate(spec_data: dict[str, Any], published: ObjectSpec | None) -> dict[str, Any]:
+def _validate(settings: Settings, spec_data: dict[str, Any], published: ObjectSpec | None) -> dict[str, Any]:
     from prism.core.catalog import (
         preview_spec,  # catalog imports this module; avoid a cycle at load time
     )
 
-    return preview_spec(spec_data, published)
+    return preview_spec(spec_data, published, settings)
 
 
 def create_draft(settings: Settings, domain: str, obj: str, spec_data: dict[str, Any],
@@ -223,7 +223,7 @@ def create_draft(settings: Settings, domain: str, obj: str, spec_data: dict[str,
         existing = open_draft(settings, domain, obj)
         if existing:
             return existing
-        check = _validate(spec_data, published)
+        check = _validate(settings, spec_data, published)
         draft = {
             "id": uuid.uuid4().hex[:12],
             "kind": "object",
@@ -256,7 +256,7 @@ def save_draft(settings: Settings, draft_id: str, spec_data: dict[str, Any],
         _guard(settings, draft, published is not None, "save")
         if draft["status"] not in OPEN_STATES:
             raise LifecycleError(f"draft is {draft['status']}; start a new draft to edit again")
-        check = _validate(spec_data, published)
+        check = _validate(settings, spec_data, published)
         draft.update(spec=spec_data, valid=check["valid"], errors=check["errors"], change=check["change"],
                      status=DRAFT, approved_by=None, approved_at=None)
         return _write(settings, draft)
@@ -272,7 +272,7 @@ def approve_draft(settings: Settings, draft_id: str, published: ObjectSpec | Non
         if draft["status"] != DRAFT:
             raise LifecycleError(f"only a draft can be approved; this one is {draft['status']}")
         extra = before(draft) if before else None
-        check = _validate(draft["spec"], published)
+        check = _validate(settings, draft["spec"], published)
         if not check["valid"]:
             raise LifecycleError("fix the validation errors before approving")
         change = check["change"] or {"kind": "new"}

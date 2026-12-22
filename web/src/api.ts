@@ -369,6 +369,33 @@ export interface Column {
   classification?: string | null;
   /** JSON files and REST APIs: which value to take when the path holds a list (D178). */
   pick?: "winner" | "first" | "all" | "count" | "json" | null;
+  /** Loaded to staging and left out of the datalake and base (D182). */
+  staging_only?: boolean;
+}
+
+/** A column PRISM adds to its tables, the same for every source type (D182). */
+export interface StandardColumn {
+  id: string;
+  name: string;
+  /** The name PRISM starts with. */
+  standard_name: string;
+  group: "key" | "load" | "history" | "audit";
+  type: string;
+  meaning: string;
+  layers: ("staging" | "datalake" | "base")[];
+  /** Before the source columns; the others come after them. */
+  first: boolean;
+  /** Only in tables that keep history, in child tables, or in the Spark engine's tables. */
+  only: "history" | "child" | "spark" | null;
+  can_rename: boolean;
+  /** Names it had before. */
+  earlier: string[];
+  used_in: { kind: "model" | "query"; domain: string; name: string }[];
+}
+
+export interface StandardsView {
+  editable: boolean;
+  columns: StandardColumn[];
 }
 
 /** A list inside a JSON record, kept as its own table: one row per item (D178). */
@@ -2285,6 +2312,9 @@ export const api = {
   sidebar: (domain: string) => request<SidebarData>(`/api/domains/${domain}/sidebar`),
   sourceSystem: (domain: string, system: string) => request<SourceSystemPage>(`/api/domains/${domain}/systems/${system}`),
   search: (q: string) => request<SearchHit[]>(`/api/search?q=${encodeURIComponent(q)}`),
+  standards: () => request<StandardsView>("/api/settings/standards"),
+  saveStandards: (values: Record<string, string>) =>
+    request<StandardsView>("/api/settings/standards", { method: "PUT", body: JSON.stringify({ values }) }),
   llmSettings: () => request<LlmSettingsView>("/api/settings/llm"),
   saveLlmSettings: (values: Partial<Record<LlmFieldName, string | number | null>>) =>
     request<LlmSettingsView>("/api/settings/llm", { method: "PUT", body: JSON.stringify({ values }) }),

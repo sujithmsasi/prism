@@ -53,7 +53,7 @@ def _sample(settings: Settings, domain: str, spec: Any, engines: list[str]) -> d
         if not found["rows"]:
             continue
         # The spec's own columns, in spec order: load columns (hashes, batch ids) say nothing about the data.
-        columns = [c.name for c in spec.columns if c.name in found["columns"]] or found["columns"]
+        columns = [c.name for c in spec.in_datalake().columns if c.name in found["columns"]] or found["columns"]
         guard = sensitive_data.Guard.for_settings(settings, sensitive_data.domain_labels(settings, domain))
         rows = guard.rows([{c: r.get(c) for c in columns} for r in found["rows"]])
         report = guard.report()

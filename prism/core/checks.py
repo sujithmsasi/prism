@@ -169,7 +169,7 @@ def _batch_balances_to_payout(spec: ObjectSpec, rows: list[dict[str, Any]]) -> t
 BUSINESS_TESTS: dict[str, Callable[[ObjectSpec, list[dict[str, Any]]], tuple[bool, str, list[str]]]] = {
     "batch_balances_to_payout": _batch_balances_to_payout,
 }
-assert set(BUSINESS_TESTS) == NAMED_TESTS
+assert set(BUSINESS_TESTS) == set(NAMED_TESTS)
 
 
 def rule_checks(spec: ObjectSpec, rows: list[dict[str, Any]], layer: str = "staging") -> list[CheckResult]:

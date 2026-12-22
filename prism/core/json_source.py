@@ -261,7 +261,7 @@ class TableLoad:
         carried = set(spec._carried()) - set(spec.key)
         self.tables = []
         for i, plan in enumerate(plans):
-            keep = hashed_columns(spec) if i == 0 else {c.name for c in plan.spec.columns} - carried
+            keep = hashed_columns(spec) if i == 0 else {c.name for c in plan.spec.columns if not c.staging_only} - carried
             self.tables.append(_Table(plan, [c.name in keep for c in plan.spec.columns]))
         self.attributes = _Attributes(_state(settings, "json_paths", engine, spec, ".json"), spec, plans[0].values)
         self.repeated = 0

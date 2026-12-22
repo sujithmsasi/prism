@@ -3,7 +3,7 @@ paths:
   landing: ./landing
   warehouse: ./warehouse                 # s3://<bucket>/<prefix> in a cloud environment
 metadata_db_url: postgresql+psycopg://prism:prism@localhost:5432/prism   # or sqlite:///prism.db
-landing_columns:                         # rename here to match another organisation's standard
+landing_columns:                         # rename here, or on Settings > Standards, which wins over this file (D182)
   batch_id: batch_id
   load_timestamp: load_timestamp
   record_hash: record_hash
@@ -109,6 +109,7 @@ github:                                  # Publish to domain repo (D86); reposit
 #     - {match: {connector: salesforce, api: rest_api}, adapter: salesforce_rest}   # D120; no template yet
 #   default: glue_spark                  # Salesforce AppFlow, Bulk API and REST API objects never fall to it (D114, D120)
 #   adapter_since: {lambda_glue_split: "0.3.0"}  # first LUMEN release that runs it; older jobs skip the rule (D97)
+#   staging_only_since: "0.4.0"            # first LUMEN release that can keep a column in staging only (D182)
 #   split:                               # lambda_glue_split limits (D97); on_lambda_when defaults to size_classes.small
 #     datalake_on_lambda: {max_input_mb: 256, max_rows_in: 2000000, max_target_rows: 5000000}
 #     whole_run_on_glue_above_mb: 512    # a bigger file skips the Lambda: Glue loads both layers

@@ -4,7 +4,8 @@ description: Use when changing loads, engines, specs or tests that touch the dat
 ---
 # The datalake is SCD2-managed by standard
 
-Decisions: D56, D58, D59, D60. Code: `prism/engine/local_iceberg.py`, `prism/engine/spark_iceberg.py`, `prism/core/config.py`.
+Decisions: D56, D58, D59, D60, D182. Code: `prism/engine/local_iceberg.py`, `prism/engine/spark_iceberg.py`,
+`prism/core/standard_columns.py`, `prism/core/config.py`.
 
 ## Rule
 - `datalake.history` is `scd2` by default (`append` only when a spec says so).
@@ -16,6 +17,7 @@ Decisions: D56, D58, D59, D60. Code: `prism/engine/local_iceberg.py`, `prism/eng
   - row equal to the current version -> skipped, so reprocessing adds nothing;
   - delete (`op_type` D) -> current version closed;
   - full extract (`load_mode: full_file`) -> keys missing from the file are closed.
+- Closing a version changes its end date and flag only. Values of columns the spec no longer has stay (D182).
 - The effective date comes from arrival time, the business date, a column or the file name (`datalake.effective_date`).
 
 ## Do

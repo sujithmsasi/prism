@@ -1071,6 +1071,14 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     # Domain repositories (D86) ---------------------------------------------------------------------------
+    @app.get("/api/settings/standards")
+    def standards() -> dict[str, Any]:
+        return settings_store.standards_view(settings)
+
+    @app.put("/api/settings/standards")
+    def standards_save(request: Request, req: LLMSettingsSave) -> dict[str, Any]:
+        return settings_call(request, settings_store.save_standards, req.values)
+
     @app.get("/api/settings/domain-repos")
     def domain_repo_settings() -> dict[str, Any]:
         return domain_repos.view(settings)
@@ -1398,7 +1406,7 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
         if req.compare_to:
             domain, _, name = req.compare_to.partition("/")
             published = obj(domain, name)
-        return catalog.preview_spec(req.spec, published)
+        return catalog.preview_spec(req.spec, published, settings)
 
     @app.get("/api/spec-schema")
     def spec_schema() -> dict[str, Any]:

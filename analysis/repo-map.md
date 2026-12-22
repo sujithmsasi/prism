@@ -1,6 +1,6 @@
 # PRISM repo map
 
-Checked against `feature/prism-demo` at `e3b290c` (2026-12-09); model stages added 2026-12-17 (D156); side menu 2026-12-17 (D157); sticky action bar 2026-12-18 (D159); JSON files 2026-12-22 (D178). Refresh with the comprehend skill before each cycle.
+Checked against `feature/prism-demo` at `e3b290c` (2026-12-09); model stages added 2026-12-17 (D156); side menu 2026-12-17 (D157); sticky action bar 2026-12-18 (D159); JSON files 2026-12-22 (D178); standard columns 2026-12-22 (D182). Refresh with the comprehend skill before each cycle.
 
 PRISM is a pipeline studio: people onboard source objects and design models from a React UI; one YAML spec per
 object drives landing -> staging -> datalake (SCD2), model specs build base and master, and PRISM publishes specs
@@ -92,13 +92,14 @@ Local state, all gitignored: `landing/`, `warehouse/` (Iceberg tables, SQLite ca
 9. **Domains, systems, navigation** (D42, D46, D57, D76, D104). `domains`, `domain_store`, `local_systems`,
    `system_methods`, `local_overrides` (workspace-only changes to seeded content), `navigation` (sidebar with each
    system's objects, search). The side menu is `Sidebar` in `web/src/components/layout/AppShell.tsx` (D157).
-10. **Settings and sign-in** (D40, D47, D89). `settings_store` (LLM connection, writes `settings.local.yaml` and
-    `.env`), `aws_profiles` (reads AWS SSO profiles), `auth` (demo sign-in only), `app_log` (masked log + page).
+10. **Settings and sign-in** (D40, D47, D89, D182). `settings_store` (LLM connection, names of the standard columns,
+    writes `settings.local.yaml` and `.env`), `aws_profiles` (reads AWS SSO profiles), `auth` (demo sign-in only), `app_log` (masked log + page).
 
 ## Modules
 Core (`prism/core/`):
 - Specs: `spec` (Pydantic object and domain specs, method-word check), `spec_io` (YAML load, canonical writer),
-  `types` (parse and Arrow types), `config` (settings, landing and SCD2 names from config).
+  `types` (parse and Arrow types), `config` (settings, landing and SCD2 names from config), `standard_columns` (every
+  column PRISM adds, its place in each layer, changed names and tables with earlier names, D182).
 - Lifecycle and catalog: `lifecycle` (draft, approve, publish), `catalog` (the facade front ends call: domains,
   objects, runs, drafts, rename, delete, reset), `navigation`, `activity`.
 - Domains and systems: `domains`, `domain_store`, `local_systems`, `system_methods`, `system_renames` (one-time

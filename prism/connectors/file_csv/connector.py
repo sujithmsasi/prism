@@ -79,8 +79,9 @@ def record_hash(values: list[str]) -> str:
 def hashed_columns(spec: ObjectSpec) -> set[str]:
     """Columns the record hash covers: every column, except a cdc source's operation, sequence, change time
     and header columns, a Salesforce object's SystemModstamp and LastModifiedDate (D107, D112), and a REST API
-    object's last-changed column (D176): an update that changes no business value then has the same hash."""
-    names = {col.name for col in spec.columns}
+    object's last-changed column (D176): an update that changes no business value then has the same hash. A column
+    that stays in staging (D182) is not covered either, so a change in it alone adds no version."""
+    names = {col.name for col in spec.columns if not col.staging_only}
     src = spec.source
     if src.connector == "salesforce":
         from prism.core.appflow import hash_skipped_columns
