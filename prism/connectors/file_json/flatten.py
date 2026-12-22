@@ -1,0 +1,186 @@
+"""Turn one JSON record into rows: one row for the object's own table and one per list item for each child table (D178).
+
+Two kinds of JSON are read the same way:
+
+- plain JSON, where `$.site.code` is one value;
+- customer master (MDM) exports, where every attribute is a list of values and one of them is marked as the winner:
+  `"first_name": [{"value": "Asha", "ov": true}, {"value": "Aasha", "ov": false}]`. The spec's `source.values` names
+  the winner mark and the value field, and `$.attributes.first_name` then reads the winner's value.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from collections.abc import Iterator
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from typing import Any
+
+from prism.core.json_path import MISSING, format_path, parse_path, to_text
+from prism.core.spec import PARENT_KEY, ObjectSpec, parse_type
+
+ITEM_NUMBER = "@index"  # the position of an item in its list, from 1
+_EPOCH_MILLIS = re.compile(r"\d{13}")
+_EPOCH_SECONDS = re.compile(r"\d{10}")
+
+
+class FlattenError(ValueError):
+    """A record does not fit the spec's paths; the message is safe to show."""
+
+
+@dataclass(frozen=True)
+class Values:
+    """How a list of values marks its winner; None for plain JSON."""
+
+    winner_flag: str
+    value_field: str
+
+
+def _winner(items: list[Any], flag: str) -> Any:
+    return next((i for i in items if isinstance(i, dict) and i.get(flag) is True), items[0] if items else MISSING)
+
+
+def _is_value_list(value: Any, values: Values | None) -> bool:
+    return (values is not None and isinstance(value, list) and bool(value)
+            and all(isinstance(i, dict) and values.value_field in i for i in value))
+
+
+def _open(value: Any, values: Values | None, path: str) -> Any:
+    """Step inside a list of values: the winner's value. A list of anything else has no single value."""
+    if not isinstance(value, list):
+        return value
+    if not value:
+        return MISSING
+    if _is_value_list(value, values):
+        return _winner(value, values.winner_flag)[values.value_field]
+    raise FlattenError(f"{path} goes through a list, which has no single value. Make that list a child table")
+
+
+def read_value(record: Any, steps: tuple[str, ...], pick: str | None, values: Values | None, path: str) -> Any:
+    value = record
+    for step in steps:
+        value = _open(value, values, path)
+        if not isinstance(value, dict) or step not in value:
+            return "0" if pick == "count" else MISSING
+        value = value[step]
+    if not isinstance(value, list):
+        return "1" if pick == "count" else value
+    if pick == "count":
+        return str(len(value))
+    if pick == "all":
+        return [i[values.value_field] for i in value] if _is_value_list(value, values) else value
+    if pick == "first":
+        value = value[0] if value else MISSING
+        return value[values.value_field] if values and isinstance(value, dict) and values.value_field in value else value
+    if _is_value_list(value, values):  # winner, also when pick is left out
+        return _winner(value, values.winner_flag)[values.value_field]
+    return value  # a plain list stays as JSON text
+
+
+def as_text(value: Any, kind: str) -> str:
+    """The raw text staging types. A time sent as a number of seconds or milliseconds since 1970 becomes a UTC time."""
+    text = to_text(value)
+    if kind in ("timestamp", "date") and text:
+        seconds = int(text) / 1000 if _EPOCH_MILLIS.fullmatch(text) else \
+            int(text) if _EPOCH_SECONDS.fullmatch(text) else None
+        if seconds is not None:
+            at = datetime.fromtimestamp(seconds, timezone.utc)
+            return at.date().isoformat() if kind == "date" else at.strftime("%Y-%m-%d %H:%M:%S.%f")
+    return text
+
+
+@dataclass
+class _Reader:
+    name: str
+    path: str
+    steps: tuple[str, ...]
+    pick: str | None
+    kind: str
+
+    def text(self, record: Any, values: Values | None) -> str:
+        return as_text(read_value(record, self.steps, self.pick, values, self.path), self.kind)
+
+
+@dataclass
+class TablePlan:
+    """One table of the object: its spec, and how its rows are read from a record."""
+
+    spec: ObjectSpec
+    columns: list[_Reader]
+    values: Values | None
+    list_steps: tuple[str, ...] | None = None  # child tables: where the list is
+    list_path: str = "$"
+    carried: list[_Reader] = field(default_factory=list)  # child tables: columns copied from the record itself
+
+    def rows(self, record: dict[str, Any], parent_key_hash: str) -> Iterator[list[str]]:
+        """The rows of one record, values in the order of the table spec's columns."""
+        if self.list_steps is None:
+            yield [c.text(record, self.values) for c in self.columns]
+            return
+        head = [c.text(record, self.values) for c in self.carried] + [parent_key_hash]
+        for i, item in enumerate(self._items(record), start=1):
+            yield head + [str(i) if c.path == ITEM_NUMBER else c.text(item, self.values) for c in self.columns]
+
+    def _items(self, record: dict[str, Any]) -> list[Any]:
+        value: Any = record
+        for step in self.list_steps or ():
+            value = _open(value, self.values, self.list_path)
+            if not isinstance(value, dict) or step not in value:
+                return []
+            value = value[step]
+        if value is None:
+            return []
+        return value if isinstance(value, list) else [value]
+
+
+def _reader(column) -> _Reader:
+    steps = () if column.source == ITEM_NUMBER else parse_path(column.source)
+    return _Reader(column.name, column.source, steps, column.pick, parse_type(column.type)[0])
+
+
+def table_plans(spec: ObjectSpec) -> list[TablePlan]:
+    """The object's own table first, then its child tables."""
+    declared = spec.source.values
+    values = Values(declared.winner_flag, declared.value_field) if declared else None
+    plans = [TablePlan(spec, [_reader(c) for c in spec.columns], values)]
+    for child in spec.child_tables:
+        table = spec.child_spec(child.name)
+        own = {c.name for c in child.columns}
+        carried = [_reader(c) for c in table.columns if c.name not in own and c.name != PARENT_KEY]
+        plans.append(TablePlan(table, [_reader(c) for c in child.columns], values, parse_path(child.path), child.path,
+                               carried))
+    return plans
+
+
+def spec_digest(spec: ObjectSpec) -> str:
+    """Changes when a record would give other rows, so every record is then read again."""
+    src = spec.source.model_dump(mode="json", exclude={"description", "location", "file_pattern"})
+    data = {"source": src, "key": spec.key, "columns": [_digest_column(c) for c in spec.columns],
+            "children": [{"name": t.name, "path": t.path, "key": t.key,
+                          "columns": [_digest_column(c) for c in t.columns]} for t in spec.child_tables]}
+    return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
+
+
+def _digest_column(c) -> list[Any]:
+    return [c.name, c.source, c.type, c.pick, c.time_zone_from]
+
+
+def matches(record: dict[str, Any], steps: tuple[str, ...], wanted: set[str], values: Values | None, path: str) -> bool:
+    return to_text(read_value(record, steps, None, values, path)) in wanted
+
+
+# Attributes nobody declared ------------------------------------------------------------------------------------
+
+def attribute_paths(record: Any, values: Values | None, prefix: tuple[str, ...] = ()) -> Iterator[tuple[str, Any]]:
+    """Every attribute of a record as (path, value), the way a column would name it. Objects are opened;
+    a list is one attribute, whatever it holds."""
+    if isinstance(record, dict):
+        for name, value in record.items():
+            yield from attribute_paths(value, values, (*prefix, str(name)))
+        return
+    if prefix:
+        yield format_path(prefix), record
+
+
