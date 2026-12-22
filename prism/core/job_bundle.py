@@ -178,6 +178,11 @@ class Bundle:
         return ADAPTERS[self.adapter]["iac"] and not self.blocked
 
     @property
+    def refusal(self) -> str | None:
+        """Why it cannot be published. render writes the reason first, before the notes."""
+        return self.warnings[0] if not self.publishable and self.warnings else None
+
+    @property
     def job_path(self) -> str:
         return next(f.path for f in self.files if f.kind == "job")
 

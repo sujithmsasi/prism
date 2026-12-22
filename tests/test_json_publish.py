@@ -40,7 +40,8 @@ def test_an_older_release_shows_the_files_but_cannot_be_published(settings, fake
     assert "LUMEN 0.8.0" in bundle.warnings[0] and "0.7.0" in bundle.warnings[0]
     assert "cannot be published" in bundle.warnings[0]
     shown = domain_publish.preview(settings, DOMAIN, "customer")
-    assert not shown["publishable"] and bundle.warnings[0] in shown["warnings"]
+    assert not shown["publishable"] and shown["refusal"] == bundle.warnings[0]
+    assert len(shown["warnings"]) > 1  # what the AWS side needs is told too, as notes
     with pytest.raises(domain_publish.PublishError, match="LUMEN 0.8.0"):
         domain_publish.open_pull_request(settings, DOMAIN, "customer")
 
@@ -48,7 +49,8 @@ def test_an_older_release_shows_the_files_but_cannot_be_published(settings, fake
 def test_the_release_that_can_run_it_publishes(settings, fake):
     bundle = _bundle(settings)
     assert bundle.publishable and not bundle.blocked
-    assert domain_publish.preview(settings, DOMAIN, "customer")["publishable"]
+    shown = domain_publish.preview(settings, DOMAIN, "customer")
+    assert shown["publishable"] and shown["refusal"] is None
 
 
 def test_the_job_can_be_ahead_of_the_domain(settings):

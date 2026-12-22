@@ -216,6 +216,7 @@ def preview(settings: Settings, domain: str, obj: str, adapter: str | None = Non
     return {
         "domain": domain, "object": obj, "system": bundle.system, "version": bundle.version,
         "digest": bundle.digest, "adapter": bundle.adapter, "reason": bundle.reason,
+        "refusal": bundle.refusal,
         "adapters": [{"value": k, "label": v["label"], "publishable": v["iac"]} for k, v in job_bundle.ADAPTERS.items()],
         "lumen_version": bundle.lumen_version, "repo": repo.model_dump(), "branch": branch_name(repo, bundle),
         "links": [{"name": r.name, "repo": r.repo, "default": r.default, "systems": r.systems}

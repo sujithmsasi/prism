@@ -459,8 +459,8 @@ export function PublishDialog({
                 <Callout
                   key={w}
                   tone="warn"
-                  icon={p.publishable ? <AlertTriangle /> : <XCircle />}
-                  title={group || model || p.publishable ? "Check before publishing" : "Cannot publish with this engine"}
+                  icon={w === p.refusal ? <XCircle /> : <AlertTriangle />}
+                  title={w === p.refusal ? "This job cannot be published yet" : "Check before publishing"}
                 >
                   {w}
                 </Callout>

@@ -10,7 +10,8 @@
   longer time limit and more disk for the Lambda. `HELD_BACK` names the adapters that cannot be published before the
   job's LUMEN can run them. `domain_publish._json_text` explains the job in the pull request.
 - Config: `runtime.json_split` for the time limit and the number of parts at the same time; part sizes from `json_files`.
-- API, CLI and UI: no change. The preview shows the new files.
+- API and UI: the publish preview names which of its messages stops the publish (`refusal`). The others are shown as
+  things to check.
 - Engines: no change to local or Spark runs.
 
 ## Acceptance
