@@ -7,6 +7,7 @@ import { ConfidenceBadge, ReviewChecklist, useTicks } from "@/components/AiRevie
 import { GuardNote } from "@/components/GuardNote";
 import { LongList } from "@/components/LongList";
 import { RenameObject } from "@/components/RenameObject";
+import { RestSourceFields } from "@/components/RestSourceFields";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -386,8 +387,8 @@ export function SpecEditor({ domain, object, event }: Props) {
               </Field>
               <Field label="Load mode" errors={errorsAt(errors, ["load_mode"])}>
                 <NativeSelect value={draft.load_mode} onChange={(e) => set({ ...draft, load_mode: e.target.value })}>
-                  <option value="incremental_file">Incremental file</option>
-                  <option value="full_file">Full file</option>
+                  <option value="incremental_file">{draft.source.connector === "rest_api" ? "Add and update records" : "Incremental file"}</option>
+                  {draft.source.connector !== "rest_api" && <option value="full_file">Full file</option>}
                 </NativeSelect>
               </Field>
             </div>
@@ -406,13 +407,25 @@ export function SpecEditor({ domain, object, event }: Props) {
                       ? draft.source.api === "appflow"
                         ? "The Salesforce object and the AppFlow flow that copies it to landing; the connection is set on the source system."
                         : "The Salesforce object and the API that reads it; the connection is set on the source system. Run is not available yet."
+                      : draft.source.connector === "rest_api"
+                        ? "The call that reads this object. The address and the sign-in are on the source system."
                       : isJson
                         ? "Where files land, which ones belong to this object, and where the records are inside a file."
                         : "Where files land and which ones belong to this object."
             }
           >
+            {draft.source.connector === "rest_api" && (
+              <div className="mb-5 border-b pb-5">
+                <RestSourceFields
+                  source={draft.source}
+                  columns={draft.columns}
+                  errors={errorsAt(errors, ["source", "rest_api"]).map((e) => ({ ...e, loc: e.loc.slice(2) }))}
+                  onChange={setSource}
+                />
+              </div>
+            )}
             <div className="grid gap-4 md:grid-cols-3">
-              {draft.source.connector === "jdbc" ? (
+              {draft.source.connector === "rest_api" ? null : draft.source.connector === "jdbc" ? (
                 <>
                   <Field label="Source schema" errors={errorsAt(errors, ["source", "jdbc", "source_schema"])}>
                     <Input className="font-mono text-xs" value={draft.source.source_schema ?? ""} onChange={(e) => setSource({ source_schema: e.target.value })} />

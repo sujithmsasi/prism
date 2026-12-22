@@ -68,6 +68,10 @@ ADAPTERS = {
     # yet, because no LUMEN release runs it.
     "json_split": {"label": "Large JSON files (Lambda splits the file, then the split load)",
                    "entry_point": "lumen.entry.lambda_handler.handler", "iac": False},
+    # D176: a Lambda pulls the API page by page into landing, then the D97 split loads it. No template yet (it waits
+    # for LUMEN's rest_pull runner), so publish refuses it. No other adapter can read an API.
+    "rest_pull": {"label": "REST API pull (Lambda, then the split load)",
+                  "entry_point": "lumen.entry.lambda_handler.handler", "iac": False},
     # D97: a Lambda loads each landing file into staging; the datalake runs on the same Lambda when the batch is
     # small and on a Glue job when it is heavy. The job's entry point is the Lambda's: it is what starts a run.
     "lambda_glue_split": {"label": "AWS Lambda staging, then Glue (Spark) datalake for heavy batches",
@@ -82,6 +86,7 @@ DEFAULT_ROUTING = [
     {"match": {"connector": "salesforce", "api": "bulk_api"}, "adapter": "salesforce_bulk"},
     {"match": {"connector": "salesforce", "api": "rest_api"}, "adapter": "salesforce_rest"},
     {"match": {"connector": "salesforce", "api": "pubsub_api"}, "adapter": "emr_serverless_spark"},
+    {"match": {"connector": "rest_api"}, "adapter": "rest_pull"},
     {"match": {"connector": "kafka"}, "adapter": "emr_serverless_spark"},
     {"match": {"connector": "file_json"}, "adapter": "json_split"},
     {"match": {"connector": "cdc"}, "adapter": SPLIT_ADAPTER},
@@ -93,13 +98,13 @@ DEFAULT_ADAPTER = "glue_spark"
 ONLY_ADAPTER = {"appflow": "appflow", "bulk_api": "salesforce_bulk", "rest_api": "salesforce_rest"}
 # The first LUMEN release that runs an adapter. Until LUMEN publishes its capability manifest (D90) this is PRISM's
 # own table; config.yaml runtime.adapter_since overrides it. LUMEN shipped lambda_glue_split in 0.2.1; Salesforce
-# Bulk API, REST API and AppFlow are planned for 0.5.0 (LUMEN's release order, D155), and JSON files are proposed
-# for 0.8.0 (D178).
+# Bulk API, REST API and AppFlow are planned for 0.5.0 (LUMEN's release order, D155), rest_pull for 0.7.0 (D176), and
+# JSON files are proposed for 0.8.0 (D178).
 ADAPTER_SINCE = {SPLIT_ADAPTER: "0.2.1", "appflow": "0.5.0", "salesforce_bulk": "0.5.0", "salesforce_rest": "0.5.0",
-                 "json_split": "0.8.0"}
+                 "rest_pull": "0.7.0", "json_split": "0.8.0"}
 # Adapters with no stand-in: a rule that names one is kept even when the job's LUMEN cannot run it yet, and the
 # preview says which release it needs (nothing else can load what an AppFlow flow writes).
-NO_FALLBACK = {"appflow", "salesforce_bulk", "salesforce_rest", "json_split"}
+NO_FALLBACK = {"appflow", "salesforce_bulk", "salesforce_rest", "rest_pull", "json_split"}
 SPLIT_LIKE = (SPLIT_ADAPTER, "appflow")  # adapters whose stack is the D97 split (Lambda staging, Glue datalake)
 RESOURCES = {
     "glue_spark": {"worker_type": "G.1X", "workers": 2, "timeout_minutes": 60},
@@ -255,6 +260,8 @@ def route(settings: Settings, spec: ObjectSpec, picked: str | None = None, picke
             return rule["adapter"], "; ".join(skipped + [f"{what} -> {rule['adapter']} (routing rule {n})"])
     if facts["connector"] == "file_json":  # the Glue job reads CSV; only the split opens JSON records (D178)
         return "json_split", "; ".join(skipped + ["connector file_json: no rule matched; only json_split runs it"])
+    if facts["connector"] == "rest_api":
+        return "rest_pull", "; ".join(skipped + ["connector rest_api: only rest_pull reads an API -> rest_pull"])
     only = ONLY_ADAPTER.get(facts.get("api") or "") if facts["connector"] == "salesforce" else None
     if only:
         return only, "; ".join(skipped + [f"connector salesforce, api {facts['api']}: no rule matched; only {only} "
@@ -915,6 +922,9 @@ def render(settings: Settings, spec: ObjectSpec, repo: DomainRepo, *, adapter: s
                        f"sources, not {spec.source.connector}. Pick another engine.")
     elif spec.is_json and chosen != "json_split":
         raise_split = f"{ADAPTERS[chosen]['label']} cannot open JSON files yet. Keep the engine that splits them."
+    elif spec.source.connector == "rest_api" and chosen != "rest_pull":
+        raise_split = (f"{ADAPTERS[chosen]['label']} cannot read a REST API. Only {ADAPTERS['rest_pull']['label']} "
+                       "can.")
     else:
         raise_split = appflow.blocked_reason(spec, repo, chosen)
     spec_path = repo.path(repo.spec_path, spec.domain, system, spec.object)
@@ -944,6 +954,9 @@ def render(settings: Settings, spec: ObjectSpec, repo: DomainRepo, *, adapter: s
     elif spec.is_json:
         bundle.warnings.append(f"No LUMEN release can load JSON files yet (proposed for LUMEN {ADAPTER_SINCE[chosen]}). "
                                "So this object runs in PRISM, but it cannot be published to the domain repository.")
+    elif chosen == "rest_pull":
+        bundle.warnings.append(f"{ADAPTERS[chosen]['label']} cannot be published yet. It needs LUMEN "
+                               f"{ADAPTER_SINCE['rest_pull']} or later. Until then, use Run now in PRISM.")
     else:
         bundle.warnings.append(f"{ADAPTERS[chosen]['label']} has no {repo.iac} template yet, so this object cannot be "
                                "published to the domain repository. Pick another engine or wait for that adapter.")

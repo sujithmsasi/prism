@@ -50,6 +50,9 @@ Local state, all gitignored: `landing/`, `warehouse/` (Iceberg tables, SQLite ca
    REST API objects pulls records from the org (`salesforce_pull`, D120: SOQL window, landing CSV parts, flow 2);
    on Pub/Sub API objects it listens to the change event channel for a few minutes (`salesforce_pubsub`, D121). AppFlow objects (D112) run locally on simulated flow output (`appflow`) and publish a
    generated flow plus the split load.
+   REST API objects (D176, D177): `RestApiOnboarding.tsx` and `RestApiSource.tsx` -> `rest_source` (connection, sample,
+   Try it checks, draft; `rest_curl` reads a pasted curl command) -> `connectors/rest_api`. Run now -> `rest_pull`
+   (window, raw pages and part files in landing, deletes, watermark) -> flow 2.
 4. **CDC files** (D61, D97, D98). Qlik and AWS DMS change files are file objects with an op column and a CDC tool
    on the system method (`system_methods`, `catalog.cdc_tool`); flow 2 applies inserts, updates and deletes.
    **JSON files** (D178). `JsonOnboarding.tsx` -> `json_onboard` (profile and rule draft) -> editor (`ChildTables.tsx`).
@@ -106,6 +109,11 @@ Core (`prism/core/`):
 - Salesforce pulls (D120): `salesforce_pull` (Run now on Bulk API and REST API objects: SystemModstamp window and
   watermark, landing parts, deletes through queryAll or the keys guard); `salesforce_pubsub` (D121: short listen,
   changed records read again by Id, deletes closed, replay id).
+- REST API (D177): `rest_source` (connection, first answer to settings, checks with fingerprints, rule-based draft,
+  open items before Approve), `rest_curl` (curl text to request, secrets taken out), `rest_pull` (Run now: windows,
+  slices, recheck, date range again, deletes, new-field events).
+- Shared by pulls: `watermarks` (last loaded window per object), `json_path` (`$.a.b` paths, numbers kept as text;
+  also used for JSON files).
 - Running: `pipeline`, `staging`, `checks`, `rules`, `ledger`, `run_control`, `run_log`, `run_groups`,
   `run_group_spec`.
 - Models: `model_spec`, `modelling`, `model_steps` (multi-step models: step compiler and parameters, D115),
@@ -145,7 +153,10 @@ rows); `jdbc/drivers`, `jdbc/vendors` (SQL Server, Oracle,
 PostgreSQL, MySQL, Teradata, SQLite), `jdbc/extract`; `salesforce/auth` (OAuth flows, connection JSON),
 `salesforce/client` (REST session with token refresh, REST query pages, Bulk API 2.0 query jobs),
 `salesforce/mock_org` (demo org for the UI and tests, with records, paging, Bulk jobs and change events),
-`salesforce/pubsub` (Pub/Sub API gRPC subscriber, optional extra `salesforce-pubsub`).
+`salesforce/pubsub` (Pub/Sub API gRPC subscriber, optional extra `salesforce-pubsub`); `http` (one HTTPS call with the
+standard library, shared by Salesforce and REST APIs, redirects left to the caller); `rest_api/connection` (sign-in flows,
+connection JSON), `rest_api/client` (calls with rate limit and token renewal), `rest_api/pages` (paging styles),
+`rest_api/reader` (raw pages to typed records), `rest_api/mock_api` (demo API for the UI and tests).
 
 ## Risky areas
 - **`catalog.py` (~1,000 lines) and `api/app.py` (~1,100 lines).** Every front end goes through them. Keep routes

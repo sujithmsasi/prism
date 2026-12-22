@@ -23,8 +23,8 @@ def publish(settings, draft):
 
 def test_source_type_list_matches_the_onboarding_choices():
     types = {t["id"]: t for t in source_types.source_types()}
-    assert list(types) == ["file", "json", "jdbc", "cdc_qlik", "cdc_aws_dms", "kafka", "salesforce"]
-    assert [k for k, t in types.items() if t["runs"]] == ["file", "json", "jdbc", "cdc_qlik", "cdc_aws_dms"]
+    assert list(types) == ["file", "json", "jdbc", "cdc_qlik", "cdc_aws_dms", "kafka", "salesforce", "rest_api"]
+    assert [k for k, t in types.items() if t["runs"]] == ["file", "json", "jdbc", "cdc_qlik", "cdc_aws_dms", "rest_api"]
     assert [o["id"] for o in types["salesforce"]["options"]] == ["bulk_api", "rest_api", "appflow", "pubsub_api"]
 
 
@@ -162,7 +162,7 @@ def test_draft_refusals(settings):
 
 
 def test_api_source_types_add_system_and_onboard(client, settings):
-    assert len(client.get("/api/source-types").json()) == 7
+    assert len(client.get("/api/source-types").json()) == 8
     r = client.post(f"/api/domains/{D}/source-systems", json={"name": "events", "connector": "kafka"})
     assert r.status_code == 200 and r.json()["methods"][0]["connection_ref"] == "PRISM_EVENTS_URL"
     r = client.post("/api/onboard/connector", json={"domain": D, "system": "events", "object": "events_payment",

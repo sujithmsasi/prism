@@ -193,6 +193,8 @@ def ineligible_reason(summary: dict[str, Any], size: dict[str, Any]) -> str | No
         return "Streaming source: it runs continuously on its own, never in a group"
     if connector == "salesforce" and api == "appflow":
         return "AppFlow source: it runs as its own flow, then its load"
+    if connector == "rest_api":
+        return "REST API source: it runs as its own job, because its pull waits for the API"
     if size["class"] == "large":
         return f"Too large for a group (size class large: {size['basis']})"
     return None

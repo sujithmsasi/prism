@@ -82,6 +82,7 @@ export function ObjectPage({ domain, object, tab }: { domain: string; object: st
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
   const [businessDate, setBusinessDate] = useState("");
+  const [range, setRange] = useState({ from: "", to: "" }); // Pull a date range again (D177)
   const engines = useEngines();
   const [engine, setEngine] = useState<string | null>(null);
   // Live log of the run in progress (D65): opens by itself for Spark runs, on demand for local ones.
@@ -105,6 +106,8 @@ export function ObjectPage({ domain, object, tab }: { domain: string; object: st
   const optionList = options.data ?? [];
   const fallback = optionList.find((o) => o.value !== "landed")?.value ?? "landed";
   const sample = picked && optionList.some((o) => o.value === picked) ? picked : fallback;
+  const asksDates = !!optionList.find((o) => o.value === sample)?.range;
+  const datesOk = !asksDates || (!!range.from && !!range.to && range.from <= range.to);
   const engineList = engines.data ?? [];
   const chosenEngine = engine ?? engineList.find((e) => e.default)?.value ?? "local";
 
@@ -121,7 +124,7 @@ export function ObjectPage({ domain, object, tab }: { domain: string; object: st
       },
     );
   };
-  const run = () => runWith(sample);
+  const run = () => runWith(asksDates ? `${sample}:${range.from}..${range.to}` : sample);
   // Run again even when the file is already loaded, for example after editing the spec or its tests (D44).
   const reprocess = () => runWith(lastRun ?? sample, true);
 
@@ -191,6 +194,13 @@ export function ObjectPage({ domain, object, tab }: { domain: string; object: st
                 ))}
               </SelectContent>
             </Select>
+            {asksDates && (
+              <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+                <Input type="date" className="h-9 w-40" aria-label="Pull from" value={range.from} onChange={(e) => setRange((r) => ({ ...r, from: e.target.value }))} disabled={runNow.isPending} />
+                to
+                <Input type="date" className="h-9 w-40" aria-label="Pull to" value={range.to} onChange={(e) => setRange((r) => ({ ...r, to: e.target.value }))} disabled={runNow.isPending} />
+              </span>
+            )}
             <Input
               type="date"
               className="h-9 w-40"
@@ -219,7 +229,7 @@ export function ObjectPage({ domain, object, tab }: { domain: string; object: st
                 </SelectContent>
               </Select>
             )}
-            <Button onClick={run} disabled={runNow.isPending}>
+            <Button onClick={run} disabled={runNow.isPending || !datesOk} title={datesOk ? undefined : "Pick a from date and a to date first"}>
               <Play className={runNow.isPending ? "animate-pulse" : ""} /> {runNow.isPending ? (chosenEngine === "spark" ? "Running on Spark…" : "Running…") : "Run now"}
             </Button>
             <input
@@ -254,11 +264,11 @@ export function ObjectPage({ domain, object, tab }: { domain: string; object: st
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end">
-                {summary.runnable !== false && (
+                {summary.runnable !== false && !asksDates && (
                   <>
                     <DropdownMenuLabel>Run</DropdownMenuLabel>
                     <DropdownMenuItem onSelect={() => runWith(sample, true)} disabled={runNow.isPending}>
-                      <RefreshCw /> Reprocess the selected file
+                      <RefreshCw /> {summary.connector === "rest_api" ? "Pull everything again" : "Reprocess the selected file"}
                     </DropdownMenuItem>
                   </>
                 )}
@@ -381,7 +391,7 @@ export function ObjectPage({ domain, object, tab }: { domain: string; object: st
         <LiveRunLog logId={liveLog.id} engine={liveLog.engine} onClose={() => setLiveLog({ ...liveLog, open: false })} />
       )}
       {savedLog && <SavedRunLog domain={domain} object={object} batchId={savedLog} onClose={() => setSavedLog(null)} />}
-      {results && <RunResults results={results} onReprocess={reprocess} busy={runNow.isPending} />}
+      {results && <RunResults results={results} onReprocess={summary.connector === "rest_api" ? undefined : reprocess} busy={runNow.isPending} />}
 
       {openDraft && (
         <Callout
@@ -409,9 +419,11 @@ export function ObjectPage({ domain, object, tab }: { domain: string; object: st
           action={<EventActions event={pending[0]} domain={domain} object={object} reviewLabel="Review in spec editor" />}
         >
           {describeEvent(pending[0])}{" "}
-          {pending[0].policy === "load_and_flag"
-            ? "The other columns loaded. Review this to add the new ones."
-            : "The load stopped before staging."}
+          {pending[0].loaded
+            ? "The records are loaded without it. Review to add a column."
+            : pending[0].policy === "load_and_flag"
+              ? "The other columns loaded. Review this to add the new ones."
+              : "The load stopped before staging."}
           {pending[0].actions_note ? ` Load with blanks is not offered: ${pending[0].actions_note}.` : ""}
           {pending.length > 1 && <span className="text-muted-foreground"> {pending.length} files flagged in total.</span>}
         </Callout>
@@ -918,11 +930,12 @@ function AlertsTab({ events, domain, object }: { events: SchemaEvent[]; domain: 
               <TableCell className="whitespace-nowrap text-muted-foreground">{formatTime(e.time)}</TableCell>
               <TableCell className="font-mono text-xs [overflow-wrap:anywhere]">
                 {e.file}
+                {e.loaded && <div className="mt-1 max-w-xs font-sans text-muted-foreground">The records are loaded without {e.added.length === 1 ? "this field" : "these fields"}. The raw pages keep {e.added.length === 1 ? "it" : "them"}. Review adds {e.added.length === 1 ? "a column" : "columns"}.</div>}
                 {e.actions_note && <div className="mt-1 max-w-xs font-sans text-muted-foreground">{e.actions_note}</div>}
               </TableCell>
               <TableCell>
-                {e.added.length ? e.added.slice(0, MANY).map((a) => <Badge key={a} tone="good" className="mr-1">+ {a}</Badge>) : "—"}
-                {e.added.length > MANY && <span className="text-xs text-muted-foreground">and {e.added.length - MANY} more</span>}
+                  {e.added.length ? e.added.slice(0, MANY).map((a) => <Badge key={a} tone="good" className="mr-1">+ {a}{e.counts?.[a] ? ` · ${e.counts[a].toLocaleString()} records` : ""}</Badge>) : "—"}
+                  {e.added.length > MANY && <span className="text-xs text-muted-foreground">and {e.added.length - MANY} more</span>}
               </TableCell>
               <TableCell>
                 {e.missing.length ? e.missing.map((a) => <Badge key={a} tone="bad" className="mr-1">− {a}</Badge>) : "—"}

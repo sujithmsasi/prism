@@ -1,4 +1,4 @@
-import { Braces, Cloud, Database, FileSpreadsheet, GitCommitHorizontal, Layers, RadioTower, Server } from "lucide-react";
+import { Braces, Cloud, Database, FileSpreadsheet, GitCommitHorizontal, Layers, RadioTower, Server, Webhook } from "lucide-react";
 import type { Health } from "@/api";
 import { cn } from "@/lib/utils";
 
@@ -30,10 +30,11 @@ export const CONNECTOR_LABEL: Record<string, string> = {
   cdc: "CDC",
   kafka: "Kafka",
   salesforce: "Salesforce",
+  rest_api: "REST API",
 };
 
 /** Connectors that Run now supports in the prototype; the others are specs only (D53). */
-export const RUNNABLE_CONNECTORS: string[] = ["file_csv", "file_json", "jdbc", "cdc"];
+export const RUNNABLE_CONNECTORS: string[] = ["file_csv", "file_json", "jdbc", "cdc", "rest_api"];
 
 export const CDC_TOOL_LABEL: Record<string, string> = { qlik: "Qlik", aws_dms: "AWS DMS" };
 
@@ -49,6 +50,7 @@ const CONNECTOR_ICON: Record<string, typeof Database> = {
   cdc: GitCommitHorizontal,
   kafka: RadioTower,
   salesforce: Cloud,
+  rest_api: Webhook,
   model: Layers,
 };
 
