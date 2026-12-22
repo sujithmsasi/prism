@@ -401,6 +401,24 @@ def test_a_rebuild_keeps_the_checks_already_decided_instead_of_renaming_them(set
     assert "amount_is_set" in rules
 
 
+def test_a_rebuild_of_a_new_model_keeps_the_owner_and_speed_set_on_the_draft(settings, monkeypatch):
+    from prism.core import llm, modelling
+    from prism.core.model_spec import model_sql
+    req = _new_model_in_build(settings)
+    name = req["built_model"]
+    spec = modelling.load_model(settings, D, name)[0]
+    modelling.save_model(settings, D, {**spec.model_dump(exclude_none=True), "owner": "Card team",
+                                       "freshness_tier": "intraday", "refresh": {"every": "20 minutes"}})
+    reply = {"requirements": [], "sql": model_sql(spec), "key": list(spec.key), "description": "Redrafted",
+             "rationale": [], "changes": [], "business_rules": []}
+    monkeypatch.setattr(llm, "status", lambda _l: {"available": True, "reason": None})
+    monkeypatch.setattr(llm, "complete", lambda *_a, **_k: json.dumps(reply))
+    cr.send_back(settings, D, req["id"], "say it better", "steward")
+    after = modelling.load_model(settings, D, name)[0]
+    assert (after.owner, after.freshness_tier, after.refresh.every) == ("Card team", "intraday", "20 minutes")
+    assert after.description == "Redrafted"  # the rest is the new draft
+
+
 def test_a_change_the_agent_says_it_made_but_is_not_in_the_model_is_reported_as_not_made(settings, monkeypatch):
     from prism.core import llm, modelling
     from prism.core.model_spec import model_sql
