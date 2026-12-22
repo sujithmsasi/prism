@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 from prism.api.app import create_app
-from prism.core import catalog, domain_publish, job_bundle, run_groups
+from prism.core import catalog, domain_publish, job_bundle, lumen_pins, run_groups, standard_columns
 from prism.core import domains as domain_ops
 from prism.core.config import Settings
 from prism.core.github_client import blob_sha
@@ -509,6 +509,57 @@ def test_publishing_a_group_updates_a_members_own_job(settings, fake, tmp_path):
     _checkout(files, repo_dir)
     proc, events = _run_checks(repo_dir, tmp_path)
     assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+def _keep_in_staging(settings, obj, column):
+    from prism.core import lifecycle
+
+    spec = catalog.load_object(settings, DOMAIN, obj)
+    data = spec.model_dump(mode="json")
+    next(c for c in data["columns"] if c["name"] == column)["staging_only"] = True
+    lifecycle.publish_local(settings, data, spec, {"note": "test"})
+
+
+def test_a_group_waits_for_the_release_that_can_keep_a_column_in_staging(settings, fake):
+    _published_group(settings)
+    _keep_in_staging(settings, "paninfo", catalog.load_object(settings, DOMAIN, "paninfo").columns[-1].name)
+    preview = domain_publish.group_preview(settings, DOMAIN, "daily_small")
+    assert not preview["publishable"] and "stay in staging only" in " ".join(preview["warnings"])
+    with pytest.raises(domain_publish.PublishError, match="LUMEN can do this from release 0.4.0"):
+        domain_publish.open_group_pull_request(settings, DOMAIN, "daily_small")
+    lumen_pins.set_pin(settings, DOMAIN, "run_groups", "daily_small", "0.4.0")
+    assert domain_publish.group_preview(settings, DOMAIN, "daily_small")["publishable"]
+
+
+def test_an_object_waits_when_its_group_is_on_an_older_release(settings, fake):
+    """The object's own release can keep a column in staging, but the group that also loads it cannot."""
+    _published_group(settings)
+    domain_publish.open_group_pull_request(settings, DOMAIN, "daily_small")
+    fake.merge(1)
+    lumen_pins.set_pin(settings, DOMAIN, "objects", "paninfo", "0.4.0")
+    assert domain_publish.preview(settings, DOMAIN, "paninfo")["publishable"]
+    _keep_in_staging(settings, "paninfo", catalog.load_object(settings, DOMAIN, "paninfo").columns[-1].name)
+    preview = domain_publish.preview(settings, DOMAIN, "paninfo")
+    assert not preview["publishable"] and "this job uses 0.3.1" in " ".join(preview["warnings"])
+    with pytest.raises(domain_publish.PublishError, match="this job uses 0.3.1"):
+        domain_publish.open_pull_request(settings, DOMAIN, "paninfo")
+
+
+def test_new_standard_names_wait_for_a_release_that_can_rename_loaded_tables(settings, fake):
+    link(settings, REPO)
+    domain_publish.open_pull_request(settings, DOMAIN, "paninfo")
+    fake.merge(1)
+    standard_columns.apply_names(settings, {"batch_id": "load_batch_id"})
+    preview = domain_publish.preview(settings, DOMAIN, "paninfo")
+    assert not preview["publishable"] and "names of standard columns changed after paninfo" in " ".join(preview["warnings"])
+    with pytest.raises(domain_publish.PublishError, match="from release 0.4.0, and this job uses 0.3.1"):
+        domain_publish.open_pull_request(settings, DOMAIN, "paninfo")
+    assert domain_publish.preview(settings, DOMAIN, "onetimetransaction")["publishable"]  # it has no table in AWS yet
+    lumen_pins.set_pin(settings, DOMAIN, "objects", "paninfo", "0.4.0")
+    out = domain_publish.open_pull_request(settings, DOMAIN, "paninfo")
+    job = json.loads(_branch_files(fake, out["publish"]["number"])["prism/generated/jobs/aps/paninfo.json"])
+    assert job["settings"]["landing_columns"]["batch_id"] == "load_batch_id"
+    assert job["settings"]["earlier_columns"] == {"batch_id": ["batch_id"]}
 
 
 def test_check_explains_a_group_that_names_an_older_member_version(settings, fake, tmp_path):

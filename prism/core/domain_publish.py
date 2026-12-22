@@ -198,12 +198,13 @@ def preview(settings: Settings, domain: str, obj: str, adapter: str | None = Non
             repo_name: str | None = None) -> dict[str, Any]:
     """What Publish to domain repo would write, compared with the base branch when GitHub is reachable."""
     spec, repo, bundle = _bundle(settings, domain, obj, adapter, repo_name)
-    tree, repo_error, repo_empty, gh = None, None, False, None
+    tree, repo_error, repo_empty, gh, refused = None, None, False, None, []
     try:
         gh = domain_repos.client(settings)
         tree = gh.tree(repo.repo, _base_sha(gh, repo))
         bundle.files.extend(refreshed_groups(gh, repo, tree, bundle, spec))
         keep_lumen_consistent(gh, repo, tree, bundle, {bundle.job_path: _pin(bundle)})
+        refused = standards_refusals(settings, gh, repo, tree, bundle, [spec])
         add_archive_parameter(gh, repo, tree, bundle)
     except GitHubError as exc:
         repo_error, repo_empty = str(exc), isinstance(exc, RepoEmpty)
@@ -221,7 +222,7 @@ def preview(settings: Settings, domain: str, obj: str, adapter: str | None = Non
         "links": [{"name": r.name, "repo": r.repo, "default": r.default, "systems": r.systems}
                   for r in catalog.load_domain(settings, domain).repositories],
         "lumen_source": bundle.lumen_source, "lumen_default": repo.lumen_version,
-        "files": files, "warnings": (bundle.warnings + job_bundle.archive_notes(repo, bundle.adapter, bundle.lumen_version)
+        "files": files, "warnings": (bundle.warnings + refused + job_bundle.archive_notes(repo, bundle.adapter, bundle.lumen_version)
                                      + job_bundle.split_notes(repo, bundle.adapter, bundle.job)
                                      + job_bundle.connection_notes(repo, bundle.adapter, [bundle.job],
                                                                    bundle.lumen_version)
@@ -229,7 +230,7 @@ def preview(settings: Settings, domain: str, obj: str, adapter: str | None = Non
                                      + job_bundle.glue_notes(repo, bundle.adapter, bundle.lumen_version)),
         "repo_error": repo_error, "repo_empty": repo_empty,
         "token_warning": token_warning,
-        "publishable": bundle.publishable and not repo_empty and (tree is None or bool(writes)),
+        "publishable": bundle.publishable and not refused and not repo_empty and (tree is None or bool(writes)),
         "up_to_date": tree is not None and not writes,
         "last": latest[-1] if latest else None,
     }
@@ -363,6 +364,8 @@ def open_pull_request(settings: Settings, domain: str, obj: str, adapter: str | 
         tree = gh.tree(repo.repo, base_sha)
         bundle.files.extend(refreshed_groups(gh, repo, tree, bundle, spec))
         keep_lumen_consistent(gh, repo, tree, bundle, {bundle.job_path: _pin(bundle)})
+        if refused := standards_refusals(settings, gh, repo, tree, bundle, [spec]):
+            raise PublishError(" ".join(refused))
         add_archive_parameter(gh, repo, tree, bundle)
         files = _compare(bundle, tree)
         writes = {f["path"]: f["content"] for f in files if f["status"] in ("new", "changed")}
@@ -745,6 +748,28 @@ def group_branch_name(repo: DomainRepo, bundle: job_bundle.GroupBundle) -> str:
     return f"{repo.branch_prefix}{bundle.domain}/run-groups/{bundle.group}-v{bundle.version}"
 
 
+def standards_refusals(settings: Settings, gh, repo: DomainRepo, tree: dict[str, str], bundle,
+                       specs: list[ObjectSpec]) -> list[str]:
+    """Why the job configs in this pull request cannot run what their specs ask for (D182), for every job it writes:
+    a run group or a member's own job can be on an older LUMEN release than the one being published. `specs` are the
+    ones this publish writes; another job's spec is the published one."""
+    known, out = {s.object: s for s in specs}, []
+    for f in bundle.files:
+        if f.kind not in ("job", "group_job"):
+            continue
+        job = json.loads(f.content)
+        found = []
+        for name in [job["object"]] if job.get("object") else [m.get("object") for m in job.get("members") or []]:
+            try:
+                found.append(known.get(name) or catalog.load_object(settings, bundle.domain, name))
+            except catalog.NotFound:
+                continue
+        before = _read_json(gh, repo, tree, f.path)
+        out += [job_bundle.staging_only_reason(settings, found, (job.get("lumen") or {}).get("version") or "0"),
+                job_bundle.renamed_reason(settings, job, before) if before else None]
+    return list(dict.fromkeys(r for r in out if r and r not in bundle.warnings))
+
+
 def _group_warnings(files: list[dict[str, Any]], tree: dict[str, str] | None, bundle) -> list[str]:
     out = []
     for f in files:
@@ -756,13 +781,14 @@ def _group_warnings(files: list[dict[str, Any]], tree: dict[str, str] | None, bu
 
 def group_preview(settings: Settings, domain: str, group: str, repo_name: str | None = None) -> dict[str, Any]:
     spec, repo, bundle, _ = _group_bundle(settings, domain, group, repo_name)
-    tree, repo_error, repo_empty, gh = None, None, False, None
+    tree, repo_error, repo_empty, gh, refused = None, None, False, None, []
     try:
         gh = domain_repos.client(settings)
         tree = gh.tree(repo.repo, _base_sha(gh, repo))
         pins = {bundle.job_path: _pin(bundle)}
         bundle.files.extend(refreshed_member_jobs(settings, gh, repo, tree, bundle, bundle.member_specs, pins))
         keep_lumen_consistent(gh, repo, tree, bundle, pins)
+        refused = standards_refusals(settings, gh, repo, tree, bundle, bundle.member_specs)
         add_archive_parameter(gh, repo, tree, bundle)
     except GitHubError as exc:
         repo_error, repo_empty = str(exc), isinstance(exc, RepoEmpty)
@@ -783,7 +809,8 @@ def group_preview(settings: Settings, domain: str, group: str, repo_name: str | 
                   for r in catalog.load_domain(settings, domain).repositories],
         "members": [{"object": m["object"], "system": m["system"], "version": m["spec"]["version"]}
                     for m in bundle.job["members"]],
-        "files": files, "warnings": (_group_warnings(files, tree, bundle) + _member_pin_notes(settings, bundle)
+        "files": files, "warnings": (bundle.warnings + refused + _group_warnings(files, tree, bundle)
+                                     + _member_pin_notes(settings, bundle)
                                      + job_bundle.archive_notes(repo, bundle.adapter, bundle.lumen_version)
                                      + job_bundle.connection_notes(repo, bundle.adapter, bundle.job["members"],
                                                                    bundle.lumen_version)
@@ -791,7 +818,8 @@ def group_preview(settings: Settings, domain: str, group: str, repo_name: str | 
                                      + job_bundle.glue_notes(repo, bundle.adapter, bundle.lumen_version)),
         "repo_error": repo_error,
         "repo_empty": repo_empty, "token_warning": token_warning,
-        "publishable": not repo_empty and (tree is None or bool(writes)), "up_to_date": tree is not None and not writes,
+        "publishable": bundle.publishable and not refused and not repo_empty and (tree is None or bool(writes)),
+        "up_to_date": tree is not None and not writes,
         "last": latest[-1] if latest else None,
     }
 
@@ -839,6 +867,8 @@ Generated files: do not edit them in this repository. Change the group in PRISM 
 def open_group_pull_request(settings: Settings, domain: str, group: str, repo_name: str | None = None
                             ) -> dict[str, Any]:
     spec, repo, bundle, meta = _group_bundle(settings, domain, group, repo_name)
+    if not bundle.publishable:
+        raise PublishError(" ".join(bundle.warnings) or f"run group {group} cannot be published yet")
     try:
         gh = domain_repos.client(settings)
         _log.info("Publishing run group %s.%s v%s to %s (%s)", domain, group, bundle.version, repo.repo,
@@ -848,6 +878,8 @@ def open_group_pull_request(settings: Settings, domain: str, group: str, repo_na
         pins = {bundle.job_path: _pin(bundle)}
         bundle.files.extend(refreshed_member_jobs(settings, gh, repo, tree, bundle, bundle.member_specs, pins))
         keep_lumen_consistent(gh, repo, tree, bundle, pins)
+        if refused := standards_refusals(settings, gh, repo, tree, bundle, bundle.member_specs):
+            raise PublishError(" ".join(refused))
         add_archive_parameter(gh, repo, tree, bundle)
         files = _compare(bundle, tree)
         writes = {f["path"]: f["content"] for f in files if f["status"] in ("new", "changed")}

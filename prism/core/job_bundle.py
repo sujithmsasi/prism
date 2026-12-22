@@ -207,12 +207,40 @@ def lacks_adapter(settings: Settings, adapter: str, lumen_version: str | None) -
     return None
 
 
+def _standards_since(settings: Settings) -> str:
+    """The first LUMEN release that knows staging-only columns and renamed standard columns (D182)."""
+    return str((_config(settings).get("runtime") or {}).get("staging_only_since") or STAGING_ONLY_SINCE)
+
+
+def earlier_columns(settings: Settings, lumen_version: str) -> dict[str, Any]:
+    """The names the standard columns had before, so that a job renames them in the tables it finds (D182). Only
+    there once a name changed, and only for a release that knows the setting."""
+    if not settings.earlier_columns or lumen_release(lumen_version) < lumen_release(_standards_since(settings)):
+        return {}
+    return {"earlier_columns": {k: list(v) for k, v in settings.earlier_columns.items()}}
+
+
+def renamed_reason(settings: Settings, job: dict[str, Any], before: dict[str, Any]) -> str | None:
+    """Why a job config cannot replace the one in the repository (D182), else None: its standard columns have new
+    names, and its LUMEN release cannot rename them in the tables it already loaded."""
+    def names(config: dict[str, Any]) -> tuple[dict[str, str], dict[str, str]]:
+        held = config.get("settings") or {}
+        return held.get("landing_columns") or {}, (held.get("scd2") or {}).get("columns") or {}
+
+    since, version = _standards_since(settings), (job.get("lumen") or {}).get("version") or "0"
+    if names(job) == names(before) or lumen_release(version) >= lumen_release(since):
+        return None
+    return (f"The names of standard columns changed after {job.get('object') or job.get('group')} was published. LUMEN "
+            f"can rename them in its tables from release {since}, and this job uses {version}. So it cannot be "
+            "published yet. Use that release, or change the names back in Settings > Standards.")
+
+
 def staging_only_reason(settings: Settings, specs: list[ObjectSpec], lumen_version: str) -> str | None:
     """Why specs with columns that stay in staging cannot be published on this LUMEN release (D182), else None: an
     older release refuses the setting, or would send those columns to the datalake."""
     names = [s.object for s in specs
              if any(c.staging_only for c in [*s.columns, *(c for t in s.child_tables for c in t.columns)])]
-    since = str((_config(settings).get("runtime") or {}).get("staging_only_since") or STAGING_ONLY_SINCE)
+    since = _standards_since(settings)
     if not names or lumen_release(lumen_version) >= lumen_release(since):
         return None
     return (f"Some columns of {', '.join(names)} stay in staging only. LUMEN can do this from release {since}, and "
@@ -454,6 +482,7 @@ def job_config(settings: Settings, spec: ObjectSpec, repo: DomainRepo, *, spec_p
         "settings": {
             "landing_columns": dict(settings.landing_columns),
             "scd2": {"columns": dict(settings.scd2_columns), "flags": dict(settings.scd2_flags), "open_end": open_end},
+            **earlier_columns(settings, lumen_version or repo.lumen_version),
         },
         "resources": {k: dict(v) if isinstance(v, dict) else v for k, v in resources.items()},
         **extra,
@@ -1332,6 +1361,7 @@ def group_job_config(settings: Settings, group: Any, members: list[ObjectSpec], 
         "settings": {
             "landing_columns": dict(settings.landing_columns),
             "scd2": {"columns": dict(settings.scd2_columns), "flags": dict(settings.scd2_flags), "open_end": open_end},
+            **earlier_columns(settings, lumen_version or repo.lumen_version),
         },
         "resources": glue_resources(group_resources(group), repo),
         "deploy": {"iac": repo.iac, "template": infra_path, "stack": stack, "resource_name": stack},

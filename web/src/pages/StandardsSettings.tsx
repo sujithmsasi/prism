@@ -127,7 +127,7 @@ export function StandardsSettingsPage() {
               </li>
             ))}
           </ul>
-          <p className="mt-2">Each table gets the new name at its next load, and keeps its rows. Publish your objects again, so that the jobs in AWS use the new names.</p>
+          <p className="mt-2">Each table gets the new name at its next load, and keeps its rows. Publish your objects, run groups and models again, so that the jobs in AWS use the new names.</p>
           {usedIn.length > 0 && (
             <>
               <p className="mt-2">These use the old name in their SQL. Change them after you save, or they will stop working:</p>

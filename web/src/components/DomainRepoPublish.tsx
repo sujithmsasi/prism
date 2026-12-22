@@ -460,7 +460,7 @@ export function PublishDialog({
                   key={w}
                   tone="warn"
                   icon={p.publishable ? <AlertTriangle /> : <XCircle />}
-                  title={group || model || p.publishable ? "Check before publishing" : "Cannot publish with this engine"}
+                  title={p.publishable || model || (group && p.up_to_date) ? "Check before publishing" : group ? "Cannot publish yet" : "Cannot publish with this engine"}
                 >
                   {w}
                 </Callout>
