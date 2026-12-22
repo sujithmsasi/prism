@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from datetime import date
 from typing import Annotated, Any, Literal, Union
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -87,11 +88,11 @@ class Column(_Model):
         return v
 
 
-Connector = Literal["file_csv", "jdbc", "cdc", "kafka", "salesforce"]
+Connector = Literal["file_csv", "jdbc", "cdc", "kafka", "salesforce", "rest_api"]
 CdcTool = Literal["qlik", "aws_dms"]
 SalesforceApi = Literal["bulk_api", "rest_api", "appflow", "pubsub_api"]
 LANDING_CONNECTORS = ("file_csv", "cdc")  # systems whose data arrives as files in landing
-CONNECTION_CONNECTORS = ("jdbc", "kafka", "salesforce")  # systems reached through a named connection secret
+CONNECTION_CONNECTORS = ("jdbc", "kafka", "salesforce", "rest_api")  # systems reached through a named connection secret
 ENV_VAR = re.compile(r"^[A-Z][A-Z0-9_]*$")
 
 
@@ -357,7 +358,233 @@ class SalesforceSource(_SourceBase):
         return self
 
 
-Source = Annotated[Union[FileSource, JdbcSource, CdcSource, KafkaSource, SalesforceSource],
+# REST API (D176, D177) ------------------------------------------------------------------------------------------
+
+# Names of headers and parameters that carry a key or a token. They belong in the connection, never in a spec.
+SECRET_NAME = re.compile(
+    r"(^|[-_.])(authorization|cookie|password|passwd|secret|token|signature|sig|credential|credentials|session)([-_.]|$)"
+    r"|api[-_.]?key|access[-_.]?key|subscription[-_.]?key|client[-_.]?secret|^key$|access[-_.]?token", re.I)
+REST_TIME_FORMATS = ("iso_utc", "date", "epoch_seconds", "epoch_millis")
+
+
+def _check_json_path(value: str | None, what: str) -> str | None:
+    from prism.core.json_path import PathError, parse_path
+
+    text = (value or "").strip()
+    if not text:
+        return None
+    try:
+        parse_path(text)
+    except PathError as exc:
+        raise ValueError(f"{what}: {exc}") from exc
+    return text
+
+
+def _blank(value: Any) -> Any:
+    return (value.strip() or None) if isinstance(value, str) else value
+
+
+class RestRequest(_Model):
+    """The call that asks for records. Fixed parameters and headers only; a key or token is never one of them."""
+
+    method: Literal["GET", "POST"] = Field(default="GET", description="POST only for a search that changes nothing")
+    path: str = Field(description="Joined to the connection's address, for example /v1/booking-times")
+    params: dict[str, Union[bool, int, str]] = Field(
+        default_factory=dict, description="Fixed values sent with every call. POST sends them in the JSON body")
+    headers: dict[str, str] = Field(default_factory=dict, description="Fixed headers sent with every call")
+
+    @field_validator("path")
+    @classmethod
+    def _path(cls, v: str) -> str:
+        v = (v or "").strip()
+        if not v.startswith("/") or v.startswith("//"):
+            raise ValueError("path starts with one /, for example /v1/booking-times. The address is on the connection")
+        if "?" in v or "#" in v or any(c.isspace() for c in v):
+            raise ValueError("path has no ?, # or spaces. Put what comes after the ? in the fixed parameters")
+        return v
+
+    @model_validator(mode="after")
+    def _no_secrets(self) -> "RestRequest":
+        for kind, names in (("parameter", self.params), ("header", self.headers)):
+            for name in names:
+                if not name.strip():
+                    raise ValueError(f"a fixed {kind} needs a name")
+                if SECRET_NAME.search(name):
+                    raise ValueError(f"{name} looks like a key or a token. Keep it in the connection, not in the spec")
+        for name, value in self.headers.items():
+            if not re.fullmatch(r"[A-Za-z0-9!#$%&'*+.^_`|~-]+", name) or re.search(r"[\r\n]", value):
+                raise ValueError(f"{name!r} is not a header PRISM can send")
+        return self
+
+
+class RestResponse(_Model):
+    records_path: str = Field(default="$", description="Where the list of records is, for example $.data")
+    total_path: str | None = Field(default=None, description="Where the API says how many records there are")
+
+    @field_validator("records_path", "total_path", mode="before")
+    @classmethod
+    def _paths(cls, v: Any, info: Any) -> Any:
+        return _check_json_path(v, info.field_name) or ("$" if info.field_name == "records_path" else None)
+
+
+RestPagingStyle = Literal["none", "page_number", "offset", "cursor", "next_link", "link_header"]
+
+
+class RestPaging(_Model):
+    """How the next page is asked for."""
+
+    style: RestPagingStyle = "none"
+    param: str | None = Field(default=None, description="page_number, offset, cursor: the parameter that moves on")
+    next_path: str | None = Field(default=None, description="cursor, next_link: where the next value or link is")
+    next_header: str | None = Field(default=None, description="cursor: the response header that holds the next value")
+    size_param: str | None = Field(default=None, description="The parameter that sets the page size")
+    size: int | None = Field(default=None, ge=1, le=100_000, description="Records on a page")
+    first_page: int = Field(default=1, ge=0, le=1, description="page_number: 0 when the API counts from 0")
+    more_path: str | None = Field(default=None, description="Where the API says yes or no to more pages")
+
+    @field_validator("param", "next_header", "size_param", "size", mode="before")
+    @classmethod
+    def _blanks(cls, v: Any) -> Any:
+        return _blank(v)
+
+    @field_validator("next_path", "more_path", mode="before")
+    @classmethod
+    def _paths(cls, v: Any, info: Any) -> Any:
+        return _check_json_path(v, info.field_name)
+
+    @model_validator(mode="after")
+    def _by_style(self) -> "RestPaging":
+        if self.style in ("page_number", "offset", "cursor") and not self.param:
+            raise ValueError(f"{self.style} paging needs param, the parameter that asks for the next page")
+        if self.style == "cursor" and not (self.next_path or self.next_header):
+            raise ValueError("cursor paging needs next_path or next_header, where the next cursor is")
+        if self.style == "next_link" and not self.next_path:
+            raise ValueError("next_link paging needs next_path, where the next link is")
+        if self.size_param and not self.size:
+            raise ValueError("size_param needs size, how many records to ask for on a page")
+        if self.style == "offset" and not self.size:
+            raise ValueError("offset paging needs size, how many records a page holds")
+        return self
+
+
+class RestWindow(_Model):
+    """Which rows each run asks for: those changed since the last run, or a moving range of business dates."""
+
+    kind: Literal["changed_since", "date_range"] = "changed_since"
+    from_param: str = Field(description="The parameter for the start of the range")
+    to_param: str | None = Field(default=None, description="The parameter for the end; blank when the API has none")
+    format: str = Field(default="iso_utc", description="iso_utc, date, epoch_seconds, epoch_millis or a pattern "
+                                                       "such as %d/%m/%Y")
+    days_back: int = Field(default=7, ge=0, le=3660, description="date_range: how many days back each run reads")
+    days_ahead: int = Field(default=0, ge=0, le=3660, description="date_range: how many days ahead each run reads")
+    date_column: str | None = Field(default=None, description="date_range: the column the filter works on")
+
+    @field_validator("to_param", "date_column", mode="before")
+    @classmethod
+    def _blanks(cls, v: Any) -> Any:
+        return _blank(v)
+
+    @model_validator(mode="after")
+    def _check(self) -> "RestWindow":
+        if not self.from_param.strip():
+            raise ValueError("window needs from_param, the parameter for the start of the range")
+        if self.format not in REST_TIME_FORMATS and "%" not in self.format:
+            raise ValueError(f"window.format is one of {', '.join(REST_TIME_FORMATS)}, or a pattern such as %d/%m/%Y")
+        return self
+
+
+class RestDeletedWhen(_Model):
+    path: str = Field(description="The field that marks a deleted record, for example $.status")
+    equals: str = Field(description="The value that means deleted")
+
+    @field_validator("path")
+    @classmethod
+    def _path(cls, v: str) -> str:
+        found = _check_json_path(v, "deleted_when.path")
+        if not found or found == "$":
+            raise ValueError("deleted_when needs the path of one field, for example $.status")
+        return found
+
+    @field_validator("equals", mode="before")
+    @classmethod
+    def _equals(cls, v: Any) -> Any:
+        return ("true" if v else "false") if isinstance(v, bool) else str(v) if isinstance(v, (int, float)) else v
+
+
+class RestRecheck(_Model):
+    """Read older days again now and then, because page numbers can skip a row that moved while we were paging."""
+
+    every: Literal["daily", "weekly", "monthly"] = "weekly"
+    days: int = Field(default=30, ge=1, le=3660)
+
+
+class RestApiSource(_SourceBase):
+    """Records read from any HTTP API that returns JSON (D176). The address and the sign-in are on the system's
+    connection; each column's source is a JSON path in the record."""
+
+    system: str
+    connector: Literal["rest_api"] = "rest_api"
+    request: RestRequest
+    response: RestResponse = Field(default_factory=RestResponse)
+    paging: RestPaging = Field(default_factory=RestPaging)
+    extract: Literal["full", "incremental"] = "full"
+    window: RestWindow | None = None
+    watermark_column: str | None = Field(default=None, description="The column with the time a record last changed")
+    initial_from: str | None = Field(default=None, description="The first run reads from this date (YYYY-MM-DD)")
+    deletes: Literal["none", "flag", "full_compare"] = "none"
+    deleted_when: RestDeletedWhen | None = None
+    time_zone: str = Field(default="UTC", description="For times the API sends without a zone")
+    recheck: RestRecheck | None = None
+    description: str | None = None
+
+    @field_validator("watermark_column", "initial_from", mode="before")
+    @classmethod
+    def _blanks(cls, v: Any) -> Any:
+        return v.isoformat() if hasattr(v, "isoformat") else _blank(v)
+
+    @field_validator("initial_from")
+    @classmethod
+    def _initial(cls, v: str | None) -> str | None:
+        if v:
+            try:
+                date.fromisoformat(v)
+            except ValueError as exc:
+                raise ValueError("initial_from is a date, YYYY-MM-DD") from exc
+        return v
+
+    @field_validator("time_zone")
+    @classmethod
+    def _zone(cls, v: str) -> str:
+        from zoneinfo import ZoneInfo
+
+        try:
+            ZoneInfo(v)
+        except Exception as exc:
+            raise ValueError(f"{v!r} is not a time zone name. Use one such as UTC or Asia/Kolkata") from exc
+        return v
+
+    @model_validator(mode="after")
+    def _together(self) -> "RestApiSource":
+        if self.extract == "incremental" and self.window is None:
+            raise ValueError("an incremental REST API extract needs window, the date filter each run uses")
+        if self.extract == "full" and self.window is not None:
+            raise ValueError("a full REST API extract reads everything, so it takes no window")
+        if self.deletes == "flag" and self.deleted_when is None:
+            raise ValueError("deletes flag needs deleted_when, the field and value that mark a deleted record")
+        if self.deletes != "flag" and self.deleted_when is not None:
+            raise ValueError("deleted_when is only for deletes flag")
+        if self.recheck and (self.window is None or self.window.kind != "changed_since"):
+            raise ValueError("recheck is only for a changed_since window")
+        used = [self.paging.param, self.paging.size_param, self.window.from_param if self.window else None,
+                self.window.to_param if self.window else None]
+        names = [n for n in used if n]
+        twice = sorted({n for n in names if names.count(n) > 1} | ({n for n in names if n in self.request.params}))
+        if twice:
+            raise ValueError(f"{', '.join(twice)} is set in two places. Each parameter is used once")
+        return self
+
+
+Source = Annotated[Union[FileSource, JdbcSource, CdcSource, KafkaSource, SalesforceSource, RestApiSource],
                    Field(discriminator="connector")]
 
 
@@ -477,6 +704,8 @@ class ObjectSpec(_Model):
             ref = getattr(self.source, field, None)
             if ref is not None and ref not in names:
                 raise ValueError(f"source.{field} names an unknown column: {ref}")
+        if self.source.connector == "rest_api":
+            self._rest_checks(names)
         appflow = getattr(self.source, "appflow", None)
         for i, f in enumerate(appflow.filters if appflow else []):
             if f.column not in names:
@@ -498,6 +727,17 @@ class ObjectSpec(_Model):
                 raise ValueError(f"business test {test.name} (tests.business.{i}.rule): {exc}. Write it as a "
                                  "condition every row must meet, for example net_amount = gross_amount - fees") from exc
         return self
+
+    def _rest_checks(self, names: list[str]) -> None:
+        for c in self.columns:
+            if _check_json_path(c.source, f"columns {c.name}") in (None, "$"):
+                raise ValueError(f"column {c.name} needs the path of its field, for example $.site.code")
+        if self.load_mode != "incremental_file":
+            raise ValueError("a REST API object uses load_mode incremental_file. To close records the API no longer "
+                             "returns, set source.deletes to full_compare")
+        date_column = self.source.window.date_column if self.source.window else None
+        if date_column and date_column not in names:
+            raise ValueError(f"source.window.date_column names an unknown column: {date_column}")
 
     def column(self, name: str) -> Column:
         for c in self.columns:
@@ -521,7 +761,7 @@ DOMAIN_PREFIXES = {"finance_accounting": "fin"}
 # Words that name how data arrives, not which business system it comes from (D57).
 METHOD_WORDS = {
     "jdbc", "odbc", "cdc", "csv", "file", "files", "extract", "extracts", "feed", "feeds", "system", "systems",
-    "source", "sources", "kafka", "topic", "stream", "salesforce", "api", "sftp", "ftp", "db", "database",
+    "source", "sources", "kafka", "topic", "stream", "salesforce", "api", "rest", "http", "sftp", "ftp", "db", "database",
     "qlik", "dms", "appflow", "bulk", "pubsub", "upload", "uploads", "landing", "load", "data", "sql",
 }
 
@@ -566,7 +806,8 @@ class NamedConnection(_Model):
 
 
 class SystemMethod(_Model):
-    """One way a source system delivers data (D104): files, a JDBC extract, CDC change files, Kafka or Salesforce.
+    """One way a source system delivers data (D104): files, a JDBC extract, CDC change files, Kafka, Salesforce or a
+    REST API.
 
     The settings that depend on the method live here, not on the system: where its files land, or the name of the
     secret holding its connection, and for CDC the tool writing the change files."""
@@ -576,12 +817,15 @@ class SystemMethod(_Model):
     landing_location: str | None = Field(default=None, description="Where files arrive (file_csv and cdc)")
     connection_ref: str | None = Field(
         default=None,
-        description="jdbc, kafka, salesforce: name of the env var or secret holding the connection, never a URL",
+        description="jdbc, kafka, salesforce, rest_api: name of the env var or secret holding the connection, never a URL",
     )
     connections: list[NamedConnection] | None = Field(
         default=None,
         description="salesforce: more named connections besides the default connection_ref, one per org (D124)",
     )
+    requests_per_minute: int | None = Field(
+        default=None, ge=1, le=6000,
+        description="rest_api: the most calls a minute PRISM makes to this API (default 60)")
 
     @model_validator(mode="after")
     def _by_connector(self) -> "SystemMethod":
@@ -595,6 +839,8 @@ class SystemMethod(_Model):
             if not ENV_VAR.match(self.connection_ref):
                 raise ValueError("connection_ref must be an env var or secret name (UPPER_SNAKE_CASE), never a "
                                  "connection URL")
+        if self.requests_per_minute is not None and self.connector != "rest_api":
+            raise ValueError("requests_per_minute is only for rest_api methods")
         if self.connections:
             if self.connector != "salesforce":
                 raise ValueError("named connections are only for salesforce methods")
