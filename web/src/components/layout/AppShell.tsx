@@ -162,7 +162,7 @@ export const NAV_TIPS = {
   object: (name: string) => `Open ${name}: its spec, runs and tests`,
   seeAll: (system: string) => `Every object in ${system}, with filters`,
   newDomain: "Create a domain with its owners, source systems and repositories",
-  addSource: "Add a file, database, CDC, Kafka or Salesforce object to the datalake",
+  addSource: "Add a file, database, CDC, Kafka, Salesforce or REST API object to the datalake",
   requests: "Build or change a model from a requirement: the agent drafts the intent and spec, people correct and accept",
   models: "Build base, master and mart tables from datalake objects, with the agent, steps or SQL",
   base: "Cleaned, conformed tables built from datalake objects",

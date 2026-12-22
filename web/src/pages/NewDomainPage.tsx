@@ -37,10 +37,11 @@ const CONNECTORS: { value: string; connector: string; cdc_tool?: "qlik" | "aws_d
   { value: "cdc_aws_dms", connector: "cdc", cdc_tool: "aws_dms", hint: "Change files from AWS DMS" },
   { value: "kafka", connector: "kafka", hint: "Messages from Kafka topics" },
   { value: "salesforce", connector: "salesforce", hint: "Objects read through the Bulk API, AppFlow or the Pub/Sub API" },
+  { value: "rest_api", connector: "rest_api", hint: "Records read from a web API that returns JSON" },
 ];
 
 const kindOf = (s: SystemDraft) => (s.connector === "cdc" ? `cdc_${s.cdc_tool ?? "qlik"}` : s.connector);
-const NEEDS_CONNECTION = ["jdbc", "kafka", "salesforce"];
+const NEEDS_CONNECTION = ["jdbc", "kafka", "salesforce", "rest_api"];
 
 function Steps({ at, onPick }: { at: number; onPick: (i: number) => void }) {
   return (

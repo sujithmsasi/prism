@@ -36,10 +36,11 @@ import { cn } from "@/lib/utils";
 import { queryClient, useRunGroups, useSourceSystem } from "@/queries";
 import { href } from "@/router";
 import { DatabaseTab } from "./DatabaseSource";
+import { RestConnectionCard } from "./RestApiSource";
 import { SalesforceTab } from "./SalesforceSource";
 import { NeedsAttention } from "./DomainHome";
 
-const TABS = ["objects", "runs", "drafts", "database", "salesforce"] as const;
+const TABS = ["objects", "runs", "drafts", "database", "salesforce", "rest"] as const;
 const PAGE_SIZE = 25;
 
 export interface ObjectFilters {
@@ -306,6 +307,7 @@ export const METHOD_CHOICES: { id: string; connector: string; cdc_tool?: "qlik" 
   { id: "cdc_aws_dms", connector: "cdc", cdc_tool: "aws_dms", label: "CDC (AWS DMS)" },
   { id: "kafka", connector: "kafka", label: "Kafka" },
   { id: "salesforce", connector: "salesforce", label: "Salesforce" },
+  { id: "rest_api", connector: "rest_api", label: "REST API" },
 ];
 
 /** The ways this system delivers data (D104): each method's settings and how many objects use it. */
@@ -388,8 +390,9 @@ export function SourceSystemPage({ domain, system, tab, query }: { domain: strin
   const runGroups = useRunGroups(domain);
   const isDb = !!data?.system.methods.some((m) => m.connector === "jdbc" && m.configured);
   const isSf = !!data?.system.methods.some((m) => m.connector === "salesforce" && m.configured);
-  const active =
-    (TABS as readonly string[]).includes(tab) && (tab !== "database" || isDb || !data) && (tab !== "salesforce" || isSf || !data) ? tab : "objects";
+  const isRest = !!data?.system.methods.some((m) => m.connector === "rest_api" && m.configured);
+  const offered = { database: isDb, salesforce: isSf, rest: isRest }[tab] ?? true;
+  const active = (TABS as readonly string[]).includes(tab) && (offered || !data) ? tab : "objects";
 
   // Keep the filters in the URL (replace, so typing does not fill the history).
   useEffect(() => {
@@ -489,6 +492,7 @@ export function SourceSystemPage({ domain, system, tab, query }: { domain: strin
           <TabsTrigger value="drafts">Drafts <Badge tone={data.drafts.length ? "warn" : "muted"}>{data.drafts.length}</Badge></TabsTrigger>
           {isDb && <TabsTrigger value="database">Connection and tables</TabsTrigger>}
           {isSf && <TabsTrigger value="salesforce">Connection and objects</TabsTrigger>}
+          {isRest && <TabsTrigger value="rest">REST API connection</TabsTrigger>}
         </TabsList>
 
         <TabsContent value="objects" className="pt-4">
@@ -544,6 +548,8 @@ export function SourceSystemPage({ domain, system, tab, query }: { domain: strin
                       ? "Open Connection and tables to import tables from the database, or use New object."
                       : isSf
                         ? "Open Connection and objects to import objects from the Salesforce org, or use New object."
+                        : isRest
+                          ? "Set up the REST API connection, then use New object."
                       : "Use New object to onboard the first object of this system."}
                 </EmptyState>
               </div>
@@ -625,6 +631,11 @@ export function SourceSystemPage({ domain, system, tab, query }: { domain: strin
         {isSf && (
           <TabsContent value="salesforce" className="pt-4">
             <SalesforceTab domain={domain} system={system} />
+          </TabsContent>
+        )}
+        {isRest && (
+          <TabsContent value="rest" className="pt-4">
+            <RestConnectionCard domain={domain} system={system} />
           </TabsContent>
         )}
       </Tabs>

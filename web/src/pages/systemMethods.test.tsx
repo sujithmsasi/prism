@@ -76,7 +76,7 @@ describe("source system page", () => {
 
     // CDC is one method per system: only the methods the system lacks are offered
     const add = screen.getByLabelText("Add method") as HTMLSelectElement;
-    expect([...add.options].map((o) => o.value)).toEqual(["", "jdbc", "kafka", "salesforce"]);
+    expect([...add.options].map((o) => o.value)).toEqual(["", "jdbc", "kafka", "salesforce", "rest_api"]);
     fireEvent.change(add, { target: { value: "jdbc" } });
     await waitFor(() => expect(calls.some((c) => c.url.endsWith("/source-systems/adyen/methods"))).toBe(true));
     expect(calls.find((c) => c.url.endsWith("/methods"))?.body).toEqual({ connector: "jdbc", cdc_tool: null });
