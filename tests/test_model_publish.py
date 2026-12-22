@@ -69,6 +69,23 @@ def test_model_bundle_files_job_config_and_glue_template(settings):
     assert not re.search(r"\b\d{12}\b", text)
 
 
+def test_model_job_config_names_the_landing_and_history_columns_of_its_inputs(settings):
+    """D181: LUMEN reads an object input's current rows by the history flag and the batch and load time columns, so
+    the model job config carries the same column settings as an object job config, with the model's audit columns."""
+    link(settings, REPO)
+    settings.landing_columns["batch_id"] = "load_batch"
+    settings.scd2_columns["is_current"] = "is_latest"
+    settings.scd2_flags["current"] = "1"
+    job = json.loads(next(f.content for f in _bundle(settings).files if f.kind == "model_job"))
+    assert job["settings"]["audit_columns"] == {"created": "created_ts", "updated": "updated_ts"}
+    assert job["settings"]["landing_columns"] == dict(settings.landing_columns)
+    assert job["settings"]["landing_columns"]["batch_id"] == "load_batch"
+    assert job["settings"]["scd2"] == {"columns": dict(settings.scd2_columns), "flags": dict(settings.scd2_flags),
+                                       "open_end": settings.scd2_open_end.isoformat()}
+    assert job["settings"]["scd2"]["columns"]["is_current"] == "is_latest"
+    assert job["settings"]["scd2"]["flags"]["current"] == "1"
+
+
 def test_emr_serverless_writes_no_template(settings):
     link(settings, REPO)
     bundle = _bundle(settings, adapter="emr_serverless_spark")
