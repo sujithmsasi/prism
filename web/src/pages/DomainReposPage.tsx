@@ -6,6 +6,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { CheckCircle2, ExternalLink, GitBranch, KeyRound, Loader2, Lock, Pencil, Save } from "lucide-react";
 import { api, type DomainReposView, type DomainRepository } from "@/api";
 import { Callout, EmptyState, ErrorState, Mono, PageHeader, PageSkeleton } from "@/components/page";
+import { NewerRelease, useLatestLumen } from "@/components/LumenRelease";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -26,6 +27,7 @@ export function overviewRows(view: DomainReposView): { domain: string; link: Dom
 export function DomainReposPage() {
   const qc = useQueryClient();
   const view = useDomainRepos();
+  const latest = useLatestLumen();
   const [token, setToken] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -155,7 +157,7 @@ export function DomainReposPage() {
                           </a>
                         </TableCell>
                         <TableCell className="font-mono text-xs">{link.base_branch}</TableCell>
-                        <TableCell className="font-mono text-xs">{link.lumen_version}</TableCell>
+                        <TableCell className="font-mono text-xs">{link.lumen_version} <NewerRelease version={link.lumen_version} latest={latest} /></TableCell>
                         <TableCell className="text-xs">{(link.deploy ?? "codepipeline") === "codepipeline" ? "CodePipeline" : "GitHub Actions"}</TableCell>
                         <TableCell className="text-xs text-muted-foreground">
                           {link.systems.length ? link.systems.join(", ") : link.default ? "All others" : "None"}

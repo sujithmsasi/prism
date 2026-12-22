@@ -10,7 +10,9 @@ import { api, type DomainRepository, type RepoTestResult } from "@/api";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox, Input, Label } from "@/components/ui/input";
+import { newerRelease } from "@/components/LumenRelease";
 import { cn } from "@/lib/utils";
+import { useLumenReleases } from "@/queries";
 
 export type RepoLink = Partial<DomainRepository>;
 
@@ -103,12 +105,13 @@ export const DEPLOY_MODES: { value: DomainRepository["deploy"]; label: string; h
   { value: "github_actions", label: "GitHub Actions", hint: "A workflow deploys through OIDC" },
 ];
 
-/** A new link: the first one is the default and named "default"; later ones get their own name. */
-export function newLink(existing: RepoLink[]): RepoLink {
+/** A new link: the first one is the default and named "default"; later ones get their own name. It starts on the latest
+ * LUMEN release (D186). */
+export function newLink(existing: RepoLink[], latestLumen?: string | null): RepoLink {
   const names = new Set(existing.map((l) => l.name));
   let name = existing.length ? "repo" : "default";
   for (let i = 2; names.has(name); i++) name = `repo${i}`;
-  return { ...LINK_DEFAULTS, name, repo: "", default: existing.length === 0 };
+  return { ...LINK_DEFAULTS, name, repo: "", default: existing.length === 0, lumen_version: latestLumen || LINK_DEFAULTS.lumen_version };
 }
 
 /** Remove a link; if it was the default, the first remaining link becomes the default. */
@@ -187,6 +190,8 @@ export function RepoLinksEditor({
   salesforceSystems?: string[];
   onChange: (links: RepoLink[]) => void;
 }) {
+  const releases = useLumenReleases().data;
+  const latest = releases?.latest ?? null;
   const [tests, setTests] = useState<Record<number, RepoTestResult | "running">>({});
   const set = (i: number, patch: RepoLink) => onChange(links.map((l, j) => (j === i ? { ...l, ...patch } : l)));
   const test = async (i: number) => {
@@ -241,7 +246,15 @@ export function RepoLinksEditor({
                 <Input aria-label={`Repository ${i + 1} base branch`} className="font-mono" value={l.base_branch ?? ""} onChange={(e) => set(i, { base_branch: e.target.value })} />
               </Field>
               <Field label="LUMEN release" hint="Jobs published here are pinned to it">
-                <Input aria-label={`Repository ${i + 1} LUMEN release`} className="font-mono" value={l.lumen_version ?? ""} onChange={(e) => set(i, { lumen_version: e.target.value })} />
+                <Input aria-label={`Repository ${i + 1} LUMEN release`} className="font-mono" list={`lumen-releases-${i}`} value={l.lumen_version ?? ""} onChange={(e) => set(i, { lumen_version: e.target.value })} />
+                <datalist id={`lumen-releases-${i}`}>
+                  {(releases?.releases ?? []).filter((r) => r.status !== "yanked").map((r) => <option key={r.version} value={r.version} />)}
+                </datalist>
+                {newerRelease(l.lumen_version, latest) && (
+                  <button type="button" className="text-xs font-medium text-primary hover:underline" onClick={() => set(i, { lumen_version: latest as string })}>
+                    Use {latest}, the latest
+                  </button>
+                )}
               </Field>
               <Field label="Infrastructure" hint="Buckets and roles come in as parameters">
                 <Input value="CloudFormation" disabled aria-label={`Repository ${i + 1} infrastructure`} />
@@ -413,7 +426,7 @@ export function RepoLinksEditor({
           </div>
         );
       })}
-      <Button variant="outline" size="sm" onClick={() => onChange([...links, newLink(links)])}>
+      <Button variant="outline" size="sm" onClick={() => onChange([...links, newLink(links, latest)])}>
         <Plus /> Link a repository
       </Button>
     </div>

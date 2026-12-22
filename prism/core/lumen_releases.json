@@ -1,0 +1,190 @@
+[
+  {
+    "version": "0.3.0",
+    "status": "supported",
+    "released_at": "2026-12-18T02:25:02Z",
+    "summary": "Runs PRISM models (prism-model/v1) on Glue from the Spark SQL PRISM compiles: inputs, parameters, stages, merge, full, append and rebuild loads, audit and write-audit-publish",
+    "changes": [
+      {
+        "kind": "added",
+        "text": "Runs prism-model/v1 job configs on glue_spark: the compiled stages (PRISM D155, D156), audited before publish on an Iceberg branch (PRISM D94)"
+      },
+      {
+        "kind": "added",
+        "text": "Model load: MERGE INTO on the key, with record hash change detection"
+      },
+      {
+        "kind": "added",
+        "text": "Model load: every row replaced, created times kept per key"
+      },
+      {
+        "kind": "changed",
+        "text": "Reads the optional column classification in specs (PRISM D154); one Glue entry runs objects, run groups and models"
+      }
+    ],
+    "breaking": false,
+    "capabilities": [
+      "load_pattern:append",
+      "load_pattern:cdc",
+      "load_pattern:full",
+      "load_pattern:merge",
+      "load_pattern:rebuild",
+      "load_pattern:scd1",
+      "load_pattern:scd2",
+      "model_runner",
+      "runner:glue_spark",
+      "runner:lambda_glue_split",
+      "source_type:cdc/aws_dms",
+      "source_type:cdc/qlik",
+      "source_type:file_csv"
+    ],
+    "sha256": "411c833e5c66db3ecdf753eb90422c1e9271e606920fdde434fbf21f0659efbc"
+  },
+  {
+    "version": "0.2.3",
+    "status": "supported",
+    "released_at": "2026-12-18T02:24:14Z",
+    "summary": "Catches up with PRISM D121 to D152: named Salesforce connections in specs, per-job pins in prism.lock, and Glue 6.1 on Graviton workers",
+    "changes": [
+      {
+        "kind": "changed",
+        "text": "Tested on Glue 6.1 (Spark 4.1.3, Python 3.14) with x86 and Graviton workers; the manifest lists the Glue versions in glue_runtimes"
+      },
+      {
+        "kind": "changed",
+        "text": "Reads a Salesforce source's named connection (PRISM D124); Salesforce runs move to 0.5.0 and JDBC to 0.4.0"
+      }
+    ],
+    "breaking": false,
+    "capabilities": [
+      "load_pattern:append",
+      "load_pattern:cdc",
+      "load_pattern:full",
+      "load_pattern:scd1",
+      "load_pattern:scd2",
+      "runner:glue_spark",
+      "runner:lambda_glue_split",
+      "source_type:cdc/aws_dms",
+      "source_type:cdc/qlik",
+      "source_type:file_csv"
+    ],
+    "sha256": "82d5b4c32a145172872b6f6473365023b8b101c52e27637d32145df440374a1a"
+  },
+  {
+    "version": "0.2.2",
+    "status": "supported",
+    "released_at": "2026-12-12T09:44:22Z",
+    "summary": "Runs every job config PRISM publishes today: split jobs started by the orchestrator or on file arrival, and Salesforce fields read and refused until 0.4.0",
+    "changes": [
+      {
+        "kind": "changed",
+        "text": "Reads the PRISM D113 trigger (orchestrator or file arrival); the Lambda's response names the files staged and the Glue run; a catch-up run alerts LUMEN_ALERT_TOPIC_ARN about files waiting too long"
+      }
+    ],
+    "breaking": false,
+    "capabilities": [
+      "load_pattern:append",
+      "load_pattern:cdc",
+      "load_pattern:full",
+      "load_pattern:scd1",
+      "load_pattern:scd2",
+      "runner:glue_spark",
+      "runner:lambda_glue_split",
+      "source_type:cdc/aws_dms",
+      "source_type:cdc/qlik",
+      "source_type:file_csv"
+    ],
+    "sha256": "71097171bf23bf3227b697c415b68124e6b193ee8f5e7b4c161e62114125a950"
+  },
+  {
+    "version": "0.2.1",
+    "status": "supported",
+    "released_at": "2026-12-09T01:29:40Z",
+    "summary": "The Lambda and Glue split: a Lambda stages files with PyIceberg and loads small batches; the object's Glue job loads heavy ones",
+    "changes": [
+      {
+        "kind": "added",
+        "text": "Lambda staging with PyIceberg; the datalake and base on the Lambda for small batches and on Glue (--step datalake) for heavy ones"
+      },
+      {
+        "kind": "changed",
+        "text": "Reads --step and --landing_bucket for split jobs; holds the object's lease"
+      },
+      {
+        "kind": "changed",
+        "text": "key_unique on change files checks key plus change sequence, then one current row per key after the merge; renamed header columns stay out of the hash"
+      }
+    ],
+    "breaking": false,
+    "capabilities": [
+      "load_pattern:append",
+      "load_pattern:cdc",
+      "load_pattern:full",
+      "load_pattern:scd1",
+      "load_pattern:scd2",
+      "runner:glue_spark",
+      "runner:lambda_glue_split",
+      "source_type:cdc/aws_dms",
+      "source_type:cdc/qlik",
+      "source_type:file_csv"
+    ],
+    "sha256": "51375eeeb2fb4951822fab18ddb443b66c0ce1e64cd1b83a9f6332b9d46abf13"
+  },
+  {
+    "version": "0.2.0",
+    "status": "supported",
+    "released_at": "2026-12-08T10:25:21Z",
+    "summary": "Qlik CDC and AWS DMS files on Glue; landing files read on the executors; group run record; older layouts load with blanks; the release manifest",
+    "changes": [
+      {
+        "kind": "added",
+        "text": "Qlik Replicate change files on Glue"
+      },
+      {
+        "kind": "added",
+        "text": "AWS DMS files: headerless CSV, gzip CSV and Parquet"
+      },
+      {
+        "kind": "added",
+        "text": "CDC apply: sequence order, before-images skipped, deletes as tombstones"
+      },
+      {
+        "kind": "changed",
+        "text": "Landing files are read, typed and tested on the executors"
+      }
+    ],
+    "breaking": false,
+    "capabilities": [
+      "load_pattern:append",
+      "load_pattern:cdc",
+      "load_pattern:full",
+      "load_pattern:scd1",
+      "load_pattern:scd2",
+      "runner:glue_spark",
+      "source_type:cdc/aws_dms",
+      "source_type:cdc/qlik",
+      "source_type:file_csv"
+    ],
+    "sha256": "9f9214f37bdd1e94ea36a95e41943145cf33c170fe7355fc393656e21cc01820"
+  },
+  {
+    "version": "0.1.1",
+    "status": "supported",
+    "released_at": "2026-12-06T00:22:34Z",
+    "summary": "",
+    "changes": [],
+    "breaking": false,
+    "capabilities": [],
+    "sha256": null
+  },
+  {
+    "version": "0.1.0",
+    "status": "supported",
+    "released_at": "2026-12-05T08:08:03Z",
+    "summary": "",
+    "changes": [],
+    "breaking": false,
+    "capabilities": [],
+    "sha256": null
+  }
+]

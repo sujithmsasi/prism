@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   FilePenLine,
   Inbox,
+  PackageSearch,
   PencilLine,
   Plug,
   Rows3,
@@ -28,6 +29,7 @@ import { useDomainPage, useSearch } from "@/queries";
 import { href } from "@/router";
 import { AddSourceSystem } from "@/components/AddSourceSystem";
 import { EditDomain } from "@/components/EditDomain";
+import { NewerRelease, useLatestLumen } from "@/components/LumenRelease";
 
 export function SystemsTable({ domain, systems }: { domain: string; systems: DomainPage["systems"] }) {
   return (
@@ -174,6 +176,7 @@ function DomainSearch() {
 
 export function DomainHome({ domain }: { domain: string }) {
   const { data, error, isLoading } = useDomainPage(domain);
+  const latest = useLatestLumen();
   const [adding, setAdding] = useState(false);
   const [editing, setEditing] = useState(() => new URLSearchParams(window.location.hash.split("?")[1] ?? "").get("edit") === "1");
   if (error) return <ErrorState error={error} />;
@@ -192,6 +195,11 @@ export function DomainHome({ domain }: { domain: string }) {
             <Meta icon={<User />} label="Owner">{data.owner}</Meta>
             <Meta icon={<Plug />} label="Source systems">{data.systems.length}</Meta>
             <Meta icon={<Boxes />} label="Objects">{k.objects}</Meta>
+            {(data.repositories ?? []).map((r) => (
+              <Meta key={r.name} icon={<PackageSearch />} label={(data.repositories ?? []).length > 1 ? `LUMEN (${r.name})` : "LUMEN"}>
+                {r.lumen_version} <NewerRelease version={r.lumen_version} latest={latest} />
+              </Meta>
+            ))}
           </>
         }
         actions={
