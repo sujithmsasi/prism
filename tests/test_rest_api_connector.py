@@ -2,6 +2,7 @@
 of paging. Nothing here uses the network."""
 
 from datetime import date, datetime, timezone
+from http import client
 
 import pytest
 from rest_helpers import PATH, Server, session
@@ -245,3 +246,50 @@ def test_link_header_and_window_values():
     assert window_value(day, "iso_utc", "Asia/Kolkata") == "2026-05-31T18:30:00Z"
     assert window_value(day, "epoch_seconds") == 1780272000
     assert window_value(datetime(2026, 6, 1, 1, tzinfo=timezone.utc), "%d/%m/%Y", "America/New_York") == "31/05/2026"
+
+
+# Totals, pages past the end, links and dropped answers -------------------------------------------------------
+
+PAGED = {"style": "page_number", "param": "page"}
+TOTAL = {"records_path": "$.data", "total_path": "$.count"}
+
+
+def _page(first, count, total):
+    return (200, {}, {"count": total, "data": [{"id": i} for i in range(first, first + count)]})
+
+
+def test_a_total_that_counts_one_page_only_does_not_end_the_pull():
+    s, _ = session(Server(_page(0, 50, 50), _page(50, 50, 50), _page(100, 20, 20), _page(0, 0, 0)))
+    pages = list(fetch_pages(s, source(paging=PAGED, response=TOTAL)))
+    assert sum(len(p.records) for p in pages) == 120
+
+
+@pytest.mark.parametrize("past_the_end", [_page(0, 0, 50), _page(0, 50, 50), (404, {}, {"message": "no such page"})])
+def test_one_page_with_everything_ends_quietly(past_the_end):
+    s, _ = session(Server(_page(0, 50, 50), past_the_end))
+    assert sum(len(p.records) for p in fetch_pages(s, source(paging=PAGED, response=TOTAL))) == 50
+
+
+def test_a_real_total_saves_the_last_call():
+    server = Server(_page(0, 50, 80), _page(50, 30, 80))
+    s, _ = session(server)
+    assert len(list(fetch_pages(s, source(paging=PAGED, response=TOTAL)))) == 2 and len(server.sent) == 2
+
+
+def test_a_next_link_with_spaces_is_sent_safely():
+    server = Server((200, {}, {"data": [{"id": 1}], "next": "/x?from=2026-01-01 00:00:00&q=a%20b&page=2"}),
+                    (200, {}, {"data": [{"id": 2}], "next": None}))
+    s, _ = session(server, {"flow": "api_key", "name": "api_key", "value": "SUPERSECRET", "in": "query"})
+    assert len(list(fetch_pages(s, source(paging={"style": "next_link", "next_path": "$.next"})))) == 2
+    assert server.sent[1][1].startswith("https://api.example.com/x?from=2026-01-01%2000:00:00&q=a%20b&page=2")
+
+
+@pytest.mark.parametrize("error", [client.InvalidURL("bad '/x?api_key=SUPERSECRET'"), client.IncompleteRead(b"SUPER")])
+def test_an_answer_cut_short_is_no_answer_and_shows_no_address(monkeypatch, error):
+    def broken(*_a, **_k):
+        raise error
+
+    monkeypatch.setattr(http.urllib.request, "urlopen", broken)
+    with pytest.raises(http.Unreachable) as said:
+        http.send("GET", "https://api.example.com/x?api_key=SUPERSECRET", {}, None, 5)
+    assert "SUPER" not in str(said.value) and "api.example.com" in str(said.value)

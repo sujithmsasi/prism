@@ -139,8 +139,11 @@ def plan(settings: Settings, spec: ObjectSpec, now: datetime, *, full: bool) -> 
         end = today + timedelta(days=src.window.days_ahead)
         if last is None and first is not None and src.window.to_param:
             return _slices(first, end, src.time_zone, settled)
-        start = first if last is None and first is not None else today - timedelta(days=src.window.days_back)
-        return [Window(start, end, settled)]
+        if last is None and first is not None:
+            return [Window(first, end, settled)]
+        # After days without a run, the range starts from the last one, so no date is left out.
+        since = min(today, last.astimezone(ZoneInfo(src.time_zone)).date()) if last is not None else today
+        return [Window(since - timedelta(days=src.window.days_back), end, settled)]
     if last is not None:
         start = last - OVERLAP
         if recheck_due(spec, state, now):
@@ -267,10 +270,13 @@ def pull_window(settings: Settings, spec: ObjectSpec, session: RestSession, wind
             pulled = _pull_once(settings, spec, session, window)
         except (RestApiError, ConnectionInvalid) as exc:
             raise PullError(f"REST API: {exc}. Nothing was loaded") from exc
-        if pulled.total is None or pulled.records >= pulled.total:
+        got = pulled.records - pulled.repeated  # one that came twice may have pushed another one out
+        if pulled.total is None or got >= pulled.total:
             _write_manifest(spec, pulled)
             return pulled
-        short = f"the API says there are {pulled.total:,} records, but it gave {pulled.records:,}"
+        short = f"the API says there are {pulled.total:,} records, but it gave {got:,}"
+        if pulled.repeated:
+            short += f" different ones ({pulled.repeated:,} came twice)"
         if attempt == 1:
             log(f"REST API: {short}. A record may have changed while we were reading, so PRISM pulls once more",
                 "warn")

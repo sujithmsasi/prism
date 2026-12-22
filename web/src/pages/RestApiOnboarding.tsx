@@ -117,13 +117,16 @@ function RestObject({ domain, system, taken }: { domain: string; system: string;
   const [read, setRead] = useState<RestCurlAnswer | null>(null);
   const [source, setSource] = useState<RestSource>({});
   const [answer, setAnswer] = useState<RestAnswer | null>(null);
-  const [changed, setChanged] = useState(false); // a setting was edited after the last answer
+  const [edited, setEdited] = useState(false); // a setting was edited after the last answer
+  const [checkedWith, setCheckedWith] = useState<string | null>(null); // the connection of the last answer
   const [key, setKey] = useState<string[] | null>(null);
   const [name, setName] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<{ at: string; error: unknown } | null>(null);
   const file = useRef<HTMLInputElement>(null);
 
+  const connection = JSON.stringify(conn.data?.details ?? null);
+  const changed = edited || (!!answer && checkedWith !== connection);
   const run = async (what: string, work: () => Promise<void>) => {
     setBusy(what);
     setError(null);
@@ -138,7 +141,8 @@ function RestObject({ domain, system, taken }: { domain: string; system: string;
   /** Keep what the server found: the filled-in form, the fields and, the first time, a name for the object. */
   const adopt = (a: RestAnswer) => {
     setSource(a.source);
-    setChanged(false);
+    setEdited(false);
+    setCheckedWith(connection);
     // A call that failed has no records: the fields read before stay on the page.
     setAnswer((old) => (a.profile ? a : old ? { ...old, ok: a.ok, message: a.message, settings: a.settings, calls: a.calls } : a));
     if (a.object && !name) setName(a.object);
@@ -154,10 +158,10 @@ function RestObject({ domain, system, taken }: { domain: string; system: string;
       queryClient.setQueryData([...restKey(domain, system), "connection"], r.connection);
     });
   const readSample = () => run("sample", async () => adopt(await api.readRestSample(domain, system, [sample], source)));
-  const tryIt = () => run("try", async () => adopt(await api.tryRest(domain, system, source, key)));
+  const tryIt = () => run("try", async () => adopt(await api.tryRest(domain, system, source, key, answer?.sample_id ?? null)));
   const edit = (patch: RestSource) => {
     setSource((s) => ({ ...s, ...patch }));
-    setChanged(true);
+    setEdited(true);
   };
 
   const columns = Object.entries(answer?.columns ?? {}).map(([path, column]) => ({ name: column, source: path }));
@@ -259,14 +263,17 @@ function RestObject({ domain, system, taken }: { domain: string; system: string;
             {!conn.data?.configured && <p className="text-xs text-muted-foreground">Save the connection first, then use Try it.</p>}
             {error?.at === "try" && <ErrorState error={error.error} />}
             {answer && <Checks answer={answer} changed={changed} />}
-            <RestSourceFields source={source} columns={columns} onChange={edit} />
+            {/* An edit made while PRISM reads would be lost when the answer fills in the form. */}
+            <fieldset disabled={busy !== null} className="min-w-0">
+              <RestSourceFields source={source} columns={columns} onChange={edit} />
+            </fieldset>
           </CardContent>
         </Card>
       )}
 
       {answer?.profile && (
         <>
-          <Fields answer={answer} keyColumns={keyColumns} onKey={(k) => { setKey(k); setChanged(true); }} />
+          <Fields answer={answer} keyColumns={keyColumns} onKey={(k) => { setKey(k); setEdited(true); }} />
           <Card className="mb-0 rounded-b-none">
             <CardHeader>
               <div>
@@ -316,7 +323,7 @@ export function Checks({ answer, changed }: { answer: RestAnswer; changed: boole
   };
   return (
     <div className="space-y-3">
-      {changed && <Callout tone="warn" icon={<TriangleAlert />} title="You changed a setting after this check. Try it again to be sure." />}
+      {changed && <Callout tone="warn" icon={<TriangleAlert />} title="A setting or the connection changed after this check. Try it again to be sure." />}
       {answer.message && <Callout tone="bad" icon={<XCircle />} title={answer.message} />}
       <ul className="divide-y rounded-lg border" aria-label="What PRISM knows">
         {answer.settings.map((s) => {

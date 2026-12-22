@@ -6,6 +6,7 @@ sign-in, paging or retry code.
 
 from __future__ import annotations
 
+import http.client
 import ssl
 import urllib.error
 import urllib.parse
@@ -56,6 +57,9 @@ def send(method: str, url: str, headers: dict[str, str], body: bytes | None, tim
     except urllib.error.HTTPError as exc:
         with exc:
             return exc.code, {k.lower(): v for k, v in (exc.headers or {}).items()}, exc.read() or b""
+    except http.client.HTTPException as exc:  # dropped in the middle, or not HTTP. Its text can hold the address
+        host = urllib.parse.urlparse(url).netloc.rpartition("@")[2]
+        raise Unreachable(f"{host} did not send a whole answer ({type(exc).__name__})") from None
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
         host = urllib.parse.urlparse(url).netloc.rpartition("@")[2]
         raise Unreachable(f"could not reach {host}: {getattr(exc, 'reason', exc)}") from None

@@ -236,6 +236,7 @@ class RestSample(BaseModel):
 class RestTry(BaseModel):
     source: dict[str, Any]
     key: list[str] | None = None
+    sample_id: str | None = None  # the answer the page shows already
 
 
 class RestDraft(BaseModel):
@@ -941,7 +942,8 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
 
     @app.post(rest + "/try")
     def try_rest_source(request: Request, domain: str, system: str, req: RestTry) -> dict[str, Any]:
-        return rest_call(rest_source.try_it, domain, system, req.source, req.key, request=request)
+        return rest_call(rest_source.try_it, domain, system, req.source, req.key, req.sample_id,
+                         request=request)
 
     @app.post(rest + "/draft")
     def draft_rest_object(domain: str, system: str, req: RestDraft) -> dict[str, Any]:

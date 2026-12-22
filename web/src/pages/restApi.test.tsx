@@ -1,12 +1,12 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import type { RestAnswer, RestConnection, RestSource } from "../api";
-import { RestSourceFields, linesToValues, readsPatch, valuesToLines } from "../components/RestSourceFields";
+import { RestSourceFields, linesToValues, pagingPatch, readsPatch, valuesToLines } from "../components/RestSourceFields";
 import { queryClient } from "../queries";
 import { Checks, RestApiOnboarding } from "./RestApiOnboarding";
-import { RestConnectionCard, restDetails, restForm, restMissing } from "./RestApiSource";
+import { RestConnectionCard, restDetails, restForm, restKey, restMissing } from "./RestApiSource";
 
 const FLOWS: RestConnection["flows"] = [
   { id: "none", label: "No sign-in", needs: [], optional: [], hint: "" },
@@ -71,6 +71,13 @@ describe("REST API settings", () => {
     expect(readsPatch(SOURCE, "changed_since").recheck).toEqual({ every: "weekly", days: 30 });
   });
 
+  it("reads older days again for page numbers, whichever is picked first", () => {
+    const plain: RestSource = { ...SOURCE, paging: { style: "none" } };
+    expect(pagingPatch(plain, "offset").recheck).toEqual({ every: "weekly", days: 30 });
+    expect(pagingPatch({ ...plain, recheck: { every: "daily", days: 5 } }, "offset")).not.toHaveProperty("recheck");
+    expect(pagingPatch({ ...plain, extract: "full", window: null }, "offset")).not.toHaveProperty("recheck");
+  });
+
   it("shows only the paging fields the chosen way needs, and an error under its field", () => {
     const onChange = vi.fn();
     const { rerender } = render(
@@ -130,6 +137,9 @@ describe("New object from a REST API", () => {
     expect(box.value).toBe("curl … [secret]");
     fireEvent.click(screen.getByRole("button", { name: "Try it" }));
     await screen.findByText("The next page has different records.");
+    expect(screen.queryByText(/changed after this check/)).toBeNull();
+    act(() => { queryClient.setQueryData([...restKey("fin", "bookings"), "connection"], { ...SAVED, details: { ...SAVED.details!, base_url: "https://other.example.com" } }); });
+    await screen.findByText(/changed after this check/);
     expect((screen.getByLabelText("id is in the key") as HTMLInputElement).checked).toBe(true);
     fireEvent.click(screen.getByRole("button", { name: "Rule-based draft" }));
     await waitFor(() => expect(calls.some((c) => c.url.endsWith("/rest/draft"))).toBe(true));
@@ -141,7 +151,7 @@ describe("New object from a REST API", () => {
 
   it("says a check is out of date after a change, and lists what to ask", () => {
     render(<Checks answer={ANSWER} changed />);
-    expect(screen.getByText(/You changed a setting after this check/)).toBeTruthy();
+    expect(screen.getByText(/A setting or the connection changed after this check/)).toBeTruthy();
     expect(screen.getByText("Checked")).toBeTruthy();
     expect(screen.getByText("Not known yet")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Copy questions" })).toBeTruthy();

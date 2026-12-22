@@ -12,6 +12,7 @@ from prism.connectors.rest_api.client import forget_tokens
 from prism.connectors.rest_api.mock_api import API_KEY, demo_api, reset_demo_api
 from prism.core import ai_draft, catalog, job_bundle, llm, rest_curl, rest_pull, rest_source, source_types
 from prism.core.repo_link import DomainRepo
+from prism.core.spec import looks_secret
 
 URL = "https://api.example.com/v1/bookings"
 
@@ -204,7 +205,7 @@ def test_the_draft_asks_a_person_to_tick_only_what_try_it_did_not_prove(api):
     changed = {**d["spec"], "source": {**d["spec"]["source"], "paging": {"style": "page_number", "param": "p"}}}
     d = catalog.save_draft(api, d["id"], changed)
     assert [i["id"] for i in d["review"]] == ["rest_paging"]
-    assert d["review"][0]["text"].startswith("You changed this after Try it.")
+    assert d["review"][0]["text"].startswith("This setting or the connection changed after Try it.")
     with pytest.raises(catalog.lifecycle.LifecycleError, match="Still open: Paging"):
         catalog.approve_draft(api, d["id"])
     catalog.approve_draft(api, d["id"], checked=["rest_paging"])
@@ -285,3 +286,92 @@ def test_the_whole_flow_over_the_api(settings):
     assert "demo-client-secret" not in json.dumps(detail)
     away = TestClient(create_app(settings), client=("10.0.0.9", 5000))
     assert away.put(f"{base}/connection", json={"details": None}).status_code == 403
+
+
+# What a wrong or careless answer must never do --------------------------------------------------------------
+
+@pytest.mark.parametrize("name, secret", [
+    ("x-functions-key", True), ("X-App-Key", True), ("authToken", True), ("X-Auth", True), ("sessionid", True),
+    ("authkey", True), ("key", True), ("sig", True), ("clientSecret", True), ("X-Site", False), ("author", False),
+    ("page_token", False), ("nextPageToken", False), ("sort_key", False), ("monkey", False), ("status", False),
+])
+def test_names_that_carry_a_key(name, secret):
+    assert looks_secret(name) is secret
+
+
+@pytest.mark.parametrize("command", [
+    f"curl '{URL}?api_key=ab/cd+SECRET1&site=N'", f"curl '{URL}?api_key=ab%2fcd%3dSECRET1'",
+    f"curl {URL} -H 'x-functions-key: abSECRET1'", f"curl {URL} -d '{{\"q\": {{\"authToken\": \"abSECRET1\"}}}}'",
+    f"curl -u svc:abSECRET1 {URL}",
+])
+def test_a_key_is_hidden_however_it_is_written(command):
+    r = rest_curl.read(command)
+    assert "SECRET1" not in r.clean + json.dumps([r.request, r.paging, r.window, r.notes])
+    assert rest_curl.read(r.clean).hidden
+
+
+def test_reading_the_cleaned_command_again_keeps_the_saved_key(api):
+    rest_source.save_connection(api, D, SYS, None)
+    first = rest_source.from_curl(api, D, SYS, f"curl '{URL}?site=N' -H 'X-Api-Key: real-key-123'")
+    again = rest_source.from_curl(api, D, SYS, first["clean"].replace("site=N", "site=S"))
+    assert again["connection_saved"] is False and again["source"]["request"]["params"] == {"site": "S"}
+    assert rest_source.saved_connection(api, rest_source.rest_system(api, D, SYS)).auth["value"] == "real-key-123"
+    rest_source.save_connection(api, D, SYS, None)
+    with pytest.raises(rest_source.RestSourceError, match="Paste the command again with its real key"):
+        rest_source.from_curl(api, D, SYS, first["clean"])
+
+
+def test_a_new_key_keeps_the_address_and_certificate_file(api):
+    base = "https://api.example.com/api/v2"
+    rest_source.save_connection(api, D, SYS, {"base_url": base, "ca_bundle": "/certs/ca.pem", "auth": {
+        "flow": "api_key", "name": "X-Api-Key", "value": "old"}})
+    out = rest_source.from_curl(api, D, SYS, f"curl {base}/bookings -H 'X-Api-Key: new-key-123'")
+    saved = rest_source.saved_connection(api, rest_source.rest_system(api, D, SYS))
+    assert (saved.base_url, saved.ca_bundle, saved.auth["value"]) == (base, "/certs/ca.pem", "new-key-123")
+    assert out["source"]["request"]["path"] == "/bookings"
+
+
+def test_a_count_of_this_page_is_not_taken_as_the_total(api):
+    records = [{"id": str(i)} for i in range(50)]
+    assert rest_source.paging_hints({"count": 50, "data": records}, "$.data")["total_path"] is None
+    assert rest_source.paging_hints({"count": 180, "data": records}, "$.data")["total_path"] == "$.count"
+
+
+def test_a_changed_connection_or_time_zone_needs_a_new_check(api):
+    d = draft(api)
+    assert catalog.get_draft(api, d["id"])["review"] is None
+    spec = catalog.get_draft(api, d["id"])["spec"]
+    catalog.save_draft(api, d["id"], {**spec, "source": {**spec["source"], "time_zone": "Asia/Kolkata"}})
+    assert [i["id"] for i in catalog.get_draft(api, d["id"])["review"]] == ["rest_date_filter"]
+    catalog.save_draft(api, d["id"], spec)
+    rest_source.save_connection(api, D, SYS, {"base_url": "https://other.example.net", "auth": {
+        "flow": "bearer_token", "token": "wrong"}})
+    items = catalog.get_draft(api, d["id"])["review"]
+    assert [i["id"] for i in items] == ["rest_sign_in", "rest_paging", "rest_key", "rest_date_filter"]
+    assert all(i["changed"] for i in items)
+
+
+def test_a_failed_try_it_takes_back_the_old_checks(api):
+    good = rest_source.try_it(api, D, SYS, SOURCE)
+    bad = rest_source.try_it(api, D, SYS, {**SOURCE, "response": {"records_path": "$.wrong"}},
+                             sample_id=good["sample_id"])
+    assert [(s["id"], s["status"]) for s in bad["settings"]] == [("records", "failed")]
+    d = rest_source.draft_object(api, D, SYS, OBJ, good["source"], good["sample_id"])
+    assert len(catalog.get_draft(api, d["id"])["review"]) == 4
+
+
+def test_every_setting_survives_the_spec_file(api):
+    from prism.core.spec import ObjectSpec
+    from prism.core.spec_io import dump_object_spec, parse_object_spec
+
+    spec = catalog.get_draft(api, draft(api)["id"])["spec"]
+    spec["source"].update(
+        request={"method": "POST", "path": PATH, "params": {"all": True, "limit": 5, "code": "007"},
+                 "headers": {"X-Site": "north"}},
+        paging={"style": "cursor", "param": "after", "next_header": "X-Next", "more_path": "$.more", "size_param": "n",
+                "size": 50},
+        window={"kind": "date_range", "from_param": "from", "to_param": "to", "format": "%d/%m/%Y", "days_back": 3,
+                "days_ahead": 90, "date_column": "booking_time"},
+        recheck=None, time_zone="Asia/Kolkata", initial_from="2026-01-01")
+    spec = ObjectSpec.model_validate(spec)
+    assert parse_object_spec(dump_object_spec(spec)).source == spec.source

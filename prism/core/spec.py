@@ -361,9 +361,28 @@ class SalesforceSource(_SourceBase):
 # REST API (D176, D177) ------------------------------------------------------------------------------------------
 
 # Names of headers and parameters that carry a key or a token. They belong in the connection, never in a spec.
-SECRET_NAME = re.compile(
-    r"(^|[-_.])(authorization|cookie|password|passwd|secret|token|signature|sig|credential|credentials|session)([-_.]|$)"
-    r"|api[-_.]?key|access[-_.]?key|subscription[-_.]?key|client[-_.]?secret|^key$|access[-_.]?token", re.I)
+_SECRET_WORDS = {"authorization", "authorisation", "auth", "cookie", "password", "passwd", "pwd", "passphrase", "secret",
+                 "token", "jwt", "bearer", "signature", "sig", "credential", "credentials", "session", "sid"}
+_SECRET_ENDINGS = re.compile(r"(api|app|access|auth|client|consumer|secret|subscription|functions?|licen[cs]e|account|"
+                             r"private|shared|service|user)key$|secret$|token$|password$|^session(id|key)$")
+# Words that make a key or a token something else: a page token is a place in a list, a sort key is a column.
+_NOT_SECRET = {"page", "next", "previous", "prev", "continuation", "cursor", "sync", "sort", "order", "group",
+               "partition", "primary", "foreign", "last", "start", "row"}
+
+
+def looks_secret(name: str) -> bool:
+    """Whether a header or parameter name says it carries a key, a token or a password: X-App-Key, authToken, sig."""
+    words = [w for w in re.split(r"[^a-z0-9]+", re.sub(r"([a-z0-9])([A-Z])", r"\1-\2", name).lower()) if w]
+    if not words:
+        return False
+    if words[-1] in ("key", "token") and _NOT_SECRET & set(words[:-1]):
+        return False
+    squashed = "".join(words)
+    if re.fullmatch(r"(page|nextpage|next|continuation|cursor|sync|sort|partition)(token|key)", squashed):
+        return False
+    return bool(_SECRET_WORDS & set(words)) or words[-1] == "key" or bool(_SECRET_ENDINGS.search(squashed))
+
+
 REST_TIME_FORMATS = ("iso_utc", "date", "epoch_seconds", "epoch_millis")
 
 
@@ -409,7 +428,7 @@ class RestRequest(_Model):
             for name in names:
                 if not name.strip():
                     raise ValueError(f"a fixed {kind} needs a name")
-                if SECRET_NAME.search(name):
+                if looks_secret(name):
                     raise ValueError(f"{name} looks like a key or a token. Keep it in the connection, not in the spec")
         for name, value in self.headers.items():
             if not re.fullmatch(r"[A-Za-z0-9!#$%&'*+.^_`|~-]+", name) or re.search(r"[\r\n]", value):

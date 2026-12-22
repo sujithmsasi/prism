@@ -2228,8 +2228,8 @@ export const api = {
     request<RestCurlAnswer>(`${sys(d, s)}/rest/curl`, { method: "POST", body: JSON.stringify({ text }) }),
   readRestSample: (d: string, s: string, texts: string[], source: RestSource) =>
     request<RestAnswer>(`${sys(d, s)}/rest/sample`, { method: "POST", body: JSON.stringify({ texts, source }) }),
-  tryRest: (d: string, s: string, source: RestSource, key: string[] | null) =>
-    request<RestAnswer>(`${sys(d, s)}/rest/try`, { method: "POST", body: JSON.stringify({ source, key }) }),
+  tryRest: (d: string, s: string, source: RestSource, key: string[] | null, sampleId: string | null = null) =>
+    request<RestAnswer>(`${sys(d, s)}/rest/try`, { method: "POST", body: JSON.stringify({ source, key, sample_id: sampleId }) }),
   draftRest: (d: string, s: string, body: { object: string; source: RestSource; sample_id: string; key: string[]; use_ai: boolean }) =>
     request<Draft>(`${sys(d, s)}/rest/draft`, { method: "POST", body: JSON.stringify(body) }),
   salesforceConnections: (d: string, s: string) => request<SalesforceConnectionRef[]>(`${sys(d, s)}/salesforce/connections`),

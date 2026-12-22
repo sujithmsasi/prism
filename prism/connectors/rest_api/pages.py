@@ -73,7 +73,7 @@ def parse_body(answer: Answer, path: str) -> Any:
         kind = answer.headers.get("content-type", "").split(";")[0]
         looks = " It sent a web page, which is often a sign-in or error page." \
             if "html" in kind or answer.body.lstrip()[:1] == b"<" else ""
-        raise RestApiError(f"the API answered {path} with something that is not JSON.{looks}") from exc
+        raise RestApiError(f"the API answered {path} with something that is not JSON.{looks}", 200) from exc
 
 
 def find_records(body: Any, records_path: str) -> list[Any]:
@@ -82,12 +82,12 @@ def find_records(body: Any, records_path: str) -> list[Any]:
     if found is json_path.MISSING:
         names = ", ".join(json_path.format_path((k,)) for k in list(body)[:8]) if isinstance(body, dict) else ""
         raise RestApiError(f"the answer has no {records_path}, where the list of records should be."
-                           + (f" It has {names}" if names else ""))
+                           + (f" It has {names}" if names else ""), 200)
     if found is None:
         return []
     records = [found] if isinstance(found, dict) else found
     if not isinstance(records, list) or any(not isinstance(r, dict) for r in records):
-        raise RestApiError(f"{records_path} is not a list of records")
+        raise RestApiError(f"{records_path} is not a list of records", 200)
     return records
 
 
@@ -129,21 +129,30 @@ def fetch_pages(session: RestSession, source: RestApiSource, window: dict[str, A
     seen_pages: dict[str, int] = {}
     seen_cursors: set[str] = set()
     read = 0
+    total_reached = False  # on page 1 already
     for number in range(1, max_pages + 1):
         params = dict(base)
         if position is not None:
             params[paging.param or ""] = position
-        if link is not None:  # the API's own link carries every parameter
-            answer = session.call("GET", link, req.headers)
-        elif req.method == "POST":
-            answer = session.call("POST", url, req.headers, json.dumps(nested(params)).encode("utf-8"))
-        else:
-            answer = session.call("GET", url + (f"?{_query(params)}" if params else ""), req.headers)
+        looking = number == 2 and total_reached
+        try:
+            if link is not None:  # the API's own link carries every parameter
+                answer = session.call("GET", link, req.headers)
+            elif req.method == "POST":
+                answer = session.call("POST", url, req.headers, json.dumps(nested(params)).encode("utf-8"))
+            else:
+                answer = session.call("GET", url + (f"?{_query(params)}" if params else ""), req.headers)
+        except RestApiError as exc:
+            if looking and exc.status in (400, 404, 416, 422):
+                return  # the API has no page 2
+            raise
         body = parse_body(answer, req.path)
         records = find_records(body, source.response.records_path)
         total = _number(json_path.get(body, source.response.total_path)) if source.response.total_path else None
         if records:
             digest = hashlib.sha256(json_path.dumps(records).encode("utf-8")).hexdigest()
+            if digest in seen_pages and looking:
+                return  # asked for a page past the end, the API sent the only page again
             if digest in seen_pages:
                 raise RestApiError(f"page {number} has the same records as page {seen_pages[digest]}, so the API "
                                    "does not move on. Check the paging settings")
@@ -155,7 +164,11 @@ def fetch_pages(session: RestSession, source: RestApiSource, window: dict[str, A
             return
         if style in ("page_number", "offset"):
             more = _more(json_path.get(body, paging.more_path)) if paging.more_path else None
-            if not records or more is False or (total is not None and read >= total):
+            if not records or more is False:
+                return
+            if total is not None and number == 1 and read >= total:
+                total_reached = True  # one page has them all, or the total counts this page only: page 2 tells
+            elif total is not None and not total_reached and read >= total:
                 return
             position += 1 if style == "page_number" else (paging.size or len(records))
             continue

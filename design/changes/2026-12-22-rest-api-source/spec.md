@@ -25,13 +25,13 @@
 | A5 | ui | The loaded object | Run now with "Change records in the demo API, then pull" | Changed records get a second version, the deleted one closes, and the new field is noted without stopping the load |
 | A6 | ui | The loaded object | Run now with a date range | The run succeeds, and the next "Pull changes" starts from the same saved place as before |
 | A7 | test | A curl command with a key | It is read | The key is saved in the connection only; the shown text has `[secret]` |
-| A8 | test | An API that ignores the date filter, repeats a page, or returns too few records | Try it or Run now | Try it says the check failed; Run now loads nothing |
+| A8 | test | An API that ignores the date filter, repeats a page, or returns too few records, or skips one while another comes twice | Try it or Run now | Try it says the check failed; Run now loads nothing |
 | A9 | test | A setting changed after Try it | The draft is made | The setting is on the tick list before Approve |
 | A10 | test | The same object on Spark | Two pulls, the second with changes | The same current rows as the local engine |
 | A11 | api | A REST API object | Publish to a domain repository | It is refused with the release that will carry it |
 
 ## Tests to write first
-- A1: `tests/test_source_types.py`, `web/src/pages/sourceTypes.test.tsx`
+- A1: `tests/test_source_types.py`, `tests/test_navigation.py`, `web/src/pages/systemMethods.test.tsx`
 - A2, A3, A7, A8, A9, A11: `tests/test_rest_api_connector.py`, `tests/test_rest_api_source.py`, `web/src/pages/restApi.test.tsx`
 - A4, A5, A6, A8, A10: `tests/test_rest_api_pull.py`
 

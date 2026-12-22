@@ -177,7 +177,7 @@ def rename_system(settings: Settings, domain: str, old: str, new: str) -> dict[s
     holds the system), loaded-file records, runs, run-control keys and jdbc watermarks. The connection setting
     in .env keeps its name. Spark tables cannot be renamed in the local Hadoop catalog: they are dropped and the
     next Spark run rebuilds them (Reprocess); their load state is cleared."""
-    from prism.core import catalog, domain_store, jdbc_source, lifecycle, local_systems
+    from prism.core import catalog, domain_store, jdbc_source, lifecycle, local_systems, watermarks
     from prism.core.ledger import Ledger
     from prism.core.run_control import RunControl, object_key
     from prism.core.spec import method_only_name
@@ -233,6 +233,7 @@ def rename_system(settings: Settings, domain: str, old: str, new: str) -> dict[s
                 ledger.rename_object(spec.object, spec.object, old_t, new_t)
                 ledger.forget_spark_files(old_t)
                 rc.rename_key(object_key(spec), object_key(after))
+                watermarks.rename_table(settings, old_t, new_t)
                 if old_t in state:
                     state[new_t] = state.pop(old_t)
         if state_path.exists():

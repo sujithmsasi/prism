@@ -42,13 +42,22 @@ const FORMATS: { id: string; label: string }[] = [
 type Reads = "changed_since" | "date_range" | "full";
 const readsOf = (s: RestSource): Reads => (s.extract === "incremental" ? (s.window?.kind ?? "changed_since") : "full");
 
+/** Page numbers and offsets can skip a record that moved while PRISM was reading, so older days are read again. */
+const recheckFor = (style: string | undefined) => (["page_number", "offset"].includes(style ?? "none") ? ({ every: "weekly", days: 30 } as const) : null);
+
+/** The change to another way of paging, leaving no setting that way does not take. */
+export function pagingPatch(source: RestSource, style: NonNullable<RestPagingSettings["style"]>): RestSource {
+  const old = source.paging ?? {};
+  const paging = { style, param: null, next_path: null, next_header: null, more_path: null, size_param: old.size_param, size: old.size };
+  return readsOf(source) === "changed_since" && !source.recheck ? { paging, recheck: recheckFor(style) } : { paging };
+}
+
 /** The change that turns the source to another way of reading, leaving no setting that way does not take. */
 export function readsPatch(source: RestSource, reads: Reads): RestSource {
   if (reads === "full") return { extract: "full", window: null, recheck: null, initial_from: null };
   const window: RestWindowSettings = { format: "iso_utc", from_param: "", ...source.window, kind: reads };
   if (reads === "changed_since") {
-    const moves = ["page_number", "offset"].includes(source.paging?.style ?? "none"); // a record can move past us
-    return { extract: "incremental", window: { ...window, date_column: null }, recheck: moves ? { every: "weekly", days: 30 } : null };
+    return { extract: "incremental", window: { ...window, date_column: null }, recheck: recheckFor(source.paging?.style) };
   }
   return { extract: "incremental", window: { days_back: 7, days_ahead: 0, ...window }, recheck: null };
 }
@@ -117,7 +126,7 @@ export function RestSourceFields({
 
       <Group title="Next page" note={PAGING_STYLES.find((p) => p.id === style)?.hint}>
         <Field label="How to get the next page" errors={at("paging").filter((e) => e.loc.length === 1 || e.loc[1] === "style")}>
-          <NativeSelect value={style} onChange={(e) => onChange({ paging: { style: e.target.value as RestPagingSettings["style"], param: null, next_path: null, size_param: paging.size_param, size: paging.size } })}>
+          <NativeSelect value={style} onChange={(e) => onChange(pagingPatch(source, e.target.value as NonNullable<RestPagingSettings["style"]>))}>
             {PAGING_STYLES.map((p) => (
               <option key={p.id} value={p.id}>{p.label}</option>
             ))}
@@ -131,6 +140,16 @@ export function RestSourceFields({
         {["cursor", "next_link"].includes(style) && (
           <Field label={style === "cursor" ? "Where the next cursor is" : "Where the next link is"} errors={at("paging", "next_path")}>
             <Input className="font-mono text-xs" placeholder={style === "cursor" ? "$.meta.next_cursor" : "$.links.next"} value={paging.next_path ?? ""} onChange={(e) => setPaging({ next_path: e.target.value || null })} />
+          </Field>
+        )}
+        {style === "cursor" && (
+          <Field label="Or the header it is in" errors={at("paging", "next_header")} hint="Only when the next cursor comes in a header, not in the answer.">
+            <Input className="font-mono text-xs" placeholder="X-Next-Cursor" value={paging.next_header ?? ""} onChange={(e) => setPaging({ next_header: e.target.value || null })} />
+          </Field>
+        )}
+        {style !== "none" && style !== "link_header" && (
+          <Field label="Where it says there is more (optional)" errors={at("paging", "more_path")} hint="A yes or no field, such as $.has_more. PRISM stops when it says no.">
+            <Input className="font-mono text-xs" placeholder="$.has_more" value={paging.more_path ?? ""} onChange={(e) => setPaging({ more_path: e.target.value || null })} />
           </Field>
         )}
         <Field label="Page size parameter (optional)" errors={at("paging", "size_param")}>

@@ -16,6 +16,14 @@ from typing import Any
 from prism.core.config import Settings
 
 
+STORES = ("salesforce", "rest_api")
+
+
+def rename_table(settings: Settings, old: str, new: str) -> None:
+    for name in STORES:
+        WatermarkStore(settings, name).rename(old, new)
+
+
 class WatermarkStore:
     def __init__(self, settings: Settings, name: str):
         self.path: Path = settings.warehouse / "_prism" / f"{name}_watermarks.json"
@@ -35,6 +43,13 @@ class WatermarkStore:
         state[table_name] = {"window_end": window_end.isoformat(), **facts}
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.path.write_text(json.dumps(state, indent=2), encoding="utf-8")
+
+    def rename(self, old: str, new: str) -> None:
+        """The table has a new name. What it already loaded stays known, and the old name starts again from nothing."""
+        state = self.read()
+        if old != new and old in state:
+            state[new] = state.pop(old)
+            self.path.write_text(json.dumps(state, indent=2), encoding="utf-8")
 
     def forget(self, table_name: str) -> None:
         state = self.read()

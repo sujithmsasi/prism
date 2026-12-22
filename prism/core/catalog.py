@@ -610,11 +610,12 @@ def get_draft(settings: Settings, draft_id: str) -> dict[str, Any]:
     check = preview_spec(draft["spec"], live)
     out["yaml"] = check["yaml"]
     out["live_yaml"] = dump_object_spec(live) if live else ""
-    out["review"] = _ai_review_items(draft, live)
+    out["review"] = _ai_review_items(settings, draft, live)
     return out
 
 
-def _ai_review_items(draft: dict[str, Any], live: ObjectSpec | None) -> list[dict[str, Any]] | None:
+def _ai_review_items(settings: Settings, draft: dict[str, Any], live: ObjectSpec | None
+                     ) -> list[dict[str, Any]] | None:
     """What a person checks before approving an AI draft (D153), from the draft as it is now, and the REST API
     settings Try it has not proved (D177). None for other drafts, and for a draft that does not validate yet (the
     editor shows its errors first)."""
@@ -630,7 +631,7 @@ def _ai_review_items(draft: dict[str, Any], live: ObjectSpec | None) -> list[dic
     if draft.get("rest_checks"):
         from prism.core import rest_source
 
-        items += rest_source.open_items(draft, spec)
+        items += rest_source.open_items(settings, draft, spec)
     return items or None
 
 
@@ -652,7 +653,7 @@ def approve_draft(settings: Settings, draft_id: str, confirm_breaking: bool = Fa
     _, live = _draft_target(settings, draft_id)
 
     def review(draft: dict[str, Any]) -> dict[str, Any] | None:
-        items = _ai_review_items(draft, live)
+        items = _ai_review_items(settings, draft, live)
         if not items:
             return None
         try:
@@ -1108,7 +1109,7 @@ def rename_object(settings: Settings, domain: str, old: str, new: str) -> dict[s
     check = rename_check(settings, domain, old)
     if not check["allowed"]:
         raise lifecycle.LifecycleError(check["reason"])
-    from prism.core import asset_locks
+    from prism.core import asset_locks, watermarks
 
     asset_locks.guard(settings, "object", domain, old, published=exists, action="rename")  # D171
     with _run_lock:
@@ -1120,6 +1121,7 @@ def rename_object(settings: Settings, domain: str, old: str, new: str) -> dict[s
                 with engine_session(settings) as engine:
                     tables = engine.rename_tables(spec.table_name, renamed.table_name)
             Ledger(settings.warehouse).rename_object(old, new, spec.table_name, renamed.table_name)
+            watermarks.rename_table(settings, spec.table_name, renamed.table_name)
         lifecycle.rename_store(settings, domain, old, new)
         from prism.core import lumen_pins
 

@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from prism.connectors.rest_api.connection import Connection, ConnectionInvalid
-from prism.core.spec import SECRET_NAME
+from prism.core.spec import looks_secret
 
 HIDDEN = "[secret]"
 MAX_CHARS = 20_000
@@ -51,6 +51,7 @@ class CurlRead:
     window: dict[str, Any] | None = None
     clean: str = ""
     notes: list[str] = field(default_factory=list)
+    hidden: bool = False  # the command is one PRISM cleaned before: its key is not in the text
 
 
 def _words(text: str) -> list[str]:
@@ -170,7 +171,9 @@ def read(text: str) -> CurlRead:
             kind, _, rest = val.partition(" ")
             rest = rest.strip()
             secrets.append(rest or kind)
-            if kind.lower() == "basic" and rest:
+            if kind.lower() == "basic" and rest == HIDDEN:
+                sign_in({"flow": "basic", "username": HIDDEN, "password": HIDDEN})
+            elif kind.lower() == "basic" and rest:
                 try:
                     name, _, password = base64.b64decode(rest, validate=True).decode("utf-8").partition(":")
                 except (binascii.Error, ValueError) as exc:
@@ -183,7 +186,7 @@ def read(text: str) -> CurlRead:
                              "secret, or an API key.")
             else:
                 sign_in({"flow": "api_key", "name": key, "value": val, "in": "header"})
-        elif SECRET_NAME.search(key):
+        elif looks_secret(key):
             secrets.append(val)
             sign_in({"flow": "api_key", "name": key, "value": val, "in": "header"})
         elif low in PLAIN_HEADERS or low.startswith(BROWSER_HEADERS):
@@ -193,7 +196,7 @@ def read(text: str) -> CurlRead:
     params: dict[str, Any] = {}
 
     def add(name: str, raw: Any) -> None:
-        if SECRET_NAME.search(name):
+        if looks_secret(name):
             secrets.append(str(raw))
             sign_in({"flow": "api_key", "name": name, "value": str(raw), "in": "query"})
         else:
@@ -231,14 +234,46 @@ def read(text: str) -> CurlRead:
     paging, window = _paging(params), _window(params)
     request = {"method": method, "path": parsed.path or "/", "params": params, "headers": kept}
     clean += ["-X", method] if method != "GET" else []
-    clean.append(shlex.quote(urllib.parse.urlunparse(parsed._replace(netloc=f"{host}{port}"))))
-    clean += [f"-H {shlex.quote(f'{k}: {v}')}" for k, v in headers if k.lower() not in PLAIN_HEADERS]
-    clean += [f"-d {shlex.quote(d)}" for d in data]
-    return CurlRead(connection, request, paging, window, _hide(" ".join(clean), secrets), notes)
+    shown = parsed._replace(netloc=f"{host}{port}", query=_clean_pairs(parsed.query))
+    clean.append(shlex.quote(urllib.parse.urlunparse(shown)))
+    if user:
+        clean.append(f"-u {shlex.quote(user.partition(':')[0] + ':' + HIDDEN)}")
+    clean += [f"-H {shlex.quote(f'{k}: {_clean_header(k, v)}')}" for k, v in headers if k.lower() not in PLAIN_HEADERS]
+    clean += ["-G"] if get_flag else []
+    clean += [f"-d {shlex.quote(_clean_body(d))}" for d in data]
+    return CurlRead(connection, request, paging, window, _hide(" ".join(clean), secrets), notes,
+                    hidden=any(HIDDEN in v for v in connection.auth.values()))
+
+
+# The cleaned command is written again from its parts, so no way of writing a key can slip through.
+
+def _clean_header(name: str, value: str) -> str:
+    if name.lower() == "authorization":
+        kind, _, rest = value.partition(" ")
+        return f"{kind} {HIDDEN}" if rest.strip() else HIDDEN
+    return HIDDEN if looks_secret(name) else value
+
+
+def _clean_pairs(query: str) -> str:
+    return "&".join(f"{urllib.parse.quote(n)}={HIDDEN if looks_secret(n) else urllib.parse.quote(v, safe=':,/')}"
+                    for n, v in urllib.parse.parse_qsl(query, keep_blank_values=True))
+
+
+def _clean_body(text: str) -> str:
+    def hide(value: Any) -> Any:
+        if isinstance(value, dict):
+            return {k: HIDDEN if looks_secret(k) else hide(v) for k, v in value.items()}
+        return [hide(v) for v in value] if isinstance(value, list) else value
+
+    try:
+        return json.dumps(hide(json.loads(text)), ensure_ascii=False)
+    except ValueError:
+        return _clean_pairs(text)
 
 
 def _hide(text: str, secrets: list[str]) -> str:
-    for value in sorted({s for s in secrets if s}, key=len, reverse=True):
+    """A second look, for a key that is also somewhere else in the command. A very short one is left to the parts."""
+    for value in sorted({s for s in secrets if len(s) >= 6 and s != HIDDEN}, key=len, reverse=True):
         for form in {value, urllib.parse.quote(value, safe=""), urllib.parse.quote_plus(value)}:
             text = text.replace(form, HIDDEN)
     return text

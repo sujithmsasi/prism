@@ -42,7 +42,8 @@ RETRY_STATUSES = {408, 429, 500, 502, 503, 504}
 
 
 class RestApiError(RuntimeError):
-    """A call that failed; the message is safe to show."""
+    """A call that failed; the message is safe to show. status is None when no answer came at all, and 200 when the
+    API answered with something PRISM cannot read."""
 
     def __init__(self, message: str, status: int | None = None):
         super().__init__(message)
@@ -218,6 +219,11 @@ class RestSession:
         app_log.register_secret(token.value)
         return token
 
+    @staticmethod
+    def _safe(url: str) -> str:
+        """The address with spaces and other characters a request cannot carry written as %20 and so on."""
+        return urllib.parse.quote(url, safe="%/:=&?~#+!$,;'@()*[]")
+
     def _signed(self, url: str, headers: dict[str, str], token: Token | None) -> tuple[str, dict[str, str]]:
         auth, flow = self.connection.auth, self.connection.flow
         if flow == "api_key" and auth["in"] == "query":
@@ -257,7 +263,7 @@ class RestSession:
             try:
                 status, resp_headers, raw = self.transport.send(method, url, headers(), body, self.timeout)
             except http.TooLarge as exc:
-                raise RestApiError(f"{path}: {exc}. Ask for fewer records on a page") from None
+                raise RestApiError(f"{path}: {exc}. Ask for fewer records on a page", 200) from None
             except http.Unreachable as exc:
                 _log.warning("%s %s -> no answer (try %d)", method, path, attempt)
                 if last:
@@ -287,6 +293,7 @@ class RestSession:
         renewed = False
         redirects = 0
         while True:
+            url = self._safe(url)
             if origin(url) != self.connection.origin:
                 raise RestApiError(f"the API sent us to another server ({urllib.parse.urlparse(url).netloc}). PRISM "
                                    "stays on the connection's own server, so the sign-in is never sent elsewhere")

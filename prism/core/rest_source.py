@@ -21,6 +21,7 @@ import json
 import os
 import re
 import time
+import urllib.parse
 from collections.abc import Callable
 from datetime import datetime, timedelta
 from typing import Any
@@ -231,18 +232,33 @@ def from_curl(settings: Settings, domain: str, system: str, text: str) -> dict[s
         raise RestSourceError(str(exc)) from exc
     notes = list(found.notes)
     before = saved_connection_or_none(settings, sys)
-    saved = False
-    if before is None or before.is_demo or (before.origin == found.connection.origin and before.flow in (
-            "none", found.connection.flow) and found.connection.flow != "none"):
-        if found.connection.flow == "oauth_client_credentials" or found.connection.to_json() != (
-                before.to_json() if before else ""):
-            save_connection(settings, domain, system, json.loads(found.connection.to_json()))
-            saved = True
-    elif before.origin != found.connection.origin:
+    new, saved = found.connection, False
+    same = before is not None and before.origin == new.origin
+    if found.hidden:  # the text PRISM showed after the first read: its key is saved already, or lost
+        if not same or before.flow != new.flow:
+            raise RestSourceError("the key in this command is hidden. Paste the command again with its real key")
+    elif before is None or (before.is_demo and not same):
+        save_connection(settings, domain, system, json.loads(new.to_json()))
+        saved = True
+    elif not same:
         notes.append(f"{system} already has a connection to {before.host}, so PRISM kept it. To use "
-                     f"{found.connection.host}, change the connection or add another source system.")
-    elif found.connection.flow != "none" and before.flow != found.connection.flow:
+                     f"{new.host}, change the connection or add another source system.")
+    elif new.flow != "none" and before.flow in ("none", new.flow):
+        # Only the sign-in is new. The address can have a path of its own, and a certificate file.
+        merged = Connection(before.base_url, new.flow, dict(new.auth), before.ca_bundle)
+        if merged.to_json() != before.to_json():
+            save_connection(settings, domain, system, json.loads(merged.to_json()))
+            saved = True
+    elif new.flow != "none":
         notes.append(f"PRISM kept the sign-in saved for {system} and did not use the one in the command.")
+    prefix = urllib.parse.urlparse(before.base_url).path.rstrip("/") if before is not None and same else ""
+    if prefix:  # the saved address already has the first part of the path
+        path = found.request["path"]
+        if path.startswith(prefix + "/"):
+            found.request["path"] = path[len(prefix):]
+        else:
+            notes.append(f"The saved address is {before.base_url}, and this call is not under it. Check the path "
+                         "and the address.")
     source = {"request": found.request, "paging": found.paging, "window": found.window,
               "extract": "incremental" if found.window else "full"}
     if (found.window or {}).get("kind") == "changed_since" and (found.paging or {}).get("style") in (
@@ -255,8 +271,8 @@ def from_curl(settings: Settings, domain: str, system: str, text: str) -> dict[s
 # A sample response ---------------------------------------------------------------------------------------------
 
 _UPDATED = re.compile(r"(updat|modif|chang)", re.I)
-_TOTAL = {"total", "totalcount", "totalrecords", "totalresults", "totalitems", "totalelements", "count", "recordcount",
-          "odatacount"}
+_TOTAL = {"total", "totalcount", "totalrecords", "totalresults", "totalitems", "totalelements", "odatacount"}
+_PAGE_OR_TOTAL = {"count", "recordcount"}  # often how many are on this page only
 _MORE = {"hasmore", "hasnext", "hasnextpage", "more", "moreresults", "morerecords"}
 _DELETED_VALUES = {"deleted", "removed"}
 
@@ -296,11 +312,16 @@ def paging_hints(body: Any, records_path: str, asked: dict[str, Any] | None = No
     asked = dict(asked or {})
     around = _envelope(body, records_path)
     out: dict[str, Any] = {"paging": None, "total_path": None, "why": None}
+    try:
+        here = len(find_records(body, records_path))
+    except RestApiError:
+        here = 0
     link = cursor = more = None
     for parts, value in around.items():
         name, path = _squash(parts[-1]), json_path.format_path(parts)
         text = json_path.to_text(value)
-        if name in _TOTAL and re.fullmatch(r"\d+", text):
+        if name in _TOTAL | _PAGE_OR_TOTAL and re.fullmatch(r"\d{1,15}", text) and (
+                name not in _PAGE_OR_TOTAL or int(text) > here):
             out["total_path"] = out["total_path"] or path
         if name in _MORE:
             more = more or path
@@ -453,7 +474,7 @@ def _deleted_flag(profile: dict[str, Any]) -> dict[str, str] | None:
 
 # What is known -------------------------------------------------------------------------------------------------
 
-LABELS = {"sign_in": "Sign-in", "paging": "Paging", "key": "Key", "date_filter": "Date filter",
+LABELS = {"sign_in": "Sign-in", "records": "Records", "paging": "Paging", "key": "Key", "date_filter": "Date filter",
           "deletes": "Deleted records", "time_zone": "Time zone"}
 MUST_CHECK = ("sign_in", "paging", "key", "date_filter")
 QUESTIONS = {
@@ -468,12 +489,20 @@ QUESTIONS = {
 }
 
 
-def _fingerprint(item: str, source: dict[str, Any], key_paths: list[str]) -> str:
-    """The settings one check covers. A later edit to them makes the check out of date."""
+def _fingerprint(item: str, source: dict[str, Any], key_paths: list[str], columns: dict[str, str],
+                 connection: Connection | None) -> str:
+    """What one check covers: the settings, and the server and sign-in it was made with. A later change to either makes
+    the check out of date. columns is column name -> path, so a renamed column is still the same one. A new key for
+    the same sign-in is left out on purpose: when it is wrong, the next call says so."""
     model = RestApiSource.model_validate({**source, "system": "s", "connector": CONNECTOR}).model_dump(mode="json")
+    window = dict(model["window"] or {})
+    window["date_column"] = columns.get(window.get("date_column") or "")
     parts = {"sign_in": [model["request"]["path"]], "paging": [model["request"], model["response"], model["paging"]],
-             "key": [sorted(key_paths)], "date_filter": [model["request"], model["window"], model["extract"]]}
-    return hashlib.sha256(json.dumps(parts.get(item, []), sort_keys=True).encode()).hexdigest()[:16]
+             "key": [sorted(key_paths)],
+             "date_filter": [model["request"], window, model["extract"], model["time_zone"],
+                             columns.get(model["watermark_column"] or "")]}
+    server = connection.public() if connection else None
+    return hashlib.sha256(json.dumps([server, parts.get(item, [])], sort_keys=True).encode()).hexdigest()[:16]
 
 
 def _setting(item: str, status: str, note: str) -> dict[str, Any]:
@@ -619,8 +648,9 @@ def _key_paths(found: dict[str, Any], key: list[str] | None) -> list[str]:
 
 
 def try_it(settings: Settings, domain: str, system: str, source: dict[str, Any],
-           key: list[str] | None = None) -> dict[str, Any]:
-    """Prove the settings with a few small calls. A call that fails is an answer too: which setting, and why."""
+           key: list[str] | None = None, sample_id: str | None = None) -> dict[str, Any]:
+    """Prove the settings with a few small calls. A call that fails is an answer too: which setting, and why.
+    sample_id is the answer the page shows already: when the API cannot be read now, its old checks no longer count."""
     sys = rest_system(settings, domain, system)
     asked = _clean_source(source)
     src = _model(_testable(asked), system)
@@ -637,8 +667,11 @@ def try_it(settings: Settings, domain: str, system: str, source: dict[str, Any],
     except (RestApiError, ConnectionInvalid) as exc:
         refused = isinstance(exc, SignInRefused)
         text = str(exc)[:1].upper() + str(exc)[1:]
-        failed = [{**_setting("sign_in", FAILED if refused or getattr(exc, "status", None) is None else UNKNOWN,
-                              text), "question": None}]
+        status = getattr(exc, "status", None)
+        failed = [_setting("records", FAILED, text) if status == 200 and not refused else
+                  {**_setting("sign_in", FAILED if refused or status is None else UNKNOWN, text), "question": None}]
+        if sample_id:
+            _keep_checks(settings, sample_id, failed, {})
         return {"ok": False, "message": text, "settings": failed, "calls": s.calls, "questions": [], "source": asked,
                 "sample_id": None, "profile": None, "columns": {}, "records": 0, "object": None}
     first = pages[0]
@@ -671,7 +704,8 @@ def try_it(settings: Settings, domain: str, system: str, source: dict[str, Any],
     prints = {}
     for item in MUST_CHECK:
         if known[item]["status"] == CHECKED:
-            prints[item] = _fingerprint(item, src.model_dump(mode="json"), paths)
+            prints[item] = _fingerprint(item, src.model_dump(mode="json"), paths,
+                                        {n: p for p, n in found["columns"].items()}, s.connection)
     _keep_checks(settings, found["sample_id"], listed, prints)
     ok = not any(k["status"] == FAILED for k in listed)
     return _answer(settings, domain, system, found, listed, calls=s.calls, ok=ok,
@@ -684,7 +718,8 @@ def _check_paging(src: RestApiSource, first: Page, more: list[Page], problem: st
         return _setting("paging", FAILED, problem[:1].upper() + problem[1:])
     if src.paging.style == "none":
         if first.total is not None and first.total <= len(first.records):
-            return _setting("paging", CHECKED, f"One page holds all {first.total} records.")
+            return _setting("paging", SAMPLE, f"The API says it has {first.total} records, and this page holds "
+                                              f"{len(first.records)}. Check that the number is not for one page only.")
         if (found["source"].get("paging") or {}).get("style") == "cursor":
             return _setting("paging", UNKNOWN, found.get("paging_why") or "")
         return _setting("paging", UNKNOWN, f"PRISM reads one page of {len(first.records)} records only.")
@@ -782,7 +817,7 @@ def _read_checks(settings: Settings, sample_id: str) -> dict[str, Any]:
     return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {"settings": [], "fingerprints": {}}
 
 
-def open_items(draft: dict[str, Any], spec: ObjectSpec) -> list[dict[str, Any]]:
+def open_items(settings: Settings, draft: dict[str, Any], spec: ObjectSpec) -> list[dict[str, Any]]:
     """The settings of a new REST API draft that Try it has not proved for the draft as it is now. The person ticks
     each one before Approve (D153's list)."""
     kept = draft.get("rest_checks")
@@ -791,13 +826,18 @@ def open_items(draft: dict[str, Any], spec: ObjectSpec) -> list[dict[str, Any]]:
     source = spec.source.model_dump(mode="json")
     paths = [spec.column(k).source for k in spec.key]
     notes = {k["id"]: k for k in kept.get("settings") or []}
+    try:
+        connection = saved_connection_or_none(settings, rest_system(settings, spec.domain, spec.source.system))
+    except (RestSourceError, LookupError):
+        connection = None
+    columns = {c.name: c.source for c in spec.columns}
     out = []
     for item in MUST_CHECK:
         before = kept.get("fingerprints", {}).get(item)
-        if before and before == _fingerprint(item, source, paths):
+        if before and before == _fingerprint(item, source, paths, columns, connection):
             continue
         if before:
-            note = "You changed this after Try it. "
+            note = "This setting or the connection changed after Try it. "
         else:
             note = f"{notes[item]['note']} " if item in notes else ""
         if item == "date_filter" and source["extract"] == "full":

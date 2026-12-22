@@ -10,7 +10,7 @@ from rest_helpers import D, OBJ, PATH, SYS, add_system, onboard
 
 from prism.connectors.rest_api.client import forget_tokens
 from prism.connectors.rest_api.mock_api import demo_api, reset_demo_api
-from prism.core import catalog, job_bundle, rest_pull, run_groups
+from prism.core import catalog, job_bundle, rest_pull, run_groups, system_renames
 from prism.core.ledger import Ledger
 from prism.engine.local_iceberg import LocalIcebergEngine
 
@@ -116,7 +116,7 @@ def test_a_new_field_is_told_once_and_does_not_stop_the_load(api):
 
 
 def test_a_record_that_comes_twice_loads_once_the_newest_wins(api, monkeypatch):
-    spec = onboard(api, initial_from=None)
+    spec = with_source(onboard(api, initial_from=None), response={"records_path": "$.data"})
     first = demo_api().records[0]
     newer = {**first, "party_size": 99, "updated_at": "2026-12-01T00:00:00Z"}
     demo_api().records.append(newer)
@@ -269,6 +269,47 @@ def test_only_the_rest_pull_runner_can_read_an_api_and_it_cannot_be_published_ye
     spec = onboard(api)
     assert job_bundle.route(api, spec)[0] == "rest_pull"
     assert "its own job" in run_groups.ineligible_reason({"connector": "rest_api"}, {"class": "small"})
+
+
+def test_a_record_pushed_out_by_a_repeated_one_is_a_short_pull(api, monkeypatch):
+    """240 records came and the total is 240, but one came twice: another one was skipped. Nothing may be closed."""
+    spec = onboard(api, extract="full", window=None, deletes="full_compare", deleted_when=None)
+    run(api, spec)
+    before = len(rows(api, spec)[0])
+    real = rest_pull.fetch_pages
+
+    def moved(*args, **kwargs):
+        for page in real(*args, **kwargs):
+            if page.number == 2:
+                page.records[0] = demo_api().records[0]  # seen on page 1 already
+            yield page
+
+    monkeypatch.setattr(rest_pull, "fetch_pages", moved)
+    with pytest.raises(rest_pull.PullError, match=r"different ones \(1 came twice\), twice. Nothing was loaded"):
+        run(api, spec)
+    assert len(rows(api, spec)[0]) == before
+
+
+def test_a_date_range_after_days_without_a_run_leaves_no_date_out(api):
+    spec = onboard(api, window={"kind": "date_range", "from_param": "from", "to_param": "to", "format": "date",
+                                "days_back": 7, "date_column": "booking_time"})
+    rest_pull.watermarks(api).save(spec.table_name, NOW - timedelta(days=30))
+    window = rest_pull.plan(api, spec, NOW, full=False)[0]
+    assert (window.start, window.end) == (date(2026, 11, 15), date(2026, 12, 22))
+
+
+def test_the_saved_place_follows_a_rename(api):
+    spec = onboard(api)
+    run(api, spec)
+    end = rest_pull.watermarks(api).item(spec.table_name)["window_end"]
+    catalog.rename_object(api, D, OBJ, "bookings_times")
+    renamed = catalog.load_object(api, D, "bookings_times")
+    assert rest_pull.watermarks(api).item(renamed.table_name)["window_end"] == end
+    assert rest_pull.watermarks(api).item(spec.table_name) == {}
+    system_renames.rename_system(api, D, SYS, "reservations")
+    moved = catalog.load_object(api, D, "bookings_times")
+    assert moved.source.system == "reservations"
+    assert rest_pull.watermarks(api).item(moved.table_name)["window_end"] == end
 
 
 # Spark ------------------------------------------------------------------------------------------------------
