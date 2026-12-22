@@ -179,6 +179,29 @@ def test_check_script_checks_the_compiled_digest(settings, tmp_path):  # A9
     assert "Publish the model again" in events["compiled_sql"]["check"]["reason"]
 
 
+def test_pr_check_refuses_a_model_job_config_without_the_column_names_its_object_inputs_need(settings, tmp_path):
+    """D181: a model published before the column names were added fails the check, with the fix; a model that reads
+    no object passes without them."""
+    link(settings, REPO)
+    repo_dir = tmp_path / "repo"
+    _write_repo(_bundle(settings, STEPS_MODEL), repo_dir)
+    proc, events = _run_checks(repo_dir, tmp_path)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert events["column_settings"]["check"]["state"] == "passed"
+    path = repo_dir / JOB.format(STEPS_MODEL)
+    job = json.loads(path.read_text())
+    assert any(i["kind"] == "object" for i in job["inputs"])
+    job["settings"] = {"audit_columns": job["settings"]["audit_columns"]}
+    path.write_text(json.dumps(job, indent=2) + "\n")
+    proc, events = _run_checks(repo_dir, tmp_path)
+    assert proc.returncode == 1 and events["column_settings"]["check"]["state"] == "failed"
+    assert "Publish the model again" in events["column_settings"]["check"]["reason"]
+    job["inputs"] = [{**i, "kind": "model"} for i in job["inputs"]]
+    path.write_text(json.dumps(job, indent=2) + "\n")
+    proc, events = _run_checks(repo_dir, tmp_path)
+    assert events["column_settings"]["check"]["state"] == "not_applicable"
+
+
 # Spark: the compiled SQL runs as LUMEN will run it ----------------------------------------------------------------
 
 @pytest.fixture(scope="module")
