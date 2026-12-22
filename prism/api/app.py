@@ -1777,6 +1777,10 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
         return asset_locks.open_for_change(settings, kind, domain, name, str(req.get("engineer") or ""),
                                            str(req.get("reason") or ""), actor(), str(req.get("no_engineer") or ""))
 
+    @app.post("/api/domains/{domain}/locks/{kind}/{name}/correct")
+    def lock_correct(domain: str, kind: str, name: str, req: dict[str, Any]) -> dict[str, Any]:
+        return asset_locks.correct(settings, kind, domain, name, str(req.get("reason") or ""), actor())
+
     @app.post("/api/domains/{domain}/locks/{kind}/{name}/hand-over")
     def lock_hand_over(domain: str, kind: str, name: str, req: dict[str, Any]) -> dict[str, Any]:
         return asset_locks.hand_over(settings, kind, domain, name, str(req.get("to") or ""), actor())

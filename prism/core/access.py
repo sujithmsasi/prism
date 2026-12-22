@@ -78,7 +78,8 @@ POLICIES = [
                                           "them until its first publish", "blocked": "Everyone else"},
     {"step": "Change a published asset", "who": "A model: the engineer of a request on it. Ingestion, run groups and "
                                                 "workflows: the engineer the area lead opens it for, or the lead "
-                                                "with a reason why no engineer is available",
+                                                "with a reason why no engineer is available. The person who made the "
+                                                "last change may correct it until it is sent to the domain repository",
      "blocked": "Everyone else, admins too"},
     {"step": "Release an asset lock", "who": "The person who holds it, or a platform admin with a reason",
      "blocked": "Everyone else"},

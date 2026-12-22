@@ -18,7 +18,7 @@ export interface AssetLockInfo {
   name: string;
   /** Null while a request holds the lock and no engineer is named. */
   owner: string | null;
-  reason: "new" | "request" | "opened";
+  reason: "new" | "request" | "opened" | "correction";
   request: string | null;
   since: string;
   by: string;
@@ -45,6 +45,8 @@ export interface AssetLockView {
   can_open: boolean;
   /** The lead's own name when they may open it for themselves, with a reason why no engineer is available (D188). */
   open_self: string | null;
+  /** The viewer made the last published change and it is not sent to the domain repository yet (D189). */
+  can_correct: boolean;
   can_hand_over: boolean;
   can_release: boolean;
   builders: string[];
@@ -59,6 +61,8 @@ export const locksApi = {
   get: (d: string, kind: AssetKind, name: string) => request<AssetLockView>(base(d, kind, name)),
   open: (d: string, kind: AssetKind, name: string, engineer: string, reason: string, noEngineer: string) =>
     request<AssetLockView>(`${base(d, kind, name)}/open`, post({ engineer, reason, no_engineer: noEngineer })),
+  correct: (d: string, kind: AssetKind, name: string, reason: string) =>
+    request<AssetLockView>(`${base(d, kind, name)}/correct`, post({ reason })),
   handOver: (d: string, kind: AssetKind, name: string, to: string) =>
     request<AssetLockView>(`${base(d, kind, name)}/hand-over`, post({ to })),
   release: (d: string, kind: AssetKind, name: string, reason: string) =>
@@ -197,10 +201,18 @@ export function AssetLock({ domain, kind, name, onEditable }: {
         {lock?.note && <div>Why: {lock.note}</div>}
         {!v.can_edit && v.why && <div>{v.why}</div>}
         <div className="mt-2 flex flex-wrap items-center gap-2">
+          {v.can_correct && (
+            <PickAndSay
+              label="Correct it"
+              main
+              reasonLabel="What must be corrected?"
+              onSubmit={(_p, r) => run(() => locksApi.correct(domain, kind, name, r))}
+            />
+          )}
           {v.can_open && (
             <PickAndSay
               label="Open for a change"
-              main
+              main={!v.can_correct}
               people={v.builders}
               self={v.open_self}
               reasonLabel="Why must it change?"

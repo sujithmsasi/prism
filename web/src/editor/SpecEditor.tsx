@@ -63,7 +63,7 @@ export function SpecEditor({ domain, object, event }: Props) {
   const [renaming, setRenaming] = useState(false);
   const [refused, setRefused] = useState<string | null>(null);
   const [locked, setLocked] = useState(false);
-  const [attempt, setAttempt] = useState(0); // opened again after the lock came to this person
+  const [attempt, setAttempt] = useState(0); // opened again: the lock came to this person, or Edit again
   const scheme = useSensitiveScheme().data;
 
   const adopt = (d: Draft) => {
@@ -82,6 +82,15 @@ export function SpecEditor({ domain, object, event }: Props) {
           throw e;
         });
         const d = await api.startDraft(domain, object, event);
+        // An open draft can be left behind when its lock was released: nobody can save it until someone opens the
+        // object again, so show that instead of a form that cannot be saved.
+        const lock = await locksApi.get(domain, "object", object).catch(() => null);
+        if (cancelled) return;
+        if (lock?.enforced && !lock.lock && !lock.can_edit) {
+          queryClient.setQueryData(lockKey(domain, "object", object), lock);
+          setLocked(true);
+          return;
+        }
         let ev: SchemaEvent | null = null;
         if (d.source_event) {
           ev = (await api.schemaEvents(domain, object)).find((e) => e.batch_id === d.source_event) ?? null;
@@ -194,6 +203,13 @@ export function SpecEditor({ domain, object, event }: Props) {
   const save = () => act("save", () => api.saveDraft(record.id, draft));
   const approve = () => act("approve", () => api.approveDraft(record.id, confirmBreaking, record.review ? ticks.checkedIds : undefined));
   const publish = () => act("publish", () => api.publishDraft(record.id));
+  // Start the next draft from the version just published. A flag's link starts from the flag, so it goes to the plain
+  // editor. When the lock is needed first, the lock card shows.
+  const editAgain = () => {
+    setConfirmBreaking(false);
+    if (event) window.location.hash = href.edit(domain, object);
+    else setAttempt((n) => n + 1);
+  };
   const discard = () => act("discard", () => api.discardDraft(record.id));
 
   let primary: ReactNode = null;
@@ -323,11 +339,16 @@ export function SpecEditor({ domain, object, event }: Props) {
           icon={<Rocket />}
           title={`Version ${record.published_version} is live`}
           action={
-            <Button asChild>
-              <a href={href.object(domain, object, "runs")} className="hover:no-underline">
-                <Play /> Go to the object and run
-              </a>
-            </Button>
+            <div className="flex flex-wrap gap-2">
+              <Button variant="outline" onClick={editAgain}>
+                <Pencil /> Edit again
+              </Button>
+              <Button asChild>
+                <a href={href.object(domain, object, "runs")} className="hover:no-underline">
+                  <Play /> Go to the object and run
+                </a>
+              </Button>
+            </div>
           }
         >
           {fromEvent

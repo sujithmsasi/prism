@@ -1283,6 +1283,16 @@ Changes one rule of D171: an area lead could open an ingestion object, run group
 Why: a small change, such as the speed settings of one table, waited for an engineer even when none was available. The release to production still goes through IRIS (D78), where someone else approves.
 Revisit if: leads often edit alone, a second person must approve such a change inside PRISM, or requests cover ingestion objects.
 
+## D189. The person whose change was published can correct it until it is sent to the domain repository
+Adds to D171: a published ingestion object, run group or workflow was read-only at once, also for the person who had just published it.
+- Publish inside PRISM only makes a version the live one on this PRISM. Nothing reaches AWS until a pull request to the domain repository is opened.
+- Until then, the person who held the lock at the last publish can press **Correct it**, write what must be corrected, and hold the lock again. The correction is a new version; the old one stays in the history. They need no lead for it.
+- It ends when a pull request with that version is opened (for the asset itself, or for a run group it is in), when someone else opens the asset, or when the person no longer has a builder or lead role. Then the lead opens it, as in D171 and D188.
+- It is not for a discarded draft or a released lock: that person gave the work up. It is not for models, which change only through a request.
+- The spec editor has **Edit again** after a publish. When a draft was left open and nobody holds the object, the editor shows the lock card, not a form that cannot be saved.
+Why: a mistake is often seen in the first run after Publish. The version had not left PRISM, but its author had to find the lead to correct it.
+Revisit if: people use it to make new changes without the lead, or a published version is used by others before it is sent.
+
 ## Open
 - Where Spark runs: locally in-process (D64); Glue or EMR Serverless for AWS (D47). CLAUDE.md's engine line still names SDP; D63 and D64 chose our own runner on MERGE
 - LLM provider: config chooses (D29); `anthropic` with an API key, `bedrock` where only Bedrock is reachable

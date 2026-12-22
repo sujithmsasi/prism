@@ -721,6 +721,12 @@ def group_records(settings: Settings, domain: str, group: str) -> list[dict[str,
     return json.loads(path.read_text(encoding="utf-8")).get("publishes", [])
 
 
+def all_group_records(settings: Settings, domain: str) -> list[dict[str, Any]]:
+    """The pull requests of every run group of the domain."""
+    folder = _group_record_path(settings, domain, "x").parent
+    return [r for path in sorted(folder.glob("*.json")) for r in group_records(settings, domain, path.stem)]
+
+
 def _group_append(settings: Settings, domain: str, group: str, entry: dict[str, Any]) -> None:
     with _lock:
         path = _group_record_path(settings, domain, group)
