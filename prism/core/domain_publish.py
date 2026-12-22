@@ -971,7 +971,7 @@ def _model_repo(settings: Settings, domain: str, spec, name: str | None) -> Doma
         if inp.kind != "object":
             continue
         try:
-            system = catalog.load_object(settings, domain, inp.ref).source.system
+            system = catalog.load_table_spec(settings, domain, inp.ref).source.system
         except catalog.NotFound:
             continue
         repo = domain_spec.repository_for(system)
@@ -993,12 +993,13 @@ def _model_inputs(settings: Settings, domain: str, spec, repo: DomainRepo) -> li
         item: dict[str, Any] = {"alias": inp.alias, "ref": inp.ref, "kind": inp.kind, "read": inp.read}
         if inp.kind == "object":
             try:
-                ospec = catalog.load_object(settings, domain, inp.ref)
+                ospec = catalog.load_table_spec(settings, domain, inp.ref)
             except catalog.NotFound as exc:
                 raise PublishError(f"input {inp.ref} is not an object in {domain} any more: edit the model") from exc
             link = domain_spec.repository_for(ospec.source.system) or repo
             item.update(table=f"datalake.{ospec.table_name}", system=ospec.source.system,
-                        spec_path=link.path(link.spec_path, domain, ospec.source.system, ospec.object),
+                        spec_path=link.path(link.spec_path, domain, ospec.source.system,
+                                            catalog.table_owner(settings, domain, inp.ref)),
                         repo=link.repo)
         else:
             try:

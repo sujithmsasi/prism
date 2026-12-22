@@ -1,0 +1,225 @@
+"""Onboarding a JSON object from a sample, and using its child tables across PRISM (D178)."""
+
+from __future__ import annotations
+
+import gzip
+import json
+import re
+
+import pytest
+from fastapi.testclient import TestClient
+
+from data.synthetic.mdm_json import write_mdm
+from prism.api.app import create_app
+from prism.core import catalog, job_bundle, json_onboard, lifecycle, modelling, navigation, onboard, query, system_renames
+from prism.core.ledger import Ledger
+from prism.core.repo_link import DomainRepo
+from prism.core.spec import ObjectSpec
+
+D = "finance_accounting"
+
+
+def profile(tmp_path, data, name="a.json", **kw):
+    path = tmp_path / name
+    path.write_text(data if isinstance(data, str) else json.dumps(data))
+    return json_onboard.profile(path, **kw)
+
+
+def orders(n=30):
+    return [{"no": f"P{i}", "site": {"code": "S1"}, "state": "deleted" if i == 3 else "open",
+             "last_updated": 1765843200000 + i, "lines": [{"item": "x", "amount": 1.5}, {"item": "x", "amount": 2}],
+             "tags": ["a"]} for i in range(n)]
+
+
+def test_records_inside_one_big_object_are_found(tmp_path):
+    p = profile(tmp_path, {"exported": "2026", "meta": {"a": [1, 2]}, "data": {"orders": orders()}})
+    assert (p["records_path"], p["layout"], p["rows"]) == ("$.data.orders", "wrapped", 30)
+    columns = {c["header"]: (c["name"], c["type"]) for c in p["columns"]}
+    assert columns == {"$.no": ("no", "string"), "$.site.code": ("code", "string"), "$.state": ("state", "string"),
+                       "$.last_updated": ("last_updated", "timestamp"), "$.tags": ("tags", "string")}
+    assert p["candidate_key"] == ["$.no"] and p["updated_column"] == "last_updated"
+    assert p["deleted_when"] == {"path": "$.state", "equals": "deleted"}
+    (lines,) = p["child_tables"]
+    assert (lines["name"], lines["path"], lines["key"], lines["most_items"]) == ("line", "$.lines", ["item_number"], 2)
+    assert p["values"] is None and p["keep"] is None
+
+
+def test_a_person_can_say_where_the_records_are(tmp_path):
+    data = {"sites": [{"code": "S1"}], "orders": orders()}
+    assert profile(tmp_path, data)["places"] == ["$.sites", "$.orders"]
+    assert profile(tmp_path, data, records_path="$.orders")["rows"] == 30
+
+
+def test_the_winner_flag_kinds_and_tables_of_a_customer_export(tmp_path):
+    path = write_mdm(tmp_path / "customers_1.jsonl", 200, day=2)
+    p = json_onboard.profile(path)
+    assert p["values"] == {"winner_flag": "ov", "value_field": "value"}
+    assert p["keep"] == {"path": "$.type", "equals": "entityTypes/Individual"}
+    assert {t["name"]: t["key"] for t in p["child_tables"]} == {
+        "phone": ["phone_uri"], "address": ["address_uri"], "crosswalk": ["crosswalk_uri"]}
+    companies = json_onboard.profile(path, kind="entityTypes/Organisation")
+    assert companies["rows"] == 4 and [c["header"] for c in companies["columns"]][-1] == "$.attributes.Name"
+
+
+def test_the_first_part_of_a_bigger_file_is_enough(tmp_path):
+    whole = write_mdm(tmp_path / "a.json", 200, layout="array").read_bytes()
+    (tmp_path / "cut.json").write_bytes(whole[: len(whole) // 2])
+    p = json_onboard.profile(tmp_path / "cut.json")
+    assert p["cut_off"] and p["rows"] > 50
+    (tmp_path / "cut.jsonl.gz").write_bytes(gzip.compress(whole)[:40_000])
+    assert json_onboard.profile(tmp_path / "cut.jsonl.gz")["cut_off"]
+
+
+@pytest.mark.parametrize("text", ["", "a,b\n1,2\n", "[]", '{"a": }'])
+def test_a_sample_that_is_not_json_records_says_so(tmp_path, text):
+    with pytest.raises(json_onboard.JsonSampleError):
+        profile(tmp_path, text)
+
+
+# Through the API ----------------------------------------------------------------------------------------------
+
+@pytest.fixture
+def client(settings):
+    return TestClient(create_app(settings))
+
+
+def _call(client, method, url, **kw):
+    r = client.request(method, url, **kw)
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def _onboard(client, obj="party"):
+    sample = _call(client, "POST", "/api/samples/synthetic/customer_export")
+    draft = _call(client, "POST", "/api/onboard", json={"domain": D, "system": "customer_mdm", "object": obj,
+                                                         "sample_id": sample["id"]})
+    for step in ("approve", "publish"):
+        _call(client, "POST", f"/api/drafts/{draft['id']}/{step}", json={})
+    return sample, draft
+
+
+def test_onboard_approve_publish_and_run(client, settings):
+    sample, draft = _onboard(client)
+    labels = {c["name"]: c.get("classification") for c in draft["spec"]["columns"]}
+    assert labels["email"] and labels["first_name"]
+    runs = _call(client, "POST", f"/api/objects/{D}/party/runs", json={"sample": f"upload:{sample['id']}"})
+    run = (runs["results"] if isinstance(runs, dict) else runs)[0]
+    assert run["status"] == "succeeded", run["message"]
+    detail = _call(client, "GET", f"/api/objects/{D}/party")
+    assert {t["object"]: t["datalake_rows"] for t in detail["summary"]["child_tables"]} == {
+        "party_phone": 430, "party_address": 605, "party_crosswalk": 580}
+    rows = _call(client, "GET", f"/api/objects/{D}/party_phone/data?layer=datalake")
+    assert rows["total"] == 430 and "phone_number" in rows["columns"]
+
+
+def test_the_first_part_of_a_large_file_is_a_sample_but_not_a_run_option(client, settings):
+    body = b'[{"id": 1, "a": "x"}, {"id": 2, "a": "y"}, {"id": 3, "a'
+    sample = _call(client, "POST", "/api/samples/upload?filename=customers_9.json&partial=true", content=body)
+    assert _call(client, "GET", f"/api/samples/{sample['id']}/profile")["rows"] == 2
+    options = catalog.run_options(settings, catalog.load_object(settings, D, "customer"))
+    assert [o["value"] for o in options] == ["landed", "mdm_day1", "mdm_day2", "mdm_large"]
+    r = client.post("/api/samples/upload?filename=a.zip&partial=true", content=body)
+    assert r.status_code == 422
+
+
+# Across PRISM -------------------------------------------------------------------------------------------------
+
+@pytest.fixture
+def loaded(settings):
+    spec = catalog.load_object(settings, D, "customer")
+    for sample in ("mdm_day1", "mdm_day2"):
+        (run,) = catalog.run_object(settings, spec, sample=sample)
+        assert run["status"] == "succeeded", run["message"]
+    return spec
+
+
+def test_child_tables_can_be_queried_and_used_in_a_model(settings, loaded):
+    names = {t["name"] for t in query.list_tables(settings, D)["tables"]}
+    assert "datalake.fin_customer_mdm_customer_address" in names
+    out = query.run_query(settings, D, query.starter(settings, D, object="customer_address")["sql"])
+    assert out["rows"]
+    picks = {o["ref"]: o for o in modelling.input_catalog(settings, D)["objects"]}
+    assert picks["customer_phone"]["key"] == ["customer_uri", "phone_uri"]
+    assert picks["customer_phone"]["data"] == "datalake"
+
+
+def test_the_batch_query_finds_the_rows_of_every_part(settings, loaded):
+    batch = catalog.runs_for(settings, loaded)[-1]["batch_id"]
+    assert f"LIKE '{batch}%'" in query.starter(settings, D, object="customer", batch_id=batch)["sql"]
+
+
+def test_pages_show_the_object_once_and_find_child_columns(settings, loaded):
+    page = navigation.source_system_page(settings, D, "customer_mdm")
+    assert [o["object"] for o in page["objects"]] == ["customer"] and len(page["runs"]) == 2
+    assert any(h.get("column") == "postal_code" for h in navigation.search(settings, "postal_code"))
+
+
+def test_a_new_attribute_becomes_a_column_when_reviewed(settings, loaded):
+    (event,) = catalog.schema_events_for(settings, loaded)
+    assert event["added"] == ["$.attributes.LoyaltyTier"] and event["actions"]["review"]
+    draft = catalog.start_draft(settings, D, "customer", source_event=event["batch_id"])
+    assert draft["spec"]["columns"][-1]["name"] == "loyalty_tier"
+    ObjectSpec.model_validate(draft["spec"])
+
+
+def test_renaming_the_system_keeps_child_tables_and_what_was_loaded(settings, loaded):
+    system_renames.rename_system(settings, D, "customer_mdm", "party_hub")
+    spec = catalog.load_object(settings, D, "customer")
+    with catalog.engine_session(settings) as e:
+        assert e.count_current(spec.child_spec("address")) > 0
+    run = catalog.run_object(settings, spec, force=True)[-1]
+    assert run["json"]["unchanged"] == 0 and run["rows"]["datalake_inserted"] == 0  # forced: read again, no new rows
+
+
+def test_delete_removes_child_tables_runs_and_the_index(settings, loaded):
+    catalog.delete_object(settings, D, "customer")
+    assert not [r for r in Ledger(settings.warehouse).runs() if r["object"] == "customer"]
+    with catalog.engine_session(settings) as e:
+        assert not [t for t in e.catalog.list_tables("datalake") if "customer_mdm" in t[-1]]
+    assert not list((settings.warehouse / "_prism" / "json_index").glob("*"))
+
+
+def test_an_object_cannot_take_the_name_of_a_child_table(settings):
+    sample = onboard.synthetic_sample(settings, "customer_export")
+    with pytest.raises(lifecycle.LifecycleError, match="already the address table"):
+        catalog.onboard_draft(settings, D, "customer_mdm", "customer_address", sample["id"])
+
+
+def test_change_labels_name_the_child_table():
+    from tests.test_json_source import ORDER, order_spec
+
+    old = order_spec()
+    columns = ORDER["child_tables"][0]["columns"]
+    new = order_spec(child_tables=[{**ORDER["child_tables"][0], "columns": columns[:2]},
+                                   {**ORDER["child_tables"][0], "name": "fee", "path": "$.fees"}])
+    change = catalog.classify_change(old, new)
+    assert change["breaking"] == ["child table line: column amount removed or renamed"]
+    assert change["compatible"] == ["new child table fee"]
+
+
+def test_publish_says_no_release_can_load_json_yet(settings, loaded):
+    bundle = job_bundle.render(settings, loaded, DomainRepo(repo="a/b", lumen_version="0.3.1"))
+    assert bundle.adapter == "json_split" and not bundle.publishable
+    assert "cannot be published" in bundle.warnings[0]
+    other = job_bundle.render(settings, loaded, DomainRepo(repo="a/b"), adapter="glue_spark")
+    assert not other.publishable and "cannot open JSON files" in other.warnings[0]
+
+
+# Command line -------------------------------------------------------------------------------------------------
+
+def test_split_a_file_from_the_command_line_without_a_spec(tmp_path, capsys):
+    from prism.cli import main
+
+    for day in ("1", "2"):
+        file = str(tmp_path / f"d{day}.json.gz")
+        assert main(["json-sample", "--out", file, "--mb", "3", "--day", day, "--layout", "wrapped"]) == 0
+        assert main(["json-split", file, "--out", str(tmp_path / f"parts{day}"), "--part-records", "50",
+                     "--index", str(tmp_path / "seen.db")]) == 0
+    out = capsys.readouterr().out
+    assert "$.entities (wrapped)" in out and "key          $.uri" in out
+    assert "0 unchanged" in out and len(list((tmp_path / "parts1").iterdir())) > 2
+    counts = [re.search(r"([\d,]+): ([\d,]+) new or changed, ([\d,]+) unchanged", o).groups()
+              for o in out.split("wrote")[1:]]
+    assert counts[0][2] == "0" and int(counts[1][2]) > int(counts[1][1]) > 0
+    (tmp_path / "bad.json").write_text("nope")
+    assert main(["json-split", str(tmp_path / "bad.json"), "--out", str(tmp_path / "p")]) == 1

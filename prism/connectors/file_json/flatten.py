@@ -43,8 +43,11 @@ def _winner(items: list[Any], flag: str) -> Any:
 
 
 def _is_value_list(value: Any, values: Values | None) -> bool:
+    """Every item has the value field, and at least one says whether it is the winner. Without the flag it is a list
+    of things that happen to have a field of that name, such as the source records of a customer."""
     return (values is not None and isinstance(value, list) and bool(value)
-            and all(isinstance(i, dict) and values.value_field in i for i in value))
+            and all(isinstance(i, dict) and values.value_field in i for i in value)
+            and any(values.winner_flag in i for i in value))
 
 
 def _open(value: Any, values: Values | None, path: str) -> Any:

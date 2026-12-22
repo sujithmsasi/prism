@@ -253,7 +253,10 @@ def spec_labels(specs: Iterable[Any]) -> dict[str, str]:
     a scheme is given later; here the first label seen wins and `Guard` raises it when detection finds more."""
     out: dict[str, str] = {}
     for spec in specs:
-        for col in getattr(spec, "columns", []) or []:
+        columns = list(getattr(spec, "columns", []) or [])
+        for child in getattr(spec, "child_tables", []) or []:  # lists of a JSON record (D178)
+            columns += child.columns
+        for col in columns:
             label = getattr(col, "classification", None)
             if label:
                 out.setdefault(col.name.lower(), label)

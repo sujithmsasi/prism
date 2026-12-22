@@ -73,6 +73,8 @@ class OnboardRequest(BaseModel):
     object: str
     sample_id: str
     use_ai: bool = False
+    records_path: str | None = None  # a JSON sample: where its records are, and which kind to load (D178)
+    kind: str | None = None
 
 
 class SpecPreviewRequest(BaseModel):
@@ -1132,7 +1134,7 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
     def data(domain: str, name: str, layer: str = "base", limit: int = catalog.PREVIEW_LIMIT,
              engine: str | None = None) -> dict[str, Any]:
         try:
-            return catalog.preview(settings, obj(domain, name), layer, limit, engine=engine)
+            return catalog.preview(settings, catalog.load_table_spec(settings, domain, name), layer, limit, engine=engine)
         except catalog.NotFound as exc:
             raise _not_found(exc) from exc
         except ValueError as exc:
@@ -1201,9 +1203,9 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
         return catalog.run_options(settings, obj(domain, name))
 
     @app.post("/api/samples/upload")
-    async def upload_sample(request: Request, filename: str) -> dict[str, Any]:
+    async def upload_sample(request: Request, filename: str, partial: bool = False) -> dict[str, Any]:
         try:
-            return onboard.save_sample(settings, filename, await request.body())
+            return onboard.save_sample(settings, filename, await request.body(), partial=partial)
         except onboard.SampleError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -1219,9 +1221,9 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     @app.get("/api/samples/{sample_id}/profile")
-    def profile(sample_id: str) -> dict[str, Any]:
+    def profile(sample_id: str, records_path: str | None = None, kind: str | None = None) -> dict[str, Any]:
         try:
-            return catalog.profile_sample(settings, sample_id)
+            return catalog.profile_sample(settings, sample_id, records_path, kind)
         except catalog.NotFound as exc:
             raise _not_found(exc) from exc
         except onboard.SampleError as exc:
@@ -1235,7 +1237,7 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
     def onboard_start(req: OnboardRequest) -> dict[str, Any]:
         try:
             draft = lifecycle_call(catalog.onboard_draft, req.domain, req.system, req.object, req.sample_id,
-                                   use_ai=req.use_ai)
+                                   use_ai=req.use_ai, records_path=req.records_path, kind=req.kind)
         except onboard.SampleError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         return lifecycle_call(catalog.get_draft, draft["id"])

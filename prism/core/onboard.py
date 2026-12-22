@@ -19,7 +19,8 @@ from prism.core.types import ParseError, parse_value
 
 MAX_SAMPLE_BYTES = 20 * 1024 * 1024
 PROFILE_ROWS = 5000
-SYNTHETIC_SAMPLES = {"payout_summary": "Synthetic payout summary (25 rows), a new object to onboard"}
+SYNTHETIC_SAMPLES = {"payout_summary": "Synthetic payout summary (25 rows), a new object to onboard",
+                     "customer_export": "Synthetic customer master export (300 JSON records with lists inside)"}
 GENERATED_TESTS = ["key_unique", "key_not_null", "required_not_null", "types_parse", "patterns", "row_counts"]
 CURRENCY = re.compile(r"^[A-Z]{3}$")
 
@@ -34,11 +35,23 @@ def _samples_dir(settings: Settings) -> Path:
     return path
 
 
-def save_sample(settings: Settings, filename: str, content: bytes) -> dict[str, Any]:
+def is_json_sample(name: str) -> bool:
+    from prism.connectors.file_json.reader import is_json_name
+
+    return is_json_name(name)
+
+
+def save_sample(settings: Settings, filename: str, content: bytes, partial: bool = False) -> dict[str, Any]:
+    """Keep an uploaded sample. `partial`: only the first part of a larger JSON file was sent, which is enough to
+    find its columns, but not a file to load (D178)."""
     name = Path(filename or "").name
     parquet = name.lower().endswith(".parquet")
-    if not (name.lower().endswith(".csv") or parquet):
-        raise SampleError("only .csv and .parquet files can be uploaded")
+    is_json = is_json_sample(name)
+    if not (name.lower().endswith(".csv") or parquet or is_json):
+        raise SampleError("only CSV, Parquet and JSON files can be uploaded (.csv, .parquet, .json, .jsonl, .ndjson, "
+                          "or JSON inside .gz or .zip)")
+    if partial and (not is_json or name.lower().endswith(".zip")):
+        raise SampleError("send the whole file: only a JSON file that is not zipped can be read from its first part")
     if not re.fullmatch(r"[A-Za-z0-9._ -]+", name):
         raise SampleError("use a file name with letters, digits, dots, dashes, spaces or underscores")
     if not content:
@@ -48,7 +61,7 @@ def save_sample(settings: Settings, filename: str, content: bytes) -> dict[str, 
     if parquet:  # D98: AWS DMS can write Parquet
         if not (content.startswith(b"PAR1") and content.endswith(b"PAR1")):
             raise SampleError("the file is not a Parquet file")
-    else:
+    elif not is_json:  # the JSON reader checks its text record by record
         try:
             content.decode("utf-8-sig")
         except UnicodeDecodeError as exc:
@@ -60,7 +73,7 @@ def save_sample(settings: Settings, filename: str, content: bytes) -> dict[str, 
     path.write_bytes(content)
     record = {
         "id": sample_id, "name": name, "size": len(content), "sha256": hashlib.sha256(content).hexdigest(),
-        "uploaded": datetime.now(timezone.utc).isoformat(),
+        "uploaded": datetime.now(timezone.utc).isoformat(), **({"partial": True} if partial else {}),
     }
     (folder / "sample.json").write_text(json.dumps(record, indent=2), encoding="utf-8")
     return record
@@ -69,6 +82,11 @@ def save_sample(settings: Settings, filename: str, content: bytes) -> dict[str, 
 def synthetic_sample(settings: Settings, name: str) -> dict[str, Any]:
     if name not in SYNTHETIC_SAMPLES:
         raise LookupError(f"synthetic sample {name!r} not found")
+    if name == "customer_export":
+        from data.synthetic.mdm_json import write_files
+
+        path = write_files(settings.root / "data" / "synthetic" / "out" / "mdm_json")["day1"]
+        return save_sample(settings, path.name, path.read_bytes())
     from data.synthetic.payouts import write_payouts
 
     path = write_payouts(settings.root / "data" / "synthetic" / "out")
@@ -155,9 +173,19 @@ def candidate_key(headers: list[str], rows: list[list[str]], stats: dict[str, di
     return [full[0]] if full else headers[:1]
 
 
-def profile_sample(settings: Settings, sample_id: str) -> dict[str, Any]:
+def profile_sample(settings: Settings, sample_id: str, records_path: str | None = None,
+                   kind: str | None = None) -> dict[str, Any]:
+    """What a sample holds. `records_path` and `kind` say where a JSON file's records are and which kind to load."""
     sample = get_sample(settings, sample_id)
     path = Path(sample["path"])
+    if is_json_sample(sample["name"]):
+        from prism.core import json_onboard
+
+        try:
+            found = json_onboard.profile(path, records_path=records_path or None, kind=kind or None)
+        except ValueError as exc:
+            raise SampleError(str(exc)) from exc
+        return {"sample": {k: v for k, v in sample.items() if k != "path"}, **found}
     if path.suffix.lower() == ".parquet":
         from prism.connectors.file_csv.connector import _read_parquet
 
@@ -208,8 +236,16 @@ _STAMP = re.compile(r"[_\-.]?\d{4}-?\d{2}-?\d{2}(?:[T_\-]?\d{4,6}(?:\d{1,6})?)?Z
 _CDC_SUFFIX = re.compile(r"__ct$", re.I)
 
 
+def _split_name(filename: str) -> tuple[str, str, str]:
+    """The name without its ending, the dot, and the ending; .jsonl.gz is one ending."""
+    ending = re.search(r"\.(?:json|jsonl|ndjson)\.gz$", filename, re.I)
+    if ending:
+        return filename[:ending.start()], ".", filename[ending.start() + 1:]
+    return filename.rpartition(".")
+
+
 def suggest_file_pattern(filename: str) -> str:
-    stem, dot, ext = filename.rpartition(".")
+    stem, dot, ext = _split_name(filename)
     if _STAMP.search(stem):  # a dated file: the date part changes from file to file
         cut = _STAMP.sub("", stem)
         sep = stem[len(cut)] if len(stem) > len(cut) and stem[len(cut)] in "_-." else ""
@@ -219,10 +255,10 @@ def suggest_file_pattern(filename: str) -> str:
 
 
 def suggest_object_name(system: str, filename: str) -> str:
-    stem = Path(filename).stem
+    stem = _split_name(Path(filename).name)[0] or Path(filename).stem
     stem = _STAMP.sub("", stem)
     stem = _CDC_SUFFIX.sub("", stem.rstrip("_"))
-    stem = re.sub(r"(_batch|_v)?_?\d+$", "", stem)
+    stem = re.sub(r"(_batch|_part|_v)?_?\d+$", "", stem)
     stem = re.sub(r"_?report$", "", stem)
     name = snake_case(stem) or "new_object"
     return name if name.startswith(system + "_") else f"{system}_{name}"

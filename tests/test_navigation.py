@@ -78,13 +78,13 @@ def test_loader_reads_both_folder_layouts_and_refuses_duplicates(settings, tmp_p
 def test_domain_page_groups_by_source_system_without_creating_tables(settings):
     page = navigation.domain_page(settings, D)
     systems = {s["name"]: s for s in page["systems"]}
-    assert list(systems) == ["adyen", "aps", "bank_gateway", "fin", "treasury"]
+    assert list(systems) == ["adyen", "aps", "bank_gateway", "customer_mdm", "fin", "treasury"]
     assert systems["aps"]["object_count"] == 2
     assert systems["aps"]["groups"] == ["aps"]
     assert systems["bank_gateway"]["object_count"] == 8 and systems["fin"]["object_count"] == 1
     assert systems["treasury"]["object_count"] == 1
     assert all(s["health"] == "never_run" for s in systems.values())
-    assert page["kpis"]["objects"] == 13 and page["needs_attention"] == []
+    assert page["kpis"]["objects"] == 14 and page["needs_attention"] == []
     side = navigation.sidebar(settings, D)
     aps = side["systems"][1]
     assert {k: v for k, v in aps.items() if k != "objects"} == {"name": "aps", "object_count": 2, "health": "never_run",

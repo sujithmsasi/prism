@@ -1,0 +1,388 @@
+"""Onboard a JSON file from a sample: find the records, the attributes and the lists inside them (D178).
+
+The sample may be the first few megabytes of a very large file, so a record cut off at its end is left out. The
+result has the same shape as the profile of a CSV sample, plus the lists that can become child tables. A person
+reviews the suggested spec before anything loads.
+"""
+
+from __future__ import annotations
+
+import io
+import re
+from collections import Counter
+from pathlib import Path
+from typing import Any, BinaryIO
+
+from prism.connectors.file_json import JsonFileError, RecordReader, no_garbage_checks, open_members
+from prism.connectors.file_json.flatten import ITEM_NUMBER, Values, as_text, attribute_paths, read_value
+from prism.core.json_path import format_path, parse_path, to_text
+
+ROWS = 2000
+READ_BYTES = 32 * 1024 * 1024  # of JSON text, whatever the size of the file
+SCAN_CHARS = 2_000_000  # read to find where the list of records starts
+MAX_COLUMNS = 200
+KINDS = ("type", "entitytype", "recordtype", "objecttype", "kind")
+UPDATED = re.compile(r"(updated|modified|changed)", re.I)
+TIME_NAME = re.compile(r"(time|date|_at|_on|timestamp)$")
+STATE_NAME = re.compile(r"(status|state)$", re.I)
+GONE = {"deleted", "removed"}
+ID_NAME = re.compile(r"(^|_)(uri|id|key|code|no|number|reference|ref)$")
+BEST_ID = re.compile(r"(^|_)(uri|id)$")
+_TOKEN = re.compile(r'"(?:[^"\\]|\\.)*"|[{}\[\]:,]')
+
+
+class JsonSampleError(ValueError):
+    """The sample cannot be read as JSON records; the message is safe to show."""
+
+
+def _head(stream: BinaryIO, size: int) -> bytes:
+    """The first bytes of a stream. A compressed sample cut off at its end gives what can be read."""
+    out = bytearray()
+    try:
+        while len(out) < size and (chunk := stream.read(65536)):
+            out += chunk
+    except (EOFError, OSError):
+        pass
+    return bytes(out)
+
+
+def _first_bytes(path: Path) -> str:
+    members = open_members(path)
+    try:
+        _, stream = next(members)
+        return _head(stream, SCAN_CHARS).decode("utf-8", errors="ignore").lstrip("\ufeff \t\r\n")
+    finally:
+        members.close()
+
+
+def lists_of_records(path: str | Path) -> list[str]:
+    """Paths of the lists of objects near the top of one big object, in file order: where the records may be."""
+    text = _first_bytes(Path(path))
+    if not text.startswith("{"):
+        return []
+    found: list[str] = []
+    stack: list[str | None] = []  # the field each open object was found under; None inside a list
+    name, key, previous = "", "", ""
+    for match in _TOKEN.finditer(text):
+        token = match.group()
+        if token[0] == '"':
+            key = token[1:-1]
+        elif token == ":":
+            name = key
+        elif token == "{":
+            if previous == "[" and stack and stack[-1] and None not in stack:
+                path_here = format_path(tuple(s for s in stack[1:] if s))
+                if path_here not in found:
+                    found.append(path_here)
+            stack.append("$" if not stack else None if previous in ("[", ",") else name)
+        elif token == "[":
+            stack.append(name)
+        elif token in "}]":
+            if stack:
+                stack.pop()
+            if not stack:
+                break  # the first object is complete: anything after it is another record
+        previous = token
+    return found
+
+
+def _records(path: Path, records_path: str, limit: int) -> tuple[list[dict[str, Any]], str, bool]:
+    """The first records, the file's layout, and whether the sample stops in the middle of a record."""
+    out: list[dict[str, Any]] = []
+    layout, cut = "", False
+    members = open_members(path)
+    try:
+        for name, stream in members:
+            reader = RecordReader(io.BytesIO(_head(stream, READ_BYTES)), records_path, name=name)
+            try:
+                for raw, value in reader:
+                    out.append(reader.parse(raw) if value is None else value)
+                    if len(out) >= limit:
+                        break
+            except JsonFileError as exc:
+                if not out or not _at_the_end(exc):
+                    raise
+                cut = True
+            layout = layout or reader.layout or ""
+            if cut or len(out) >= limit:
+                break
+    finally:
+        members.close()
+    return out, layout, cut
+
+
+def _at_the_end(exc: JsonFileError) -> bool:
+    return "cut off" in str(exc)
+
+
+def _value_marks(records: list[dict[str, Any]]) -> Values | None:
+    """The winner flag and value field of a customer master (MDM) export: lists of objects that all have the same
+    true or false field and the same value field, on at least two attributes."""
+    flags: Counter[tuple[str, str]] = Counter()
+    seen: set[tuple[str, str, str]] = set()
+
+    def look(value: Any, path: str) -> None:
+        if isinstance(value, dict):
+            for k, v in value.items():
+                look(v, f"{path}.{k}")
+        elif isinstance(value, list) and value and all(isinstance(i, dict) for i in value):
+            shared = set(value[0]).intersection(*value)
+            marks = [k for k in shared if all(isinstance(i[k], bool) for i in value)]
+            field = "value" if "value" in shared else None
+            for mark in marks if field else ():
+                if (path, mark, field) not in seen:
+                    seen.add((path, mark, field))
+                    flags[(mark, field)] += 1
+            for i in value:
+                look(i, path)
+
+    for record in records[:200]:
+        look(record, "$")
+    best = flags.most_common(1)
+    return Values(*best[0][0]) if best and best[0][1] >= 2 else None
+
+
+def _type_of(texts: list[str], name: str) -> str:
+    from prism.core.onboard import infer_type
+
+    present = [t for t in texts if t]
+    if present and (TIME_NAME.search(name) or UPDATED.search(name)) and all(re.fullmatch(r"\d{13}|\d{10}", t) for t in present):
+        return "timestamp"  # seconds or milliseconds since 1970
+    return infer_type(texts)
+
+
+def _id_rank(name: str) -> int:
+    return 0 if BEST_ID.search(name) else 1 if ID_NAME.search(name) else 2
+
+
+def _column(path: str, texts: list[str], taken: set[str], name: str | None = None,
+            table: str | None = None) -> dict[str, Any]:
+    from prism.core.onboard import snake_case
+
+    steps = parse_path(path) if path != ITEM_NUMBER else ()
+    name = name or snake_case(steps[-1] if steps else "item")
+    if table and (name in taken or ID_NAME.fullmatch(name)):
+        name = f"{table}_{name}"  # phone_uri, not a second uri beside the key of the record
+    if name in taken and len(steps) > 1:
+        name = snake_case("_".join(steps[-2:]))
+    while name in taken:
+        name += "_2"
+    taken.add(name)
+    kind = _type_of(texts, name)
+    if kind in ("timestamp", "date"):
+        texts = [as_text(t, kind) for t in texts]
+    present = [t for t in texts if t]
+    return {"header": path, "name": name, "type": kind, "nulls": len(texts) - len(present),
+            "null_rate": round((len(texts) - len(present)) / max(1, len(texts)), 4), "distinct": len(set(present)),
+            "examples": [e[:80] for e in dict.fromkeys(present)][:3], "pattern": None,
+            "max_length": max((len(t) for t in present), default=0)}
+
+
+class _Attribute:
+    def __init__(self) -> None:
+        self.texts: dict[int, str] = {}  # row number -> text of the one value
+        self.items: list[tuple[int, int, Any]] = []  # row, position, item: a list of objects
+        self.most = 0
+
+    def is_table(self) -> bool:
+        return bool(self.items)
+
+
+def _attributes(records: list[Any], values: Values | None) -> dict[str, _Attribute]:
+    out: dict[str, _Attribute] = {}
+    for n, record in enumerate(records):
+        for path, value in attribute_paths(record, values):
+            a = out.setdefault(path, _Attribute())
+            steps = parse_path(path)
+            if isinstance(value, list) and value and all(isinstance(i, dict) for i in value):
+                winner = read_value(record, steps, None, values, path)
+                if winner is value or isinstance(winner, dict):  # a list of things, not one value with a winner
+                    a.items += [(n, i, item) for i, item in enumerate(value, start=1)]
+                    a.most = max(a.most, len(value))
+                    continue
+                value = winner
+            if value == []:
+                continue  # says only that the list is empty
+            a.texts[n] = to_text(value)
+    return out
+
+
+def _one_type(column: dict[str, Any]) -> bool:
+    """The same text on every item says nothing about it (an attribute's type name in an MDM export)."""
+    return column["distinct"] <= 1 and column["name"].endswith("type") and column["nulls"] == 0
+
+
+def _child_table(path: str, attribute: _Attribute, values: Values | None, name: str,
+                 taken: set[str]) -> dict[str, Any]:
+    items = [item for _, _, item in attribute.items]
+    found = _attributes(items, values)
+    columns, nested = [], []
+    for item_path, a in found.items():
+        if a.is_table():
+            nested.append(item_path)
+            continue
+        if not a.texts:
+            continue
+        flag = values.winner_flag if values else None
+        named = "is_winner" if flag and item_path == format_path((flag,)) else None
+        c = _column(item_path, [a.texts.get(i, "") for i in range(len(items))], taken, named, name)
+        if len(items) > 20 and _one_type(c):
+            taken.discard(c["name"])
+            continue
+        columns.append({**c, "values": a.texts})
+    parents = [row for row, _, _ in attribute.items]
+    key = None
+    for c in sorted(columns, key=lambda c: _id_rank(c["name"])):
+        texts = c["values"]
+        if _id_rank(c["name"]) < 2 and c["nulls"] == 0 and len(
+                {(p, texts[i]) for i, p in enumerate(parents)}) == len(items):
+            key = c["name"]
+            break
+    for c in columns:
+        c.pop("values")
+    if key is None:  # nothing names an item: its place in the list does
+        key = "item_number"
+        while key in taken:
+            key += "_2"
+        columns.insert(0, {**_column(ITEM_NUMBER, [str(i) for _, i, _ in attribute.items], set(), key)})
+    return {"name": name, "path": path, "key": [key], "columns": columns[:MAX_COLUMNS], "items": len(items),
+            "records": len({p for p in parents}), "most_items": attribute.most, "nested_lists": nested}
+
+
+def _kind(records: list[dict[str, Any]], values: Values | None) -> dict[str, Any] | None:
+    """The field that says what kind of record it is, when the file mixes several kinds."""
+    for name in records[0]:
+        if name.replace("_", "").lower() not in KINDS:
+            continue
+        counts = Counter(to_text(r.get(name)) for r in records)
+        if len(counts) <= 20:
+            return {"path": format_path((name,)),
+                    "kinds": [{"value": v, "records": n} for v, n in counts.most_common()]}
+    return None
+
+
+@no_garbage_checks()
+def profile(path: str | Path, *, records_path: str | None = None, kind: str | None = None,
+            limit: int = ROWS) -> dict[str, Any]:
+    """Records, attributes and lists of a sample. `records_path` and `kind` are a person's choices; left out, the
+    first list of objects and the most common kind of record are used."""
+    from prism.core.onboard import snake_case
+
+    path = Path(path)
+    places: list[str] = []
+    try:
+        records, layout, cut = _records(path, records_path or "$", limit) if records_path else ([], "", False)
+        if not records:
+            places = lists_of_records(path)
+            try:
+                records, layout, cut = _records(path, "$", limit)
+            except JsonFileError:
+                if not places:
+                    raise
+            if places and len(records) <= 1:  # one big object: its list holds the records
+                records_path = places[0]
+                records, layout, cut = _records(path, records_path, limit)
+    except JsonFileError as exc:
+        raise JsonSampleError(str(exc)) from exc
+    if not records:
+        raise JsonSampleError("the file has no records")
+    where = records_path or "$"
+    values = _value_marks(records)
+    kinds = _kind(records, values)
+    keep = None
+    if kinds and len(kinds["kinds"]) > 1:
+        names = [k["value"] for k in kinds["kinds"]]
+        chosen = kind if kind in names else names[0]
+        keep = {"path": kinds["path"], "equals": chosen}
+        steps = parse_path(kinds["path"])
+        records = [r for r in records if to_text(read_value(r, steps, None, values, kinds["path"])) == chosen]
+    taken: set[str] = set()
+    columns, tables = [], []
+    found = _attributes(records, values)
+    for attribute_path, a in found.items():
+        if a.texts and not a.is_table():
+            columns.append(_column(attribute_path, [a.texts.get(i, "") for i in range(len(records))], taken))
+    key = _key(columns, len(records))
+    names: set[str] = set()
+    for attribute_path, a in found.items():
+        if a.is_table():
+            name = _singular(snake_case(parse_path(attribute_path)[-1]))
+            while name in names:
+                name += "_2"
+            names.add(name)
+            tables.append(_child_table(attribute_path, a, values, name, {key, "parent_key_hash"}))
+    by_name = {c["name"]: c for c in columns}
+    updated = next((c["name"] for c in columns if c["type"] == "timestamp" and UPDATED.search(c["name"])
+                    and len(parse_path(c["header"])) == 1), None)
+    gone = next(({"path": c["header"], "equals": e} for c in columns if STATE_NAME.search(c["name"])
+                 and len(parse_path(c["header"])) == 1 for e in _texts(found[c["header"]]) if e.lower() in GONE), None)
+    return {
+        "format": "json", "rows": len(records), "layout": layout, "cut_off": cut, "records_path": where,
+        "places": places or ([where] if where != "$" else []),
+        "values": {"winner_flag": values.winner_flag, "value_field": values.value_field} if values else None,
+        "kinds": kinds, "keep": keep, "deleted_when": gone, "updated_column": updated,
+        "columns": columns[:MAX_COLUMNS], "more_columns": max(0, len(columns) - MAX_COLUMNS),
+        "candidate_key": [by_name[key]["header"]], "child_tables": tables,
+    }
+
+
+def _texts(attribute: _Attribute) -> list[str]:
+    return sorted(set(attribute.texts.values()))
+
+
+def _singular(name: str) -> str:
+    if name.endswith("ies"):
+        return name[:-3] + "y"
+    if name.endswith(("sses", "xes", "ches")):
+        return name[:-2]
+    return name[:-1] if name.endswith("s") and not name.endswith(("ss", "us", "is")) else name
+
+
+def _key(columns: list[dict[str, Any]], rows: int) -> str:
+    """The column that names a record: filled and different on every record, near the top, and named like an id."""
+    if not columns:
+        raise JsonSampleError("the records have only lists inside them, so PRISM finds no column for the key")
+    full = [c for c in columns if c["nulls"] == 0] or columns
+    unique = [c for c in full if c["distinct"] == rows] or full
+    ranked = sorted(unique, key=lambda c: (_id_rank(c["name"]), len(parse_path(c["header"])),
+                                           columns.index(c)))
+    return ranked[0]["name"]
+
+
+def draft(profiled: dict[str, Any], *, domain: str, system: str, obj: str, owner: str,
+          landing: str | None = None) -> dict[str, Any]:
+    """The suggested spec: every attribute as a column, every list of objects as a child table."""
+    from prism.core.onboard import suggest_file_pattern
+
+    filename = profiled["sample"]["name"]
+    key = [c["name"] for c in profiled["columns"] if c["header"] in profiled["candidate_key"]]
+    source: dict[str, Any] = {
+        "system": system, "connector": "file_json",
+        "location": f"{(landing or f'landing/{domain}/{system}/').rstrip('/')}/{obj.removeprefix(system + '_')}/",
+        "file_pattern": suggest_file_pattern(filename), "records_path": profiled["records_path"],
+        "values": profiled["values"], "keep": profiled["keep"], "deleted_when": profiled["deleted_when"],
+        "updated_column": profiled["updated_column"], "description": None}
+    return {
+        "spec_version": 1, "domain": domain, "object": obj,
+        "description": f"Onboarded from the sample {filename} ({profiled['rows']} records read).",
+        "owner": owner, "source": source, "freshness_tier": "end_of_day", "load_mode": "incremental_file",
+        "columns": [_spec_column(c, key) for c in profiled["columns"]],
+        "key": key, "key_description": "Suggested from the sample: filled and different on every record.",
+        "child_tables": [{"name": t["name"], "path": t["path"], "key": t["key"],
+                          "description": f"One row for each item of {t['path']}",
+                          "columns": [_spec_column(c, t["key"]) for c in t["columns"]]}
+                         for t in profiled["child_tables"] if t["columns"]],
+        "base": {"enabled": False, "history": "scd1", "dedupe": "exact_duplicates", "description": None},
+        "schema_change": "stop_and_flag",
+        "tests": {"generated": ["key_unique", "key_not_null", "required_not_null", "types_parse"], "business": []},
+    }
+
+
+def _spec_column(c: dict[str, Any], key: list[str]) -> dict[str, Any]:
+    return {"name": c["name"], "source": c["header"], "type": c["type"], "required": c["name"] in key,
+            "pattern": None, "time_zone_from": None, "description": None}
+
+
+def example_rows(columns: list[dict[str, Any]]) -> list[dict[str, str]]:
+    """The examples of each column as rows, for the sensitive-data labels, which look at names and values (D154)."""
+    return [{c["name"]: c["examples"][i] if i < len(c["examples"]) else "" for c in columns} for i in range(3)]

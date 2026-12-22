@@ -146,7 +146,7 @@ def test_model_runner_release_is_lumen_0_3_0_and_config_overrides_it(settings): 
 
 def test_release_numbers_follow_lumens_release_order(settings):  # A8
     assert job_bundle.ADAPTER_SINCE == {"lambda_glue_split": "0.2.1", "appflow": "0.5.0",
-                                        "salesforce_bulk": "0.5.0", "salesforce_rest": "0.5.0"}
+                                        "salesforce_bulk": "0.5.0", "salesforce_rest": "0.5.0", "json_split": "0.8.0"}
     from prism.core.repo_link import GLUE_LUMEN_SINCE, JDBC_SINCE, DomainRepo
 
     assert JDBC_SINCE == (0, 4, 0) and GLUE_LUMEN_SINCE == {"6.0": (0, 2, 0), "6.1": (0, 2, 3)}

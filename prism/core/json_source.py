@@ -17,6 +17,7 @@ from __future__ import annotations
 import gzip
 import json
 import shutil
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -27,6 +28,7 @@ from prism.connectors.file_csv.connector import OP_DELETE, OP_INSERT, hashed_col
 from prism.connectors.file_json import (JsonFileError, Part, RecordIndex, SplitResult, no_garbage_checks,
                                         split_file, table_plans)
 from prism.connectors.file_json.flatten import FlattenError, TablePlan, Values, attribute_paths, matches, spec_digest
+from prism.connectors.file_json.index import text_hash
 from prism.connectors.file_json.splitter import PART_BYTES, PART_RECORDS
 from prism.core import json_path
 from prism.core.checks import CheckResult
@@ -310,6 +312,37 @@ def _merge_checks(results: list[tuple[int, RunResult]], parts: int) -> list[Chec
             out.append(CheckResult(name, layer, True, f"passed in all {len(items)} parts loaded", [],
                                    items[0][1].blocking))
     return out
+
+
+def split_only(path: str | Path, out: str | Path, *, key: str | None = None, records_path: str | None = None,
+               index: str | Path | None = None, part_records: int = PART_RECORDS, part_mb: int = PART_BYTES // 2**20,
+               progress: Callable[[SplitResult], None] | None = None) -> tuple[SplitResult, dict[str, Any]]:
+    """Split a file into parts without a spec or a table, to try a real file. The key and the place of the records
+    are found from the first records when they are not given. With an index file, a later file gives only the
+    records that are new or changed since the one before."""
+    from prism.core import json_onboard
+
+    found = json_onboard.profile(path, records_path=records_path, limit=500)
+    where = found["records_path"]
+    key = key or found["candidate_key"][0]
+    steps = json_path.parse_path(key)
+
+    def key_of(record: dict[str, Any]) -> bytes:
+        text = json_path.to_text(json_path.get(record, steps))
+        if not text:
+            raise ValueError(f"no value for the key at {key}")
+        return text_hash(text.encode())
+
+    kept = RecordIndex(index, f"{where} {key}") if index else None
+    try:
+        result = split_file(path, out, key_of=key_of, records_path=where, index=kept, part_records=part_records,
+                            part_bytes=part_mb * 2**20, progress=progress)
+        for part in result.parts if kept else ():
+            kept.part_loaded(part.number)
+    finally:
+        if kept:
+            kept.close()
+    return result, {**found, "key": key}
 
 
 def run(settings: Settings, spec: ObjectSpec, engine, files: list[Path], *, force: bool = False,

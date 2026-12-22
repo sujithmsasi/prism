@@ -19,7 +19,9 @@ from prism.core.spec import ObjectSpec, SourceSystem, default_method, method_onl
 
 SOURCE_TYPES: list[dict[str, Any]] = [
     {"id": "file", "label": "File based", "connector": "file_csv", "runs": True,
-     "hint": "Files delivered to a landing folder. CSV today; other file formats follow."},
+     "hint": "CSV files delivered to a landing folder."},
+    {"id": "json", "label": "JSON files", "connector": "file_json", "runs": True,
+     "hint": "JSON files of any size, with lists inside the records. PRISM splits a very large file part by part."},
     {"id": "jdbc", "label": "JDBC", "connector": "jdbc", "runs": True,
      "hint": "Tables read from a database; import several tables at once."},
     {"id": "cdc_qlik", "label": "CDC (Qlik)", "connector": "cdc", "cdc_tool": "qlik", "runs": True,
@@ -222,14 +224,14 @@ def draft_object(settings: Settings, domain: str, system: str, obj: str, source:
     sys = systems[system]
     connector = source.get("connector") or None
     if connector is None:
-        options = [c for c in sys.connectors if c not in ("file_csv", "jdbc")]
+        options = [c for c in sys.connectors if c not in ("file_csv", "file_json", "jdbc")]
         if not options:
             raise SourceTypeError(f"{system!r} has no CDC, Kafka or Salesforce method. Add one to the system first. "
                                   "File and jdbc objects come from a sample file or from importing tables")
         if len(options) != 1:
             raise SourceTypeError(f"say which method of {system!r} the object uses (source.connector)")
         connector = options[0]
-    if connector in ("file_csv", "jdbc"):
+    if connector in ("file_csv", "file_json", "jdbc"):
         raise SourceTypeError(f"{connector} objects are onboarded from a sample file or by importing tables")
     method = sys.method(connector)
     if method is None:

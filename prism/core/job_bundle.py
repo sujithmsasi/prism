@@ -64,6 +64,10 @@ ADAPTERS = {
     # D120: REST query pages for small objects, the same windows and load as Bulk; no template yet either.
     "salesforce_rest": {"label": "Salesforce REST API query windows (Lambda, then the split load)",
                         "entry_point": "lumen.entry.lambda_handler.handler", "iac": False},
+    # D178: a Lambda splits a large JSON file into parts of new and changed records, then the split load; no template
+    # yet, because no LUMEN release runs it.
+    "json_split": {"label": "Large JSON files (Lambda splits the file, then the split load)",
+                   "entry_point": "lumen.entry.lambda_handler.handler", "iac": False},
     # D97: a Lambda loads each landing file into staging; the datalake runs on the same Lambda when the batch is
     # small and on a Glue job when it is heavy. The job's entry point is the Lambda's: it is what starts a run.
     "lambda_glue_split": {"label": "AWS Lambda staging, then Glue (Spark) datalake for heavy batches",
@@ -79,6 +83,7 @@ DEFAULT_ROUTING = [
     {"match": {"connector": "salesforce", "api": "rest_api"}, "adapter": "salesforce_rest"},
     {"match": {"connector": "salesforce", "api": "pubsub_api"}, "adapter": "emr_serverless_spark"},
     {"match": {"connector": "kafka"}, "adapter": "emr_serverless_spark"},
+    {"match": {"connector": "file_json"}, "adapter": "json_split"},
     {"match": {"connector": "cdc"}, "adapter": SPLIT_ADAPTER},
     {"match": {"connector": "jdbc"}, "adapter": "glue_spark"},
 ]
@@ -88,11 +93,13 @@ DEFAULT_ADAPTER = "glue_spark"
 ONLY_ADAPTER = {"appflow": "appflow", "bulk_api": "salesforce_bulk", "rest_api": "salesforce_rest"}
 # The first LUMEN release that runs an adapter. Until LUMEN publishes its capability manifest (D90) this is PRISM's
 # own table; config.yaml runtime.adapter_since overrides it. LUMEN shipped lambda_glue_split in 0.2.1; Salesforce
-# Bulk API, REST API and AppFlow are planned for 0.5.0 (LUMEN's release order, D155).
-ADAPTER_SINCE = {SPLIT_ADAPTER: "0.2.1", "appflow": "0.5.0", "salesforce_bulk": "0.5.0", "salesforce_rest": "0.5.0"}
+# Bulk API, REST API and AppFlow are planned for 0.5.0 (LUMEN's release order, D155), and JSON files are proposed
+# for 0.8.0 (D178).
+ADAPTER_SINCE = {SPLIT_ADAPTER: "0.2.1", "appflow": "0.5.0", "salesforce_bulk": "0.5.0", "salesforce_rest": "0.5.0",
+                 "json_split": "0.8.0"}
 # Adapters with no stand-in: a rule that names one is kept even when the job's LUMEN cannot run it yet, and the
 # preview says which release it needs (nothing else can load what an AppFlow flow writes).
-NO_FALLBACK = {"appflow", "salesforce_bulk", "salesforce_rest"}
+NO_FALLBACK = {"appflow", "salesforce_bulk", "salesforce_rest", "json_split"}
 SPLIT_LIKE = (SPLIT_ADAPTER, "appflow")  # adapters whose stack is the D97 split (Lambda staging, Glue datalake)
 RESOURCES = {
     "glue_spark": {"worker_type": "G.1X", "workers": 2, "timeout_minutes": 60},
@@ -246,6 +253,8 @@ def route(settings: Settings, spec: ObjectSpec, picked: str | None = None, picke
                 continue
             what = ", ".join(f"{k} {v}" for k, v in (rule.get("match") or {}).items())
             return rule["adapter"], "; ".join(skipped + [f"{what} -> {rule['adapter']} (routing rule {n})"])
+    if facts["connector"] == "file_json":  # the Glue job reads CSV; only the split opens JSON records (D178)
+        return "json_split", "; ".join(skipped + ["connector file_json: no rule matched; only json_split runs it"])
     only = ONLY_ADAPTER.get(facts.get("api") or "") if facts["connector"] == "salesforce" else None
     if only:
         return only, "; ".join(skipped + [f"connector salesforce, api {facts['api']}: no rule matched; only {only} "
@@ -904,6 +913,8 @@ def render(settings: Settings, spec: ObjectSpec, repo: DomainRepo, *, adapter: s
     if chosen == SPLIT_ADAPTER and spec.source.connector not in SPLIT_CONNECTORS:
         raise_split = (f"{ADAPTERS[SPLIT_ADAPTER]['label']} starts from files in landing, so it suits file and CDC "
                        f"sources, not {spec.source.connector}. Pick another engine.")
+    elif spec.is_json and chosen != "json_split":
+        raise_split = f"{ADAPTERS[chosen]['label']} cannot open JSON files yet. Keep the engine that splits them."
     else:
         raise_split = appflow.blocked_reason(spec, repo, chosen)
     spec_path = repo.path(repo.spec_path, spec.domain, system, spec.object)
@@ -930,6 +941,9 @@ def render(settings: Settings, spec: ObjectSpec, repo: DomainRepo, *, adapter: s
         bundle.files.append(BundleFile(infra_path, IAC_RENDERERS[repo.iac](job, repo, job_path), "infra"))
         bundle.warnings.extend(adapter_notes(settings, chosen, job["lumen"]["version"]))
         bundle.warnings.extend(appflow.notes(spec, repo))
+    elif spec.is_json:
+        bundle.warnings.append(f"No LUMEN release can load JSON files yet (proposed for LUMEN {ADAPTER_SINCE[chosen]}). "
+                               "So this object runs in PRISM, but it cannot be published to the domain repository.")
     else:
         bundle.warnings.append(f"{ADAPTERS[chosen]['label']} has no {repo.iac} template yet, so this object cannot be "
                                "published to the domain repository. Pick another engine or wait for that adapter.")
@@ -1364,6 +1378,8 @@ def render_group(settings: Settings, group: Any, group_text: str, members: list[
     bundle = GroupBundle(domain=group.domain, group=group.name, version=group.spec_version, digest=digest,
                          adapter=GROUP_ADAPTER, reason=job["routing"]["reason"], lumen_version=job["lumen"]["version"],
                          job=job, member_specs=list(members), lumen_source="job" if lumen_version else "domain")
+    if json_members := [m.object for m in members if m.is_json]:
+        bundle.warnings.append(f"The Glue job of a run group cannot open JSON files yet: {', '.join(json_members)}")
     bundle.files.append(BundleFile(spec_path, group_text, "group_spec"))
     bundle.files.append(BundleFile(job_path, json.dumps(job, indent=2) + "\n", "group_job"))
     bundle.files.append(BundleFile(infra_path, render_group_cloudformation(job, repo, job_path), "infra"))
