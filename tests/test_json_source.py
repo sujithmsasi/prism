@@ -11,7 +11,7 @@ from pydantic import ValidationError
 
 from data.synthetic.mdm_json import write_files, write_mdm
 from prism.connectors.file_json.flatten import FlattenError, table_plans
-from prism.core import json_source
+from prism.core import catalog, json_source
 from prism.core.config import Settings
 from prism.core.ledger import Ledger
 from prism.core.spec import ObjectSpec
@@ -309,6 +309,32 @@ def test_new_attributes_are_flagged_but_do_not_stop_the_load(settings, load):
     events = Ledger(settings.warehouse).schema_events()
     assert [e["added"] for e in events] == [["$.priority"]]
     assert "new attribute" not in load(spec, [order("A", 3, priority=1)])["message"]
+
+
+def test_a_new_attribute_inside_a_list_item_is_flagged(settings, load):
+    spec = order_spec()
+    load(spec, [order("A", 1)])
+    new = order("A", 2)
+    new["lines"][0]["discount"] = 5
+    r = load(spec, [new])
+    assert "1 new attribute to review" in r["message"]
+    (event,) = Ledger(settings.warehouse).schema_events()
+    assert event["added"] == ["$.lines[].discount"]
+    draft = catalog.draft_from_schema_event(settings, spec, event)
+    assert [c["source"] for c in draft["child_tables"][0]["columns"]][-1] == "$.discount"
+    assert len(draft["columns"]) == len(spec.columns)
+    ObjectSpec.model_validate(draft)
+
+
+def test_the_first_load_flags_what_the_sample_did_not_have(settings, load):
+    """A sample of a wide export misses the rare attributes. What the sample had, and the spec left out, was a choice."""
+    spec = order_spec()
+    json_source.learn(settings, spec, ["$.colour", "$.lines", "$.lines[].item", "$.lines[].tax"])
+    rare = order("A", 1, colour="red", gift="yes")
+    rare["lines"][0].update(tax=1, note="x")
+    r = load(spec, [rare])
+    assert "2 new attributes to review" in r["message"]
+    assert Ledger(settings.warehouse).schema_events()[0]["added"] == ["$.gift", "$.lines[].note"]
 
 
 def test_each_table_has_its_own_run_record(settings, load):
