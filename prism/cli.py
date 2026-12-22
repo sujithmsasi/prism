@@ -185,7 +185,8 @@ def cmd_json_split(args, settings: Settings) -> int:
 def cmd_json_sample(args, settings: Settings) -> int:
     from data.synthetic.mdm_json import write_mdm
 
-    path = write_mdm(args.out, 10**9, day=args.day, extra=60, layout=args.layout, max_bytes=int(args.mb * 1_000_000))
+    path = write_mdm(args.out, 10**9, day=args.day, extra=60, layout=args.layout, max_bytes=int(args.mb * 1_000_000),
+                     wide=args.wide)
     print(f"wrote {path} ({path.stat().st_size / 1e6:,.0f} MB)")
     return 0
 
@@ -427,6 +428,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--mb", type=float, default=1000, help="size of the JSON text (default 1000)")
     s.add_argument("--day", type=int, choices=[1, 2], default=1, help="day 2 is the same export with a few changes")
     s.add_argument("--layout", choices=["lines", "array", "wrapped"], default="array")
+    s.add_argument("--wide", action="store_true", help="about 1000 attributes in each record, with products and preferences")
     s.set_defaults(func=cmd_json_sample)
 
     s = with_spec(sub.add_parser("show", help="print rows from a layer"))
