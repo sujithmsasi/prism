@@ -217,7 +217,8 @@ describe("models pages", () => {
       const call = fetchMock.mock.calls.find(([u, i]) => String(u).includes("/models/m1/run") && i?.method === "POST");
       expect(String(call?.[0])).toMatch(/engine=spark&log_id=model-/);
     });
-    expect(await screen.findByText("Spark stage 3 done")).toBeTruthy();
+    fireEvent.click(await screen.findByLabelText("Show 1 Spark line")); // the run is over, so Spark's lines are folded away
+    expect(screen.getByText("Spark stage 3 done")).toBeTruthy();
     expect(screen.getByRole("dialog").textContent).toContain("Run log · Spark");
     fireEvent.click(screen.getByLabelText("Close"));
     fireEvent.click(screen.getAllByRole("button", { name: /Log/ }).at(-1)!);

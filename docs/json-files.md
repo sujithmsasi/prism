@@ -88,6 +88,9 @@ once. A second kill, with 19 of the 49 tables saved, ended the same way. A file 
 The first load works this way in the local engine, for an object without a 1:1 base table, and only while its tables are
 empty. The Spark engine loads part after part.
 
+On Spark, a small file with four tables takes about 20 seconds on the same kind of machine, most of it for planning the
+queries of each table (D184).
+
 ## Tables only where they are needed
 
 The split works from the shape of the file, so no field name is known to the code. Each list has one of three choices:

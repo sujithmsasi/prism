@@ -68,6 +68,7 @@ class SplitResult:
     changed: int = 0
     unchanged: int = 0
     left_out: int = 0  # records of a kind the spec does not keep
+    left_out_why: str = ""  # which kinds, in words; kept here so a run that carries on after a stop can say it too
     bytes_read: int = 0
     seconds: float = 0.0
     layout: str = ""

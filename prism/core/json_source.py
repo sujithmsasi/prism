@@ -17,6 +17,7 @@ from __future__ import annotations
 import gzip
 import json
 import shutil
+from collections import Counter
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
@@ -46,6 +47,10 @@ from prism.core.types import ParseError, parse_value
 PROGRESS_BYTES = 500_000_000
 WALK_ALL = 2000  # records of a part checked for new attributes one by one; after that every WALK_EVERY-th
 WALK_EVERY = 50
+KINDS_NAMED = 3  # kinds of left-out records the run log names; the rest are counted together
+KINDS_COUNTED = 1000  # different kinds counted one by one, so a poor choice of field cannot fill the memory
+KIND_LENGTH = 60
+OTHER_KIND = "\0other"
 
 
 def _number(settings: Settings, name: str, default: int) -> int:
@@ -110,6 +115,7 @@ class Records:
         self.values: Values | None = plan.values
         src = spec.source
         self._keep, self._gone = (self._rule(getattr(src, name, None)) for name in ("keep", "deleted_when"))
+        self.other_kinds: Counter[str] = Counter()  # what the records left out have in place of the kind to load
         readers = {r.name: r for r in plan.columns}
         self._key = [(spec.column(k), readers[k], readers.get(spec.column(k).time_zone_from or "")) for k in spec.key]
 
@@ -126,7 +132,24 @@ class Records:
         if self._keep is None or self._is(record, self._keep):
             return True
         steps, _, path = self._keep
-        return self.deleted(record) and not json_path.to_text(read_value(record, steps, None, self.values, path))
+        kind = json_path.to_text(read_value(record, steps, None, self.values, path))
+        if self.deleted(record) and not kind:
+            return True
+        known = kind in self.other_kinds or len(self.other_kinds) < KINDS_COUNTED
+        self.other_kinds[kind if known and len(kind or "") <= KIND_LENGTH else OTHER_KIND] += 1
+        return False
+
+    def why_left_out(self) -> str:
+        """Which records the spec loads, and what the others had there. Empty when none was left out."""
+        if not self.other_kinds:
+            return ""
+        keep = self.spec.source.keep
+        wanted = keep.equals if isinstance(keep.equals, str) else " or ".join(keep.equals)
+        named = [(k, n) for k, n in self.other_kinds.most_common() if k != OTHER_KIND][:KINDS_NAMED]
+        shown = [f"{n:,} with {k or 'no value'}" for k, n in named]
+        if rest := self.other_kinds.total() - sum(n for _, n in named):
+            shown.append(f"{rest:,} with other values")
+        return f"The spec loads only records where {keep.path} is {wanted}. Left out: {', '.join(shown)}."
 
     def deleted(self, record: dict[str, Any]) -> bool:
         return self._gone is not None and self._is(record, self._gone)
@@ -503,7 +526,8 @@ def run_json_file(settings: Settings, spec: ObjectSpec, engine, path: str | Path
         save(settings.warehouse, batch_id, lines_since(start))
         results = [load.merged(t, split, status, message) for t in load.tables]
         details = {"layout": split.layout, "records": split.records, "changed": split.changed,
-                   "unchanged": split.unchanged, "left_out": split.left_out, "parts": len(split.parts),
+                   "unchanged": split.unchanged, "left_out": split.left_out,
+                   "left_out_why": split.left_out_why, "parts": len(split.parts),
                    "megabytes": round(split.bytes_read / 1e6, 1), "split_seconds": round(split.seconds, 1),
                    "first_load": first, "tables": load.changes(results)}
         if previous:
@@ -543,11 +567,14 @@ def run_json_file(settings: Settings, spec: ObjectSpec, engine, path: str | Path
                 split = split_file(path, plan.clear(), key_of=load.records.short_key, records_path=spec.source.records_path,
                                    keep=load.records.kept, index=index, track_seen=full, reload_all=force,
                                    part_records=part_records, part_bytes=part_bytes, progress=progress)
+                split.left_out_why = load.records.why_left_out()
             except (JsonFileError, FlattenError) as exc:
                 return finish(FAILED, f"{exc}. Nothing was loaded")
         log(f"Split: {split.records:,} records in {split.seconds:.1f} seconds ({split.layout}): {split.changed:,} new "
-            f"or changed in {len(split.parts)} parts, {split.unchanged:,} unchanged"
-            + (f", {split.left_out:,} left out by the spec" if split.left_out else ""))
+            f"or changed in {len(split.parts)} parts, {split.unchanged:,} unchanged")
+        if split.left_out:
+            are = "record is" if split.left_out == 1 else "records are"
+            log(f"Split: {split.left_out:,} {are} left out. {split.left_out_why}")
         if not split.records:
             return finish("stopped_empty_file", "file has no records")
         if full and split.left_out == split.records:

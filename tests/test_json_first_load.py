@@ -124,6 +124,22 @@ def test_after_a_stop_while_saving_no_row_is_there_twice(settings, engine, load,
     assert len(rows(engine, spec)) == 7 and len(rows(engine, spec, "line")) == 14
 
 
+def test_after_a_stop_the_run_still_says_why_records_were_left_out(settings, load, monkeypatch):
+    spec, use = order_spec(source={"keep": {"path": "$.kind", "equals": "order"}}), _small_parts(settings, workers=1)
+    records = [*({**o, "kind": "order"} for o in ORDERS), order("Q", 1, kind="quote")]
+
+    def dies(*_):
+        raise RuntimeError("the machine stopped")
+
+    with monkeypatch.context() as m:
+        m.setattr(json_first_load, "add_files", dies)
+        stopped = load(spec, records, use=use, **SAME)
+    done = load(spec, records, use=use, **SAME)
+    assert (stopped["status"], done["status"]) == ("failed", "succeeded")
+    assert done["json"]["left_out"] == 1 and done["json"]["left_out_why"].endswith("Left out: 1 with quote.")
+    assert done["json"]["left_out_why"] == stopped["json"]["left_out_why"]
+
+
 def test_a_changed_spec_starts_again(settings, engine, load):
     use, bad = _small_parts(settings, workers=1), [*ORDERS, order("8", 1, total="x")]
     assert load(order_spec(), bad, use=use)["status"] == "stopped_tests_failed"

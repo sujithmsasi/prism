@@ -51,6 +51,7 @@ DUPLICATE_KEY_LIMIT = 1000  # duplicate_current_keys returns at most this many k
 ICEBERG_VERSION = "1.11.0"  # the Iceberg release; the runtime artifact comes from the Spark PySpark starts (D88)
 TESTED_SPARK = "4.1"  # the Spark line PRISM pins (pyproject extra `spark`) and tests
 PINNED_PYSPARK = "4.1.4"  # fallback when the installed package metadata cannot be read; keep equal to pyproject
+PARTITION_BYTES = 64 * 2**20  # rows PRISM hands to Spark: one task, and so one data file, for each 64 MB
 DEFAULT_PACKAGES = f"org.apache.iceberg:iceberg-spark-runtime-{TESTED_SPARK}_2.13:{ICEBERG_VERSION}"
 TABLE_PROPERTIES = {
     "format-version": "2",
@@ -491,6 +492,8 @@ logger.write.name = org.apache.iceberg.spark.source.SparkWrite
 logger.write.level = info
 logger.hint.name = org.apache.iceberg.hadoop.HadoopTableOperations
 logger.hint.level = error
+logger.plan.name = org.apache.spark.util.SparkStringUtils
+logger.plan.level = error
 """
 
 
@@ -565,6 +568,7 @@ class SparkMonitor:
         self._thread = threading.Thread(target=self._loop, name="prism-spark-monitor", daemon=True)
         self._offset = log_file.stat().st_size if log_file.exists() else 0
         self._seen: dict[int, str] = {}
+        self._level = "spark"  # of the last line of the Spark log
         try:  # jobs from before this run; a stage of a later job is this run's even when it ends between polls
             self._old_jobs = set(spark.sparkContext.statusTracker().getJobIdsForGroup())
         except Exception:  # noqa: BLE001 - the monitor must never break a run
@@ -612,8 +616,9 @@ class SparkMonitor:
                 self._offset = fh.tell()
             for line in chunk.splitlines():
                 if line.strip():
-                    level = "error" if " ERROR " in line else "warn" if " WARN " in line else "spark"
-                    log(re.sub(r"^\d\d:\d\d:\d\d ", "", line.strip()), level)  # the log line keeps its own time
+                    if re.match(r"\d\d:\d\d:\d\d ", line):  # a line without a time belongs to the one before it
+                        self._level = "error" if " ERROR " in line else "warn" if " WARN " in line else "spark"
+                    log(re.sub(r"^\d\d:\d\d:\d\d ", "", line.strip()), self._level)  # the log line keeps its own time
 
 
 def _stop_failed_context() -> None:
@@ -786,15 +791,30 @@ class SparkIcebergEngine(TableSchemas):
             self.spark.sql(f"ALTER TABLE {ident} ALTER COLUMN {_q(name)} {place}")
         return ident
 
+    def _iceberg_table(self, ident: str):
+        """The Iceberg table behind a name. Its snapshots are read from here, because the same question asked as a
+        query on the table's metadata tables is a Spark job each time (D184)."""
+        util = self.spark.sparkContext._jvm.org.apache.iceberg.spark.Spark3Util
+        return util.loadIcebergTable(self.spark._jsparkSession, ident)
+
     def _current_snapshot(self, ident: str) -> int | None:
-        rows = self.spark.sql(f"SELECT snapshot_id FROM {ident}.history WHERE is_current_ancestor "
-                              "ORDER BY made_current_at DESC LIMIT 1").collect()
-        return rows[0]["snapshot_id"] if rows else None
+        snap = self._iceberg_table(ident).currentSnapshot()
+        return snap.snapshotId() if snap is not None else None
 
     def _frame(self, spec: ObjectSpec, layer: str, rows: list[dict[str, Any]]):
         schema = self.spark_schema(spec, layer)
-        data = [tuple(r.get(f.name) for f in schema) for r in rows]
-        return self.spark.createDataFrame(data, struct_type(schema))
+        return self.frame_from_arrow(pa.Table.from_pylist(rows, schema=schema), struct_type(schema))
+
+    def frame_from_arrow(self, table: pa.Table, schema=None):
+        """Rows of this process as a DataFrame. They go through Arrow, which the JVM reads itself (D184): rows given
+        as Python objects need a Python program for each task, and on Windows Spark starts a new one every time.
+        Spark would also cut a small batch into one piece, and one data file, for each processor core."""
+        if self.spark.version.startswith("3."):  # Spark 3.5 (Glue 5.1) takes no Arrow table
+            rows = list(zip(*(c.to_pylist() for c in table.columns)))
+            df = self.spark.createDataFrame(rows, schema or struct_type(table.schema))
+        else:
+            df = self.spark.createDataFrame(table, schema)
+        return df.coalesce(max(1, -(-table.nbytes // PARTITION_BYTES)))
 
     # SCD2 column helpers -----------------------------------------------------------------------
     @property
@@ -846,31 +866,29 @@ class SparkIcebergEngine(TableSchemas):
         log(f"Staging: appended {len(rows)} rows to {ident} as snapshot {self._snapshots['staging']}")
         return len(rows)
 
-    def _ancestors(self, ident: str) -> list[dict[str, Any]]:
-        """Snapshots of the table's current lineage, oldest first: id, parent id, operation."""
-        snaps = {r["snapshot_id"]: r.asDict() for r in self.spark.sql(
-            f"SELECT snapshot_id, parent_id, operation FROM {ident}.snapshots").collect()}
-        out, sid = [], self._current_snapshot(ident)
-        while sid is not None and sid in snaps:
-            out.append(snaps[sid])
-            sid = snaps[sid]["parent_id"]
-        return list(reversed(out))
+    def _ancestors(self, ident: str, after: int | None = None) -> tuple[list[dict[str, Any]], bool]:
+        """Snapshots of the table's current lineage that came after snapshot `after`, oldest first: id, parent id,
+        operation. Without `after`, or when the lineage does not have it, that is every one. Also says whether
+        `after` was found."""
+        table = self._iceberg_table(ident)
+        out, snap = [], table.currentSnapshot()
+        while snap is not None and snap.snapshotId() != after:
+            out.append({"snapshot_id": snap.snapshotId(), "parent_id": snap.parentId(), "operation": snap.operation()})
+            snap = table.snapshot(snap.parentId()) if snap.parentId() is not None else None
+        return list(reversed(out)), snap is not None
 
     def _pending(self, spec: ObjectSpec, object_id: str) -> list[dict[str, Any]]:
         """Staging append snapshots after load_state.last_snapshot_id, minus batches that stopped at staging."""
         ident = self.ident(spec, "staging")
         state = self.control.load_state(object_id, HOP_STAGING_TO_DATALAKE, self.name) or {}
         last = state.get("last_snapshot_id")
-        lineage = self._ancestors(ident)
-        ids = [s["snapshot_id"] for s in lineage]
-        if last is not None and last not in ids:
+        after, found = self._ancestors(ident, last)
+        if last is not None and not found:
             # The staging table was dropped and made again (Spark tables deleted by hand, object deleted and
             # onboarded again): read it from the start. Each MERGE skips rows equal to the current version, so
             # reading a batch twice adds nothing (D72).
             log(f"Staging: snapshot {last} that the datalake read last is no longer in {ident} (the table was made "
                 "again); reading staging from its first snapshot", "warn")
-            last = None
-        after = lineage[ids.index(last) + 1:] if last is not None else lineage
         rejected = self.control.rejected_snapshots(object_id, self.name)
         return [s for s in after if s["operation"] == "append" and s["snapshot_id"] not in rejected]
 
@@ -935,8 +953,8 @@ class SparkIcebergEngine(TableSchemas):
                                         last_snapshot_id=snap["snapshot_id"], run_id=batch_id,
                                         last_business_date=str(rows[0].get(self.settings.col("etl_business_date")))
                                         if rows else None)
-            batches = {r[0] for r in src.select(self.settings.col("batch_id")).distinct().collect()}
-            if batch_id in batches:
+            if snap["snapshot_id"] == self._snapshots.get("staging") or batch_id in {
+                    r[0] for r in src.select(self.settings.col("batch_id")).distinct().collect()}:
                 result = got
         self._snapshots["datalake"] = self._current_snapshot(ident)
         return result
@@ -974,20 +992,20 @@ class SparkIcebergEngine(TableSchemas):
         ident = self.ident(spec, "datalake")
         is_delete = F.coalesce(F.col(op), F.lit("")) == OP_DELETE
 
-        src = src.withColumn("key_hash", self._key_hash(spec)).cache()
-        if src.count() == 0:
+        src = cached = src.withColumn("key_hash", self._key_hash(spec)).cache()
+        size = src.agg(F.count(F.lit(1)).alias("rows"), F.countDistinct("key_hash").alias("keys")).collect()[0]
+        if size["rows"] == 0:
+            cached.unpersist()
             return MergeResult(0, 0, 0)
-        skipped = 0
+        repeats = 0  # exact repeats of a key in a file
         all_keys = src.select("key_hash").distinct()
         if cdc:
-            before = F.coalesce(F.col(op), F.lit("")) == OP_BEFORE_IMAGE
-            skipped += src.where(before).count()
-            src = src.where(~before)
-        else:  # files and extracts: exact repeats of a key skipped, the last row for a key wins
+            src = src.where(F.coalesce(F.col(op), F.lit("")) != OP_BEFORE_IMAGE)
+        elif size["rows"] > size["keys"]:  # files, extracts: exact repeats of a key skipped, the last row for a key wins
             w = Window.partitionBy("key_hash").orderBy(order)
             if spec.base.dedupe == "exact_duplicates":
                 src = src.withColumn("_dup", F.lag(rh).over(w) == F.col(rh))
-                skipped += src.where(F.col("_dup")).count()
+                repeats = src.where(F.col("_dup")).count()
                 src = src.where(~F.coalesce(F.col("_dup"), F.lit(False))).drop("_dup")
             last = Window.partitionBy("key_hash").orderBy(order.desc())
             src = src.withColumn("_rn", F.row_number().over(last)).where(F.col("_rn") == 1).drop("_rn")
@@ -1001,7 +1019,6 @@ class SparkIcebergEngine(TableSchemas):
         if seq:
             stale = F.col("_has_cur") & F.col("_cur_seq").isNotNull() & F.col(seq).isNotNull() & \
                 (F.col(seq) <= F.col("_cur_seq"))
-            skipped += j.where(stale).count()
             j = j.where(~F.coalesce(stale, F.lit(False)))
 
         eff = self._effective(spec, now)
@@ -1020,7 +1037,6 @@ class SparkIcebergEngine(TableSchemas):
         prev_hash = F.when(first, F.col("_cur_hash")).otherwise(F.lag(rh).over(w))
         j = j.withColumn("_redundant", F.when(is_delete, ~prev_is_state)
                          .otherwise(prev_is_state & (F.coalesce(prev_hash, F.lit("")) == F.col(rh))))
-        skipped += j.where(F.col("_redundant")).count()
         kept = j.where(~F.col("_redundant")).drop("_redundant")
 
         w2 = Window.partitionBy("key_hash").orderBy(order)
@@ -1038,6 +1054,7 @@ class SparkIcebergEngine(TableSchemas):
                 .cache())
 
         counts = kept.agg(
+            F.count(F.lit(1)).alias("kept"),
             F.sum(F.when(is_delete, 1).otherwise(0)).alias("deleted"),
             F.sum(F.when(~is_delete & F.col("_prev_state"), 1).otherwise(0)).alias("changed"),
             F.sum(F.when(~is_delete & ~F.col("_prev_state"), 1).otherwise(0)).alias("new"),
@@ -1045,6 +1062,10 @@ class SparkIcebergEngine(TableSchemas):
         deleted = counts["deleted"] or 0
         updated = (counts["changed"] or 0) + deleted
         inserted = counts["new"] or 0
+        # Rows that are no version, without a query for each reason. CDC: every other row (before-images, changes at
+        # or below the current sequence, no real change). Files: the exact repeats, and the keys that did not change.
+        skipped = (size["rows"] if cdc else repeats + size["keys"]) - counts["kept"]
+        changes = counts["kept"]
 
         closes = kept.where(F.col("_first") & F.col("_has_cur")).select(
             F.col("key_hash").alias("_merge_key"), F.col("_eff").alias("_close_at"))
@@ -1056,16 +1077,19 @@ class SparkIcebergEngine(TableSchemas):
                 F.col("key_hash").alias("_merge_key"), gone_at.alias("_close_at"))
             n_gone = gone.count()
             deleted += n_gone
+            changes += n_gone
             closes = closes.unionByName(gone)
 
+        if not changes:
+            kept.unpersist()
+            cached.unpersist()
+            return MergeResult(inserted=inserted, updated=updated, skipped=skipped, deleted=deleted)
         cols = [f.name for f in self.schema(spec, "datalake")]
         inserts = kept.select(*cols, F.lit(None).cast("string").alias("_merge_key"),
                               F.lit(None).cast("timestamp").alias("_close_at"))
         typed = {f.name: spark_sql_type(f.type) for f in self.schema(spec, "datalake")}
         close_rows = closes.select(*[F.lit(None).cast(typed[n]).alias(n) for n in cols], "_merge_key", "_close_at")
         source = inserts.unionByName(close_rows)
-        if source.limit(1).count() == 0:
-            return MergeResult(inserted=inserted, updated=updated, skipped=skipped, deleted=deleted)
         view = f"prism_src_{spec.table_name}"
         source.createOrReplaceTempView(view)
         col_list = ", ".join(_q(n) for n in cols)
@@ -1077,7 +1101,7 @@ class SparkIcebergEngine(TableSchemas):
         """)
         self.spark.catalog.dropTempView(view)
         kept.unpersist()
-        src.unpersist()
+        cached.unpersist()
         return MergeResult(inserted=inserted, updated=updated, skipped=skipped, deleted=deleted)
 
     def count_datalake_batch(self, spec: ObjectSpec, batch_id: str) -> int:
@@ -1120,11 +1144,10 @@ class SparkIcebergEngine(TableSchemas):
         """After the last part of a chunked full snapshot (D69): close the current datalake version of every key
         that was in none of the parts, with one MERGE. Returns the number closed."""
         from pyspark.sql import functions as F
-        from pyspark.sql.types import StringType, StructField, StructType
 
         ident = self.table(spec, "datalake")
         cur_col, exp_col = self._cur, self.settings.scd2("effective_to")
-        seen = self.spark.createDataFrame([(k,) for k in keys], StructType([StructField("key_hash", StringType())]))
+        seen = self.frame_from_arrow(pa.table({"key_hash": pa.array(keys, pa.string())}))
         at = datetime.combine(business_date, datetime.min.time(), timezone.utc) if (
             business_date and spec.datalake.effective_date == "business_date") else now
         gone = (self.spark.table(ident).where(self._is_current_col()).select("key_hash")
@@ -1150,13 +1173,13 @@ class SparkIcebergEngine(TableSchemas):
         if not values:
             return 0
         from pyspark.sql import functions as F
-        from pyspark.sql.types import StringType, StructField, StructType, TimestampType
 
         ident = self.table(spec, "datalake")
         cur_col, exp_col = self._cur, self.settings.scd2("effective_to")
-        gone_at = self.spark.createDataFrame(list(values.items()), StructType([StructField("_in", StringType()),
-                                                                               StructField("_close_at", TimestampType())]))
-        kept = self.spark.createDataFrame([(k,) for k in keep], StructType([StructField("key_hash", StringType())]))
+        gone_at = self.frame_from_arrow(pa.table({
+            "_in": pa.array(values, pa.string()),
+            "_close_at": pa.array(values.values(), pa.timestamp("us", tz="UTC"))}))
+        kept = self.frame_from_arrow(pa.table({"key_hash": pa.array(keep, pa.string())}))
 
         gone = (self.spark.table(ident).where(self._is_current_col()).select("key_hash", F.col(column).alias("_in"))
                 .join(gone_at, "_in").join(kept, "key_hash", "left_anti")
@@ -1335,15 +1358,20 @@ class SparkIcebergEngine(TableSchemas):
 
     def audit(self, spec: ObjectSpec) -> dict[str, dict[str, Any]]:
         """Totals and the snapshot id each layer committed, for table_audit."""
+        from pyspark.sql import functions as F
+
         out: dict[str, dict[str, Any]] = {}
         for layer in LAYERS:
             ident = self.ident(spec, layer)
             if not self._exists(ident):
                 continue
-            total = self.spark.table(ident).count()
             scd2 = layer != "staging" and \
                 (spec.datalake.history if layer == "datalake" else spec.base.history) == "scd2"
-            current = self.spark.table(ident).where(self._is_current_col()).count() if scd2 else total
+            if scd2:
+                total, current = self.spark.table(ident).agg(
+                    F.count(F.lit(1)), F.count(F.when(self._is_current_col(), 1))).collect()[0]
+            else:
+                total = current = self.spark.table(ident).count()
             out[layer] = {"total_rows": total, "current_rows": current,
                           "snapshot_id": self._snapshots.get(layer)}
         return out
@@ -1397,13 +1425,10 @@ class SparkIcebergEngine(TableSchemas):
         df.createOrReplaceTempView("__flt")
         try:
             out = self.spark.sql(sql, args=params) if params else self.spark.sql(sql)
-            out = self.spark.createDataFrame(out.toArrow())  # detach from the temporary view before it is dropped
+            out = self.frame_from_arrow(out.toArrow())  # detach from the temporary view before it is dropped
         finally:
             self.spark.catalog.dropTempView("__flt")
         return out
-
-    def frame_from_arrow(self, table: pa.Table):
-        return self.spark.createDataFrame(table)
 
     def to_arrow(self, df) -> pa.Table:
         return df.toArrow()
@@ -1483,7 +1508,7 @@ class SparkIcebergEngine(TableSchemas):
         """Rebuild a model's output table in full (models are rebuilt, not merged)."""
         self.spark.sql(f"CREATE NAMESPACE IF NOT EXISTS {self.cat}.{layer}")
         ident = f"{self.cat}.{layer}.{name}"
-        writer = self.spark.createDataFrame(data).writeTo(ident).using("iceberg")
+        writer = self.frame_from_arrow(data).writeTo(ident).using("iceberg")
         for key, value in TABLE_PROPERTIES.items():
             writer = writer.tableProperty(key, value)
         writer.createOrReplace()

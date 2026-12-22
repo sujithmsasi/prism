@@ -1244,6 +1244,17 @@ Builds on D58, D59 and D60. Decided 2026-12-22.
 Why: the engines each built their own column list, so the order differed between source types and between the first load and later ones, and a reader could not rely on it. Sources also carry columns with no use after staging or that should not be kept, and dropping them from the spec would hide them from staging and from its tests. A flag on the column keeps the source visible in full. Refusing an old release is safer than a warning, because data that reached the datalake by mistake has to be removed by hand.
 Revisit if: another organisation's standard needs more columns or another order (then the list itself moves to config), or old values of a left-out column must be removed as well (a separate, approved delete).
 
+## D184. Small loads on Spark are quick: rows go in through Arrow, as one file, with few queries
+A load of 294 JSON records into four tables took 8 min 50 s on a Windows laptop with 12 cores. The data was not the reason; the small steps around it were.
+- **No Python programs for rows.** Rows given to Spark as Python objects are read by a Python program for each task. On Linux Spark keeps these programs ready. On Windows it starts a new one for every task and never uses it again, so 12 tasks meant 12 starts, seven times in the run (325 of 530 seconds). Rows now go in as an Arrow table, which Spark's Java side reads itself. Spark 3.5 (Glue 5.1) does not take Arrow tables, so rows go in the old way there.
+- **One task and one file for each 64 MB.** Spark cut each batch by the number of cores, so 294 rows became 12 files. A small batch is now one file; a large one keeps its tasks.
+- **Fewer queries for each table.** The rows that make no new version are counted by sums from one query, not by a query for each reason. The snapshot ids come from the Iceberg table object, not from queries on its metadata tables. The total and current rows of a table are one query.
+- **Measured** on a Linux machine with 4 cores, set to 12 tasks and new Python programs for each task, as on Windows: the first file went from 99 to 21 seconds, and a second file with 15 changed records from 121 to 14. With Linux's own settings: from 31 to 22, and from 19 to 15. Not measured on Windows.
+- **Nothing changes in the tables.** The tests compare both engines, also for repeated rows, unchanged rows and change files sent twice.
+- **The run log reads well.** Spark's own lines are folded away behind "Show N Spark lines"; the newest one shows while Spark works. A line says why records are left out: which ones the spec loads, and what the others have.
+Why: people try Spark first with a small file on a laptop, and judge it by that run.
+Revisit if: a load is so large that 64 MB for each task is too coarse, or Spark on Windows keeps its Python programs.
+
 ## Open
 - Where Spark runs: locally in-process (D64); Glue or EMR Serverless for AWS (D47). CLAUDE.md's engine line still names SDP; D63 and D64 chose our own runner on MERGE
 - LLM provider: config chooses (D29); `anthropic` with an API key, `bedrock` where only Bedrock is reachable
