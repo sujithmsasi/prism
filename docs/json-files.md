@@ -80,10 +80,10 @@ with one long list. It is 8.2 GB unpacked, with 95,753 records, 1,090 columns an
 | Split into 62 parts | 155 s | 231 MB |
 | Prepare the parts, 4 at the same time | 230 s | 3.1 GB for the 4 processes together |
 | Join the files and save 49 tables, 5.6 million rows | 31 s | under 3.1 GB |
-| **All** | **about 7 minutes** | |
+| **All** | **about 7 minutes** (8 in a second run) | |
 
 The first run was killed after 30 of the 62 parts. The second run did only the other 32, then saved. Every row was there
-once. A second kill, with 19 of the 49 tables saved, ended the same way. A file with only 2,000 changed records then took 45 seconds, and records not in it stayed open.
+once. A second kill, with 19 of the 49 tables saved, ended the same way. A file with only 2,000 changed records then took 45 to 57 seconds, and records not in it stayed open.
 
 The first load works this way in the local engine, for an object without a 1:1 base table, and only while its tables are
 empty. The Spark engine loads part after part.
