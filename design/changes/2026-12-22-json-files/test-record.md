@@ -21,6 +21,7 @@
 | A13 | The run of A12 killed after 30 of 62 parts, then run again: 32 parts prepared, no key twice in any table. Run once more after the review: killed after 20 of 62 parts, then killed again with 19 of 49 tables saved. The third run saved the other 30: the same 5,621,629 rows, no key twice. Also `tests/test_json_first_load.py` | PASS |
 | A14 | 2,000 changed records after A13: 1,375 rows changed, 625 new, 750 list items closed, 45 to 57 s. Records not in the file stay open | PASS |
 | A15 | `tests/test_json_source.py`, `tests/test_json_onboard.py -k "inside or nested"` | PASS |
+| A16 | In the running app: 60 orders with five lists. Two set to one column at onboarding. In the editor one of them became a table again and another table became a column. Published and loaded: 60, 180 and 180 rows in three tables. Also `tests/test_json_onboard.py` | PASS |
 
 ## Also seen
 - A code review before the pull request found cases where a run that stopped halfway could leave a wrong row current. The
