@@ -162,6 +162,40 @@ describe("models pages", () => {
     expect(screen.getByRole("dialog").textContent).toContain("FROM gjl");
   });
 
+  it("keeps the speed a person set through a suggestion, and shows a refused refresh beside its field (D183, A11)", async () => {
+    const fetchMock = mockFetch({
+      "GET /api/domains/d/model-inputs": { objects: [LINE, ACCT], models: [] },
+      "POST /api/domains/d/models/suggest": { spec: mapped(), notes: ["Drafted."] },
+      "GET /api/freshness/standards": { intraday: { every: "30 minutes", allowed_delay: "15 minutes", slowest: "1 hour" } },
+      "GET /api/model-skills": [],
+      "GET /api/settings/llm/status": { state: "not_set_up" },
+    });
+    const answer = fetchMock.getMockImplementation()!;
+    const refusal = "an intraday table is refreshed more than once a day, not every 24 hours.";
+    fetchMock.mockImplementation(async (input, init) =>
+      init?.method === "PUT" ? new Response(JSON.stringify({ detail: [{ path: "refresh", message: refusal }] }), { status: 422 }) : answer(input, init));
+    wrap(<ModelDesigner domain="d" model="new" />);
+    const next = () => screen.getByRole("button", { name: /^Next/ });
+    fireEvent.change(screen.getByLabelText("Model name"), { target: { value: "m1" } });
+    fireEvent.change(screen.getByLabelText("Speed"), { target: { value: "intraday" } });
+    fireEvent.change(screen.getByLabelText("Refresh every, unit"), { target: { value: "hour" } });
+    fireEvent.change(screen.getByLabelText("Refresh every"), { target: { value: "24" } });
+    fireEvent.click(next());
+    fireEvent.click(await screen.findByLabelText("Add gl_journal_line"));
+    fireEvent.click(next());
+    fireEvent.mouseDown(screen.getByRole("tab", { name: /Visual/ }));
+    fireEvent.click(await screen.findByText("Suggest joins and columns"));
+    expect(await screen.findByText("Drafted.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /Save draft/ }));
+    expect(await screen.findByText(/^Please check the form\. refresh: an intraday table/)).toBeTruthy();
+    const put = fetchMock.mock.calls.find(([, i]) => i?.method === "PUT");
+    expect(JSON.parse(String(put?.[1]?.body)).spec).toMatchObject({ freshness_tier: "intraday", refresh: { every: "24 hours" } });
+    fireEvent.click(screen.getByRole("button", { name: /Target/ }));
+    expect(screen.getByText(refusal)).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Refresh every"), { target: { value: "1" } });
+    await waitFor(() => expect(screen.queryByText(refusal)).toBeNull());
+  });
+
   it("links a published model to the request that published it", async () => {
     mockFetch({
       "GET /api/domains/d/models/m1": {

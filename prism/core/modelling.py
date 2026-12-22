@@ -324,7 +324,7 @@ def save_model(settings: Settings, domain: str, data: dict[str, Any]) -> dict[st
     """
     catalog.load_domain(settings, domain)
     spec = ModelSpec.model_validate({**data, "domain": domain})
-    known = {o for o in catalog._object_paths(settings, domain)}
+    known = {*catalog._object_paths(settings, domain), *(t.object for t in catalog.live_tables(settings, domain))}
     for inp in spec.inputs:
         if inp.kind == "object" and inp.ref not in known:
             raise ModelError(f"input {inp.ref!r} is not an object in {domain}")

@@ -6,8 +6,9 @@ import re
 from datetime import date
 from typing import Annotated, Any, Literal, Union
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
 
+from prism.core.freshness import Tier, check_every, interval
 from prism.core.repo_link import DomainRepository
 
 SNAKE_CASE = re.compile(r"^[a-z][a-z0-9_]*$")
@@ -771,6 +772,34 @@ class ChildTable(_Model):
         return self
 
 
+class Refresh(_Model):
+    """How often a table is expected to be refreshed (D183). A blank value uses the standard of the table's speed."""
+
+    every: str | None = Field(default=None, description='A number and a unit, for example "30 minutes" or "1 month"')
+    allowed_delay: str | None = Field(default=None, description="How late a refresh may be before the table counts as late")
+
+    @field_validator("every")
+    @classmethod
+    def _every(cls, v: str | None) -> str | None:
+        return None if v is None else interval(v)
+
+    @field_validator("allowed_delay")
+    @classmethod
+    def _delay(cls, v: str | None) -> str | None:
+        return None if v is None else interval(v, zero=True)
+
+
+def checked_refresh(refresh: Refresh | None, data: dict[str, Any]) -> Refresh | None:
+    """The refresh of an object or model spec: it fits the speed, and an empty block is left out of the YAML."""
+    if refresh is None or (refresh.every is None and refresh.allowed_delay is None):
+        return None
+    if "freshness_tier" in data:  # missing when the speed itself is wrong, which is reported on its own
+        check_every(data["freshness_tier"], refresh.every)
+        if data["freshness_tier"] is None:
+            raise ValueError("choose a speed before you set the allowed delay")
+    return refresh
+
+
 class ObjectSpec(_Model):
     spec_version: int = 1
     domain: str
@@ -780,7 +809,9 @@ class ObjectSpec(_Model):
     source: Source
     group: str | None = Field(default=None, description="Grouping inside the source system, for example a schema")
     tags: list[str] = Field(default_factory=list)
-    freshness_tier: Literal["end_of_day", "intraday", "near_real_time"] = "end_of_day"
+    freshness_tier: Tier = "end_of_day"
+    refresh: Refresh | None = Field(default=None, description="How often this table is refreshed; blank: the standard "
+                                                              "of its speed (D183)")
     load_mode: Literal["incremental_file", "full_file"] = "incremental_file"
     columns: list[Column] = Field(min_length=1)
     key: list[str] = Field(min_length=1)
@@ -797,6 +828,11 @@ class ObjectSpec(_Model):
     @classmethod
     def _snake(cls, v: str) -> str:
         return _check_snake(v, "domain and object")
+
+    @field_validator("refresh")
+    @classmethod
+    def _refresh(cls, v: Refresh | None, info: ValidationInfo) -> Refresh | None:
+        return checked_refresh(v, info.data)
 
     @model_validator(mode="after")
     def _cross_checks(self) -> "ObjectSpec":

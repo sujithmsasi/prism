@@ -10,9 +10,10 @@ from __future__ import annotations
 import re
 from typing import Annotated, Any, Literal
 
-from pydantic import ConfigDict, Field, field_validator, model_validator
+from pydantic import ConfigDict, Field, ValidationInfo, field_validator, model_validator
 
-from prism.core.spec import _check_snake, _Model
+from prism.core.freshness import Tier
+from prism.core.spec import Refresh, _check_snake, _Model, checked_refresh
 
 ModelTest = Literal["key_unique", "key_not_null", "row_counts"]
 QUALIFIED = re.compile(r"^([a-z][a-z0-9_]*)\.([a-z][a-z0-9_]*)$")
@@ -427,6 +428,9 @@ class ModelSpec(_Model):
     layer: Literal["base", "master", "mart"] = "base"
     description: str | None = None
     owner: str = "domain owner"
+    freshness_tier: Tier | None = Field(None, description="Speed; blank: not chosen yet (D183)")
+    refresh: Refresh | None = Field(None, description="How often this table is refreshed; blank: the standard of its "
+                                                      "speed (D183)")
     inputs: list[ModelInput] = Field(min_length=1)
     build: Build
     key: list[str] = Field(min_length=1)
@@ -442,6 +446,11 @@ class ModelSpec(_Model):
     @classmethod
     def _snake(cls, v: str) -> str:
         return _check_snake(v, "name")
+
+    @field_validator("refresh")
+    @classmethod
+    def _refresh(cls, v: Refresh | None, info: ValidationInfo) -> Refresh | None:
+        return checked_refresh(v, info.data)
 
     @field_validator("key")
     @classmethod

@@ -62,6 +62,14 @@ def test_a_minor_fix_skips_intent_spec_and_plan_and_goes_straight_to_the_enginee
     assert req["stage"] == "verify"  # nothing beyond a minor fix changed, so it stays one
 
 
+def test_a_minor_fix_may_set_the_speed(settings):
+    """The speed says what to expect and starts no run (D183), so it is not a change to how the model loads."""
+    req = _built(settings, "minor_fix")
+    data = modelling.load_model(settings, D, MODEL)[0].model_dump(exclude_none=True)
+    modelling.save_model(settings, D, {**data, "freshness_tier": "intraday", "refresh": {"every": "20 minutes"}})
+    assert _to_verify(settings, req)["type"] == "minor_fix"
+
+
 def test_a_minor_fix_that_changes_the_logic_moves_up_to_change(settings):
     req = _built(settings, "minor_fix")
     data = modelling.load_model(settings, D, MODEL)[0].model_dump(exclude_none=True)

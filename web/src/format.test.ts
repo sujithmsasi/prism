@@ -54,6 +54,10 @@ describe("router", () => {
     expect(plainError(new Error('422: [{"loc":["body","object_name"],"msg":"Field required"}]'))).toBe(
       "Please check the form. object name is missing.",
     );
+    expect(plainError(new Error('422: [{"path":"refresh","message":"an intraday table is refreshed more than once a day."}]'))).toBe(
+      "Please check the form. refresh: an intraday table is refreshed more than once a day.",
+    );
+    expect(plainError('422: [{"path":"spec","message":"Name an input"}]')).toBe("Please check the form. Name an input.");
     expect(plainError("")).toBe("Something went wrong. Please try again.");
   });
 });

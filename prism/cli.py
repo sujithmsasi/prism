@@ -354,6 +354,22 @@ def serve_address(args, settings: Settings) -> tuple[str, int]:
     return host, port
 
 
+def cmd_register(args, settings: Settings) -> int:
+    from prism.core import catalog, register
+
+    try:
+        text = register.export(settings, args.domain, args.format)
+    except catalog.NotFound as exc:
+        print(exc, file=sys.stderr)
+        return 1
+    if args.out:
+        Path(args.out).write_text(text, encoding="utf-8")
+        print(f"Wrote {args.out}")
+    else:
+        sys.stdout.write(text)
+    return 0
+
+
 def cmd_serve(args, settings: Settings) -> int:
     import uvicorn
 
@@ -453,6 +469,12 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--object", help="part of domain.system.object to filter on")
     s.add_argument("--limit", type=int, default=20)
     s.set_defaults(func=cmd_runs)
+
+    s = sub.add_parser("register", help="print every table of a domain with its owner, speed, refresh and users")
+    s.add_argument("domain")
+    s.add_argument("--format", choices=["csv", "json"], default="csv")
+    s.add_argument("--out", help="write to this file instead of the screen")
+    s.set_defaults(func=cmd_register)
 
     s = sub.add_parser("eval", help="score the AI features on the golden set (stand-in AI unless --live)")
     s.add_argument("--live", action="store_true", help="use the AI provider in Settings > LLM connection (costs money)")

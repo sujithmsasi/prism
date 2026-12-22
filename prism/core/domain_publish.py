@@ -874,6 +874,8 @@ def group_preview(settings: Settings, domain: str, group: str, repo_name: str | 
         "refusal": bundle.refusal or next(iter(refused), None),
         "files": files, "warnings": (bundle.warnings + refused + _group_warnings(files, tree, bundle)
                                      + _member_pin_notes(settings, bundle)
+                                     + [f"{m.object}: {note}" for m in bundle.member_specs
+                                        for note in job_bundle.speed_notes(m)]
                                      + job_bundle.archive_notes(repo, bundle.adapter, bundle.lumen_version)
                                      + job_bundle.connection_notes(repo, bundle.adapter, bundle.job["members"],
                                                                    bundle.lumen_version)

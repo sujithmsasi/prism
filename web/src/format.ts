@@ -1,5 +1,7 @@
 // Small display helpers, kept pure so Vitest can cover them.
 
+import type { FieldError } from "./api";
+
 export type Tone = "good" | "bad" | "warn" | "muted";
 
 const STATUS: Record<string, { label: string; tone: Tone }> = {
@@ -22,6 +24,29 @@ export function checkTone(status: string): Tone {
 export function humanize(value: string): string {
   const s = value.replace(/_/g, " ");
   return s.charAt(0).toUpperCase() + s.slice(1);
+}
+
+/** The three speeds of a table, slowest first (D183). */
+export const SPEEDS = [
+  { value: "end_of_day", label: "End of day" },
+  { value: "intraday", label: "Intraday" },
+  { value: "near_real_time", label: "Near real time" },
+];
+
+export function speedLabel(speed: string | null | undefined): string {
+  return SPEEDS.find((s) => s.value === speed)?.label ?? "Not set";
+}
+
+/** "30 minutes" -> 30 and minute; null when there is nothing to read. */
+export function splitInterval(value: string | null | undefined): { count: string; unit: string } | null {
+  const m = /^(\d+)\s+(minute|hour|day|week|month)s?$/.exec((value ?? "").trim());
+  return m ? { count: m[1], unit: m[2] } : null;
+}
+
+/** The text core keeps: 1 and day -> "1 day", 30 and minute -> "30 minutes". */
+export function intervalText(count: string, unit: string): string {
+  const n = Number(count);
+  return `${n} ${unit}${n === 1 ? "" : "s"}`;
 }
 
 export function formatTime(iso: string | null | undefined, now: Date = new Date()): string {
@@ -155,18 +180,27 @@ export function plainError(error: unknown): string {
   return text || "Something went wrong. Please try again.";
 }
 
-/** FastAPI's 422 body, a JSON list of {loc, msg}, as one plain sentence per field. */
+/** A 422 body as one plain sentence per field: a JSON list of {loc, msg}, or of {path, message} from a model. */
 function fieldProblems(text: string): string | null {
-  if (!text.startsWith("[")) return null;
+  const items = fieldErrors(text);
+  if (!items.length) return null;
+  const lines = items.map((i) => {
+    if (i.loc[0] === "spec") return i.msg.replace(/\.$/, ""); // about the whole model, not one field
+    const field = String(i.loc.filter((p) => p !== "body").slice(-1)[0] ?? "a field").replace(/_/g, " ");
+    return /field required|missing/i.test(i.msg) ? `${field} is missing` : `${field}: ${i.msg.replace(/^Value error, /, "").replace(/\.$/, "")}`;
+  });
+  return `Please check the form. ${lines.join("; ")}.`;
+}
+
+/** The fields a 422 answer names, so a form can show each message beside its field. Empty for any other error. */
+export function fieldErrors(error: unknown): FieldError[] {
+  const text = (error instanceof Error ? error.message : String(error ?? "")).replace(/^\d{3}: /, "").trim();
+  if (!text.startsWith("[")) return [];
   try {
-    const items = JSON.parse(text) as { loc?: (string | number)[]; msg?: string }[];
-    if (!Array.isArray(items) || !items.length) return null;
-    const lines = items.map((i) => {
-      const field = String((i.loc ?? []).filter((p) => p !== "body").slice(-1)[0] ?? "a field").replace(/_/g, " ");
-      return /field required|missing/i.test(i.msg ?? "") ? `${field} is missing` : `${field}: ${String(i.msg ?? "is not valid").replace(/^Value error, /, "")}`;
-    });
-    return `Please check the form. ${lines.join("; ")}.`;
+    const items = JSON.parse(text) as { loc?: (string | number)[]; msg?: string; path?: string; message?: string }[];
+    if (!Array.isArray(items)) return [];
+    return items.map((i) => ({ loc: (i.loc ?? i.path?.split(".") ?? []).map(String), msg: i.msg ?? i.message ?? "is not valid" }));
   } catch {
-    return null;
+    return [];
   }
 }

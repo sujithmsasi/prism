@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AlertTriangle, ArrowDown, ArrowUp, Check, CheckCircle2, FileCode2, GitCompare, Info, KeyRound, Pencil, Play, Plus, Rocket, Save, ShieldCheck, Sparkles, Trash2, XCircle } from "lucide-react";
 import { api, type AiDraftInfo, type SensitiveScheme, type AppFlowFilter, type AppFlowOptions, type Draft, type DraftStatus, type FieldError, type ObjectSpec, type RenameCheck, type SchemaEvent, type SpecPreview } from "@/api";
 import { ActionBar } from "@/components/ActionBar";
+import { SpeedFields } from "@/components/SpeedFields";
 import { Callout, ErrorState, Mono, PageHeader, PageSkeleton } from "@/components/page";
 import { ConfidenceBadge, ReviewChecklist, useTicks } from "@/components/AiReview";
 import { GuardNote } from "@/components/GuardNote";
@@ -381,19 +382,18 @@ export function SpecEditor({ domain, object, event }: Props) {
               <Field label="Owner" errors={errorsAt(errors, ["owner"])}>
                 <Input value={draft.owner} onChange={(e) => set({ ...draft, owner: e.target.value })} />
               </Field>
-              <Field label="Freshness tier" errors={errorsAt(errors, ["freshness_tier"])}>
-                <NativeSelect value={draft.freshness_tier} onChange={(e) => set({ ...draft, freshness_tier: e.target.value })}>
-                  <option value="end_of_day">End of day</option>
-                  <option value="intraday">Intraday</option>
-                  <option value="near_real_time">Near real time</option>
-                </NativeSelect>
-              </Field>
               <Field label="Load mode" errors={errorsAt(errors, ["load_mode"])}>
                 <NativeSelect value={draft.load_mode} onChange={(e) => set({ ...draft, load_mode: e.target.value })}>
                   <option value="incremental_file">{draft.source.connector === "rest_api" ? "Add and update records" : "Incremental file"}</option>
                   {draft.source.connector !== "rest_api" && <option value="full_file">Full file</option>}
                 </NativeSelect>
               </Field>
+              <SpeedFields
+                className="border-t pt-4 md:col-span-3"
+                value={draft}
+                errors={errors}
+                onChange={(v) => set({ ...draft, freshness_tier: v.freshness_tier ?? draft.freshness_tier, refresh: v.refresh })}
+              />
             </div>
           </Section>
 

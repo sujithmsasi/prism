@@ -1074,8 +1074,19 @@ def render(settings: Settings, spec: ObjectSpec, repo: DomainRepo, *, adapter: s
     else:
         bundle.warnings.append(f"{ADAPTERS[chosen]['label']} has no {repo.iac} template yet, so this object cannot be "
                                "published to the domain repository. Pick another engine or wait for that adapter.")
+    bundle.warnings.extend(speed_notes(spec))
     bundle.files.extend(repo_files(repo, {job_path: lumen_version}))
     return bundle
+
+
+def speed_notes(spec: Any, new_fields: tuple[str, ...] = ("refresh",)) -> list[str]:
+    """The spec fields added by D183 that this spec uses. A LUMEN release that does not know them refuses the spec."""
+    used = [f"`{name}`" for name in new_fields if getattr(spec, name) is not None]
+    if not used:
+        return []
+    return [f"This spec sets {' and '.join(used)}. Older LUMEN releases do not know "
+            f"{'this field' if len(used) == 1 else 'these fields'} and can refuse the spec. Check your LUMEN release "
+            "before you merge."]
 
 
 def adapter_notes(settings: Settings, adapter: str, lumen_version: str) -> list[str]:
@@ -1796,4 +1807,5 @@ def render_model(settings: Settings, spec: Any, spec_text: str, repo: DomainRepo
         bundle.files.append(BundleFile(infra_path, render_model_cloudformation(job, repo, job_path), "infra"))
     bundle.files.extend(repo_files(repo, {job_path: lumen_version}))
     bundle.warnings.extend(model_notes(settings, bundle, repo))
+    bundle.warnings.extend(speed_notes(spec, ("freshness_tier", "refresh")))
     return bundle
