@@ -567,6 +567,7 @@ class SparkMonitor:
         self._thread = threading.Thread(target=self._loop, name="prism-spark-monitor", daemon=True)
         self._offset = log_file.stat().st_size if log_file.exists() else 0
         self._seen: dict[int, str] = {}
+        self._level = "spark"  # of the last line of the Spark log
         try:  # jobs from before this run; a stage of a later job is this run's even when it ends between polls
             self._old_jobs = set(spark.sparkContext.statusTracker().getJobIdsForGroup())
         except Exception:  # noqa: BLE001 - the monitor must never break a run
@@ -614,8 +615,9 @@ class SparkMonitor:
                 self._offset = fh.tell()
             for line in chunk.splitlines():
                 if line.strip():
-                    level = "error" if " ERROR " in line else "warn" if " WARN " in line else "spark"
-                    log(re.sub(r"^\d\d:\d\d:\d\d ", "", line.strip()), level)  # the log line keeps its own time
+                    if re.match(r"\d\d:\d\d:\d\d ", line):  # a line without a time belongs to the one before it
+                        self._level = "error" if " ERROR " in line else "warn" if " WARN " in line else "spark"
+                    log(re.sub(r"^\d\d:\d\d:\d\d ", "", line.strip()), self._level)  # the log line keeps its own time
 
 
 def _stop_failed_context() -> None:
@@ -798,7 +800,7 @@ class SparkIcebergEngine(TableSchemas):
         """Rows of this process as a DataFrame. They go through Arrow, which the JVM reads itself (D182): rows given
         as Python objects need a Python program for each task, and on Windows Spark starts a new one every time.
         Spark would also cut a small batch into one piece, and one data file, for each processor core."""
-        if self.spark.version.startswith("3."):  # Spark 3.5 (Glue) takes no Arrow table
+        if self.spark.version.startswith("3."):  # Spark 3.5 (Glue 5.1) takes no Arrow table
             rows = list(zip(*(c.to_pylist() for c in table.columns)))
             df = self.spark.createDataFrame(rows, schema or struct_type(table.schema))
         else:
@@ -969,6 +971,7 @@ class SparkIcebergEngine(TableSchemas):
         src = cached = src.withColumn("key_hash", self._key_hash(spec)).cache()
         size = src.agg(F.count(F.lit(1)).alias("rows"), F.countDistinct("key_hash").alias("keys")).collect()[0]
         if size["rows"] == 0:
+            cached.unpersist()
             return MergeResult(0, 0, 0)
         repeats = 0  # exact repeats of a key in a file
         all_keys = src.select("key_hash").distinct()

@@ -470,7 +470,7 @@ def run_json_file(settings: Settings, spec: ObjectSpec, engine, path: str | Path
         results = [load.merged(t, split, status, message) for t in load.tables]
         details = {"layout": split.layout, "records": split.records, "changed": split.changed,
                    "unchanged": split.unchanged, "left_out": split.left_out,
-                   "left_out_why": load.records.why_left_out(), "parts": len(split.parts),
+                   "left_out_why": split.left_out_why, "parts": len(split.parts),
                    "megabytes": round(split.bytes_read / 1e6, 1), "split_seconds": round(split.seconds, 1),
                    "first_load": first,
                    "tables": [{"ref": t.spec.object, "table": t.spec.table_name,
@@ -529,13 +529,14 @@ def run_json_file(settings: Settings, spec: ObjectSpec, engine, path: str | Path
                                    part_records=_number(settings, "part_records", PART_RECORDS),
                                    part_bytes=_number(settings, "part_mb", PART_BYTES // 2**20) * 2**20,
                                    progress=progress)
+                split.left_out_why = load.records.why_left_out()
             except (JsonFileError, FlattenError) as exc:
                 return finish(FAILED, f"{exc}. Nothing was loaded")
         log(f"Split: {split.records:,} records in {split.seconds:.1f} seconds ({split.layout}): {split.changed:,} new "
             f"or changed in {len(split.parts)} parts, {split.unchanged:,} unchanged")
         if split.left_out:
             are = "record is" if split.left_out == 1 else "records are"
-            log(f"Split: {split.left_out:,} {are} left out. {load.records.why_left_out()}".rstrip())
+            log(f"Split: {split.left_out:,} {are} left out. {split.left_out_why}")
         if not split.records:
             return finish("stopped_empty_file", "file has no records")
         if full and split.left_out == split.records:

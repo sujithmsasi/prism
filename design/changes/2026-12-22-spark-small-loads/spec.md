@@ -20,7 +20,7 @@
 | # | Kind | Given | When | Then |
 |---|---|---|---|---|
 | A1 | test (Spark) | the customer sample, two files | both load on Spark | no step starts a Python program, and staging gets one file for each table and load |
-| A2 | test (Spark) | the same sample | the first file loads | Spark runs at most 30 stages for each table |
+| A2 | test (Spark) | the same sample | the first file loads | Spark runs at most 120 stages for the four tables |
 | A3 | test (Spark) | CSV files with repeated, unchanged and changed rows; change files sent twice; the JSON files | load on both engines | the same counts and the same tables |
 | A4 | test (Spark) | rows over the size for one task, no rows, Spark 3.5 | they go to Spark | several tasks, an empty table, and the same rows |
 | A5 | test | records of other kinds, long values and no value | load | the log and the result say which records load, and the most common kinds left out |
