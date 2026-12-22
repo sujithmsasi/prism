@@ -11,6 +11,7 @@ import { RestSourceFields } from "@/components/RestSourceFields";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { DatalakeCheckbox, FoundToDatalake, neededInDatalake, stagingOnlyNote } from "./Datalake";
 import { ChildTablesCard, JsonSourceFields, PickSelect } from "./ChildTables";
 import { Checkbox, Input, NativeSelect, Textarea } from "@/components/ui/input";
 import { changeLines, diffLines } from "@/format";
@@ -142,6 +143,7 @@ export function SpecEditor({ domain, object, event }: Props) {
     setDraft((d) => (d ? { ...d, source: { ...d.source, ...patch } } : d));
   const colNames = draft.columns.map((c) => c.name);
   const isJson = draft.source.connector === "file_json";
+  const needed = neededInDatalake(draft);
   const live = published.spec && new Set(published.spec.columns.map((c) => c.source));
   const isNewColumn = (source: string) => live !== null && !live.has(source);
   const added = diff.filter((d) => d.kind === "add").length;
@@ -609,7 +611,10 @@ export function SpecEditor({ domain, object, event }: Props) {
             <CardHeader className="items-center">
               <div>
                 <CardTitle>Columns</CardTitle>
-                <CardDescription>{draft.columns.length} columns · tick Key to add a column to the business key</CardDescription>
+                <CardDescription>
+                  {draft.columns.length} columns · tick Key to add a column to the business key.{" "}
+                  {stagingOnlyNote(draft.columns) ?? "Untick Datalake to keep a column in staging only"}.
+                </CardDescription>
               </div>
               <Button variant="outline" size="sm" onClick={() => set(addColumn(draft))}>
                 <Plus /> Add column
@@ -620,6 +625,7 @@ export function SpecEditor({ domain, object, event }: Props) {
               text={(c) => `${c.name} ${c.source}`}
               what="columns"
               always={(i) => errorsAt(errors, ["columns", i]).length > 0 || isNewColumn(draft.columns[i].source)}
+              actions={(found) => <FoundToDatalake columns={draft.columns} found={found} needed={needed} onChange={(columns) => set({ ...draft, columns })} />}
             >
               {(rows) => (
                 <div className="overflow-x-auto">
@@ -632,6 +638,7 @@ export function SpecEditor({ domain, object, event }: Props) {
                         <th className="px-3 py-2">Type</th>
                         <th className="px-2 py-2 text-center" title="Required: blank values fail required_not_null">Req.</th>
                         <th className="px-2 py-2 text-center">Key</th>
+                        <th className="px-2 py-2 text-center" title="Staging gets every column. Untick one to leave it out of the datalake">Datalake</th>
                         <th className="px-3 py-2" title="Sensitivity decides what the AI may see of this column's values">Sensitivity</th>
                         <th className="px-3 py-2">Pattern</th>
                         <th className="px-3 py-2">Description</th>
@@ -667,6 +674,9 @@ export function SpecEditor({ domain, object, event }: Props) {
                             </td>
                             <td className="px-2 py-1.5 text-center align-middle">
                               <Checkbox aria-label={`Column ${i + 1} in key`} checked={draft.key.includes(c.name)} onChange={() => set(toggleKey(draft, c.name))} />
+                            </td>
+                            <td className="px-2 py-1.5 text-center align-middle">
+                              <DatalakeCheckbox column={c} label={`Column ${i + 1} to the datalake`} needed={needed.get(c.name)} onChange={(staging_only) => set(updateColumn(draft, i, { staging_only }))} />
                             </td>
                             <td className="px-3 py-1.5 align-top">
                               <SensitivitySelect index={i} value={c.classification ?? null} scheme={scheme} onChange={(v) => set(updateColumn(draft, i, { classification: v }))} />

@@ -35,8 +35,10 @@ export function removeColumn(spec: ObjectSpec, index: number): ObjectSpec {
 }
 
 export function toggleKey(spec: ObjectSpec, name: string): ObjectSpec {
-  const key = spec.key.includes(name) ? spec.key.filter((k) => k !== name) : [...spec.key, name];
-  return { ...spec, key };
+  if (spec.key.includes(name)) return { ...spec, key: spec.key.filter((k) => k !== name) };
+  // A key column always goes to the datalake (D182)
+  const columns = spec.columns.map((c) => (c.name === name && c.staging_only ? { ...c, staging_only: false } : c));
+  return { ...spec, columns, key: [...spec.key, name] };
 }
 
 export function moveKey(spec: ObjectSpec, index: number, delta: -1 | 1): ObjectSpec {

@@ -53,16 +53,12 @@ import { changeKind, changeLines, formatTime, humanize, runStatus } from "@/form
 import { cn } from "@/lib/utils";
 import { pushRecent } from "@/lib/recent";
 import { Input, NativeSelect } from "@/components/ui/input";
-import { afterObjectDeleted, queryClient, useData, useEngines, useObject, useReset, useRunNow, useRunOptions, useRuns, useSchemaEvents } from "@/queries";
+import { afterObjectDeleted, queryClient, useData, useEngines, useObject, useReset, useRunNow, useRunOptions, useRuns, useSchemaEvents, useStandardNames } from "@/queries";
+import { stagingOnlyNote } from "@/editor/Datalake";
 import { AssetLock } from "@/components/AssetLock";
 import { href } from "@/router";
 
 const TABS = ["spec", "runs", "tests", "alerts", "data"] as const;
-const SYSTEM_COLUMNS = [
-  "batch_id", "load_timestamp", "record_hash", "op_type", "schema_version", "source_file",
-  "load_date", "key_hash", "created_ts", "updated_ts", "etl_business_date",
-  "record_effective_date", "record_expiration_date", "latest_row_indicator",
-];
 
 export function ObjectPage({ domain, object, tab }: { domain: string; object: string; tab: string }) {
   const detail = useObject(domain, object);
@@ -588,6 +584,7 @@ export function JsonRunDetails({ run }: { run: JsonRun }) {
 
 function ChildTableCard({ spec, table: t, closed }: { spec: ObjectSpec; table: ChildTable; closed: boolean }) {
   const { open, toggle } = useFold(t.name, t.columns.length, closed);
+  const leftOut = stagingOnlyNote(t.columns);
   return (
     <Card>
       <CardHeader>
@@ -597,6 +594,7 @@ function ChildTableCard({ spec, table: t, closed }: { spec: ObjectSpec; table: C
           </CardTitle>
           <CardDescription>
             {t.description ? `${t.description}. ` : ""}One row for each item of {t.path}. Every row also carries {spec.key.join(", ")}.
+            {leftOut && ` ${leftOut}.`}
           </CardDescription>
         </div>
         {closed && <div className="ml-auto">{toggle}</div>}
@@ -618,6 +616,7 @@ function ChildTableCard({ spec, table: t, closed }: { spec: ObjectSpec; table: C
                         <KeyRound /> Key
                       </Badge>
                     )}
+                    {c.staging_only && <Badge tone="warn">Staging only</Badge>}
                   </TableCell>
                 </TableRow>
               ))}
@@ -630,6 +629,7 @@ function ChildTableCard({ spec, table: t, closed }: { spec: ObjectSpec; table: C
 }
 
 function SpecTab({ spec, yaml, versions }: { spec: ObjectSpec; yaml: string; versions: SpecVersion[] }) {
+  const leftOut = stagingOnlyNote(spec.columns);
   return (
     <div className="grid gap-6 2xl:grid-cols-5">
       <div className="space-y-6 2xl:col-span-3">
@@ -637,7 +637,10 @@ function SpecTab({ spec, yaml, versions }: { spec: ObjectSpec; yaml: string; ver
           <CardHeader>
             <div>
               <CardTitle>Columns</CardTitle>
-              <CardDescription>{spec.columns.length} columns · key of {spec.key.length}</CardDescription>
+              <CardDescription>
+                {spec.columns.length} columns · key of {spec.key.length}
+                {leftOut && ` · ${leftOut}`}
+              </CardDescription>
             </div>
           </CardHeader>
           <LongList items={spec.columns} text={(c) => `${c.name} ${c.source}`} what="columns">
@@ -648,7 +651,7 @@ function SpecTab({ spec, yaml, versions }: { spec: ObjectSpec; yaml: string; ver
                     <TableHead>Name</TableHead>
                     <TableHead>{spec.source.connector === "file_json" ? "Path in the record" : "Source header"}</TableHead>
                     <TableHead>Type</TableHead>
-                    <TableHead>Required</TableHead>
+                    <TableHead>Rules</TableHead>
                     <TableHead>Key</TableHead>
                     <TableHead>Pattern</TableHead>
                   </TableRow>
@@ -663,7 +666,12 @@ function SpecTab({ spec, yaml, versions }: { spec: ObjectSpec; yaml: string; ver
                         <TableCell className="py-2">
                           <Badge tone="outline" className="font-mono">{c.type}</Badge>
                         </TableCell>
-                        <TableCell className="py-2">{c.required ? <Badge tone="info">Required</Badge> : null}</TableCell>
+                        <TableCell className="py-2">
+                          <span className="inline-flex flex-wrap gap-1">
+                            {c.required && <Badge tone="info">Required</Badge>}
+                            {c.staging_only && <Badge tone="warn">Staging only</Badge>}
+                          </span>
+                        </TableCell>
                         <TableCell className="py-2">
                           {k >= 0 ? (
                             <Badge tone="muted">
@@ -1042,6 +1050,7 @@ export function DataTab({ domain, object: parent, childTables = [] }: { domain: 
   // Each engine writes its own tables (D64): show the ones the chosen engine wrote.
   const [layer, setLayer] = useState("datalake");
   const [engine, setEngine] = useState("local");
+  const standard = useStandardNames();
   const engines = useEngines();
   const showEngines = (engines.data ?? []).some((e) => e.value === "spark" && e.available);
   const data = useData(domain, object, layer, engine);
@@ -1102,7 +1111,7 @@ export function DataTab({ domain, object: parent, childTables = [] }: { domain: 
         <ErrorState error={data.error} />
         {data.data && data.data.rows.length === 0 && <EmptyState title="This table is empty" icon={<Database />} />}
         {data.data && data.data.rows.length > 0 && (
-          <DataTable columns={data.data.columns} rows={data.data.rows} systemColumns={SYSTEM_COLUMNS} />
+          <DataTable columns={data.data.columns} rows={data.data.rows} systemColumns={standard} />
         )}
       </CardContent>
     </Card>
