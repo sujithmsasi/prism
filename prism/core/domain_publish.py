@@ -204,6 +204,7 @@ def preview(settings: Settings, domain: str, obj: str, adapter: str | None = Non
         tree = gh.tree(repo.repo, _base_sha(gh, repo))
         bundle.files.extend(refreshed_groups(gh, repo, tree, bundle, spec))
         keep_lumen_consistent(gh, repo, tree, bundle, {bundle.job_path: _pin(bundle)})
+        keep_names_together(settings, gh, repo, tree, bundle)
         refused = standards_refusals(settings, gh, repo, tree, bundle, [spec])
         add_archive_parameter(gh, repo, tree, bundle)
     except GitHubError as exc:
@@ -364,6 +365,7 @@ def open_pull_request(settings: Settings, domain: str, obj: str, adapter: str | 
         tree = gh.tree(repo.repo, base_sha)
         bundle.files.extend(refreshed_groups(gh, repo, tree, bundle, spec))
         keep_lumen_consistent(gh, repo, tree, bundle, {bundle.job_path: _pin(bundle)})
+        keep_names_together(settings, gh, repo, tree, bundle)
         if refused := standards_refusals(settings, gh, repo, tree, bundle, [spec]):
             raise PublishError(" ".join(refused))
         add_archive_parameter(gh, repo, tree, bundle)
@@ -748,6 +750,36 @@ def group_branch_name(repo: DomainRepo, bundle: job_bundle.GroupBundle) -> str:
     return f"{repo.branch_prefix}{bundle.domain}/run-groups/{bundle.group}-v{bundle.version}"
 
 
+def keep_names_together(settings: Settings, gh, repo: DomainRepo, tree: dict[str, str], bundle) -> None:
+    """Give every job that loads the same tables the standard column names in use now (D182). An object can have its
+    own job and be in run groups; with different names, one of them would not find the columns of the other. So the
+    jobs in the repository that share a table with this pull request, directly or through a run group, change with
+    it. Models are published again by a person: their SQL has the names in it."""
+    current = (dict(settings.landing_columns), dict(settings.scd2_columns))
+    jobs = {f.path: json.loads(f.content) for f in bundle.files if f.kind in ("job", "group_job")}
+    before = [_read_json(gh, repo, tree, p) for p in jobs]
+    if not settings.earlier_columns and all(job_bundle.standard_names(j) == current for j in before if j):
+        return
+    contracts = (job_bundle.JOB_CONTRACT, job_bundle.GROUP_CONTRACT)
+
+    def loads(job: dict[str, Any]) -> set[str]:
+        return {job["object"]} if job.get("object") else {m.get("object") for m in job.get("members") or []}
+
+    others = {p: j for p in _job_config_paths(repo, tree) if p not in jobs
+              and isinstance(j := _read_json(gh, repo, tree, p), dict) and j.get("contract") in contracts}
+    tables = set().union(*map(loads, jobs.values())) if jobs else set()
+    while found := {p for p, j in others.items() if loads(j) & tables}:
+        for p in found:
+            jobs[p] = others.pop(p)
+            tables |= loads(jobs[p])
+    for path, job in sorted(jobs.items()):
+        if job_bundle.standard_names(job) != current:
+            group = job.get("contract") == job_bundle.GROUP_CONTRACT
+            _put(bundle, path, json.dumps(job_bundle.with_standard_names(settings, job), indent=2) + "\n",
+                 "group_job" if group else "job",
+                 "gets the new names of the standard columns, as it loads a table that this pull request loads too")
+
+
 def standards_refusals(settings: Settings, gh, repo: DomainRepo, tree: dict[str, str], bundle,
                        specs: list[ObjectSpec]) -> list[str]:
     """Why the job configs in this pull request cannot run what their specs ask for (D182), for every job it writes:
@@ -788,6 +820,7 @@ def group_preview(settings: Settings, domain: str, group: str, repo_name: str | 
         pins = {bundle.job_path: _pin(bundle)}
         bundle.files.extend(refreshed_member_jobs(settings, gh, repo, tree, bundle, bundle.member_specs, pins))
         keep_lumen_consistent(gh, repo, tree, bundle, pins)
+        keep_names_together(settings, gh, repo, tree, bundle)
         refused = standards_refusals(settings, gh, repo, tree, bundle, bundle.member_specs)
         add_archive_parameter(gh, repo, tree, bundle)
     except GitHubError as exc:
@@ -878,6 +911,7 @@ def open_group_pull_request(settings: Settings, domain: str, group: str, repo_na
         pins = {bundle.job_path: _pin(bundle)}
         bundle.files.extend(refreshed_member_jobs(settings, gh, repo, tree, bundle, bundle.member_specs, pins))
         keep_lumen_consistent(gh, repo, tree, bundle, pins)
+        keep_names_together(settings, gh, repo, tree, bundle)
         if refused := standards_refusals(settings, gh, repo, tree, bundle, bundle.member_specs):
             raise PublishError(" ".join(refused))
         add_archive_parameter(gh, repo, tree, bundle)

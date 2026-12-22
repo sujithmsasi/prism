@@ -357,6 +357,14 @@ def earlier_layouts(settings: Settings, spec: ObjectSpec) -> list[tuple[int, set
     return sorted((v, cols) for v, cols in out.items() if v < spec.spec_version)
 
 
+def older_specs(settings: Settings, spec: ObjectSpec) -> list[ObjectSpec]:
+    """Every published version of an object before the live one: the repo baseline and those published from the UI."""
+    baseline = baseline_paths(settings, spec.domain).get(spec.object)
+    out = [load_object_spec(baseline)] if baseline is not None else []
+    out += [lifecycle.load_published(v["path"]) for v in lifecycle.published_versions(settings, spec.domain, spec.object)]
+    return [s for s in out if s.spec_version < spec.spec_version]
+
+
 def _pending_event(settings: Settings, spec: ObjectSpec, batch_id: str) -> dict[str, Any]:
     event = next((e for e in schema_events_for(settings, spec) if e.get("batch_id") == batch_id), None)
     if event is None:

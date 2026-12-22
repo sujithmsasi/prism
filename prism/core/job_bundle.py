@@ -220,15 +220,26 @@ def earlier_columns(settings: Settings, lumen_version: str) -> dict[str, Any]:
     return {"earlier_columns": {k: list(v) for k, v in settings.earlier_columns.items()}}
 
 
+def standard_names(job: dict[str, Any]) -> tuple[dict[str, str], dict[str, str]]:
+    """The load and history column names a job config uses."""
+    held = job.get("settings") or {}
+    return held.get("landing_columns") or {}, (held.get("scd2") or {}).get("columns") or {}
+
+
+def with_standard_names(settings: Settings, job: dict[str, Any]) -> dict[str, Any]:
+    """The job config with the names in use now, for its own LUMEN release (D182)."""
+    held = {k: v for k, v in (job.get("settings") or {}).items() if k != "earlier_columns"}
+    version = (job.get("lumen") or {}).get("version") or "0"
+    return {**job, "settings": {**held, "landing_columns": dict(settings.landing_columns),
+                                "scd2": {**(held.get("scd2") or {}), "columns": dict(settings.scd2_columns)},
+                                **earlier_columns(settings, version)}}
+
+
 def renamed_reason(settings: Settings, job: dict[str, Any], before: dict[str, Any]) -> str | None:
     """Why a job config cannot replace the one in the repository (D182), else None: its standard columns have new
     names, and its LUMEN release cannot rename them in the tables it already loaded."""
-    def names(config: dict[str, Any]) -> tuple[dict[str, str], dict[str, str]]:
-        held = config.get("settings") or {}
-        return held.get("landing_columns") or {}, (held.get("scd2") or {}).get("columns") or {}
-
     since, version = _standards_since(settings), (job.get("lumen") or {}).get("version") or "0"
-    if names(job) == names(before) or lumen_release(version) >= lumen_release(since):
+    if standard_names(job) == standard_names(before) or lumen_release(version) >= lumen_release(since):
         return None
     return (f"The names of standard columns changed after {job.get('object') or job.get('group')} was published. LUMEN "
             f"can rename them in its tables from release {since}, and this job uses {version}. So it cannot be "

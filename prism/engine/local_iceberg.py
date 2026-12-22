@@ -17,6 +17,7 @@ import pyarrow as pa
 from pyiceberg.catalog.sql import SqlCatalog
 from pyiceberg.exceptions import NamespaceAlreadyExistsError, NoSuchTableError
 from pyiceberg.expressions import And, EqualTo, In, IsNull, Or
+from pyiceberg.types import BooleanType
 
 from prism.connectors.file_csv.connector import OP_BEFORE_IMAGE
 from prism.core import standard_columns
@@ -226,7 +227,8 @@ class LocalIcebergEngine(TableSchemas):
             cur = self.settings.scd2("is_current")
             scd2 = (spec.datalake.history if layer == "datalake" else spec.base.history) == "scd2"
             if scd2 and layer != "staging" and cur not in have and LEGACY_SCD2["is_current"] in have \
-                    and cur != LEGACY_SCD2["is_current"]:
+                    and isinstance(tbl.schema().find_type(LEGACY_SCD2["is_current"]), BooleanType):
+                # true/false, so from before D58; a Y/N column of that name is a renamed one (D182)
                 return self._rename_scd2_columns(spec, layer, tbl)
             if self._evolve(spec, layer, tbl, wanted):
                 tbl = self.catalog.load_table(ident)

@@ -269,7 +269,8 @@ def save_standards(settings: Settings, names: dict[str, str]) -> dict[str, Any]:
         raise SettingsLocked("Settings are read-only here (settings.ui_editable is false in config.yaml)")
     specs = [s for domain in [d["domain"] for d in catalog.list_domains(settings)] for s in catalog.live_specs(settings, domain)]
     try:
-        changed = standard_columns.check_names(settings, names, specs)
+        older = (old for s in specs for old in catalog.older_specs(settings, s))
+        changed = standard_columns.check_names(settings, names, specs, older)
     except standard_columns.StandardColumnError as exc:
         raise SettingsError(str(exc)) from exc
     if changed:

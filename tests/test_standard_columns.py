@@ -208,11 +208,12 @@ def test_a_standard_column_cannot_take_a_name_another_one_had_before(settings):
 
 def test_a_standard_column_cannot_take_the_name_of_a_column_a_spec_had_before(settings):
     """The column is gone from the spec, but its values are still in the table."""
-    live = catalog.load_object(settings, D, "paninfo")
-    data = live.model_dump(mode="json")
-    gone = next(c["name"] for c in reversed(data["columns"]) if c["name"] not in data["key"])
-    data["columns"] = [c for c in data["columns"] if c["name"] != gone]
-    lifecycle.publish_local(settings, data, live, {"note": "test"})
+    first = catalog.load_object(settings, D, "paninfo")
+    data = first.model_dump(mode="json")
+    wider = {**data, "columns": [*data["columns"], {"name": "old_note", "source": "old_note", "type": "string"}]}
+    lifecycle.publish_local(settings, wider, first, {"note": "test"})
+    lifecycle.publish_local(settings, data, catalog.load_object(settings, D, "paninfo"), {"note": "test"})
+    gone = "old_note"
     assert gone not in [c.name for c in catalog.load_object(settings, D, "paninfo").columns]
     got = client(settings).put("/api/settings/standards", json={"values": {"batch_id": gone}})
     assert got.status_code == 422 and f"The object paninfo had a source column named {gone}" in got.json()["detail"]

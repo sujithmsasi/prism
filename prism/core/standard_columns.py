@@ -113,14 +113,16 @@ def moves(now: list[str], wanted: list[str]) -> list[tuple[str, str | None]]:
 
 def earlier_names(settings: Settings, names: Iterable[str], source: Iterable[str] = ()) -> dict[str, str]:
     """Columns of a table that still have an earlier name of a standard column -> the name in use now. `source` are
-    the object's own columns: one of them may have a name that a standard column had before."""
+    the object's own columns. A load column is in every table, so a table without its present name has it under an
+    old one, even when the spec now has a source column of that name. A table without history has no history columns,
+    so there the source column is meant."""
     have, own, out = set(names), set(source), {}
     defaults = {**DEFAULT_LANDING_COLUMNS, **DEFAULT_SCD2_COLUMNS}
     for col in COLUMNS:
         if not can_rename(col) or (current := name(settings, col)) in have:
             continue
         for old in dict.fromkeys([*reversed(settings.earlier_columns.get(col.id, [])), defaults[col.id]]):
-            if old in have and old != current and old not in own:
+            if old in have and old != current and not (col.group == "history" and old in own):
                 out[old] = current
                 break
     return out
@@ -152,6 +154,8 @@ def _taken(settings: Settings, spec: ObjectSpec, renamed: dict[str, str] | None 
     layers = ["staging", "datalake"] + (["base"] if spec.base.enabled else [])
     names = {(renamed or {}).get(c.id) or name(settings, c) for layer in layers for c in in_layer(layer)
              if c.only != "child"}  # a child table's own check covers that one
+    names |= {old for i, earlier in settings.earlier_columns.items() if BY_ID[i].group == "history" for old in earlier
+              if old != name(settings, BY_ID[i])}  # a table may still have its history under that name
     return [(c.name, where) for where, table in tables for c in table.columns if c.name in names]
 
 
@@ -162,7 +166,9 @@ def clash(settings: Settings, spec: ObjectSpec) -> str | None:
         return None
     names = sorted({c for c, _ in found})
     many = len(names) > 1
-    return (f"PRISM adds {'columns' if many else 'a column'} named {', '.join(names)} to every table. "
+    used = {name(settings, c) for c in COLUMNS}
+    return (f"PRISM {'adds' if used & set(names) else 'has used'} {'columns' if many else 'a column'} named "
+            f"{', '.join(names)} {'to' if used & set(names) else 'in'} every table. "
             f"Give the source column{'s' if many else ''} another name.")
 
 
@@ -177,9 +183,11 @@ def view(settings: Settings) -> list[dict[str, Any]]:
             for c in COLUMNS]
 
 
-def check_names(settings: Settings, wanted: dict[str, str], specs: Iterable[ObjectSpec]) -> dict[str, str]:
-    """The names that change, cleaned. Raises when one cannot be used: not a proper column name, used twice, or the
-    name of a source column in an object PRISM has."""
+def check_names(settings: Settings, wanted: dict[str, str], specs: Iterable[ObjectSpec],
+                older: Iterable[ObjectSpec] = ()) -> dict[str, str]:
+    """The names that change, cleaned. Raises when one cannot be used: not a proper column name, used twice, a name
+    another standard column has or had, or the name of a source column in an object PRISM has. `older` are earlier
+    versions of the specs: the tables still have the columns that a later version left out."""
     unknown = sorted(i for i in wanted if i not in BY_ID or not can_rename(BY_ID[i]))
     if unknown:
         raise StandardColumnError(f"The name of {', '.join(unknown)} cannot be changed")
@@ -194,6 +202,12 @@ def check_names(settings: Settings, wanted: dict[str, str], specs: Iterable[Obje
     twice = sorted({n for n in after.values() if list(after.values()).count(n) > 1})
     if twice:
         raise StandardColumnError(f"Two standard columns cannot have the same name: {', '.join(twice)}")
+    defaults = {**DEFAULT_LANDING_COLUMNS, **DEFAULT_SCD2_COLUMNS}
+    for i, n in changed.items():  # loaded tables may still have the other column under that name
+        if any(n in (c.id, name(settings, c), defaults.get(c.id), *settings.earlier_columns.get(c.id, []))
+               for c in COLUMNS if c.id != i):
+            raise StandardColumnError(f"{n} is or was the name of another standard column, and tables may still have "
+                                      "it. Choose another name")
     if changed:
         new = set(changed.values())
         for spec in specs:
@@ -201,6 +215,11 @@ def check_names(settings: Settings, wanted: dict[str, str], specs: Iterable[Obje
             if hit:
                 raise StandardColumnError(f"The object {spec.object} already has a source column named "
                                           f"{', '.join(hit)}. Choose another name")
+        for spec in older:
+            gone = sorted({c.name for table in (spec, *spec.child_specs()) for c in table.columns} & new)
+            if gone:
+                raise StandardColumnError(f"The object {spec.object} had a source column named {', '.join(gone)}, and "
+                                          "its tables still have it. Choose another name")
     return changed
 
 

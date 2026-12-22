@@ -21,9 +21,9 @@
 | A4 | ui | That spec, published | The next day loads | Staging has the values. New datalake rows are blank there, old rows keep theirs |
 | A5 | ui | Loaded tables | `batch_id` and `latest_row_indicator` get new names on Standards | The Data tab shows the new names at once, and after the next load no row is lost |
 | A6 | test | A change only in a left-out column | The file loads | No new version is added |
-| A7 | test | A name that is not usable, used twice, or used by a source column | It is saved | It is refused in plain words |
+| A7 | test | A name that is not usable, used twice, or used now or before by another standard column or a source column | It is saved | It is refused in plain words |
 | A8 | test | An older table on Spark | It loads after a name change | Order, names and rows are the same as on the local engine |
-| A9 | test | A job, its run group or a member on an older LUMEN release | It is published with a left-out column or new names | It is refused with the release it needs |
+| A9 | test | A job, its run group or a member on an older LUMEN release | It is published with a left-out column or new names | It is refused with the release it needs. Jobs that load the same table change names together |
 | A10 | test | A model on an object with a left-out column | It is built | The column is not offered |
 
 ## Tests to write first

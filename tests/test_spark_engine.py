@@ -17,6 +17,7 @@ from data.synthetic import dms_cdc, qlik_cdc
 from data.synthetic.generate import write_fixtures
 from prism.connectors.file_csv import land_file
 from prism.core import catalog
+from prism.core.spec import ObjectSpec
 from prism.core.pipeline import run_file
 from prism.core.run_control import RunControl
 from prism.engine.local_iceberg import LocalIcebergEngine
@@ -406,3 +407,20 @@ def test_an_older_spark_table_gets_the_standard_order_and_new_names(spark_ok, se
     assert engine.spark.table(ident).columns == wanted
     assert sorted((r["term_code"], r["is_latest"], r["days_due"]) for r in engine.read_table(spec, "datalake")) == [
         ("A", "N", 30), ("A2", "Y", 30)]
+
+
+def test_spark_renames_a_load_column_before_a_source_column_takes_its_old_name(spark_ok, settings, tmp_path):
+    from prism.core import standard_columns
+
+    spec = _terms_spec()
+    engine = catalog.make_engine(settings, "spark")
+    run_file(settings, spec, land_file(settings, spec, _terms(tmp_path, "terms_1.csv", [(1, "A", 30)])), engine, now=T0,
+             business_date=T0.date())
+    was = engine.read_table(spec, "datalake")[0]["source_file"]
+    standard_columns.apply_names(settings, {"source_file": "landing_file"})
+    data = spec.model_dump(mode="json")
+    data["columns"].append({"name": "source_file", "source": "source_file", "type": "string"})
+    wider = ObjectSpec.model_validate(data)
+    assert engine.spark.table(engine.table(wider, "datalake")).columns == engine.schema(wider, "datalake").names
+    row = engine.read_table(wider, "datalake")[0]
+    assert (row["landing_file"], row["source_file"]) == (was, None) and was
