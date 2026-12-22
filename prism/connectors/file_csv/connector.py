@@ -1,6 +1,7 @@
 """file_csv connector: land files as delivered, read them with the spec, add landing columns, detect schema change.
 
-It reads every landed file PRISM runs: CSV (also gzip), Parquet, and CDC change files with or without a header row."""
+It reads every landed file PRISM runs: CSV (also gzip), Parquet, CDC change files with or without a header row, and
+the JSON pages of a REST API pull (D177)."""
 
 from __future__ import annotations
 
@@ -77,14 +78,16 @@ def record_hash(values: list[str]) -> str:
 
 def hashed_columns(spec: ObjectSpec) -> set[str]:
     """Columns the record hash covers: every column, except a cdc source's operation, sequence, change time
-    and header columns, and a Salesforce object's SystemModstamp and LastModifiedDate (D107, D112): an update that
-    changes no business value then has the same hash."""
+    and header columns, a Salesforce object's SystemModstamp and LastModifiedDate (D107, D112), and a REST API
+    object's last-changed column (D176): an update that changes no business value then has the same hash."""
     names = {col.name for col in spec.columns}
     src = spec.source
     if src.connector == "salesforce":
         from prism.core.appflow import hash_skipped_columns
 
         return names - hash_skipped_columns(spec)
+    if src.connector == "rest_api":
+        return names - {src.watermark_column}
     if src.connector != "cdc":
         return names
     skip = {src.op_column, src.sequence_column, src.timestamp_column}
@@ -216,7 +219,14 @@ def read_file(
     file (cdc full_load_pattern, D98) may lack the operation column: its rows load as inserts, with the insert
     code written into the operation column."""
     path = Path(path)
-    header, raw_rows, full_load = read_table(spec, path)
+    removed: list[bool] = []
+    if spec.source.connector == "rest_api":
+        from prism.connectors.rest_api.reader import read_part
+
+        header, raw_rows, removed = read_part(spec, path)
+        full_load = False
+    else:
+        header, raw_rows, full_load = read_table(spec, path)
     change = compare_header(spec, header)
     op_col = spec.source.op_column if spec.source.connector == "cdc" else None
     op_source = next((col.source for col in spec.columns if col.name == op_col), None)
@@ -232,7 +242,7 @@ def read_file(
 
     deleted = deleted_column(spec)  # a Salesforce row with IsDeleted true is a delete (D112)
     rows: list[dict[str, str]] = []
-    for raw in raw_rows:
+    for n, raw in enumerate(raw_rows):
         values = [raw[index[col.source]] if col.source in index and index[col.source] < len(raw) else ""
                   for col in spec.columns]
         row = {col.name: value for col, value in zip(spec.columns, values)}
@@ -244,7 +254,7 @@ def read_file(
         if ops:
             raw_op = (row.get(op_col) or "").strip()
             row[c("op_type")] = ops.get(raw_op.upper(), raw_op.upper() or OP_INSERT)
-        elif deleted and (row.get(deleted) or "").strip().lower() == "true":
+        elif (removed and removed[n]) or (deleted and (row.get(deleted) or "").strip().lower() == "true"):
             row[c("op_type")] = OP_DELETE
         else:
             row[c("op_type")] = OP_INSERT

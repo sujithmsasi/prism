@@ -135,7 +135,7 @@ export function toSnake(text: string): string {
 // Words that say how data arrives, not which business system it comes from (D57; same list as the server).
 const METHOD_WORDS = new Set([
   "jdbc", "odbc", "cdc", "csv", "file", "files", "extract", "extracts", "feed", "feeds", "system", "systems",
-  "source", "sources", "kafka", "topic", "stream", "salesforce", "api", "sftp", "ftp", "db", "database",
+  "source", "sources", "kafka", "topic", "stream", "salesforce", "api", "rest", "http", "sftp", "ftp", "db", "database",
   "qlik", "dms", "appflow", "bulk", "pubsub", "upload", "uploads", "landing", "load", "data", "sql",
 ]);
 

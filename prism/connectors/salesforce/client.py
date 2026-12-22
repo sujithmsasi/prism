@@ -25,13 +25,12 @@ import json
 import logging
 import threading
 import time
-import urllib.error
 import urllib.parse
-import urllib.request
 from collections.abc import Callable, Iterator
 from decimal import Decimal
 from typing import Any, Protocol
 
+from prism.connectors import http
 from prism.connectors.salesforce.auth import Credentials, SalesforceAuthError, Token, code_request, explain, \
     parse_token, token_request
 
@@ -63,16 +62,10 @@ class UrllibTransport:
     def request_with_headers(self, method: str, url: str, headers: dict[str, str], body: bytes | None,
                              timeout: float) -> tuple[int, dict[str, str], bytes]:
         """The call, with the response headers (lower-case names): Bulk API 2.0 pages its results by a header."""
-        req = urllib.request.Request(url, data=body, method=method, headers=headers)
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310 (https URL checked in Credentials)
-                return (getattr(resp, "status", 200), {k.lower(): v for k, v in resp.headers.items()},
-                        resp.read())
-        except urllib.error.HTTPError as exc:
-            return exc.code, {k.lower(): v for k, v in (exc.headers or {}).items()}, exc.read() or b""
-        except (urllib.error.URLError, TimeoutError, OSError) as exc:
-            host = urllib.parse.urlparse(url).netloc
-            raise SalesforceError(f"could not reach {host}: {getattr(exc, 'reason', exc)}") from None
+            return http.send(method, url, headers, body, timeout)  # https URL checked in Credentials
+        except http.Unreachable as exc:
+            raise SalesforceError(str(exc)) from None
 
 
 def _send(transport: Transport, method: str, url: str, headers: dict[str, str], body: bytes | None,

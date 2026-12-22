@@ -90,7 +90,7 @@ def test_domain_page_groups_by_source_system_without_creating_tables(settings):
     assert {k: v for k, v in aps.items() if k != "objects"} == {"name": "aps", "object_count": 2, "health": "never_run",
                                                                 "methods": [
         {"connector": "jdbc", "cdc_tool": None, "landing_location": None, "connection_ref": "PRISM_APS_URL",
-         "method": "jdbc", "object_count": 2, "configured": True}]}
+         "requests_per_minute": None, "method": "jdbc", "object_count": 2, "configured": True}]}
 
 
 def test_sidebar_lists_each_systems_objects_by_name_with_health(settings):

@@ -52,13 +52,13 @@ export function Stepper({ at }: { at: number }) {
   );
 }
 
-const SNAKE = /^[a-z][a-z0-9_]*$/;
+export const SNAKE = /^[a-z][a-z0-9_]*$/;
 
 /** The system's method for a connector, if it has one (D104). */
-const methodOf = (s: SourceSystem | undefined, connector: string) => s?.methods.find((m) => m.connector === connector);
+export const methodOf = (s: SourceSystem | undefined, connector: string) => s?.methods.find((m) => m.connector === connector);
 
 /** Add the method to the system when it does not have it yet, so the object can use it (D104). */
-async function ensureMethod(domain: string, s: SourceSystem | undefined, connector: string, cdcTool?: string | null) {
+export async function ensureMethod(domain: string, s: SourceSystem | undefined, connector: string, cdcTool?: string | null) {
   if (!s || methodOf(s, connector)) return;
   await api.addSystemMethod(domain, s.name, { connector, cdc_tool: cdcTool ?? null });
 }
@@ -408,7 +408,7 @@ export function OnboardWizard({ domain, type = null, system = null }: { domain: 
   return <ConnectorOnboarding domain={domain} type={t} option={option ?? t.options?.[0]?.id ?? null} system={system} />;
 }
 
-function ChangeType({ domain, label, system = null }: { domain: string; label: string; system?: string | null }) {
+export function ChangeType({ domain, label, system = null }: { domain: string; label: string; system?: string | null }) {
   return (
     <div className="flex items-center gap-2 text-sm text-muted-foreground">
       Ingestion method: <span className="font-medium text-foreground">{label}</span>
@@ -444,8 +444,8 @@ export function SourceTypeStep({
         title={system ? <>New object in <Mono className="text-2xl">{system}</Mono></> : "Onboard a source object"}
         description={
           system
-            ? `Pick how this object's data arrives. A method ${system} does not have yet is added to it with its own settings; files and database tables run end to end today.`
-            : "Pick how the data arrives. Files and database tables fully work today. You can set up, review and publish the other types now. They run once PRISM supports them."
+            ? `Pick how this object's data arrives. A method ${system} does not have yet is added to it with its own settings; files, database tables and REST APIs run end to end today.`
+            : "Pick how the data arrives. Files, database tables and REST APIs fully work today. You can set up, review and publish the other types now. They run once PRISM supports them."
         }
       />
       <Stepper at={0} />
