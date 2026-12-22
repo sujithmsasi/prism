@@ -8,9 +8,10 @@ import subprocess
 import pytest
 import yaml
 
-from prism.core import catalog, domain_publish, job_bundle, job_start
+from prism.core import catalog, domain_publish, job_bundle, job_start, lumen_pins
 from prism.core.repo_link import DomainRepo
 from test_domain_publish import DOMAIN, REPO, _file, _run_checks, _write_repo, fake, link, repo_of  # noqa: F401
+from test_run_groups import _published_group
 
 JSON = "json_split"
 READY = "0.8.0"  # the first LUMEN release that can run it
@@ -164,15 +165,10 @@ def test_the_pull_request_explains_how_the_job_runs(settings):
     assert "20,000 records" in text and "128 MB" in text and "-datalake" in text
 
 
-def test_the_workflow_can_start_the_job_and_an_older_copy_is_brought_up_to_date(settings):
-    repo = DomainRepo(repo="a/b", deploy="github_actions")
-    text = job_bundle.render_workflow(repo)
-    yaml.safe_load(text)
-    assert "lambda_pyiceberg|lambda_glue_split|json_split) aws lambda invoke" in text
-    legacy = [x for f in job_bundle.repo_files(repo) if f.kind == "workflow" for x in f.legacy]
-    before = job_bundle.render_workflow(repo, json_files=False)
-    assert before in legacy and "json_split" not in before
-    assert all("json_split" not in x for x in legacy)
+def test_the_workflow_does_not_start_a_json_job():
+    """Its one call is not watched, so nothing would run the job again when a large file is not finished."""
+    text = job_bundle.render_workflow(DomainRepo(repo="a/b", deploy="github_actions"))
+    assert "lambda_pyiceberg|lambda_glue_split) aws lambda invoke" in text and JSON not in text
 
 
 def test_pull_request_checks_accept_the_files(settings, tmp_path):
@@ -181,3 +177,43 @@ def test_pull_request_checks_accept_the_files(settings, tmp_path):
     _write_repo(bundle, root)
     proc, _ = _run_checks(root, tmp_path)
     assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+# Other ways into a domain repository ----------------------------------------------------------------------------
+
+def test_a_run_group_with_a_json_member_cannot_be_published(settings, fake):
+    _published_group(settings, members=("customer", "adyen_settlement_detail"))
+    link(settings, {**REPO, "lumen_version": READY})
+    shown = domain_publish.group_preview(settings, DOMAIN, "daily_small")
+    assert not shown["publishable"] and "customer" in shown["refusal"]
+    assert shown["warnings"][0] == shown["refusal"]
+    with pytest.raises(domain_publish.PublishError, match="cannot open JSON files yet: customer"):
+        domain_publish.open_group_pull_request(settings, DOMAIN, "daily_small")
+    assert not fake.pulls
+
+
+def test_lowering_the_domains_release_never_moves_a_json_job_below_what_it_needs(settings, fake):
+    link(settings, {**REPO, "lumen_version": READY})
+    domain_publish.open_pull_request(settings, DOMAIN, "customer")
+    fake.merge(1)
+    link(settings, {**REPO, "lumen_version": "0.7.0"})
+    for step in (domain_publish.preview, domain_publish.open_pull_request):
+        with pytest.raises(domain_publish.PublishError, match="customer_mdm/customer needs LUMEN 0.8.0"):
+            step(settings, DOMAIN, "adyen_settlement_detail")
+    assert len(fake.pulls) == 1
+    # The way out that the message names.
+    lumen_pins.set_pin(settings, DOMAIN, "objects", "customer", READY)
+    domain_publish.open_pull_request(settings, DOMAIN, "customer")
+    fake.merge(2)
+    domain_publish.open_pull_request(settings, DOMAIN, "adyen_settlement_detail")
+    job = json.loads(fake.commits["m"]["prism/generated/jobs/customer_mdm/customer.json"])
+    assert job["lumen"]["version"] == READY
+
+
+def test_too_large_limits_are_cut(settings):
+    (settings.root / "config.yaml").write_text(yaml.safe_dump(
+        {"runtime": {"json_split": {"parts_at_the_same_time": 100000, "save_place_after_seconds": 5}}}))
+    settings.json_files["part_mb"] = 5000
+    job = _bundle(settings).job["json"]
+    assert job["first_load"]["parts_at_the_same_time"] == 100 and job["split"]["part_mb"] == 256
+    assert job["save_place_after_seconds"] == 60
