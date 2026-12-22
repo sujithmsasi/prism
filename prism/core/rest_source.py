@@ -836,7 +836,7 @@ def _sample_lists(settings: Settings, sample_id: str, key: list[str], lists: dic
 
 def choose_lists(settings: Settings, domain: str, system: str, sample_id: str, lists: dict[str, str],
                  key: list[str] | None = None, time_zone: str | None = None) -> dict[str, Any]:
-    """The lists of a sample with the person's choice for each. No call is made."""
+    """The lists of a sample with the choice made for each. No call is made."""
     rest_system(settings, domain, system)
     if not key:
         profile = catalog.profile_sample(settings, sample_id)
@@ -963,7 +963,7 @@ def draft_object(settings: Settings, domain: str, system: str, obj: str, source:
                  lists: dict[str, str] | None = None) -> dict[str, Any]:
     """A draft for a new object from the settings and a profiled sample: by rules, or AI with the rules as fallback.
     The AI names and describes columns; it never changes the source settings, which only evidence fills in, nor the
-    tables for lists. `lists` is the person's choice for each list: a table, its text in one column, or nothing."""
+    tables for lists. `lists` gives the choice for each list: a table, its text in one column, or nothing."""
     from prism.core import ai_draft, json_source, sensitive_data
 
     dom = catalog.load_domain(settings, domain)
