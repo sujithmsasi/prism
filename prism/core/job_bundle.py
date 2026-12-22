@@ -98,11 +98,11 @@ DEFAULT_ADAPTER = "glue_spark"
 # default, because the default Glue job has no Salesforce extract (D114).
 ONLY_ADAPTER = {"appflow": "appflow", "bulk_api": "salesforce_bulk", "rest_api": "salesforce_rest"}
 # The first LUMEN release that runs an adapter, as planned. Once a release comes out with the adapter, its own release
-# file says so and wins (lumen_releases, D186); config.yaml runtime.adapter_since wins over both. LUMEN shipped lambda_glue_split in 0.2.1; Salesforce
-# Bulk API, REST API and AppFlow are planned for 0.5.0 (LUMEN's release order, D155), rest_pull for 0.7.0 (D176), and
-# JSON files are proposed for 0.8.0 (D178).
+# file says so and wins (lumen_releases, D186); config.yaml runtime.adapter_since wins over both. LUMEN shipped
+# lambda_glue_split in 0.2.1; Salesforce Bulk API, REST API and AppFlow are planned for 0.5.0 (D155), JSON files for
+# 0.7.0 and rest_pull for 0.8.0 (D185).
 ADAPTER_SINCE = {SPLIT_ADAPTER: "0.2.1", "appflow": "0.5.0", "salesforce_bulk": "0.5.0", "salesforce_rest": "0.5.0",
-                 "rest_pull": "0.7.0", "json_split": "0.8.0"}
+                 "json_split": "0.7.0", "rest_pull": "0.8.0"}
 # The first LUMEN release that keeps a column in staging only (D182), proposed. A release file that names the capability
 # wins (D186), and runtime.staging_only_since wins over both.
 STAGING_ONLY_SINCE = "0.4.0"

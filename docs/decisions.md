@@ -1266,6 +1266,26 @@ A load of 294 JSON records into four tables took 8 min 50 s on a Windows laptop 
 Why: people try Spark first with a small file on a laptop, and judge it by that run.
 Revisit if: a load is so large that 64 MB for each task is too coarse, or Spark on Windows keeps its Python programs.
 
+## D185. JSON files wait for LUMEN 0.7.0, and REST API objects for 0.8.0
+D176 proposed LUMEN 0.7.0 for `rest_pull`, and D178 proposed 0.8.0 for `json_split`. LUMEN builds them in the other order.
+- **JSON files come first, in 0.7.0.** They bring the loader for child tables.
+- **REST API follows in 0.8.0.** A list in an API answer becomes a child table too (D179), so it uses the same loader. `rest_pull` then loads these lists from its first release.
+- `ADAPTER_SINCE` has the new numbers. A JSON object can be published once its job is on 0.7.0 or later. REST API objects still cannot be published; the message names 0.8.0.
+Why: the loader is built once, and no release has to refuse REST API objects with lists.
+Revisit if: a LUMEN release ships without the adapter planned for it. Set `runtime.adapter_since` first; it needs no new code.
+
+## D186. PRISM finds LUMEN's releases by reading what LUMEN publishes, and tells people; it never moves a pin
+Builds the first part of D90. LUMEN publishes `lumen-release.json` with every release since 0.2.0, on its GitHub releases and in its S3 bucket.
+- **One place to set.** Settings > LUMEN releases (or `lumen.releases_from` in `config.yaml`) takes a GitHub repository, an S3 location or a folder. PRISM sees from the text which one it is. GitHub is read with the token PRISM publishes with, S3 with the AWS profile set in PRISM.
+- **Looks by itself.** When a page needs the list and it is older than six hours, PRISM reads it again in the background. After a failed look it waits 30 minutes. Look now reads it at once.
+- **Works offline.** The last list is kept in `warehouse/_prism/lumen/releases.json`. Before the first look, a list that comes with PRISM answers (0.1.0 to 0.3.0). A machine that reaches neither GitHub nor S3 can use a folder with a copy of the S3 files.
+- **Checked.** A release file is used only when its checksum is the published one. On GitHub it is read at the release's tag, because the attached file sits on a second host that many networks block. Drafts, test releases and withdrawn releases are never offered.
+- **Tells, does not change.** The domain page, the repository link, the job's LUMEN release and Settings say "0.4.0 is out". A person changes the release and publishes, as before (D96). Only a new repository link starts on the latest release.
+- **The files replace typed numbers.** From which release an adapter, a JDBC extract, a model or a staging-only column can be used comes from the release files. The numbers in PRISM are only the plan, used until a release has it. When the planned release comes out without it, the job keeps waiting for a later one. `runtime.adapter_since` and its neighbours still win.
+- **Not built yet from D90**: option forms, a check of every spec against the pinned release, the `requires` field in job configs, CodeArtifact, and Glue versions read from the file (`GLUE_LUMEN_SINCE` stays typed).
+Why: LUMEN moved two adapters to other releases (D185), and each move needed a code change in PRISM.
+Revisit if: LUMEN moves `src/lumen/_release/lumen-release.json` in its repository, or the organisation keeps LUMEN only in CodeArtifact.
+
 ## Open
 - Where Spark runs: locally in-process (D64); Glue or EMR Serverless for AWS (D47). CLAUDE.md's engine line still names SDP; D63 and D64 chose our own runner on MERGE
 - LLM provider: config chooses (D29); `anthropic` with an API key, `bedrock` where only Bedrock is reachable
@@ -1283,7 +1303,7 @@ Revisit if: a load is so large that 64 MB for each task is too coarse, or Spark 
 - AWS integration (D83): the ITSM tool for change requests (likely BMC Helix ITSM with its change REST API, to confirm); option A (PRISM reads freshness, read only) chosen in D140; the control service's owner and table design with the architect; how Control-M learns readiness; source heartbeats; CDK or Terraform in domain repositories; GitHub user tokens for every PRISM user
 - Release governance (D78, D82): event transport to IRIS, consumer sign-off without a registered owner, whether gated Publish covers run groups (D91 publishes them like specs, without a gate); tier, ITSM and retention questions are tracked in IRIS
 - Publish to domain repo (D86, D87): the secret format LUMEN reads for jdbc jobs (D99, the RDS secret JSON proposed), the demo AWS account and region, the CodePipeline and job role (OIDC only for GitHub Actions links), LUMEN's first release with the Glue entry point and `lumen.check`, a pip index for LUMEN in pull request checks, a template for EMR Serverless ingestion jobs (model jobs on EMR Serverless need none, D129)
-- LUMEN capability catalogue (D90): S3 or CodeArtifact as the catalogue store, signed manifests, how long an older spec major is written alongside a new one, whether `preview` capabilities may reach prod, who keeps the bundled manifest current
+- LUMEN capability catalogue (D90): S3 or CodeArtifact as the catalogue store, signed manifests, how long an older spec major is written alongside a new one, whether `preview` capabilities may reach prod, whether the list that comes with PRISM is renewed at each PRISM change (D186)
 - Runtime, run groups and units (D79 to D81): runtime repository name, size class limits, one AWS account per domain or not, event transport, Step Functions or Airflow for dispatch, Pub/Sub on Spark streaming or a container subscriber, Lambda routing limits, where design-time source operations (list tables, profile) run
 - Run groups (D91): how an orchestrator fires `on_inputs` groups, whether LUMEN accepts `prism-run-group/v1` as proposed, suggested groups once run history is measured
 - Import existing job (D116): an agent pass that drafts steps written with DataFrame calls and names steps, the side-by-side comparison with the legacy table
@@ -1304,5 +1324,5 @@ Revisit if: a load is so large that 64 MB for each task is too coarse, or Spark 
 - AI readiness (D140, D154): the organisation's classification levels and tags (the default scheme in `sensitive_data` stands until then), the directory group behind the admin role
 - Speed and register (D183): which dashboard reads the export and how, whether the standards (30 minutes, 5 minutes) are right, and which LUMEN release accepts the new spec fields
 - VS Code and Cursor extension (D146): whether the org laptop allows `.vsix` installs, Cursor and the Red Hat YAML extension; which private marketplace; whether engineers may save straight to repo files; when single sign-on lets it use a shared server; the publisher id
-- REST API ingestion (D176): how the first API (booking times) signs in, pages and filters by date, its network and volume, the time zone of its times, and which LUMEN release carries `rest_pull`
-- JSON files (D178): the real MDM export's size, layout, number of files, daily change and way of showing deletes and merges; which nested lists are read downstream; whether one core of a Lambda reads as fast as the test machine; which LUMEN release carries `json_split`; whether JSON objects join run groups
+- REST API ingestion (D176): how the first API (booking times) signs in, pages and filters by date, its network and volume, and the time zone of its times
+- JSON files (D178): the real MDM export's size, layout, number of files, daily change and way of showing deletes and merges; which nested lists are read downstream; whether one core of a Lambda reads as fast as the test machine; whether JSON objects join run groups

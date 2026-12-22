@@ -1,6 +1,21 @@
 # LUMEN capability catalogue (D90)
 
-Status: design only. Nothing here is built yet. It changes where PRISM's lists of engines, source types and load patterns come from; it does not change what PRISM writes into a domain repository beyond a few additive job config fields.
+Status: the list of releases is built (D186, see "What is built" below); the rest is design. It changes where PRISM's lists of engines, source types and load patterns come from; it does not change what PRISM writes into a domain repository beyond a few additive job config fields.
+
+## What is built (D186)
+
+`prism/core/lumen_releases.py` finds the releases and what each one can do. Set the place in Settings > LUMEN releases:
+
+| Place | What PRISM reads | Needs |
+| --- | --- | --- |
+| `owner/name` | The GitHub releases (tags `v<x.y.z>`), and `src/lumen/_release/lumen-release.json` at each tag | The GitHub token of Settings > Domain repositories, with read access to LUMEN's repository (Contents: read) |
+| `s3://<bucket>/lumen` | `index.json` and `<version>/lumen-release.json` | The AWS profile set in PRISM, with `s3:GetObject` there; boto3 (the `aws` extra) |
+| A folder | The same files as in S3 | A copy of them, for a machine that can reach neither |
+
+The section "Fetching and caching" below was the design. As built, the setting is one line (`lumen.releases_from`), the list is
+read again after six hours, and `warehouse/_prism/lumen/releases.json` holds the list with the parts of each file that PRISM
+uses. The steps "Settings > LUMEN releases and the link's release list" and part of "Bundled catalogue" are done. The publish
+gate covers the adapters, JDBC, models and staging-only columns that PRISM had typed release numbers for.
 
 ## The short answer
 
