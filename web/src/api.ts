@@ -125,6 +125,32 @@ export interface ObjectSummary {
   runnable?: boolean;
   base_rows: number;
   datalake_rows?: number;
+  /** JSON objects: the lists inside a record that have their own table (D178). */
+  child_tables?: ChildTableSummary[];
+}
+
+export interface ChildTableSummary {
+  name: string;
+  object: string;
+  path: string;
+  description: string | null;
+  key: string[];
+  column_count: number;
+  table_name: string;
+  datalake_rows: number;
+}
+
+/** How a JSON file was split, and what changed in each table (D178). */
+export interface JsonRun {
+  layout: string;
+  records: number;
+  changed: number;
+  unchanged: number;
+  left_out: number;
+  parts: number;
+  megabytes: number;
+  split_seconds: number;
+  tables: { ref: string; table: string; new: number; changed: number; unchanged: number; closed: number }[];
 }
 
 /** Worst first; drives the health dots (D42). */
@@ -325,6 +351,7 @@ export interface Run extends RunBrief {
   layout_version?: number | null;
   /** Spec columns the file lacked, loaded blank (D106). */
   blank_columns?: string[];
+  json?: JsonRun;
 }
 
 export interface Column {
@@ -337,6 +364,22 @@ export interface Column {
   description: string | null;
   /** Sensitivity label from the scheme in config; decides what the AI sees of this column's values (D154). */
   classification?: string | null;
+  /** JSON files: which value to take when the path holds a list (D178). */
+  pick?: "winner" | "first" | "all" | "count" | null;
+}
+
+/** A list inside a JSON record, kept as its own table: one row per item (D178). */
+export interface ChildTable {
+  name: string;
+  path: string;
+  description: string | null;
+  columns: Column[];
+  key: string[];
+}
+
+export interface JsonMatch {
+  path: string;
+  equals: string | string[];
 }
 
 export interface BusinessTest {
@@ -360,6 +403,7 @@ export interface ObjectSpec {
   columns: Column[];
   key: string[];
   key_description: string | null;
+  child_tables?: ChildTable[];
   datalake?: {
     history: string;
     effective_date?: string | null;
@@ -374,7 +418,7 @@ export interface ObjectSpec {
   tests: { generated: string[]; business: BusinessTest[] };
 }
 
-export type Connector = "file_csv" | "jdbc" | "cdc" | "kafka" | "salesforce";
+export type Connector = "file_csv" | "file_json" | "jdbc" | "cdc" | "kafka" | "salesforce";
 
 /** A choice on the onboarding wizard's first step (D53). Only file and jdbc run in the prototype. */
 export interface SourceType {
@@ -418,6 +462,12 @@ export interface SpecSource {
   description: string | null;
   location?: string;
   file_pattern?: string;
+  // JSON files (D178): where the records are, how a winning value is marked, which records to load
+  records_path?: string;
+  values?: { winner_flag: string; value_field: string } | null;
+  keep?: JsonMatch | null;
+  deleted_when?: JsonMatch | null;
+  updated_column?: string | null;
   source_schema?: string;
   source_table?: string;
   extract?: string;
@@ -817,6 +867,25 @@ export interface Profile {
   columns: ColumnProfile[];
   candidate_key: string[];
 }
+
+/** What a JSON sample holds (D178). */
+export interface JsonProfile extends Profile {
+  format: "json";
+  layout: string;
+  cut_off: boolean;
+  records_path: string;
+  places: string[];
+  values: { winner_flag: string; value_field: string } | null;
+  kinds: { path: string; kinds: { value: string; records: number }[] } | null;
+  keep: JsonMatch | null;
+  deleted_when: JsonMatch | null;
+  updated_column: string | null;
+  child_tables: { name: string; path: string; key: string[]; columns: ColumnProfile[]; items: number; records: number; most_items: number }[];
+}
+
+/** A JSON file can be far bigger than a sample needs to be: its first part shows the columns (D178). */
+export const JSON_SAMPLE_BYTES = 8 * 1024 * 1024;
+export const isJsonName = (name: string) => /\.(json|jsonl|ndjson)(\.gz)?$/i.test(name);
 
 /** An object that already loaded a file with the sample's content (D130). */
 export interface LoadedBefore {
@@ -1988,11 +2057,13 @@ export const api = {
       body: JSON.stringify({ source_event: sourceEvent ?? null }),
     }),
   runOptions: (domain: string, name: string) => request<RunOption[]>(`${obj(domain, name)}/run-options`),
-  uploadSample: async (file: File) => {
-    const res = await fetch(`/api/samples/upload?filename=${encodeURIComponent(file.name)}`, {
+  /** firstPart: send only the start of a large JSON file, enough to find its columns. */
+  uploadSample: async (file: File, firstPart = false) => {
+    const partial = firstPart && isJsonName(file.name) && file.size > JSON_SAMPLE_BYTES;
+    const res = await fetch(`/api/samples/upload?filename=${encodeURIComponent(file.name)}${partial ? "&partial=true" : ""}`, {
       method: "POST",
-      headers: { "Content-Type": "text/csv" },
-      body: file,
+      headers: { "Content-Type": "application/octet-stream" },
+      body: partial ? file.slice(0, JSON_SAMPLE_BYTES) : file,
     });
     if (!res.ok) {
       const body = await res.json().catch(() => ({ detail: res.statusText }));
@@ -2003,6 +2074,12 @@ export const api = {
   syntheticSamples: () => request<Sample[]>("/api/samples/synthetic"),
   createSynthetic: (name: string) => request<SampleFile>(`/api/samples/synthetic/${name}`, { method: "POST" }),
   profile: (sampleId: string) => request<Profile>(`/api/samples/${sampleId}/profile`),
+  jsonProfile: (sampleId: string, choice: { records_path?: string | null; kind?: string | null } = {}) => {
+    const q = new URLSearchParams();
+    if (choice.records_path) q.set("records_path", choice.records_path);
+    if (choice.kind) q.set("kind", choice.kind);
+    return request<JsonProfile>(`/api/samples/${sampleId}/profile${q.size ? `?${q}` : ""}`);
+  },
   suggest: (domain: string, system: string, sampleId: string) =>
     request<OnboardSuggestion>(
       `/api/onboard/suggest?domain=${domain}&system=${system}&sample_id=${sampleId}`,
@@ -2027,7 +2104,7 @@ export const api = {
     key?: string[];
     sample_id?: string | null;
   }) => request<Draft>("/api/onboard/connector", { method: "POST", body: JSON.stringify(body) }),
-  onboard: (body: { domain: string; system: string; object: string; sample_id: string; use_ai?: boolean }) =>
+  onboard: (body: { domain: string; system: string; object: string; sample_id: string; use_ai?: boolean; records_path?: string | null; kind?: string | null }) =>
     request<Draft>("/api/onboard", { method: "POST", body: JSON.stringify(body) }),
   getDraft: (id: string) => request<Draft>(`/api/drafts/${id}`),
   saveDraft: (id: string, spec: ObjectSpec) =>

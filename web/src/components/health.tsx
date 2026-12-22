@@ -1,4 +1,4 @@
-import { Cloud, Database, FileSpreadsheet, GitCommitHorizontal, Layers, RadioTower, Server } from "lucide-react";
+import { Braces, Cloud, Database, FileSpreadsheet, GitCommitHorizontal, Layers, RadioTower, Server } from "lucide-react";
 import type { Health } from "@/api";
 import { cn } from "@/lib/utils";
 
@@ -25,6 +25,7 @@ export function HealthDot({ health, className }: { health: Health | undefined; c
 
 export const CONNECTOR_LABEL: Record<string, string> = {
   file_csv: "CSV files",
+  file_json: "JSON files",
   jdbc: "JDBC",
   cdc: "CDC",
   kafka: "Kafka",
@@ -32,7 +33,7 @@ export const CONNECTOR_LABEL: Record<string, string> = {
 };
 
 /** Connectors that Run now supports in the prototype; the others are specs only (D53). */
-export const RUNNABLE_CONNECTORS: string[] = ["file_csv", "jdbc", "cdc"];
+export const RUNNABLE_CONNECTORS: string[] = ["file_csv", "file_json", "jdbc", "cdc"];
 
 export const CDC_TOOL_LABEL: Record<string, string> = { qlik: "Qlik", aws_dms: "AWS DMS" };
 
@@ -43,6 +44,7 @@ export function connectorLabel(connector: string, cdcTool?: string | null): stri
 }
 
 const CONNECTOR_ICON: Record<string, typeof Database> = {
+  file_json: Braces,
   jdbc: Database,
   cdc: GitCommitHorizontal,
   kafka: RadioTower,

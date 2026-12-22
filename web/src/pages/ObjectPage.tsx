@@ -25,7 +25,7 @@ import {
   Upload,
   SquareTerminal,
 } from "lucide-react";
-import { api, type ObjectSpec, type Run, type SchemaEvent, type SpecVersion } from "@/api";
+import { api, type ChildTableSummary, type JsonRun, type ObjectSpec, type Run, type SchemaEvent, type SpecVersion } from "@/api";
 import { ChecksTable } from "@/components/ChecksTable";
 import { DataTable } from "@/components/DataTable";
 import { DomainRepoPanel } from "@/components/DomainRepoPublish";
@@ -50,7 +50,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { changeKind, changeLines, formatTime, humanize, runStatus } from "@/format";
 import { cn } from "@/lib/utils";
 import { pushRecent } from "@/lib/recent";
-import { Input } from "@/components/ui/input";
+import { Input, NativeSelect } from "@/components/ui/input";
 import { afterObjectDeleted, queryClient, useData, useEngines, useObject, useReset, useRunNow, useRunOptions, useRuns, useSchemaEvents } from "@/queries";
 import { AssetLock } from "@/components/AssetLock";
 import { href } from "@/router";
@@ -223,12 +223,12 @@ export function ObjectPage({ domain, object, tab }: { domain: string; object: st
             <input
               ref={fileInput}
               type="file"
-              accept=".csv,text/csv"
+              accept={summary.connector === "file_json" ? ".json,.jsonl,.ndjson,.gz,.zip" : ".csv,text/csv"}
               className="hidden"
               aria-label="Upload a file and run"
               onChange={(e) => uploadAndRun(e.target.files?.[0])}
             />
-            {summary.connector === "file_csv" && (
+            {(summary.connector === "file_csv" || summary.connector === "file_json") && (
               <Button variant="outline" onClick={() => fileInput.current?.click()} disabled={runNow.isPending || uploading}>
                 <Upload /> {uploading ? "Uploading…" : "Upload file and run"}
               </Button>
@@ -406,7 +406,10 @@ export function ObjectPage({ domain, object, tab }: { domain: string; object: st
           title="Schema change flagged"
           action={<EventActions event={pending[0]} domain={domain} object={object} reviewLabel="Review in spec editor" />}
         >
-          {describeEvent(pending[0])} The load stopped before staging.
+          {describeEvent(pending[0])}{" "}
+          {pending[0].policy === "load_and_flag"
+            ? "The other columns loaded. Review this to add the new ones."
+            : "The load stopped before staging."}
           {pending[0].actions_note ? ` Load with blanks is not offered: ${pending[0].actions_note}.` : ""}
           {pending.length > 1 && <span className="text-muted-foreground"> {pending.length} files flagged in total.</span>}
         </Callout>
@@ -461,7 +464,7 @@ export function ObjectPage({ domain, object, tab }: { domain: string; object: st
           <AlertsTab events={events.data ?? []} domain={domain} object={object} />
         </TabsContent>
         <TabsContent value="data">
-          <DataTab domain={domain} object={object} />
+          <DataTab domain={domain} object={object} childTables={summary.child_tables} />
         </TabsContent>
       </Tabs>
     </div>
@@ -518,10 +521,45 @@ export function RunResults({
           <div key={r.batch_id} className="flex flex-wrap items-center gap-2">
             <RunStatusBadge status={r.status} /> <Mono className="text-xs">{r.file}</Mono>
             <span className="text-muted-foreground">{r.message}</span>
+            {r.json && r.json.records > 0 && <JsonRunDetails run={r.json} />}
           </div>
         ))}
       </div>
     </Callout>
+  );
+}
+
+/** How a JSON file was split, and what changed in each of the object's tables (D178). */
+export function JsonRunDetails({ run }: { run: JsonRun }) {
+  const n = (v: number) => v.toLocaleString();
+  return (
+    <div className="mt-1 w-full space-y-2 text-sm">
+      <p className="text-muted-foreground">
+        Read {n(run.records)} records ({n(run.megabytes)} MB) in {run.split_seconds} seconds. {n(run.changed)} new or changed records went into{" "}
+        {n(run.parts)} {run.parts === 1 ? "part" : "parts"}. {n(run.unchanged)} were unchanged.
+        {run.left_out > 0 && ` ${n(run.left_out)} are of a kind the spec leaves out.`}
+      </p>
+      <table className="text-xs" aria-label="Changes by table">
+        <thead>
+          <tr className="text-left text-muted-foreground">
+            <th className="py-1 pr-6 font-medium">Table</th>
+            {["New", "Changed", "Unchanged", "Closed"].map((h) => (
+              <th key={h} className="py-1 pr-6 text-right font-medium">{h}</th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {run.tables.map((t) => (
+            <tr key={t.ref} className="border-t">
+              <td className="py-1 pr-6 font-mono">{t.ref}</td>
+              {[t.new, t.changed, t.unchanged, t.closed].map((v, i) => (
+                <td key={i} className="py-1 pr-6 text-right tabular-nums">{n(v)}</td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
   );
 }
 
@@ -540,7 +578,7 @@ function SpecTab({ spec, yaml, versions }: { spec: ObjectSpec; yaml: string; ver
             <TableHeader>
               <TableRow className="hover:bg-transparent">
                 <TableHead>Name</TableHead>
-                <TableHead>Source header</TableHead>
+                <TableHead>{spec.source.connector === "file_json" ? "Path in the record" : "Source header"}</TableHead>
                 <TableHead>Type</TableHead>
                 <TableHead>Required</TableHead>
                 <TableHead>Key</TableHead>
@@ -572,6 +610,40 @@ function SpecTab({ spec, yaml, versions }: { spec: ObjectSpec; yaml: string; ver
             </TableBody>
           </Table>
         </Card>
+        {(spec.child_tables ?? []).map((t) => (
+          <Card key={t.name}>
+            <CardHeader>
+              <div>
+                <CardTitle>
+                  Table <Mono>{spec.object}_{t.name}</Mono>
+                </CardTitle>
+                <CardDescription>
+                  {t.description ? `${t.description}. ` : ""}One row for each item of {t.path}. Every row also carries {spec.key.join(", ")}.
+                </CardDescription>
+              </div>
+            </CardHeader>
+            <Table>
+              <TableBody>
+                {t.columns.map((c) => (
+                  <TableRow key={c.name}>
+                    <TableCell className="py-2 font-mono text-[13px]">{c.name}</TableCell>
+                    <TableCell className="py-2 text-muted-foreground">{c.source === "@index" ? "Place in the list" : c.source}</TableCell>
+                    <TableCell className="py-2">
+                      <Badge tone="outline" className="font-mono">{c.type}</Badge>
+                    </TableCell>
+                    <TableCell className="py-2">
+                      {t.key.includes(c.name) && (
+                        <Badge tone="muted">
+                          <KeyRound /> Key
+                        </Badge>
+                      )}
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </Card>
+        ))}
         <div className="grid gap-6 md:grid-cols-2">
           <Card>
             <CardHeader>
@@ -923,7 +995,8 @@ export function EngineBadge({ engine }: { engine?: string }) {
   return <Badge tone={spark ? "info" : "muted"}>{spark ? "Spark" : "Local"}</Badge>;
 }
 
-export function DataTab({ domain, object }: { domain: string; object: string }) {
+export function DataTab({ domain, object: parent, childTables = [] }: { domain: string; object: string; childTables?: ChildTableSummary[] }) {
+  const [object, setObject] = useState(parent); // the object's own table, or one of its child tables (D178)
   // Objects show staging and the datalake; base and master are built as models (D50, D62).
   // Each engine writes its own tables (D64): show the ones the chosen engine wrote.
   const [layer, setLayer] = useState("datalake");
@@ -948,6 +1021,14 @@ export function DataTab({ domain, object }: { domain: string; object: string }) 
             </button>
           ))}
         </div>
+        {childTables.length > 0 && (
+          <NativeSelect aria-label="Table" className="w-auto font-mono text-xs" value={object} onChange={(e) => setObject(e.target.value)}>
+            <option value={parent}>{parent}</option>
+            {childTables.map((t) => (
+              <option key={t.object} value={t.object}>{t.object} ({t.datalake_rows.toLocaleString()} rows)</option>
+            ))}
+          </NativeSelect>
+        )}
         {showEngines && (
           <div className="inline-flex rounded-lg border bg-muted/40 p-0.5" role="group" aria-label="Engine tables">
             {["local", "spark"].map((e) => (

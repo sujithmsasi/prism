@@ -7,7 +7,13 @@ export function PipelineStrip({ run, withBase = true }: { run: RunBrief | null; 
   const rows = run?.rows ?? {};
   const stopped = run && !["succeeded", "skipped_already_loaded"].includes(run.status);
   const steps = [
-    { name: "Landing file", icon: FileText, value: rows.file },
+    {
+      name: "Landing file",
+      icon: FileText,
+      value: rows.file,
+      // A JSON file is split first: only new and changed records go on (D178)
+      detail: rows.unchanged_records ? `${rows.unchanged_records.toLocaleString()} unchanged, not loaded again` : undefined,
+    },
     { name: "Staging", icon: Layers, value: rows.staging },
     {
       name: "Datalake",

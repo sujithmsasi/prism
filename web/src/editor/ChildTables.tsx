@@ -1,0 +1,227 @@
+import { Plus, Trash2 } from "lucide-react";
+import type { ChildTable, Column, FieldError, ObjectSpec, SpecSource } from "@/api";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Checkbox, Input, NativeSelect } from "@/components/ui/input";
+import { TYPES, blankToNull, errorsAt } from "./model";
+
+const mono = "font-mono text-xs";
+
+/** Which value a column takes when its path holds a list (D178). */
+export function PickSelect({ column, label, winners, onChange }: { column: Column; label: string; winners: boolean; onChange: (v: Column["pick"]) => void }) {
+  return (
+    <NativeSelect aria-label={label} className="min-w-36 text-xs" value={column.pick ?? ""} onChange={(e) => onChange((e.target.value || null) as Column["pick"])}>
+      <option value="">{winners ? "Winning value" : "Value as it is"}</option>
+      <option value="first">First value</option>
+      <option value="all">All values, as text</option>
+      <option value="count">How many values</option>
+    </NativeSelect>
+  );
+}
+
+/** Settings of a JSON file: where the records are, how a winner is marked, which records to load or delete. */
+export function JsonSourceFields({
+  source,
+  columns,
+  errors,
+  onChange,
+}: {
+  source: SpecSource;
+  columns: Column[];
+  errors: FieldError[];
+  onChange: (patch: Partial<SpecSource>) => void;
+}) {
+  const at = (f: string) => errorsAt(errors, ["source", "file_json", f]);
+  const match = (f: "keep" | "deleted_when", what: string) => {
+    const m = source[f];
+    const equals = Array.isArray(m?.equals) ? m.equals.join(", ") : (m?.equals ?? "");
+    const set = (path: string, text: string) => {
+      const values = text.split(",").map((v) => v.trim());
+      onChange({ [f]: path.trim() || text.trim() ? { path, equals: values.length > 1 ? values : text } : null });
+    };
+    return (
+      <JsonField label={what} errors={at(f)} className="md:col-span-3">
+        <div className="flex items-center gap-2">
+          <Input aria-label={`${what}: path`} className={mono} placeholder="none, e.g. $.status" value={m?.path ?? ""} onChange={(e) => set(e.target.value, equals)} />
+          <span className="text-xs text-muted-foreground">is</span>
+          <Input aria-label={`${what}: value`} className={mono} placeholder="deleted" value={equals} onChange={(e) => set(m?.path ?? "", e.target.value)} />
+        </div>
+      </JsonField>
+    );
+  };
+  return (
+    <>
+      <JsonField label="Where the records are" errors={at("records_path")}>
+        <Input aria-label="Where the records are" className={mono} placeholder="$" value={source.records_path ?? "$"} onChange={(e) => onChange({ records_path: e.target.value })} />
+        <span className="text-xs text-muted-foreground">$ is the file itself. Use $.entities when the list is inside one object.</span>
+      </JsonField>
+      <JsonField label="Mark of the winning value" errors={at("values")}>
+        <Input
+          aria-label="Mark of the winning value"
+          className={mono}
+          placeholder="none, e.g. ov"
+          value={source.values?.winner_flag ?? ""}
+          onChange={(e) => onChange({ values: e.target.value ? { winner_flag: e.target.value, value_field: source.values?.value_field ?? "value" } : null })}
+        />
+        <span className="text-xs text-muted-foreground">For files where each attribute is a list and one value wins.</span>
+      </JsonField>
+      <JsonField label="Last changed column" errors={at("updated_column")}>
+        <NativeSelect aria-label="Last changed column" value={source.updated_column ?? ""} onChange={(e) => onChange({ updated_column: e.target.value || null })}>
+          <option value="">None</option>
+          {columns.map((c) => (
+            <option key={c.name} value={c.name}>{c.name}</option>
+          ))}
+        </NativeSelect>
+        <span className="text-xs text-muted-foreground">A new time alone does not make a new version of the row.</span>
+      </JsonField>
+      {match("keep", "Load only records where")}
+      {match("deleted_when", "A record is deleted when")}
+    </>
+  );
+}
+
+function JsonField({ label, errors, className, children }: { label: string; errors: FieldError[]; className?: string; children: React.ReactNode }) {
+  return (
+    <div className={`flex flex-col gap-1.5 ${className ?? ""}`}>
+      <span className="text-xs font-medium text-muted-foreground">{label}</span>
+      {children}
+      {errors.map((e) => (
+        <span key={e.msg} className="text-xs text-danger">{e.msg}</span>
+      ))}
+    </div>
+  );
+}
+
+const newColumn = (n: number): Column => ({
+  name: `new_column_${n}`, source: `$.new_column_${n}`, type: "string", required: false, pattern: null, time_zone_from: null, description: null,
+});
+
+/** The lists inside a JSON record that become their own tables (D178). */
+export function ChildTablesCard({ draft, errors, onChange }: { draft: ObjectSpec; errors: FieldError[]; onChange: (spec: ObjectSpec) => void }) {
+  const tables = draft.child_tables ?? [];
+  const setTables = (next: ChildTable[]) => onChange({ ...draft, child_tables: next });
+  const update = (i: number, patch: Partial<ChildTable>) => setTables(tables.map((t, j) => (j === i ? { ...t, ...patch } : t)));
+  const updateColumn = (i: number, j: number, patch: Partial<Column>) => {
+    const t = tables[i];
+    const old = t.columns[j].name;
+    const renamed = patch.name !== undefined && patch.name !== old;
+    update(i, {
+      columns: t.columns.map((c, k) => (k === j ? { ...c, ...patch } : c)),
+      ...(renamed ? { key: t.key.map((k) => (k === old ? patch.name! : k)) } : {}),
+    });
+  };
+  const add = () => {
+    let n = tables.length + 1;
+    while (tables.some((t) => t.name === `list_${n}`)) n++;
+    setTables([...tables, { name: `list_${n}`, path: `$.list_${n}`, description: null, key: ["item_number"],
+      columns: [{ ...newColumn(1), name: "item_number", source: "@index", type: "int", required: true }, newColumn(2)] }]);
+  };
+  return (
+    <Card>
+      <CardHeader className="items-center">
+        <div>
+          <CardTitle>Tables for lists in the record</CardTitle>
+          <CardDescription>
+            Each list becomes its own table, with one row for each item and the key of its record. When an item is gone from the record, its row is closed.
+          </CardDescription>
+        </div>
+        <Button variant="outline" size="sm" className="ml-auto" onClick={add}>
+          <Plus /> Add a table
+        </Button>
+      </CardHeader>
+      <CardContent className="space-y-5">
+        {tables.length === 0 && <p className="text-sm text-muted-foreground">No tables yet. Lists you do not add stay in the landed file.</p>}
+        {tables.map((t, i) => {
+          const errs = errorsAt(errors, ["child_tables", i]);
+          return (
+            <section key={i} className="rounded-lg border" aria-label={`Table ${t.name}`}>
+              <div className="flex flex-wrap items-end gap-3 border-b bg-muted/40 p-3">
+                <JsonField label="Table name" errors={[]}>
+                  <div className="flex items-center gap-1">
+                    <span className="font-mono text-xs text-muted-foreground">{draft.object}_</span>
+                    <Input aria-label={`Table ${i + 1} name`} className={`w-44 ${mono}`} value={t.name} onChange={(e) => update(i, { name: e.target.value })} />
+                  </div>
+                </JsonField>
+                <JsonField label="Path of the list" errors={[]} className="min-w-64 flex-1">
+                  <Input aria-label={`Table ${i + 1} path`} className={mono} value={t.path} onChange={(e) => update(i, { path: e.target.value })} />
+                </JsonField>
+                <Button variant="ghost" size="sm" aria-label={`Remove table ${t.name}`} onClick={() => setTables(tables.filter((_, j) => j !== i))}>
+                  <Trash2 /> Remove table
+                </Button>
+              </div>
+              {errs.map((e) => (
+                <div key={e.loc.join(".") + e.msg} className="px-3 pt-2 text-xs text-danger">{e.msg}</div>
+              ))}
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm">
+                  <thead>
+                    <tr className="border-b text-left text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                      <th className="px-3 py-2">Name</th>
+                      <th className="px-3 py-2">Path in the item</th>
+                      <th className="px-3 py-2">Take</th>
+                      <th className="px-3 py-2">Type</th>
+                      <th className="px-2 py-2 text-center">Key</th>
+                      <th className="px-3 py-2">Description</th>
+                      <th className="px-2 py-2" />
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {t.columns.map((c, j) => (
+                      <tr key={j} className="border-b last:border-0">
+                        <td className="px-3 py-1.5">
+                          <Input aria-label={`${t.name} column ${j + 1} name`} className={`min-w-40 ${mono}`} value={c.name} onChange={(e) => updateColumn(i, j, { name: e.target.value })} />
+                        </td>
+                        <td className="px-3 py-1.5">
+                          <Input aria-label={`${t.name} column ${j + 1} path`} className={`min-w-48 ${mono}`} value={c.source} onChange={(e) => updateColumn(i, j, { source: e.target.value })} />
+                        </td>
+                        <td className="px-3 py-1.5">
+                          {c.source !== "@index" && (
+                            <PickSelect column={c} label={`${t.name} column ${j + 1} take`} winners={!!draft.source.values} onChange={(pick) => updateColumn(i, j, { pick })} />
+                          )}
+                        </td>
+                        <td className="px-3 py-1.5">
+                          <Input aria-label={`${t.name} column ${j + 1} type`} className={`min-w-28 ${mono}`} list="child-types" value={c.type} onChange={(e) => updateColumn(i, j, { type: e.target.value })} />
+                        </td>
+                        <td className="px-2 py-1.5 text-center align-middle">
+                          <Checkbox
+                            aria-label={`${t.name} column ${j + 1} in key`}
+                            checked={t.key.includes(c.name)}
+                            onChange={() => update(i, { key: t.key.includes(c.name) ? t.key.filter((k) => k !== c.name) : [...t.key, c.name],
+                              columns: t.columns.map((x, k) => (k === j && !t.key.includes(c.name) ? { ...x, required: true } : x)) })}
+                          />
+                        </td>
+                        <td className="px-3 py-1.5">
+                          <Input aria-label={`${t.name} column ${j + 1} description`} className="min-w-40" value={c.description ?? ""} onChange={(e) => updateColumn(i, j, { description: blankToNull(e.target.value) })} />
+                        </td>
+                        <td className="px-2 py-1.5">
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            aria-label={`Remove ${t.name} column ${j + 1}`}
+                            onClick={() => update(i, { columns: t.columns.filter((_, k) => k !== j), key: t.key.filter((k) => k !== c.name) })}
+                          >
+                            <Trash2 className="text-muted-foreground" />
+                          </Button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <div className="border-t p-2">
+                <Button variant="ghost" size="sm" onClick={() => update(i, { columns: [...t.columns, newColumn(t.columns.length + 1)] })}>
+                  <Plus /> Add a column to {t.name}
+                </Button>
+              </div>
+            </section>
+          );
+        })}
+        <datalist id="child-types">
+          {TYPES.map((t) => (
+            <option key={t} value={t} />
+          ))}
+        </datalist>
+      </CardContent>
+    </Card>
+  );
+}

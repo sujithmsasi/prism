@@ -32,6 +32,7 @@ const STEPS = [
 // The same source types as onboarding (D53); CDC is one connector with the tool that writes the changes.
 const CONNECTORS: { value: string; connector: string; cdc_tool?: "qlik" | "aws_dms"; hint: string }[] = [
   { value: "file_csv", connector: "file_csv", hint: "Files land in a folder" },
+  { value: "file_json", connector: "file_json", hint: "JSON files of any size, with lists inside the records" },
   { value: "jdbc", connector: "jdbc", hint: "Tables read from a database" },
   { value: "cdc_qlik", connector: "cdc", cdc_tool: "qlik", hint: "Change files from Qlik Replicate" },
   { value: "cdc_aws_dms", connector: "cdc", cdc_tool: "aws_dms", hint: "Change files from AWS DMS" },

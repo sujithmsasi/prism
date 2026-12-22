@@ -6,6 +6,7 @@ import { METHOD_NAME_HINT, methodOnlyName } from "@/workspace";
 import { ConnectorIcon, connectorLabel, methodLabel, methodsLabel } from "@/components/health";
 import { SfObjectCombobox } from "@/components/SfObjectCombobox";
 import { AddDatabaseSource } from "./DatabaseSource";
+import { JsonOnboarding } from "./JsonOnboarding";
 import { sfKey, sfObjectName } from "./SalesforceSource";
 import { ActionBar } from "@/components/ActionBar";
 import { Callout, ErrorState, Mono, PageHeader, PageSkeleton, StatCard } from "@/components/page";
@@ -55,10 +56,10 @@ export function Stepper({ at }: { at: number }) {
 const SNAKE = /^[a-z][a-z0-9_]*$/;
 
 /** The system's method for a connector, if it has one (D104). */
-const methodOf = (s: SourceSystem | undefined, connector: string) => s?.methods.find((m) => m.connector === connector);
+export const methodOf = (s: SourceSystem | undefined, connector: string) => s?.methods.find((m) => m.connector === connector);
 
 /** Add the method to the system when it does not have it yet, so the object can use it (D104). */
-async function ensureMethod(domain: string, s: SourceSystem | undefined, connector: string, cdcTool?: string | null) {
+export async function ensureMethod(domain: string, s: SourceSystem | undefined, connector: string, cdcTool?: string | null) {
   if (!s || methodOf(s, connector)) return;
   await api.addSystemMethod(domain, s.name, { connector, cdc_tool: cdcTool ?? null });
 }
@@ -397,6 +398,7 @@ export function OnboardWizard({ domain, type = null, system = null }: { domain: 
   const sys = system ? dom.data?.source_systems.find((s) => s.name === system) : undefined;
   if (!type) return <SourceTypeStep domain={domain} types={types.data} error={types.error} system={system} sourceSystem={sys} />;
   if (type === "file") return <FileOnboarding domain={domain} system={system} />;
+  if (type === "json") return <JsonOnboarding domain={domain} system={system} />;
   if (types.error) return <ErrorState error={types.error} />;
   if (!types.data) return <PageSkeleton />;
   if (type === "jdbc") return <JdbcOnboarding domain={domain} system={system} />;
@@ -408,7 +410,7 @@ export function OnboardWizard({ domain, type = null, system = null }: { domain: 
   return <ConnectorOnboarding domain={domain} type={t} option={option ?? t.options?.[0]?.id ?? null} system={system} />;
 }
 
-function ChangeType({ domain, label, system = null }: { domain: string; label: string; system?: string | null }) {
+export function ChangeType({ domain, label, system = null }: { domain: string; label: string; system?: string | null }) {
   return (
     <div className="flex items-center gap-2 text-sm text-muted-foreground">
       Ingestion method: <span className="font-medium text-foreground">{label}</span>
