@@ -2183,6 +2183,9 @@ export const api = {
     request<{ spec: ObjectSpec; event: SchemaEvent }>(`${obj(domain, name)}/schema-events/${batchId}/draft`),
   data: (domain: string, name: string, layer: string, engine = "local") =>
     request<DataPreview>(`${obj(domain, name)}/data?layer=${layer}&engine=${engine}`),
+  /** Rows of the object's own table and of its child tables, by table name, for one layer and engine. */
+  rowCounts: (domain: string, name: string, layer: string, engine = "local") =>
+    request<{ rows: Record<string, number> }>(`${obj(domain, name)}/row-counts?layer=${layer}&engine=${engine}`),
   samples: () => request<Sample[]>("/api/samples"),
   startDraft: (domain: string, name: string, sourceEvent?: string | null) =>
     request<Draft>(`${obj(domain, name)}/drafts`, {
