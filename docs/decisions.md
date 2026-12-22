@@ -1209,6 +1209,8 @@ Extends D177 with D178's child tables; how to use it is in `docs/rest-api-ingest
 - **Times without a zone** inside an item are in the spec's `time_zone`, as for the record's own fields.
 - **Choices make no call.** The records of a sample are kept beside it, so a changed choice reads them again and does not call the API. The editor reads the newest landed pages first.
 - **New fields inside an item** are reported once with the list they are in. A field that was in the sample and left out is a choice, not news.
+- **Safe when an API changes.** Two records with the same key stop the load. A field of another shape in one record loads blank, as it does without tables. When no record has a list any more, its rows close and the run says so.
+- **An empty list is not a new field.** It is reported once it has an item, also for objects without tables.
 - **The AI is not told of these lists.** Rules draft their tables, and the sensitivity labels read each column (D154).
 Why: the same nested record can come as a file or from an API. One set of rules for both means one thing to learn and one loader to test.
 Revisit if: an API sends full answers so large that comparing every row each time costs more than a change index, or lists have their own endpoint and must be asked for record by record.

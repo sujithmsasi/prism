@@ -10,7 +10,9 @@ from __future__ import annotations
 import io
 import re
 from collections import Counter
+from collections.abc import Iterable
 from dataclasses import dataclass, field
+from itertools import islice
 from pathlib import Path
 from typing import Any, BinaryIO
 
@@ -159,7 +161,9 @@ def _id_rank(name: str) -> int:
 
 
 def _column(path: str, texts: list[str], taken: set[str], name: str | None = None,
-            table: str | None = None, pick: str | None = None, lists: "_Lists | None" = None) -> dict[str, Any]:
+            table: str | None = None, pick: str | None = None, lists: "_Lists | None" = None,
+            within: str = "") -> dict[str, Any]:
+    """`within` is the path of the list whose items hold the column."""
     from prism.core.onboard import snake_case
 
     steps = parse_path(outer_path(path) or path) if path not in (ITEM_NUMBER, OUTER_NUMBER) else ()
@@ -174,7 +178,7 @@ def _column(path: str, texts: list[str], taken: set[str], name: str | None = Non
     if lists and lists.zone:
         texts, naive = zoned_texts(texts, bool(TIME_NAME.search(name) or UPDATED.search(name)), lists.zone)
         if naive:
-            lists.naive.append(path)
+            lists.naive.append(f"{within}{IN_ITEM}{path[1:]}" if within else path)
     kind = _type_of(texts, name)
     if kind in ("timestamp", "date"):
         texts = [as_text(t, kind) for t in texts]
@@ -304,6 +308,25 @@ def _add_single_items(records: list[Any], found: dict[str, _Attribute], values: 
             del found[p]
 
 
+def _inside(lists: Iterable[Any]) -> dict[str, list[str]]:
+    """Some values of each field in lists kept as JSON text, for the sensitivity label of the column (D154)."""
+    out: dict[str, dict[str, None]] = {}
+
+    def look(value: Any, name: str) -> None:
+        if isinstance(value, list):
+            for item in value:
+                look(item, name)
+        elif isinstance(value, dict):
+            for field_name, inner in value.items():
+                look(inner, str(field_name))
+        elif (text := to_text(value)) and len(seen := out.setdefault(name, {})) < 20:
+            seen[text[:200]] = None
+
+    for value in islice(lists, 500):
+        look(value, "")
+    return {name: list(texts) for name, texts in out.items()}
+
+
 def _open_groups(items: list[Any], found: dict[str, _Attribute], values: Values | None) -> dict[str, _Attribute]:
     """Inside a list item, a group with one winner (the geo location of an address) gives its values as columns of
     the item. A list with several winners stays a list."""
@@ -366,7 +389,9 @@ def _child_tables(path: str, attribute: _Attribute, values: Values | None, name:
         flag = values.winner_flag if values else None
         named = "is_winner" if flag and item_path == format_path((flag,)) else "value" if item_path == "$" else None
         c = _column(item_path, [a.texts.get(i, "") for i in range(len(items))], used, named, name, a.pick,
-                    lists)
+                    lists, path)
+        if a.lists:
+            c["inside"] = _inside(a.lists.values())
         if len(items) > 20 and _one_type(c):
             used.discard(c["name"])
             continue
@@ -471,6 +496,8 @@ def profile(path: str | Path, *, records_path: str | None = None, kind: str | No
     for attribute_path, a in found.items():
         if a.texts and not a.is_table():
             columns.append(_column(attribute_path, [a.texts.get(i, "") for i in range(len(records))], taken, pick=a.pick))
+            if a.lists:
+                columns[-1]["inside"] = _inside(a.lists.values())
     key = _key([c for c in columns if not found[c["header"]].lists] or columns, len(records))
     tables = _tables(found, values, [key], settled)
     by_name = {c["name"]: c for c in columns}
@@ -593,9 +620,14 @@ def label_columns(columns: list[dict[str, Any]], found: list[dict[str, Any]], gu
     from prism.core import ai_draft
 
     named = {"columns": [{"source": c["name"], "classification": None} for c in columns]}
-    for column, label in zip(columns, ai_draft.label_columns(named, guard, example_rows(found))["columns"]):
-        if label.get("classification"):
-            column["classification"] = label["classification"]
+    labels = ai_draft.label_columns(named, guard, example_rows(found))["columns"]
+    for column, profiled, label in zip(columns, found, labels):
+        label = label.get("classification")
+        for name, texts in (profiled.get("inside") or {}).items():  # a list takes the strictest label found in it
+            label = guard.scheme.stricter(label, guard.scheme.label_from_name(name) if name else None)
+            label = guard.scheme.stricter(label, guard.scheme.label_from_values(texts))
+        if label:
+            column["classification"] = label
 
 
 def example_rows(columns: list[dict[str, Any]]) -> list[dict[str, str]]:

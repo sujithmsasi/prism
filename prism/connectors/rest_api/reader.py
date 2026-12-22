@@ -19,7 +19,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from prism.connectors.file_json.flatten import as_text, read_value
+from prism.connectors.file_json.flatten import as_text, column_reader
 from prism.core import json_path
 from prism.core.spec import ObjectSpec, parse_type
 
@@ -66,8 +66,8 @@ def value_text(value: Any, type_name: str, zone: str = "UTC") -> str:
 
 def row_values(spec: ObjectSpec, record: dict[str, Any]) -> list[str]:
     zone = getattr(spec.source, "time_zone", "UTC")
-    return [value_text(read_value(record, json_path.parse_path(c.source), c.pick, None, c.source) if c.pick
-                       else json_path.get(record, c.source), c.type, zone) for c in spec.columns]
+    return [column_reader(c, zone).text(record, None) if c.pick
+            else value_text(json_path.get(record, c.source), c.type, zone) for c in spec.columns]
 
 
 def read_part(spec: ObjectSpec, path: Path) -> tuple[list[str], list[list[str]], list[bool]]:
@@ -89,7 +89,9 @@ def new_fields(spec: ObjectSpec, records: list[dict[str, Any]], counts: dict[str
               for t in spec.child_tables}
     for path in inside:
         outer, own = json_path.split_item_path(path)
-        inside.get(outer, known).add(json_path.parse_path(own))
+        around = inside.get(outer) if outer else known
+        if around is not None:
+            around.add(json_path.parse_path(own))
     for record in records:
         found: set[str] = set()
         _find_new(record, "", known, inside, found)

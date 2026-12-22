@@ -3,7 +3,7 @@ Everything runs against the demo API on the local engine."""
 
 import copy
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from rest_helpers import D, OBJ, SYS, SOURCE, add_system
@@ -360,7 +360,17 @@ def test_a_list_that_is_gone_from_every_record_is_said_in_the_message(api):
     for r in demo_api().records:
         del r["slots"]
     out = run(api, spec)
-    assert out[-1]["status"] == "succeeded" and "No record had $.slots" in out[-1]["message"]
+    assert out[-1]["status"] == "succeeded" and "No record has items in $.slots" in out[-1]["message"]
+
+
+def test_records_that_are_only_deleted_say_nothing_of_their_lists(api):
+    spec = onboard(api)
+    run(api, spec)
+    at = (datetime.now(timezone.utc) - timedelta(minutes=3)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    for r in demo_api().records[:2]:
+        r.update(status="deleted", updated_at=at)
+    out = run(api, spec)
+    assert out[-1]["rest_api"]["tables"][1]["closed"] and "No record" not in out[-1]["message"]
 
 
 def test_the_time_zone_note_says_where_the_time_is(api):

@@ -25,7 +25,7 @@ import urllib.parse
 from collections.abc import Callable, Collection
 from datetime import datetime, timedelta
 from typing import Any
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import ValidationError
 
@@ -438,6 +438,8 @@ def describe(settings: Settings, bodies: list[Any], source: dict[str, Any] | Non
     sample = _save_flat(settings, sample_name(src), headers, once)
     _records_path(settings, sample["id"]).write_text(json_path.dumps(different, in_order=True), encoding="utf-8")
     profile = onboard.profile_sample(settings, sample["id"])
+    if set(in_lists) & set(profile["candidate_key"]):
+        profile["candidate_key"] = []  # a list names no record, so the person picks
     names = column_names(profile)
     found = _sample_lists(settings, sample["id"], [names[p] for p in profile["candidate_key"]], None, zone)
     types = {c["header"]: c["type"] for c in profile["columns"]}
@@ -819,7 +821,15 @@ def _records_path(settings: Settings, sample_id: str):
 def _sample_lists(settings: Settings, sample_id: str, key: list[str], lists: dict[str, str] | None, zone: str
            ) -> dict[str, Any]:
     """What becomes of each list in the records of a sample, and the tables they give (D179)."""
-    path = _records_path(settings, sample_id)
+    try:
+        path = _records_path(settings, sample_id)
+        ZoneInfo(zone)
+    except LookupError as exc:
+        if isinstance(exc, ZoneInfoNotFoundError):
+            raise RestSourceError(f"{zone!r} is not a time zone name. Use one such as UTC or Asia/Kolkata") from exc
+        raise catalog.NotFound(str(exc)) from exc
+    except ValueError as exc:
+        raise RestSourceError(f"{zone!r} is not a time zone name. Use one such as UTC or Asia/Kolkata") from exc
     records = json_path.loads(path.read_text(encoding="utf-8")) if path.exists() else []
     return json_onboard.record_lists(records, key, lists, zone)
 
@@ -847,14 +857,18 @@ def draft_lists(settings: Settings, draft: dict[str, Any]) -> dict[str, Any]:
         spec = ObjectSpec.model_validate(draft["spec"])
     except ValidationError:
         spec = None  # a draft with a mistake in it can still use its sample
-    records = rest_pull.newest_records(settings, spec, json_onboard.ROWS) if spec else []
+    try:
+        records = rest_pull.newest_records(settings, spec, json_onboard.ROWS) if spec else []
+    except RestApiError:
+        records = []  # the draft now reads the records from another place than the landed pages have them
     if records:
         name, found = "the newest pulls", json_onboard.record_lists(records, key, every, zone)
     else:
         try:
             name, found = "the sample", _sample_lists(settings, draft.get("sample_id") or "", key, every, zone)
-        except LookupError as exc:
-            raise lifecycle.LifecycleError("There is no pull and no sample to read. Run the object first") from exc
+        except (LookupError, RestSourceError) as exc:
+            raise lifecycle.LifecycleError("There is no pull and no sample to read with these settings. Check them, "
+                                           "or run the object first") from exc
     tables = {t["path"]: t for t in json_onboard.child_table_specs(found)}
     return {"file": name, "lists": [{**one, "table": tables[one["path"]]} for one in found["lists"]
                                     if one["path"] in tables]}
@@ -929,6 +943,19 @@ def _label_lists(guard: Any, rows: list[dict[str, str]]) -> set[str]:
     return set(found)
 
 
+def _free_names(tables: list[dict[str, Any]], taken: set[str]) -> list[dict[str, Any]]:
+    """Each item row also has the key of its record, so a column of the item with that name gets another one."""
+    for t in tables:
+        for c in t["columns"]:
+            if c["name"] in taken:
+                old, new = c["name"], f"{t['name']}_{c['name']}"
+                while new in taken | {x["name"] for x in t["columns"]}:
+                    new += "_2"
+                c["name"] = new
+                t["key"] = [new if k == old else k for k in t["key"]]
+    return tables
+
+
 # The draft -----------------------------------------------------------------------------------------------------
 
 def draft_object(settings: Settings, domain: str, system: str, obj: str, source: dict[str, Any], sample_id: str, *,
@@ -1000,6 +1027,6 @@ def draft_object(settings: Settings, domain: str, system: str, obj: str, source:
                                         guard=guard)
         data = result.pop("spec")
         extra.update(drafter=result["drafter"], ai=result)
-    data["child_tables"] = tables
+    data["child_tables"] = _free_names(tables, set(data["key"]))
     json_source.learn(settings, checked, [c["source"] for c in data["columns"]] + found["attributes"])
     return lifecycle.create_draft(settings, domain, obj, data, None, source="onboard", extra=extra)

@@ -138,8 +138,13 @@ class _Reader:
     zone: str | None = None  # REST APIs: the zone of a time sent without one
 
     def text(self, record: Any, values: Values | None) -> str:
-        return as_text(read_value(record, self.steps, self.pick, values, self.path), self.kind,
-                       self.zone)
+        try:
+            value = read_value(record, self.steps, self.pick, values, self.path)
+        except FlattenError:
+            if self.zone is None:
+                raise
+            value = MISSING  # one odd record of an API must not stop every later pull: the raw page keeps it
+        return as_text(value, self.kind, self.zone)
 
 
 @dataclass
@@ -182,7 +187,7 @@ class TablePlan:
         return value if isinstance(value, list) else [value]
 
 
-def _reader(column, zone: str | None) -> _Reader:
+def column_reader(column, zone: str | None) -> _Reader:
     outer = outer_path(column.source)
     steps = () if column.source in (ITEM_NUMBER, OUTER_NUMBER) else parse_path(outer or column.source)
     return _Reader(column.name, column.source, steps, column.pick, parse_type(column.type)[0], outer is not None,
@@ -194,12 +199,12 @@ def table_plans(spec: ObjectSpec) -> list[TablePlan]:
     declared = getattr(spec.source, "values", None)  # only JSON files mark a winner
     zone = getattr(spec.source, "time_zone", None)
     values = Values(declared.winner_flag, declared.value_field) if declared else None
-    plans = [TablePlan(spec, [_reader(c, zone) for c in spec.columns], values)]
+    plans = [TablePlan(spec, [column_reader(c, zone) for c in spec.columns], values)]
     for child in spec.child_tables:
         table = spec.child_spec(child.name)
         own = {c.name for c in child.columns}
-        carried = [_reader(c, zone) for c in table.columns if c.name not in own and c.name != PARENT_KEY]
-        plans.append(TablePlan(table, [_reader(c, zone) for c in child.columns], values, list_steps(child.path), child.path,
+        carried = [column_reader(c, zone) for c in table.columns if c.name not in own and c.name != PARENT_KEY]
+        plans.append(TablePlan(table, [column_reader(c, zone) for c in child.columns], values, list_steps(child.path), child.path,
                                carried))
     return plans
 

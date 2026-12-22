@@ -179,7 +179,8 @@ function RestObject({ domain, system, taken }: { domain: string; system: string;
   };
 
   const columns = Object.entries(answer?.columns ?? {}).filter(([path]) => !notColumns(answer).has(path)).map(([path, column]) => ({ name: column, source: path }));
-  const keyColumns = key ?? (answer?.profile?.candidate_key ?? []).map((p) => answer?.columns[p] ?? p);
+  const hidden = [...notColumns(answer)].map((p) => answer?.columns[p]); // a list with a table cannot be in the key
+  const keyColumns = (key ?? (answer?.profile?.candidate_key ?? []).map((p) => answer?.columns[p] ?? p)).filter((k) => !hidden.includes(k));
   const nameTaken = taken.includes(name);
   const nameOk = SNAKE.test(name) && !nameTaken;
   const hasPath = !!source.request?.path?.trim();

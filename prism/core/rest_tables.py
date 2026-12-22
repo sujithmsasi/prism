@@ -18,6 +18,7 @@ from prism.connectors.file_csv import file_sha256
 from prism.connectors.file_json import Part, SplitResult
 from prism.connectors.file_json.flatten import TablePlan
 from prism.connectors.rest_api.reader import is_deleted, part_records
+from prism.core import json_path
 from prism.core.config import Settings
 from prism.core.json_source import Records, TableLoad
 from prism.core.pipeline import FAILED, SUCCEEDED, TESTS_FAILED, make_batch_id
@@ -36,15 +37,30 @@ class _RestLoad(TableLoad):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.seen: set[str] = set()  # the key hash of every record in the window
+        self.live = 0  # and how many of them are not marked as deleted
 
     def _records(self, plan: TablePlan) -> Records:
         return _RestRecords(self.spec, plan)
 
     def _by_key(self, part: Part) -> dict[str, dict[str, Any]]:
         self.path = part.path  # the rows say which part they came from
-        found = {self.records.key_hash(record): record for record in part_records(self.spec, part.path)}
-        self.seen.update(found)
+        found: dict[str, dict[str, Any]] = {}
+        for record in part_records(self.spec, part.path):  # the pull took out the ones that came twice
+            key = self.records.key_hash(record)
+            if key in self.seen:
+                raise ValueError(f"two records have the same key, {self._key_text(record)}. Pick another key")
+            self.seen.add(key)
+            found[key] = record
+            self.live += not self.records.deleted(record)
         return found
+
+    def _key_text(self, record: dict[str, Any]) -> str:
+        return ", ".join(f"{k} {json_path.to_text(json_path.get(record, self.spec.column(k).source))}"
+                         for k in self.spec.key)
+
+    def lists_gone(self) -> list[str]:
+        """Lists that no record of the window has items in, although such rows were current until now."""
+        return [] if self.live < 2 else [t.plan.list_path for t in self.tables[1:] if t.closed and not t.results]
 
 
 def load_window(settings: Settings, spec: ObjectSpec, engine, paths: list[Path], records: list[int],
@@ -79,6 +95,9 @@ def load_window(settings: Settings, spec: ObjectSpec, engine, paths: list[Path],
         status, message = FAILED, f"load failed: {exc}"
     if gone:
         message += f", {gone:,} closed because the API no longer returns them"
+    if status == SUCCEEDED and (lists := load.lists_gone()):
+        message += (f". No record has items in {', '.join(lists)} any more, so their rows are closed. Check that the "
+                    "API still sends them")
     log(f"REST API: {message}", "info" if status == SUCCEEDED else "error" if status == FAILED else "warn")
     save(settings.warehouse, batch_id, lines_since(start))
     results = [load.merged(table, split, status, message) for table in load.tables]
