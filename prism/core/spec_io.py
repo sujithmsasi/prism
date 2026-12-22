@@ -118,12 +118,11 @@ def _clean(data: Any) -> Any:
 def dump_object_spec(spec: ObjectSpec) -> str:
     """Canonical YAML: model field order, None values left out, each column on one line."""
     data = _clean(spec.model_dump(mode="json"))
-    columns = []
-    for c in data["columns"]:
-        if c.get("required") is False:
-            c.pop("required")
-        columns.append(_FlowDict(c))
-    data["columns"] = columns
+    for table in (data, *data.get("child_tables", [])):
+        table["columns"] = [_FlowDict({k: v for k, v in c.items() if (k, v) != ("required", False)})
+                            for c in table["columns"]]
+    for child in data.get("child_tables", []):
+        child["key"] = _flow_list(child["key"])
     if "key" in data:
         data["key"] = _flow_list(data["key"])
     tests = data.get("tests", {})

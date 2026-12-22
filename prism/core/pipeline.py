@@ -7,7 +7,7 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from prism.connectors.file_csv import file_sha256, read_file
+from prism.connectors.file_csv import FileRead, file_sha256, read_file
 from prism.core.checks import (CheckResult, Reconciliation, base_checks, business_checks, current_key_unique,
                                rule_checks, staging_checks)
 from prism.core.config import Settings
@@ -101,7 +101,8 @@ def earlier_layout(settings: Settings, spec: ObjectSpec, header: list[str]) -> i
 def run_file(settings: Settings, spec: ObjectSpec, path: str | Path, engine, *, force: bool = False,
              now: datetime | None = None, business_date: date | None = None,
              part: tuple[int, int] | None = None, keys_seen: set[str] | None = None,
-             accept_missing: bool = False) -> RunResult:
+             accept_missing: bool = False, given: FileRead | None = None,
+             batch_id: str | None = None) -> RunResult:
     """Load one landed file. business_date is the run's etl_business_date (default: today in UTC); it is
     written on every row and can drive record_effective_date (datalake.effective_date business_date).
 
@@ -110,27 +111,34 @@ def run_file(settings: Settings, spec: ObjectSpec, path: str | Path, engine, *, 
 
     A file whose columns are those of an earlier published version loads with the later columns blank, when
     none of them is required or in the key (D106). accept_missing loads any file that only lacks such columns:
-    the person chose Load with blanks on its schema change flag."""
+    the person chose Load with blanks on its schema change flag.
+
+    given and batch_id load rows the caller has already read, as one step of a bigger run: a JSON file loads part by
+    part into several tables (D178). The caller then keeps the records of the run, so nothing is written to the
+    ledger, the run control or the saved logs here."""
     last_part = part is None or part[0] >= part[1]
     path = Path(path)
     now = now or datetime.now(timezone.utc)
     business_date = business_date or now.date()
     ledger = Ledger(settings.warehouse)
-    file_hash = file_sha256(path)
-    batch_id = make_batch_id(spec, file_hash, now)
+    file_hash = given.file_hash if given else file_sha256(path)
+    batch_id = batch_id or make_batch_id(spec, file_hash, now)
     result = RunResult(batch_id=batch_id, file=path.name, status=FAILED, started=now.isoformat(),
                        spec_version=spec.spec_version, etl_business_date=business_date.isoformat(),
                        engine=getattr(engine, "name", ""))
     # Each engine keeps its own tables, so it keeps its own record of loaded files too (D64).
     ledger_table = getattr(engine, "ledger_scope", "") + spec.table_name
-    control = _run_control(settings)
+    control = None if given else _run_control(settings)
     log_start = mark()
-    log(f"{path.name}: run on the {result.engine or 'local'} engine, business date {business_date}, "
-        f"batch {batch_id}")
+    if not given:
+        log(f"{path.name}: run on the {result.engine or 'local'} engine, business date {business_date}, "
+            f"batch {batch_id}")
 
     def finish(status: str, message: str) -> RunResult:
         result.status, result.message = status, message
         result.finished = datetime.now(timezone.utc).isoformat()
+        if given:
+            return result
         level = "info" if status in (SUCCEEDED, SKIPPED) else "error" if status == FAILED else "warn"
         log(f"{path.name}: {status.replace('_', ' ')}: {message}", level)
         save(settings.warehouse, batch_id, lines_since(log_start))
@@ -143,7 +151,7 @@ def run_file(settings: Settings, spec: ObjectSpec, path: str | Path, engine, *, 
         return result
 
     # Landing checks: arrived, not loaded before (unless reprocessing), not empty
-    previous = ledger.loaded_before(ledger_table, file_hash)
+    previous = None if given else ledger.loaded_before(ledger_table, file_hash)
     if previous and not force:
         return finish(SKIPPED, skip_message(spec, previous))
     if previous:
@@ -154,9 +162,10 @@ def run_file(settings: Settings, spec: ObjectSpec, path: str | Path, engine, *, 
         except Exception:  # noqa: BLE001 - run control is a record, never a reason to stop a load
             result.run_type = "reprocess" if previous else "manual"
 
-    read = read_file(settings, spec, path, batch_id, now, business_date)
+    read = given or read_file(settings, spec, path, batch_id, now, business_date)
     result.rows["file"] = len(read.rows)
-    log(f"Landing: read {len(read.rows)} rows from {path.name}")
+    if not given:
+        log(f"Landing: read {len(read.rows)} rows from {path.name}")
     if not read.header or not read.rows:
         return finish(EMPTY, "file has no header or no data rows")
 
@@ -268,6 +277,8 @@ def run_file(settings: Settings, spec: ObjectSpec, path: str | Path, engine, *, 
 
         if any(not c.passed and c.blocking for c in result.checks):
             return finish(FAILED, "loaded, but base tests or reconciliation failed")
+        if given:
+            return finish(SUCCEEDED, "loaded and reconciled")
         ledger.mark_loaded(ledger_table, file_hash, {"batch_id": batch_id, "file": path.name, "time": now.isoformat(),
                                                         "spec_version": spec.spec_version})
         blanks = _resolve_blank_load(ledger, spec, result)

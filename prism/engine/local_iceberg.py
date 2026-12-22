@@ -86,6 +86,13 @@ class TableSchemas:
         value = row.get(self.settings.scd2("is_current"))
         return value is None or value == self._flag["current"]
 
+    @staticmethod
+    def close_time(spec: ObjectSpec, now: datetime, business_date: date | None) -> datetime:
+        """When a row that left the source is closed: the business date when that dates the versions, else now."""
+        if business_date and spec.datalake.effective_date == "business_date":
+            return datetime.combine(business_date, time(), timezone.utc)
+        return now
+
     def _version(self, effective: datetime, until: datetime | None, current: bool) -> dict[str, Any]:
         s = self.settings.scd2
         return {s("effective_from"): effective,
@@ -447,6 +454,30 @@ class LocalIcebergEngine(TableSchemas):
             tx.delete(And(In("key_hash", sorted({r["key_hash"] for r in gone})), self._current_filter()))
             tx.append(self._arrow(spec, "datalake", closed))
         return len(gone)
+
+    def close_rows(self, spec: ObjectSpec, column: str, values: set[str], keep: set[str], now: datetime,
+                   business_date=None) -> int:
+        """Close the current datalake versions whose `column` is one of `values`, except the keys in `keep` (D178):
+        list items a JSON record no longer has, or every row of a record that is gone. Returns the number closed."""
+        if not values:
+            return 0
+        s = self.settings.scd2
+        tbl = self.table(spec, "datalake")
+        found = tbl.scan(row_filter=And(In(column, sorted(values)), self._current_filter())).to_arrow().to_pylist()
+        gone = [r for r in found if r["key_hash"] not in keep]
+        if not gone:
+            return 0
+        at = self.close_time(spec, now, business_date)
+        closed = [{**r, s("effective_to"): at, s("is_current"): self._flag["expired"]} for r in gone]
+        with tbl.transaction() as tx:
+            tx.delete(And(In("key_hash", sorted({r["key_hash"] for r in gone})), self._current_filter()))
+            tx.append(self._arrow(spec, "datalake", closed))
+        return len(gone)
+
+    def current_keys(self, spec: ObjectSpec) -> list[str]:
+        """key_hash of every current datalake row."""
+        return self.table(spec, "datalake").scan(row_filter=self._current_filter(),
+                                                 selected_fields=("key_hash",)).to_arrow()["key_hash"].to_pylist()
 
     def _datalake_to_scd2(self, spec: ObjectSpec, tbl) -> None:
         """Convert an append-only datalake table to SCD2 in place: per key, rows in load order, repeats of the

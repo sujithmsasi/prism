@@ -18,6 +18,11 @@ source_systems:
   - connector: file_csv
     landing_location: landing/finance_accounting/bank_gateway/
   description: "Synthetic example: the bank payment gateway, which delivers electronic funds transfer files, each a full snapshot."
+- name: customer_mdm
+  methods:
+  - connector: file_json
+    landing_location: landing/finance_accounting/customer_mdm/
+  description: "Synthetic example: the customer master data (MDM) platform. It delivers large JSON files, one nested record per customer."
 - name: fin
   methods:
   - connector: cdc

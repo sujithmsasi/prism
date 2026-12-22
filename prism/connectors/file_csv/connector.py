@@ -85,6 +85,8 @@ def hashed_columns(spec: ObjectSpec) -> set[str]:
         from prism.core.appflow import hash_skipped_columns
 
         return names - hash_skipped_columns(spec)
+    if src.connector == "file_json":  # a record touched without a real change adds no version (D178)
+        return names - {src.updated_column}
     if src.connector != "cdc":
         return names
     skip = {src.op_column, src.sequence_column, src.timestamp_column}
