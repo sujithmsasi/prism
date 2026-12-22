@@ -291,6 +291,20 @@ class LocalIcebergEngine(TableSchemas):
         schema = self.schema(spec, layer)
         return pa.Table.from_pylist([{f.name: r.get(f.name) for f in schema} for r in rows], schema=schema)
 
+    def _arrow_kept(self, spec: ObjectSpec, layer: str, tbl, kept: list[dict[str, Any]],
+                    new: list[dict[str, Any]]) -> pa.Table:
+        """`kept` rows were read from the table and go back, closed; `new` rows come from this batch. A column that is
+        in the table but no longer in the spec's layout keeps its value in the kept rows, and is blank in the new ones
+        (D182)."""
+        if not kept:
+            return self._arrow(spec, layer, new)
+        schema = self.schema(spec, layer)
+        for f in tbl.schema().as_arrow():
+            if f.name not in schema.names:
+                schema = schema.append(pa.field(f.name, f.type))
+        old = pa.Table.from_pylist([{f.name: r.get(f.name) for f in schema} for r in kept], schema=schema)
+        return pa.concat_tables([old, self._arrow(spec, layer, new)], promote_options="default") if new else old
+
     # Layers ----------------------------------------------------------------------------------
     def write_staging(self, spec: ObjectSpec, rows: list[dict[str, Any]]) -> int:
         """Staging holds the current batch only."""
@@ -406,7 +420,7 @@ class LocalIcebergEngine(TableSchemas):
             with tbl.transaction() as tx:
                 if replaced:
                     tx.delete(And(In("key_hash", sorted(replaced)), self._current_filter()))
-                tx.append(self._arrow(spec, "datalake", closed + versions))
+                tx.append(self._arrow_kept(spec, "datalake", tbl, closed, versions))
         return MergeResult(inserted=inserted, updated=updated, skipped=skipped, deleted=deleted)
 
     def close_missing_keys(self, spec: ObjectSpec, keys: set[str], now: datetime, business_date=None) -> int:
@@ -423,7 +437,7 @@ class LocalIcebergEngine(TableSchemas):
         closed = [{**r, s("effective_to"): at, s("is_current"): self._flag["expired"]} for r in gone]
         with tbl.transaction() as tx:
             tx.delete(And(In("key_hash", sorted({r["key_hash"] for r in gone})), self._current_filter()))
-            tx.append(self._arrow(spec, "datalake", closed))
+            tx.append(self._arrow_kept(spec, "datalake", tbl, closed, []))
         return len(gone)
 
     def close_rows(self, spec: ObjectSpec, column: str, values: dict[str, datetime], keep: set[str]) -> int:
@@ -443,7 +457,7 @@ class LocalIcebergEngine(TableSchemas):
         closed = [{**r, s("effective_to"): values[r[column]], s("is_current"): self._flag["expired"]} for r in gone]
         with tbl.transaction() as tx:
             tx.delete(And(In("key_hash", gone_keys), self._current_filter()))
-            tx.append(self._arrow(spec, "datalake", closed))
+            tx.append(self._arrow_kept(spec, "datalake", tbl, closed, []))
         return len(gone)
 
     def current_keys(self, spec: ObjectSpec) -> list[str]:
@@ -471,7 +485,7 @@ class LocalIcebergEngine(TableSchemas):
             for i, r in enumerate(kept):
                 until = kept[i + 1][ts_col] if i + 1 < len(kept) else None
                 out.append({**r, "key_hash": k, **self._version(r[ts_col], until, until is None)})
-        tbl.overwrite(self._arrow(spec, "datalake", out))
+        tbl.overwrite(self._arrow_kept(spec, "datalake", tbl, out, []))
 
     def count_datalake_batch(self, spec: ObjectSpec, batch_id: str) -> int:
         tbl = self.table(spec, "datalake")
@@ -583,7 +597,7 @@ class LocalIcebergEngine(TableSchemas):
             with tbl.transaction() as tx:
                 if closed:
                     tx.delete(And(In("key_hash", [c["key_hash"] for c in closed]), self._current_filter()))
-                tx.append(self._arrow(spec, "base", closed + versions + inserts))
+                tx.append(self._arrow_kept(spec, "base", tbl, closed, versions + inserts))
         skipped += self._superseded(spec, rows, len(inserts) + len(versions) + skipped)
         return MergeResult(inserted=len(inserts), updated=len(versions), skipped=skipped)
 
