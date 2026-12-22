@@ -101,15 +101,20 @@ def standards(settings: Settings) -> dict[str, dict[str, str | None]]:
                 except ValueError as exc:
                     _log.warning("config.yaml freshness.%s.%s is not used: %s", tier, field, exc)
             row[field] = value
+        if row["slowest"] and minutes(row["every"]) > minutes(row["slowest"]):
+            _log.warning("config.yaml freshness.%s: the standard refresh (every %s) is longer than the slowest one "
+                         "allowed (%s), so every table on the standard is flagged", tier, row["every"], row["slowest"])
         out[tier] = row
     return out
 
 
-def effective(settings: Settings, tier: str | None, refresh: Any = None) -> dict[str, Any]:
-    """The refresh a table really has: its own values, else the standard of its speed. No speed, no refresh."""
+def effective(settings: Settings, tier: str | None, refresh: Any = None,
+              known: dict[str, dict[str, str | None]] | None = None) -> dict[str, Any]:
+    """The refresh a table really has: its own values, else the standard of its speed. No speed, no refresh. A caller
+    with many tables passes the standards it already read (`known`)."""
     own_every = getattr(refresh, "every", None)
     own_delay = getattr(refresh, "allowed_delay", None)
-    standard = standards(settings)[tier] if tier else {"every": None, "allowed_delay": None}
+    standard = (known or standards(settings))[tier] if tier else {"every": None, "allowed_delay": None}
     every = own_every or standard["every"]
     delay = own_delay or standard["allowed_delay"]
     return {"speed": tier, "every": every, "every_iso": iso(every), "every_from": _origin(own_every, every),

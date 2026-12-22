@@ -8,7 +8,7 @@ from pydantic import ValidationError
 from prism.core import catalog, freshness, modelling
 from prism.core.model_spec import ModelSpec
 from prism.core.spec import ObjectSpec
-from prism.core.spec_io import dump_object_spec, load_object_spec, parse_object_spec
+from prism.core.spec_io import dump_object_spec, load_object_spec, parse_object_spec, safe_load
 
 D = "finance_accounting"
 
@@ -57,7 +57,8 @@ def test_refresh_round_trips_through_the_writer(settings):
     assert "freshness_tier: intraday\nrefresh:\n  every: \"20 minutes\"\n  allowed_delay: \"0 minutes\"\n" in text
     assert parse_object_spec(text) == spec
     model = ModelSpec.model_validate(model_data(settings, freshness_tier="intraday", refresh=refresh))
-    assert model.refresh.model_dump() == refresh and "every: 20 minutes" in modelling.dump_model(model)
+    assert model.refresh.model_dump() == refresh
+    assert ModelSpec.model_validate(safe_load(modelling.dump_model(model))) == model
 
 
 def test_an_empty_refresh_is_left_out(settings):
@@ -101,6 +102,13 @@ def test_config_changes_a_standard_and_a_bad_value_is_logged(settings, caplog):
     assert got["end_of_day"]["every"] == "1 day"
     assert got["near_real_time"]["every"] == "5 minutes"
     assert "intraday.allowed_delay" in caplog.text and "end_of_day.every" in caplog.text
+
+
+def test_a_standard_longer_than_its_own_limit_is_logged(settings, caplog):
+    settings.freshness = {"intraday": {"every": "2 hours"}}
+    with caplog.at_level("WARNING", logger="prism"):
+        assert freshness.standards(settings)["intraday"]["every"] == "2 hours"
+    assert "every table on the standard is flagged" in caplog.text
 
 
 def test_the_example_config_has_the_built_in_standards():

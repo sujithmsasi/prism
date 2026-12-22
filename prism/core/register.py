@@ -45,7 +45,7 @@ def register(settings: Settings, domain: str) -> dict[str, Any]:
         return {"kind": kind, "name": name, "table": table, "layer": layer, "description": spec.description,
                 "owner": spec.owner if own else dom.owner if real_owner(dom.owner) else None,
                 "owner_from": "spec" if own else "domain" if real_owner(dom.owner) else None,
-                **freshness.effective(settings, spec.freshness_tier, spec.refresh),
+                **freshness.effective(settings, spec.freshness_tier, spec.refresh, standards),
                 "system": None, "used_by": [], "feeds": [], "flags": [], **more}
 
     rows: list[dict[str, Any]] = []
@@ -131,11 +131,12 @@ def _flag(code: str, message: str) -> dict[str, str]:
 def _speed_flags(row: dict[str, Any], feeds: list[dict[str, Any]], models: dict[str, ModelSpec],
                  standards: dict[str, dict[str, str | None]]) -> list[dict[str, str]]:
     speed = row["speed"]
-    if speed is None or speed == "end_of_day":
+    if speed is None:
         return []
     label = freshness.TIER_LABELS[speed]
     out = []
-    if row["layer"] not in END_LAYERS:
+    # Masters and marts are the end use themselves, and people read them directly, so only what feeds them is checked.
+    if speed != "end_of_day" and row["layer"] not in END_LAYERS:
         speeds = [models[f["model"]].freshness_tier for f in feeds]
         if not feeds:
             out.append(_flag("fast_unused", f"The speed is {label}, but no published master or mart uses this table. "

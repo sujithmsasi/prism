@@ -116,6 +116,12 @@ def test_a_refresh_slower_than_the_limit_of_its_speed_is_flagged(settings):
     assert "slower_than_speed" in codes(rows(settings)["datalake", "payment_in_transit"])
 
 
+def test_a_limit_set_for_end_of_day_is_used_too(settings):
+    settings.freshness = {"end_of_day": {"slowest": "1 week"}}
+    publish_object(settings, "adyen_settlement_detail", refresh={"every": "1 month"})
+    assert codes(rows(settings)["datalake", "adyen_settlement_detail"]) == ["slower_than_speed"]
+
+
 def test_a_real_domain_owner_covers_the_placeholders(settings):
     """A7."""
     row = rows(settings)["datalake", "payment_in_transit"]

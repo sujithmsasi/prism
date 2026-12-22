@@ -45,7 +45,7 @@ are left out. Draft-only models are named under the list.
 - **Used by**: the models that read the table, and every master and mart it reaches through other models.
 - **Speed to check**:
   - a fast object or base model that no published master or mart uses;
-  - a table faster than every master and mart that uses it (nothing is said while one of them has no speed);
+  - an object or base model faster than every master and mart that uses it (nothing is said while one of them has no speed);
   - a fast model that reads a table refreshed less often;
   - a refresh slower than the limit of its speed.
 - **Owner or speed missing**.

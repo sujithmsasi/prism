@@ -26,7 +26,7 @@
 | Code | Kind | When |
 |---|---|---|
 | `fast_unused` | speed | an object or base model is faster than end of day and no published master or mart uses it |
-| `faster_than_users` | speed | it is faster than every master and mart that uses it, and each of those has a speed |
+| `faster_than_users` | speed | it is an object or base model, it is faster than every master and mart that uses it, and each of those has a speed |
 | `slow_input` | speed | a model faster than end of day reads a table that is refreshed less often |
 | `slower_than_speed` | speed | the refresh is slower than the slowest one allowed for its speed |
 | `no_speed` | details | a model has no speed |

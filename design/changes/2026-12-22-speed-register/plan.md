@@ -11,6 +11,9 @@
 5. Decision D182, `docs/table-register.md`, `config.example.yaml`, `analysis/repo-map.md`
 6. `make verify`, test record, pull request
 
+Found while building, fixed with a failing test first: a model that reads a child table of a JSON object could not be
+saved, although the input picker offers it. A10 needs it.
+
 ## Dependencies
 None.
 
