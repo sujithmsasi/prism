@@ -25,7 +25,7 @@ from dataclasses import asdict, dataclass
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any
-from urllib.parse import unquote, urlparse
+from urllib.parse import urlparse
 from urllib.request import url2pathname
 
 import pyarrow as pa
@@ -323,7 +323,7 @@ def _save(load, plan: Plan) -> None:
 
 def local_path(location: str) -> Path:
     """The folder behind a table location: a file:// address, or a plain path on Windows."""
-    return Path(url2pathname(unquote(urlparse(location).path)) if location.startswith("file:") else location)
+    return Path(url2pathname(urlparse(location).path) if location.startswith("file:") else location)
 
 
 def add_files(engine: LocalIcebergEngine, spec: ObjectSpec, files: list[Path]) -> None:

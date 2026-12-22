@@ -45,7 +45,7 @@ class Settings:
     engine: str = "local"  # default engine for runs: local (PyIceberg) or spark (D64)
     spark: dict[str, Any] = field(default_factory=dict)  # the spark: block of config.yaml (D64)
     jdbc: dict[str, Any] = field(default_factory=dict)  # the jdbc: block of config.yaml: chunk_rows, profile_rows (D69)
-    json_files: dict[str, Any] = field(default_factory=dict)  # the json_files: block: part_records, part_mb (D178)
+    json_files: dict[str, Any] = field(default_factory=dict)  # the json_files: block: part_records, part_mb, workers (D178)
     salesforce: dict[str, Any] = field(default_factory=dict)  # the salesforce: block of config.yaml: api_version (D110)
     sensitive_data: dict[str, Any] = field(default_factory=dict)  # the sensitive_data: block: labels for the AI guard (D154)
 

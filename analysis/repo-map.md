@@ -100,7 +100,7 @@ Core (`prism/core/`):
   local migration, D57), `local_overrides`.
 - Onboarding: `onboard`, `source_types`, `ai_draft`, `llm`, `jdbc_source`, `salesforce_source`.
 - JSON files (D178): `json_path` (paths such as `$.a.b`), `json_source` (split, load part by part, carry on after a stop),
-  `json_onboard` (profile a sample, find lists and kinds, rule-based draft).
+  `json_first_load` (into empty tables: parts prepared at the same time, one save per table), `json_onboard` (profile a sample, find lists and kinds, rule-based draft).
 - Salesforce AppFlow (D112): `appflow` (flow names and landing layout, job config section, the flows in
   CloudFormation on top of the split load, simulated AppFlow output for Run now, the keys snapshot guard).
 - Salesforce pulls (D120): `salesforce_pull` (Run now on Bulk API and REST API objects: SystemModstamp window and

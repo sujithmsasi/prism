@@ -8,8 +8,8 @@
 In `docs/json-files.md`.
 - Spec fields: `source.records_path`, `values`, `keep`, `deleted_when`, `updated_column`; `columns[].pick`;
   `child_tables`. All are optional, so old specs load unchanged.
-- Core: `connectors/file_json/` (reader, index, splitter, flatten), `core/json_source`, `core/json_onboard`,
-  `core/json_path`
+- Core: `connectors/file_json/` (reader, index, splitter, flatten), `core/json_source`, `core/json_first_load`,
+  `core/json_onboard`, `core/json_path`
 - API and CLI: sample upload with `partial`, sample profile with `records_path` and `kind`, data preview of child
   tables; commands `json-split` and `json-sample`
 - UI: `JsonOnboarding.tsx`, `ChildTables.tsx`, object page run details and table picker
@@ -28,11 +28,17 @@ In `docs/json-files.md`.
 | A8 | ui | a file with new attributes | run, then Review in spec editor | the load finishes, the attributes are added as columns |
 | A9 | test | both engines, both days | load | the same rows in every table |
 | A10 | test | a JSON object, a pinned LUMEN release without it | publish to the domain repository | refused with the reason |
+| A11 | ui | a 1 GB `.gz` with about 1000 attributes and 50 tables | onboard | every column and table is in the draft, the editor stays quick |
+| A12 | cli | the same file, empty tables | first load | all tables filled in one run, each with one save |
+| A13 | cli | the same load, killed halfway | run again | only the missing parts are prepared, no row twice |
+| A14 | cli | then a file with only changes | load | changed records get a new version, records not in the file stay open |
+| A15 | test | a list inside a list item | load | its own table, joined to its item, rows close when items go |
 
 ## Tests to write first
 - A1, A2, A5: `tests/test_json_split.py`
 - A3 to A6, A10: `tests/test_json_source.py`
 - A7, A8: `tests/test_json_onboard.py`, `web/src/pages/json.test.tsx`
+- A12, A13: `tests/test_json_first_load.py`
 - A9: `tests/test_spark_engine.py -k json`
 
 ## Standards check
@@ -46,4 +52,4 @@ In `docs/json-files.md`.
 - The index and the parts sit under `warehouse/_prism/` and can be deleted at any time
 
 ## Not in this spec
-- The LUMEN side, run groups with JSON members, lists inside child items, AI drafts for JSON
+- The LUMEN side, run groups with JSON members, AI drafts for JSON

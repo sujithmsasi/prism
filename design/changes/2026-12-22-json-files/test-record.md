@@ -16,6 +16,11 @@
 | A8 | In the running app: day 2 flags `LoyaltyTier`, Review in spec editor adds it as a column. A 200 MB file with 52 new attributes was published and loaded again | PASS |
 | A9 | `tests/test_spark_engine.py -k json`: both days, all four tables, the same rows on both engines | PASS |
 | A10 | `tests/test_json_onboard.py`: publishing is refused until the LUMEN release has `json_split` | PASS |
+| A11 | In the running app with a 1.0 GB `.gz`: 1,090 columns and 49 tables drafted and published; five letters typed in the editor take 0.2 s, before 1.1 s | PASS |
+| A12 | `prism.core.json_source` on the same file (8.2 GB unpacked, 95,753 records): 49 tables, 5,621,629 rows, one file in each table, about 7 minutes | PASS |
+| A13 | The run of A12 killed after 30 of 62 parts, then run again: 32 parts prepared, no key twice in any table. Also `tests/test_json_first_load.py` | PASS |
+| A14 | 2,000 changed records after A13: 1,375 rows changed, 625 new, 750 list items closed, 45 s. Records not in the file stay open | PASS |
+| A15 | `tests/test_json_source.py`, `tests/test_json_onboard.py -k "inside or nested"` | PASS |
 
 ## Also seen
 - A code review before the pull request found cases where a run that stopped halfway could leave a wrong row current. The

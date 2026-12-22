@@ -11,7 +11,9 @@ designed here and waits for a LUMEN release (last section).
 2. **Leave out what did not change.** The program keeps a short hash of every record from the last load. A daily
    export mostly repeats itself, so most records stop here.
 3. **Write the rest as small parts.** Each part has at most 20,000 records or 128 MB of JSON, one record per line.
-4. **Load part by part.** Each part becomes rows for the object's table and for one table per nested list (addresses,
+4. **First load: prepare the parts at the same time, save once.** Nothing has to be compared, so the parts do not wait
+   for each other.
+5. **Every later load: part by part.** Each part becomes rows for the object's table and for one table per nested list (addresses,
    phones). The load is the normal one: staging, tests, then the datalake with history.
 
 ```
@@ -49,6 +51,37 @@ list, 57,338 records, 367,531 rows in four tables on day 1):
 | Day 2, about 4% changed | 2,300 | 25 s | 589 MB |
 
 So Spark is a fair choice for one record per line on the first load. The gain there comes from the second day on.
+
+## The first load
+
+The first load is the heavy one: every record is new, and the file fills many tables. PRISM does it in three steps.
+
+1. **Split** the file once, as above.
+2. **Prepare** the parts at the same time, four by default (`json_files.workers`). One process opens one part, fills all
+   tables from it in one pass, runs the staging tests and writes one small Parquet file for each table.
+3. **Save** each table once. Its small files are joined first, because each later load looks into every file of a table.
+
+Nothing is in the tables before step 3. So wrong data in one part loads nothing.
+
+**After a stop**, run the same file again. The split and the finished parts are still on disk, and only the missing
+parts are prepared. This holds for the same file, the same spec and the same business date. Otherwise the load starts
+from the beginning.
+
+Measured on 2026-12-22 on one cloud machine with 4 cores, with the local engine. The synthetic file is a 1.0 GB `.gz`
+with one long list. It is 8.2 GB unpacked, with 95,753 records, 1,090 columns and 49 tables (`json-sample --wide`).
+
+| Step | Time | Memory at most |
+| --- | --- | --- |
+| Split into 62 parts | 155 s | 231 MB |
+| Prepare the parts, 4 at the same time | 230 s | 3.1 GB for the 4 processes together |
+| Join the files and save 49 tables, 5.6 million rows | 31 s | under 3.1 GB |
+| **All** | **about 7 minutes** | |
+
+The first run was killed after 30 of the 62 parts. The second run did only the other 32, then saved. Every row was there
+once. A file with only 2,000 changed records then took 45 seconds, and records not in it stayed open.
+
+The first load works this way in the local engine, for an object without a 1:1 base table, and only while its tables are
+empty. The Spark engine loads part after part.
 
 ## File layouts
 
@@ -100,15 +133,23 @@ child_tables:
 - **A child table** has one row for each item. It carries the key of its record and has its own history. When an
   address is gone from a changed customer, its row is closed. `@index` gives the place in the list, for items that
   have no id.
+- **A list inside a list** gets its own table too: `path: "$.attributes.Products[].value.Prices"`. In its columns,
+  `@parent.uri` is a value of the item around it, and `@parent_index` is the place of that item. Onboarding suggests
+  these tables with the column that joins them to the outer table.
 - **Deleted records.** `deleted_when` closes a record that the file marks as deleted. With `load_mode: full_file`, a
   record that is missing from the file is closed too.
 - **New attributes** do not stop the load. They are flagged on the object page, and Review in spec editor adds them.
-  The first load only learns the attributes. In a large part, the first 2,000 records are checked and then every 50th.
+  This includes attributes inside list items. The sample of a wide file misses the rare attributes, so the first load
+  flags the ones that were not in it. What the sample had and the spec left out is not flagged. In a large part, the first 2,000 records are checked and then every 50th.
 
 ## On screen
 
 - **Add source data, JSON files.** Give a sample. For a file over 8 MB the browser sends only its first part. PRISM
-  suggests the place of the records, the key, the winner mark, the kind of record, the columns and the child tables.
+  suggests the place of the records, the key, the winner mark, the kind of record, the columns and the child tables. All
+  columns of the sample are drafted, up to 2,000 in one table. A group with one winner inside a list item, such as the
+  geo location of an address, gives columns of that item.
+- **Many columns and tables.** A list of over 50 columns shows 50 at a time and has a box to find one. With more than six
+  tables, each is closed until it is opened.
 - **Spec editor.** Every setting above can be edited in the form.
 - **Object page.** Run now shows how many records were read, how many were unchanged, and the change in each table.
   The Data tab and the query page show the child tables. Models can use them as inputs.
@@ -123,7 +164,7 @@ python -m prism json-split FILE --out DIR --key '$.uri'
 
 It prints the layout, the number of records, the speed and the lists it found. Add `--index DIR/index.db` and run it on
 the next day's file to see how much really changed. `python -m prism json-sample --out FILE --mb 1000 --layout array`
-writes a synthetic file of any size.
+writes a synthetic file of any size. Add `--wide` for records with about 1000 attributes in about 50 tables.
 
 ## On AWS (design)
 
@@ -135,8 +176,9 @@ A new adapter, `json_split`, puts one step in front of the split load of D97:
 3. After 25 of the Lambda's 30 minutes it saves its place and answers "more" (exit code 42, as in D176). The next call
    carries on from the byte after the last record. For a `.gz` or `.zip` file it must unpack from the start again, which
    is quick because nothing is parsed.
-4. When the last record is read, the parts load through D97's split: on the Lambda for a small day, on Glue for a heavy
-   one, such as the first load.
+4. **First load:** each part goes to its own Lambda, as in "The first load" above, and all of them run at the same time.
+   One last step joins the files and saves each table once. A part that fails is run again alone. Spark is not needed.
+5. **Later loads:** the parts load through D97's split, on the Lambda for a small day and on Glue for a heavy one.
 
 One core is enough because the file can only be read in order. When an export comes as several files, each file can
 have its own Lambda, and they run at the same time.
@@ -154,6 +196,16 @@ requests and storage are left out. Sizes are of unpacked JSON.
 | 100 GB | 37 minutes | 2 | about $0.07 |
 | 500 GB | 3 hours | 8 | about $0.37 |
 
+**The first load** of the wide file above (1 GB as `.gz`, 8.2 GB unpacked, 49 tables), on the same basis:
+
+| Step | Work measured here | Lambda cost with 2 GB of memory |
+| --- | --- | --- |
+| Split | 155 s on one core | about $0.01 |
+| Prepare 62 parts | about 15 s on one core for each part | about $0.03 |
+| Join and save | 31 s on 4 cores | about $0.01 |
+| Write about 3,000 small files to S3, at $0.005 per 1,000 | | about $0.02 |
+| **Total for one first load** | | **about $0.07, or $0.12 if a Lambda core is half as fast** |
+
 The load of the changed records comes on top. If a day is heavy enough for Glue, 2 workers cost $0.88 an hour. So the
 size of the daily change decides the total, not the size of the file. As a yardstick, a Glue bill of $100 a day buys
 227 worker-hours at $0.44.
@@ -169,7 +221,8 @@ These options cost nothing here and save the most, when the exporting platform h
 3. **Several smaller files** instead of one. Each can be read at the same time.
 4. **One record per line** instead of one long list.
 
-A changes-only export needs a way to see deletes: a status in the record, or a full export once a week or month.
+A file with only changes never closes the records it does not have (`load_mode: incremental_file`, the default). A
+changes-only export needs a way to see deletes: a status in the record, or a full export once a week or month.
 
 ## Limits
 
@@ -179,7 +232,9 @@ A changes-only export needs a way to see deletes: a status in the record, or a f
   records after the cut would be closed. The other layouts have an end mark, so a cut is always seen. Prefer
   `deleted_when` for files with one record per line.
 - A file whose bytes are the same as a file loaded before is skipped, as for CSV. Use Reprocess to load it again.
-- A list inside an item of a child table stays as JSON text. It does not get a table of its own.
+- The place in a list (`@index`) counts over the whole record. When an item near the start goes, the places after it
+  move, and those rows change. An id in the item is a better key.
+- New values inside a group of a list item, such as a new field of the geo location, are not flagged.
 - One record must fit in memory. A record of a few MB is fine.
 - A record counts as changed when its text changes, also when only the order of its fields does. The datalake then
   finds no real change and adds no version, so this costs time, not wrong data.
@@ -201,6 +256,7 @@ table of undeclared attributes is not built, because new attributes are flagged 
 | --- | --- |
 | `source_type:file_json` | Reads `records_path`, `values`, `keep`, `deleted_when`, `updated_column`, JSON paths and `pick` |
 | `child_tables` | Loads several datalake tables in one batch and closes the child rows a changed record no longer has |
+| `json_first_load` | Parts prepared by many Lambdas at the same time, then one save for each table |
 | `runner:json_split` | The Lambda above. `prism/connectors/file_json` uses only the standard library, so it can be copied as it is |
 
 Proposed for LUMEN 0.8.0, or earlier beside the split load. Until the pinned release has it, PRISM refuses to publish a
