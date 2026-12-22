@@ -2,6 +2,7 @@
 Everything runs against the demo API on the local engine."""
 
 import copy
+import json
 from datetime import datetime, timezone
 
 import pytest
@@ -10,7 +11,7 @@ from rest_helpers import D, OBJ, SYS, SOURCE, add_system
 from prism.connectors.rest_api.client import forget_tokens
 from prism.connectors.rest_api.mock_api import demo_api, reset_demo_api
 from prism.connectors.rest_api.reader import new_fields
-from prism.core import catalog, query, rest_pull, rest_source
+from prism.core import ai_draft, catalog, lifecycle, llm, query, rest_pull, rest_source
 from prism.core.ledger import Ledger
 from prism.core.spec import ObjectSpec
 from prism.engine.local_iceberg import LocalIcebergEngine
@@ -276,3 +277,93 @@ def test_rename_and_delete_take_the_item_tables_along(api):
     assert loaded(api, renamed) == slots(demo_api().records)
     catalog.delete_object(api, D, "bookings_times")
     assert LocalIcebergEngine(api).count(renamed.child_spec("slot"), "datalake") == 0
+
+
+# Found in review ----------------------------------------------------------------------------------------------
+
+def test_two_columns_on_one_list_keep_their_own_values_without_any_child_table(api):
+    data = full(api, lists={"$.slots": "text"}).model_dump(mode="json")
+    data["columns"].append({"name": "slot_count", "source": "$.slots", "type": "int", "required": False, "pick": "count"})
+    spec = ObjectSpec.model_validate(data)
+    run(api, spec)
+    found = {r["id"]: (len(json.loads(r["slots"])), r["slot_count"]) for r in current(api, spec)}
+    assert found == {r["id"]: (len(r["slots"]), len(r["slots"])) for r in demo_api().records}
+
+
+def test_two_records_with_the_same_key_stop_the_load(api, monkeypatch):
+    spec = full(api)
+    demo_api().records[7]["id"] = demo_api().records[6]["id"] + " "
+    for size in (50_000, 100):
+        monkeypatch.setattr(rest_pull, "PART_RECORDS", size)
+        out = run(api, spec)
+        assert out[-1]["status"] == "failed" and "the same key" in out[-1]["message"]
+
+
+def test_a_list_kept_as_text_inside_a_table_gets_the_strictest_label_in_it(api):
+    for r in demo_api().records:
+        r["slots"] = [{**s, "party": [{"email": f"guest{i}@example.com"} for i in range(4)]} for s in r["slots"]]
+    spec = draft(api, {"$.slots[].party": "text"})["spec"]
+    labels = {c["name"]: c.get("classification") for c in spec["child_tables"][0]["columns"]}
+    email = next(c["classification"] for c in spec["columns"] if c["source"] == "$.guest.email")
+    assert email and labels["party"] == email and labels["minutes"] is None
+
+
+def test_one_record_of_another_shape_loads_with_that_field_blank(api):
+    spec = full(api)
+    demo_api().records[3]["guest"] = [{"name": "Guest 1"}, {"name": "Guest 2"}]
+    out = run(api, spec)
+    assert out[-1]["status"] == "succeeded", out[-1]["message"]
+    odd = next(r for r in current(api, spec) if r["id"] == demo_api().records[3]["id"])
+    assert odd["guest_name"] is None and loaded(api, spec) == slots(demo_api().records)
+
+
+def test_a_wrong_sample_zone_or_records_path_is_a_message_not_a_crash(api):
+    tried = rest_source.try_it(api, D, SYS, SOURCE)
+    with pytest.raises((catalog.NotFound, rest_source.RestSourceError)):
+        rest_source.choose_lists(api, D, SYS, "gone", {}, ["id"])
+    with pytest.raises(rest_source.RestSourceError, match="time zone"):
+        rest_source.choose_lists(api, D, SYS, tried["sample_id"], {}, ["id"], "India")
+    run(api, onboard(api))
+    d = catalog.start_draft(api, D, OBJ)
+    d["spec"]["source"]["response"]["records_path"] = "$.nowhere"
+    catalog.save_draft(api, d["id"], d["spec"])
+    with pytest.raises(lifecycle.LifecycleError, match="Where the records are|no sample"):
+        catalog.json_lists(api, d["id"])
+
+
+def test_a_list_is_never_the_suggested_key(api):
+    text = '{"data": [{"site": "A", "tags": [{"t": "a"}]}, {"site": "A", "tags": [{"t": "b"}]}]}'
+    found = rest_source.from_sample(api, D, SYS, [text], SOURCE)
+    assert "$.tags" not in found["profile"]["candidate_key"]
+
+
+def test_a_key_the_ai_renames_does_not_clash_with_a_column_of_an_item(api, monkeypatch):
+    for r in demo_api().records:
+        r["slots"] = [{**s, "booking_id": r["id"]} for s in r["slots"]]
+
+    def answer(cfg, profile, rows, base, **more):
+        spec = copy.deepcopy(base)
+        spec["columns"][0]["name"], spec["key"] = "booking_id", ["booking_id"]
+        return {"spec": spec, "drafter": "ai"}
+
+    monkeypatch.setattr(ai_draft, "draft_with_ai", answer)
+    monkeypatch.setattr(llm, "load_llm_settings", lambda s: None)
+    r = rest_source.try_it(api, D, SYS, SOURCE)
+    d = rest_source.draft_object(api, D, SYS, OBJ, {**r["source"], **SOURCE}, r["sample_id"], use_ai=True)
+    assert catalog.get_draft(api, d["id"])["valid"]
+    assert "slot_booking_id" in [c["name"] for c in d["spec"]["child_tables"][0]["columns"]]
+
+
+def test_a_list_that_is_gone_from_every_record_is_said_in_the_message(api):
+    spec = full(api)
+    run(api, spec)
+    for r in demo_api().records:
+        del r["slots"]
+    out = run(api, spec)
+    assert out[-1]["status"] == "succeeded" and "No record had $.slots" in out[-1]["message"]
+
+
+def test_the_time_zone_note_says_where_the_time_is(api):
+    text = '{"data": [{"id": 1, "legs": [{"at": "2026-05-01T10:00:00", "n": 1}]}]}'
+    asked = [s for s in rest_source.from_sample(api, D, SYS, [text], SOURCE)["settings"] if "$.legs[].at" in str(s)]
+    assert asked
