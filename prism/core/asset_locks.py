@@ -197,7 +197,7 @@ def _ask(kind: str, roles: Iterable[str], lk: dict[str, Any] | None = None) -> s
     lead = access.LEADS["data_engineering"]
     if lead in roles:
         return (f"As the {access.label(lead).lower()}, you can open it for an engineer, or for yourself if no "
-                "engineer is available. Press Open for a change on its page.")
+                "engineer is available.")
     return f"To change it, ask the {access.label(lead).lower()} to open it for you."
 
 
@@ -247,8 +247,10 @@ def guard(settings: Settings, kind: str, domain: str, name: str, *, published: b
             raise LockError(f"{_describe(kind, name)} is locked: {_held(lk)}. Only they can change it until "
                             f"{_until(lk)}. {_ask(kind, roles, lk)}")
         if published:
-            raise LockError(f"{_describe(kind, name)} is published, so it is read-only. "
-                            f"{_ask(kind, _roles(settings, domain, who))}")
+            roles = _roles(settings, domain, who)
+            press = (" Press Open for a change on its page."
+                     if kind != "model" and access.LEADS["data_engineering"] in roles else "")
+            raise LockError(f"{_describe(kind, name)} is published, so it is read-only. {_ask(kind, roles)}{press}")
         where = area_of(settings, kind, domain, name, layer)
         makers = {access.BUILDERS[where], access.LEADS[where]}
         if not makers & set(_roles(settings, domain, who)):

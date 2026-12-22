@@ -98,7 +98,7 @@ function PickAndSay({ label, main, people, self, reasonLabel, onSubmit }: {
   return (
     <div className="flex basis-full flex-wrap items-center gap-2">
       {people && (
-        <NativeSelect aria-label={`${label}: who`} value={person} onChange={(e) => setPerson(e.target.value)} className="h-8 w-64">
+        <NativeSelect aria-label={`${label}: who`} value={person} onChange={(e) => setPerson(e.target.value)} className="h-8 w-72">
           {people.map((p) => (
             <option key={p} value={p}>
               {p}
