@@ -422,7 +422,7 @@ class LocalIcebergEngine(TableSchemas):
             business_date and spec.datalake.effective_date == "business_date") else now
         closed = [{**r, s("effective_to"): at, s("is_current"): self._flag["expired"]} for r in gone]
         with tbl.transaction() as tx:
-            tx.delete(And(In("key_hash", sorted({r["key_hash"] for r in gone})), self._current_filter()))
+            tx.delete(And(In("key_hash", gone_keys), self._current_filter()))
             tx.append(self._arrow(spec, "datalake", closed))
         return len(gone)
 
@@ -434,13 +434,15 @@ class LocalIcebergEngine(TableSchemas):
             return 0
         s = self.settings.scd2
         tbl = self.table(spec, "datalake")
-        found = tbl.scan(row_filter=And(In(column, sorted(values)), self._current_filter())).to_arrow().to_pylist()
-        gone = [r for r in found if r["key_hash"] not in keep]
-        if not gone:
-            return 0
+        keys = tbl.scan(row_filter=And(In(column, sorted(values)), self._current_filter()),
+                        selected_fields=("key_hash",)).to_arrow()["key_hash"].to_pylist()
+        gone_keys = sorted(set(keys) - keep)
+        if not gone_keys:
+            return 0  # mostly so: whole rows are read only when some of them close
+        gone = tbl.scan(row_filter=And(In("key_hash", gone_keys), self._current_filter())).to_arrow().to_pylist()
         closed = [{**r, s("effective_to"): values[r[column]], s("is_current"): self._flag["expired"]} for r in gone]
         with tbl.transaction() as tx:
-            tx.delete(And(In("key_hash", sorted({r["key_hash"] for r in gone})), self._current_filter()))
+            tx.delete(And(In("key_hash", gone_keys), self._current_filter()))
             tx.append(self._arrow(spec, "datalake", closed))
         return len(gone)
 

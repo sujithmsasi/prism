@@ -49,6 +49,7 @@ describe("JSON onboarding", () => {
     wrap(<JsonOnboarding domain="fin" />);
     fireEvent.click(await screen.findByText("Use the synthetic customer sample"));
     expect(await screen.findByText("hub_customers_phone")).toBeTruthy();
+    expect(screen.getByText("How does the file show a deleted record?")).toBeTruthy(); // the sample has none
     fireEvent.change(screen.getByLabelText("Kind of record to load"), { target: { value: "company" } });
     await waitFor(() => expect(calls.some((c) => c.url.endsWith("/profile?kind=company"))).toBe(true));
     await waitFor(() => expect(screen.getByText("Draft and open the editor").closest("button")?.disabled).toBe(false));

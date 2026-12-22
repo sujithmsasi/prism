@@ -268,6 +268,12 @@ export function JsonOnboarding({ domain, system: initialSystem = null }: { domai
             </CardContent>
           </Card>
 
+          {!profile.deleted_when && (
+            <Callout tone="info" title="How does the file show a deleted record?">
+              PRISM found no sign of one in this sample. If later files hold only changes, a missing record stays as it is. Set “A record is deleted
+              when” in the editor, or deleted records will stay current.
+            </Callout>
+          )}
           {tooMany > 0 && (
             <Callout tone="warn" title={`${tooMany.toLocaleString()} more columns are not in the draft`}>
               A table can have up to {profile.max_columns.toLocaleString()} columns. So many often means that the field names are ids or dates. Check

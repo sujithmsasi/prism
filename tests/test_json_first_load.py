@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from datetime import date
 
+import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 
 from prism.core import json_first_load, json_source
@@ -31,6 +33,22 @@ def test_it_gives_the_same_tables_as_one_part_after_another(settings, engine, lo
     assert rows(engine, two) == rows(engine, one) and len(rows(engine, two)) == 7
     assert rows(engine, two, "line") == rows(engine, one, "line") and len(rows(engine, two, "line")) == 14
     assert engine.count(two, "staging") == engine.count(one, "staging") == 1  # the last part, as before
+
+
+def test_a_table_gets_one_file_and_not_one_for_each_part(settings, engine, load):
+    """Every later load looks into each file of a table, so many small files make all of them slow."""
+    spec, use = order_spec(), _small_parts(settings, workers=2)
+    load(spec, ORDERS, use=use)
+    assert [len(list(engine.table(t, "datalake").scan().plan_files())) for t in (spec, spec.child_spec("line"))] == [1, 1]
+
+
+def test_a_very_large_table_gets_several_files(tmp_path, monkeypatch):
+    files = [tmp_path / f"{n}.parquet" for n in range(4)]
+    for n, f in enumerate(files):
+        pq.write_table(pa.table({"n": [n] * 10}), f)
+    monkeypatch.setattr(json_first_load, "FILE_BYTES", files[0].stat().st_size * 2)
+    out = json_first_load.join_files(tmp_path / "all", files)
+    assert [pq.read_table(f)["n"].to_pylist() for f in out] == [[0] * 10 + [1] * 10, [2] * 10 + [3] * 10]
 
 
 def test_changes_after_it_load_as_usual(settings, engine, load):

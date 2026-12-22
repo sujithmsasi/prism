@@ -515,7 +515,7 @@ def run_json_file(settings: Settings, spec: ObjectSpec, engine, path: str | Path
         first = bool(plan.data) or (len(split.parts) > 1 and json_first_load.fits(settings, spec, engine))
         if first:
             if not plan.data:
-                plan.start(split)
+                plan.start(split, now)
             keep_parts = True
             stopped = json_first_load.run(load, split, plan, index_path)
             if stopped is not None:

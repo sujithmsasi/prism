@@ -5,7 +5,8 @@ write to every table once per part: 57 parts and 50 tables make thousands of sma
 time. Here the parts are prepared at the same time, each in its own process:
 
 1. A process opens one part, runs the usual staging tests and writes one Parquet file for each table.
-2. When every part is ready, each table takes all its files in one save. The record's own table is last.
+2. When every part is ready, the small files of each table are joined, and the table takes them in one save. The
+   record's own table is last.
 
 Until step 2 nothing is in the tables, so wrong data in one part loads nothing. The part files and the finished work
 stay in the state folder: after a stop, the next run of the same file prepares only the parts that are missing.
@@ -17,7 +18,7 @@ import json
 import multiprocessing
 import os
 import shutil
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
@@ -40,6 +41,8 @@ from prism.engine.local_iceberg import LocalIcebergEngine
 
 MOST_WORKERS = 4  # each holds one part in memory, up to about 1 GB
 PLAN = "plan.json"
+FILE_BYTES = 128 * 1024 * 1024  # size of one file in a table, at most
+GROUP_BYTES = 64 * 1024 * 1024  # rows held in memory while files are joined
 
 
 def workers(settings: Settings) -> int:
@@ -70,7 +73,7 @@ class Plan:
         """The split of an earlier run over the same file with the same spec, when all its files are still there."""
         try:
             data = json.loads(self.path.read_text(encoding="utf-8"))
-            if {k: data[k] for k in self.same} != self.same:
+            if {k: data[k] for k in self.same} != self.same or not data["now"]:
                 return None
             split = SplitResult(**{**data["split"], "checkpoint": None,
                                    "parts": [Part(**{**p, "path": self.folder / p["path"]}) for p in data["split"]["parts"]]})
@@ -81,10 +84,16 @@ class Plan:
         self.data = data
         return split
 
-    def start(self, split: SplitResult) -> None:
+    def start(self, split: SplitResult, now: datetime) -> None:
         parts = [{**asdict(p), "path": p.path.name} for p in split.parts]
-        self.data = {**self.same, "split": {**asdict(split), "parts": parts, "checkpoint": None}, "saved": []}
+        self.data = {**self.same, "split": {**asdict(split), "parts": parts, "checkpoint": None}, "saved": [],
+                     "now": now.isoformat()}
         self._write()
+
+    @property
+    def now(self) -> datetime:
+        """The load time of every row, also of the parts a later run prepares: a stop may cross midnight."""
+        return datetime.fromisoformat(self.data["now"])
 
     @property
     def saved(self) -> list[str]:
@@ -197,7 +206,7 @@ def _result(data: dict[str, Any]) -> RunResult:
 def run(load, split: SplitResult, plan: Plan, index: Path) -> RunResult | None:
     """Prepare the parts that are not ready, then save every table. Returns the result that stopped the run, or None."""
     total = len(split.parts)
-    jobs = [Job(load.settings, load.spec.model_dump_json(), plan.folder, index, load.path, load.file_hash, load.now,
+    jobs = [Job(load.settings, load.spec.model_dump_json(), plan.folder, index, load.path, load.file_hash, plan.now,
                 load.business_date, load.batch_id, p.number, total) for p in split.parts]
     missing = [j for j in jobs if not _done(plan.folder, j.number).exists()]
     many = min(workers(load.settings), len(missing)) if missing else 0
@@ -239,12 +248,17 @@ def _relabel(load, folder: Path, number: int, total: int, done: dict[str, Any]) 
 
 
 def _prepared(jobs: list[Job], many: int) -> Iterator[int]:
+    yield from _at_the_same_time(many, prepare_part, [(j,) for j in jobs])
+
+
+def _at_the_same_time(many: int, work: Callable[..., Any], calls: list[tuple]) -> Iterator[Any]:
+    """The results of the calls, each as soon as it is there."""
     if many <= 1:
-        yield from map(prepare_part, jobs)
+        yield from (work(*c) for c in calls)
         return
     # A fresh process each: a copy of a running server would also copy its open connections and locks.
     with ProcessPoolExecutor(many, mp_context=multiprocessing.get_context("spawn")) as pool:
-        waiting = [pool.submit(prepare_part, j) for j in jobs]
+        waiting = [pool.submit(work, *c) for c in calls]
         try:
             for ready in as_completed(waiting):
                 yield ready.result()
@@ -253,14 +267,47 @@ def _prepared(jobs: list[Job], many: int) -> Iterator[int]:
             raise
 
 
+def join_files(folder: Path, files: list[Path]) -> list[Path]:
+    """Write the rows of many small files into as few as possible, holding little in memory. A table with one file for
+    each part would make every later load slow, because each file is looked into."""
+    shutil.rmtree(folder, ignore_errors=True)
+    folder.mkdir(parents=True)
+    groups: list[list[Path]] = []
+    size = 0
+    for file in files:
+        if not groups or size + file.stat().st_size > FILE_BYTES:
+            groups.append([])
+            size = 0
+        groups[-1].append(file)
+        size += file.stat().st_size
+    out = []
+    for n, group in enumerate(groups, start=1):
+        out.append(folder / f"{n:05d}.parquet")
+        with pq.ParquetWriter(out[-1], pq.read_schema(group[0]), compression="zstd") as writer:
+            held: list[pa.Table] = []
+            for file in group:
+                held.append(pq.read_table(file))
+                if sum(t.nbytes for t in held) >= GROUP_BYTES:
+                    writer.write_table(pa.concat_tables(held).combine_chunks())
+                    held = []
+            if held:
+                writer.write_table(pa.concat_tables(held).combine_chunks())
+    return out
+
+
 def _save(load, plan: Plan) -> None:
     """One save for each table. The record's own table is last: while it is empty, the load counts as not done."""
     engine = load.engine
+    waiting = {t.spec.table_name: sorted(plan.folder.glob(f"datalake-{t.spec.table_name}-?????.parquet"))
+               for t in load.tables if t.spec.object not in plan.saved}
+    calls = [(plan.folder / f"joined-{name}", files) for name, files in waiting.items() if files]
+    for _ in _at_the_same_time(min(workers(load.settings), len(calls)), join_files, calls):
+        pass
     for table in (*load.tables[1:], load.tables[0]):
         spec = table.spec
         if spec.object in plan.saved:
             continue
-        files = sorted(plan.folder.glob(f"datalake-{spec.table_name}-?????.parquet"))
+        files = sorted((plan.folder / f"joined-{spec.table_name}").glob("*.parquet"))
         if files:
             add_files(engine, spec, files)
         wanted = sum(r.rows.get("datalake_inserted", r.rows["datalake"]) for _, r in table.results)
