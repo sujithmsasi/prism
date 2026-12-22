@@ -26,14 +26,15 @@ import { Button } from "@/components/ui/button";
 import { Card, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input, Label, NativeSelect, Textarea } from "@/components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { formatTime } from "@/format";
+import { SpeedFields } from "@/components/SpeedFields";
+import { formatTime, speedLabel } from "@/format";
 import { cn } from "@/lib/utils";
 import { useEngines, useLlmStatus, useModel, useModelData, useModelInputs, useModelSkills } from "@/queries";
 import { AssetLock } from "@/components/AssetLock";
 import { href } from "@/router";
 import { MODEL_STATUS } from "./ModelsPage";
 import { EngineBadge } from "./ObjectPage";
-import { addInput, emptySpec, leftColumns, parseKey, removeInput, toSql, warningTitle } from "./modelEdit";
+import { addInput, emptySpec, leftColumns, ownSettings, parseKey, removeInput, toSql, warningTitle } from "./modelEdit";
 import { LoadForm, ParamsEditor, StepsBuilder } from "./ModelSteps";
 
 const TAB_OF: Record<ModelSpec["build"]["mode"], string> = { mapping: "visual", sql: "sql", steps: "steps" };
@@ -709,7 +710,7 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
     mutationFn: () => api.suggestModel(domain, { model: spec?.model || "new_model", layer: spec?.layer ?? "base", inputs: spec?.inputs ?? [] }),
     onSuccess: (r) => {
       if (!spec) return;
-      setSpec({ ...r.spec, model: spec.model, owner: spec.owner, description: spec.description || r.spec.description, tests: { ...r.spec.tests, business: spec.tests.business } });
+      setSpec({ ...r.spec, model: spec.model, ...ownSettings(spec), description: spec.description || r.spec.description, tests: { ...r.spec.tests, business: spec.tests.business } });
       setNotes(r.notes);
       setTab("visual");
     },
@@ -838,6 +839,7 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
               </div>
             </div>
           </div>
+          <SpeedFields allowUnset value={spec} onChange={(v) => setSpec({ ...spec, ...v })} />
           <div>
             <Label>Description</Label>
             <Textarea value={spec.description ?? ""} onChange={(e) => setSpec({ ...spec, description: e.target.value })} className="mt-1" aria-label="Description" />
@@ -895,7 +897,7 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
                 domain={domain}
                 spec={spec}
                 onApply={(r) => {
-                  const next = { ...r.spec, model: spec.model, owner: spec.owner };
+                  const next = { ...r.spec, model: spec.model, ...ownSettings(spec) };
                   setSpec(next);
                   setPreview(r.preview);
                   setPreviewOf(JSON.stringify(next));
@@ -984,8 +986,9 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
 
       {current.id === "publish" && (
         <Step n={5} title="Review and publish" description="Check the target columns, save, publish, then run locally to build the Iceberg table.">
-          <div className="grid gap-3 md:grid-cols-4">
+          <div className="grid gap-3 md:grid-cols-5">
             <Summary label="Layer" value={<span className="capitalize">{spec.layer}</span>} />
+            <Summary label="Speed" value={speedLabel(spec.freshness_tier)} tone={spec.freshness_tier ? undefined : "warn"} />
             <Summary label="Inputs" value={spec.inputs.length} />
             <Summary label="Built with" value={spec.build.mode === "sql" ? "SQL" : spec.build.mode === "steps" ? `${spec.build.steps?.length ?? 0} steps` : "Visual mapping"} />
             <Summary label="Key" value={<Mono className="text-sm">{spec.key.join(", ") || "none"}</Mono>} />

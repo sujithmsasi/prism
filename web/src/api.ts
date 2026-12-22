@@ -98,6 +98,52 @@ export interface TestSummary {
   warned: number;
 }
 
+/** A table's own refresh on its spec (D182); blank values use the standard of its speed. */
+export interface Refresh {
+  every: string | null;
+  allowed_delay: string | null;
+}
+
+/** The refresh a table really has: its own values, else the standard of its speed (D182). */
+export interface EffectiveRefresh {
+  speed: string | null;
+  every: string | null;
+  every_from: "spec" | "standard" | null;
+  allowed_delay: string | null;
+  allowed_delay_from: "spec" | "standard" | null;
+}
+
+export type FreshnessStandards = Record<string, { every: string | null; allowed_delay: string | null; slowest: string | null }>;
+
+export interface RegisterUser {
+  model: string;
+  layer: string;
+}
+
+/** One table of the register (D182). `feeds` are the masters and marts it reaches, through other models too. */
+export interface RegisterTable extends EffectiveRefresh {
+  kind: "object" | "child_table" | "base_copy" | "model";
+  name: string;
+  parent?: string;
+  table: string;
+  layer: string;
+  description?: string | null;
+  system: string | null;
+  owner: string | null;
+  owner_from: "spec" | "domain" | null;
+  used_by: RegisterUser[];
+  feeds: RegisterUser[];
+  flags: { code: string; kind: "speed" | "details"; message: string }[];
+}
+
+export interface Register {
+  domain: string;
+  domain_owner: string | null;
+  tables: RegisterTable[];
+  summary: { tables: number; speeds: Record<string, number>; to_check_speed: number; to_check_details: number };
+  draft_models: string[];
+}
+
 export interface ObjectSummary {
   domain: string;
   object: string;
@@ -107,6 +153,7 @@ export interface ObjectSummary {
   connector: string;
   method?: string; // connector, with the CDC tool for cdc objects: cdc_qlik, cdc_aws_dms (D104)
   freshness_tier: string;
+  refresh?: EffectiveRefresh;
   load_mode: string;
   history: string;
   base_enabled?: boolean; // false: the object keeps no 1:1 base table (D71)
@@ -399,6 +446,7 @@ export interface ObjectSpec {
   group?: string | null;
   tags?: string[];
   freshness_tier: string;
+  refresh?: Refresh | null;
   load_mode: string;
   columns: Column[];
   key: string[];
@@ -1201,6 +1249,8 @@ export interface ModelSpec {
   layer: "base" | "master" | "mart";
   description?: string | null;
   owner: string;
+  freshness_tier?: string | null; // blank: not chosen yet (D182)
+  refresh?: Refresh | null;
   inputs: ModelInput[];
   build: {
     mode: "mapping" | "sql" | "steps";
@@ -2259,6 +2309,9 @@ export const api = {
     }),
   reset: () => request<{ status: string; left?: string[] }>("/api/local/reset", { method: "POST" }),
   domainPage: (domain: string) => request<DomainPage>(`/api/domains/${domain}/page`),
+  freshnessStandards: () => request<FreshnessStandards>("/api/freshness/standards"),
+  register: (domain: string) => request<Register>(`/api/domains/${domain}/register`),
+  registerExportUrl: (domain: string, format: "csv" | "json") => `/api/domains/${domain}/register/export?format=${format}`,
   sidebar: (domain: string) => request<SidebarData>(`/api/domains/${domain}/sidebar`),
   sourceSystem: (domain: string, system: string) => request<SourceSystemPage>(`/api/domains/${domain}/systems/${system}`),
   search: (q: string) => request<SearchHit[]>(`/api/search?q=${encodeURIComponent(q)}`),

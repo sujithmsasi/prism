@@ -29,6 +29,7 @@ export function routeContext(route: Route): AssistantContext {
     case "onboard":
     case "models":
     case "run-groups":
+    case "register":
       return { page: route.page, domain: route.domain };
     default:
       return { page: route.page };
@@ -45,6 +46,7 @@ const PAGE_NAMES: Record<string, string> = {
   models: "Models",
   "run-groups": "Run groups",
   query: "Query data",
+  register: "Table register",
 };
 
 // The query page's editor SQL, read when a question is sent so the assistant sees the query being worked on.

@@ -24,6 +24,29 @@ export function humanize(value: string): string {
   return s.charAt(0).toUpperCase() + s.slice(1);
 }
 
+/** The three speeds of a table, slowest first (D182). */
+export const SPEEDS = [
+  { value: "end_of_day", label: "End of day" },
+  { value: "intraday", label: "Intraday" },
+  { value: "near_real_time", label: "Near real time" },
+];
+
+export function speedLabel(speed: string | null | undefined): string {
+  return SPEEDS.find((s) => s.value === speed)?.label ?? "Not set";
+}
+
+/** "30 minutes" -> 30 and minute; null when there is nothing to read. */
+export function splitInterval(value: string | null | undefined): { count: string; unit: string } | null {
+  const m = /^(\d+)\s+(minute|hour|day|week|month)s?$/.exec((value ?? "").trim());
+  return m ? { count: m[1], unit: m[2] } : null;
+}
+
+/** The text core keeps: 1 and day -> "1 day", 30 and minute -> "30 minutes". */
+export function intervalText(count: string, unit: string): string {
+  const n = Number(count);
+  return `${n} ${unit}${n === 1 ? "" : "s"}`;
+}
+
 export function formatTime(iso: string | null | undefined, now: Date = new Date()): string {
   if (!iso) return "never";
   const t = new Date(iso);
