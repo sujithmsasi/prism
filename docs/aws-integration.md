@@ -369,7 +369,7 @@ One table per environment, in the control account, for every domain. A proposal 
 
 ### Arrival tempo, cadence and objectives in the spec
 
-The spec has `freshness_tier` and, since D182, an optional `refresh` block with `every` and `allowed_delay` (`docs/table-register.md`). It gains an `operations` block (additive, D27), from which PRISM generates the task registration:
+The spec has `freshness_tier` and, since D183, an optional `refresh` block with `every` and `allowed_delay` (`docs/table-register.md`). It gains an `operations` block (additive, D27), from which PRISM generates the task registration:
 
 ```yaml
 operations:

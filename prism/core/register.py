@@ -1,4 +1,4 @@
-"""The table register (D182): every published table of a domain with its owner, speed, expected refresh, the masters
+"""The table register (D183): every published table of a domain with its owner, speed, expected refresh, the masters
 and marts that use it, and flags where the speed looks wrong.
 
 It reads specs only, never tables, so it says what is expected and not whether a table is late now. The page, the

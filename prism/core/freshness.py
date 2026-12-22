@@ -1,4 +1,4 @@
-"""How often a table should be refreshed (D182): intervals such as "30 minutes", and the standard of each speed.
+"""How often a table should be refreshed (D183): intervals such as "30 minutes", and the standard of each speed.
 
 A spec names a speed (`freshness_tier`) and may name its own refresh and allowed delay. A blank value uses the
 standard of that speed from the `freshness:` block of config.yaml. These settings describe what is expected of a

@@ -1207,7 +1207,7 @@ Revisit if: exports arrive as one record per line with most records changed (the
 Why: the runtime reads an object input's current rows by the current-row flag and its value, and its batch and load time by their configured names. These names are runtime settings that another organisation can change, so the runtime cannot assume the defaults, and the model job config is the only file it reads for a model.
 Revisit if: models read another layer's tables with their own column standard, or the names move into a shared settings file that every job config points to.
 
-## D182. Every table has a speed, an expected refresh and an allowed delay on its spec, and the table register lists them with who uses each table
+## D183. Every table has a speed, an expected refresh and an allowed delay on its spec, and the table register lists them with who uses each table
 Details in `docs/table-register.md`. This builds the first part of the `operations` block planned in D83.
 - **Spec.** Objects and models get an optional `refresh` block (`every`, `allowed_delay`), and models get `freshness_tier`. Times are written as a number and a unit (`30 minutes`, `1 month`). A blank value uses the standard of the speed from `freshness:` in config, and stays out of the YAML, so published specs keep their digest (D27).
 - **Limits.** Core refuses only what contradicts the speed: end of day is once a day or slower, the other two are more than once a day. The finer limits (1 hour for intraday, 15 minutes for near real time) are settings and only raise a flag.
@@ -1254,7 +1254,7 @@ Revisit if: a scheduler needs exact times or a calendar (then add the rest of D8
 - Wide layout (D126): whether the page width choice moves to Settings with the other preferences once settings are per user
 - AI evals (D166, D174, D175): floors for models other than claude-opus-5-5, which cases run on every pull request that touches a prompt, and whether eval results go to IRIS as release evidence
 - AI readiness (D140, D154): the organisation's classification levels and tags (the default scheme in `sensitive_data` stands until then), the directory group behind the admin role
-- Speed and register (D182): which dashboard reads the export and how, whether the standards (30 minutes, 5 minutes) are right, and which LUMEN release accepts the new spec fields
+- Speed and register (D183): which dashboard reads the export and how, whether the standards (30 minutes, 5 minutes) are right, and which LUMEN release accepts the new spec fields
 - VS Code and Cursor extension (D146): whether the org laptop allows `.vsix` installs, Cursor and the Red Hat YAML extension; which private marketplace; whether engineers may save straight to repo files; when single sign-on lets it use a shared server; the publisher id
 - REST API ingestion (D176): how the first API (booking times) signs in, pages and filters by date, its network and volume, the time zone of its times, and which LUMEN release carries `rest_pull`
 - JSON files (D178): the real MDM export's size, layout, number of files, daily change and way of showing deletes and merges; which nested lists are read downstream; whether one core of a Lambda reads as fast as the test machine; which LUMEN release carries `json_split`; whether JSON objects join run groups

@@ -2,7 +2,7 @@
 
 - Intent: `./intent.md` (approved 2026-12-22)
 - Status: approved 2026-12-22
-- Decisions: adds D182; relies on D27, D83, D94, D178
+- Decisions: adds D183; relies on D27, D83, D94, D178
 
 ## Design
 - Spec fields. `ObjectSpec` and `ModelSpec` get an optional `refresh` block: `every` and `allowed_delay`, both written

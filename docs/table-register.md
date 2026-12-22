@@ -1,6 +1,6 @@
 # Speed settings and the table register
 
-Decision: D182. Code: `prism/core/freshness.py`, `prism/core/register.py`, `web/src/pages/RegisterPage.tsx`,
+Decision: D183. Code: `prism/core/freshness.py`, `prism/core/register.py`, `web/src/pages/RegisterPage.tsx`,
 `web/src/components/SpeedFields.tsx`.
 
 Every table has a speed, an expected refresh, an allowed delay and an owner. The register lists them in one place, so

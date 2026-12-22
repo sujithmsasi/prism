@@ -1,4 +1,4 @@
-"""Speed, expected refresh and allowed delay on object and model specs (D182)."""
+"""Speed, expected refresh and allowed delay on object and model specs (D183)."""
 
 import logging
 

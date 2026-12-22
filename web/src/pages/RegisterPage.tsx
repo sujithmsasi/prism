@@ -1,4 +1,4 @@
-// Table register (D182): every published table of a domain with its owner, speed, expected refresh and users, and
+// Table register (D183): every published table of a domain with its owner, speed, expected refresh and users, and
 // the speeds that look wrong. Core works everything out; this page filters and links to where a value is changed.
 import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";

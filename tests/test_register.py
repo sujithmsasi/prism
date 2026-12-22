@@ -1,4 +1,4 @@
-"""The table register (D182): one row per published table, who uses it, and flags where the speed looks wrong."""
+"""The table register (D183): one row per published table, who uses it, and flags where the speed looks wrong."""
 
 import csv
 import io

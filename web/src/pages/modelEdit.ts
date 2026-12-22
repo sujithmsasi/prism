@@ -28,7 +28,7 @@ export function emptySpec(domain: string): ModelSpec {
   };
 }
 
-/** What a person sets on a model and no suggestion or agent draft may change (D182). */
+/** What a person sets on a model and no suggestion or agent draft may change (D183). */
 export function ownSettings(spec: ModelSpec): Pick<ModelSpec, "owner" | "freshness_tier" | "refresh"> {
   return { owner: spec.owner, freshness_tier: spec.freshness_tier, refresh: spec.refresh };
 }

@@ -8,7 +8,7 @@
 2. Spec fields, standards and their tests (A1, A2)
 3. Register, API, CLI and their tests (A3 to A10)
 4. Editor, model designer and register page with Vitest (A3 to A6, A11)
-5. Decision D182, `docs/table-register.md`, `config.example.yaml`, `analysis/repo-map.md`
+5. Decision D183, `docs/table-register.md`, `config.example.yaml`, `analysis/repo-map.md`
 6. `make verify`, test record, pull request
 
 Found while building, fixed with a failing test first: a model that reads a child table of a JSON object could not be

@@ -428,9 +428,9 @@ class ModelSpec(_Model):
     layer: Literal["base", "master", "mart"] = "base"
     description: str | None = None
     owner: str = "domain owner"
-    freshness_tier: Tier | None = Field(None, description="Speed; blank: not chosen yet (D182)")
+    freshness_tier: Tier | None = Field(None, description="Speed; blank: not chosen yet (D183)")
     refresh: Refresh | None = Field(None, description="How often this table is refreshed; blank: the standard of its "
-                                                      "speed (D182)")
+                                                      "speed (D183)")
     inputs: list[ModelInput] = Field(min_length=1)
     build: Build
     key: list[str] = Field(min_length=1)

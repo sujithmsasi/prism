@@ -43,7 +43,7 @@ salesforce:                              # Salesforce connections (D110): the si
   # bulk_poll_seconds: 2                 # first wait between Bulk API job status checks; doubles up to 30
   # bulk_timeout_seconds: 900            # a Bulk API query job still running after this is aborted
   # pubsub_endpoint: api.pubsub.salesforce.com:7443  # Pub/Sub listen window (D121); needs the salesforce-pubsub extra
-freshness:                               # the standard of each speed (D182); a spec can set its own. Minutes, hours, days, weeks or months
+freshness:                               # the standard of each speed (D183); a spec can set its own. Minutes, hours, days, weeks or months
   near_real_time: {every: 5 minutes, allowed_delay: 5 minutes, slowest: 15 minutes}   # slowest: a longer refresh is flagged
   intraday: {every: 30 minutes, allowed_delay: 15 minutes, slowest: 1 hour}
   end_of_day: {every: 1 day, allowed_delay: 4 hours}   # weekly and monthly tables are end of day too, with their own refresh

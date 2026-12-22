@@ -98,13 +98,13 @@ export interface TestSummary {
   warned: number;
 }
 
-/** A table's own refresh on its spec (D182); blank values use the standard of its speed. */
+/** A table's own refresh on its spec (D183); blank values use the standard of its speed. */
 export interface Refresh {
   every: string | null;
   allowed_delay: string | null;
 }
 
-/** The refresh a table really has: its own values, else the standard of its speed (D182). */
+/** The refresh a table really has: its own values, else the standard of its speed (D183). */
 export interface EffectiveRefresh {
   speed: string | null;
   every: string | null;
@@ -120,7 +120,7 @@ export interface RegisterUser {
   layer: string;
 }
 
-/** One table of the register (D182). `feeds` are the masters and marts it reaches, through other models too. */
+/** One table of the register (D183). `feeds` are the masters and marts it reaches, through other models too. */
 export interface RegisterTable extends EffectiveRefresh {
   kind: "object" | "child_table" | "base_copy" | "model";
   name: string;
@@ -1249,7 +1249,7 @@ export interface ModelSpec {
   layer: "base" | "master" | "mart";
   description?: string | null;
   owner: string;
-  freshness_tier?: string | null; // blank: not chosen yet (D182)
+  freshness_tier?: string | null; // blank: not chosen yet (D183)
   refresh?: Refresh | null;
   inputs: ModelInput[];
   build: {

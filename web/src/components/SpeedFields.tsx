@@ -1,4 +1,4 @@
-// Speed, expected refresh and allowed delay of a table (D182), the same fields for objects and models.
+// Speed, expected refresh and allowed delay of a table (D183), the same fields for objects and models.
 import { useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api, type FieldError, type Refresh } from "@/api";

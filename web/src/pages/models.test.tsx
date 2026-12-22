@@ -162,7 +162,7 @@ describe("models pages", () => {
     expect(screen.getByRole("dialog").textContent).toContain("FROM gjl");
   });
 
-  it("keeps the speed a person set through a suggestion, and shows a refused refresh beside its field (D182, A11)", async () => {
+  it("keeps the speed a person set through a suggestion, and shows a refused refresh beside its field (D183, A11)", async () => {
     const fetchMock = mockFetch({
       "GET /api/domains/d/model-inputs": { objects: [LINE, ACCT], models: [] },
       "POST /api/domains/d/models/suggest": { spec: mapped(), notes: ["Drafted."] },

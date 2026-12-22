@@ -767,7 +767,7 @@ class ChildTable(_Model):
 
 
 class Refresh(_Model):
-    """How often a table is expected to be refreshed (D182). A blank value uses the standard of the table's speed."""
+    """How often a table is expected to be refreshed (D183). A blank value uses the standard of the table's speed."""
 
     every: str | None = Field(default=None, description='A number and a unit, for example "30 minutes" or "1 month"')
     allowed_delay: str | None = Field(default=None, description="How late a refresh may be before the table counts as late")
@@ -805,7 +805,7 @@ class ObjectSpec(_Model):
     tags: list[str] = Field(default_factory=list)
     freshness_tier: Tier = "end_of_day"
     refresh: Refresh | None = Field(default=None, description="How often this table is refreshed; blank: the standard "
-                                                              "of its speed (D182)")
+                                                              "of its speed (D183)")
     load_mode: Literal["incremental_file", "full_file"] = "incremental_file"
     columns: list[Column] = Field(min_length=1)
     key: list[str] = Field(min_length=1)
