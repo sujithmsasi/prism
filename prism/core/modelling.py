@@ -466,7 +466,7 @@ def input_catalog(settings: Settings, domain: str) -> dict[str, Any]:
     """What the page can pick: every source object (with columns, key and whether data is loaded) and models."""
     loaded = _loaded_tables(settings)
     objects = []
-    for spec in catalog.live_tables(settings, domain):
+    for spec in (t.in_datalake() for t in catalog.live_tables(settings, domain)):
         name = spec.object
         objects.append({
             "ref": name, "kind": "object", "system": spec.source.system, "connector": spec.source.connector,
@@ -535,11 +535,19 @@ def _object_rows(con, spec: ObjectSpec, dl: pa.Table | None, read: str,
                  settings: Settings) -> tuple[pa.Table | None, list[str]]:
     """An object's datalake rows as a model reads them: every version for `read: history`, else the current
     version per key, with every column of the published spec (D158). (None, []) when the table is missing or
-    empty; else the rows and the spec columns no loaded file has brought yet."""
+    empty; else the rows and the spec columns no loaded file has brought yet. `spec` is the whole spec: a column that
+    stays in staging can have old values in the table, and a model does not get them (D182)."""
     if dl is None or not dl.num_rows:
         return None, []
+    dl = dl.drop_columns([n for n in left_out(spec) if n in dl.schema.names])
+    spec = spec.in_datalake()
     rows = _utc(dl) if read == "history" else _current_state(con, spec, dl, settings)
     return _with_spec_columns(rows, spec)
+
+
+def left_out(spec: ObjectSpec) -> list[str]:
+    """The columns of an object that stay in staging only (D182)."""
+    return [c.name for c in spec.columns if c.staging_only]
 
 
 def not_loaded_columns(spec: ObjectSpec, names: list[str]) -> list[str]:
@@ -644,7 +652,7 @@ def _raw_input(settings: Settings, engine, con, domain: str, inp: ModelInput,
         rows, missing = _object_rows(con, spec, _spark_datalake(settings, spec), inp.read, settings)
         if rows is not None:  # loaded only on Spark: read its rows, as Spark reads local rows (D128, D164)
             return rows, SPARK_ONLY_SOURCE, missing
-        return sample_input(settings, spec), SAMPLE_SOURCE, []
+        return sample_input(settings, spec.in_datalake()), SAMPLE_SOURCE, []
     mspec, _ = load_model(settings, domain, inp.ref)
     if depth >= MAX_DEPTH:
         raise ModelError(f"models nest more than {MAX_DEPTH} deep (is there a cycle through {inp.ref}?)")
@@ -658,7 +666,7 @@ def _raw_input(settings: Settings, engine, con, domain: str, inp: ModelInput,
 def _input_schema(settings: Settings, domain: str, inp: ModelInput) -> pa.Schema:
     """The columns an input will have, without reading data: for planning a multi-step model's SQL."""
     if inp.kind == "object":
-        spec = catalog.load_table_spec(settings, domain, inp.ref)
+        spec = catalog.load_table_spec(settings, domain, inp.ref).in_datalake()
         ts = pa.timestamp("us", tz="UTC")
         return pa.schema([pa.field(c.name, arrow_type(c.type)) for c in spec.columns]
                          + [pa.field(settings.col("batch_id"), pa.string()),
@@ -1123,9 +1131,12 @@ def _spark_inputs(settings: Settings, engine, spec: ModelSpec, depth: int,
     info = []
     for inp in spec.inputs:
         if inp.kind == "object":
-            ospec = catalog.load_table_spec(settings, spec.domain, inp.ref)
+            whole = catalog.load_table_spec(settings, spec.domain, inp.ref)
+            ospec = whole.in_datalake()
             history = inp.read == "history"
             df = engine.history_frame(ospec) if history else engine.current_state(ospec)
+            if df is not None:
+                df = df.drop(*left_out(whole))
             source = "spark datalake history" if history else "spark datalake"
             if df is not None:
                 missing = not_loaded_columns(ospec, df.columns)
@@ -1134,7 +1145,7 @@ def _spark_inputs(settings: Settings, engine, spec: ModelSpec, depth: int,
                     df = engine.with_null_columns(df, {n: types[n] for n in missing},
                                                   [c.name for c in ospec.columns])
             else:
-                local, missing = _local_datalake_rows(settings, ospec, inp.read)
+                local, missing = _local_datalake_rows(settings, whole, inp.read)
                 if local is not None:
                     df = engine.frame_from_arrow(local)
                     source = "local datalake (not loaded on Spark yet)"
@@ -1748,7 +1759,7 @@ RESERVED = {"as", "at", "by", "do", "if", "in", "is", "of", "on", "or", "to", "a
 
 def _columns_of(settings: Settings, domain: str, inp: ModelInput) -> tuple[list[dict[str, Any]], list[str]]:
     if inp.kind == "object":
-        spec = catalog.load_table_spec(settings, domain, inp.ref)
+        spec = catalog.load_table_spec(settings, domain, inp.ref).in_datalake()
         return [{"name": c.name, "type": c.type, "description": c.description} for c in spec.columns], list(spec.key)
     mspec, _ = load_model(settings, domain, inp.ref)
     if mspec.columns:

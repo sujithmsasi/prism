@@ -1,4 +1,4 @@
-"""The Settings page's store for the LLM connection (D40).
+"""The Settings page's store for the LLM connection (D40) and the standard column names (D182).
 
 Reads each setting with its source (llm.resolve_llm_fields), writes the person's choices to the gitignored
 settings.local.yaml, and writes the Anthropic API key, write-only, to .env. Nothing here returns a secret:
@@ -16,7 +16,7 @@ from typing import Any
 
 import yaml
 
-from prism.core import ai_log, aws_profiles, llm
+from prism.core import ai_log, aws_profiles, llm, standard_columns
 from prism.core.config import Settings
 
 EDITABLE = ("provider", "model_id", "region", "aws_profile", "effort", "timeout_seconds", "bedrock_api",
@@ -236,6 +236,53 @@ def write_env_value(settings: Settings, env_var: str, value: str | None) -> None
         os.environ[env_var] = value
     else:
         os.environ.pop(env_var, None)
+
+
+# Standard columns (D182) ---------------------------------------------------------------------------------
+
+def standards_view(settings: Settings) -> dict[str, Any]:
+    """The Standards page: every column PRISM adds, and the models and saved queries that name each one."""
+    from prism.core import catalog, modelling, query
+
+    texts: list[tuple[dict[str, str], str]] = []
+    for domain in [d["domain"] for d in catalog.list_domains(settings)]:
+        for m in modelling.list_models(settings, domain):
+            try:
+                spec, _ = modelling.load_model(settings, domain, m["model"])
+            except (modelling.ModelError, catalog.NotFound):
+                continue
+            texts.append(({"kind": "model", "domain": domain, "name": m["model"]}, spec.model_dump_json()))
+        for q in query.list_saved(settings, domain):
+            texts.append(({"kind": "query", "domain": domain, "name": q.get("name") or ""}, q.get("sql") or ""))
+    columns = standard_columns.view(settings)
+    for c in columns:
+        c["used_in"] = [where for where, text in texts if standard_columns.mentions(text, [c["name"]])] \
+            if c["can_rename"] else []
+    return {"editable": ui_editable(settings), "columns": columns}
+
+
+def save_standards(settings: Settings, names: dict[str, str]) -> dict[str, Any]:
+    """Save new names for the load and history columns. Tables get them at their next load (D182)."""
+    from prism.core import catalog
+
+    if not ui_editable(settings):
+        raise SettingsLocked("Settings are read-only here (settings.ui_editable is false in config.yaml)")
+    specs = [s for domain in [d["domain"] for d in catalog.list_domains(settings)] for s in catalog.live_specs(settings, domain)]
+    try:
+        older = (old for s in specs for old in catalog.older_specs(settings, s))
+        changed = standard_columns.check_names(settings, names, specs, older)
+    except standard_columns.StandardColumnError as exc:
+        raise SettingsError(str(exc)) from exc
+    if changed:
+        with catalog.no_run(SettingsError("A load is running. Change the names when it ends")):
+            standard_columns.apply_names(settings, changed)
+            data = _read_local(settings)
+            block = data.get(standard_columns.LOCAL_KEY) or {}
+            block["names"] = {**(block.get("names") or {}), **changed}
+            block["earlier"] = {k: list(v) for k, v in settings.earlier_columns.items()}
+            data[standard_columns.LOCAL_KEY] = block
+            _write_local(settings, data)
+    return standards_view(settings)
 
 
 # Status and test connection ----------------------------------------------------------------------------

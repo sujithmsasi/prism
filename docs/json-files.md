@@ -88,6 +88,9 @@ once. A second kill, with 19 of the 49 tables saved, ended the same way. A file 
 The first load works this way in the local engine, for an object without a 1:1 base table, and only while its tables are
 empty. The Spark engine loads part after part.
 
+On Spark, a small file with four tables takes about 20 seconds on the same kind of machine, most of it for planning the
+queries of each table (D184).
+
 ## Tables only where they are needed
 
 The split works from the shape of the file, so no field name is known to the code. Each list has one of three choices:
@@ -169,6 +172,8 @@ child_tables:
 - **A list inside a list** gets its own table too: `path: "$.attributes.Products[].value.Prices"`. In its columns,
   `@parent.uri` is a value of the item around it, and `@parent_index` is the place of that item. Onboarding suggests
   these tables with the column that joins them to the outer table.
+- **A column that stays in staging.** `staging_only: true` on a column of the record or of a child table keeps it out of
+  the datalake. Staging still has it (D182).
 - **Deleted records.** `deleted_when` closes a record that the file marks as deleted. With `load_mode: full_file`, a
   record that is missing from the file is closed too.
 - **New attributes** do not stop the load. They are flagged on the object page, and Review in spec editor adds them.

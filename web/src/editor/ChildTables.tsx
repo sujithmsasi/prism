@@ -6,6 +6,7 @@ import { LongList } from "@/components/LongList";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Checkbox, Input, NativeSelect } from "@/components/ui/input";
+import { DatalakeCheckbox, FoundToDatalake, stagingOnlyNote } from "./Datalake";
 import { TYPES, blankToNull, errorsAt } from "./model";
 
 const mono = "font-mono text-xs";
@@ -255,6 +256,8 @@ export function ChildTablesCard({
         {tables.length === 0 && <p className="text-sm text-muted-foreground">No tables yet. A list without a table can be a column with its JSON text. Else it stays only in the landed file.</p>}
         {tables.map((t, i) => {
           const errs = errorsAt(errors, ["child_tables", i]);
+          const needed = new Map(t.key.map((k) => [k, "Part of the key"]));
+          const leftOut = stagingOnlyNote(t.columns);
           return (
             <section key={i} className="rounded-lg border" aria-label={`Table ${t.name}`}>
               <div className="flex flex-wrap items-end gap-3 border-b bg-muted/40 p-3">
@@ -279,12 +282,14 @@ export function ChildTablesCard({
               {errs.map((e) => (
                 <div key={e.loc.join(".") + e.msg} className="px-3 pt-2 text-xs text-danger">{e.msg}</div>
               ))}
+              {leftOut && <div className="px-3 pt-2 text-xs text-muted-foreground">{leftOut}.</div>}
               <Fold name={t.name} columns={t.columns.length} closed={tables.length > MANY_TABLES} problem={errs.length > 0}>
                 <LongList
                   items={t.columns}
                   text={(c) => `${c.name} ${c.source}`}
                   what={`columns of ${t.name}`}
                   always={(j) => errorsAt(errors, ["child_tables", i, "columns", j]).length > 0}
+                  actions={(found) => <FoundToDatalake columns={t.columns} found={found} needed={needed} onChange={(columns) => update(i, { columns })} />}
                 >
                   {(rows) => (
                     <div className="overflow-x-auto">
@@ -293,6 +298,7 @@ export function ChildTablesCard({
                           <tr className="border-b text-left text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
                             <th className="px-3 py-2">Name</th>
                             <th className="px-2 py-2 text-center">Key</th>
+                            <th className="px-2 py-2 text-center" title="Staging gets every column. Untick one to leave it out of the datalake">Datalake</th>
                             <th className="px-3 py-2">Path in the item</th>
                             <th className="px-3 py-2">Take</th>
                             <th className="px-3 py-2">Type</th>
@@ -314,8 +320,11 @@ export function ChildTablesCard({
                                   aria-label={`${t.name} column ${j + 1} in key`}
                                   checked={t.key.includes(c.name)}
                                   onChange={() => update(i, { key: t.key.includes(c.name) ? t.key.filter((k) => k !== c.name) : [...t.key, c.name],
-                                    columns: t.columns.map((x, k) => (k === j && !t.key.includes(c.name) ? { ...x, required: true } : x)) })}
+                                    columns: t.columns.map((x, k) => (k === j && !t.key.includes(c.name) ? { ...x, required: true, staging_only: false } : x)) })}
                                 />
+                              </td>
+                              <td className="px-2 py-1.5 text-center align-middle">
+                                <DatalakeCheckbox column={c} label={`${t.name} column ${j + 1} to the datalake`} needed={needed.get(c.name)} onChange={(staging_only) => updateColumn(i, j, { staging_only })} />
                               </td>
                               <td className="px-3 py-1.5">
                                 <Input aria-label={`${t.name} column ${j + 1} path`} className={`min-w-48 ${mono}`} value={c.source} onChange={(e) => updateColumn(i, j, { source: e.target.value })} />

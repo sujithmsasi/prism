@@ -2,18 +2,29 @@ import { useEffect, useRef, useState } from "react";
 import { X } from "lucide-react";
 import { api, type LogLine } from "@/api";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 
-/** A run's progress lines (D65): pipeline steps, engine steps, Spark stages and Spark log lines. */
-export function LogLines({ lines, follow = false }: { lines: LogLine[]; follow?: boolean }) {
+/** A run's progress lines (D65): pipeline steps, engine steps, Spark stages and Spark log lines. Spark's own lines are
+ *  many, so they are folded away until asked for. While a run goes on, the newest one shows that Spark is working. */
+export function LogLines({ lines, follow = false, working = false }: { lines: LogLine[]; follow?: boolean; working?: boolean }) {
   const end = useRef<HTMLDivElement>(null);
+  const [all, setAll] = useState(false);
+  const spark = lines.filter((l) => l.level === "spark").length;
+  const shown = all ? lines : lines.filter((l, i) => l.level !== "spark" || (working && i === lines.length - 1));
   useEffect(() => {
     if (follow) end.current?.scrollIntoView?.({ block: "end" });
-  }, [lines.length, follow]);
+  }, [lines.length, follow, all]);
   if (!lines.length) return <p className="text-sm text-muted-foreground">No log lines yet.</p>;
   return (
     <div className="rounded-lg border bg-muted/30 p-3 font-mono text-xs leading-5">
-      {lines.map((l, i) => (
+      {spark > 0 && (
+        <label className="sticky -top-5 z-10 -mx-3 -mt-3 mb-2 flex cursor-pointer items-center gap-2 rounded-t-lg border-b bg-background px-3 py-2 font-sans text-sm text-muted-foreground">
+          <Checkbox checked={all} onChange={(e) => setAll(e.target.checked)} />
+          Show {spark} Spark {spark === 1 ? "line" : "lines"}
+        </label>
+      )}
+      {shown.map((l, i) => (
         <div
           key={i}
           className={cn(
@@ -89,7 +100,7 @@ export function LiveRunLog({ logId, engine, onClose }: { logId: string; engine: 
   const label = state === "running" ? "running…" : state === "failed" ? "failed" : "finished";
   return (
     <Dialog title={`Run log · ${engine === "spark" ? "Spark" : "Local"} · ${label}`} onClose={onClose}>
-      <LogLines lines={lines} follow />
+      <LogLines lines={lines} follow working={state === "running"} />
     </Dialog>
   );
 }

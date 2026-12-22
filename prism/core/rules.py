@@ -21,7 +21,9 @@ from typing import Any, Callable
 
 
 # Business tests implemented in code instead of as a row condition (see prism.core.checks.BUSINESS_TESTS).
-NAMED_TESTS = {"batch_balances_to_payout"}
+# Tests written in code, and the base columns each one reads
+NAMED_TESTS = {"batch_balances_to_payout": ("merchant_account", "batch_number", "net_credit", "net_debit",
+                                            "journal_type")}
 
 
 class RuleError(ValueError):

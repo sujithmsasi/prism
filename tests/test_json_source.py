@@ -11,7 +11,7 @@ from pydantic import ValidationError
 
 from data.synthetic.mdm_json import write_files, write_mdm
 from prism.connectors.file_json.flatten import FlattenError, table_plans
-from prism.core import catalog, json_source
+from prism.core import catalog, json_source, run_log
 from prism.core.config import Settings
 from prism.core.ledger import Ledger
 from prism.core.spec import ObjectSpec
@@ -220,10 +220,16 @@ def test_a_column_path_through_a_plain_list_says_to_use_a_child_table():
 
 def test_two_days_of_the_customer_export(settings, engine, tmp_path):
     spec = load_object_spec(CUSTOMER)
-    first, second = (json_source.run_json_file(settings, spec, engine, f, now=T0 + timedelta(days=i))
-                     for i, f in enumerate(write_files(tmp_path).values()))
+    with run_log.capture("two-days"):
+        first, second = (json_source.run_json_file(settings, spec, engine, f, now=T0 + timedelta(days=i))
+                         for i, f in enumerate(write_files(tmp_path).values()))
     assert first["status"] == second["status"] == "succeeded"
     assert first["json"]["changed"] == 294 and first["json"]["left_out"] == 6
+    why = ("The spec loads only records where $.type is entityTypes/Individual. "
+           "Left out: 6 with entityTypes/Organisation.")
+    assert first["json"]["left_out_why"] == why
+    log = [line["text"] for line in run_log.saved(settings.warehouse, first["batch_id"])]
+    assert f"Split: 6 records are left out. {why}" in log
     day2 = {t["ref"]: t for t in second["json"]["tables"]}
     assert second["json"]["unchanged"] == 281
     assert (day2["customer"]["new"], day2["customer"]["changed"], day2["customer"]["closed"]) == (2, 9, 1)
@@ -483,6 +489,19 @@ def test_a_deleted_record_without_its_kind_still_closes(engine, load):
     r = load(spec, [{"no": "A", "state": "void"}, {"no": "Q", "kind": "quote", "state": "void"}])
     assert r["json"]["left_out"] == 1 and current(engine, spec, "order_no") == [("B",)]
     assert lines(engine, spec) == [("B", "1", "1.00")]
+
+
+def test_why_records_are_left_out_names_the_most_common_kinds(engine, load):
+    spec = order_spec(source={"keep": {"path": "$.kind", "equals": ["order", "return"]}})
+    others = [order(f"X{i}", 1, kind=kind) for i, kind in enumerate(["quote", "quote", "draft", "test", "old" * 40])]
+    r = load(spec, [order("A", 1, kind="order"), *others, order("Y", 1)])
+    assert r["json"]["left_out"] == 6
+    assert r["json"]["left_out_why"] == ("The spec loads only records where $.kind is order or return. "
+                                         "Left out: 2 with quote, 1 with draft, 1 with test, 2 with other values.")
+    r = load(spec, [order("A", 2, kind="order")])
+    assert r["json"]["left_out"] == 0 and r["json"]["left_out_why"] == ""
+    r = load(spec, [order("Y", 1), order("A", 3, kind="order")])
+    assert r["json"]["left_out_why"].endswith("Left out: 1 with no value.")
 
 
 def test_no_marked_winner_loads_a_blank_not_the_first_value():

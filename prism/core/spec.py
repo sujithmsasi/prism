@@ -63,6 +63,8 @@ class Column(_Model):
     pick: Literal["winner", "first", "all", "count", "json"] | None = Field(
         default=None, description="file_json: which value to take when the path holds a list (D178). Left out: the "
                                   "winner of a list of values, else the whole list as JSON text")
+    staging_only: bool = Field(
+        default=False, description="Load this column to staging, and leave it out of the datalake and base (D182)")
 
     @field_validator("name")
     @classmethod
@@ -862,6 +864,7 @@ class ObjectSpec(_Model):
             if parse_type(self.column(name).type)[0] not in ("date", "timestamp"):
                 raise ValueError(f"datalake.effective_date_column must be a date or timestamp column: {name}")
         self._check_json()
+        self._check_staging_only()
         for field in ("watermark_column", "op_column", "sequence_column", "timestamp_column", "updated_column"):
             ref = getattr(self.source, field, None)
             if ref is not None and ref not in names:
@@ -937,6 +940,36 @@ class ObjectSpec(_Model):
             if clash:
                 raise ValueError(f"child table {t.name}: {', '.join(clash)} comes from the record itself, so give "
                                  "the child column another name")
+
+    def _check_staging_only(self) -> None:
+        """Columns that a table cannot work without must go to the datalake (D182)."""
+        needed = {k: "it is part of the key" for k in self.key}
+        needed.update({c: "it dates each version of a row" for c in self._carried() if c not in needed})
+        order = getattr(self.source, "sequence_column", None)
+        if order:
+            needed.setdefault(order, "it puts the changes in order")
+        for where, columns, own in [("", self.columns, needed)] + [
+                (f"child table {t.name}: ", t.columns, {k: "it is part of the key" for k in t.key})
+                for t in self.child_tables]:
+            for c in columns:
+                if c.staging_only and c.name in own:
+                    raise ValueError(f"{where}column {c.name} must go to the datalake, because {own[c.name]}")
+        if not self.base.enabled:
+            return
+        from prism.core.rules import NAMED_TESTS
+
+        left_out = {c.name for c in self.columns if c.staging_only}
+        for test in self.tests.business:
+            used = sorted(left_out & set(NAMED_TESTS.get(test.name, ())))
+            if used:
+                raise ValueError(f"column {', '.join(used)} must go to the datalake, because the test {test.name} "
+                                 "reads it from the base table")
+
+    def in_datalake(self) -> "ObjectSpec":
+        """The spec with only the columns that go to the datalake: what models, samples and queries see (D182)."""
+        if not any(c.staging_only for c in self.columns):
+            return self
+        return self.model_copy(update={"columns": [c for c in self.columns if not c.staging_only]})
 
     def _carried(self) -> list[str]:
         """Record columns every child row repeats: the key, and the column that dates a new version."""

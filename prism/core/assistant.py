@@ -665,7 +665,7 @@ def proposal_for(settings: Settings, domain: str, obj: str, spec_yaml: str, *, t
         if data.get(field) != expected:
             return {"valid": False, "errors": [{"loc": [field], "msg": f"must stay {expected!r} (renames are a "
                                                                        "separate step)"}]}
-    check = catalog.preview_spec(data, live)
+    check = catalog.preview_spec(data, live, settings)
     if not check["valid"]:
         return {"valid": False, "errors": check["errors"]}
     live_yaml = dump_object_spec(live)

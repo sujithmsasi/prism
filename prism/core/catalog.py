@@ -19,7 +19,7 @@ from typing import Any, Iterator
 
 from pydantic import ValidationError
 
-from prism.core import domain_store, freshness, json_path, lifecycle, local_systems, onboard
+from prism.core import domain_store, freshness, json_path, lifecycle, local_systems, onboard, standard_columns
 from prism.core.config import Settings
 from prism.core.ledger import Ledger
 from prism.core.spec import DomainSpec, ObjectSpec
@@ -154,6 +154,17 @@ def count_session(settings: Settings) -> Iterator[Any]:
 
 
 # Specs on disk -----------------------------------------------------------------------------------
+
+@contextmanager
+def no_run(busy: Exception) -> Iterator[None]:
+    """Hold the run lock for a change that must not happen during a load; raise `busy` when a load is running."""
+    if not _run_lock.acquire(timeout=1):
+        raise busy
+    try:
+        yield
+    finally:
+        _run_lock.release()
+
 
 def list_domains(settings: Settings) -> list[dict[str, Any]]:
     """Repo domains and domains created from the UI (D46)."""
@@ -344,6 +355,14 @@ def earlier_layouts(settings: Settings, spec: ObjectSpec) -> list[tuple[int, set
         if v["version"] < spec.spec_version:
             out[v["version"]] = {c.source for c in lifecycle.load_published(v["path"]).columns}
     return sorted((v, cols) for v, cols in out.items() if v < spec.spec_version)
+
+
+def older_specs(settings: Settings, spec: ObjectSpec) -> list[ObjectSpec]:
+    """Every published version of an object before the live one: the repo baseline and those published from the UI."""
+    baseline = baseline_paths(settings, spec.domain).get(spec.object)
+    out = [load_object_spec(baseline)] if baseline is not None else []
+    out += [lifecycle.load_published(v["path"]) for v in lifecycle.published_versions(settings, spec.domain, spec.object)]
+    return [s for s in out if s.spec_version < spec.spec_version]
 
 
 def _pending_event(settings: Settings, spec: ObjectSpec, batch_id: str) -> dict[str, Any]:
@@ -667,7 +686,7 @@ def _draft_target(settings: Settings, draft_id: str) -> tuple[dict[str, Any], Ob
 def get_draft(settings: Settings, draft_id: str) -> dict[str, Any]:
     draft, live = _draft_target(settings, draft_id)
     out = dict(draft)
-    check = preview_spec(draft["spec"], live)
+    check = preview_spec(draft["spec"], live, settings)
     out["yaml"] = check["yaml"]
     out["live_yaml"] = dump_object_spec(live) if live else ""
     out["review"] = _ai_review_items(settings, draft, live)
@@ -1105,10 +1124,12 @@ def reset_local_data(settings: Settings) -> list[str]:
 
 # Spec editor preview -----------------------------------------------------------------------------
 
-def preview_spec(data: dict[str, Any], published: ObjectSpec | None = None) -> dict[str, Any]:
+def preview_spec(data: dict[str, Any], published: ObjectSpec | None = None,
+                 settings: Settings | None = None) -> dict[str, Any]:
     """Validate an edited spec and return the canonical YAML, or errors with field paths.
 
-    With the published spec, also label the change as none, compatible or breaking (D16).
+    With the published spec, also label the change as none, compatible or breaking (D16). With settings, also check
+    that no source column has the name of a column PRISM adds (D182).
     """
     try:
         spec = ObjectSpec.model_validate(data)
@@ -1116,6 +1137,8 @@ def preview_spec(data: dict[str, Any], published: ObjectSpec | None = None) -> d
         errors = [{"loc": [str(p) for p in e["loc"]], "msg": e["msg"].removeprefix("Value error, ")}
                   for e in exc.errors()]
         return {"valid": False, "errors": errors, "yaml": None, "change": None}
+    if settings is not None and (taken := standard_columns.clash(settings, spec)):
+        return {"valid": False, "errors": [{"loc": ["columns"], "msg": taken}], "yaml": None, "change": None}
     change = classify_change(published, spec) if published is not None else None
     return {"valid": True, "errors": [], "yaml": dump_object_spec(spec), "change": change}
 
@@ -1126,6 +1149,9 @@ def classify_change(old: ObjectSpec, new: ObjectSpec) -> dict[str, Any]:
     compatible: list[str] = []
     _column_changes(old.columns, new.columns, "", breaking, compatible)
     _child_table_changes(old, new, breaking, compatible)
+    if any(" to the datalake" in line for line in (*breaking, *compatible)):
+        (breaking or compatible).append("rows already in the datalake keep their values, and the next load adds a new "
+                                        "version of each row it brings")
     if old.key != new.key:
         breaking.append("key changed")
     if old.datalake.history != new.datalake.history:
@@ -1165,6 +1191,14 @@ def _child_table_changes(old: ObjectSpec, new: ObjectSpec, breaking: list[str], 
             compatible.append(f"child table {name}: description changed")
 
 
+def _columns(names: list[str], show: int = 5) -> str:
+    """"column a", or "7 columns (a, b, c, d, e and 2 more)"."""
+    if len(names) == 1:
+        return f"column {names[0]}"
+    more = f" and {len(names) - show} more" if len(names) > show else ""
+    return f"{len(names)} columns ({', '.join(names[:show])}{more})"
+
+
 def _column_changes(old: list[Any], new: list[Any], where: str, breaking: list[str], compatible: list[str]) -> None:
     old_cols = {c.name: c for c in old}
     new_cols = {c.name: c for c in new}
@@ -1175,6 +1209,11 @@ def _column_changes(old: list[Any], new: list[Any], where: str, breaking: list[s
             breaking.append(f"{where}new column {name} is required")
         else:
             compatible.append(f"{where}new optional column {name}")
+    both = [c.name for c in new if c.name in old_cols]
+    if out := [n for n in both if new_cols[n].staging_only and not old_cols[n].staging_only]:
+        breaking.append(f"{where}{_columns(out)} no longer {'go' if len(out) > 1 else 'goes'} to the datalake")
+    if back := [n for n in both if old_cols[n].staging_only and not new_cols[n].staging_only]:
+        compatible.append(f"{where}{_columns(back)} now {'go' if len(back) > 1 else 'goes'} to the datalake")
     for name in sorted(old_cols.keys() & new_cols.keys()):
         a, b = old_cols[name], new_cols[name]
         if a.type != b.type:

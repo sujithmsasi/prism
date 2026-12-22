@@ -35,6 +35,11 @@ export const useSamples = () => useQuery({ queryKey: k.samples, queryFn: api.sam
 export const useSensitiveScheme = () =>
   // The shared client is passed in, so the spec editor also works where no provider wraps it (tests).
   useQuery({ queryKey: ["sensitive-data"], queryFn: api.sensitiveData, staleTime: 5 * 60_000 }, queryClient);
+export const useStandards = () =>
+  useQuery({ queryKey: ["settings", "standards"], queryFn: api.standards, staleTime: 5 * 60_000 }, queryClient);
+/** Names of the columns PRISM adds, so a grid can tint them. */
+export const useStandardNames = (): string[] => useStandards().data?.columns.map((c) => c.name) ?? NO_NAMES;
+const NO_NAMES: string[] = [];
 export const useRunOptions = (d: string, o: string) =>
   useQuery({ queryKey: ["object", d, o, "run-options"], queryFn: () => api.runOptions(d, o) });
 export const useData = (d: string, o: string, layer: string, engine = "local") =>

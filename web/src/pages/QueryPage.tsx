@@ -34,15 +34,10 @@ import { Checkbox, Input, Label, NativeSelect, Textarea } from "@/components/ui/
 import { formatTime } from "@/format";
 import { usePersisted } from "@/lib/persist";
 import { cn } from "@/lib/utils";
-import { useEngines } from "@/queries";
+import { useEngines, useStandardNames } from "@/queries";
 import { href, type QueryParams } from "@/router";
 
 const LAYER_ORDER = ["staging", "datalake", "base", "master", "mart"];
-const SYSTEM_COLUMNS = [
-  "batch_id", "load_timestamp", "record_hash", "op_type", "schema_version", "source_file", "etl_business_date",
-  "load_date", "record_effective_date", "record_expiration_date", "latest_row_indicator", "key_hash", "created_ts",
-  "updated_ts",
-];
 
 export interface Scope {
   kind: QueryScopeKind;
@@ -355,6 +350,7 @@ function TableBrowser({
   onPreview: (t: QueryTable) => void;
   onHide: () => void;
 }) {
+  const standard = useStandardNames();
   const [filter, setFilter] = useState("");
   const [open, setOpen] = useState<Record<string, boolean>>({});
   const [database, setDatabase] = usePersisted<string>(`prism.query.${domain}.database`, "all");
@@ -504,7 +500,7 @@ function TableBrowser({
                               title={`Insert ${c.name}`}
                               className="flex w-full cursor-pointer items-center justify-between gap-2 rounded px-1 py-px text-left hover:bg-accent"
                             >
-                              <span className={cn("truncate font-mono text-[11px]", SYSTEM_COLUMNS.includes(c.name) && "text-muted-foreground")}>
+                              <span className={cn("truncate font-mono text-[11px]", standard.includes(c.name) && "text-muted-foreground")}>
                                 {c.name}
                               </span>
                               <span className="shrink-0 font-mono text-[10px] text-muted-foreground">{c.type}</span>
@@ -666,6 +662,7 @@ function SavedQueries({
 }
 
 function Results({ result, error, running }: { result: QueryResult | null; error: string | null; running: boolean }) {
+  const standard = useStandardNames();
   const download = () => {
     if (!result) return;
     const blob = new Blob([toCsv(result.columns.map((c) => c.name), result.rows)], { type: "text/csv" });
@@ -733,7 +730,7 @@ function Results({ result, error, running }: { result: QueryResult | null; error
             The query ran and returned nothing. For a check that looks for broken rows, that is a pass.
           </EmptyState>
         ) : (
-          <DataTable columns={result.columns.map((c) => c.name)} rows={result.rows} systemColumns={SYSTEM_COLUMNS} />
+          <DataTable columns={result.columns.map((c) => c.name)} rows={result.rows} systemColumns={standard} />
         )}
       </CardContent>
     </Card>
