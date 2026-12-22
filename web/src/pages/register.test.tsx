@@ -119,6 +119,16 @@ describe("speed fields", () => {
     expect(screen.getByText("Too long")).toBeTruthy();
   });
 
+  it("keeps the saved unit when the number is cleared and typed again", async () => {
+    const seen = vi.fn();
+    wrap(<Fields start={{ freshness_tier: "end_of_day", refresh: { every: "1 month", allowed_delay: null } }} seen={seen} />);
+    await screen.findByText("Leave it blank to use the standard: every 1 day.");
+    const every = screen.getByRole("spinbutton", { name: "Refresh every" });
+    fireEvent.change(every, { target: { value: "" } });
+    fireEvent.change(every, { target: { value: "2" } });
+    expect(seen).toHaveBeenLastCalledWith({ freshness_tier: "end_of_day", refresh: { every: "2 months", allowed_delay: null } });
+  });
+
   it("clears the old refresh when the speed changes, and offers months for end of day", async () => {
     const seen = vi.fn();
     wrap(<Fields start={{ freshness_tier: "intraday", refresh: { every: "20 minutes", allowed_delay: null } }} seen={seen} />);

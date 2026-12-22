@@ -34,7 +34,10 @@ export function IntervalInput({ label, value, units, standard, onChange }: {
         step={1}
         value={parts?.count ?? ""}
         placeholder={fallback && fallback.unit === unit ? fallback.count : ""}
-        onChange={(e) => onChange(/^\d+$/.test(e.target.value) ? intervalText(e.target.value, unit) : null)}
+        onChange={(e) => {
+          setPicked(unit); // keep "months" while the number is blank between two values
+          onChange(/^\d+$/.test(e.target.value) ? intervalText(e.target.value, unit) : null);
+        }}
         aria-label={label}
         className="w-24"
       />

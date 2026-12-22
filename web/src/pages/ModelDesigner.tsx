@@ -27,7 +27,7 @@ import { Card, CardDescription, CardHeader, CardTitle } from "@/components/ui/ca
 import { Input, Label, NativeSelect, Textarea } from "@/components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { SpeedFields } from "@/components/SpeedFields";
-import { formatTime, speedLabel } from "@/format";
+import { fieldErrors, formatTime, plainError, speedLabel } from "@/format";
 import { cn } from "@/lib/utils";
 import { useEngines, useLlmStatus, useModel, useModelData, useModelInputs, useModelSkills } from "@/queries";
 import { AssetLock } from "@/components/AssetLock";
@@ -675,6 +675,7 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
   const setSpec = (s: ModelSpec) => {
     setSpecState(s);
     setDirty(true);
+    if (save.isError) save.reset(); // the message was about the old value
   };
   const picks = useMemo(() => [...(inputs.data?.objects ?? []), ...(inputs.data?.models ?? [])], [inputs.data]);
   const pickOf = (ref: string) => picks.find((p) => p.ref === ref);
@@ -724,7 +725,7 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
       refresh();
       if (isNew) window.location.hash = href.model(domain, d.spec.model);
     },
-    onError: (e) => setMessage({ tone: "bad", text: (e as Error).message }),
+    onError: (e) => setMessage({ tone: "bad", text: plainError(e) }),
   });
   const publish = useMutation({
     mutationFn: () => api.publishModel(domain, model),
@@ -733,7 +734,7 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
       setMessage({ tone: "good", text: `Published with ${d.target_columns.length} target columns. Run it to build the table.` });
       refresh();
     },
-    onError: (e) => setMessage({ tone: "bad", text: (e as Error).message }),
+    onError: (e) => setMessage({ tone: "bad", text: plainError(e) }),
   });
   const run = useMutation({
     mutationFn: () => api.runModel(domain, model, chosenEngine, startLog("model"), testValues.business_date),
@@ -741,7 +742,7 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
       setMessage({ tone: r.status === "failed" ? "bad" : "good", text: r.message });
       refresh();
     },
-    onError: (e) => setMessage({ tone: "bad", text: (e as Error).message }),
+    onError: (e) => setMessage({ tone: "bad", text: plainError(e) }),
   });
   const runs = detail.data?.runs ?? [];
   const engineOf = (r: { engine?: string }) => (r.engine?.startsWith("spark") ? "spark" : "local");
@@ -839,7 +840,7 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
               </div>
             </div>
           </div>
-          <SpeedFields allowUnset value={spec} onChange={(v) => setSpec({ ...spec, ...v })} />
+          <SpeedFields allowUnset value={spec} errors={fieldErrors(save.error)} onChange={(v) => setSpec({ ...spec, ...v })} />
           <div>
             <Label>Description</Label>
             <Textarea value={spec.description ?? ""} onChange={(e) => setSpec({ ...spec, description: e.target.value })} className="mt-1" aria-label="Description" />
