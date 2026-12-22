@@ -274,9 +274,11 @@ def test_the_change_is_breaking_one_way_and_compatible_back():
     spec = payment_term_spec()
     out = leaving_out(spec, "days_due", "term_code")
     change = catalog.classify_change(spec, out)
-    assert change["breaking"] == ["2 columns (term_code, days_due) no longer go to the datalake"]
+    effect = "rows already in the datalake keep their values, and the next load adds a new version of each row it brings"
+    assert change["breaking"] == ["2 columns (term_code, days_due) no longer go to the datalake", effect]
     assert catalog.classify_change(out, spec) == {
-        "kind": "compatible", "breaking": [], "compatible": ["2 columns (term_code, days_due) now go to the datalake"]}
+        "kind": "compatible", "breaking": [], "compatible": [
+            "2 columns (term_code, days_due) now go to the datalake", effect]}
 
 
 def test_models_do_not_see_a_left_out_column(settings, monkeypatch):

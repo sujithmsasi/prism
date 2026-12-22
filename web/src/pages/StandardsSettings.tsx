@@ -110,7 +110,7 @@ export function StandardsSettingsPage() {
               {columns.filter((c) => c.first).map(row)}
               <tr className="border-b bg-muted/50">
                 <td colSpan={4} className="px-2 py-2.5 text-xs text-muted-foreground">
-                  <Columns3 className="mr-1.5 inline size-3.5" /> The columns of your source come here, in the order of the spec
+                  <Columns3 className="mr-1.5 inline size-3.5" /> The columns of your source come here
                 </td>
               </tr>
               {columns.filter((c) => !c.first).map(row)}

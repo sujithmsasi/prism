@@ -1115,6 +1115,9 @@ def classify_change(old: ObjectSpec, new: ObjectSpec) -> dict[str, Any]:
     compatible: list[str] = []
     _column_changes(old.columns, new.columns, "", breaking, compatible)
     _child_table_changes(old, new, breaking, compatible)
+    if any(" to the datalake" in line for line in (*breaking, *compatible)):
+        (breaking or compatible).append("rows already in the datalake keep their values, and the next load adds a new "
+                                        "version of each row it brings")
     if old.key != new.key:
         breaking.append("key changed")
     if old.datalake.history != new.datalake.history:

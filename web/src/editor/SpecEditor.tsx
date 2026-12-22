@@ -633,12 +633,12 @@ export function SpecEditor({ domain, object, event }: Props) {
                     <thead className="bg-muted/60">
                       <tr className="border-b text-left text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
                         <th className="px-3 py-2">Name</th>
+                        <th className="px-2 py-2 text-center" title="Staging gets every column. Untick one to leave it out of the datalake">Datalake</th>
                         <th className="px-3 py-2">{isJson ? "Path in the record" : "Source header"}</th>
                         {isJson && <th className="px-3 py-2" title="Which value to take when the path holds a list">Take</th>}
                         <th className="px-3 py-2">Type</th>
                         <th className="px-2 py-2 text-center" title="Required: blank values fail required_not_null">Req.</th>
                         <th className="px-2 py-2 text-center">Key</th>
-                        <th className="px-2 py-2 text-center" title="Staging gets every column. Untick one to leave it out of the datalake">Datalake</th>
                         <th className="px-3 py-2" title="Sensitivity decides what the AI may see of this column's values">Sensitivity</th>
                         <th className="px-3 py-2">Pattern</th>
                         <th className="px-3 py-2">Description</th>
@@ -658,6 +658,9 @@ export function SpecEditor({ domain, object, event }: Props) {
                                 <div key={er.msg} className="mt-1 max-w-56 text-xs text-danger">{er.msg}</div>
                               ))}
                             </td>
+                            <td className="px-2 py-1.5 text-center align-middle">
+                              <DatalakeCheckbox column={c} label={`Column ${i + 1} to the datalake`} needed={needed.get(c.name)} onChange={(staging_only) => set(updateColumn(draft, i, { staging_only }))} />
+                            </td>
                             <td className="px-3 py-1.5 align-top">
                               <Input aria-label={`Column ${i + 1} source header`} className="min-w-44" value={c.source} onChange={(e) => set(updateColumn(draft, i, { source: e.target.value }))} />
                             </td>
@@ -674,9 +677,6 @@ export function SpecEditor({ domain, object, event }: Props) {
                             </td>
                             <td className="px-2 py-1.5 text-center align-middle">
                               <Checkbox aria-label={`Column ${i + 1} in key`} checked={draft.key.includes(c.name)} onChange={() => set(toggleKey(draft, c.name))} />
-                            </td>
-                            <td className="px-2 py-1.5 text-center align-middle">
-                              <DatalakeCheckbox column={c} label={`Column ${i + 1} to the datalake`} needed={needed.get(c.name)} onChange={(staging_only) => set(updateColumn(draft, i, { staging_only }))} />
                             </td>
                             <td className="px-3 py-1.5 align-top">
                               <SensitivitySelect index={i} value={c.classification ?? null} scheme={scheme} onChange={(v) => set(updateColumn(draft, i, { classification: v }))} />
