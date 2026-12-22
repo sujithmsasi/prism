@@ -17,13 +17,15 @@ interface Props<T> {
   what: string;
   /** Rows to show in any case, such as one with a problem. */
   always?: (index: number) => boolean;
+  /** Buttons for the rows found, shown while the find box has text. */
+  actions?: (found: number[]) => ReactNode;
   children: (rows: Row<T>[]) => ReactNode;
 }
 
 /** A long list of columns, 50 at a time, with a box to find one. A JSON record can have a thousand of them, and drawing
  * every row makes each key press slow (D178). Rows added on this page are shown in any case, and the rows found stay the
  * same while a person edits them. A short list has no box. */
-export function LongList<T>({ items, text, what, always, children }: Props<T>) {
+export function LongList<T>({ items, text, what, always, actions, children }: Props<T>) {
   const [find, setFind] = useState("");
   const [most, setMost] = useState(STEP);
   const first = useRef(items.length);
@@ -60,6 +62,7 @@ export function LongList<T>({ items, text, what, always, children }: Props<T>) {
               <Button variant="ghost" size="sm" onClick={() => setMost(Infinity)}>Show all</Button>
             </>
           )}
+          {find.trim() !== "" && actions?.(found)}
         </div>
       )}
       {children(rows)}

@@ -19,7 +19,7 @@ from typing import Any
 import yaml
 
 from prism.core import ai_log, sensitive_data
-from prism.core.config import Settings
+from prism.core.config import LOCAL_SETTINGS_FILE, Settings
 from prism.core.plain_language import WRITING_RULES
 
 DEFAULT_MODELS = {"anthropic": "claude-opus-5-5", "bedrock": "anthropic.claude-opus-5-5"}
@@ -40,7 +40,6 @@ class LLMUnavailable(RuntimeError):
 
 EFFORTS = ("low", "medium", "high", "max")
 BEDROCK_APIS = ("mantle", "invoke")
-LOCAL_SETTINGS_FILE = "settings.local.yaml"  # written only by the Settings page (D40), gitignored
 
 
 # The most output tokens each kind of call may ask for (D163). Bedrock holds input + max_tokens against the

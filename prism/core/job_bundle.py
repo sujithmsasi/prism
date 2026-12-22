@@ -103,6 +103,8 @@ ONLY_ADAPTER = {"appflow": "appflow", "bulk_api": "salesforce_bulk", "rest_api":
 # JSON files are proposed for 0.8.0 (D178).
 ADAPTER_SINCE = {SPLIT_ADAPTER: "0.2.1", "appflow": "0.5.0", "salesforce_bulk": "0.5.0", "salesforce_rest": "0.5.0",
                  "rest_pull": "0.7.0", "json_split": "0.8.0"}
+# The first LUMEN release that keeps a column in staging only (D182), proposed; runtime.staging_only_since overrides it.
+STAGING_ONLY_SINCE = "0.4.0"
 # Adapters with no stand-in: a rule that names one is kept even when the job's LUMEN cannot run it yet, and the
 # preview says which release it needs (nothing else can load what an AppFlow flow writes).
 NO_FALLBACK = {"appflow", "salesforce_bulk", "salesforce_rest", "rest_pull", "json_split"}
@@ -226,6 +228,57 @@ def lacks_adapter(settings: Settings, adapter: str, lumen_version: str | None) -
     if since and lumen_version and lumen_release(lumen_version) < lumen_release(since):
         return since
     return None
+
+
+def _standards_since(settings: Settings) -> str:
+    """The first LUMEN release that knows staging-only columns and renamed standard columns (D182)."""
+    return str((_config(settings).get("runtime") or {}).get("staging_only_since") or STAGING_ONLY_SINCE)
+
+
+def earlier_columns(settings: Settings, lumen_version: str) -> dict[str, Any]:
+    """The names the standard columns had before, so that a job renames them in the tables it finds (D182). Only
+    there once a name changed, and only for a release that knows the setting."""
+    if not settings.earlier_columns or lumen_release(lumen_version) < lumen_release(_standards_since(settings)):
+        return {}
+    return {"earlier_columns": {k: list(v) for k, v in settings.earlier_columns.items()}}
+
+
+def standard_names(job: dict[str, Any]) -> tuple[dict[str, str], dict[str, str]]:
+    """The load and history column names a job config uses."""
+    held = job.get("settings") or {}
+    return held.get("landing_columns") or {}, (held.get("scd2") or {}).get("columns") or {}
+
+
+def with_standard_names(settings: Settings, job: dict[str, Any]) -> dict[str, Any]:
+    """The job config with the names in use now, for its own LUMEN release (D182)."""
+    held = {k: v for k, v in (job.get("settings") or {}).items() if k != "earlier_columns"}
+    version = (job.get("lumen") or {}).get("version") or "0"
+    return {**job, "settings": {**held, "landing_columns": dict(settings.landing_columns),
+                                "scd2": {**(held.get("scd2") or {}), "columns": dict(settings.scd2_columns)},
+                                **earlier_columns(settings, version)}}
+
+
+def renamed_reason(settings: Settings, job: dict[str, Any], before: dict[str, Any]) -> str | None:
+    """Why a job config cannot replace the one in the repository (D182), else None: its standard columns have new
+    names, and its LUMEN release cannot rename them in the tables it already loaded."""
+    since, version = _standards_since(settings), (job.get("lumen") or {}).get("version") or "0"
+    if standard_names(job) == standard_names(before) or lumen_release(version) >= lumen_release(since):
+        return None
+    return (f"The names of standard columns changed after {job.get('object') or job.get('group')} was published. LUMEN "
+            f"can rename them in its tables from release {since}, and this job uses {version}. So it cannot be "
+            "published yet. Use that release, or change the names back in Settings > Standards.")
+
+
+def staging_only_reason(settings: Settings, specs: list[ObjectSpec], lumen_version: str) -> str | None:
+    """Why specs with columns that stay in staging cannot be published on this LUMEN release (D182), else None: an
+    older release refuses the setting, or would send those columns to the datalake."""
+    names = [s.object for s in specs
+             if any(c.staging_only for c in [*s.columns, *(c for t in s.child_tables for c in t.columns)])]
+    since = _standards_since(settings)
+    if not names or lumen_release(lumen_version) >= lumen_release(since):
+        return None
+    return (f"Some columns of {', '.join(names)} stay in staging only. LUMEN can do this from release {since}, and "
+            f"this job uses {lumen_version}. So it cannot be published yet. It still runs in PRISM.")
 
 
 def split_settings(settings: Settings) -> dict[str, Any]:
@@ -470,7 +523,7 @@ def job_config(settings: Settings, spec: ObjectSpec, repo: DomainRepo, *, spec_p
         "lumen": {"version": lumen_version or repo.lumen_version, "adapter": adapter,
                   "entry_point": ADAPTERS[adapter]["entry_point"]},
         "routing": {"adapter": adapter, "reason": reason},
-        "settings": column_settings(settings),
+        "settings": {**column_settings(settings), **earlier_columns(settings, lumen_version or repo.lumen_version)},
         "resources": {k: dict(v) if isinstance(v, dict) else v for k, v in resources.items()},
         **extra,
         "deploy": deploy,
@@ -982,7 +1035,8 @@ def render(settings: Settings, spec: ObjectSpec, repo: DomainRepo, *, adapter: s
         raise_split = (f"{ADAPTERS[chosen]['label']} cannot read a REST API. Only {ADAPTERS['rest_pull']['label']} "
                        "can.")
     else:
-        raise_split = appflow.blocked_reason(spec, repo, chosen)
+        raise_split = appflow.blocked_reason(spec, repo, chosen) or staging_only_reason(
+            settings, [spec], lumen_version or repo.lumen_version)
     spec_path = repo.path(repo.spec_path, spec.domain, system, spec.object)
     job_path = repo.path(repo.job_path, spec.domain, system, spec.object)
     infra_path = repo.path(repo.infra_path, spec.domain, system, spec.object)
@@ -1386,7 +1440,7 @@ def group_job_config(settings: Settings, group: Any, members: list[ObjectSpec], 
                       "job_fails_on": group.job_fails_on, "member_timeout_minutes": group.member_timeout_minutes,
                       "budget": group.budget.model_dump()},
         "members": items,
-        "settings": column_settings(settings),
+        "settings": {**column_settings(settings), **earlier_columns(settings, lumen_version or repo.lumen_version)},
         "resources": glue_resources(group_resources(group), repo),
         "deploy": {"iac": repo.iac, "template": infra_path, "stack": stack, "resource_name": stack},
         "schedule": {"orchestrator": "external", "trigger": group.trigger},
@@ -1463,6 +1517,8 @@ def render_group(settings: Settings, group: Any, group_text: str, members: list[
     if json_members := [m.object for m in members if m.is_json]:
         bundle.warnings.append(f"The Glue job of a run group cannot open JSON files yet: {', '.join(json_members)}. "
                                "Take them out of the group to publish it.")
+    if held := staging_only_reason(settings, members, job["lumen"]["version"]):
+        bundle.warnings.append(held)
     bundle.files.append(BundleFile(spec_path, group_text, "group_spec"))
     bundle.files.append(BundleFile(job_path, json.dumps(job, indent=2) + "\n", "group_job"))
     bundle.files.append(BundleFile(infra_path, render_group_cloudformation(job, repo, job_path), "infra"))

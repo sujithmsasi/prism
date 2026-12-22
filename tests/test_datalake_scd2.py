@@ -160,3 +160,38 @@ def test_renamed_systems_move_existing_local_data(settings, monkeypatch):
     assert Ledger(settings.warehouse).runs()[-1]["table"] == "fin_erp_core_payment_term"
     assert jdbc_source.watermark(settings, live) == 5
     assert system_renames.migrate(settings) == []  # only once
+
+
+def without(spec, name):
+    return spec.model_copy(update={"columns": [c for c in spec.columns if c.name != name]})
+
+
+def test_closing_a_version_keeps_values_of_columns_the_spec_no_longer_has(settings):
+    """A column taken out of the spec stays in the table. Closing an old version must not blank its value."""
+    spec = payment_term_spec(load_mode="incremental_file")
+    engine = LocalIcebergEngine(settings)
+    try:
+        engine.merge_datalake(spec, rows(spec, settings, {1: "A", 2: "B", 3: "C"}), T0)
+        later, t1, t2 = without(spec, "days_due"), T0 + timedelta(days=1), T0 + timedelta(days=2)
+        engine.merge_datalake(later, rows(later, settings, {1: "A2"}, t1), t1)
+        old = by_key(engine.read_table(later, "datalake"), 1)[0]
+        assert (old["latest_row_indicator"], old["days_due"]) == ("N", 30)
+        keys = {r["payment_term_id"]: r["key_hash"] for r in engine.read_table(later, "datalake")}
+        assert engine.close_missing_keys(later, {keys[1], keys[2]}, t2) == 1
+        assert by_key(engine.read_table(later, "datalake"), 3)[0]["days_due"] == 30
+        assert engine.close_rows(later, "key_hash", {keys[2]: t2}, set()) == 1
+        assert by_key(engine.read_table(later, "datalake"), 2)[0]["days_due"] == 30
+    finally:
+        engine.close()
+
+
+def test_closing_a_base_version_keeps_values_of_columns_the_spec_no_longer_has(settings):
+    spec = payment_term_spec(load_mode="incremental_file", base={"enabled": True, "history": "scd2"})
+    engine = LocalIcebergEngine(settings)
+    try:
+        engine.merge_base(spec, rows(spec, settings, {1: "A"}), T0)
+        later, t1 = without(spec, "days_due"), T0 + timedelta(days=1)
+        engine.merge_base(later, rows(later, settings, {1: "A2"}, t1), t1)
+        assert [r["days_due"] for r in by_key(engine.read_table(later, "base"), 1)] == [30, None]
+    finally:
+        engine.close()

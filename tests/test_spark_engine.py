@@ -17,6 +17,7 @@ from data.synthetic import dms_cdc, qlik_cdc
 from data.synthetic.generate import write_fixtures
 from prism.connectors.file_csv import land_file
 from prism.core import catalog
+from prism.core.spec import ObjectSpec
 from prism.core.pipeline import run_file
 from prism.core.run_control import RunControl
 from prism.engine.local_iceberg import LocalIcebergEngine
@@ -366,3 +367,98 @@ def test_rest_api_object_and_the_tables_of_its_lists_match_the_local_engine(sett
     reset_demo_api()
     assert changes["local"] == changes["spark"]
     assert [sorted(t) for t in tables["local"]] == [sorted(t) for t in tables["spark"]]
+
+
+def _terms(tmp_path, name, rows):
+    f = tmp_path / name
+    f.write_text("payment_term_id,term_code,days_due,updated_at\n" + "".join(
+        f"{k},{code},{days},2026-11-01 00:00:00\n" for k, code, days in rows), encoding="utf-8")
+    return f
+
+
+def _terms_spec(left_out=False, **over):
+    data = payment_term_spec().model_dump(mode="json", exclude={"source"})
+    data.update(source={"system": "aps", "connector": "file_csv", "location": "aps/terms",
+                        "file_pattern": "terms_*.csv"}, load_mode="incremental_file", base={"enabled": True}, **over)
+    for c in data["columns"]:
+        c["staging_only"] = left_out and c["name"] == "days_due"
+    return payment_term_spec().model_validate(data)
+
+
+def test_a_left_out_column_gives_identical_tables(spark_ok, settings, tmp_path):
+    """The column goes to the datalake first, then stays in staging (D182)."""
+    from prism.connectors.file_csv import land_file as land
+
+    before, after = _terms_spec(), _terms_spec(left_out=True)
+    files = [_terms(tmp_path, "terms_1.csv", [(1, "A", 30), (2, "B", 30)]),
+             _terms(tmp_path, "terms_2.csv", [(1, "A2", 45), (2, "B", 60)]),
+             _terms(tmp_path, "terms_3.csv", [(1, "A2", 50), (2, "B", 70), (3, "C", 10)])]
+    both = {}
+    for name in ("local", "spark"):
+        s = settings.__class__(**{**settings.__dict__, "landing": settings.root / name / "landing",
+                                  "warehouse": settings.root / name / "warehouse"})
+        engine = catalog.make_engine(s, name)
+        both[name] = (engine, [run_file(s, spec, land(s, spec, f), engine, now=T0 + timedelta(hours=i),
+                                        business_date=T0.date())
+                               for i, (spec, f) in enumerate(zip((before, after, after), files))])
+    _assert_same(after, both)
+    spark = both["spark"][0]
+    assert both["spark"][1][2].rows["datalake_skipped"] == 2  # only days_due changed, so no new version
+    lake = {(r["term_code"], r["latest_row_indicator"]): r["days_due"] for r in spark.read_table(after, "datalake")}
+    assert lake[("A", "N")] == 30 and lake[("A2", "Y")] is None and lake[("C", "Y")] is None
+    assert {r["days_due"] for r in spark.read_table(after, "staging")} >= {50, 70, 10}
+
+
+def test_append_tables_and_layouts_are_identical(spark_ok, settings, tmp_path):
+    spec = _terms_spec(datalake={"history": "append"})
+    both = _run_both(settings, spec, [_terms(tmp_path, "terms_1.csv", [(1, "A", 30), (2, None, 45)][:1])])
+    le, se = both["local"][0], both["spark"][0]
+    for layer in ("datalake", "base"):
+        assert se.spark.table(se.table(spec, layer)).columns == [f.name for f in le.table(spec, layer).schema().fields]
+    assert se.spark.table(se.table(spec, "staging")).columns[-1] == "source_row_number"
+    _assert_same(spec, both)
+
+
+def test_an_older_spark_table_gets_the_standard_order_and_new_names(spark_ok, settings, tmp_path):
+    """A table with another column order, whose standard columns had other names, is changed in place (D182). A
+    staging batch that Spark has not read yet keeps working too."""
+    from prism.core import standard_columns
+    from prism.engine.spark_iceberg import read_static
+
+    spec = _terms_spec()
+    engine = catalog.make_engine(settings, "spark")
+    run_file(settings, spec, land_file(settings, spec, _terms(tmp_path, "terms_1.csv", [(1, "A", 30)])), engine, now=T0,
+             business_date=T0.date())
+    ident = engine.ident(spec, "datalake")
+    engine.spark.sql(f"ALTER TABLE {ident} ALTER COLUMN days_due AFTER latest_row_indicator")
+    engine.control.set_load_state(engine.control.object_id(spec), "staging_to_datalake", engine.name,
+                                  last_snapshot_id=None, run_id=None, last_business_date=None)
+    standard_columns.apply_names(settings, {"batch_id": "load_batch", "is_current": "is_latest"})
+    assert "load_batch" in read_static(settings, "datalake", spec.table_name).column_names
+    result = run_file(settings, spec, land_file(settings, spec, _terms(tmp_path, "terms_2.csv", [(1, "A2", 30)])), engine,
+                      now=T0 + timedelta(hours=1), business_date=T0.date())
+    assert result.status == "succeeded", result.message
+    wanted = engine.schema(spec, "datalake").names
+    at = wanted.index("days_due")
+    assert wanted[at + 1] == "updated_at"
+    wanted[at:at + 2] = ["updated_at", "days_due"]  # days_due was moved behind it above, and source columns stay as they are
+    assert engine.spark.table(ident).columns == wanted
+    assert sorted((r["term_code"], r["is_latest"], r["days_due"]) for r in engine.read_table(spec, "datalake")) == [
+        ("A", "N", 30), ("A2", "Y", 30)]
+
+
+def test_spark_renames_a_load_column_before_a_source_column_takes_its_old_name(spark_ok, settings, tmp_path):
+    from prism.core import standard_columns
+
+    spec = _terms_spec()
+    engine = catalog.make_engine(settings, "spark")
+    run_file(settings, spec, land_file(settings, spec, _terms(tmp_path, "terms_1.csv", [(1, "A", 30)])), engine, now=T0,
+             business_date=T0.date())
+    was = engine.read_table(spec, "datalake")[0]["source_file"]
+    standard_columns.apply_names(settings, {"source_file": "landing_file"})
+    data = spec.model_dump(mode="json")
+    data["columns"].append({"name": "source_file", "source": "source_file", "type": "string"})
+    wider = ObjectSpec.model_validate(data)
+    assert engine.spark.table(engine.table(wider, "datalake")).columns == engine.schema(wider, "datalake").names
+    row = engine.read_table(wider, "datalake")[0]
+    assert (row["landing_file"], row["source_file"]) == (was, None) and was
