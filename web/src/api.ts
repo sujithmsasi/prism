@@ -488,12 +488,39 @@ export interface ObjectSpec {
     effective_date_column?: string | null;
     effective_date_pattern?: string | null;
     effective_date_format?: string | null;
+    /** Also list the keys and columns each load changed (D185). */
+    change_list?: boolean;
     description: string | null;
   };
   // enabled: also keep a 1:1 base table of the datalake's current rows; onboarding leaves it off (D71).
   base: { enabled?: boolean; history: string; dedupe: string; description: string | null };
   schema_change: string;
   tests: { generated: string[]; business: BusinessTest[] };
+}
+
+/** What one load changed in the object's table and its child tables (D185). */
+export interface ChangeListLoad {
+  batch_id: string;
+  time: string;
+  tables: {
+    object: string;
+    table: string;
+    /** The load could not list its changes one by one, such as a first load. */
+    all: boolean;
+    new: number;
+    changed: number;
+    gone: number;
+    columns: { name: string; rows: number }[];
+  }[];
+}
+
+export interface ChangeList {
+  /** Whether the published spec asks for it. */
+  on: boolean;
+  exists: boolean;
+  engine: "local" | "spark";
+  days: number;
+  loads: ChangeListLoad[];
 }
 
 export type Connector = "file_csv" | "file_json" | "jdbc" | "cdc" | "kafka" | "salesforce" | "rest_api";
@@ -2283,6 +2310,7 @@ export const api = {
   /** Rows of the object's own table and of its child tables, by table name, for one layer and engine. */
   rowCounts: (domain: string, name: string, layer: string, engine = "local") =>
     request<{ rows: Record<string, number> }>(`${obj(domain, name)}/row-counts?layer=${layer}&engine=${engine}`),
+  changes: (domain: string, name: string, engine: string) => request<ChangeList>(`${obj(domain, name)}/changes?engine=${engine}`),
   samples: () => request<Sample[]>("/api/samples"),
   startDraft: (domain: string, name: string, sourceEvent?: string | null) =>
     request<Draft>(`${obj(domain, name)}/drafts`, {

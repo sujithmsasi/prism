@@ -46,6 +46,8 @@ export const useData = (d: string, o: string, layer: string, engine = "local") =
   useQuery({ queryKey: k.data(d, o, layer, engine), queryFn: () => api.data(d, o, layer, engine) });
 export const useRowCounts = (d: string, o: string, layer: string, engine: string, enabled: boolean) =>
   useQuery({ queryKey: ["object", d, o, "row-counts", layer, engine], queryFn: () => api.rowCounts(d, o, layer, engine), enabled });
+export const useChanges = (d: string, o: string, engine: string) =>
+  useQuery({ queryKey: ["object", d, o, "changes", engine], queryFn: () => api.changes(d, o, engine) });
 export const useEngines = () => useQuery({ queryKey: ["engines"], queryFn: api.engines, staleTime: 60_000 });
 
 export const useDomainPage = (d: string) => useQuery({ queryKey: ["domain", d, "page"], queryFn: () => api.domainPage(d) });

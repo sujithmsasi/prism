@@ -12,6 +12,7 @@ import { RestSourceFields } from "@/components/RestSourceFields";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { ChangeListField } from "@/components/ChangeList";
 import { DatalakeCheckbox, FoundToDatalake, neededInDatalake, stagingOnlyNote } from "./Datalake";
 import { ChildTablesCard, JsonSourceFields, PickSelect } from "./ChildTables";
 import { Checkbox, Input, NativeSelect, Textarea } from "@/components/ui/input";
@@ -808,6 +809,7 @@ export function SpecEditor({ domain, object, event }: Props) {
                   </>
                 )}
               </div>
+              <ChangeListField spec={draft} onChange={set} />
             </Section>
 
             <Section
