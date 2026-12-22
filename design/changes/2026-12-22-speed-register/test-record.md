@@ -1,8 +1,8 @@
 # Test record: all eleven acceptance lines pass
 
 - Spec: `./spec.md`
-- Commit: 3a82f72 on `feature/prism-speed-register` for the acceptance lines, and `e0b69b7` for the checks below.
-  Between them only the decision number changed, from D182 to D183
+- Commit: 3a82f72 on `feature/prism-speed-register` for the acceptance lines, and `820065d` for the checks below.
+  Between them the decision number changed from D182 to D183, and the base branch was merged in
 - Where: Linux, Python 3.13.18, Node v22.24.0; local engine, Chromium through Playwright; synthetic data, with
   throwaway landing and warehouse folders
 - Recorded by: verifier agent, 2026-12-22
@@ -13,13 +13,13 @@ the reason). A line nobody saw run is NOT OBSERVED, never PASS.
 ## make verify
 Run as `python scripts/verify.py`, because the packages are in a virtual environment.
 ```
-PRISM verify summary: commit e0b69b7, Linux 6.18.44-fc-v4990, Python 3.13.18, Node v22.24.0
+PRISM verify summary: commit 820065d, Linux 6.18.44-fc-v4990, Python 3.13.18, Node v22.24.0
 ========================================================================
-PASS          python tests                       1784 passed, 43 skipped, 1 warning [301s]
-NOT OBSERVED  skipped python tests               43 skipped: 29 x Spark engine not available: PySpark is not installed; 6 x could not import 'anthropic'; 4 x cfn-lint is not installed; 3 x could not import 'boto3'; 1 x could not import 'grpc'
+PASS          python tests                       1839 passed, 45 skipped, 1 warning [323s]
+NOT OBSERVED  skipped python tests               45 skipped: 30 x Spark engine not available: PySpark is not installed; 6 x could not import 'anthropic'; 5 x cfn-lint is not installed; 3 x could not import 'boto3'; 1 x could not import 'grpc'
 PASS          AI evals (stand-in AI)             10 golden cases, score 1.00 [3s]
 PASS          web build (type check + bundle)     [16s]
-PASS          web tests                          422 passed [23s]
+PASS          web tests                          425 passed [24s]
 PASS          line endings
 NOT OBSERVED  scrub: secrets                     gitleaks is not installed: https://github.com/gitleaks/gitleaks
 NOT OBSERVED  scrub: personal patterns           no .scrub-patterns file (or only blank lines): add your personal details, one per line
@@ -59,7 +59,7 @@ user `engineer`. The `test` lines were also run by name: 42 passed in `tests/tes
   seen only in this walk.
 
 ## Not observed, and who checks it
-- 43 skipped Python tests: 29 need PySpark, 6 `anthropic`, 4 `cfn-lint`, 3 `boto3`, 1 `grpc` -> engineer, on a
+- 45 skipped Python tests: 30 need PySpark, 6 `anthropic`, 5 `cfn-lint`, 3 `boto3`, 1 `grpc` -> engineer, on a
   machine with the extras installed, before merge
 - Scrub for secrets (gitleaks is not installed) and for personal patterns (no `.scrub-patterns` file) -> engineer,
   `make scrub` before anything is copied out of this repo
