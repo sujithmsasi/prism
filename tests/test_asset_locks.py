@@ -137,6 +137,34 @@ def test_the_lead_is_told_to_open_it_and_not_sent_to_themselves(settings):
     assert "ask Data engineer to hand it over" in view["why"] and "open it for you" not in view["why"]
 
 
+def test_the_lead_opens_it_for_themselves_only_when_no_engineer_is_available(settings):
+    access.set_source(settings, "mock")
+    why = "Set the speed for this table."
+    assert asset_locks.page(settings, "object", D, OBJ, LEAD)["open_self"] == LEAD
+    assert asset_locks.page(settings, "object", D, OBJ, ENG)["open_self"] is None
+    with pytest.raises(asset_locks.LockError, match="Say why no engineer is available"):
+        asset_locks.open_for_change(settings, "object", D, OBJ, LEAD, why, LEAD)
+    with pytest.raises(asset_locks.LockError, match="Say why it must change"):
+        asset_locks.open_for_change(settings, "object", D, OBJ, LEAD, "", LEAD, "Both engineers are on leave.")
+    with pytest.raises(asset_locks.LockError, match="not a data engineer"):  # another lead is not a way round
+        asset_locks.open_for_change(settings, "object", D, OBJ, "Data science lead", why, LEAD, "Both are on leave.")
+    with pytest.raises(asset_locks.LockError, match="changes only through a request"):
+        asset_locks.open_for_change(settings, "model", D, MODEL, LEAD, why, LEAD, "Both engineers are on leave.")
+    view = asset_locks.open_for_change(settings, "object", D, OBJ, LEAD, why, LEAD, "Both engineers are on leave.")
+    assert view["can_edit"] and view["can_hand_over"] and view["lock"]["owner"] == LEAD
+    assert view["history"][0]["note"] == f"{why} No engineer available: Both engineers are on leave."
+    with as_user(ENG), pytest.raises(asset_locks.LockError, match="Data engineering lead has been changing it"):
+        catalog.start_draft(settings, D, OBJ)
+    with as_user(LEAD):
+        draft = catalog.start_draft(settings, D, OBJ)
+        catalog.save_draft(settings, draft["id"], {**draft["spec"], "description": "Settlement details, one row per line."})
+        catalog.approve_draft(settings, draft["id"])
+        catalog.publish_draft(settings, draft["id"])
+    assert asset_locks.lock_of(settings, "object", D, OBJ) is None
+    with as_user(LEAD), pytest.raises(asset_locks.LockError, match="read-only"):  # open once, change once
+        catalog.start_draft(settings, D, OBJ)
+
+
 def test_hand_over_and_the_admin_release(settings):
     access.set_source(settings, "mock")
     with as_user(ENG):
@@ -178,6 +206,9 @@ def test_the_api_shows_the_lock_and_refuses_with_409(settings, tmp_path):
     opened = client.post(f"/api/domains/{D}/locks/object/{OBJ}/open", json={"engineer": ENG, "reason": "A new column."})
     assert opened.status_code == 200 and opened.json()["lock"]["owner"] == ENG
     assert client.get(f"/api/domains/{D}/locks").json()[0]["name"] == OBJ
+    alone = client.post(f"/api/domains/{D}/locks/workflow/{FLOW}/open", json={
+        "engineer": LEAD, "reason": "Add the refunds model.", "no_engineer": "Both engineers are on leave."})
+    assert alone.status_code == 200 and alone.json()["can_edit"]
     assert client.get(f"/api/domains/{D}/locks/nothing/{OBJ}").status_code == 404
 
 

@@ -13,7 +13,7 @@ afterEach(() => {
 
 const BASE: AssetLockView = {
   enforced: true, published: true, lock: null, can_edit: false, why: "It is published, so it is read-only.", history: [],
-  can_open: false, can_hand_over: false, can_release: false, builders: ["Data engineer", "Second engineer"],
+  can_open: false, open_self: null, can_hand_over: false, can_release: false, builders: ["Data engineer", "Second engineer"],
   lead: "Data engineering technical lead",
 };
 
@@ -101,9 +101,28 @@ describe("AssetLock", () => {
     await waitFor(() => {
       const post = fetchMock.mock.calls.find(([, i]) => i?.method === "POST");
       expect(String(post?.[0])).toContain("/locks/object/card_daily/open");
-      expect(JSON.parse(String(post?.[1]?.body))).toEqual({ engineer: "Second engineer", reason: "A new column." });
+      expect(JSON.parse(String(post?.[1]?.body))).toEqual({ engineer: "Second engineer", reason: "A new column.", no_engineer: "" });
     });
     expect(await screen.findByText("Why: A new column.")).toBeTruthy();
+  });
+
+  it("the lead picks themselves only with a reason why no engineer is available", async () => {
+    const fetchMock = mock({ ...BASE, can_open: true, open_self: "Data engineering lead" });
+    wrap("object");
+    fireEvent.click(await screen.findByRole("button", { name: "Open for a change" }));
+    const who = screen.getByLabelText("Open for a change: who") as HTMLSelectElement;
+    expect(who.value).toBe("Data engineer");
+    expect(screen.queryByLabelText("Why is no engineer available?")).toBeNull();
+    fireEvent.change(who, { target: { value: "Data engineering lead" } });
+    fireEvent.change(screen.getByLabelText("Why must it change?"), { target: { value: "Set the speed." } });
+    const send = screen.getAllByRole("button", { name: /Open for a change/ }).at(-1)! as HTMLButtonElement;
+    expect(send.disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText("Why is no engineer available?"), { target: { value: "Both are on leave." } });
+    fireEvent.click(send);
+    await waitFor(() => {
+      const post = fetchMock.mock.calls.find(([, i]) => i?.method === "POST");
+      expect(JSON.parse(String(post?.[1]?.body))).toEqual({ engineer: "Data engineering lead", reason: "Set the speed.", no_engineer: "Both are on leave." });
+    });
   });
 
   it("an admin releases someone's lock only with a reason", async () => {
