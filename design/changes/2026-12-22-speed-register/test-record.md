@@ -1,8 +1,8 @@
 # Test record: all eleven acceptance lines pass
 
 - Spec: `./spec.md`
-- Commit: 3a82f72 on `feature/prism-speed-register` (clean tree at the start). The run shows `ef03af6`: the same
-  files, before the commit message was corrected
+- Commit: 3a82f72 on `feature/prism-speed-register` for the acceptance lines, and `e0b69b7` for the checks below.
+  Between them only the decision number changed, from D182 to D183
 - Where: Linux, Python 3.13.18, Node v22.24.0; local engine, Chromium through Playwright; synthetic data, with
   throwaway landing and warehouse folders
 - Recorded by: verifier agent, 2026-12-22
@@ -13,13 +13,13 @@ the reason). A line nobody saw run is NOT OBSERVED, never PASS.
 ## make verify
 Run as `python scripts/verify.py`, because the packages are in a virtual environment.
 ```
-PRISM verify summary: commit ef03af6, Linux 6.18.44-fc-v4990, Python 3.13.18, Node v22.24.0
+PRISM verify summary: commit e0b69b7, Linux 6.18.44-fc-v4990, Python 3.13.18, Node v22.24.0
 ========================================================================
-PASS          python tests                       1784 passed, 43 skipped, 1 warning [285s]
+PASS          python tests                       1784 passed, 43 skipped, 1 warning [301s]
 NOT OBSERVED  skipped python tests               43 skipped: 29 x Spark engine not available: PySpark is not installed; 6 x could not import 'anthropic'; 4 x cfn-lint is not installed; 3 x could not import 'boto3'; 1 x could not import 'grpc'
-PASS          AI evals (stand-in AI)             10 golden cases, score 1.00 [2s]
-PASS          web build (type check + bundle)     [14s]
-PASS          web tests                          422 passed [21s]
+PASS          AI evals (stand-in AI)             10 golden cases, score 1.00 [3s]
+PASS          web build (type check + bundle)     [16s]
+PASS          web tests                          422 passed [23s]
 PASS          line endings
 NOT OBSERVED  scrub: secrets                     gitleaks is not installed: https://github.com/gitleaks/gitleaks
 NOT OBSERVED  scrub: personal patterns           no .scrub-patterns file (or only blank lines): add your personal details, one per line
