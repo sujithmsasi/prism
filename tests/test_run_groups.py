@@ -562,6 +562,44 @@ def test_new_standard_names_wait_for_a_release_that_can_rename_loaded_tables(set
     assert job["settings"]["earlier_columns"] == {"batch_id": ["batch_id"]}
 
 
+def _names_in(files):
+    return {json.loads(files[p])["settings"]["landing_columns"]["batch_id"] for p in files
+            if p.startswith("prism/generated/jobs/")}
+
+
+def test_every_job_of_a_table_gets_new_standard_names_together(settings, fake, tmp_path):
+    """An object with its own job and a run group: both load one table, so they never use different names (D182)."""
+    _published_group(settings)
+    domain_publish.open_pull_request(settings, DOMAIN, ADYEN)
+    fake.merge(1)
+    domain_publish.open_group_pull_request(settings, DOMAIN, "daily_small")
+    fake.merge(2)
+    standard_columns.apply_names(settings, {"batch_id": "load_batch_id"})
+    lumen_pins.set_pin(settings, DOMAIN, "objects", ADYEN, "0.4.0")
+
+    # The object's own release can rename, but its group is on an older one.
+    preview = domain_publish.preview(settings, DOMAIN, ADYEN)
+    assert not preview["publishable"] and "after daily_small was published" in " ".join(preview["warnings"])
+    with pytest.raises(domain_publish.PublishError, match="after daily_small was published"):
+        domain_publish.open_pull_request(settings, DOMAIN, ADYEN)
+
+    lumen_pins.set_pin(settings, DOMAIN, "run_groups", "daily_small", "0.4.0")
+    lumen_pins.set_pin(settings, DOMAIN, "objects", ADYEN, None)
+    preview = domain_publish.group_preview(settings, DOMAIN, "daily_small")  # now the member's own job is behind
+    assert not preview["publishable"] and f"after {ADYEN} was published" in " ".join(preview["warnings"])
+
+    lumen_pins.set_pin(settings, DOMAIN, "objects", ADYEN, "0.4.0")
+    out = domain_publish.open_group_pull_request(settings, DOMAIN, "daily_small")
+    files = _branch_files(fake, out["publish"]["number"])
+    assert _names_in(files) == {"load_batch_id"}
+    own = json.loads(files["prism/generated/jobs/adyen/adyen_settlement_detail.json"])
+    assert own["settings"]["earlier_columns"] == {"batch_id": ["batch_id"]} and own["lumen"]["version"] == "0.4.0"
+    repo_dir = tmp_path / "repo"
+    _checkout(files, repo_dir)
+    proc, _ = _run_checks(repo_dir, tmp_path)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
 def test_check_explains_a_group_that_names_an_older_member_version(settings, fake, tmp_path):
     """What a domain repository saw before D92: the object published alone, the group left naming version 1."""
     _published_group(settings)

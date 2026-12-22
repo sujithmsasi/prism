@@ -400,7 +400,9 @@ def test_an_older_spark_table_gets_the_standard_order_and_new_names(spark_ok, se
                       now=T0 + timedelta(hours=1), business_date=T0.date())
     assert result.status == "succeeded", result.message
     wanted = engine.schema(spec, "datalake").names
-    wanted.insert(wanted.index("updated_at"), wanted.pop(wanted.index("days_due") + 1))  # updated_at came first here
+    at = wanted.index("days_due")
+    assert wanted[at + 1] == "updated_at"
+    wanted[at:at + 2] = ["updated_at", "days_due"]  # days_due was moved behind it above, and source columns stay as they are
     assert engine.spark.table(ident).columns == wanted
     assert sorted((r["term_code"], r["is_latest"], r["days_due"]) for r in engine.read_table(spec, "datalake")) == [
         ("A", "N", 30), ("A2", "Y", 30)]

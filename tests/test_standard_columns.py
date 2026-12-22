@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 from prism.api.app import create_app
-from prism.core import catalog, job_bundle, modelling, standard_columns
+from prism.core import catalog, job_bundle, lifecycle, modelling, standard_columns
 from prism.core.config import load_settings
 from prism.core.spec import ObjectSpec
 from prism.core.spec_io import dump_object_spec
@@ -147,6 +147,75 @@ def test_a_name_can_change_twice_and_go_back(settings, engine):
     assert "batch_ref" in names(engine, spec)
     standard_columns.apply_names(settings, {"batch_id": "batch_id"})
     assert names(engine, spec)[5] == "batch_id" and engine.read_table(spec, "datalake")[0]["batch_id"] == "b01"
+
+
+def test_the_latest_row_mark_can_be_named_is_current_and_changed_again(settings, engine):
+    spec = payment_term_spec(load_mode="incremental_file")
+    t1, t2 = T0 + timedelta(days=1), T0 + timedelta(days=2)
+    engine.merge_datalake(spec, rows(spec, settings, {1: "A"}), T0)
+    standard_columns.apply_names(settings, {"is_current": "is_current"})
+    engine.merge_datalake(spec, rows(spec, settings, {1: "B"}, t1), t1)
+    standard_columns.apply_names(settings, {"is_current": "is_latest"})
+    assert engine.merge_datalake(spec, rows(spec, settings, {1: "B"}, t2), t2).skipped == 1
+    assert sorted((r["term_code"], r["is_latest"]) for r in engine.read_table(spec, "datalake")) == [
+        ("A", "N"), ("B", "Y")]
+
+
+def test_a_source_column_can_take_a_name_a_load_column_had_before(settings, engine):
+    """The table has the load column under its old name. It is renamed before the source column is added, so old rows
+    keep the file they came from and are blank in the new column."""
+    spec = payment_term_spec(load_mode="incremental_file")
+    t1 = T0 + timedelta(days=1)
+    engine.merge_datalake(spec, rows(spec, settings, {1: "A"}), T0)
+    standard_columns.apply_names(settings, {"source_file": "landing_file"})
+    data = spec.model_dump(mode="json")
+    data["columns"].append({"name": "source_file", "source": "source_file", "type": "string"})
+    assert catalog.preview_spec(data, None, settings)["valid"]
+    wider = ObjectSpec.model_validate(data)
+    batch = [{**r, "source_file": "from the source"} for r in rows(wider, settings, {1: "B"}, t1)]
+    for r in batch:
+        r["landing_file"] = "f2.csv"
+    engine.merge_datalake(wider, batch, t1)
+    assert sorted((r["term_code"], r["source_file"], r["landing_file"]) for r in engine.read_table(wider, "datalake")) == [
+        ("A", None, "f.csv"), ("B", "from the source", "f2.csv")]
+
+
+def test_a_source_column_cannot_take_a_name_a_history_column_had_before(settings):
+    standard_columns.apply_names(settings, {"is_current": "is_latest"})
+    data = payment_term_spec().model_dump(mode="json")
+    data["columns"].append({"name": "latest_row_indicator", "source": "latest", "type": "string"})
+    got = catalog.preview_spec(data, None, settings)
+    assert not got["valid"] and "latest_row_indicator" in got["errors"][0]["msg"]
+
+
+@pytest.mark.parametrize("values", [
+    {"effective_from": "record_expiration_date", "effective_to": "record_effective_date"},  # swapped
+    {"batch_id": "load_id", "record_hash": "batch_id"},                                      # taken over
+])
+def test_a_standard_column_cannot_take_the_name_of_another_one(settings, values):
+    got = client(settings).put("/api/settings/standards", json={"values": values})
+    assert got.status_code == 422 and "another standard column" in got.json()["detail"]
+
+
+def test_a_standard_column_cannot_take_a_name_another_one_had_before(settings):
+    api = client(settings)
+    assert api.put("/api/settings/standards", json={"values": {"batch_id": "load_ref"}}).status_code == 200
+    assert api.put("/api/settings/standards", json={"values": {"batch_id": "load_id"}}).status_code == 200
+    got = api.put("/api/settings/standards", json={"values": {"source_file": "load_ref"}})
+    assert got.status_code == 422 and "another standard column" in got.json()["detail"]
+    assert api.put("/api/settings/standards", json={"values": {"batch_id": "load_ref"}}).status_code == 200
+
+
+def test_a_standard_column_cannot_take_the_name_of_a_column_a_spec_had_before(settings):
+    """The column is gone from the spec, but its values are still in the table."""
+    live = catalog.load_object(settings, D, "paninfo")
+    data = live.model_dump(mode="json")
+    gone = next(c["name"] for c in reversed(data["columns"]) if c["name"] not in data["key"])
+    data["columns"] = [c for c in data["columns"] if c["name"] != gone]
+    lifecycle.publish_local(settings, data, live, {"note": "test"})
+    assert gone not in [c.name for c in catalog.load_object(settings, D, "paninfo").columns]
+    got = client(settings).put("/api/settings/standards", json={"values": {"batch_id": gone}})
+    assert got.status_code == 422 and f"The object paninfo had a source column named {gone}" in got.json()["detail"]
 
 
 @pytest.mark.parametrize("values, message", [
@@ -291,6 +360,16 @@ def test_models_do_not_see_a_left_out_column(settings, monkeypatch):
     assert "days_due" not in [c["name"] for c in modelling._columns_of(settings, D, inp)[0]]
     assert "days_due" not in modelling._input_schema(settings, D, inp).names
     assert "days_due" not in modelling.sample_input(settings, spec.in_datalake()).column_names
+
+
+@pytest.mark.parametrize("read", ["current", "history"])
+def test_a_model_does_not_get_old_values_of_a_left_out_column(settings, engine, read):
+    whole = payment_term_spec(load_mode="incremental_file")
+    engine.merge_datalake(whole, rows(whole, settings, {1: "A"}), T0)
+    spec, con = leaving_out(whole, "days_due"), modelling._connect()
+    table, missing = modelling._object_rows(con, spec, engine.load_arrow("datalake", spec.table_name), read, settings)
+    con.close()
+    assert "days_due" not in table.column_names and missing == []
 
 
 def test_publish_waits_for_the_lumen_release_that_can_do_it(settings, spec):
