@@ -180,7 +180,8 @@ def spec_digest(spec: ObjectSpec) -> str:
 
 
 def _digest_column(c) -> list[Any]:
-    return [c.name, c.source, c.type, c.pick, c.time_zone_from]
+    # The flag only when it is on, so the digest of a spec without it stays what it was
+    return [c.name, c.source, c.type, c.pick, c.time_zone_from, *(["staging_only"] if c.staging_only else [])]
 
 
 def matches(record: dict[str, Any], steps: tuple[str, ...], wanted: set[str], values: Values | None, path: str) -> bool:

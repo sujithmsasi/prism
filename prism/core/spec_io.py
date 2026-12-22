@@ -115,11 +115,14 @@ def _clean(data: Any) -> Any:
     return data
 
 
+LEFT_OUT = [("required", False), ("staging_only", False)]  # a column flag that is off is not written
+
+
 def dump_object_spec(spec: ObjectSpec) -> str:
     """Canonical YAML: model field order, None values left out, each column on one line."""
     data = _clean(spec.model_dump(mode="json"))
     for table in (data, *data.get("child_tables", [])):
-        table["columns"] = [_FlowDict({k: v for k, v in c.items() if (k, v) != ("required", False)})
+        table["columns"] = [_FlowDict({k: v for k, v in c.items() if (k, v) not in LEFT_OUT})
                             for c in table["columns"]]
     for child in data.get("child_tables", []):
         child["key"] = _flow_list(child["key"])

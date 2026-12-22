@@ -35,17 +35,18 @@ from typing import Any
 import pyarrow as pa
 from pyiceberg.io.pyarrow import PyArrowFileIO
 
+from prism.core import standard_columns
 from prism.core.checks import CheckResult
 from prism.core.config import Settings
 from prism.core.run_control import HOP_STAGING_TO_DATALAKE, RunControl
 from prism.core.run_log import log
 from prism.core.spec import ObjectSpec
+from prism.core.standard_columns import ROW_NUMBER  # staging only, so "last row per key wins" is exact
 from prism.engine.base import MergeResult
 from prism.engine.local_iceberg import OP_BEFORE_IMAGE, OP_DELETE, TableSchemas
 
 CATALOG = "prism"
 LAYERS = ("staging", "datalake", "base")
-ROW_NUMBER = "source_row_number"  # staging only: the row's place in its file, so "last row per key wins" is exact
 DUPLICATE_KEY_LIMIT = 1000  # duplicate_current_keys returns at most this many keys (D109)
 ICEBERG_VERSION = "1.11.0"  # the Iceberg release; the runtime artifact comes from the Spark PySpark starts (D88)
 TESTED_SPARK = "4.1"  # the Spark line PRISM pins (pyproject extra `spark`) and tests
@@ -770,11 +771,19 @@ class SparkIcebergEngine(TableSchemas):
             props = ", ".join(f"'{k}'='{v}'" for k, v in TABLE_PROPERTIES.items())
             self.spark.sql(f"CREATE TABLE {ident} ({cols}) USING iceberg{part} TBLPROPERTIES ({props})")
             return ident
-        have = set(self.spark.table(ident).columns)
-        missing = [f for f in schema if f.name not in have]
+        now = self.spark.table(ident).columns
+        old = standard_columns.earlier_names(self.settings, now, [c.name for c in spec.columns])
+        for name, new in old.items():
+            self.spark.sql(f"ALTER TABLE {ident} RENAME COLUMN {_q(name)} TO {_q(new)}")
+        now = [old.get(n, n) for n in now]
+        missing = [f for f in schema if f.name not in now]
         if missing:
             cols = ", ".join(f"{_q(f.name)} {spark_sql_type(f.type)}" for f in missing)
             self.spark.sql(f"ALTER TABLE {ident} ADD COLUMNS ({cols})")
+            now += [f.name for f in missing]
+        for name, after in standard_columns.moves(now, standard_columns.in_order(self.settings, layer, now)):
+            place = f"AFTER {_q(after)}" if after else "FIRST"
+            self.spark.sql(f"ALTER TABLE {ident} ALTER COLUMN {_q(name)} {place}")
         return ident
 
     def _current_snapshot(self, ident: str) -> int | None:
@@ -869,11 +878,25 @@ class SparkIcebergEngine(TableSchemas):
         """Only the rows that snapshot appended (Iceberg incremental read)."""
         ident = self.ident(spec, "staging")
         if snap["parent_id"] is None:  # the table's first snapshot: everything in it
-            return self.spark.sql(f"SELECT * FROM {ident} VERSION AS OF {int(snap['snapshot_id'])}")
+            first = self.spark.sql(f"SELECT * FROM {ident} VERSION AS OF {int(snap['snapshot_id'])}")
+            return self._today(spec, first)
         return (self.spark.read.format("iceberg")
                 .option("start-snapshot-id", snap["parent_id"])
                 .option("end-snapshot-id", snap["snapshot_id"])
                 .load(ident))
+
+    def _today(self, spec: ObjectSpec, df):
+        """A snapshot read as of its own time has the column names of that time: give them today's names, and add the
+        columns the table got since, blank (D182)."""
+        from pyspark.sql import functions as F
+
+        old = standard_columns.earlier_names(self.settings, df.columns, [c.name for c in spec.columns])
+        for name, new in old.items():
+            df = df.withColumnRenamed(name, new)
+        for f in self.spark_schema(spec, "staging"):
+            if f.name not in df.columns:
+                df = df.withColumn(f.name, F.lit(None).cast(spark_sql_type(f.type)))
+        return df
 
     def discard_staging_batch(self, spec: ObjectSpec, batch_id: str) -> None:
         """The batch stopped at staging: record its snapshot so the datalake never reads it."""
@@ -923,7 +946,8 @@ class SparkIcebergEngine(TableSchemas):
 
         ident = self.ident(spec, "datalake")
         cols = [f.name for f in self.schema(spec, "datalake")]
-        out = src.withColumn("load_date", F.to_date(F.col(self.settings.col("load_timestamp"))))
+        out = src.withColumn("load_date", F.to_date(F.col(self.settings.col("load_timestamp")))) \
+            .withColumn("key_hash", self._key_hash(spec))
         n = out.count()
         out.select(*cols).writeTo(ident).append()
         return MergeResult(inserted=n, updated=0, skipped=0)
@@ -1200,6 +1224,8 @@ class SparkIcebergEngine(TableSchemas):
         now_sql = f"TIMESTAMP '{now.astimezone(timezone.utc).strftime('%Y-%m-%d %H:%M:%S.%f')}'"
         changed = f"t.{_q(rh)} <> s.{_q(rh)} OR t.{_q(rh)} IS NULL" if spec.base.dedupe == "exact_duplicates" else "true"
         sets = ", ".join(f"t.{_q(x)} = s.{_q(x)}" for x in payload if x != "key_hash")
+        # The row is replaced: a column no longer in the layout is blank, not a value of the row before (D182)
+        sets += "".join(f", t.{_q(x)} = NULL" for x in self.spark.table(ident).columns if x not in cols)
         self.spark.sql(f"""
             MERGE INTO {ident} t USING {view} s ON t.key_hash = s.key_hash
             WHEN MATCHED AND coalesce(s._op, '') = '{OP_DELETE}' THEN DELETE
@@ -1329,6 +1355,9 @@ class SparkIcebergEngine(TableSchemas):
         if not self._exists(ident):
             return None
         df = self.spark.table(ident)
+        if layer == "datalake":  # not loaded since a standard column got a new name: read it under that name
+            for old, new in standard_columns.earlier_names(self.settings, df.columns).items():
+                df = df.withColumnRenamed(old, new)
         return df if df.limit(1).count() else None
 
     def current_state(self, spec: ObjectSpec):
@@ -1446,7 +1475,9 @@ class SparkIcebergEngine(TableSchemas):
 
     def load_arrow(self, layer: str, name: str) -> pa.Table | None:
         ident = f"{self.cat}.{layer}.{name}"
-        return self.spark.table(ident).toArrow() if self._exists(ident) else None
+        if not self._exists(ident):
+            return None
+        return standard_columns.arrange(self.settings, layer, self.spark.table(ident).toArrow())
 
     def replace_table(self, layer: str, name: str, data: pa.Table) -> None:
         """Rebuild a model's output table in full (models are rebuilt, not merged)."""
@@ -1538,7 +1569,7 @@ def read_static(settings: Settings, layer: str, name: str) -> pa.Table | None:
     tbl = static_table(settings, layer, name)
     if tbl is None or tbl.current_snapshot() is None:
         return None
-    data = tbl.scan().to_arrow()
+    data = standard_columns.arrange(settings, layer, tbl.scan().to_arrow())
     return data.drop_columns([ROW_NUMBER]) if ROW_NUMBER in data.column_names else data
 
 
@@ -1571,10 +1602,10 @@ def read_spark_table(settings: Settings, spec: ObjectSpec, layer: str, limit: in
                      ) -> tuple[list[str], list[dict[str, Any]], int] | None:
     """Columns, rows and total of a table the Spark engine wrote, read with PyIceberg from the Hadoop catalog's
     metadata files. None when Spark has not written it yet."""
-    return read_spark_layer(settings, layer, spec.table_name, limit)
+    return read_spark_layer(settings, layer, spec.table_name, limit, of_object=True)
 
 
-def read_spark_layer(settings: Settings, layer: str, name: str, limit: int | None = None
+def read_spark_layer(settings: Settings, layer: str, name: str, limit: int | None = None, of_object: bool = False
                      ) -> tuple[list[str], list[dict[str, Any]], int] | None:
     from pyiceberg.table import StaticTable
 
@@ -1584,7 +1615,7 @@ def read_spark_layer(settings: Settings, layer: str, name: str, limit: int | Non
         return None
     path = meta / f"v{hint.read_text(encoding='utf-8').strip()}.metadata.json"
     tbl = StaticTable.from_metadata(str(path), properties=file_io_properties())
-    data = tbl.scan().to_arrow()
+    data = standard_columns.arrange(settings, layer, tbl.scan().to_arrow(), of_object)
     if ROW_NUMBER in data.column_names:
         data = data.drop_columns([ROW_NUMBER])
     total = data.num_rows

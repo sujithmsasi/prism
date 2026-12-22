@@ -102,6 +102,8 @@ ONLY_ADAPTER = {"appflow": "appflow", "bulk_api": "salesforce_bulk", "rest_api":
 # JSON files are proposed for 0.8.0 (D178).
 ADAPTER_SINCE = {SPLIT_ADAPTER: "0.2.1", "appflow": "0.5.0", "salesforce_bulk": "0.5.0", "salesforce_rest": "0.5.0",
                  "rest_pull": "0.7.0", "json_split": "0.8.0"}
+# The first LUMEN release that keeps a column in staging only (D182), proposed; runtime.staging_only_since overrides it.
+STAGING_ONLY_SINCE = "0.4.0"
 # Adapters with no stand-in: a rule that names one is kept even when the job's LUMEN cannot run it yet, and the
 # preview says which release it needs (nothing else can load what an AppFlow flow writes).
 NO_FALLBACK = {"appflow", "salesforce_bulk", "salesforce_rest", "rest_pull", "json_split"}
@@ -203,6 +205,18 @@ def lacks_adapter(settings: Settings, adapter: str, lumen_version: str | None) -
     if since and lumen_version and lumen_release(lumen_version) < lumen_release(since):
         return since
     return None
+
+
+def staging_only_reason(settings: Settings, specs: list[ObjectSpec], lumen_version: str) -> str | None:
+    """Why specs with columns that stay in staging cannot be published on this LUMEN release (D182), else None: an
+    older release refuses the setting, or would send those columns to the datalake."""
+    names = [s.object for s in specs
+             if any(c.staging_only for c in [*s.columns, *(c for t in s.child_tables for c in t.columns)])]
+    since = str((_config(settings).get("runtime") or {}).get("staging_only_since") or STAGING_ONLY_SINCE)
+    if not names or lumen_release(lumen_version) >= lumen_release(since):
+        return None
+    return (f"Some columns of {', '.join(names)} stay in staging only. LUMEN can do this from release {since}, and "
+            f"this job uses {lumen_version}. So it cannot be published yet. It still runs in PRISM.")
 
 
 def split_settings(settings: Settings) -> dict[str, Any]:
@@ -926,7 +940,8 @@ def render(settings: Settings, spec: ObjectSpec, repo: DomainRepo, *, adapter: s
         raise_split = (f"{ADAPTERS[chosen]['label']} cannot read a REST API. Only {ADAPTERS['rest_pull']['label']} "
                        "can.")
     else:
-        raise_split = appflow.blocked_reason(spec, repo, chosen)
+        raise_split = appflow.blocked_reason(spec, repo, chosen) or staging_only_reason(
+            settings, [spec], lumen_version or repo.lumen_version)
     spec_path = repo.path(repo.spec_path, spec.domain, system, spec.object)
     job_path = repo.path(repo.job_path, spec.domain, system, spec.object)
     infra_path = repo.path(repo.infra_path, spec.domain, system, spec.object)
@@ -1393,6 +1408,8 @@ def render_group(settings: Settings, group: Any, group_text: str, members: list[
                          job=job, member_specs=list(members), lumen_source="job" if lumen_version else "domain")
     if json_members := [m.object for m in members if m.is_json]:
         bundle.warnings.append(f"The Glue job of a run group cannot open JSON files yet: {', '.join(json_members)}")
+    if held := staging_only_reason(settings, members, job["lumen"]["version"]):
+        bundle.warnings.append(held)
     bundle.files.append(BundleFile(spec_path, group_text, "group_spec"))
     bundle.files.append(BundleFile(job_path, json.dumps(job, indent=2) + "\n", "group_job"))
     bundle.files.append(BundleFile(infra_path, render_group_cloudformation(job, repo, job_path), "infra"))

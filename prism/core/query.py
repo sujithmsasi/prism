@@ -35,7 +35,7 @@ from typing import Any
 
 import pyarrow as pa
 
-from prism.core import catalog, modelling
+from prism.core import catalog, modelling, standard_columns
 from prism.core.config import Settings
 
 DEFAULT_LIMIT = 200
@@ -106,8 +106,8 @@ class _Reader:
 
         return static_table(self.settings, layer, name)
 
-    def arrow(self, tbl) -> pa.Table:
-        data = tbl.scan().to_arrow()
+    def arrow(self, tbl, layer: str) -> pa.Table:
+        data = standard_columns.arrange(self.settings, layer, tbl.scan().to_arrow())
         if self.engine == "spark":
             from prism.engine.spark_iceberg import ROW_NUMBER
 
@@ -116,7 +116,7 @@ class _Reader:
         return modelling._utc(data)  # noqa: SLF001 - one UTC rule for every DuckDB result
 
 
-def _describe(tbl) -> dict[str, Any]:
+def _describe(settings: Settings, layer: str, tbl) -> dict[str, Any]:
     snap = tbl.current_snapshot()
     rows = None
     if snap is not None and snap.summary is not None:
@@ -124,9 +124,11 @@ def _describe(tbl) -> dict[str, Any]:
             rows = int(snap.summary["total-records"])
         except (KeyError, TypeError, ValueError):
             rows = None
+    types = {f.name: str(f.field_type) for f in tbl.schema().fields}
     return {
         "rows": rows if snap is not None else 0,
-        "columns": [{"name": f.name, "type": str(f.field_type)} for f in tbl.schema().fields],
+        "columns": [{"name": new, "type": types[old]}
+                    for old, new in standard_columns.arranged(settings, layer, list(types))],
         "snapshot_id": snap.snapshot_id if snap is not None else None,
         "updated": (datetime.fromtimestamp(snap.timestamp_ms / 1000, UTC).isoformat(timespec="seconds")
                     if snap is not None else None),
@@ -148,7 +150,7 @@ def list_tables(settings: Settings, domain: str, engine: str | None = None) -> d
                 tables.append({**t, "name": f"{t['layer']}.{t['table']}", "exists": False, "rows": None,
                                "columns": [], "snapshot_id": None, "updated": None})
                 continue
-            tables.append({**t, "name": f"{t['layer']}.{t['table']}", "exists": True, **_describe(tbl)})
+            tables.append({**t, "name": f"{t['layer']}.{t['table']}", "exists": True, **_describe(settings, t["layer"], tbl)})
     return {"domain": domain, "engine": name, "tables": tables, "limits": list(LIMITS),
             "default_limit": DEFAULT_LIMIT, "max_limit": MAX_LIMIT, "timeout_s": TIMEOUT_S}
 
@@ -279,7 +281,7 @@ def _execute(settings: Settings, domain: str, sql: str, limit: int, engine: str 
                 existing[(t["layer"], t["table"])] = tbl
         load, aliases = _resolve(refs, existing, targets)
         for (layer, table), tbl in load.items():
-            data = reader.arrow(tbl)
+            data = reader.arrow(tbl, layer)
             loaded[(layer, table)] = data
             snap = tbl.current_snapshot()
             used.append({"name": f"{layer}.{table}", "rows": data.num_rows,

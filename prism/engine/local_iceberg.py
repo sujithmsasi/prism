@@ -19,6 +19,7 @@ from pyiceberg.exceptions import NamespaceAlreadyExistsError, NoSuchTableError
 from pyiceberg.expressions import And, EqualTo, In, IsNull, Or
 
 from prism.connectors.file_csv.connector import OP_BEFORE_IMAGE
+from prism.core import standard_columns
 from prism.core.config import Settings
 from prism.core.spec import ObjectSpec
 from prism.core.staging import effective_time, key_hash
@@ -55,27 +56,6 @@ class TableSchemas:
     settings: Settings
 
     # Schemas ---------------------------------------------------------------------------------
-    def _business_fields(self, spec: ObjectSpec) -> list[pa.Field]:
-        return [pa.field(c.name, arrow_type(c.type)) for c in spec.columns]
-
-    def _landing_fields(self) -> list[pa.Field]:
-        c = self.settings.col
-        return [
-            pa.field(c("batch_id"), pa.string()),
-            pa.field(c("load_timestamp"), UTC_TS),
-            pa.field(c("record_hash"), pa.string()),
-            pa.field(c("op_type"), pa.string()),
-            pa.field(c("schema_version"), pa.int32()),
-            pa.field(c("source_file"), pa.string()),
-            pa.field(c("etl_business_date"), pa.date32()),
-        ]
-
-    # SCD2 columns: names and flag values come from config (D58) ----------------------------------
-    def _scd2_fields(self) -> list[pa.Field]:
-        s = self.settings.scd2
-        return [pa.field(s("effective_from"), UTC_TS), pa.field(s("effective_to"), UTC_TS),
-                pa.field(s("is_current"), pa.string())]
-
     @property
     def _flag(self) -> dict[str, str]:
         return self.settings.scd2_flags
@@ -92,27 +72,18 @@ class TableSchemas:
                 s("is_current"): self._flag["current" if current else "expired"]}
 
     def schema(self, spec: ObjectSpec, layer: str) -> pa.Schema:
-        if layer == "staging":
-            return pa.schema(self._business_fields(spec) + self._landing_fields())
-        if layer == "datalake":
-            fields = self._business_fields(spec) + self._landing_fields() + [pa.field("load_date", pa.date32())]
-            if spec.datalake.history == "scd2":
-                fields = [pa.field("key_hash", pa.string())] + fields + self._scd2_fields()
-            return pa.schema(fields)
-        c = self.settings.col
-        return pa.schema(
-            [pa.field("key_hash", pa.string())]
-            + self._business_fields(spec)
-            + [
-                pa.field(c("batch_id"), pa.string()),
-                pa.field(c("record_hash"), pa.string()),
-                pa.field(c("source_file"), pa.string()),
-                pa.field(c("etl_business_date"), pa.date32()),
-                pa.field("created_ts", UTC_TS),
-                pa.field("updated_ts", UTC_TS),
-            ]
-            + (self._scd2_fields() if spec.base.history == "scd2" else [])
-        )
+        """A table's layout for every source type and both engines (D182): the key columns, the source columns, then
+        PRISM's other standard columns (standard_columns.COLUMNS). Staging has every source column; the datalake and
+        base leave out the ones marked staging_only."""
+        history = layer != "staging" and (spec.datalake if layer == "datalake" else spec.base).history == "scd2"
+        columns = spec.columns if layer == "staging" else spec.in_datalake().columns
+        fields = [pa.field(c.name, arrow_type(c.type)) for c in columns]
+        fields += [pa.field(standard_columns.name(self.settings, c), arrow_type(c.type))
+                   for c in standard_columns.in_layer(layer) if c.only is None or (c.only == "history" and history)]
+        by_name = {f.name: f for f in fields}
+        if len(by_name) < len(fields):
+            raise ValueError(standard_columns.clash(self.settings, spec) or "two columns have the same name")
+        return pa.schema([by_name[n] for n in standard_columns.in_order(self.settings, layer, by_name)])
 
 
 # Row counts by table version (the metadata file a commit writes). Pages that list objects show their row counts;
@@ -202,15 +173,18 @@ class LocalTableCounts(TableSchemas):
         return self._count(spec, layer, "all", scan)
 
     def count_current(self, spec: ObjectSpec, layer: str = "datalake") -> int:
-        cur, flag = self.settings.scd2("is_current"), self._flag["current"]
+        name, flag = self.settings.scd2("is_current"), self._flag["current"]
 
         def scan(tbl) -> int:
-            if cur not in {f.name for f in tbl.schema().fields}:
+            have = [f.name for f in tbl.schema().fields]
+            earlier = {new: old for old, new in standard_columns.earlier_names(self.settings, have).items()}
+            cur = earlier.get(name, name)  # a page does not evolve the table, so it may still have an earlier name
+            if cur not in have:
                 return tbl.scan(selected_fields=("*",)).to_arrow().num_rows
             values = tbl.scan(selected_fields=(cur,)).to_arrow().column(cur).to_pylist()
             return sum(1 for v in values if v is None or v == flag)
 
-        return self._count(spec, layer, f"current:{cur}={flag}", scan)
+        return self._count(spec, layer, f"current:{name}={flag}", scan)
 
 
 class LocalIcebergEngine(TableSchemas):
@@ -247,21 +221,49 @@ class LocalIcebergEngine(TableSchemas):
             tbl = None
         if tbl is not None:
             # A newer spec version may add columns: evolve the table (new columns are null for old rows).
-            wanted = self.schema(spec, layer)
-            have = {f.name for f in tbl.schema().fields}
+            wanted, before = self.schema(spec, layer), tbl.schema().fields
+            have = {f.name for f in before}
             cur = self.settings.scd2("is_current")
             scd2 = (spec.datalake.history if layer == "datalake" else spec.base.history) == "scd2"
             if scd2 and layer != "staging" and cur not in have and LEGACY_SCD2["is_current"] in have \
                     and cur != LEGACY_SCD2["is_current"]:
                 return self._rename_scd2_columns(spec, layer, tbl)
-            if any(f.name not in have for f in wanted):
-                with tbl.update_schema() as update:
-                    update.union_by_name(wanted)
+            if self._evolve(spec, layer, tbl, wanted):
                 tbl = self.catalog.load_table(ident)
-                if layer == "datalake" and scd2 and cur not in have:
+                if layer == "datalake" and scd2 and cur not in {f.name for f in before} \
+                        and cur not in standard_columns.earlier_names(self.settings, [f.name for f in before]).values():
                     self._datalake_to_scd2(spec, tbl)
             return tbl
         return self._create(spec, layer)
+
+    def _evolve(self, spec: ObjectSpec, layer: str, tbl, wanted: pa.Schema) -> bool:
+        """Bring a table made earlier to today's layout: earlier names of standard columns renamed, new columns added,
+        and every column in its standard place (D182). Only the table's schema changes, never its files."""
+        now = [f.name for f in tbl.schema().fields]
+        old = standard_columns.earlier_names(self.settings, now, [c.name for c in spec.columns])
+        named = [old.get(n, n) for n in now]
+        full = named + [f.name for f in wanted if f.name not in named]
+        order = standard_columns.in_order(self.settings, layer, full)
+        if order == now:
+            return False
+        if old:
+            with tbl.update_schema() as update:
+                for name, new in old.items():
+                    update.rename_column(name, new)
+            tbl.refresh()
+        if full != named:
+            with tbl.update_schema() as update:
+                update.union_by_name(wanted)
+            tbl.refresh()
+        steps = standard_columns.moves(full, order)
+        if steps:
+            with tbl.update_schema() as update:
+                for name, after in steps:
+                    if after is None:
+                        update.move_first(name)
+                    else:
+                        update.move_after(name, after)
+        return True
 
     def _create(self, spec: ObjectSpec, layer: str):
         tbl = self.catalog.create_table(f"{layer}.{spec.table_name}", schema=self.schema(spec, layer),
@@ -315,7 +317,7 @@ class LocalIcebergEngine(TableSchemas):
     def append_datalake(self, spec: ObjectSpec, rows: list[dict[str, Any]]) -> None:
         tbl = self.table(spec, "datalake")
         ts_col = self.settings.col("load_timestamp")
-        enriched = [{**r, "load_date": r[ts_col].date()} for r in rows]
+        enriched = [{**r, "key_hash": key_hash(spec, r), "load_date": r[ts_col].date()} for r in rows]
         tbl.append(self._arrow(spec, "datalake", enriched))
 
     def effective_time(self, spec: ObjectSpec, row: dict[str, Any], now: datetime) -> datetime:
@@ -647,9 +649,10 @@ class LocalIcebergEngine(TableSchemas):
     def load_arrow(self, layer: str, name: str) -> pa.Table | None:
         """The whole table as Arrow, or None when it does not exist yet (never creates it)."""
         try:
-            return self.catalog.load_table(f"{layer}.{name}").scan().to_arrow()
+            data = self.catalog.load_table(f"{layer}.{name}").scan().to_arrow()
         except NoSuchTableError:
             return None
+        return standard_columns.arrange(self.settings, layer, data)
 
     def replace_table(self, layer: str, name: str, data: pa.Table) -> None:
         """Rebuild a model's output in full. A changed schema recreates the table (models are rebuilt, not merged)."""
