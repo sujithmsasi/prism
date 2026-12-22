@@ -1199,16 +1199,6 @@ Design, measurements and the AWS plan in `docs/json-files.md`; it changes the JS
 Why: Spark reads one long JSON list in a single task that needs memory for all of it (out of memory on a 4 GB file with a 4 GB heap), and it flattens a full export again every day although few records change. A streaming reader handles the same file in 89 seconds on one core with 159 MB. Finding the change first makes the load follow the change and not the file: a 1 GB export loaded in 125 seconds on day 1 and in 25 on day 2. With many tables the first load is mostly saves, one per table and part, so the parts are prepared first and each table is saved once. Declaring JSON columns like any other keeps types, tests, sensitivity labels and models working without a second mechanism.
 Revisit if: exports arrive as one record per line with most records changed (then Spark reads them in parallel and the splitter saves little), one core cannot finish an export in its time window, or an exporter changes the order of fields on every run (then hash sorted JSON).
 
-## D180. PRISM writes the AWS files for a JSON object now, and holds the publish back until a LUMEN release can run them
-Details in `docs/json-files.md`; it builds the AWS part of D178.
-- **Stack.** `json_split` uses D97's stack: one Lambda and one Glue job. The Lambda gets 30 minutes and 10 GB of disk. There is no function of its own for the splitter; the same image does every step, and for a first load it calls itself once for each part.
-- **Job config.** The `split` section of D97 stays, without `whole_run_on_glue_above_mb`, because Glue never opens the JSON file. A new `json` section holds the part sizes, where the parts and the index are kept, when the Lambda saves its place, the exit code for "more", and how many parts a first load prepares at the same time. Only JSON jobs carry it, so other job configs keep their shape.
-- **Working files** are kept under `_prism/json/` in the landing bucket, outside the object's landing folder, so the object's file pattern never picks up a part.
-- **Start.** The orchestrator only (D113). A run may end with "more", and after a file event or the workflow's "Start one job" nobody would start it again.
-- **Held back.** The preview shows every file, but publishing is refused while the job's LUMEN is older than the release that runs `json_split` (0.8.0 proposed, `runtime.adapter_since`). Other adapters only warn (D97). A run group with a JSON object is refused too, and so is any publish that would move a JSON job to a release that cannot run it.
-Why: the job config is the contract LUMEN builds against, so having it with tests and a real template lets that work start. A warning alone is too weak here: with an older release every run would fail, and no other adapter can open the file in its place.
-Revisit if: LUMEN needs the splitter in a function of its own (for example more memory than the load), or a first load needs more parts at the same time than an account's Lambda limit allows.
-
 ## D179. Lists in a REST API answer become tables the same way as lists in a JSON file
 Extends D177 with D178's child tables; how to use it is in `docs/rest-api-ingestion.md`.
 - **One choice, one set of tables.** `child_tables` and `pick` now work on `rest_api` specs with the same paths, keys and SCD2 rules. Each list becomes its own table, one column with its JSON text, or nothing. A list of objects is suggested as a table; a list of plain values as text.
@@ -1224,6 +1214,16 @@ Extends D177 with D178's child tables; how to use it is in `docs/rest-api-ingest
 - **The AI is not told of these lists.** Rules draft their tables, and the sensitivity labels read each column (D154).
 Why: the same nested record can come as a file or from an API. One set of rules for both means one thing to learn and one loader to test.
 Revisit if: an API sends full answers so large that comparing every row each time costs more than a change index, or lists have their own endpoint and must be asked for record by record.
+
+## D180. PRISM writes the AWS files for a JSON object now, and holds the publish back until a LUMEN release can run them
+Details in `docs/json-files.md`; it builds the AWS part of D178.
+- **Stack.** `json_split` uses D97's stack: one Lambda and one Glue job. The Lambda gets 30 minutes and 10 GB of disk. There is no function of its own for the splitter; the same image does every step, and for a first load it calls itself once for each part.
+- **Job config.** The `split` section of D97 stays, without `whole_run_on_glue_above_mb`, because Glue never opens the JSON file. A new `json` section holds the part sizes, where the parts and the index are kept, when the Lambda saves its place, the exit code for "more", and how many parts a first load prepares at the same time. Only JSON jobs carry it, so other job configs keep their shape.
+- **Working files** are kept under `_prism/json/` in the landing bucket, outside the object's landing folder, so the object's file pattern never picks up a part.
+- **Start.** The orchestrator only (D113). A run may end with "more", and after a file event or the workflow's "Start one job" nobody would start it again.
+- **Held back.** The preview shows every file, but publishing is refused while the job's LUMEN is older than the release that runs `json_split` (0.8.0 proposed, `runtime.adapter_since`). Other adapters only warn (D97). A run group with a JSON object is refused too, and so is any publish that would move a JSON job to a release that cannot run it.
+Why: the job config is the contract LUMEN builds against, so having it with tests and a real template lets that work start. A warning alone is too weak here: with an older release every run would fail, and no other adapter can open the file in its place.
+Revisit if: LUMEN needs the splitter in a function of its own (for example more memory than the load), or a first load needs more parts at the same time than an account's Lambda limit allows.
 
 ## D181. A model job config carries the landing and history column names, as an object job config does
 - `prism-model/v1` `settings` now holds `landing_columns` and `scd2` (`columns`, `flags`, `open_end`) next to `audit_columns`, in the same shape as `prism-job/v1` and `prism-run-group/v1`. All three come from one function, `job_bundle.column_settings`, which reads `config.yaml`.
