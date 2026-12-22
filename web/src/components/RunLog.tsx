@@ -19,7 +19,7 @@ export function LogLines({ lines, follow = false, working = false }: { lines: Lo
   return (
     <div className="rounded-lg border bg-muted/30 p-3 font-mono text-xs leading-5">
       {spark > 0 && (
-        <label className="mb-2 flex cursor-pointer items-center gap-2 font-sans text-sm text-muted-foreground">
+        <label className="sticky -top-5 z-10 -mx-3 -mt-3 mb-2 flex cursor-pointer items-center gap-2 rounded-t-lg border-b bg-background px-3 py-2 font-sans text-sm text-muted-foreground">
           <Checkbox checked={all} onChange={(e) => setAll(e.target.checked)} />
           Show {spark} Spark {spark === 1 ? "line" : "lines"}
         </label>
