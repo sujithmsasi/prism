@@ -182,7 +182,8 @@ def run_options(settings: Settings, spec: ObjectSpec) -> list[dict[str, Any]]:
                     "Records the API no longer returns are closed in the datalake" if src.deletes == "full_compare"
                     else f"Reads again from {src.initial_from}" if src.initial_from else "Reads every record again"})
         out.append({"value": "pull_range", "label": "Pull a date range again", "range": True,
-                    "hint": "Pick the two dates. The next normal pull is not moved"})
+                    "hint": "Pick the two dates. The next normal pull is not moved" if src.window.to_param else
+                    "The API takes no end date, so it reads from the first date up to now"})
     if rest_source.is_demo(settings, spec):
         out.append({"value": "demo_changes", "label": "Change records in the demo API, then pull",
                     "hint": "Three bookings changed, two added, one deleted, one saved without a change"})

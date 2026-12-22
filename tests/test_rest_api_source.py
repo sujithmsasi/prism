@@ -152,6 +152,7 @@ def test_one_try_it_after_a_curl_command_checks_every_setting(api):
     read = rest_source.from_curl(
         api, D, SYS, f"curl 'mock://demo-api{PATH}?page=1&per_page=50&updated_from=2026-12-01T00:00:00Z' "
                      f"-H 'X-Api-Key: {API_KEY}'")
+    assert read["source"]["recheck"] == {"every": "weekly", "days": 30}  # page numbers can skip a moved record
     r = rest_source.try_it(api, D, SYS, read["source"])
     known = by_id(r)
     assert r["ok"] and [known[k]["status"] for k in rest_source.MUST_CHECK] == ["checked"] * 4

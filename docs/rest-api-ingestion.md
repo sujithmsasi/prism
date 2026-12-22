@@ -1,6 +1,9 @@
-# REST API ingestion: one source type for any JSON API (D176)
+# REST API ingestion: one source type for any JSON API (D176, D177)
 
-Design only; nothing here is built yet. It adds a source type, **REST API**, that reads any HTTP API returning JSON.
+**Built in PRISM (D177):** steps 1 and 2, so the source type, the connection, onboarding, Try it and Run now on a laptop.
+**Still design:** publishing (step 3), and everything that runs in AWS. The section "What is built" says how to try it.
+
+It adds a source type, **REST API**, that reads any HTTP API returning JSON.
 How to sign in, page and filter by date are settings on the spec, so a new API needs no new code. The first object is
 a booking times API. Its documents may not be available, so the design also covers starting from one sample response.
 
@@ -21,6 +24,38 @@ starts the job; IRIS gates every deployment.**
    date range, or a full pull.
 5. **No documents needed to start.** Paste a curl command or a sample response. PRISM works out what it can, tries it
    against the API, and lists what is still not known. Nothing is guessed silently.
+
+## What is built (D177)
+
+**Where to find it.** Add source data shows **REST API** as its own tile, beside Salesforce. A source system with this
+method has a "REST API connection" tab.
+
+**Try it without a real API.**
+
+1. Add source data, pick REST API, and name a new source system, such as `bookings`.
+2. Click "Use the demo API". It answers with synthetic booking times and needs no network.
+3. Click "Use a demo command", read it, then click "Try it". Sign-in, paging, key and date filter show "Checked".
+4. For deletes, pick "A field marks it", with the path `$.status` and the value `deleted`.
+5. Draft it, approve it, publish it, and click Run now. Then pick "Change records in the demo API, then pull".
+
+**What the build settled, beyond the design below:**
+
+- **Fixed headers.** `request.headers` holds fixed headers that are not secret. A header whose name looks like a key or
+  token is refused, because it belongs in the connection.
+- **Checking a new date filter.** `window.date_column` names the date that a `date_range` filter works on. Try it reads
+  it to see if the filter did its job.
+- **Deletes.** `full_compare` closes missing keys only on a run that reads everything.
+- **New fields.** A new field shows on the object page once and never stops a load. After you add it as a column, older
+  records stay blank until you run "Pull everything again".
+- **Short pulls.** If the API says it has more records than came back, PRISM tries once more. If it is still short,
+  nothing is loaded.
+- **Date range again.** Run now can read one range of dates again. This does not move the saved place.
+- **Lists.** The AI never sees the text inside a list. A list column takes the strictest label found inside it.
+- **Checks stay with the sample.** Try it results are kept beside the sample with a fingerprint of the settings. A
+  setting changed later needs a new check, or a tick from a person before Approve.
+- **Run groups** do not take REST API objects yet, and there is one connection for each source system.
+
+The code is in `prism/connectors/rest_api/`, `prism/core/rest_pull.py`, `rest_curl.py` and `rest_source.py`.
 
 ## Where the pull runs in AWS
 
@@ -97,8 +132,8 @@ there is no new dependency.
 ### Sign-in
 
 The spec never holds a secret or a host. The method names a secret (`connection_ref`, such as
-`PRISM_RESERVATIONS_URL`), as for databases and Salesforce. Named connections (D124) work here too, for an API that has
-a second account. The secret is one JSON document:
+`PRISM_RESERVATIONS_URL`), as for databases and Salesforce. Named connections (D124), for an API that has a second
+account, come later. The secret is one JSON document:
 
 ```json
 {"base_url": "https://api.example.com",
@@ -335,9 +370,10 @@ the manifest exists.
 
 ## Steps
 
-1. **Read an API locally**: spec fields, connector, stand-in API, JSON reader, Run now. Demo: synthetic booking times,
+1. **Read an API locally** (built, D177): spec fields, connector, stand-in API, JSON reader, Run now. Demo: synthetic booking times,
    two runs, one changed booking with two versions.
-2. **Onboard without documents**: curl and sample paste, field profile, Try it checks, AI draft, and an eval case (D166).
+2. **Onboard without documents** (built, D177): curl and sample paste, field profile, Try it checks, and an AI draft. An eval case
+   (D166) is still to come.
 3. **Publish**: the `rest_pull` template, job config, network parameters and pull request checks.
 4. **LUMEN release**, then a first run in the lowest AWS environment against the real API.
 5. **Later, when needed**: child tables from lists (D103), OpenAPI files, client certificates, SigV4, `pull_engine: glue`.

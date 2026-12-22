@@ -245,6 +245,9 @@ def from_curl(settings: Settings, domain: str, system: str, text: str) -> dict[s
         notes.append(f"PRISM kept the sign-in saved for {system} and did not use the one in the command.")
     source = {"request": found.request, "paging": found.paging, "window": found.window,
               "extract": "incremental" if found.window else "full"}
+    if (found.window or {}).get("kind") == "changed_since" and (found.paging or {}).get("style") in (
+            "page_number", "offset"):
+        source["recheck"] = {"every": "weekly", "days": 30}  # page numbers can skip a record that moved
     return {"clean": found.clean, "notes": notes, "connection_saved": saved, "source": source,
             "connection": connection_view(settings, domain, system)}
 
@@ -865,9 +868,6 @@ def draft_object(settings: Settings, domain: str, system: str, obj: str, source:
     if src.get("extract") != "incremental":
         src.pop("window", None)
         src.pop("recheck", None)
-    elif (src.get("window") or {}).get("kind", "changed_since") == "changed_since" and \
-            (src.get("paging") or {}).get("style") in ("page_number", "offset"):
-        src.setdefault("recheck", {"every": "weekly", "days": 30})  # page numbers can skip a row that moved
     data.update(description=f"Read from the REST API at {src.get('request', {}).get('path')}.", source=src,
                 load_mode="incremental_file", schema_change="allow_new_columns")
     try:

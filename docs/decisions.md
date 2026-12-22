@@ -1158,7 +1158,7 @@ Why: the baseline live run (claude-opus-5-5, 0.96) still showed a payout file's 
 Revisit if: the organisation's scheme lists bank account columns another way, a real file needs a timestamp in its key, or the extra `get_object` call shows up in AI use costs.
 
 ## D176. One REST API source type reads any JSON API: a Lambda pulls the pages, D97's split loads them, and sign-in, paging and date filter are settings on the spec
-Design in `docs/rest-api-ingestion.md`; nothing is built yet.
+Design in `docs/rest-api-ingestion.md`; steps 1 and 2 are built in D177.
 - **Source type `rest_api`**, one more ingestion method of a source system (D104). The spec holds the request path, where the records are, the paging style (none, page number, offset, cursor, next link, `Link` header), the date filter and how deletes show. Columns name a JSON path. The host and the sign-in (none, API key, bearer token, basic, OAuth client credentials) sit in the connection secret, never in the spec (D99, D111).
 - **Lambda by default.** A new adapter, `rest_pull`, has one step, `run`: it opens a window on the control table, saves each response unchanged in landing, saves its place after each page, writes a manifest, then loads through D97's split. After 25 of the Lambda's 30 minutes it answers "more", and the next call carries on from the same page. Glue does the datalake load when the batch is heavy, as today. Pulling on Glue (`pull_engine: glue`) is built only when an API needs one request or cursor for longer than that. Glue Python shell is not used.
 - **Window rules** are D107's and D120's: 10 minutes of overlap, one window at a time, and the watermark moves only after the load. `date_range` reads a moving range of business dates again on each run, for an API that cannot filter on the last changed time. A pull that repeats a page, passes the page limit or reads fewer records than the API's total loads nothing.
@@ -1169,6 +1169,20 @@ Design in `docs/rest-api-ingestion.md`; nothing is built yet.
 - **LUMEN**: `runner:rest_pull` and `source_type:rest_api`, proposed for 0.7.0, or earlier beside `salesforce_rest`, because it needs only the split.
 Why: internal and vendor APIs differ in a few known ways (sign-in, paging, date filter), so settings cover them without code for each API. Calling an API is mostly waiting, which costs little on a Lambda and wastes Spark workers. Saving the place after each page removes the time limit as a reason to choose Glue. Raw pages in landing let a load be repeated without calling the API again. Glue Python shell stops at Python 3.9, below what PRISM and LUMEN need. An internal API often has no documents, so the draft has to come from a real call or sample and be checked against the API.
 Revisit if: Glue's REST connector gains the missing parts (custom certificates on private APIs, POST body filters) and keeping our own connector costs more than it saves, an API's cursors expire between calls, an API returns something other than JSON, or many objects share one account's call limit (then the limit needs a shared counter).
+
+## D177. REST API is its own source type in the app: a connection, onboarding from a curl command or a sample, small real checks, and Run now on a laptop
+Builds steps 1 and 2 of D176; publishing and AWS stay design only.
+- **Its own tile and its own method.** `rest_api` sits beside Salesforce in Add source data, on New domain and in the source system's methods. Salesforce's REST API stays an extract choice of Salesforce, because its objects, sign-in and change times come from the org.
+- **Shared parts.** The HTTP call and the watermark file moved out of the Salesforce connector into `connectors/http.py` and `core/watermarks.py`. `core/json_path.py` reads the small path language and is shared with JSON files. Standard library only.
+- **A stand-in API**, `mock://demo-api`, covers every sign-in and paging style, retries, a changed record, a marked delete and a new field, so nobody needs a real API to try the source type or to test it.
+- **Fixed headers** are allowed in the spec, but a name that looks like a key, token or password is refused. A secret goes only to the connection.
+- **One Try it is enough.** The first answer fills in what it shows (records path, paging, total, change time), and the same click checks those settings. A setting with no evidence comes back as a question.
+- **A fingerprint decides if a check still holds.** Checks are kept beside the sample, and a changed setting loses its check. What is not checked goes on the tick list before Approve, for rule-based and AI drafts alike.
+- **Recheck is a visible setting.** The draft and the form turn on a weekly read of the last 30 days for page number and offset paging. Core never adds it silently.
+- **A new field is a note, not a stop.** It is recorded once as a schema event marked as loaded. Older records stay blank in a column added later until everything is pulled again.
+- **Not in this build**: named connections, parallel requests, REST API objects in run groups, and an adapter to publish with. Publish names the release that will carry `rest_pull` (0.7.0).
+Why: people looked for a general API under Salesforce, where it does not belong, so it needs its own place in the app. Most wrong settings of an unknown API fail quietly: an ignored date filter returns everything, and a wrong page setting returns page one again. Only a call shows this, so the checks run before Approve and go stale when a setting changes. A stand-in API makes this testable without a network or an account.
+Revisit if: a real API needs a setting that has no field, a second account is needed on one system, or people tick unchecked settings as a habit.
 
 ## Open
 - Where Spark runs: locally in-process (D64); Glue or EMR Serverless for AWS (D47). CLAUDE.md's engine line still names SDP; D63 and D64 chose our own runner on MERGE

@@ -339,14 +339,14 @@ Steps: 1 spec fields, describe-driven onboarding (done: D110), synthetic files a
 
 ## REST API ingestion (D176)
 
-Design only. Full design in `docs/rest-api-ingestion.md`.
+Steps 1 and 2 are built (D177); publishing and AWS are design only. Full design in `docs/rest-api-ingestion.md`.
 
 - **One source type for any JSON API**: sign-in, paging and date filter are settings on the spec, and the host and secret stay in the connection.
 - **Runtime**: a Lambda pulls page by page into landing and can continue over several calls; D97's split loads, on Glue when the batch is heavy. Control-M starts it.
 - **Onboarding without documents**: paste a curl command or a sample response, get a draft, and check it with small real calls.
 - **Locally**: Run now against a stand-in API or a real one.
 
-Steps: 1 spec fields, connector, stand-in API and local run; 2 onboarding from curl or a sample; 3 publish; 4 the LUMEN release and a first AWS run; 5 child tables, OpenAPI files and other sign-ins when needed. Steps 1 and 2 need nothing from AWS or LUMEN.
+Steps: 1 spec fields, connector, stand-in API and local run (done: D177); 2 onboarding from curl or a sample (done: D177); 3 publish; 4 the LUMEN release and a first AWS run; 5 child tables, OpenAPI files and other sign-ins when needed. Steps 1 and 2 need nothing from AWS or LUMEN.
 
 ## Moving to another organisation's repo
 1. Run `make scrub` and fix everything it reports.
@@ -374,4 +374,4 @@ Steps: 1 spec fields, connector, stand-in API and local run; 2 onboarding from c
 | Complex master workflows | Multi-step models with write-audit-publish, workflows rendered for Control-M, launcher moved into LUMEN as `lumen-launch` (D94, D95, `docs/master-workflows.md`) |
 | Engine choice and Athena steps | Engine per object or run group as a runtime setting, one engine per run group, `compute: athena` steps with run-named scratch tables, declared JSON flatten (D103, `docs/engine-choice-and-athena-steps.md`) |
 | Salesforce ingestion | Bulk API windows in three steps with per-object deletes, Pub/Sub CDC on a Fargate subscriber with optional nightly reconcile, Control-M by default and Step Functions optional (D107, `docs/salesforce-ingestion.md`); objects imported from a live connection (D110); Sign in with Salesforce and encrypted secrets (D111); AppFlow flows generated and loaded (D112, `docs/salesforce-appflow.md`); Bulk API and REST API records pulled on Run now (D120); Pub/Sub listened to for a short window (D121) |
-| REST API ingestion | One `rest_api` source type; Lambda pulls and D97's split loads; settings for sign-in, paging and date filter; onboarding from a curl command or sample (D176, `docs/rest-api-ingestion.md`) |
+| REST API ingestion | One `rest_api` source type; Lambda pulls and D97's split loads; settings for sign-in, paging and date filter; onboarding from a curl command or sample (D176, `docs/rest-api-ingestion.md`); connection, onboarding and Run now are built (D177) |

@@ -46,7 +46,10 @@ const readsOf = (s: RestSource): Reads => (s.extract === "incremental" ? (s.wind
 export function readsPatch(source: RestSource, reads: Reads): RestSource {
   if (reads === "full") return { extract: "full", window: null, recheck: null, initial_from: null };
   const window: RestWindowSettings = { format: "iso_utc", from_param: "", ...source.window, kind: reads };
-  if (reads === "changed_since") return { extract: "incremental", window: { ...window, date_column: null } };
+  if (reads === "changed_since") {
+    const moves = ["page_number", "offset"].includes(source.paging?.style ?? "none"); // a record can move past us
+    return { extract: "incremental", window: { ...window, date_column: null }, recheck: moves ? { every: "weekly", days: 30 } : null };
+  }
   return { extract: "incremental", window: { days_back: 7, days_ahead: 0, ...window }, recheck: null };
 }
 
@@ -86,7 +89,7 @@ export function RestSourceFields({
 
   return (
     <div className="space-y-5">
-      <Group title="The call" note="PRISM only reads. The API address and the sign-in are on the source system.">
+      <Group title="The call" note="PRISM only reads. It never sends a change.">
         <Field label="Method" errors={at("request", "method")}>
           <NativeSelect value={request.method ?? "GET"} onChange={(e) => setRequest({ method: e.target.value as "GET" | "POST" })}>
             <option value="GET">GET</option>
@@ -257,7 +260,7 @@ function Group({ title, note, children }: { title: string; note?: string; childr
     <fieldset className="min-w-0">
       <legend className="text-sm font-semibold">{title}</legend>
       {note && <p className="text-xs text-muted-foreground">{note}</p>}
-      <div className="mt-2 grid gap-4 md:grid-cols-3">{children}</div>
+      <div className="mt-2 grid gap-4 md:grid-cols-[repeat(auto-fill,minmax(15rem,1fr))]">{children}</div>
     </fieldset>
   );
 }

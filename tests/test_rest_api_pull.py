@@ -269,3 +269,27 @@ def test_only_the_rest_pull_runner_can_read_an_api_and_it_cannot_be_published_ye
     spec = onboard(api)
     assert job_bundle.route(api, spec)[0] == "rest_pull"
     assert "its own job" in run_groups.ineligible_reason({"connector": "rest_api"}, {"class": "small"})
+
+
+# Spark ------------------------------------------------------------------------------------------------------
+
+@pytest.mark.spark
+def test_spark_loads_the_same_rows_as_the_local_engine(api):
+    from prism.core.config import load_settings
+    from prism.engine.spark_iceberg import get_session, spark_status
+
+    status = spark_status()
+    if not status["available"]:
+        pytest.skip(f"Spark engine not available: {status['reason']}")
+    try:
+        get_session(load_settings())
+    except Exception as exc:  # noqa: BLE001 - no Iceberg runtime jar reachable, for example
+        pytest.skip(f"Spark session could not start: {exc}")
+    spec = onboard(api, initial_from=None)
+    for sample in ("pull", "demo_changes"):
+        out = run(api, spec, sample, engine="spark")
+        assert out[-1]["status"] == "succeeded", out[-1]
+    found = catalog.make_engine(api, "spark").read_table(spec, "datalake")
+    current = [r for r in found if r[api.scd2("is_current")] == api.scd2_flags["current"]]
+    live = {r["id"] for r in demo_api().records if r["status"] != "deleted"}
+    assert {r["id"] for r in current} == live and len(current) == len(live)
