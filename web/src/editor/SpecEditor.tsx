@@ -303,7 +303,7 @@ export function SpecEditor({ domain, object, event }: Props) {
           }
         >
           {fromEvent
-            ? `The schema change is accepted. Run ${fromEvent.file} again (Sample 3) and it loads with the new column.`
+            ? `The schema change is accepted. Run ${fromEvent.file} again${isJson ? "" : " (Sample 3)"} and it loads with the new column${fromEvent.added.length > 1 ? "s" : ""}.`
             : isNewObject
               ? "The object is in the catalog. Run the uploaded sample to load it from landing to base."
               : "The next run uses this version."}
@@ -574,12 +574,18 @@ export function SpecEditor({ domain, object, event }: Props) {
               <Field label="Group" errors={errorsAt(errors, ["group"])}>
                 <Input className="font-mono text-xs" placeholder="optional, e.g. a schema" value={draft.group ?? ""} onChange={(e) => set({ ...draft, group: e.target.value || null })} />
               </Field>
-              <Field label="Schema change policy" errors={errorsAt(errors, ["schema_change"])}>
-                <NativeSelect value={draft.schema_change} onChange={(e) => set({ ...draft, schema_change: e.target.value })}>
-                  <option value="stop_and_flag">Stop and flag</option>
-                  <option value="allow_new_columns">Allow new columns</option>
-                </NativeSelect>
-              </Field>
+              {isJson ? (
+                <Field label="New attributes" errors={[]}>
+                  <span className="text-sm">The file still loads. PRISM shows the new attributes for review.</span>
+                </Field>
+              ) : (
+                <Field label="Schema change policy" errors={errorsAt(errors, ["schema_change"])}>
+                  <NativeSelect value={draft.schema_change} onChange={(e) => set({ ...draft, schema_change: e.target.value })}>
+                    <option value="stop_and_flag">Stop and flag</option>
+                    <option value="allow_new_columns">Allow new columns</option>
+                  </NativeSelect>
+                </Field>
+              )}
             </div>
           </Section>
 

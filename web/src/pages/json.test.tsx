@@ -5,7 +5,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { api, JSON_SAMPLE_BYTES, type ObjectSpec, type Run } from "../api";
 import { ChildTablesCard, JsonSourceFields } from "../editor/ChildTables";
 import { JsonOnboarding } from "./JsonOnboarding";
-import { RunResults } from "./ObjectPage";
+import { quotedNames, RunResults } from "./ObjectPage";
 
 afterEach(() => {
   cleanup();
@@ -110,5 +110,11 @@ describe("Run of a JSON file", () => {
     expect(screen.getByText(/15 new or changed records went into 1 part\. 281 were unchanged\./)).toBeTruthy();
     const rows = within(screen.getByLabelText("Changes by table")).getAllByRole("row");
     expect(rows[2].textContent).toBe("customer_phone70203");
+    expect(screen.getByText(/in under a second\./)).toBeTruthy();
+  });
+
+  it("names only the first few of many new attributes", () => {
+    expect(quotedNames(["a", "b"])).toBe('"a", "b"');
+    expect(quotedNames(Array.from({ length: 52 }, (_, i) => `c${i}`), 2)).toBe('"c0", "c1" and 50 more');
   });
 });

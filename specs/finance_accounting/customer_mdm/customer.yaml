@@ -8,14 +8,15 @@ source:
   connector: file_json
   location: landing/finance_accounting/customer_mdm/customer/
   file_pattern: "customers_*"
+  records_path: "$"
   values:
     winner_flag: ov
     value_field: value
   keep:
-    path: $.type
+    path: "$.type"
     equals: entityTypes/Individual
   deleted_when:
-    path: $.status
+    path: "$.status"
     equals: deleted
   updated_column: source_updated_at
   description: "Every attribute is a list of values, and the winning value has ov = true. Company records are in the same file and are left out."
@@ -25,49 +26,51 @@ tags:
 freshness_tier: end_of_day
 load_mode: incremental_file
 columns:
-- {name: customer_uri, source: $.uri, type: string, required: true}
-- {name: record_status, source: $.status, type: string}
-- {name: first_name, source: $.attributes.FirstName, type: string}
-- {name: last_name, source: $.attributes.LastName, type: string}
-- {name: birth_date, source: $.attributes.BirthDate, type: date}
-- {name: segment, source: $.attributes.Segment, type: string}
-- {name: email, source: $.attributes.Email, type: string, description: "The winning email"}
-- {name: email_count, source: $.attributes.Email, type: int, description: "How many emails the record has", pick: count}
-- {name: source_created_at, source: $.createdTime, type: timestamp}
-- {name: source_updated_at, source: $.updatedTime, type: timestamp}
+- {name: customer_uri, source: "$.uri", type: string, required: true}
+- {name: record_status, source: "$.status", type: string}
+- {name: first_name, source: "$.attributes.FirstName", type: string}
+- {name: last_name, source: "$.attributes.LastName", type: string}
+- {name: birth_date, source: "$.attributes.BirthDate", type: date}
+- {name: segment, source: "$.attributes.Segment", type: string}
+- {name: email, source: "$.attributes.Email", type: string, description: "The winning email"}
+- {name: email_count, source: "$.attributes.Email", type: int, description: "How many emails the record has", pick: count}
+- {name: source_created_at, source: "$.createdTime", type: timestamp}
+- {name: source_updated_at, source: "$.updatedTime", type: timestamp}
 key: [customer_uri]
 child_tables:
 - name: address
-  path: $.attributes.Address
+  path: "$.attributes.Address"
   description: "One row for each address of a customer"
   columns:
-  - {name: address_uri, source: $.uri, type: string, required: true}
-  - {name: is_winner, source: $.ov, type: boolean}
-  - {name: address_line_1, source: $.value.AddressLine1, type: string}
-  - {name: city, source: $.value.City, type: string}
-  - {name: postal_code, source: $.value.PostalCode, type: string}
-  - {name: country_code, source: $.value.Country, type: string}
+  - {name: address_uri, source: "$.uri", type: string, required: true}
+  - {name: is_winner, source: "$.ov", type: boolean}
+  - {name: address_line_1, source: "$.value.AddressLine1", type: string}
+  - {name: city, source: "$.value.City", type: string}
+  - {name: postal_code, source: "$.value.PostalCode", type: string}
+  - {name: country_code, source: "$.value.Country", type: string}
   key: [address_uri]
 - name: phone
-  path: $.attributes.Phone
+  path: "$.attributes.Phone"
   description: "One row for each phone number of a customer"
   columns:
-  - {name: phone_uri, source: $.uri, type: string, required: true}
-  - {name: phone_number, source: $.value.Number, type: string}
-  - {name: phone_type, source: $.value.Type, type: string}
+  - {name: phone_uri, source: "$.uri", type: string, required: true}
+  - {name: phone_number, source: "$.value.Number", type: string}
+  - {name: phone_type, source: "$.value.Type", type: string}
   key: [phone_uri]
 - name: source_record
-  path: $.crosswalks
+  path: "$.crosswalks"
   description: "One row for each source system record that was merged into the customer"
   columns:
-  - {name: source_record_uri, source: $.uri, type: string, required: true}
-  - {name: source_system_type, source: $.type, type: string}
-  - {name: source_record_id, source: $.value, type: string}
+  - {name: source_record_uri, source: "$.uri", type: string, required: true}
+  - {name: source_system_type, source: "$.type", type: string}
+  - {name: source_record_id, source: "$.value", type: string}
   key: [source_record_uri]
 datalake:
   history: scd2
 base:
   enabled: false
+  history: scd1
+  dedupe: exact_duplicates
 schema_change: stop_and_flag
 tests:
   generated: [key_unique, key_not_null, required_not_null, types_parse]

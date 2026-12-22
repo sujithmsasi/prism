@@ -59,7 +59,7 @@ class _Maker:
             "LastName": self.values("LastName", last, *([last[:4]] if r.random() < 0.3 else [])),
             "BirthDate": self.values("BirthDate", f"{r.randint(1950, 2004)}-{r.randint(1, 12):02d}-{r.randint(1, 28):02d}"),
             "Segment": self.values("Segment", r.choice(["Retail", "Premium", "Business"])),
-            "Email": self.values("Email", f"{first}.{last}.{ID}@example.com".lower()),
+            "Email": self.values("Email", f"{first}.{last}".lower() + f".{ID}@example.com"),
             "Phone": self.values("Phone", *(self._phone() for _ in range(r.randint(1, 2)))),
             "Address": self.values("Address", *(self._address() for _ in range(r.randint(1, 3)))),
         }

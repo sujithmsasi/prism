@@ -139,10 +139,10 @@ export function ChildTablesCard({ draft, errors, onChange }: { draft: ObjectSpec
                 <JsonField label="Table name" errors={[]}>
                   <div className="flex items-center gap-1">
                     <span className="font-mono text-xs text-muted-foreground">{draft.object}_</span>
-                    <Input aria-label={`Table ${i + 1} name`} className={`w-44 ${mono}`} value={t.name} onChange={(e) => update(i, { name: e.target.value })} />
+                    <Input aria-label={`Table ${i + 1} name`} className={`w-32 ${mono}`} value={t.name} onChange={(e) => update(i, { name: e.target.value })} />
                   </div>
                 </JsonField>
-                <JsonField label="Path of the list" errors={[]} className="min-w-64 flex-1">
+                <JsonField label="Path of the list" errors={[]} className="min-w-40 flex-1">
                   <Input aria-label={`Table ${i + 1} path`} className={mono} value={t.path} onChange={(e) => update(i, { path: e.target.value })} />
                 </JsonField>
                 <Button variant="ghost" size="sm" aria-label={`Remove table ${t.name}`} onClick={() => setTables(tables.filter((_, j) => j !== i))}>
@@ -157,10 +157,10 @@ export function ChildTablesCard({ draft, errors, onChange }: { draft: ObjectSpec
                   <thead>
                     <tr className="border-b text-left text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
                       <th className="px-3 py-2">Name</th>
+                      <th className="px-2 py-2 text-center">Key</th>
                       <th className="px-3 py-2">Path in the item</th>
                       <th className="px-3 py-2">Take</th>
                       <th className="px-3 py-2">Type</th>
-                      <th className="px-2 py-2 text-center">Key</th>
                       <th className="px-3 py-2">Description</th>
                       <th className="px-2 py-2" />
                     </tr>
@@ -170,6 +170,14 @@ export function ChildTablesCard({ draft, errors, onChange }: { draft: ObjectSpec
                       <tr key={j} className="border-b last:border-0">
                         <td className="px-3 py-1.5">
                           <Input aria-label={`${t.name} column ${j + 1} name`} className={`min-w-40 ${mono}`} value={c.name} onChange={(e) => updateColumn(i, j, { name: e.target.value })} />
+                        </td>
+                        <td className="px-2 py-1.5 text-center align-middle">
+                          <Checkbox
+                            aria-label={`${t.name} column ${j + 1} in key`}
+                            checked={t.key.includes(c.name)}
+                            onChange={() => update(i, { key: t.key.includes(c.name) ? t.key.filter((k) => k !== c.name) : [...t.key, c.name],
+                              columns: t.columns.map((x, k) => (k === j && !t.key.includes(c.name) ? { ...x, required: true } : x)) })}
+                          />
                         </td>
                         <td className="px-3 py-1.5">
                           <Input aria-label={`${t.name} column ${j + 1} path`} className={`min-w-48 ${mono}`} value={c.source} onChange={(e) => updateColumn(i, j, { source: e.target.value })} />
@@ -181,14 +189,6 @@ export function ChildTablesCard({ draft, errors, onChange }: { draft: ObjectSpec
                         </td>
                         <td className="px-3 py-1.5">
                           <Input aria-label={`${t.name} column ${j + 1} type`} className={`min-w-28 ${mono}`} list="child-types" value={c.type} onChange={(e) => updateColumn(i, j, { type: e.target.value })} />
-                        </td>
-                        <td className="px-2 py-1.5 text-center align-middle">
-                          <Checkbox
-                            aria-label={`${t.name} column ${j + 1} in key`}
-                            checked={t.key.includes(c.name)}
-                            onChange={() => update(i, { key: t.key.includes(c.name) ? t.key.filter((k) => k !== c.name) : [...t.key, c.name],
-                              columns: t.columns.map((x, k) => (k === j && !t.key.includes(c.name) ? { ...x, required: true } : x)) })}
-                          />
                         </td>
                         <td className="px-3 py-1.5">
                           <Input aria-label={`${t.name} column ${j + 1} description`} className="min-w-40" value={c.description ?? ""} onChange={(e) => updateColumn(i, j, { description: blankToNull(e.target.value) })} />

@@ -47,12 +47,15 @@ def test_records_inside_one_big_object_are_found(tmp_path):
 def test_a_person_can_say_where_the_records_are(tmp_path):
     data = {"sites": [{"code": "S1"}], "orders": orders()}
     assert profile(tmp_path, data)["places"] == ["$.sites", "$.orders"]
-    assert profile(tmp_path, data, records_path="$.orders")["rows"] == 30
+    chosen = profile(tmp_path, data, records_path="$.orders")
+    assert chosen["rows"] == 30 and chosen["places"] == ["$.sites", "$.orders"]  # the other place can still be picked
 
 
 def test_the_winner_flag_kinds_and_tables_of_a_customer_export(tmp_path):
     path = write_mdm(tmp_path / "customers_1.jsonl", 200, day=2)
     p = json_onboard.profile(path)
+    assert (p["records_path"], p["places"]) == ("$", [])  # a list inside a record is not a place for records
+    assert next(c for c in p["columns"] if c["header"] == "$.attributes.Email")["examples"][0].endswith(".c00000001@example.com")
     assert p["values"] == {"winner_flag": "ov", "value_field": "value"}
     assert p["keep"] == {"path": "$.type", "equals": "entityTypes/Individual"}
     assert {t["name"]: t["key"] for t in p["child_tables"]} == {

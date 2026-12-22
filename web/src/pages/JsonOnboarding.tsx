@@ -222,7 +222,7 @@ export function JsonOnboarding({ domain, system: initialSystem = null }: { domai
                   disabled={busy !== null || profile.places.length < 2}
                   onChange={(e) => read({ records_path: e.target.value })}
                 >
-                  {(profile.places.length ? profile.places : [profile.records_path]).map((p) => (
+                  {[...new Set([profile.records_path, ...profile.places])].sort().map((p) => (
                     <option key={p} value={p}>{p === "$" ? "The file itself" : p}</option>
                   ))}
                 </NativeSelect>

@@ -477,10 +477,17 @@ function Count({ children, tone }: { children: React.ReactNode; tone?: "good" | 
   return <span className={cn("rounded-full px-1.5 py-px text-[11px] font-semibold tabular-nums", cls)}>{children}</span>;
 }
 
+/** The first few names in quotes; a wide JSON file can bring dozens of new ones. */
+export function quotedNames(names: string[], most = 6): string {
+  const shown = names.length > most + 1 ? names.slice(0, most) : names;
+  const more = names.length - shown.length;
+  return shown.map((n) => `"${n}"`).join(", ") + (more ? ` and ${more} more` : "");
+}
+
 function describeEvent(e: SchemaEvent): string {
   const parts = [];
-  if (e.added.length) parts.push(`new column${e.added.length > 1 ? "s" : ""} ${e.added.map((a) => `"${a}"`).join(", ")}`);
-  if (e.missing.length) parts.push(`missing ${e.missing.map((a) => `"${a}"`).join(", ")}`);
+  if (e.added.length) parts.push(`new column${e.added.length > 1 ? "s" : ""} ${quotedNames(e.added)}`);
+  if (e.missing.length) parts.push(`missing ${quotedNames(e.missing)}`);
   return `${e.file} has ${parts.join(" and ")}.`;
 }
 
@@ -535,7 +542,7 @@ export function JsonRunDetails({ run }: { run: JsonRun }) {
   return (
     <div className="mt-1 w-full space-y-2 text-sm">
       <p className="text-muted-foreground">
-        Read {n(run.records)} records ({n(run.megabytes)} MB) in {run.split_seconds} seconds. {n(run.changed)} new or changed records went into{" "}
+        Read {n(run.records)} records ({n(run.megabytes)} MB) in {run.split_seconds < 1 ? "under a second" : run.split_seconds < 2 ? "1 second" : `${n(Math.floor(run.split_seconds))} seconds`}. {n(run.changed)} new or changed records went into{" "}
         {n(run.parts)} {run.parts === 1 ? "part" : "parts"}. {n(run.unchanged)} were unchanged.
         {run.left_out > 0 && ` ${n(run.left_out)} are of a kind the spec leaves out.`}
       </p>
@@ -1088,7 +1095,9 @@ export function KeyAndBaseBadges({ spec }: { spec: ObjectSpec }) {
       ) : (
         <Badge tone="outline">No 1:1 base table</Badge>
       )}
-      <Badge tone="outline">Schema change {humanize(spec.schema_change)}</Badge>
+      <Badge tone="outline">
+        {spec.source.connector === "file_json" ? "New attributes are flagged" : `Schema change ${humanize(spec.schema_change)}`}
+      </Badge>
     </div>
   );
 }

@@ -269,19 +269,20 @@ def profile(path: str | Path, *, records_path: str | None = None, kind: str | No
     from prism.core.onboard import snake_case
 
     path = Path(path)
-    places: list[str] = []
+    places = lists_of_records(path)
     try:
-        records, layout, cut = _records(path, records_path or "$", limit) if records_path else ([], "", False)
-        if not records:
-            places = lists_of_records(path)
-            try:
-                records, layout, cut = _records(path, "$", limit)
-            except JsonFileError:
-                if not places:
-                    raise
-            if places and len(records) <= 1:  # one big object: its list holds the records
-                records_path = places[0]
-                records, layout, cut = _records(path, records_path, limit)
+        try:
+            records, layout, cut = _records(path, "$", limit)
+        except JsonFileError:
+            if not places:
+                raise
+            records, layout, cut = [], "", False
+        if len(records) > 1:  # the file itself is the list, so a list inside a record is not a place for records
+            places = []
+        if records_path in (None, "") and places:  # one big object: its first list of objects holds the records
+            records_path = places[0]
+        if records_path and records_path != "$":
+            records, layout, cut = _records(path, records_path, limit)
     except JsonFileError as exc:
         raise JsonSampleError(str(exc)) from exc
     if not records:
@@ -318,7 +319,7 @@ def profile(path: str | Path, *, records_path: str | None = None, kind: str | No
                  and len(parse_path(c["header"])) == 1 for e in _texts(found[c["header"]]) if e.lower() in GONE), None)
     return {
         "format": "json", "rows": len(records), "layout": layout, "cut_off": cut, "records_path": where,
-        "places": places or ([where] if where != "$" else []),
+        "places": places,
         "values": {"winner_flag": values.winner_flag, "value_field": values.value_field} if values else None,
         "kinds": kinds, "keep": keep, "deleted_when": gone, "updated_column": updated,
         "columns": columns[:MAX_COLUMNS], "more_columns": max(0, len(columns) - MAX_COLUMNS),
