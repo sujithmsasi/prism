@@ -275,3 +275,13 @@ def test_split_a_file_from_the_command_line_without_a_spec(tmp_path, capsys):
     assert counts[0][2] == "0" and int(counts[1][2]) > int(counts[1][1]) > 0
     (tmp_path / "bad.json").write_text("nope")
     assert main(["json-split", str(tmp_path / "bad.json"), "--out", str(tmp_path / "p")]) == 1
+
+
+def test_a_group_in_one_item_and_a_list_in_another_stay_a_list(tmp_path):
+    file = tmp_path / "mixed.json"
+    file.write_text(json.dumps([
+        {"no": "1", "nm": [{"value": "a", "ov": True}],
+         "addr": [{"id": 1, "a": {"geo": [{"value": {"lat": 1}, "ov": True}]}}, {"id": 2, "a": [{"x": 1}]}]},
+        {"no": "2", "addr": []}]))
+    found = json_onboard.profile(file)
+    assert [t["path"] for t in found["child_tables"]][0] == "$.addr"

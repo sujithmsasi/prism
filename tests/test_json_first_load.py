@@ -2,14 +2,24 @@
 
 from __future__ import annotations
 
+import copy
+import dataclasses
+import json
+import subprocess
+import sys
+import time
 from datetime import date
+from pathlib import Path
 
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
 from prism.core import json_first_load, json_source
-from tests.test_json_source import _small_parts, current, engine, lines, load, order, order_spec  # noqa: F401 (fixtures)
+from prism.engine.local_iceberg import LocalIcebergEngine
+from tests.conftest import REPO
+from tests.test_json_source import (ORDER, _small_parts, current, engine, lines, load, order,  # noqa: F401 (fixtures)
+                                    order_spec)
 
 ORDERS = [order(str(i), i, i + 1) for i in range(1, 8)]
 
@@ -100,10 +110,10 @@ def test_after_a_stop_while_saving_no_row_is_there_twice(settings, engine, load,
     spec, use = order_spec(), _small_parts(settings, workers=1)
     save = json_first_load.add_files
 
-    def dies(eng, table, files):
+    def dies(eng, table, *args):
         if table.object == spec.object:  # the record's own table is saved last
             raise RuntimeError("the machine stopped")
-        save(eng, table, files)
+        save(eng, table, *args)
 
     monkeypatch.setattr(json_first_load, "add_files", dies)
     assert load(spec, ORDERS, use=use, business_date=date(2026, 12, 1))["status"] == "failed"
@@ -118,3 +128,160 @@ def test_a_changed_spec_starts_again(settings, engine, load):
     assert load(order_spec(), bad, use=use)["status"] == "stopped_tests_failed"
     fewer = order_spec(columns=[c for c in order_spec().model_dump()["columns"] if c["name"] != "total"])
     assert load(fewer, bad, use=use)["status"] == "succeeded" and len(current(engine, fewer, "order_no")) == 8
+
+
+# A run that stopped, and what may have changed before the next one -----------------------------------------------------
+
+DAY = date(2026, 12, 1)
+
+
+def _stopped_after_two_parts(load, monkeypatch, spec, use, **kw):
+    prepare = json_first_load.prepare_part
+
+    def dies(job):
+        if job.number == 3:
+            raise RuntimeError("the machine stopped")
+        return prepare(job)
+
+    with monkeypatch.context() as m:
+        m.setattr(json_first_load, "prepare_part", dies)
+        assert load(spec, ORDERS, use=use, business_date=DAY, **kw)["status"] == "failed"
+
+
+def _stopped_before_the_last_save(load, monkeypatch, spec, use):
+    save = json_first_load.add_files
+
+    def dies(eng, table, *args):
+        if table.object == spec.object:
+            raise RuntimeError("the machine stopped")
+        save(eng, table, *args)
+
+    with monkeypatch.context() as m:
+        m.setattr(json_first_load, "add_files", dies)
+        assert load(spec, ORDERS, use=use, business_date=DAY)["status"] == "failed"
+
+
+def test_a_part_that_failed_is_prepared_again(settings, engine, load, monkeypatch):
+    use = _small_parts(settings, workers=1)
+
+    def full(*_, **__):
+        raise OSError(28, "No space left on device")
+
+    with monkeypatch.context() as m:
+        m.setattr(json_first_load.pq, "write_table", full)
+        assert load(order_spec(), ORDERS, use=use, business_date=DAY)["status"] == "failed"
+    assert load(order_spec(), ORDERS, use=use, business_date=DAY)["status"] == "succeeded"
+
+
+def test_a_rule_made_less_strict_starts_again(settings, engine, load):
+    use, bad = _small_parts(settings, workers=1), [*ORDERS, order("8", 1, site={})]
+    columns = copy.deepcopy(ORDER["columns"])
+    columns[2]["required"] = True
+    assert load(order_spec(columns=columns), bad, use=use, business_date=DAY)["status"] == "stopped_tests_failed"
+    assert load(order_spec(), bad, use=use, business_date=DAY)["status"] == "succeeded"
+
+
+def test_all_rows_follow_the_spec_of_the_run_that_loads_them(settings, engine, load, monkeypatch):
+    use = _small_parts(settings, workers=1)
+    _stopped_after_two_parts(load, monkeypatch, order_spec(), use)
+    spec = order_spec(spec_version=2, datalake={"effective_date": "business_date"})
+    assert load(spec, ORDERS, use=use, business_date=DAY)["status"] == "succeeded"
+    found = engine.read_table(spec, "datalake")
+    assert len(found) == 7 and {(r["schema_version"], r["record_effective_date"].date()) for r in found} == {(2, DAY)}
+
+
+def test_a_lost_index_after_a_stop_loses_no_record(settings, engine, load, monkeypatch):
+    use = _small_parts(settings, workers=1)
+    _stopped_after_two_parts(load, monkeypatch, order_spec(), use)
+    for file in (use.warehouse / "_prism" / "json_index").glob("*.db"):
+        file.unlink()
+    assert load(order_spec(), ORDERS, use=use, business_date=DAY)["status"] == "succeeded"
+    assert engine.count(order_spec(), "datalake") == 7
+
+
+@pytest.mark.parametrize("mode", ["incremental_file", "full_file"])
+@pytest.mark.parametrize("state", ["kept", "deleted"])
+def test_another_file_after_a_stop_while_saving_leaves_no_line_without_its_order(settings, engine, load, monkeypatch, mode,
+                                                                               state):
+    use, spec = _small_parts(settings, workers=1), order_spec(load_mode=mode)
+    _stopped_before_the_last_save(load, monkeypatch, spec, use)
+    if state == "deleted":  # the state folder may be deleted at any time
+        for file in (use.warehouse / "_prism" / "json_parts").rglob("plan.json"):
+            file.unlink()
+    assert load(spec, ORDERS[3:], use=use, business_date=DAY)["status"] == "succeeded"
+    assert {x[0] for x in lines(engine, spec)} == {"4", "5", "6", "7"}
+
+
+def test_a_stop_right_after_a_save_gives_no_row_twice(settings, engine, load, monkeypatch):
+    use, spec = _small_parts(settings, workers=1), order_spec(datalake={"history": "append"})
+    save = json_first_load.add_files
+
+    def dies(*args):
+        save(*args)
+        raise RuntimeError("the machine stopped")
+
+    for _ in spec.child_specs() + [spec]:
+        with monkeypatch.context() as m:
+            m.setattr(json_first_load, "add_files", dies)
+            assert load(spec, ORDERS, use=use, business_date=DAY)["status"] == "failed"
+    r = load(spec, ORDERS, use=use, business_date=DAY)
+    assert r["status"] == "succeeded" and all(c["passed"] for c in r["checks"])
+    assert engine.count(spec, "datalake") == 7 and engine.count(spec.child_spec("line"), "datalake") == 14
+
+
+def test_a_late_process_of_an_earlier_run_changes_nothing(settings, engine, load, monkeypatch):
+    use, spec, prepare, old = _small_parts(settings, workers=1), order_spec(), json_first_load.prepare_part, []
+
+    def keeps(job):
+        old.append(job)
+        raise RuntimeError("the machine stopped")
+
+    def with_the_old_one(job):
+        number = prepare(job)
+        try:
+            prepare(old[0])
+        except OSError:
+            pass  # its folder is gone
+        return number
+
+    with monkeypatch.context() as m:
+        m.setattr(json_first_load, "prepare_part", keeps)
+        load(spec, [order(f"old{i}", i) for i in range(1, 8)], use=use, business_date=DAY)
+    monkeypatch.setattr(json_first_load, "prepare_part", with_the_old_one)
+    assert load(spec, ORDERS, use=use, business_date=DAY)["status"] == "succeeded"
+    assert [x[0] for x in current(engine, spec, "order_no")] == [str(i) for i in range(1, 8)]
+    assert len(lines(engine, spec)) == 14
+
+
+def beat(file: str) -> None:
+    """Work that never ends, and shows that it is alive."""
+    while True:
+        Path(file).write_text(str(time.time()))
+        time.sleep(0.05)
+
+
+def test_the_processes_end_with_the_run(tmp_path):
+    files = [tmp_path / "a", tmp_path / "b"]
+    code = ("import sys; from prism.core.json_first_load import _at_the_same_time; "
+            "from tests.test_json_first_load import beat; "
+            "list(_at_the_same_time(2, beat, [(f,) for f in sys.argv[1:]]))")
+    run = subprocess.Popen([sys.executable, "-c", code, *map(str, files)], cwd=REPO)
+    until = time.time() + 60
+    while not all(f.exists() for f in files) and time.time() < until:
+        time.sleep(0.1)
+    assert all(f.exists() for f in files)
+    run.kill()
+    run.wait()
+    time.sleep(2)
+    last = [f.read_text() for f in files]
+    time.sleep(0.5)
+    assert [f.read_text() for f in files] == last
+
+
+def test_a_folder_name_with_a_space(settings, tmp_path):
+    use = dataclasses.replace(_small_parts(settings, workers=1), warehouse=tmp_path / "my data" / "warehouse")
+    engine, file = LocalIcebergEngine(use), tmp_path / "orders.json"
+    file.write_text(json.dumps({"orders": ORDERS}))
+    r = json_source.run_json_file(use, order_spec(), engine, file)
+    engine.close()
+    assert r["status"] == "succeeded", r["message"]

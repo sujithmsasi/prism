@@ -523,3 +523,13 @@ def test_changing_which_records_or_values_load_is_a_breaking_change():
     for change in ({"records_path": "$.items"}, {"keep": {"path": "$.kind", "equals": "order"}}):
         assert said in classify_change(order_spec(), order_spec(source=change))["breaking"]
     assert classify_change(order_spec(), order_spec(source={"updated_column": "state"}))["kind"] == "compatible"
+
+
+def test_a_field_name_may_hold_the_mark_of_a_list(settings, engine, load):
+    spec = order_spec()
+    json_source.learn(settings, spec, ["$.no"])
+    r = load(spec, [order("1", 1, **{"tags[]": "x"})])
+    assert r["status"] == "succeeded", r["message"]
+    event = Ledger(settings.warehouse).schema_events()[-1]
+    assert event["added"] == ["$['tags[]']"]
+    assert catalog.draft_from_schema_event(settings, spec, event)["columns"][-1]["source"] == "$['tags[]']"
