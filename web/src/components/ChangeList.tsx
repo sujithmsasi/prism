@@ -1,4 +1,4 @@
-// The change list of an object (D185): the switch in its spec, and what each load changed.
+// The change list of an object (D186): the switch in its spec, and what each load changed.
 import { useState } from "react";
 import type { ChangeListLoad, ObjectSpec } from "@/api";
 import { useChanges } from "@/queries";
@@ -6,6 +6,7 @@ import { formatTime } from "@/format";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/input";
+import { ErrorState } from "@/components/page";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 
 const SHOWN = 10;
@@ -62,8 +63,9 @@ function LoadRows({ load, many }: { load: ChangeListLoad; many: boolean }) {
 
 /** What the loads of one engine changed. Nothing when the object has never had a change list. */
 export function ChangeListCard({ domain, object, engine }: { domain: string; object: string; engine: string }) {
-  const { data } = useChanges(domain, object, engine);
+  const { data, error } = useChanges(domain, object, engine);
   const [all, setAll] = useState(false);
+  if (error) return <ErrorState error={error} />;
   if (!data || (!data.on && !data.exists)) return null;
   const many = data.loads.some((l) => l.tables.length > 1);
   const loads = all ? data.loads : data.loads.slice(0, SHOWN);
@@ -101,7 +103,7 @@ export function ChangeListCard({ domain, object, engine }: { domain: string; obj
       {data.loads.length > SHOWN && !all && (
         <CardContent className="pt-3">
           <Button variant="outline" size="sm" onClick={() => setAll(true)}>
-            Show all {data.loads.length.toLocaleString()} loads
+            {data.total_loads > data.loads.length ? "Show the newest" : "Show all"} {data.loads.length.toLocaleString()} loads
           </Button>
         </CardContent>
       )}

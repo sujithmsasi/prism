@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// The change list (D185): the switch in the spec editor, and what each load changed on the Runs tab.
+// The change list (D186): the switch in the spec editor, and what each load changed on the Runs tab.
 import { afterEach, expect, test, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -36,7 +36,7 @@ const table = (object: string, over = {}) => ({ object, table: object, all: fals
 const load = (n: number, ...tables: ReturnType<typeof table>[]) => ({ batch_id: `b${n}`, time: `2026-12-${10 + n}T06:00:00+00:00`, tables });
 
 function card(over: Partial<ChangeList>) {
-  vi.spyOn(api, "changes").mockResolvedValue({ on: true, exists: true, engine: "local", days: 30, loads: [], ...over });
+  vi.spyOn(api, "changes").mockResolvedValue({ on: true, exists: true, engine: "local", days: 30, loads: [], total_loads: over.loads?.length ?? 0, ...over });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(
     <QueryClientProvider client={client}>
@@ -73,6 +73,18 @@ test("an object that never had a change list shows no card", async () => {
   card({ on: false, exists: false });
   await vi.waitFor(() => expect(api.changes).toHaveBeenCalled());
   expect(screen.queryByText("Change list")).toBeNull();
+});
+
+test("a list that cannot be read says so", async () => {
+  card({});
+  cleanup();
+  vi.spyOn(api, "changes").mockRejectedValue(new Error("The change list cannot be read"));
+  render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <ChangeListCard domain="d" object="customer" engine="local" />
+    </QueryClientProvider>,
+  );
+  expect((await screen.findByRole("alert")).textContent).toContain("cannot be read");
 });
 
 test("many changed columns are cut short", () => {

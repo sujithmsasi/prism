@@ -142,7 +142,7 @@ Caveats to design for:
 
 - Incremental reads cover `append` snapshots only. Compaction (`rewrite_data_files`) creates `replace` snapshots, which are skipped, which is what we want. A delete or overwrite on staging must not happen (staging retention is done by expiring snapshots, not by deleting rows).
 - Snapshot expiry on staging must keep every snapshot newer than the slowest consumer's `last_snapshot_id`. The runner checks this before reading and fails with a clear message if the snapshot is gone (then a full re-read of staging for that business date is the fallback).
-- Datalake to base cannot use the same trick, because the datalake is MERGEd (it has `overwrite` snapshots). Iceberg's changelog view (`create_changelog_view`) does not work either: it stops with an error on merge-on-read tables. The base copy of an object filters on the batch ids the run produced. Other readers use the table's change list (D185, `docs/change-list.md`).
+- Datalake to base cannot use the same trick, because the datalake is MERGEd (it has `overwrite` snapshots). Iceberg's changelog view (`create_changelog_view`) does not work either: it stops with an error on merge-on-read tables. The base copy of an object filters on the batch ids the run produced. Other readers use the table's change list (D186, `docs/change-list.md`).
 
 ## Run control tables
 

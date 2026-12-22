@@ -105,7 +105,7 @@ ADAPTER_SINCE = {SPLIT_ADAPTER: "0.2.1", "appflow": "0.5.0", "salesforce_bulk": 
                  "rest_pull": "0.7.0", "json_split": "0.8.0"}
 # The first LUMEN release that keeps a column in staging only (D182), proposed; runtime.staging_only_since overrides it.
 STAGING_ONLY_SINCE = "0.4.0"
-# The first LUMEN release that writes a change list (D185), proposed; runtime.change_list_since overrides it.
+# The first LUMEN release that writes a change list (D186), proposed; runtime.change_list_since overrides it.
 CHANGE_LIST_SINCE = "0.9.0"
 # Adapters with no stand-in: a rule that names one is kept even when the job's LUMEN cannot run it yet, and the
 # preview says which release it needs (nothing else can load what an AppFlow flow writes).
@@ -284,7 +284,7 @@ def staging_only_reason(settings: Settings, specs: list[ObjectSpec], lumen_versi
 
 
 def change_list_reason(settings: Settings, specs: list[ObjectSpec], lumen_version: str) -> str | None:
-    """Why specs with a change list cannot be published on this LUMEN release (D185), else None: an older release
+    """Why specs with a change list cannot be published on this LUMEN release (D186), else None: an older release
     does not write the list, so a model that reads it would miss every change."""
     names = [s.object for s in specs if s.datalake.change_list]
     since = str((_config(settings).get("runtime") or {}).get("change_list_since") or CHANGE_LIST_SINCE)
@@ -1055,8 +1055,7 @@ def render(settings: Settings, spec: ObjectSpec, repo: DomainRepo, *, adapter: s
         raise_split = (f"{ADAPTERS[chosen]['label']} cannot read a REST API. Only {ADAPTERS['rest_pull']['label']} "
                        "can.")
     else:
-        raise_split = appflow.blocked_reason(spec, repo, chosen) or " ".join(
-            spec_reasons(settings, [spec], lumen_version or repo.lumen_version))
+        raise_split = appflow.blocked_reason(spec, repo, chosen)
     spec_path = repo.path(repo.spec_path, spec.domain, system, spec.object)
     job_path = repo.path(repo.job_path, spec.domain, system, spec.object)
     infra_path = repo.path(repo.infra_path, spec.domain, system, spec.object)
@@ -1074,9 +1073,10 @@ def render(settings: Settings, spec: ObjectSpec, repo: DomainRepo, *, adapter: s
                     lumen_source="job" if lumen_version else "domain")
     bundle.files.append(BundleFile(spec_path, spec_text, "spec"))
     bundle.files.append(BundleFile(job_path, json.dumps(job, indent=2) + "\n", "job"))
-    if raise_split:
+    held = [raise_split] if raise_split else spec_reasons(settings, [spec], bundle.lumen_version)
+    if held:
         bundle.blocked = True
-        bundle.warnings.append(raise_split)
+        bundle.warnings += held
     elif ADAPTERS[chosen]["iac"]:
         bundle.files.append(BundleFile(infra_path, IAC_RENDERERS[repo.iac](job, repo, job_path), "infra"))
         since = lacks_adapter(settings, chosen, job["lumen"]["version"]) if chosen in HELD_BACK else None

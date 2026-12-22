@@ -2,7 +2,7 @@
 
 - Intent: `./intent.md` (approved 2026-12-22)
 - Status: approved 2026-12-22
-- Decisions: adds D185; changes the `read: changes` part of D94; relies on D58 to D60, D178, D182
+- Decisions: adds D186; changes the `read: changes` part of D94; relies on D58 to D60, D178, D182
 
 ## Design
 - Spec fields: `datalake.change_list: true`. Off when left out, and then not written in the YAML. It covers the object
@@ -18,7 +18,7 @@
 | `batch_id`, `load_timestamp`, `etl_business_date`, `load_date` | the load, under their names in use |
 
 - One row for a key says the net result of its batch, also when a change file has the key more than once. A key that
-  came and went in one load is `D`. A `U` with no columns means the values came back to what they were.
+  came and went in one load is `D`. A `U` with no columns means every value is the same as before.
 - `A` is one row with no key. It is written when the list cannot be complete: the first rows of a table, and the first
   load after a save that wrote no list (the switch was off, or another way of loading). A reader then reads the whole
   table. So a first load of millions of rows writes one row here for each part.
@@ -63,7 +63,8 @@
 ## Risks and rollback
 - One more small save for each table and load, only when it is on. Switching it off stops it. The table stays, and
   readers see that the datalake's latest save has no list id.
-- An object named like another one plus `_changes` would share its table: refused when the spec is saved.
+- An object named like another one plus `_changes` would share its table: refused when the version is approved, also
+  when the list was turned off and its table is still there.
 
 ## Not in this spec
 - Reading the list in a model, cleaning old rows, change lists for base, master and mart tables.

@@ -61,11 +61,14 @@ def _domain_targets(settings: Settings, domain: str) -> list[dict[str, Any]]:
     """Every table a domain's objects and models can have, whether it exists yet or not."""
     catalog.load_domain(settings, domain)
     out = []
-    for spec in catalog.live_tables(settings, domain):
+    specs = catalog.live_tables(settings, domain)
+    own = {s.table_name for s in specs}
+    for spec in specs:
         about = {"kind": "object", "ref": spec.object, "system": spec.source.system}
         out += [{"layer": layer, "table": spec.table_name, **about} for layer in OBJECT_LAYERS]
-        out.append({"layer": "datalake", "table": change_list.table_name(spec.table_name), **about,
-                    "optional": not spec.datalake.change_list})  # it stays when the list is turned off (D185)
+        if (changes := change_list.table_name(spec.table_name)) not in own:
+            out.append({"layer": "datalake", "table": changes, **about,
+                        "optional": not spec.datalake.change_list})  # it stays when the list is turned off (D186)
     for m in modelling.list_models(settings, domain):
         try:
             mspec, _ = modelling.load_model(settings, domain, m["model"])

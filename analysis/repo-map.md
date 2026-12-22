@@ -1,6 +1,6 @@
 # PRISM repo map
 
-Checked against `feature/prism-demo` at `e3b290c` (2026-12-09); model stages added 2026-12-17 (D156); side menu 2026-12-17 (D157); sticky action bar 2026-12-18 (D159); JSON files 2026-12-22 (D178); standard columns 2026-12-22 (D182); table register 2026-12-22 (D183); change list 2026-12-22 (D185). Refresh with the comprehend skill before each cycle.
+Checked against `feature/prism-demo` at `e3b290c` (2026-12-09); model stages added 2026-12-17 (D156); side menu 2026-12-17 (D157); sticky action bar 2026-12-18 (D159); JSON files 2026-12-22 (D178); standard columns 2026-12-22 (D182); table register 2026-12-22 (D183); change list 2026-12-22 (D186). Refresh with the comprehend skill before each cycle.
 
 PRISM is a pipeline studio: people onboard source objects and design models from a React UI; one YAML spec per
 object drives landing -> staging -> datalake (SCD2), model specs build base and master, and PRISM publishes specs
@@ -122,7 +122,7 @@ Core (`prism/core/`):
   `run_group_spec`.
 - Models: `model_spec`, `modelling`, `model_steps` (multi-step models: step compiler and parameters, D115),
   `legacy_import` (Import existing job: script to draft multi-step model, D116), `import_sources` (script from a Glue job or a linked repo, D118), `model_agent`, `sample_data`.
-- Change list (D185): `change_list` (table, columns, what counts as a change, recent changes by load). Both engines write
+- Change list (D186): `change_list` (table, columns, what counts as a change, recent changes by load). Both engines write
   it before the datalake save (`_list_changes`, `_listed`). Web: `ChangeList.tsx`.
 - Table register (D183): `freshness` (times such as "30 minutes", the standard of each speed), `register` (every published
   table with owner, speed, refresh, users and flags; CSV and JSON export). Web: `RegisterPage.tsx`, `SpeedFields.tsx`.

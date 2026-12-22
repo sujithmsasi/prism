@@ -488,7 +488,7 @@ export interface ObjectSpec {
     effective_date_column?: string | null;
     effective_date_pattern?: string | null;
     effective_date_format?: string | null;
-    /** Also list the keys and columns each load changed (D185). */
+    /** Also list the keys and columns each load changed (D186). */
     change_list?: boolean;
     description: string | null;
   };
@@ -498,7 +498,7 @@ export interface ObjectSpec {
   tests: { generated: string[]; business: BusinessTest[] };
 }
 
-/** What one load changed in the object's table and its child tables (D185). */
+/** What one load changed in the object's table and its child tables (D186). */
 export interface ChangeListLoad {
   batch_id: string;
   time: string;
@@ -520,6 +520,8 @@ export interface ChangeList {
   exists: boolean;
   engine: "local" | "spark";
   days: number;
+  /** How many loads there are; `loads` has the newest of them. */
+  total_loads: number;
   loads: ChangeListLoad[];
 }
 

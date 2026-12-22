@@ -9,7 +9,7 @@
 3. Spark engine and the comparison test (A4)
 4. Reading the list, API, Query data, publish refusal (A10, A11)
 5. Spec editor and Runs tab (A9)
-6. Decision D185, `docs/change-list.md`, the `read: changes` text in `docs/master-workflows.md`, repo map
+6. Decision D186, `docs/change-list.md`, the `read: changes` text in `docs/master-workflows.md`, repo map
 7. `make verify`, test record, pull request
 
 ## Dependencies

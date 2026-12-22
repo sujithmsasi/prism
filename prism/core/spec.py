@@ -686,7 +686,7 @@ class DatalakeLayer(_Model):
         default=None, description="effective_date file_name: a regular expression whose first group is the date")
     effective_date_format: str | None = Field(default=None, description="strptime format of the file name date (%Y%m%d)")
     change_list: bool = Field(default=False, description="Also keep a table that lists the keys and columns each load "
-                                                         "changed (D185)")
+                                                         "changed (D186)")
     description: str | None = None
 
     @model_validator(mode="after")
