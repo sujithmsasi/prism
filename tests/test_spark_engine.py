@@ -179,6 +179,35 @@ def test_full_snapshot_closes_missing_keys(spark_ok, settings, tmp_path):
     _assert_same(spec, both)
 
 
+@pytest.mark.parametrize("load_mode", ["incremental_file", "full_file"])
+def test_repeated_and_unchanged_rows_are_counted_as_on_the_local_engine(spark_ok, settings, tmp_path, load_mode):
+    """The counts of rows that make no new version come from one query and plain sums, not from a query for each."""
+    spec = payment_term_spec(load_mode=load_mode, source={
+        "system": "aps", "connector": "file_csv", "location": "landing/aps/payment_term", "file_pattern": "*.csv"})
+    a, b, c = (f"{i},NET{i}0,{i}0,2026-11-01 00:00:00\n" for i in (1, 2, 3))
+    changed = "2,NET20,25,2026-11-20 00:00:00\n"
+    files = []
+    for name, rows in (("1", a + b + c), ("2", a + a + b + b + c), ("3", a + a + changed + changed + c), ("4", c)):
+        files.append(tmp_path / f"payment_term_{name}.csv")
+        files[-1].write_text("payment_term_id,term_code,days_due,updated_at\n" + rows, encoding="utf-8")
+    both = _run_both(settings, spec, files)
+    names = ("datalake_inserted", "datalake_updated", "datalake_skipped")
+    assert [tuple(r.rows[n] for n in names) for r in both["spark"][1]] == [(3, 0, 0), (0, 0, 5), (0, 1, 4), (0, 0, 1)]
+    _assert_same(spec, both)
+
+
+def test_changes_sent_again_in_another_file_change_nothing(spark_ok, settings, tmp_path):
+    spec = catalog.load_object(settings, D, "payment_in_transit")
+    files = qlik_cdc.write_files(tmp_path / "qlik")
+    again = files["changes"].with_name("payment_in_transit__ct_20261130T090000.csv")
+    again.write_bytes(files["changes"].read_bytes().rstrip(b"\r\n"))
+    both = _run_both(settings, spec, [files["initial"], files["changes"], again])
+    last = both["spark"][1][2]
+    assert last.status == "succeeded", last.message
+    assert last.rows["datalake_inserted"] == last.rows["datalake_updated"] == 0 < last.rows["datalake_skipped"]
+    _assert_same(spec, both)
+
+
 def test_staging_is_append_only_and_read_by_snapshot(spark_ok, settings, spec, tmp_path):
     fx = write_fixtures(tmp_path / "fx")
     both = _run_both(settings, spec, [fx["bad_data"], fx["clean"]])
@@ -347,6 +376,18 @@ def test_a_small_load_starts_no_python_programs_and_writes_one_file_a_table(sett
         with catalog.engine_session(settings, "spark") as eng:
             for table in (spec, *spec.child_specs()):
                 assert eng.spark.table(f"{eng.ident(table, 'staging')}.files").count() == loads, table.object
+
+
+def test_a_small_load_asks_spark_few_questions(settings, spark_ok):
+    """Each Spark job costs a second or more on a slow laptop, whatever the size of the data."""
+    from prism.core import run_log
+
+    spec = catalog.load_object(settings, D, "customer")
+    (run,) = catalog.run_object(settings, spec, sample="mdm_day1", engine="spark", log_id="few")
+    assert run["status"] == "succeeded", run["message"]
+    ran = [line["text"] for line in run_log.live("few")["lines"]
+           if line["text"].startswith("Spark stage") and "finished" in line["text"] and "(0/" not in line["text"]]
+    assert len(ran) <= 30 * 4, len(ran)  # four tables
 
 
 def test_a_large_frame_keeps_its_partitions(settings, spark_ok, monkeypatch):
