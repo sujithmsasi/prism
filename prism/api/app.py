@@ -46,7 +46,7 @@ from prism.core import (
     workflows,
 )
 from prism.core import access, asset_locks, change_requests, evals, object_card, people, request_agent, sensitive_data
-from prism.core import freshness, register, work_items
+from prism.core import change_list, freshness, register, work_items
 from prism.core import query as query_ops
 from prism.core import system_methods
 from prism.core import domains as domain_ops
@@ -1275,6 +1275,15 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
     def row_counts(domain: str, name: str, layer: str = "datalake", engine: str | None = None) -> dict[str, Any]:
         try:
             return {"rows": catalog.row_counts(settings, catalog.load_object(settings, domain, name), layer, engine)}
+        except catalog.NotFound as exc:
+            raise _not_found(exc) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.get("/api/objects/{domain}/{name}/changes")
+    def changes(domain: str, name: str, engine: str | None = None) -> dict[str, Any]:
+        try:
+            return change_list.recent(settings, catalog.load_object(settings, domain, name), engine)
         except catalog.NotFound as exc:
             raise _not_found(exc) from exc
         except ValueError as exc:
