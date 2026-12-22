@@ -545,6 +545,7 @@ export function RunResults({
             <RunStatusBadge status={r.status} /> <Mono className="text-xs">{r.file}</Mono>
             <span className="text-muted-foreground">{r.message}</span>
             {r.json && r.json.records > 0 && <JsonRunDetails run={r.json} />}
+            {r.rest_api?.tables && <TableChanges tables={r.rest_api.tables} />}
           </div>
         ))}
       </div>
@@ -562,27 +563,35 @@ export function JsonRunDetails({ run }: { run: JsonRun }) {
         {n(run.parts)} {run.parts === 1 ? "part" : "parts"}. {n(run.unchanged)} were unchanged.
         {run.left_out > 0 && ` ${n(run.left_out)} are of a kind the spec leaves out.`}
       </p>
-      <table className="text-xs" aria-label="Changes by table">
-        <thead>
-          <tr className="text-left text-muted-foreground">
-            <th className="py-1 pr-6 font-medium">Table</th>
-            {["New", "Changed", "Unchanged", "Closed"].map((h) => (
-              <th key={h} className="py-1 pr-6 text-right font-medium">{h}</th>
+      <TableChanges tables={run.tables} />
+    </div>
+  );
+}
+
+/** What one run changed in each of the object's tables. */
+export function TableChanges({ tables }: { tables: JsonRun["tables"] }) {
+  const n = (v: number) => v.toLocaleString();
+  return (
+    <table className="text-xs" aria-label="Changes by table">
+      <thead>
+        <tr className="text-left text-muted-foreground">
+          <th className="py-1 pr-6 font-medium">Table</th>
+          {["New", "Changed", "Unchanged", "Closed"].map((h) => (
+            <th key={h} className="py-1 pr-6 text-right font-medium">{h}</th>
+          ))}
+        </tr>
+      </thead>
+      <tbody>
+        {tables.map((t) => (
+          <tr key={t.ref} className="border-t">
+            <td className="py-1 pr-6 font-mono">{t.ref}</td>
+            {[t.new, t.changed, t.unchanged, t.closed].map((v, i) => (
+              <td key={i} className="py-1 pr-6 text-right tabular-nums">{n(v)}</td>
             ))}
           </tr>
-        </thead>
-        <tbody>
-          {run.tables.map((t) => (
-            <tr key={t.ref} className="border-t">
-              <td className="py-1 pr-6 font-mono">{t.ref}</td>
-              {[t.new, t.changed, t.unchanged, t.closed].map((v, i) => (
-                <td key={i} className="py-1 pr-6 text-right tabular-nums">{n(v)}</td>
-              ))}
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
+        ))}
+      </tbody>
+    </table>
   );
 }
 
@@ -646,7 +655,7 @@ function SpecTab({ spec, yaml, versions }: { spec: ObjectSpec; yaml: string; ver
                 <TableHeader>
                   <TableRow className="hover:bg-transparent">
                     <TableHead>Name</TableHead>
-                    <TableHead>{spec.source.connector === "file_json" ? "Path in the record" : "Source header"}</TableHead>
+                    <TableHead>{["file_json", "rest_api"].includes(spec.source.connector) ? "Path in the record" : "Source header"}</TableHead>
                     <TableHead>Type</TableHead>
                     <TableHead>Required</TableHead>
                     <TableHead>Key</TableHead>

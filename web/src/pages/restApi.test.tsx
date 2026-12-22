@@ -2,9 +2,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClientProvider } from "@tanstack/react-query";
-import type { RestAnswer, RestConnection, RestSource } from "../api";
+import type { RestAnswer, RestConnection, RestSource, Run } from "../api";
 import { RestSourceFields, linesToValues, pagingPatch, readsPatch, valuesToLines } from "../components/RestSourceFields";
 import { queryClient } from "../queries";
+import { RunResults } from "./ObjectPage";
 import { Checks, RestApiOnboarding } from "./RestApiOnboarding";
 import { RestConnectionCard, restDetails, restForm, restKey, restMissing } from "./RestApiSource";
 
@@ -28,7 +29,7 @@ const SOURCE: RestSource = {
 };
 const ANSWER: RestAnswer = {
   ok: true, message: null, sample_id: "s1", source: SOURCE, columns: { "$.id": "id", "$.updated_at": "updated_at" }, records: 50, calls: 5,
-  object: "bookings_booking_times", questions: ["How do deleted records show?"],
+  object: "bookings_booking_times", questions: ["How do deleted records show?"], lists: [], child_tables: [],
   settings: [
     { id: "paging", label: "Paging", status: "checked", note: "The next page has different records.", question: null },
     { id: "deletes", label: "Deleted records", status: "unknown", note: "The sample shows no deleted record.", question: "How do deleted records show?" },
@@ -147,6 +148,38 @@ describe("New object from a REST API", () => {
       object: "bookings_booking_times", source: SOURCE, sample_id: "s1", key: ["id"], use_ai: false,
     });
     await waitFor(() => expect(window.location.hash).toContain("bookings_booking_times/edit"));
+  });
+
+  it("shows the table each list gives, and drafts with the choice made for it (D179)", async () => {
+    const column = (h: string) => ({ header: h, name: h.slice(2), type: "string", pattern: null, nulls: 0, null_rate: 0, distinct: 5, max_length: 1, examples: ["a"] });
+    const list = { path: "$.slots", choice: "table" as const, suggested: "table" as const, objects: true, items: 80, records: 50, most_items: 2 };
+    const answer: RestAnswer = {
+      ...ANSWER, columns: { ...ANSWER.columns, "$.slots": "slots" }, lists: [list],
+      profile: { ...ANSWER.profile!, columns: [...ANSWER.profile!.columns, column("$.slots")] },
+      child_tables: [{ name: "slot", path: "$.slots", key: ["table"], columns: [column("$.table")], items: 80, records: 50, most_items: 2, more_columns: 0 }],
+    };
+    const calls = serve({
+      "/api/domains/fin": DOMAIN, "/rest/connection": SAVED, "/api/ai/status": { available: true, model: "m" }, "/rest/sample": answer,
+      "/rest/lists": { lists: [{ ...list, choice: "text" }], child_tables: [] }, "/rest/draft": { id: "d1" },
+    });
+    show(<RestApiOnboarding domain="fin" system="bookings" />);
+    fireEvent.click(await screen.findByRole("button", { name: "Paste a sample answer" }));
+    fireEvent.change(screen.getByLabelText("Sample answer"), { target: { value: "{}" } });
+    fireEvent.click(screen.getByRole("button", { name: "Read the sample" }));
+    await screen.findByText("bookings_booking_times_slot");
+    expect(screen.queryByRole("cell", { name: "slots" })).toBeNull(); // its own table, so not a column of the record too
+    fireEvent.change(screen.getByLabelText("$.slots becomes"), { target: { value: "text" } });
+    await screen.findByRole("cell", { name: "slots" });
+    expect(screen.queryByText("bookings_booking_times_slot")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Rule-based draft" }));
+    await waitFor(() => expect(calls.find((c) => c.url.endsWith("/rest/draft"))?.body).toMatchObject({ lists: { "$.slots": "text" } }));
+  });
+
+  it("shows what a run changed in each table", () => {
+    const run = { batch_id: "b", file: "/v1/booking-times (REST API)", status: "succeeded", message: "", rows: {},
+      rest_api: { window: "everything", pages: 1, records: 2, tables: [{ ref: "times_slot", table: "t", new: 3, changed: 0, unchanged: 1, closed: 2 }] } };
+    render(<RunResults results={[run as unknown as Run]} />);
+    expect(within(screen.getByLabelText("Changes by table")).getAllByRole("cell").map((c) => c.textContent)).toEqual(["times_slot", "3", "0", "1", "2"]);
   });
 
   it("says a check is out of date after a change, and lists what to ask", () => {

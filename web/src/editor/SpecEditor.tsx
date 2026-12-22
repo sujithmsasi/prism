@@ -142,6 +142,7 @@ export function SpecEditor({ domain, object, event }: Props) {
     setDraft((d) => (d ? { ...d, source: { ...d.source, ...patch } } : d));
   const colNames = draft.columns.map((c) => c.name);
   const isJson = draft.source.connector === "file_json";
+  const hasLists = isJson || draft.source.connector === "rest_api"; // JSON records: a list can have its own table
   const live = published.spec && new Set(published.spec.columns.map((c) => c.source));
   const isNewColumn = (source: string) => live !== null && !live.has(source);
   const added = diff.filter((d) => d.kind === "add").length;
@@ -627,8 +628,8 @@ export function SpecEditor({ domain, object, event }: Props) {
                     <thead className="bg-muted/60">
                       <tr className="border-b text-left text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
                         <th className="px-3 py-2">Name</th>
-                        <th className="px-3 py-2">{isJson ? "Path in the record" : "Source header"}</th>
-                        {isJson && <th className="px-3 py-2" title="Which value to take when the path holds a list">Take</th>}
+                        <th className="px-3 py-2">{hasLists ? "Path in the record" : "Source header"}</th>
+                        {hasLists && <th className="px-3 py-2" title="Which value to take when the path holds a list">Take</th>}
                         <th className="px-3 py-2">Type</th>
                         <th className="px-2 py-2 text-center" title="Required: blank values fail required_not_null">Req.</th>
                         <th className="px-2 py-2 text-center">Key</th>
@@ -654,7 +655,7 @@ export function SpecEditor({ domain, object, event }: Props) {
                             <td className="px-3 py-1.5 align-top">
                               <Input aria-label={`Column ${i + 1} source header`} className="min-w-44" value={c.source} onChange={(e) => set(updateColumn(draft, i, { source: e.target.value }))} />
                             </td>
-                            {isJson && (
+                            {hasLists && (
                               <td className="px-3 py-1.5 align-top">
                                 <PickSelect column={c} label={`Column ${i + 1} take`} winners={!!draft.source.values} onChange={(pick) => set(updateColumn(draft, i, { pick }))} />
                               </td>
@@ -697,7 +698,7 @@ export function SpecEditor({ domain, object, event }: Props) {
             </LongList>
           </Card>
 
-          {isJson && <ChildTablesCard
+          {hasLists && <ChildTablesCard
               draft={draft}
               draftId={record?.id}
               errors={errors}

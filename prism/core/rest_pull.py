@@ -31,7 +31,7 @@ from zoneinfo import ZoneInfo
 
 from prism.connectors.rest_api import ConnectionInvalid, RestApiError, RestSession
 from prism.connectors.rest_api.pages import fetch_pages, window_value
-from prism.connectors.rest_api.reader import new_fields, value_text, write_part
+from prism.connectors.rest_api.reader import new_fields, read_page, value_text, write_part
 from prism.core import json_path
 from prism.core.config import Settings
 from prism.core.spec import ObjectSpec
@@ -293,9 +293,10 @@ def _write_manifest(spec: ObjectSpec, pulled: Pulled) -> None:
     }, indent=2, default=str), encoding="utf-8")
 
 
-def _parts(spec: ObjectSpec, pulled: Pulled, now: datetime, size: int) -> list[Path]:
-    """Part files of at most `size` records each, made of whole pages."""
+def _parts(spec: ObjectSpec, pulled: Pulled, now: datetime, size: int) -> dict[Path, int]:
+    """Part files of at most `size` records each, made of whole pages, with the records in each."""
     groups: list[list[dict[str, Any]]] = []
+    counts: list[int] = []
     count = 0
     for entry in pulled.pages:
         n = entry["records"] - len(entry["skip"])
@@ -303,12 +304,27 @@ def _parts(spec: ObjectSpec, pulled: Pulled, now: datetime, size: int) -> list[P
             continue
         if not groups or count + n > size:
             groups.append([])
+            counts.append(0)
             count = 0
         groups[-1].append({"file": entry["file"], "skip": entry["skip"]})
         count += n
+        counts[-1] = count
     stem = f"{spec.object}_{now.strftime('%Y%m%dT%H%M%S%fZ')}"
-    return [write_part(pulled.folder / f"{stem}_part{i:05d}.json", pages, now)
-            for i, pages in enumerate(groups, start=1)]
+    return {write_part(pulled.folder / f"{stem}_part{i:05d}.json", pages, now): n
+            for i, (pages, n) in enumerate(zip(groups, counts), start=1)}
+
+
+def newest_records(settings: Settings, spec: ObjectSpec, limit: int) -> list[dict[str, Any]]:
+    """Records from the newest pulls in landing, at most `limit`."""
+    out: list[dict[str, Any]] = []
+    pulls = sorted(_object_dir(settings, spec).glob("window=*/attempt=*/_manifest.json"),
+                   key=lambda p: p.stat().st_mtime, reverse=True)
+    for manifest in pulls:
+        for page in json.loads(manifest.read_text(encoding="utf-8"))["files"]:
+            out += read_page(manifest.parent / Path(page["file"]).name, spec.source.response.records_path)
+            if len(out) >= limit:
+                return out[:limit]
+    return out
 
 
 # Running ----------------------------------------------------------------------------------------------------
@@ -392,8 +408,12 @@ def _load_window(settings: Settings, spec: ObjectSpec, engine, session: RestSess
     info = {"window": window.label(), "pages": len(pulled.pages), "records": pulled.records,
             "repeated": pulled.repeated, "calls": session.calls, "new_fields": pulled.fields}
     compare = spec.source.deletes == "full_compare" and window.start is None
-    parts = _parts(spec, pulled, now, PART_RECORDS)
+    counts = _parts(spec, pulled, now, PART_RECORDS)
+    parts = list(counts)
     out: list[dict[str, Any]] = []
+    if parts and spec.child_tables:
+        return _load_with_tables(settings, spec, engine, pulled, counts, info, window, now, business_date,
+                                 compare=compare, move=move, last=last)
     if not parts:
         message = ("the API returned no records, so nothing was compared or closed" if compare
                    else "no new records in the window" if window.start is not None else "the API has no records")
@@ -413,7 +433,7 @@ def _load_window(settings: Settings, spec: ObjectSpec, engine, session: RestSess
                 log(f"REST API: part {i} stopped, so parts {i + 1} to {len(parts)} were not loaded", "warn")
             return False, out
     if pulled.fields:
-        _report_new_fields(settings, spec, pulled, out[-1]["batch_id"], now, getattr(engine, "name", ""))
+        _report_new_fields(settings, spec, pulled, out[-1]["batch_id"], now, engine)
     if compare and parts and keys is not None:
         refused = _too_many_gone(settings, spec, engine, keys)
         if refused:
@@ -429,6 +449,23 @@ def _load_window(settings: Settings, spec: ObjectSpec, engine, session: RestSess
     if move and window.end_moment is not None:
         _move(settings, spec, window, now, out[-1]["batch_id"], last)
     return True, out
+
+
+def _load_with_tables(settings: Settings, spec: ObjectSpec, engine, pulled: Pulled, parts: dict[Path, int],
+                      info: dict[str, Any], window: Window, now: datetime, business_date: date | None, *,
+                      compare: bool, move: bool, last: bool) -> tuple[bool, list[dict[str, Any]]]:
+    """The same for an object whose lists have their own tables (D179): one run for the window."""
+    from prism.core import rest_tables
+
+    ok, out = rest_tables.load_window(settings, spec, engine, list(parts), list(parts.values()), info, now,
+                                      business_date, compare=compare,
+                                      too_many_gone=lambda keys: _too_many_gone(settings, spec, engine, keys))
+    if ok:
+        if pulled.fields:
+            _report_new_fields(settings, spec, pulled, out["batch_id"], now, engine)
+        if move and window.end_moment is not None:
+            _move(settings, spec, window, now, out["batch_id"], last)
+    return ok, [out]
 
 
 def _move(settings: Settings, spec: ObjectSpec, window: Window, now: datetime, batch_id: str, last: bool) -> None:
@@ -458,21 +495,23 @@ def _too_many_gone(settings: Settings, spec: ObjectSpec, engine, keys: set[str])
 
 
 def _report_new_fields(settings: Settings, spec: ObjectSpec, pulled: Pulled, batch_id: str, now: datetime,
-                       engine: str) -> None:
-    """Fields the spec does not name go on the object's Schema changes tab, once each. They never stop a load: the
-    raw page keeps them, and adding a column is a reviewed change."""
+                       engine) -> None:
+    """Fields that neither the spec nor its sample has go on the object's Schema changes tab, once each. They never
+    stop a load: the raw page keeps them, and adding a column is a reviewed change."""
+    from prism.core.json_source import learned
     from prism.core.ledger import Ledger
     from prism.core.run_log import log
 
     ledger = Ledger(settings.warehouse)
     told = {name for e in ledger.schema_events() if e.get("object") == spec.object for name in e.get("added") or []}
+    told |= learned(settings, engine, spec)  # the ones in the sample were on screen: leaving one out was a choice
     fresh = {k: n for k, n in pulled.fields.items() if k not in told}
     if not fresh:
         return
     ledger.record_schema_event({
         "object": spec.object, "file": f"{spec.source.request.path} (REST API)", "batch_id": batch_id,
         "time": now.isoformat(), "added": sorted(fresh), "missing": [], "decision": "pending",
-        "policy": "allow_new_columns", "engine": engine, "counts": fresh, "loaded": True})
+        "policy": "allow_new_columns", "engine": getattr(engine, "name", ""), "counts": fresh, "loaded": True})
     log("REST API: new field(s) not in the spec: " + ", ".join(f"{k} ({n:,} records)" for k, n in
                                                               sorted(fresh.items()))
         + ". The load went on; the raw pages keep them", "warn")
