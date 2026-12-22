@@ -125,6 +125,18 @@ def test_the_lead_opens_a_published_ingestion_object_for_an_engineer(settings):
     assert events == ["released", "locked"]
 
 
+def test_the_lead_is_told_to_open_it_and_not_sent_to_themselves(settings):
+    access.set_source(settings, "mock")
+    with as_user(LEAD), pytest.raises(asset_locks.LockError, match="you can open it for an engineer") as refused:
+        catalog.start_draft(settings, D, OBJ)
+    assert "Press Open for a change" in str(refused.value) and "ask the" not in str(refused.value)
+    assert "you can open it for an engineer" in asset_locks.page(settings, "object", D, OBJ, LEAD)["why"]
+    assert "ask the data engineering technical lead" in asset_locks.page(settings, "object", D, OBJ, ENG)["why"]
+    # Once it is locked to someone, nobody can open it again: the way forward is that person.
+    view = asset_locks.open_for_change(settings, "object", D, OBJ, ENG, "New column from the bank.", LEAD)
+    assert "ask Data engineer to hand it over" in view["why"] and "open it for you" not in view["why"]
+
+
 def test_hand_over_and_the_admin_release(settings):
     access.set_source(settings, "mock")
     with as_user(ENG):
