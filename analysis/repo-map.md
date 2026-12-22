@@ -78,7 +78,8 @@ Local state, all gitignored: `landing/`, `warehouse/` (Iceberg tables, SQLite ca
 6. **Publish to domain repo** (D86, D87, D90, D96, D113). Object page -> `domain_publish.preview` and
    `open_pull_request` -> `job_bundle` renders spec, job config pinned to LUMEN (`lumen_pins`), how a Lambda
    staging job starts (`job_start`: orchestrator by default, or file arrival with SNS alerts), CloudFormation,
-   CodePipeline files and the PR check (`domain_repo_files/prism_check.py`) -> `github_client` writes a branch and
+   CodePipeline files and the PR check (`domain_repo_files/prism_check.py`); a JSON object also gets a `json` section
+   and is held back until its LUMEN release can run it (D180) -> `github_client` writes a branch and
    PR. Repo links live on the domain (`repo_link`, `domain_repos`). PRISM never deploys; IRIS gates releases.
 7. **Run groups** (D80, D91, D92). `RunGroupEditor.tsx` -> `run_group_spec`, `run_groups.run_group` runs members
    locally; publish writes one group job config.

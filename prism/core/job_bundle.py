@@ -7,7 +7,8 @@ For one published spec version the bundle is:
   standard from config, sizing, and the names the deploy uses;
 - an infrastructure template for that job (CloudFormation today: a Glue job for `glue_spark`, a Lambda function
   from the LUMEN image for `lambda_pyiceberg`, and for `lambda_glue_split` both: a Lambda that loads staging, started
-  when a file lands, and a Glue job for the datalake of heavy batches, D97). Buckets, roles and the warehouse are
+  when a file lands, and a Glue job for the datalake of heavy batches, D97; `json_split` has the same two, and its
+  Lambda splits the JSON file first, D180). Buckets, roles and the warehouse are
   parameters, never created here: shared infrastructure (often Terraform) owns them, and the domain repository
   passes them in.
 
@@ -64,10 +65,9 @@ ADAPTERS = {
     # D120: REST query pages for small objects, the same windows and load as Bulk; no template yet either.
     "salesforce_rest": {"label": "Salesforce REST API query windows (Lambda, then the split load)",
                         "entry_point": "lumen.entry.lambda_handler.handler", "iac": False},
-    # D178: a Lambda splits a large JSON file into parts of new and changed records, then the split load; no template
-    # yet, because no LUMEN release runs it.
+    # D178, D180: a Lambda splits a large JSON file into parts of new and changed records, then the split load.
     "json_split": {"label": "Large JSON files (Lambda splits the file, then the split load)",
-                   "entry_point": "lumen.entry.lambda_handler.handler", "iac": False},
+                   "entry_point": "lumen.entry.lambda_handler.handler", "iac": True},
     # D97: a Lambda loads each landing file into staging; the datalake runs on the same Lambda when the batch is
     # small and on a Glue job when it is heavy. The job's entry point is the Lambda's: it is what starts a run.
     "lambda_glue_split": {"label": "AWS Lambda staging, then Glue (Spark) datalake for heavy batches",
@@ -75,6 +75,7 @@ ADAPTERS = {
 }
 SPLIT_ADAPTER = "lambda_glue_split"
 SPLIT_CONNECTORS = ("cdc", "file_csv")  # the split starts from files in landing
+JSON_ADAPTER = "json_split"
 # First match wins (D79's routing, without size classes yet). config.yaml runtime.routing replaces these. A rule
 # whose adapter the job's LUMEN release cannot run yet is skipped (D90), so CDC objects stay on Glue until then.
 DEFAULT_ROUTING = [
@@ -100,13 +101,27 @@ ADAPTER_SINCE = {SPLIT_ADAPTER: "0.2.1", "appflow": "0.5.0", "salesforce_bulk": 
 # Adapters with no stand-in: a rule that names one is kept even when the job's LUMEN cannot run it yet, and the
 # preview says which release it needs (nothing else can load what an AppFlow flow writes).
 NO_FALLBACK = {"appflow", "salesforce_bulk", "salesforce_rest", "json_split"}
-SPLIT_LIKE = (SPLIT_ADAPTER, "appflow")  # adapters whose stack is the D97 split (Lambda staging, Glue datalake)
+# Adapters PRISM will not publish before the job's LUMEN release can run them: no part of an older release could load
+# the object, so a merged pull request would only deploy a job that always fails (D180).
+HELD_BACK = {JSON_ADAPTER}
+SPLIT_LIKE = (SPLIT_ADAPTER, "appflow", JSON_ADAPTER)  # adapters whose stack is the D97 split (Lambda staging, Glue datalake)
 RESOURCES = {
     "glue_spark": {"worker_type": "G.1X", "workers": 2, "timeout_minutes": 60},
     "lambda_pyiceberg": {"memory_mb": 3008, "timeout_seconds": 900, "ephemeral_storage_mb": 4096},
 }
 RESOURCES[SPLIT_ADAPTER] = {"lambda": dict(RESOURCES["lambda_pyiceberg"]), "glue": dict(RESOURCES["glue_spark"])}
 RESOURCES["appflow"] = {"lambda": dict(RESOURCES["lambda_pyiceberg"]), "glue": dict(RESOURCES["glue_spark"])}
+# Reading one large JSON file takes minutes, so this Lambda gets the longest time AWS allows, and disk for the index of
+# known records (about 150 bytes a record, D180).
+RESOURCES[JSON_ADAPTER] = {
+    "lambda": {**RESOURCES["lambda_pyiceberg"], "timeout_seconds": 1800, "ephemeral_storage_mb": 10240},
+    "glue": dict(RESOURCES["glue_spark"])}
+# runtime.json_split overrides these (D180).
+JSON_SPLIT_DEFAULTS = {
+    "save_place_after_seconds": 1500,  # then the Lambda saves its place and answers "more"
+    "parts_at_the_same_time": 20,      # first load only: Lambdas that prepare one part each
+}
+MORE_EXIT_CODE = 42  # lumen-launch ends with it when there is more to do, and Control-M runs the job again (D107)
 # When the datalake step stays on the Lambda (D97). The batch limits default to the small size class (D81,
 # runtime.size_classes.small), which is already set at a third of the Lambda limits; runtime.split overrides any.
 SPLIT_DEFAULTS: dict[str, Any] = {
@@ -405,6 +420,9 @@ def job_config(settings: Settings, spec: ObjectSpec, repo: DomainRepo, *, spec_p
     if adapter in SPLIT_LIKE:
         deploy["datalake_job_name"] = f"{stack}-datalake"
         extra["split"] = split_block(settings, spec, start)
+    if adapter == JSON_ADAPTER and spec.is_json:
+        del extra["split"]["whole_run_on_glue_above_mb"]  # Glue loads staged rows; it never opens the JSON file
+        extra["json"] = json_block(settings, spec)
     if adapter == "appflow" and appflow.is_appflow(spec):
         # A finished AppFlow run starts the load (D112), not the orchestrator, so it gets D113's alerts.
         extra["split"]["trigger"] = {**appflow.split_trigger(spec),
@@ -475,6 +493,31 @@ def split_block(settings: Settings, spec: ObjectSpec, start: str = "orchestrator
                      "layers": downstream, "on_lambda_when": dict(limits["datalake_on_lambda"])},
         "whole_run_on_glue_above_mb": limits["whole_run_on_glue_above_mb"],
         "trigger": trigger,
+    }
+
+
+def json_block(settings: Settings, spec: ObjectSpec) -> dict[str, Any]:
+    """The `json` section of a json_split job config (D180): how the Lambda splits the file, where its parts and its
+    index of known records are kept, when it saves its place, and how a first load runs. The parts and the index are
+    outside the object's landing folder, so the object's file pattern never picks one up."""
+    from prism.core import json_source
+
+    given = (_config(settings).get("runtime") or {}).get("json_split")
+    limits = dict(JSON_SPLIT_DEFAULTS)
+    for key in limits:
+        value = given.get(key) if isinstance(given, dict) else None
+        if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+            limits[key] = value
+    latest = RESOURCES[JSON_ADAPTER]["lambda"]["timeout_seconds"] - 120  # time left to write the place it reached
+    part_records, part_bytes = json_source.part_limits(settings)
+    folder = f"_prism/json/{spec.domain}/{spec.source.system}/{spec.object}"
+    return {
+        "landing": {"bucket_parameter": "LandingBucket"},
+        "split": {"part_records": part_records, "part_mb": part_bytes // 2**20, "parts_prefix": f"{folder}/parts/",
+                  "index_key": f"{folder}/index.db"},
+        "save_place_after_seconds": min(limits["save_place_after_seconds"], latest),
+        "more_exit_code": MORE_EXIT_CODE,
+        "first_load": {"when": "tables_empty", "parts_at_the_same_time": limits["parts_at_the_same_time"]},
     }
 
 
@@ -629,7 +672,7 @@ def render_cloudformation(job: dict[str, Any], repo: DomainRepo, job_path: str) 
         }}}
         conditions = None  # LUMEN archives from Glue jobs only so far (D93)
         outputs = {"FunctionName": {"Value": _ref("Function")}}
-    elif adapter == SPLIT_ADAPTER:
+    elif adapter in (SPLIT_ADAPTER, JSON_ADAPTER):
         resources, conditions, outputs = _split_resources(job, repo, name, version, tags, job_config_uri)
     elif adapter == "appflow" and job.get("appflow"):
         resources, conditions, outputs = appflow.resources(job, repo, name, version, tags, job_config_uri)
@@ -794,15 +837,16 @@ def _contract_test(legacy: bool, indent: str, models: bool = True) -> str:
 
 
 def render_workflow(repo: DomainRepo, legacy: bool = False, archive: bool = True, landing: bool = True,
-                    alerts: bool = True, models: bool = True) -> str:
+                    alerts: bool = True, models: bool = True, json_files: bool = True) -> str:
     """The domain repository's deploy workflow: GitHub Actions with OIDC into AWS. Every name comes from
     repository variables, so nothing about an account is written here. legacy renders the copy from before run
     groups, archive=False the one from before ArchiveUri (D93), landing=False the one from before LandingBucket
-    (D97), alerts=False the one from before AlertTopicArn (D113) and models=False the one from before model jobs
-    (D129), to recognise them in a repository."""
+    (D97), alerts=False the one from before AlertTopicArn (D113), models=False the one from before model jobs
+    (D129) and json_files=False the one from before JSON jobs (D180), to recognise them in a repository."""
     landing = landing and archive and not legacy
     alerts = alerts and landing
     models = models and alerts
+    json_files = json_files and models
     archive_var = " ARCHIVE_URI (optional, D93)," if archive and not legacy else ""
     archive_var += " LANDING_BUCKET (optional, D97)," if landing else ""
     archive_override = (' \\\n                ArchiveUri="${{ vars.ARCHIVE_URI }}"' if archive and not legacy else "")
@@ -810,6 +854,7 @@ def render_workflow(repo: DomainRepo, legacy: bool = False, archive: bool = True
     archive_var += " ALERT_TOPIC_ARN (optional, D113)," if alerts else ""
     archive_override += ' AlertTopicArn="${{ vars.ALERT_TOPIC_ARN }}"' if alerts else ""
     lambda_case = "lambda_pyiceberg|lambda_glue_split" if landing else "lambda_pyiceberg"
+    lambda_case += f"|{JSON_ADAPTER}" if json_files else ""
     upload = "\n".join(
         f'          aws s3 sync "{d}" "${{DOMAIN_ARTIFACT_URI}}/{d}" --delete --only-show-errors'
         for d in repo.managed_dirs())
@@ -910,11 +955,13 @@ def render(settings: Settings, spec: ObjectSpec, repo: DomainRepo, *, adapter: s
     digest = spec_digest(spec_text)
     chosen, why = route(settings, spec, adapter, picked_by, lumen_version or repo.lumen_version)
     reason = reason or why
-    if chosen == SPLIT_ADAPTER and spec.source.connector not in SPLIT_CONNECTORS:
+    if spec.is_json and chosen != JSON_ADAPTER:
+        raise_split = f"{ADAPTERS[chosen]['label']} cannot open JSON files yet. Keep the engine that splits them."
+    elif chosen == JSON_ADAPTER and not spec.is_json:
+        raise_split = f"This engine loads JSON files only, not {spec.source.connector}. Pick another engine."
+    elif chosen == SPLIT_ADAPTER and spec.source.connector not in SPLIT_CONNECTORS:
         raise_split = (f"{ADAPTERS[SPLIT_ADAPTER]['label']} starts from files in landing, so it suits file and CDC "
                        f"sources, not {spec.source.connector}. Pick another engine.")
-    elif spec.is_json and chosen != "json_split":
-        raise_split = f"{ADAPTERS[chosen]['label']} cannot open JSON files yet. Keep the engine that splits them."
     else:
         raise_split = appflow.blocked_reason(spec, repo, chosen)
     spec_path = repo.path(repo.spec_path, spec.domain, system, spec.object)
@@ -939,11 +986,16 @@ def render(settings: Settings, spec: ObjectSpec, repo: DomainRepo, *, adapter: s
         bundle.warnings.append(raise_split)
     elif ADAPTERS[chosen]["iac"]:
         bundle.files.append(BundleFile(infra_path, IAC_RENDERERS[repo.iac](job, repo, job_path), "infra"))
-        bundle.warnings.extend(adapter_notes(settings, chosen, job["lumen"]["version"]))
+        since = lacks_adapter(settings, chosen, job["lumen"]["version"]) if chosen in HELD_BACK else None
+        if since:
+            bundle.blocked = True
+            bundle.warnings.append(
+                f"Loading JSON files on AWS needs LUMEN {since} or later, and this job is on {job['lumen']['version']}. "
+                "The files below show what PRISM will write. The object runs in PRISM, but it cannot be published to "
+                "the domain repository before that.")
+        else:
+            bundle.warnings.extend(adapter_notes(settings, chosen, job["lumen"]["version"]))
         bundle.warnings.extend(appflow.notes(spec, repo))
-    elif spec.is_json:
-        bundle.warnings.append(f"No LUMEN release can load JSON files yet (proposed for LUMEN {ADAPTER_SINCE[chosen]}). "
-                               "So this object runs in PRISM, but it cannot be published to the domain repository.")
     else:
         bundle.warnings.append(f"{ADAPTERS[chosen]['label']} has no {repo.iac} template yet, so this object cannot be "
                                "published to the domain repository. Pick another engine or wait for that adapter.")
@@ -962,11 +1014,18 @@ def adapter_notes(settings: Settings, adapter: str, lumen_version: str) -> list[
 
 
 def split_notes(repo: DomainRepo, adapter: str, job: dict[str, Any] | None = None) -> list[str]:
-    """What the publish preview says about starting a Lambda staging job (D97, D113)."""
-    if adapter != SPLIT_ADAPTER:
+    """What the publish preview says about starting a Lambda staging job (D97, D113) or a JSON job (D180)."""
+    if adapter not in (SPLIT_ADAPTER, JSON_ADAPTER):
         return []
     github = repo.deploy == "github_actions"
     landing = "the repository variable LANDING_BUCKET" if github else f"LandingBucket in {repo.parameters_path()}"
+    if adapter == JSON_ADAPTER:
+        return [f"Control-M starts this job through lumen-launch. Exit code {MORE_EXIT_CODE} means a very large file is "
+                f"not finished: Control-M runs the job again, and it carries on. {landing[0].upper()}{landing[1:]} "
+                "names the bucket the files arrive in.",
+                "The first load prepares many parts at the same time, so the job role needs lambda:InvokeFunction on "
+                "this job's own Lambda. It also reads, writes and deletes files under _prism/json/ in the landing "
+                "bucket."]
     alerts = "the repository variable ALERT_TOPIC_ARN" if github else f"AlertTopicArn in {repo.parameters_path()}"
     start = trigger_start(((job or {}).get("split") or {}).get("trigger"))
     if start != "file_arrival":
@@ -990,7 +1049,8 @@ def repo_files(repo: DomainRepo, pins: dict[str, str | None] | None = None) -> l
         files.append(BundleFile(WORKFLOW_PATH, render_workflow(repo), "workflow", bootstrap=True,
                                 legacy=[render_workflow(repo, legacy=True), render_workflow(repo, archive=False),
                                         render_workflow(repo, landing=False), render_workflow(repo, alerts=False),
-                                        render_workflow(repo, models=False)]))
+                                        render_workflow(repo, models=False),
+                                        render_workflow(repo, json_files=False)]))
     elif repo.include_workflow:
         files.append(BundleFile(repo.buildspec_path(), render_buildspec(repo), "buildspec", bootstrap=True,
                                 legacy=[render_buildspec(repo, legacy=True), render_buildspec(repo, archive=False),

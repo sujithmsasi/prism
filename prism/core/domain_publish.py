@@ -263,8 +263,29 @@ Generated files: do not edit them in this repository. Change the spec in PRISM a
 """
 
 
+def _json_text(bundle, repo: DomainRepo) -> str:
+    """How a JSON file job runs (D180), for the pull request description."""
+    job = bundle.job
+    section, on, deploy = job["json"], job["split"]["datalake"]["on_lambda_when"], job["deploy"]
+    landing = ("the repository variable `LANDING_BUCKET`" if repo.deploy == "github_actions"
+               else f"`LandingBucket` in `{repo.parameters_path()}`")
+    return f"""
+How it runs (D180): Control-M, through lumen-launch, starts Lambda `<environment>-{deploy['resource_name']}`. It reads
+each JSON file waiting in {landing} once, from start to end, and splits the new and changed records into parts of at
+most {section['split']['part_records']:,} records or {section['split']['part_mb']} MB. After {section['save_place_after_seconds'] // 60} minutes it saves its place and ends with exit code
+{section['more_exit_code']}: Control-M runs it again and it carries on.
+
+The first load, when every table is still empty, prepares up to {section['first_load']['parts_at_the_same_time']} parts at the same time and then saves each table
+once. Later loads take the changed records only. Their datalake step stays on the Lambda within {on['max_input_mb']} MB,
+{on['max_rows_in']:,} rows and a target of {on['max_target_rows']:,} rows. Bigger ones go to Glue job
+`<environment>-{deploy['datalake_job_name']}`.
+"""
+
+
 def _split_text(bundle, repo: DomainRepo) -> str:
-    """How a Lambda staging job runs and starts (D97, D113), for the pull request description."""
+    """How a Lambda staging job runs and starts (D97, D113, D180), for the pull request description."""
+    if bundle.adapter == job_bundle.JSON_ADAPTER:
+        return _json_text(bundle, repo)
     split = bundle.job.get("split") if bundle.adapter == job_bundle.SPLIT_ADAPTER else None
     if not split:
         return ""
