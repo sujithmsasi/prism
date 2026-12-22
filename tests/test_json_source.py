@@ -323,3 +323,107 @@ def test_a_zipped_export(settings, engine, tmp_path):
     file = write_mdm(tmp_path / "customers_1.zip", 120, layout="array")
     r = json_source.run_json_file(settings, load_object_spec(CUSTOMER), engine, file)
     assert r["status"] == "succeeded" and r["json"]["layout"] == "array"
+
+
+# A stop or a crash in the middle never leaves a wrong row current ------------------------------------------------
+
+def test_a_record_that_goes_back_after_a_stopped_run_is_loaded_again(engine, load):
+    spec = order_spec()
+    load(spec, [order("A", 1), order("B", 5)])
+    r = load(spec, [order("A", 2), dict(order("B", 5), lines=[{"item": "i", "amount": "x"}])])  # A is merged, then the lines table stops the run
+    assert r["status"] == "stopped_tests_failed"
+    r = load(spec, [order("A", 1), order("B", 5)])
+    assert r["status"] == "succeeded" and lines(engine, spec) == [("A", "1", "1.00"), ("B", "1", "5.00")]
+    assert current(engine, spec, "total") == [("1.00",), ("5.00",)]
+
+
+def test_a_record_in_two_parts_goes_back_after_a_stopped_run(settings, engine, load):
+    spec, small = order_spec(), _small_parts(settings, 1)
+    load(spec, [order("A", 1)])
+    r = load(spec, [order("A", 2), order("B", 1, total="x"), order("A", 1)], use=small)
+    assert r["status"] == "stopped_tests_failed"
+    load(spec, [order("A", 1)])
+    assert current(engine, spec, "total") == [("1.00",)]
+
+
+def test_a_full_file_with_no_record_of_the_kind_to_load_closes_nothing(engine, load):
+    spec = order_spec(load_mode="full_file", source={"keep": {"path": "$.kind", "equals": "order"}})
+    load(spec, [order("A", 1, kind="order")])
+    r = load(spec, [order("Z", 1, kind="quote")])
+    assert r["status"] == "stopped_empty_file" and "none of the 1 record" in r["message"]
+    assert current(engine, spec, "order_no") == [("A",)]
+
+
+@pytest.mark.parametrize("calls_before_crash", [0, 1])
+def test_a_crash_while_closing_gone_records_is_put_right_by_the_next_run(engine, load, monkeypatch, calls_before_crash):
+    spec = order_spec(load_mode="full_file")
+    load(spec, [order("A", 1), order("B", 5)])
+    real, calls = engine.close_rows, []
+
+    def crash(*args):
+        if len(calls) == calls_before_crash:
+            raise OSError("disk full")
+        calls.append(1)
+        return real(*args)
+
+    monkeypatch.setattr(engine, "close_rows", crash)
+    assert load(spec, [order("B", 5)])["status"] == "failed"
+    monkeypatch.setattr(engine, "close_rows", real)
+    assert load(spec, [order("B", 5), order("C", 1)])["status"] == "succeeded"
+    assert current(engine, spec, "order_no") == [("B",), ("C",)]
+    assert lines(engine, spec) == [("B", "1", "5.00"), ("C", "1", "1.00")]
+    load(spec, [order("A", 1), order("B", 5), order("C", 1)])  # A comes back with the same text
+    assert current(engine, spec, "order_no") == [("A",), ("B",), ("C",)]
+
+
+def test_an_emptied_table_is_filled_again_from_the_same_records(engine, load):
+    spec = order_spec()
+    load(spec, [order("A", 1)])
+    for table in (spec, *spec.child_specs()):
+        for layer in ("staging", "datalake"):
+            engine.table(table, layer).delete()
+    r = load(spec, [order("A", 1), order("B", 2)])
+    assert r["json"]["changed"] == 2 and current(engine, spec, "order_no") == [("A",), ("B",)]
+
+
+def test_child_rows_close_at_the_time_that_dates_their_record(settings, engine, load):
+    columns = [*ORDER["columns"], {"name": "changed_at", "source": "$.changed_at", "type": "timestamp"}]
+    spec = order_spec(columns=columns, datalake={"history": "scd2", "effective_date": "column",
+                                                 "effective_date_column": "changed_at"})
+    for day, amounts in ((1, (1, 2)), (2, (1,)), (3, (1, 2))):
+        load(spec, [order("A", *amounts, changed_at=f"2026-12-0{day}T00:00:00Z")])
+    child = spec.child_specs()[0]
+    s = settings.scd2
+    rows = sorted((r[s("effective_from")].day, r[s("effective_to")].day)
+                  for r in engine.table(child, "datalake").scan().to_arrow().to_pylist() if r["line_no"] == 2)
+    assert rows[0] == (1, 2) and rows[1][0] == 3
+
+
+def test_a_deleted_record_without_its_kind_still_closes(engine, load):
+    spec = order_spec(source={"keep": {"path": "$.kind", "equals": "order"}})
+    load(spec, [order("A", 1, kind="order"), order("B", 1, kind="order")])
+    r = load(spec, [{"no": "A", "state": "void"}, {"no": "Q", "kind": "quote", "state": "void"}])
+    assert r["json"]["left_out"] == 1 and current(engine, spec, "order_no") == [("B",)]
+    assert lines(engine, spec) == [("B", "1", "1.00")]
+
+
+def test_no_marked_winner_loads_a_blank_not_the_first_value():
+    values = {"winner_flag": "ov", "value_field": "value"}
+    spec = order_spec(source={"values": values})
+    plan = table_plans(spec)[0]
+
+    def total(*items):
+        return next(plan.rows({"no": "A", "total": [dict(zip(("value", "ov"), i)) for i in items]}, "k"))[3]
+
+    assert total((1, False), (2, True)) == "2"
+    assert total((1, "false"), (2, "true")) == "2"  # the mark sent as text
+    assert total((1, False), (2, False)) == ""
+
+
+def test_a_time_in_milliseconds_is_utc_whatever_the_zone_of_the_other_times(engine, load):
+    columns = [*ORDER["columns"], {"name": "zone", "source": "$.zone", "type": "string"},
+               {"name": "sent_at", "source": "$.sent_at", "type": "timestamp", "time_zone_from": "zone"}]
+    spec = order_spec(columns=columns)
+    load(spec, [order("A", 1, zone="Asia/Kolkata", sent_at=1765843200000),
+                order("B", 1, zone="Asia/Kolkata", sent_at="2025-12-16 05:30:00")])
+    assert [t[:16] for (t,) in current(engine, spec, "sent_at")] == ["2025-12-16 00:00"] * 2

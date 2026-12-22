@@ -203,3 +203,14 @@ def test_memory_stays_flat_however_large_the_file_is(tmp_path):
         peaks.append(tracemalloc.get_traced_memory()[1])
         tracemalloc.stop()
     assert peaks[1] < peaks[0] * 1.5
+
+
+def test_a_number_before_the_list_may_sit_on_a_block_boundary(monkeypatch):
+    import io
+
+    from prism.connectors.file_json import reader as r
+
+    text = b'{"total": 123456, "orders": [{"no": 1}, {"no": 2}]}'
+    for size in range(4, len(text)):
+        monkeypatch.setattr(r, "CHUNK", size)
+        assert [int(v["no"]) for _, v in r.RecordReader(io.BytesIO(text), "$.orders", name="f")] == [1, 2], size
