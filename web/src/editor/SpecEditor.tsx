@@ -56,6 +56,7 @@ export function SpecEditor({ domain, object, event }: Props) {
   const [actionError, setActionError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [confirmBreaking, setConfirmBreaking] = useState(false);
+  const [confirmUnseen, setConfirmUnseen] = useState("");
   const [side, setSide] = useState<"yaml" | "diff">("yaml");
   const [renameCheck, setRenameCheck] = useState<RenameCheck | undefined>(undefined);
   const [deleteCheck, setDeleteCheck] = useState<RenameCheck | undefined>(undefined);
@@ -181,6 +182,9 @@ export function SpecEditor({ domain, object, event }: Props) {
   const removed = diff.filter((d) => d.kind === "del").length;
   const dirty = JSON.stringify(draft) !== savedJson;
   const isNewObject = published.spec === null;
+  const unseen = preview?.unseen ?? [];
+  const unseenKey = unseen.map((u) => u.source).join(", "); // the tick holds only for the columns it was given for
+  const unseenOk = unseen.length === 0 || confirmUnseen === unseenKey;
   const changeKind: string = preview?.change?.kind ?? (isNewObject ? "new" : "none");
   const isPublished = record.status === "published";
   const nextVersion = published.spec ? published.spec.spec_version + 1 : 1;
@@ -201,7 +205,7 @@ export function SpecEditor({ domain, object, event }: Props) {
     }
   };
   const save = () => act("save", () => api.saveDraft(record.id, draft));
-  const approve = () => act("approve", () => api.approveDraft(record.id, confirmBreaking, record.review ? ticks.checkedIds : undefined));
+  const approve = () => act("approve", () => api.approveDraft(record.id, confirmBreaking, record.review ? ticks.checkedIds : undefined, unseen.length > 0 && unseenOk));
   const publish = () => act("publish", () => api.publishDraft(record.id));
   // Start the next draft from the version just published. A flag's link starts from the flag, so it goes to the plain
   // editor. When the lock is needed first, the lock card shows.
@@ -225,10 +229,12 @@ export function SpecEditor({ domain, object, event }: Props) {
     primary = (
       <Button
         onClick={approve}
-        disabled={busy !== null || !preview?.valid || changeKind === "none" || (changeKind === "breaking" && !confirmBreaking) || !ticks.allTicked}
+        disabled={busy !== null || !preview?.valid || changeKind === "none" || (changeKind === "breaking" && !confirmBreaking) || !unseenOk || !ticks.allTicked}
         title={
           changeKind === "none"
             ? "Nothing changed compared with the published spec"
+            : !unseenOk
+              ? "Remove the column that no file has, or tick that the source will send it"
             : !ticks.allTicked
               ? "Tick each item under Check these things first"
               : undefined
@@ -255,6 +261,7 @@ export function SpecEditor({ domain, object, event }: Props) {
     checked: preview !== null,
     changeKind,
     confirmBreaking,
+    unseenOk,
     allTicked: ticks.allTicked,
     nextVersion,
   });
@@ -396,6 +403,14 @@ export function SpecEditor({ domain, object, event }: Props) {
             I understand this changes data already in base, and the prototype does not rebuild it.
           </label>
         </Callout>
+      )}
+
+      {editing && unseen.length > 0 && (
+        <UnseenColumns
+          columns={unseen}
+          confirmed={unseenOk}
+          onConfirm={record.status === "draft" ? (on) => setConfirmUnseen(on ? unseenKey : "") : undefined}
+        />
       )}
 
       <div className="grid items-start gap-6 xl:grid-cols-[minmax(0,1fr)_420px]">
@@ -1436,6 +1451,7 @@ export function nextStepHint(s: {
   checked: boolean;
   changeKind: string;
   confirmBreaking: boolean;
+  unseenOk: boolean;
   allTicked: boolean;
   nextVersion: number;
 }): string {
@@ -1446,8 +1462,38 @@ export function nextStepHint(s: {
   if (s.problems > 0) return `Fix ${s.problems} problem${s.problems > 1 ? "s" : ""} in the form, then save again.`;
   if (s.changeKind === "none") return "Nothing changed from the live spec, so there is nothing to approve.";
   if (s.changeKind === "breaking" && !s.confirmBreaking) return "This is a breaking change. Tick the box under Breaking change to approve it.";
+  if (!s.unseenOk) return "No file has the new column. Remove it, or tick that the source will send it.";
   if (!s.allTicked) return "Tick each item under Check these things first, then approve.";
   return "Draft saved and checked. Approve it when it is right.";
+}
+
+/** New columns whose header is in no file PRISM has (D190): PRISM only copies what a file has, so they stay blank. */
+export function UnseenColumns({ columns, confirmed, onConfirm }: {
+  columns: { name: string; source: string }[];
+  confirmed: boolean;
+  onConfirm?: (on: boolean) => void;
+}) {
+  const many = columns.length > 1;
+  return (
+    <Callout
+      tone="warn"
+      icon={<AlertTriangle />}
+      title={`No file has ${many ? "these columns" : "this column"}: ${columns.map((c) => c.name).join(", ")}`}
+    >
+      <p>
+        PRISM looked for {columns.map((c) => `"${c.source}"`).join(", ")} in the files it has, and did not find{" "}
+        {many ? "them" : "it"}. PRISM only copies what a file has, so {many ? "these columns" : "this column"} will stay
+        blank. If the value must be worked out, such as a date from the load time, remove the column here and add it in a
+        base model.
+      </p>
+      {onConfirm && (
+        <label className="mt-1 inline-flex cursor-pointer items-center gap-2">
+          <Checkbox checked={confirmed} onChange={(e) => onConfirm(e.target.checked)} />
+          The source will send {many ? "these columns" : "this column"} in its next files.
+        </label>
+      )}
+    </Callout>
+  );
 }
 
 export function NoChangeNotice({

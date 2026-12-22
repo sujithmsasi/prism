@@ -725,21 +725,23 @@ def save_draft(settings: Settings, draft_id: str, spec_data: dict[str, Any]) -> 
 
 
 def approve_draft(settings: Settings, draft_id: str, confirm_breaking: bool = False,
-                  checked: list[str] | None = None) -> dict[str, Any]:
-    """Approve a draft. An AI draft needs every item of its check list ticked (`checked`, the item ids) (D153)."""
+                  checked: list[str] | None = None, confirm_unseen: bool = False) -> dict[str, Any]:
+    """Approve a draft. An AI draft needs every item of its check list ticked (`checked`, the item ids) (D153). A
+    new column that no file has needs confirm_unseen: the source will send it (D190)."""
     from prism.core import ai_review
 
     _, live = _draft_target(settings, draft_id)
 
     def review(draft: dict[str, Any]) -> dict[str, Any] | None:
+        extra = _unseen_confirmed(settings, draft, live, confirm_unseen)
         items = _ai_review_items(settings, draft, live)
         if not items:
-            return None
+            return extra
         try:
             ticked = ai_review.require_ticks(items, checked)
         except ai_review.ReviewNotDone as exc:
             raise lifecycle.LifecycleError(str(exc)) from exc
-        return {"review_checked": {"by": lifecycle.approver_name(), "items": ticked}}
+        return {**extra, "review_checked": {"by": lifecycle.approver_name(), "items": ticked}}
 
     draft = lifecycle.get_draft(settings, draft_id)
     try:
@@ -748,6 +750,23 @@ def approve_draft(settings: Settings, draft_id: str, confirm_breaking: bool = Fa
         pass  # approving says what is wrong with the spec
     lifecycle.approve_draft(settings, draft_id, live, confirm_breaking=confirm_breaking, before=review)
     return get_draft(settings, draft_id)
+
+
+def _unseen_confirmed(settings: Settings, draft: dict[str, Any], live: ObjectSpec | None,
+                      confirmed: bool) -> dict[str, Any]:
+    """Refuse new columns that no file has, unless confirmed; the draft keeps who did it (D190)."""
+    try:
+        unseen = unseen_columns(settings, ObjectSpec.model_validate(draft["spec"]), live)
+    except ValidationError:
+        return {}  # approving says what is wrong with the spec
+    if unseen and not confirmed:
+        sources = ", ".join(u["source"] for u in unseen)
+        names = ", ".join(u["name"] for u in unseen)
+        raise lifecycle.LifecycleError(
+            f"No file PRISM has seen contains {sources}, so {names} would stay blank. Remove it, or confirm that the "
+            "source will send it.")
+    return {"unseen_confirmed": {"by": lifecycle.approver_name(), "columns": [u["name"] for u in unseen]}
+            if unseen else None}
 
 
 def publish_draft(settings: Settings, draft_id: str) -> dict[str, Any]:
@@ -1129,7 +1148,7 @@ def preview_spec(data: dict[str, Any], published: ObjectSpec | None = None,
     """Validate an edited spec and return the canonical YAML, or errors with field paths.
 
     With the published spec, also label the change as none, compatible or breaking (D16). With settings, also check
-    that no source column has the name of a column PRISM adds (D182).
+    that no source column has the name of a column PRISM adds (D182), and list new columns no file has (D190).
     """
     try:
         spec = ObjectSpec.model_validate(data)
@@ -1140,7 +1159,35 @@ def preview_spec(data: dict[str, Any], published: ObjectSpec | None = None,
     if settings is not None and (taken := standard_columns.clash(settings, spec)):
         return {"valid": False, "errors": [{"loc": ["columns"], "msg": taken}], "yaml": None, "change": None}
     change = classify_change(published, spec) if published is not None else None
-    return {"valid": True, "errors": [], "yaml": dump_object_spec(spec), "change": change}
+    unseen = unseen_columns(settings, spec, published) if settings is not None else []
+    return {"valid": True, "errors": [], "yaml": dump_object_spec(spec), "change": change, "unseen": unseen}
+
+
+HEADERS_CHECKED = 50  # newest files whose header is looked at
+
+
+def unseen_columns(settings: Settings, spec: ObjectSpec, published: ObjectSpec | None) -> list[dict[str, str]]:
+    """Columns new to the live spec whose header is in no file PRISM has (D190). PRISM only copies what a file
+    has, and files in the layout of an older version load with the newer columns blank (D106), so such a column
+    would stay blank and nothing would say so. Only CSV objects: a database refuses a column it does not have, and
+    a new object's first file is flagged when it lacks one."""
+    if published is None or spec.source.connector != "file_csv":
+        return []
+    known = {c.source for c in published.columns}
+    left = {c.source: c.name for c in spec.columns if c.source not in known}
+    if left:
+        from prism.connectors.file_csv.connector import read_header
+
+        for path in reversed(landed_files(settings, published)[-HEADERS_CHECKED:]):
+            try:
+                header = read_header(path)
+            except (OSError, UnicodeDecodeError):  # a file that cannot be read proves nothing
+                continue
+            for h in header:
+                left.pop(h, None)
+            if not left:
+                break
+    return [{"name": name, "source": source} for source, name in left.items()]
 
 
 def classify_change(old: ObjectSpec, new: ObjectSpec) -> dict[str, Any]:

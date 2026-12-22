@@ -104,6 +104,7 @@ class DraftSave(BaseModel):
 class DraftApprove(BaseModel):
     confirm_breaking: bool = False
     checked: list[str] | None = None  # ids of the AI check list items the person ticked (D153)
+    confirm_unseen: bool = False  # the source will send the new columns no file has yet (D190)
 
 
 class LLMSettingsSave(BaseModel):
@@ -1320,7 +1321,8 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
 
     @app.post("/api/drafts/{draft_id}/approve")
     def approve_draft(draft_id: str, req: DraftApprove) -> dict[str, Any]:
-        return lifecycle_call(catalog.approve_draft, draft_id, req.confirm_breaking, req.checked)
+        return lifecycle_call(catalog.approve_draft, draft_id, req.confirm_breaking, req.checked,
+                              req.confirm_unseen)
 
     @app.post("/api/drafts/{draft_id}/publish")
     def publish_draft(draft_id: str) -> dict[str, Any]:

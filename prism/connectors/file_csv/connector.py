@@ -167,6 +167,17 @@ def _read_parquet(path: Path) -> tuple[list[str], list[list[str]]]:
     return header, rows
 
 
+def read_header(path: Path) -> list[str]:
+    """The column names of a file, without reading its rows."""
+    if path.suffix.lower() == ".parquet":
+        import pyarrow.parquet as pq
+
+        return [str(n).strip() for n in pq.read_schema(path).names]
+    opener = gzip.open if path.suffix.lower() == ".gz" else open
+    with opener(path, "rt", newline="", encoding="utf-8-sig") as fh:
+        return [h.strip() for h in next(csv.reader(fh), [])]
+
+
 def _read_csv(path: Path) -> list[list[str]]:
     opener = gzip.open if path.suffix.lower() == ".gz" else open
     with opener(path, "rt", newline="", encoding="utf-8-sig") as fh:

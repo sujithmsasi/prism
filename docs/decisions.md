@@ -1293,6 +1293,16 @@ Adds to D171: a published ingestion object, run group or workflow was read-only 
 Why: a mistake is often seen in the first run after Publish. The version had not left PRISM, but its author had to find the lead to correct it.
 Revisit if: people use it to make new changes without the lead, or a published version is used by others before it is sent.
 
+## D190. A new column that no file has needs a confirmation at Approve
+A column in an ingestion spec is copied from the file, by its header. Nothing works out a value. When a person adds a column by hand to a published CSV object, the files still match the older version, so they load with the new column blank (D106). It looked right at every step and stayed blank for ever.
+- PRISM looks for the header of each column that is new to the live spec in the newest 50 files in landing. The spec editor shows the columns it did not find as soon as they are typed, also when nothing has landed yet.
+- Approve is refused until the column is removed, or a person ticks "The source will send this column in its next files". The draft keeps who confirmed which columns. Publish needs an approved draft, so it needs no check of its own.
+- A value that must be worked out, such as a load date in another time zone, goes in a base model. The datalake keeps what the source sent, and the columns PRISM adds (D182).
+- D106 does not change: a file with an older layout still loads with blanks.
+- Only CSV objects are checked. A database refuses a column it does not have. JSON, REST API, Salesforce and change files (CDC) are not checked yet.
+Why: a column with no source and no rule is almost always a mistake, and the first sign of it was a blank column after the load.
+Revisit if: ingestion specs get columns with a rule, or the other source types need the same check.
+
 ## Open
 - Where Spark runs: locally in-process (D64); Glue or EMR Serverless for AWS (D47). CLAUDE.md's engine line still names SDP; D63 and D64 chose our own runner on MERGE
 - LLM provider: config chooses (D29); `anthropic` with an API key, `bedrock` where only Bedrock is reachable

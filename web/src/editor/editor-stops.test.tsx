@@ -8,7 +8,7 @@ import { api, type Draft } from "../api";
 import { queryClient } from "../queries";
 import { href } from "../router";
 import { locksApi, type AssetLockView } from "../components/AssetLock";
-import { SpecEditor } from "./SpecEditor";
+import { SpecEditor, UnseenColumns } from "./SpecEditor";
 
 const READ_ONLY: AssetLockView = {
   enforced: true, published: true, lock: null, can_edit: false, history: [],
@@ -84,5 +84,15 @@ describe("SpecEditor on an object the person may not change now", () => {
     openEditor();
     expect(await screen.findByText(/is published, so it is read-only/)).toBeTruthy();
     expect(screen.queryByRole("region", { name: "Asset lock" })).toBeNull();
+  });
+});
+
+describe("A new column that no file has (D190)", () => {
+  it("names the column and takes the confirmation", () => {
+    const onConfirm = vi.fn();
+    render(<UnseenColumns columns={[{ name: "load_date_pst", source: "Load Date" }]} confirmed={false} onConfirm={onConfirm} />);
+    expect(screen.getByText("No file has this column: load_date_pst")).toBeTruthy();
+    fireEvent.click(screen.getByLabelText("The source will send this column in its next files."));
+    expect(onConfirm).toHaveBeenCalledWith(true);
   });
 });
