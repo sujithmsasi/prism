@@ -1,7 +1,7 @@
 # Test record: all 10 acceptance lines pass
 
 - Spec: `./spec.md`
-- Commit: fb5563c on `feature/prism-datalake-columns`
+- Commit: 9f107b4 on `feature/prism-datalake-columns`
 - Where: Linux (Ubuntu 24.04), Python 3.13.18, Node v22.24.0; local engine and Spark (PySpark 4.1.4)
 - Recorded by: the author of the change, 2026-12-22. The verifier agent did not run
 
@@ -11,13 +11,13 @@ the reason). A line nobody saw run is NOT OBSERVED, never PASS.
 ## make verify
 Run as `python scripts/verify.py`, with PySpark and Java, so the Spark tests ran too.
 ```
-PRISM verify summary: commit fb5563c, Linux 6.18.44-fc-v4990, Python 3.13.18, Node v22.24.0
+PRISM verify summary: commit 9f107b4, Linux 6.18.44-fc-v4990, Python 3.13.18, Node v22.24.0
 ========================================================================
-PASS          python tests                       1812 passed, 13 skipped, 1 warning [522s]
+PASS          python tests                       1815 passed, 13 skipped, 1 warning [493s]
 NOT OBSERVED  skipped python tests               13 skipped: 6 x could not import 'anthropic'; 4 x cfn-lint is not installed; 3 x could not import 'boto3'
 PASS          AI evals (stand-in AI)             10 golden cases, score 1.00 [2s]
 PASS          web build (type check + bundle)     [14s]
-PASS          web tests                          418 passed [23s]
+PASS          web tests                          418 passed [21s]
 PASS          line endings
 NOT OBSERVED  scrub: secrets                     gitleaks is not installed: https://github.com/gitleaks/gitleaks
 NOT OBSERVED  scrub: personal patterns           no .scrub-patterns file (or only blank lines): add your personal details, one per line
