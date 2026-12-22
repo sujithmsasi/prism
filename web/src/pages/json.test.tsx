@@ -79,14 +79,17 @@ const SPEC = {
 describe("Spec editor for JSON", () => {
   it("renames a key column in the key too, and adds and removes tables", () => {
     const onChange = vi.fn();
-    render(<ChildTablesCard draft={SPEC} errors={[{ loc: ["child_tables", "0", "path"], msg: "not a path" }]} onChange={onChange} />);
+    render(<ChildTablesCard draft={SPEC} errors={[{ loc: ["child_tables", "0", "path"], msg: "not a path" }]} onChange={onChange} sensitivity={() => null} />);
     expect(screen.getByText("not a path")).toBeTruthy();
     fireEvent.change(screen.getByLabelText("phone column 1 name"), { target: { value: "phone_id" } });
     expect(onChange.mock.calls[0][0].child_tables[0]).toMatchObject({ key: ["phone_id"], columns: [{ name: "phone_id" }] });
+    fireEvent.click(screen.getByLabelText("phone column 1 required"));
+    expect(onChange.mock.calls[1][0].child_tables[0].columns[0].required).toBe(false);
+    onChange.mockClear();
     fireEvent.click(screen.getByText("Add a table"));
-    expect(onChange.mock.calls[1][0].child_tables).toHaveLength(2);
+    expect(onChange.mock.calls[0][0].child_tables).toHaveLength(2);
     fireEvent.click(screen.getByLabelText("Remove table phone"));
-    expect(onChange.mock.calls[2][0].child_tables).toEqual([]);
+    expect(onChange.mock.calls[1][0].child_tables).toEqual([]);
   });
 
   it("clears a rule when both its fields are blank", () => {
@@ -96,6 +99,8 @@ describe("Spec editor for JSON", () => {
     expect(onChange).toHaveBeenCalledWith({ deleted_when: null });
     fireEvent.change(screen.getByLabelText("A record is deleted when: value"), { target: { value: "gone, void" } });
     expect(onChange).toHaveBeenLastCalledWith({ deleted_when: { path: "", equals: ["gone", "void"] } });
+    fireEvent.change(screen.getByLabelText("Field that holds the value"), { target: { value: "val" } });
+    expect(onChange).toHaveBeenLastCalledWith({ values: { winner_flag: "ov", value_field: "val" } });
   });
 });
 

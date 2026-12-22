@@ -178,6 +178,8 @@ class RecordReader:
                 raise self._broken("too many levels inside each other") from exc
             except ValueError as exc:
                 raise self._broken(str(exc)) from exc
+            if end == len(self._buf) and not isinstance(value, (dict, list)) and self._buf[end - 1] != '"' and self._fill():
+                continue  # a number at the end of the buffer may have more digits in the next block
             self._pos, start = end, self._pos
             self._raw = (start, end)
             return value

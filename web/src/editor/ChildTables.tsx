@@ -42,7 +42,7 @@ export function JsonSourceFields({
     return (
       <JsonField label={what} errors={at(f)} className="md:col-span-3">
         <div className="flex items-center gap-2">
-          <Input aria-label={`${what}: path`} className={mono} placeholder="none, e.g. $.status" value={m?.path ?? ""} onChange={(e) => set(e.target.value, equals)} />
+          <Input aria-label={`${what}: path`} className={mono} placeholder="none, for example $.status" value={m?.path ?? ""} onChange={(e) => set(e.target.value, equals)} />
           <span className="text-xs text-muted-foreground">is</span>
           <Input aria-label={`${what}: value`} className={mono} placeholder="deleted" value={equals} onChange={(e) => set(m?.path ?? "", e.target.value)} />
         </div>
@@ -59,12 +59,22 @@ export function JsonSourceFields({
         <Input
           aria-label="Mark of the winning value"
           className={mono}
-          placeholder="none, e.g. ov"
+          placeholder="none, for example ov"
           value={source.values?.winner_flag ?? ""}
           onChange={(e) => onChange({ values: e.target.value ? { winner_flag: e.target.value, value_field: source.values?.value_field ?? "value" } : null })}
         />
-        <span className="text-xs text-muted-foreground">For files where each attribute is a list and one value wins.</span>
+        <span className="text-xs text-muted-foreground">For files where each attribute is a list and one value wins. If no value has the mark, the column is blank.</span>
       </JsonField>
+      {source.values && (
+        <JsonField label="Field that holds the value" errors={[]}>
+          <Input
+            aria-label="Field that holds the value"
+            className={mono}
+            value={source.values.value_field}
+            onChange={(e) => onChange({ values: { winner_flag: source.values!.winner_flag, value_field: e.target.value } })}
+          />
+        </JsonField>
+      )}
       <JsonField label="Last changed column" errors={at("updated_column")}>
         <NativeSelect aria-label="Last changed column" value={source.updated_column ?? ""} onChange={(e) => onChange({ updated_column: e.target.value || null })}>
           <option value="">None</option>
@@ -97,7 +107,17 @@ const newColumn = (n: number): Column => ({
 });
 
 /** The lists inside a JSON record that become their own tables (D178). */
-export function ChildTablesCard({ draft, errors, onChange }: { draft: ObjectSpec; errors: FieldError[]; onChange: (spec: ObjectSpec) => void }) {
+export function ChildTablesCard({
+  draft,
+  errors,
+  onChange,
+  sensitivity,
+}: {
+  draft: ObjectSpec;
+  errors: FieldError[];
+  onChange: (spec: ObjectSpec) => void;
+  sensitivity: (label: string, value: string | null, onChange: (v: string | null) => void) => React.ReactNode;
+}) {
   const tables = draft.child_tables ?? [];
   const setTables = (next: ChildTable[]) => onChange({ ...draft, child_tables: next });
   const update = (i: number, patch: Partial<ChildTable>) => setTables(tables.map((t, j) => (j === i ? { ...t, ...patch } : t)));
@@ -161,6 +181,9 @@ export function ChildTablesCard({ draft, errors, onChange }: { draft: ObjectSpec
                       <th className="px-3 py-2">Path in the item</th>
                       <th className="px-3 py-2">Take</th>
                       <th className="px-3 py-2">Type</th>
+                      <th className="px-2 py-2 text-center">Required</th>
+                      <th className="px-3 py-2">Sensitivity</th>
+                      <th className="px-3 py-2">Pattern</th>
                       <th className="px-3 py-2">Description</th>
                       <th className="px-2 py-2" />
                     </tr>
@@ -189,6 +212,15 @@ export function ChildTablesCard({ draft, errors, onChange }: { draft: ObjectSpec
                         </td>
                         <td className="px-3 py-1.5">
                           <Input aria-label={`${t.name} column ${j + 1} type`} className={`min-w-28 ${mono}`} list="child-types" value={c.type} onChange={(e) => updateColumn(i, j, { type: e.target.value })} />
+                        </td>
+                        <td className="px-2 py-1.5 text-center align-middle">
+                          <Checkbox aria-label={`${t.name} column ${j + 1} required`} checked={c.required} onChange={(e) => updateColumn(i, j, { required: e.target.checked })} />
+                        </td>
+                        <td className="px-3 py-1.5">
+                          {sensitivity(`${t.name} column ${j + 1} sensitivity`, c.classification ?? null, (v) => updateColumn(i, j, { classification: v }))}
+                        </td>
+                        <td className="px-3 py-1.5">
+                          <Input aria-label={`${t.name} column ${j + 1} pattern`} className={`min-w-28 ${mono}`} value={c.pattern ?? ""} onChange={(e) => updateColumn(i, j, { pattern: blankToNull(e.target.value) })} />
                         </td>
                         <td className="px-3 py-1.5">
                           <Input aria-label={`${t.name} column ${j + 1} description`} className="min-w-40" value={c.description ?? ""} onChange={(e) => updateColumn(i, j, { description: blankToNull(e.target.value) })} />

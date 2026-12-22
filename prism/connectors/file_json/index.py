@@ -70,6 +70,16 @@ class RecordIndex:
     def flush(self) -> None:
         self.db.commit()
 
+    def start_loading(self) -> None:
+        """Before the first part loads: forget the old text of every record about to change. A run that stops halfway
+        can then never leave a record whose old text still counts as loaded."""
+        self.db.execute("DELETE FROM loaded WHERE key IN (SELECT key FROM pending)")
+        self.db.commit()
+
+    def forget_all(self) -> None:
+        self.db.execute("DELETE FROM loaded")
+        self.db.commit()
+
     def part_loaded(self, part: int) -> None:
         """The records of this part are in the datalake: a run that stops later does not load them again."""
         self.db.execute("INSERT OR REPLACE INTO loaded SELECT key, hash FROM pending WHERE part <= ?", (part,))

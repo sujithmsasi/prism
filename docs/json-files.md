@@ -94,7 +94,8 @@ child_tables:
   - {name: city, source: "$.value.City", type: string}
 ```
 
-- **`source` of a column** is a path in the record. When the path holds a list of values, the winner is taken.
+- **`source` of a column** is a path in the record. When the path holds a list of values, the winner is taken. If no
+  value is marked as the winner, the column is blank.
   `pick` changes that: `first`, `all` (kept as JSON text) or `count`.
 - **A child table** has one row for each item. It carries the key of its record and has its own history. When an
   address is gone from a changed customer, its row is closed. `@index` gives the place in the list, for items that
@@ -102,7 +103,7 @@ child_tables:
 - **Deleted records.** `deleted_when` closes a record that the file marks as deleted. With `load_mode: full_file`, a
   record that is missing from the file is closed too.
 - **New attributes** do not stop the load. They are flagged on the object page, and Review in spec editor adds them.
-  The first load only learns the attributes.
+  The first load only learns the attributes. In a large part, the first 2,000 records are checked and then every 50th.
 
 ## On screen
 
@@ -174,6 +175,10 @@ A changes-only export needs a way to see deletes: a status in the record, or a f
 
 - `load_mode: full_file` needs the whole export in one file or one zip. With several files a day, use
   `incremental_file` with `deleted_when`. Otherwise records in the other files would look deleted.
+- A file with one record per line that is cut off exactly at the end of a line looks complete. With `full_file`, the
+  records after the cut would be closed. The other layouts have an end mark, so a cut is always seen. Prefer
+  `deleted_when` for files with one record per line.
+- A file whose bytes are the same as a file loaded before is skipped, as for CSV. Use Reprocess to load it again.
 - A list inside an item of a child table stays as JSON text. It does not get a table of its own.
 - One record must fit in memory. A record of a few MB is fine.
 - A record counts as changed when its text changes, also when only the order of its fields does. The datalake then

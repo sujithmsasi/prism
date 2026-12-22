@@ -38,8 +38,9 @@ class Values:
     value_field: str
 
 
-def _winner(items: list[Any], flag: str) -> Any:
-    return next((i for i in items if isinstance(i, dict) and i.get(flag) is True), items[0] if items else MISSING)
+def _winner(items: list[Any], values: Values) -> Any:
+    """The marked item's value. No marked item means that the attribute has no winning value, so it is blank."""
+    return next((i[values.value_field] for i in items if str(i.get(values.winner_flag)).lower() == "true"), MISSING)
 
 
 def _is_value_list(value: Any, values: Values | None) -> bool:
@@ -57,7 +58,7 @@ def _open(value: Any, values: Values | None, path: str) -> Any:
     if not value:
         return MISSING
     if _is_value_list(value, values):
-        return _winner(value, values.winner_flag)[values.value_field]
+        return _winner(value, values)
     raise FlattenError(f"{path} goes through a list, which has no single value. Make that list a child table")
 
 
@@ -78,7 +79,7 @@ def read_value(record: Any, steps: tuple[str, ...], pick: str | None, values: Va
         value = value[0] if value else MISSING
         return value[values.value_field] if values and isinstance(value, dict) and values.value_field in value else value
     if _is_value_list(value, values):  # winner, also when pick is left out
-        return _winner(value, values.winner_flag)[values.value_field]
+        return _winner(value, values)
     return value  # a plain list stays as JSON text
 
 
@@ -90,7 +91,7 @@ def as_text(value: Any, kind: str) -> str:
             int(text) if _EPOCH_SECONDS.fullmatch(text) else None
         if seconds is not None:
             at = datetime.fromtimestamp(seconds, timezone.utc)
-            return at.date().isoformat() if kind == "date" else at.strftime("%Y-%m-%d %H:%M:%S.%f")
+            return at.date().isoformat() if kind == "date" else at.strftime("%Y-%m-%dT%H:%M:%S.%f%z")
     return text
 
 

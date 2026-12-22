@@ -1087,6 +1087,9 @@ def classify_change(old: ObjectSpec, new: ObjectSpec) -> dict[str, Any]:
         compatible.append("1:1 base table turned " + ("on" if new.base.enabled else "off"))
     if old.tests != new.tests:
         compatible.append("tests changed")
+    if new.is_json and any(getattr(old.source, f, None) != getattr(new.source, f)
+                             for f in ("records_path", "keep", "values")):
+        breaking.append("which records or values are read from the file changed")
     rest = {"columns", "key", "datalake", "base", "tests", "child_tables"}
     if old.model_dump(exclude=rest) != new.model_dump(exclude=rest) or old.base.dedupe != new.base.dedupe \
             or old.base.description != new.base.description:

@@ -672,7 +672,12 @@ export function SpecEditor({ domain, object, event }: Props) {
             </div>
           </Card>
 
-          {isJson && <ChildTablesCard draft={draft} errors={errors} onChange={set} />}
+          {isJson && <ChildTablesCard
+              draft={draft}
+              errors={errors}
+              onChange={set}
+              sensitivity={(label, value, onChange) => <SensitivitySelect index={0} label={label} value={value} scheme={scheme} onChange={onChange} />}
+            />}
 
           <div className="grid gap-6 lg:grid-cols-2">
             <Section title="Key order" description="Base MERGEs on these columns, in this order.">
@@ -1014,14 +1019,14 @@ export function AiDraftPanel({ info, ticks }: { info: AiDraftInfo; ticks?: Retur
 const AI_GETS: Record<string, string> = { keep: "AI sees the values", mask: "AI sees the format only", hide: "AI does not see the values" };
 
 /** The column's sensitivity label. Blank means PRISM decides from the name and the values. */
-export function SensitivitySelect({ index, value, scheme, onChange }: { index: number; value: string | null; scheme?: SensitiveScheme; onChange: (v: string | null) => void }) {
+export function SensitivitySelect({ index, label, value, scheme, onChange }: { index: number; label?: string; value: string | null; scheme?: SensitiveScheme; onChange: (v: string | null) => void }) {
   const labels = scheme?.labels ?? [];
   const known = value === null || labels.some((l) => l.label === value);
   const picked = labels.find((l) => l.label === value);
   return (
     <div className="min-w-36">
       <NativeSelect
-        aria-label={`Column ${index + 1} sensitivity`}
+        aria-label={label ?? `Column ${index + 1} sensitivity`}
         title={picked ? AI_GETS[picked.ai] : "PRISM decides from the column name and its values"}
         value={value ?? ""}
         onChange={(e) => onChange(e.target.value || null)}

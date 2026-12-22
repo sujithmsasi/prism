@@ -1120,25 +1120,23 @@ class SparkIcebergEngine(TableSchemas):
         gone.unpersist()
         return n
 
-    def close_rows(self, spec: ObjectSpec, column: str, values: set[str], keep: set[str], now: datetime,
-                   business_date=None) -> int:
-        """Close the current datalake versions whose `column` is one of `values`, except the keys in `keep` (D178),
-        with one MERGE. Same result as the local engine."""
+    def close_rows(self, spec: ObjectSpec, column: str, values: dict[str, datetime], keep: set[str]) -> int:
+        """Close the current datalake versions whose `column` is in `values`, at the time given there, except the keys
+        in `keep` (D178), with one MERGE. Same result as the local engine."""
         if not values:
             return 0
         from pyspark.sql import functions as F
-        from pyspark.sql.types import StringType, StructField, StructType
+        from pyspark.sql.types import StringType, StructField, StructType, TimestampType
 
         ident = self.table(spec, "datalake")
         cur_col, exp_col = self._cur, self.settings.scd2("effective_to")
-
-        def frame(name: str, items: set[str]):
-            return self.spark.createDataFrame([(i,) for i in items], StructType([StructField(name, StringType())]))
+        gone_at = self.spark.createDataFrame(list(values.items()), StructType([StructField("_in", StringType()),
+                                                                               StructField("_close_at", TimestampType())]))
+        kept = self.spark.createDataFrame([(k,) for k in keep], StructType([StructField("key_hash", StringType())]))
 
         gone = (self.spark.table(ident).where(self._is_current_col()).select("key_hash", F.col(column).alias("_in"))
-                .join(frame("_in", values), "_in", "left_semi").join(frame("key_hash", keep), "key_hash", "left_anti")
-                .select(F.col("key_hash").alias("_merge_key"),
-                        F.lit(self.close_time(spec, now, business_date)).cast("timestamp").alias("_close_at")).cache())
+                .join(gone_at, "_in").join(kept, "key_hash", "left_anti")
+                .select(F.col("key_hash").alias("_merge_key"), "_close_at").cache())
         n = gone.count()
         if n:
             view = f"prism_close_{spec.table_name}"

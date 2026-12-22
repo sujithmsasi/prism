@@ -154,9 +154,8 @@ def print_json_run(run: dict) -> None:
 
 def cmd_json_split(args, settings: Settings) -> int:
     """Split a JSON file into parts, without a spec: to see how a real, very large file behaves (D178)."""
-    from prism.connectors.file_json import JsonFileError
     from prism.core.json_onboard import JsonSampleError
-    from prism.core.json_source import split_only
+    from prism.core.json_source import JsonSplitError, split_only
 
     told = 0
 
@@ -169,7 +168,7 @@ def cmd_json_split(args, settings: Settings) -> int:
     try:
         result, found = split_only(args.file, args.out, key=args.key, records_path=args.records_path, index=args.index,
                                    part_records=args.part_records, part_mb=args.part_mb, progress=progress)
-    except (JsonFileError, JsonSampleError, OSError) as exc:
+    except (JsonSplitError, JsonSampleError, OSError) as exc:
         print(f"{exc}")
         return 1
     print(f"records at   {found['records_path']} ({result.layout})")

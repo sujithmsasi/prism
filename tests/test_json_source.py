@@ -151,7 +151,7 @@ def test_picks_of_a_list_of_values():
                     _column("tags", "$.a.Tags"), _column("city", "$.a.Home.City"), _column("none", "$.a.Missing"),
                     _column("no_items", "$.a.Missing", "int", "count"), _column("at", "$.at", "timestamp")],
                    record) == ["New", "Old", '["Old","New"]', "2", '["x","y"]', "Pune", "", "0",
-                               "2025-12-16 00:00:00.000000"]
+                               "2025-12-16T00:00:00.000000+0000"]
 
 
 def test_a_child_table_of_values_keeps_every_item_not_only_the_winner():
@@ -332,9 +332,10 @@ def test_a_record_that_goes_back_after_a_stopped_run_is_loaded_again(engine, loa
     load(spec, [order("A", 1), order("B", 5)])
     r = load(spec, [order("A", 2), dict(order("B", 5), lines=[{"item": "i", "amount": "x"}])])  # A is merged, then the lines table stops the run
     assert r["status"] == "stopped_tests_failed"
-    r = load(spec, [order("A", 1), order("B", 5)])
-    assert r["status"] == "succeeded" and lines(engine, spec) == [("A", "1", "1.00"), ("B", "1", "5.00")]
-    assert current(engine, spec, "total") == [("1.00",), ("5.00",)]
+    r = load(spec, [order("A", 1), order("B", 5), order("C", 7)])
+    assert r["status"] == "succeeded"
+    assert lines(engine, spec) == [("A", "1", "1.00"), ("B", "1", "5.00"), ("C", "1", "7.00")]
+    assert current(engine, spec, "total") == [("1.00",), ("5.00",), ("7.00",)]
 
 
 def test_a_record_in_two_parts_goes_back_after_a_stopped_run(settings, engine, load):
@@ -342,15 +343,15 @@ def test_a_record_in_two_parts_goes_back_after_a_stopped_run(settings, engine, l
     load(spec, [order("A", 1)])
     r = load(spec, [order("A", 2), order("B", 1, total="x"), order("A", 1)], use=small)
     assert r["status"] == "stopped_tests_failed"
-    load(spec, [order("A", 1)])
-    assert current(engine, spec, "total") == [("1.00",)]
+    load(spec, [order("A", 1), order("C", 7)])
+    assert current(engine, spec, "total") == [("1.00",), ("7.00",)]
 
 
 def test_a_full_file_with_no_record_of_the_kind_to_load_closes_nothing(engine, load):
     spec = order_spec(load_mode="full_file", source={"keep": {"path": "$.kind", "equals": "order"}})
     load(spec, [order("A", 1, kind="order")])
     r = load(spec, [order("Z", 1, kind="quote")])
-    assert r["status"] == "stopped_empty_file" and "none of the 1 record" in r["message"]
+    assert r["status"] == "stopped_empty_file" and "none of the 1 records" in r["message"]
     assert current(engine, spec, "order_no") == [("A",)]
 
 
@@ -427,3 +428,21 @@ def test_a_time_in_milliseconds_is_utc_whatever_the_zone_of_the_other_times(engi
     load(spec, [order("A", 1, zone="Asia/Kolkata", sent_at=1765843200000),
                 order("B", 1, zone="Asia/Kolkata", sent_at="2025-12-16 05:30:00")])
     assert [t[:16] for (t,) in current(engine, spec, "sent_at")] == ["2025-12-16 00:00"] * 2
+
+
+def test_a_rename_keeps_what_was_loaded_only_where_the_tables_follow(settings):
+    folder = settings.warehouse / "_prism" / "json_index"
+    folder.mkdir(parents=True)
+    for name in ("old.db", "spark_old.db"):
+        (folder / name).write_bytes(b"")
+    json_source.rename(settings, "old", "new")
+    assert [f.name for f in folder.iterdir()] == ["new.db"]  # local Spark tables start again under a new name
+
+
+def test_changing_which_records_or_values_load_is_a_breaking_change():
+    from prism.core.catalog import classify_change
+
+    said = "which records or values are read from the file changed"
+    for change in ({"records_path": "$.items"}, {"keep": {"path": "$.kind", "equals": "order"}}):
+        assert said in classify_change(order_spec(), order_spec(source=change))["breaking"]
+    assert classify_change(order_spec(), order_spec(source={"updated_column": "state"}))["kind"] == "compatible"

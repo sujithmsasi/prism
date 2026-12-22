@@ -7,7 +7,6 @@ by load date; or append-only), base.<table> (SCD1 or SCD2 MERGE).
 from __future__ import annotations
 
 import os
-import re
 import warnings
 from collections import defaultdict
 from datetime import date, datetime, time, timezone
@@ -22,7 +21,7 @@ from pyiceberg.expressions import And, EqualTo, In, IsNull, Or
 from prism.connectors.file_csv.connector import OP_BEFORE_IMAGE
 from prism.core.config import Settings
 from prism.core.spec import ObjectSpec
-from prism.core.staging import key_hash
+from prism.core.staging import effective_time, key_hash
 from prism.core.types import arrow_type
 from prism.engine.base import MergeResult
 
@@ -85,13 +84,6 @@ class TableSchemas:
         """A current version (rows from before SCD2 have no flag and count as current)."""
         value = row.get(self.settings.scd2("is_current"))
         return value is None or value == self._flag["current"]
-
-    @staticmethod
-    def close_time(spec: ObjectSpec, now: datetime, business_date: date | None) -> datetime:
-        """When a row that left the source is closed: the business date when that dates the versions, else now."""
-        if business_date and spec.datalake.effective_date == "business_date":
-            return datetime.combine(business_date, time(), timezone.utc)
-        return now
 
     def _version(self, effective: datetime, until: datetime | None, current: bool) -> dict[str, Any]:
         s = self.settings.scd2
@@ -313,28 +305,7 @@ class LocalIcebergEngine(TableSchemas):
         tbl.append(self._arrow(spec, "datalake", enriched))
 
     def effective_time(self, spec: ObjectSpec, row: dict[str, Any], now: datetime) -> datetime:
-        """record_effective_date of a new version (D59): arrival time by default, else the run's business
-        date, a date or timestamp column, or a date in the file name."""
-        dl = spec.datalake
-        how = dl.effective_date or "arrival"
-        if how == "business_date":
-            day = row.get(self.settings.col("etl_business_date"))
-            return datetime.combine(day, time(), timezone.utc) if day else now
-        if how == "column":
-            value = row.get(dl.effective_date_column)
-            if isinstance(value, datetime):
-                return value
-            if isinstance(value, date):
-                return datetime.combine(value, time(), timezone.utc)
-            return now
-        if how == "file_name":
-            name = str(row.get(self.settings.col("source_file")) or "")
-            m = re.search(dl.effective_date_pattern or "", name)
-            if not m:
-                raise ValueError(f"file name {name!r} does not match datalake.effective_date_pattern "
-                                 f"{dl.effective_date_pattern!r}")
-            return datetime.strptime(m.group(1), dl.effective_date_format or "%Y%m%d").replace(tzinfo=timezone.utc)
-        return now
+        return effective_time(self.settings, spec, row, now)
 
     def _changes(self, spec: ObjectSpec, rows: list[dict[str, Any]]) -> tuple[dict[str, list[dict[str, Any]]], int]:
         """Changes per null-safe key. CDC: every change in sequence order, so each becomes a version.
@@ -455,10 +426,10 @@ class LocalIcebergEngine(TableSchemas):
             tx.append(self._arrow(spec, "datalake", closed))
         return len(gone)
 
-    def close_rows(self, spec: ObjectSpec, column: str, values: set[str], keep: set[str], now: datetime,
-                   business_date=None) -> int:
-        """Close the current datalake versions whose `column` is one of `values`, except the keys in `keep` (D178):
-        list items a JSON record no longer has, or every row of a record that is gone. Returns the number closed."""
+    def close_rows(self, spec: ObjectSpec, column: str, values: dict[str, datetime], keep: set[str]) -> int:
+        """Close the current datalake versions whose `column` is in `values`, at the time given there, except the keys
+        in `keep` (D178): list items a JSON record no longer has, or every row of a record that is gone. Returns the
+        number closed."""
         if not values:
             return 0
         s = self.settings.scd2
@@ -467,8 +438,7 @@ class LocalIcebergEngine(TableSchemas):
         gone = [r for r in found if r["key_hash"] not in keep]
         if not gone:
             return 0
-        at = self.close_time(spec, now, business_date)
-        closed = [{**r, s("effective_to"): at, s("is_current"): self._flag["expired"]} for r in gone]
+        closed = [{**r, s("effective_to"): values[r[column]], s("is_current"): self._flag["expired"]} for r in gone]
         with tbl.transaction() as tx:
             tx.delete(And(In("key_hash", sorted({r["key_hash"] for r in gone})), self._current_filter()))
             tx.append(self._arrow(spec, "datalake", closed))

@@ -27,7 +27,8 @@ from prism.connectors.file_csv import FileRead, SchemaChange, file_sha256, recor
 from prism.connectors.file_csv.connector import OP_DELETE, OP_INSERT, hashed_columns
 from prism.connectors.file_json import (JsonFileError, Part, RecordIndex, SplitResult, no_garbage_checks,
                                         split_file, table_plans)
-from prism.connectors.file_json.flatten import FlattenError, TablePlan, Values, attribute_paths, matches, spec_digest
+from prism.connectors.file_json.flatten import (FlattenError, TablePlan, Values, attribute_paths, matches, read_value,
+                                                  spec_digest)
 from prism.connectors.file_json.index import text_hash
 from prism.connectors.file_json.splitter import PART_BYTES, PART_RECORDS
 from prism.core import json_path
@@ -38,7 +39,7 @@ from prism.core.pipeline import (FAILED, SKIPPED, SUCCEEDED, RunResult, _run_con
                                  record_run_control, run_file, skip_message)
 from prism.core.run_log import lines_since, log, mark, save
 from prism.core.spec import PARENT_KEY, ObjectSpec
-from prism.core.staging import key_hash
+from prism.core.staging import effective_time, key_hash
 from prism.core.types import ParseError, parse_value
 
 PROGRESS_BYTES = 500_000_000
@@ -70,7 +71,9 @@ def rename(settings: Settings, old: str, new: str) -> None:
     for scope in ("", "spark_"):
         for folder, suffix in (("json_index", ".db"), ("json_paths", ".json")):
             path = settings.warehouse / "_prism" / folder / f"{scope}{old}{suffix}"
-            if path.exists():
+            if folder == "json_index" and scope:
+                path.unlink(missing_ok=True)  # Spark tables may not follow a rename: compare every record again
+            elif path.exists():
                 path.replace(path.with_name(f"{scope}{new}{suffix}"))
 
 
@@ -94,7 +97,11 @@ class _Records:
         return matches(record, steps, wanted, self.values, path)
 
     def kept(self, record: dict[str, Any]) -> bool:
-        return self._keep is None or self._is(record, self._keep)
+        """Is it of the kind the spec loads? A delete may come without its kind, and it counts too."""
+        if self._keep is None or self._is(record, self._keep):
+            return True
+        steps, _, path = self._keep
+        return self.deleted(record) and not json_path.to_text(read_value(record, steps, None, self.values, path))
 
     def deleted(self, record: dict[str, Any]) -> bool:
         return self._gone is not None and self._is(record, self._gone)
@@ -199,9 +206,9 @@ class _Load:
         return row
 
     @no_garbage_checks()
-    def _read(self, part: Part, batch_id: str) -> set[str]:
-        """Open a part into rows of every table. Returns the keys of its records. When a record is in the part more
-        than once, the last one is kept."""
+    def _read(self, part: Part, batch_id: str) -> dict[str, datetime]:
+        """Open a part into rows of every table. Returns the keys of its records, each with the time that dates it.
+        When a record is in the part more than once, the last one is kept."""
         found: dict[str, dict[str, Any]] = {}
         with gzip.open(part.path, "rb") as fh:
             for i, line in enumerate(fh):
@@ -219,7 +226,18 @@ class _Load:
             for table in self.tables[:1] if gone else self.tables:
                 for values in table.plan.rows(record, key):
                     table.rows.append(self._row(table, values, batch_id, OP_DELETE if gone else OP_INSERT))
-        return set(found)
+        return dict(zip(found, (self._dated(row) for row in self.tables[0].rows)))
+
+    def _dated(self, row: dict[str, Any]) -> datetime:
+        """record_effective_date of this record's new version: list items it no longer has close at that time."""
+        name = self.spec.datalake.effective_date_column if self.spec.datalake.effective_date == "column" else None
+        if name:
+            column = self.spec.column(name)
+            try:
+                row = {**row, name: parse_value(row[name], column.type, row.get(column.time_zone_from or ""))}
+            except ParseError:
+                return self.now  # the staging tests stop this part before anything is closed
+        return effective_time(self.settings, self.spec, row, self.now)
 
     def load_part(self, part: Part, total: int) -> RunResult | None:
         """Load one part into every table. Returns the result that stopped the run, or None when all loaded."""
@@ -242,27 +260,30 @@ class _Load:
                 self.close(table, PARENT_KEY, parents, keys)
         return None
 
-    def close(self, table: _Table, column: str, values: set[str], keep: set[str]) -> int:
+    def close(self, table: _Table, column: str, values: dict[str, datetime], keep: set[str]) -> int:
         if table.spec.datalake.history != "scd2":
             return 0
-        n = self.engine.close_rows(table.spec, column, values, keep, self.now, self.business_date)
+        n = self.engine.close_rows(table.spec, column, values, keep)
         table.closed += n
         return n
 
     def close_gone(self, index: RecordIndex) -> int:
-        """A full export: close the records the file no longer has, and their child rows."""
+        """A full export: close the records the file no longer has, and their child rows. The records close last, so
+        a run that stops halfway finds them again."""
         if self.spec.datalake.history != "scd2":
             return 0
         by_short = {_short(k): k for k in self.engine.current_keys(self.spec)}
         gone = index.not_seen(by_short)
         if not gone:
             return 0
-        keys = {by_short[k] for k in gone}
-        n = self.close(self.tables[0], "key_hash", keys, set())
+        index.forget(gone)
+        by_run = self.spec.datalake.effective_date in ("business_date", "file_name")
+        at = self._dated({self.settings.col("etl_business_date"): self.business_date,
+                          self.settings.col("source_file"): self.path.name}) if by_run else self.now
+        keys = {by_short[k]: at for k in gone}
         for table in self.tables[1:]:
             self.close(table, PARENT_KEY, keys, set())
-        index.forget(gone)
-        return n
+        return self.close(self.tables[0], "key_hash", keys, set())
 
     # Results ------------------------------------------------------------------------------------------------
 
@@ -314,6 +335,10 @@ def _merge_checks(results: list[tuple[int, RunResult]], parts: int) -> list[Chec
     return out
 
 
+class JsonSplitError(ValueError):
+    """The file cannot be split; the message is safe to show."""
+
+
 def split_only(path: str | Path, out: str | Path, *, key: str | None = None, records_path: str | None = None,
                index: str | Path | None = None, part_records: int = PART_RECORDS, part_mb: int = PART_BYTES // 2**20,
                progress: Callable[[SplitResult], None] | None = None) -> tuple[SplitResult, dict[str, Any]]:
@@ -337,8 +362,12 @@ def split_only(path: str | Path, out: str | Path, *, key: str | None = None, rec
     try:
         result = split_file(path, out, key_of=key_of, records_path=where, index=kept, part_records=part_records,
                             part_bytes=part_mb * 2**20, progress=progress)
+        if kept:
+            kept.start_loading()
         for part in result.parts if kept else ():
             kept.part_loaded(part.number)
+    except JsonFileError as exc:
+        raise JsonSplitError(str(exc)) from exc
     finally:
         if kept:
             kept.close()
@@ -416,6 +445,8 @@ def run_json_file(settings: Settings, spec: ObjectSpec, engine, path: str | Path
                 f"{len(s.parts)} parts so far ({s.mb_per_second:.0f} MB a second)")
 
     try:
+        if not engine.count(spec, "datalake"):  # new, emptied or dropped tables: nothing counts as loaded
+            index.forget_all()
         try:
             split = split_file(path, parts_dir, key_of=load.records.short_key, records_path=spec.source.records_path,
                                keep=load.records.kept, index=index, track_seen=full, reload_all=force,
@@ -428,6 +459,10 @@ def run_json_file(settings: Settings, spec: ObjectSpec, engine, path: str | Path
             + (f", {split.left_out:,} left out by the spec" if split.left_out else ""))
         if not split.records:
             return finish("stopped_empty_file", "file has no records")
+        if full and split.left_out == split.records:
+            return finish("stopped_empty_file", f"none of the {split.records:,} records in the file is of the kind the "
+                                                "spec loads, so nothing was closed")
+        index.start_loading()
         for part in split.parts:
             log(f"Load: part {part.number} of {len(split.parts)}, {part.records:,} records")
             stopped = load.load_part(part, len(split.parts))
