@@ -67,12 +67,12 @@ def test_the_winner_flag_kinds_and_tables_of_a_customer_export(tmp_path):
 def test_a_record_with_a_thousand_attributes_is_drafted_whole(tmp_path):
     p = json_onboard.profile(write_mdm(tmp_path / "customers_1.json.gz", 300, layout="array", wide=True))
     tables = {t["name"]: len(t["columns"]) for t in p["child_tables"]}
-    assert set(tables) == {"address", "crosswalk", "email", "marketing", "phone", "preference", "product"}
+    assert 40 <= len(tables) <= 58 and {"address", "email", "phone", "preference", "product_price"} <= set(tables)
     assert len(p["columns"]) + sum(tables.values()) > 980 and p["more_columns"] == 0
     draft = json_onboard.draft({**p, "sample": {"name": "customers_1.json.gz"}}, domain=D, system="customer_mdm",
                                obj="customer_wide", owner="team")
     spec = ObjectSpec.model_validate(draft)
-    assert len(spec.columns) == len(p["columns"]) > 500
+    assert len(spec.columns) == len(p["columns"]) > 200
 
 
 def test_a_group_inside_a_list_item_gives_columns(tmp_path):
@@ -81,15 +81,28 @@ def test_a_group_inside_a_list_item_gives_columns(tmp_path):
     address = next(t for t in p["child_tables"] if t["name"] == "address")
     found = {c["header"]: (c["name"], c["type"]) for c in address["columns"]}
     assert found["$.value.GeoLocation.Latitude"] == ("latitude", "decimal(18,6)")
-    assert found["$.value.GeoLocation.Longitude"][0] == "longitude" and address["nested_lists"] == []
+    assert found["$.value.GeoLocation.Longitude"][0] == "longitude"
 
 
-def test_a_list_of_several_things_inside_an_item_is_named_as_left_out(tmp_path):
+def test_a_list_inside_a_list_item_becomes_its_own_table(tmp_path):
     data = orders()
-    for order in data:
-        order["lines"][0]["taxes"] = [{"rate": 5}, {"rate": 10}]
-    (lines,) = profile(tmp_path, data)["child_tables"]
-    assert lines["nested_lists"] == ["$.taxes"] and "taxes" not in {c["name"] for c in lines["columns"]}
+    for n, o in enumerate(data):
+        o["lines"][0]["taxes"] = [{"rate": 5}, {"rate": 10, "parts": [{"id": f"{n}a"}, {"id": f"{n}b"}]}]
+    p = profile(tmp_path, data)
+    tables = {t["name"]: t for t in p["child_tables"]}
+    assert list(tables) == ["line", "line_tax", "line_tax_part"]
+    assert tables["line_tax"]["path"] == "$.lines[].taxes" and tables["line_tax"]["key"] == ["item_number"]
+    assert [(c["name"], c["header"]) for c in tables["line_tax"]["columns"]] == [
+        ("item_number", "@index"), ("line_item_number", "@parent_index"), ("rate", "$.rate")]
+    assert tables["line_tax_part"]["path"] == "$.lines[].taxes[].parts" and tables["line_tax_part"]["most_items"] == 2
+    ObjectSpec.model_validate(json_onboard.draft({**p, "sample": {"name": "a.json"}}, domain=D, system="s", obj="o", owner="x"))
+
+
+def test_a_nested_table_points_to_its_item_by_the_id_of_the_item(tmp_path):
+    p = json_onboard.profile(write_mdm(tmp_path / "customers_1.json", 60, wide=True))
+    price = next(t for t in p["child_tables"] if t["name"] == "product_price")
+    assert price["path"] == "$.attributes.Products[].value.Prices" and price["key"] == ["product_price_uri"]
+    assert ("product_uri", "@parent.uri") in {(c["name"], c["header"]) for c in price["columns"]}
 
 
 def test_columns_over_the_limit_are_counted_not_hidden(tmp_path, monkeypatch):

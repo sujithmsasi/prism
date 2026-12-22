@@ -13,16 +13,15 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Iterator
+from collections.abc import Container, Iterator
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 
-from prism.core.json_path import MISSING, format_path, parse_path, to_text
+from prism.core.json_path import (IN_ITEM, ITEM_NUMBER, MISSING, OUTER_NUMBER, format_path, list_steps, outer_path,
+                                  parse_path, to_text)
 from prism.core.spec import PARENT_KEY, ObjectSpec, parse_type
 
-ITEM_NUMBER = "@index"  # the position of an item in its list, from 1
-IN_ITEM = "[]"  # between the path of a list and a path inside its items: $.lines[].amount
 _EPOCH_MILLIS = re.compile(r"\d{13}")
 _EPOCH_SECONDS = re.compile(r"\d{10}")
 
@@ -103,6 +102,7 @@ class _Reader:
     steps: tuple[str, ...]
     pick: str | None
     kind: str
+    outer: bool = False  # the value is in the item around the list, not in the list's own item
 
     def text(self, record: Any, values: Values | None) -> str:
         return as_text(read_value(record, self.steps, self.pick, values, self.path), self.kind)
@@ -115,7 +115,7 @@ class TablePlan:
     spec: ObjectSpec
     columns: list[_Reader]
     values: Values | None
-    list_steps: tuple[str, ...] | None = None  # child tables: where the list is
+    list_steps: list[tuple[str, ...]] | None = None  # child tables: the way to the list, through any list around it
     list_path: str = "$"
     carried: list[_Reader] = field(default_factory=list)  # child tables: columns copied from the record itself
 
@@ -125,12 +125,20 @@ class TablePlan:
             yield [c.text(record, self.values) for c in self.columns]
             return
         head = [c.text(record, self.values) for c in self.carried] + [parent_key_hash]
-        for i, item in enumerate(self._items(record), start=1):
-            yield head + [str(i) if c.path == ITEM_NUMBER else c.text(item, self.values) for c in self.columns]
+        for i, (item, outer_number, outer) in enumerate(self._items(record), start=1):
+            yield head + [str(i) if c.path == ITEM_NUMBER else str(outer_number) if c.path == OUTER_NUMBER
+                          else c.text(outer if c.outer else item, self.values) for c in self.columns]
 
-    def _items(self, record: dict[str, Any]) -> list[Any]:
-        value: Any = record
-        for step in self.list_steps or ():
+    def _items(self, record: dict[str, Any]) -> list[tuple[Any, int, Any]]:
+        """Each item with the number of the item around it and that item: 0 and the record for a list on its own."""
+        found: list[tuple[Any, int, Any]] = [(record, 0, None)]
+        for steps in self.list_steps or []:
+            found = [(item, n, around) for n, (around, _, _) in enumerate(found, start=1)
+                     for item in self._list(around, steps)]
+        return found
+
+    def _list(self, value: Any, steps: tuple[str, ...]) -> list[Any]:
+        for step in steps:
             value = _open(value, self.values, self.list_path)
             if not isinstance(value, dict) or step not in value:
                 return []
@@ -141,8 +149,9 @@ class TablePlan:
 
 
 def _reader(column) -> _Reader:
-    steps = () if column.source == ITEM_NUMBER else parse_path(column.source)
-    return _Reader(column.name, column.source, steps, column.pick, parse_type(column.type)[0])
+    outer = outer_path(column.source)
+    steps = () if column.source in (ITEM_NUMBER, OUTER_NUMBER) else parse_path(outer or column.source)
+    return _Reader(column.name, column.source, steps, column.pick, parse_type(column.type)[0], outer is not None)
 
 
 def table_plans(spec: ObjectSpec) -> list[TablePlan]:
@@ -154,7 +163,7 @@ def table_plans(spec: ObjectSpec) -> list[TablePlan]:
         table = spec.child_spec(child.name)
         own = {c.name for c in child.columns}
         carried = [_reader(c) for c in table.columns if c.name not in own and c.name != PARENT_KEY]
-        plans.append(TablePlan(table, [_reader(c) for c in child.columns], values, parse_path(child.path), child.path,
+        plans.append(TablePlan(table, [_reader(c) for c in child.columns], values, list_steps(child.path), child.path,
                                carried))
     return plans
 
@@ -189,6 +198,12 @@ def attribute_paths(record: Any, values: Values | None, prefix: tuple[str, ...] 
         yield format_path(prefix), record
 
 
-def item_paths(path: str, items: list[Any], values: Values | None) -> set[str]:
-    """Every attribute of the items of a list, as `$.lines[].amount`."""
-    return {f"{path}{IN_ITEM}{inside[1:]}" for item in items for inside, _ in attribute_paths(item, values)}
+def item_paths(path: str, items: list[Any], values: Values | None, lists: Container[str]) -> Iterator[str]:
+    """Every attribute of the items of a list, as `$.lines[].amount`. A list among them that is in `lists` is opened
+    too: `$.lines[].taxes[].rate`."""
+    for item in items:
+        for inside, value in attribute_paths(item, values):
+            here = f"{path}{IN_ITEM}{inside[1:]}"
+            yield here
+            if here in lists and isinstance(value, list):
+                yield from item_paths(here, value, values, lists)

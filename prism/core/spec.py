@@ -484,10 +484,13 @@ class ChildTable(_Model):
     columns, and follow the record: when a record changes, items it no longer has are closed."""
 
     name: str = Field(description="Added to the object's name: address on customer gives customer_address")
-    path: str = Field(description="Path of the list in the record, such as $.attributes.address")
+    path: str = Field(description="Path of the list in the record, such as $.attributes.address. A list inside the "
+                                  "items of another list is $.lines[].taxes")
     description: str | None = None
     columns: list[Column] = Field(min_length=1, description="Paths start at the list item. $ is the item itself and "
-                                                            "@index is its position in the list, from 1")
+                                                            "@index is its position in the record, from 1. For a list "
+                                                            "inside a list, @parent.uri is a value of the item around "
+                                                            "it and @parent_index is that item's position")
     key: list[str] = Field(min_length=1, description="What makes an item unique inside its record")
 
     @field_validator("name")
@@ -498,8 +501,9 @@ class ChildTable(_Model):
     @field_validator("path")
     @classmethod
     def _path(cls, v: str) -> str:
-        if _check_json_path(v) == "$":
-            raise ValueError("the path of a child table must name a list, such as $.lines")
+        from prism.core.json_path import list_steps
+
+        list_steps(v)
         return v
 
     @model_validator(mode="after")
@@ -602,21 +606,27 @@ class ObjectSpec(_Model):
 
     def _check_json(self) -> None:
         """A JSON object's paths can be read, and its child tables do not clash with the record's own columns."""
-        tables = [("", self.columns)] + [(f"child table {t.name}: ", t.columns) for t in self.child_tables]
+        from prism.core.json_path import IN_ITEM, ITEM_NUMBER, OUTER, OUTER_NUMBER, outer_path
+
+        tables = [("", self.columns, False)] + [(f"child table {t.name}: ", t.columns, IN_ITEM in t.path)
+                                                for t in self.child_tables]
         if not self.is_json:
             if self.child_tables:
                 raise ValueError("child_tables are only for JSON files")
             if any(c.pick for c in self.columns):
                 raise ValueError("pick is only for columns read from JSON files")
             return
-        for where, columns in tables:
+        for where, columns, inside in tables:
             for c in columns:
-                if c.source == "@index":
+                if c.source.startswith(OUTER) and not inside:
+                    raise ValueError(f"{where}column {c.name}: {OUTER} is only for a list inside a list, such as "
+                                     "$.lines[].taxes")
+                if c.source in (ITEM_NUMBER, OUTER_NUMBER):
                     if not where:
                         raise ValueError(f"column {c.name}: @index is only for child tables")
                     continue
                 try:
-                    _check_json_path(c.source)
+                    _check_json_path(outer_path(c.source) or c.source)
                 except ValueError as exc:
                     raise ValueError(f"{where}column {c.name}: {exc}") from exc
                 if c.pick == "winner" and self.source.values is None:

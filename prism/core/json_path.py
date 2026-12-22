@@ -126,3 +126,25 @@ def leaf_paths(record: Any, prefix: tuple[str, ...] = ()) -> list[tuple[tuple[st
     for name, value in record.items():
         out += leaf_paths(value, (*prefix, str(name)))
     return out
+
+
+# Lists inside a record (D178) ------------------------------------------------------------------------------------
+
+ITEM_NUMBER = "@index"  # the position of an item among the items of its record, from 1
+OUTER_NUMBER = "@parent_index"  # for a list inside a list: the position of the item around it
+OUTER = "@parent"  # and a value of the item around it: @parent.uri
+IN_ITEM = "[]"  # between the path of a list and a path inside its items: $.lines[].taxes
+
+
+def list_steps(path: str) -> list[tuple[str, ...]]:
+    """The steps to a list, one tuple for each list on the way: $.lines[].taxes is ("lines",) and ("taxes",)."""
+    first, *inner = path.split(IN_ITEM)
+    steps = [parse_path(first), *(parse_path(f"${part}") for part in inner)]
+    if not all(steps):
+        raise PathError(f"{path!r} must name a list, such as $.lines or $.lines[].taxes")
+    return steps
+
+
+def outer_path(source: str) -> str | None:
+    """`@parent.uri` as a path inside the item around the list, $.uri; None for any other source."""
+    return f"${source.removeprefix(OUTER)}" if source.startswith(OUTER) and source != OUTER_NUMBER else None

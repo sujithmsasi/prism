@@ -10,12 +10,14 @@ from __future__ import annotations
 import io
 import re
 from collections import Counter
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, BinaryIO
 
 from prism.connectors.file_json import JsonFileError, RecordReader, no_garbage_checks, open_members
-from prism.connectors.file_json.flatten import ITEM_NUMBER, Values, as_text, attribute_paths, item_paths, read_value
-from prism.core.json_path import format_path, parse_path, to_text
+from prism.connectors.file_json.flatten import Values, as_text, attribute_paths, item_paths, read_value
+from prism.core.json_path import (IN_ITEM, ITEM_NUMBER, OUTER, OUTER_NUMBER, format_path, outer_path, parse_path,
+                                  to_text)
 
 ROWS = 2000
 READ_BYTES = 32 * 1024 * 1024  # of JSON text, whatever the size of the file
@@ -159,7 +161,7 @@ def _column(path: str, texts: list[str], taken: set[str], name: str | None = Non
             table: str | None = None) -> dict[str, Any]:
     from prism.core.onboard import snake_case
 
-    steps = parse_path(path) if path != ITEM_NUMBER else ()
+    steps = parse_path(outer_path(path) or path) if path not in (ITEM_NUMBER, OUTER_NUMBER) else ()
     name = name or snake_case(steps[-1] if steps else "item")
     if table and (name in taken or ID_NAME.fullmatch(name)):
         name = f"{table}_{name}"  # phone_uri, not a second uri beside the key of the record
@@ -228,42 +230,81 @@ def _one_type(column: dict[str, Any]) -> bool:
     return column["distinct"] <= 1 and column["name"].endswith("type") and column["nulls"] == 0
 
 
-def _child_table(path: str, attribute: _Attribute, values: Values | None, name: str,
-                 taken: set[str]) -> dict[str, Any]:
+@dataclass
+class _Around:
+    """The list around a list: its table, its own items, and for each inner item the number of the item it is in."""
+
+    table: dict[str, Any]
+    items: list[Any]
+    inside: list[int]  # by position of the inner item
+
+
+def _child_tables(path: str, attribute: _Attribute, values: Values | None, name: str, names: set[str],
+                  taken: set[str], around: _Around | None = None) -> list[dict[str, Any]]:
+    """The table of a list, followed by the tables of the lists inside its items."""
+    from prism.core.onboard import snake_case
+
+    while name in names:
+        name += "_2"
+    names.add(name)
     items = [item for _, _, item in attribute.items]
     found = _open_groups(items, _attributes(items, values), values)
+    used = set(taken)
+    link = _link(around, values, used) if around else []
     columns, nested = [], []
     for item_path, a in found.items():
         if a.is_table():
-            nested.append(item_path)
+            nested.append((item_path, a))
             continue
         if not a.texts:
             continue
         flag = values.winner_flag if values else None
         named = "is_winner" if flag and item_path == format_path((flag,)) else None
-        c = _column(item_path, [a.texts.get(i, "") for i in range(len(items))], taken, named, name)
+        c = _column(item_path, [a.texts.get(i, "") for i in range(len(items))], used, named, name)
         if len(items) > 20 and _one_type(c):
-            taken.discard(c["name"])
+            used.discard(c["name"])
             continue
         columns.append({**c, "values": a.texts})
-    parents = [row for row, _, _ in attribute.items]
+    records = [row for row, _, _ in attribute.items]
     key = None
     for c in sorted(columns, key=lambda c: _id_rank(c["name"])):
         texts = c["values"]
         if _id_rank(c["name"]) < 2 and c["nulls"] == 0 and len(
-                {(p, texts[i]) for i, p in enumerate(parents)}) == len(items):
+                {(r, texts[i]) for i, r in enumerate(records)}) == len(items):
             key = c["name"]
             break
     for c in columns:
         c.pop("values")
+    columns = [*link, *columns]
     if key is None:  # nothing names an item: its place in the list does
         key = "item_number"
-        while key in taken:
+        while key in used:
             key += "_2"
-        columns.insert(0, {**_column(ITEM_NUMBER, [str(i) for _, i, _ in attribute.items], set(), key)})
-    return {"name": name, "path": path, "key": [key], "columns": columns[:MAX_COLUMNS],
-            "more_columns": max(0, len(columns) - MAX_COLUMNS), "items": len(items),
-            "records": len({p for p in parents}), "most_items": attribute.most, "nested_lists": nested}
+        columns.insert(0, _column(ITEM_NUMBER, [str(i) for _, i, _ in attribute.items], set(), key))
+    table = {"name": name, "path": path, "key": [key], "columns": columns[:MAX_COLUMNS],
+             "more_columns": max(0, len(columns) - MAX_COLUMNS), "items": len(items), "records": len(set(records)),
+             "most_items": attribute.most}
+    out = [table]
+    for item_path, a in nested:
+        inner = _Attribute()  # the same items, with the record they are in instead of the item
+        inner.items = [(records[n], i, item) for n, i, item in a.items]
+        inner.most = a.most
+        out += _child_tables(f"{path}{IN_ITEM}{item_path[1:]}", inner, values,
+                             f"{name}_{_singular(snake_case(parse_path(item_path)[-1]))}", names, taken,
+                             _Around(table, items, [n for n, _, _ in a.items]))
+    return out
+
+
+def _link(around: _Around, values: Values | None, used: set[str]) -> list[dict[str, Any]]:
+    """The column of an inner table that says which item it is in: the key of that item."""
+    (key,) = around.table["key"]
+    column = next(c for c in around.table["columns"] if c["name"] == key)
+    if column["header"] == ITEM_NUMBER:
+        texts = [str(n + 1) for n in around.inside]
+        return [_column(OUTER_NUMBER, texts, used, f"{around.table['name']}_{key}")]
+    steps = parse_path(column["header"])
+    texts = [to_text(read_value(around.items[n], steps, None, values, column["header"])) for n in around.inside]
+    return [_column(OUTER + column["header"][1:], texts, used, key)]
 
 
 def _kind(records: list[dict[str, Any]], values: Values | None) -> dict[str, Any] | None:
@@ -324,11 +365,8 @@ def profile(path: str | Path, *, records_path: str | None = None, kind: str | No
     names: set[str] = set()
     for attribute_path, a in found.items():
         if a.is_table():
-            name = _singular(snake_case(parse_path(attribute_path)[-1]))
-            while name in names:
-                name += "_2"
-            names.add(name)
-            tables.append(_child_table(attribute_path, a, values, name, {key, "parent_key_hash"}))
+            tables += _child_tables(attribute_path, a, values, _singular(snake_case(parse_path(attribute_path)[-1])),
+                                    names, {key, "parent_key_hash"})
     by_name = {c["name"]: c for c in columns}
     updated = next((c["name"] for c in columns if c["type"] == "timestamp" and UPDATED.search(c["name"])
                     and len(parse_path(c["header"])) == 1), None)
@@ -342,7 +380,8 @@ def profile(path: str | Path, *, records_path: str | None = None, kind: str | No
         "columns": columns[:MAX_COLUMNS], "more_columns": max(0, len(columns) - MAX_COLUMNS),
         "max_columns": MAX_COLUMNS, "candidate_key": [by_name[key]["header"]], "child_tables": tables,
         "attributes": sorted({*found, *(p for path, a in found.items() if a.is_table()
-                                        for p in item_paths(path, [item for _, _, item in a.items], values))}),
+                                        for p in item_paths(path, [item for _, _, item in a.items], values,
+                                                            {t["path"] for t in tables}))}),
     }
 
 

@@ -27,13 +27,14 @@ from prism.connectors.file_csv import FileRead, SchemaChange, file_sha256, recor
 from prism.connectors.file_csv.connector import OP_DELETE, OP_INSERT, hashed_columns
 from prism.connectors.file_json import (JsonFileError, Part, RecordIndex, SplitResult, no_garbage_checks,
                                         split_file, table_plans)
-from prism.connectors.file_json.flatten import (IN_ITEM, ITEM_NUMBER, FlattenError, TablePlan, Values, attribute_paths,
-                                                  item_paths, matches, read_value, spec_digest)
+from prism.connectors.file_json.flatten import (FlattenError, TablePlan, Values, attribute_paths, item_paths, matches,
+                                                  read_value, spec_digest)
 from prism.connectors.file_json.index import text_hash
 from prism.connectors.file_json.splitter import PART_BYTES, PART_RECORDS
 from prism.core import json_first_load, json_path
 from prism.core.checks import CheckResult
 from prism.core.config import Settings
+from prism.core.json_path import IN_ITEM
 from prism.core.ledger import Ledger
 from prism.core.pipeline import (FAILED, SKIPPED, SUCCEEDED, RunResult, _run_control, make_batch_id,
                                  record_run_control, run_file, skip_message)
@@ -147,28 +148,33 @@ class _Attributes:
         self.known: dict[str, str] | None = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
         src = spec.source
         self.declared = [json_path.parse_path(p) for p in (
-            *(c.source for c in spec.columns), *(t.path for t in spec.child_tables),
+            *(c.source for c in spec.columns), *(t.path.partition(IN_ITEM)[0] for t in spec.child_tables),
             *(m.path for m in (src.keep, src.deleted_when) if m))]
-        self.lists = {t.path: [json_path.parse_path(c.source) for c in t.columns if c.source != ITEM_NUMBER]
+        # For each list with a table: the paths declared inside its items, also the lists in them that have a table
+        self.lists = {t.path: [json_path.parse_path(c.source) for c in t.columns if c.source.startswith("$")]
                       for t in spec.child_tables}
+        for path in self.lists:
+            around, _, inside = path.rpartition(IN_ITEM)
+            if around in self.lists:
+                self.lists[around].append(json_path.parse_path(f"${inside}"))
         self.found: set[str] = set()
 
     def look(self, record: dict[str, Any]) -> None:
         for path, value in attribute_paths(record, self.values):
             self.found.add(path)
             if path in self.lists and isinstance(value, list):
-                self.found.update(item_paths(path, value, self.values))
+                self.found.update(item_paths(path, value, self.values, self.lists))
 
     def _is_declared(self, path: str) -> bool:
-        where, _, inside = path.partition(IN_ITEM)
-        steps = json_path.parse_path(f"${inside}" if inside else path)
-        declared = self.lists.get(where, []) if inside else self.declared
+        where, _, inside = path.rpartition(IN_ITEM)
+        steps = json_path.parse_path(f"${inside}" if where else path)
+        declared = self.lists.get(where, []) if where else self.declared
         return any(steps[: len(d)] == d or d[: len(steps)] == steps for d in declared)
 
     def _is_new_list(self, path: str) -> bool:
         """The first time a child table is loaded, the attributes of its items are learned, not reported."""
-        where, inside, _ = path.partition(IN_ITEM)
-        return bool(inside) and not any(k.startswith(where + IN_ITEM) for k in self.known or ())
+        where = path.rpartition(IN_ITEM)[0]
+        return bool(where) and not any(k.startswith(where + IN_ITEM) for k in self.known or ())
 
     def new(self) -> list[str]:
         """Attributes not seen before and not in the spec. With nothing known from a sample or an earlier load, the

@@ -161,6 +161,56 @@ def test_a_child_table_of_values_keeps_every_item_not_only_the_winner():
                    record, "$.Phone") == [["p1", "1", "1"], ["p2", "2", "2"]]
 
 
+NESTED = {"accounts": [{"id": "a1", "holders": [{"name": "Asha"}, {"name": "Ravi"}]}, {"id": "a2"},
+                       {"id": "a3", "holders": [{"name": "Asha"}]}]}
+
+
+def test_a_list_inside_a_list_item_is_a_table_that_knows_its_item():
+    columns = [_column("n", "@index", "int"), _column("account_n", "@parent_index", "int"),
+               _column("account_id", "@parent.id"), _column("name", "$.name")]
+    assert _values(columns, NESTED, "$.accounts[].holders") == [
+        ["1", "1", "a1", "Asha"], ["2", "1", "a1", "Ravi"], ["3", "3", "a3", "Asha"]]
+
+
+def test_a_list_three_levels_down_and_one_inside_marked_values():
+    record = {"a": [{"value": {"b": [{"value": {"c": [{"value": "x", "ov": True, "uri": "c1"}]}, "ov": True, "uri": "b1"}]},
+                     "ov": True, "uri": "a1"}]}
+    assert _values([_column("uri", "$.uri"), _column("b_uri", "@parent.uri"), _column("v", "$.value")],
+                   record, "$.a[].value.b[].value.c") == [["c1", "b1", "x"]]
+
+
+@pytest.mark.parametrize("path,source,says", [
+    ("$.lines", "@parent.no", "only for a list inside a list"), ("$.lines", "@parent_index", "only for a list inside a list"),
+    ("$.lines[]", "$.x", "must name a list"), ("$.lines[].a b", "$.x", "not a JSON path"),
+    ("$.lines[].taxes", "@parent no", "not a JSON path")])
+def test_a_wrong_path_of_a_list_inside_a_list_is_refused(path, source, says):
+    with pytest.raises(ValidationError, match=says):
+        order_spec(child_tables=[{"name": "tax", "path": path, "key": ["n"], "columns": [
+            _column("n", "@index", "int"), _column("x", source)]}])
+
+
+def test_lists_inside_list_items_load_close_and_flag_new_attributes(settings, engine, load):
+    tax = {"name": "line_tax", "path": "$.lines[].taxes", "key": ["n"], "columns": [
+        {**_column("n", "@index", "int"), "required": True}, _column("line_no", "@parent_index", "int"),
+        _column("item", "@parent.item"), _column("rate", "$.rate", "int")]}
+    spec = order_spec(child_tables=[*ORDER["child_tables"], tax])
+
+    def taxed(*rates, **more):
+        o = order("1", 5, 6)
+        o["lines"][1]["taxes"] = [{"rate": r, **more} for r in rates]
+        return o
+
+    load(spec, [taxed(7, 8)])
+    table = spec.child_spec("line_tax")
+    assert current(engine, table, "n", "line_no", "item", "rate") == [("1", "2", "i6", "7"), ("2", "2", "i6", "8")]
+    r = load(spec, [taxed(7, code="A")])
+    assert current(engine, table, "n", "rate") == [("1", "7")] and "1 new attribute to review" in r["message"]
+    (event,) = Ledger(settings.warehouse).schema_events()
+    assert event["added"] == ["$.lines[].taxes[].code"]
+    draft = catalog.draft_from_schema_event(settings, spec, event)
+    assert draft["child_tables"][1]["columns"][-1]["source"] == "$.code"
+
+
 def test_a_column_path_through_a_plain_list_says_to_use_a_child_table():
     with pytest.raises(FlattenError, match="child table"):
         _values([_column("item", "$.lines.item")], {"lines": [{"item": 1}, {"item": 2}]})

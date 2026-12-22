@@ -9,8 +9,9 @@ one as deleted, adds two new customers and has one new attribute, LoyaltyTier.
 
 A big file repeats a few hundred made-up customers under new ids, so gigabytes are written in seconds.
 
-The wide shape has about 1000 attributes: the customer, addresses with a geo location, phones, emails, preferences,
-marketing and products, all in one record. A customer has a value for about a third of them, as in real exports.
+The wide shape has about 1000 attributes in about 50 tables: the customer, addresses with a geo location, phones,
+emails, preferences, marketing, products with their prices and many more lists, all in one record. A customer has a value
+for about a third of the attributes, as in real exports.
 """
 
 from __future__ import annotations
@@ -32,7 +33,15 @@ ID = "@@ID@@"  # stands for the customer id in a template
 TEMPLATES = 400
 FILES = {"day1": "customers_20261220.jsonl", "day2": "customers_20261221.jsonl"}
 # The wide shape: how many extra attributes each part of the record has. Every name is an area and a detail.
-WIDE = {"Customer": 560, "Preferences": 150, "Marketing": 110, "Products": 80, "Address": 40, "Phone": 15, "Email": 15}
+WIDE = {"Customer": 240, "Preferences": 60, "Marketing": 60, "Products": 45, "Address": 40, "Phone": 15, "Email": 15}
+# More lists of the wide shape, each with its own few attributes: one table for each.
+LISTS = ["Consents", "Accounts", "Contracts", "Orders", "Visits", "Cases", "Surveys", "Households", "Relationships",
+         "Identifiers", "Employments", "Educations", "Incomes", "Assets", "Vehicles", "Devices", "WebSessions",
+         "AppProfiles", "SocialProfiles", "LoyaltyCards", "Vouchers", "Subscriptions", "Deliveries", "PaymentMethods",
+         "BillingProfiles", "CreditChecks", "RiskFlags", "Complaints", "Claims", "Appointments", "Events",
+         "Interests", "Documents", "Partners", "Territories", "Alerts", "Campaigns"]
+LIST_ATTRIBUTES = 12
+INSIDE = {"Products": "Prices", "Accounts": "Holders", "Contracts": "Clauses", "Orders": "Shipments"}  # lists in lists
 AREAS = ["Account", "Service", "Billing", "Credit", "Contact", "Loyalty", "Household", "Channel", "Digital", "Support",
          "Consent", "Payment", "Delivery", "Contract", "Visit", "Survey", "Language", "Partner", "Risk", "Offer"]
 DETAILS = ["Status", "Category", "Score", "StartDate", "EndDate", "Region", "Amount", "Count", "Flag", "Reason",
@@ -104,15 +113,27 @@ class _Maker:
             for name in ("home", "work")[:r.randint(1, 2)]))
         attributes["Preferences"] = self.values("Preferences", self._details("Preferences"))
         attributes["Marketing"] = self.values("Marketing", self._details("Marketing"))
-        attributes["Products"] = self.values("Products", *(
-            {"ProductCode": self.values("Products/ProductCode", f"P{r.randint(1000, 9999)}"), **self._details("Products")}
-            for _ in range(r.randint(1, 6))))
+        for name in ("Products", *LISTS):
+            most = 6 if name == "Products" else 3
+            if name == "Products" or r.random() < 0.5:
+                attributes[name] = self.values(name, *(self._item(name, r.randint(1, 2)) for _ in range(r.randint(1, most))))
         return record
+
+    def _item(self, name: str, inside: int) -> dict[str, Any]:
+        """One item of a list, such as a product, with a code, some attributes and perhaps a list of its own."""
+        r = self.rng
+        item = {"Code": self.values(f"{name}/Code", f"{name[:2].upper()}{r.randint(1000, 9999)}"), **self._details(name)}
+        if name in INSIDE:
+            path = f"{name}/{INSIDE[name]}"
+            item[INSIDE[name]] = [self.value(path, {
+                "Name": self.values(f"{path}/Name", r.choice(LAST)), "Amount": self.values(f"{path}/Amount", f"{r.uniform(1, 999):.2f}"),
+                "StartDate": self.values(f"{path}/StartDate", f"{r.randint(2015, 2026)}-01-01")}, True) for _ in range(inside)]
+        return item
 
     def _details(self, part: str) -> dict[str, Any]:
         """The extra attributes of one part of the record, with a value for about a third of them."""
         r, out = self.rng, {}
-        for i in range(WIDE[part]):
+        for i in range(WIDE.get(part, LIST_ATTRIBUTES)):
             if r.random() >= FILLED:
                 continue
             area, detail = AREAS[i % len(AREAS)], DETAILS[i // len(AREAS)]

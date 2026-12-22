@@ -19,9 +19,9 @@ from typing import Any, Iterator
 
 from pydantic import ValidationError
 
-from prism.connectors.file_json.flatten import IN_ITEM
 from prism.core import domain_store, json_path, lifecycle, local_systems, onboard
 from prism.core.config import Settings
+from prism.core.json_path import IN_ITEM
 from prism.core.ledger import Ledger
 from prism.core.spec import DomainSpec, ObjectSpec
 from prism.core.spec_io import dump_object_spec, load_domain_spec, load_object_spec
@@ -1155,7 +1155,7 @@ def draft_from_schema_event(settings: Settings, spec: ObjectSpec, event: dict[st
     for header in event.get("added", []):
         table = data
         if spec.is_json and IN_ITEM in header:  # an attribute inside a list goes to the table of that list
-            where, _, inside = header.partition(IN_ITEM)
+            where, _, inside = header.rpartition(IN_ITEM)
             if where not in lists:
                 continue  # that table is no longer in the spec
             table, header = lists[where], f"${inside}"
