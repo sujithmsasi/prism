@@ -28,6 +28,8 @@ import sys
 import threading
 import time
 import uuid
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -35,7 +37,7 @@ from typing import Any
 import pyarrow as pa
 from pyiceberg.io.pyarrow import PyArrowFileIO
 
-from prism.core import standard_columns
+from prism.core import change_list, standard_columns
 from prism.core.checks import CheckResult
 from prism.core.config import Settings
 from prism.core.run_control import HOP_STAGING_TO_DATALAKE, RunControl
@@ -660,6 +662,8 @@ def spark_sql_type(t: pa.DataType) -> str:
         return f"DECIMAL({t.precision},{t.scale})"
     if pa.types.is_floating(t):
         return "DOUBLE"
+    if pa.types.is_list(t):
+        return f"ARRAY<{spark_sql_type(t.value_type)}>"
     raise TypeError(f"no Spark type for {t}")
 
 
@@ -681,6 +685,8 @@ def struct_type(schema: pa.Schema):
             return T.TimestampType()
         if pa.types.is_decimal(t):
             return T.DecimalType(t.precision, t.scale)
+        if pa.types.is_list(t):
+            return T.ArrayType(one(t.value_type))
         return T.DoubleType()
 
     return T.StructType([T.StructField(f.name, one(f.type), True) for f in schema])
@@ -768,8 +774,9 @@ class SparkIcebergEngine(TableSchemas):
 
     def table(self, spec: ObjectSpec, layer: str) -> str:
         """Create the table on first use; add columns a newer spec version brings (null for old rows)."""
-        ident = self.ident(spec, layer)
-        schema = self.spark_schema(spec, layer)
+        return self._fit(spec, self.ident(spec, layer), layer, self.spark_schema(spec, layer))
+
+    def _fit(self, spec: ObjectSpec, ident: str, layer: str, schema: pa.Schema) -> str:
         if not self._exists(ident):
             cols = ", ".join(f"{_q(f.name)} {spark_sql_type(f.type)}" for f in schema)
             part = " PARTITIONED BY (load_date)" if layer == "datalake" else ""
@@ -944,7 +951,7 @@ class SparkIcebergEngine(TableSchemas):
                 f"(parent {snap['parent_id']}) and MERGE INTO {ident}")
             src = self._read_snapshot(spec, snap)
             if spec.datalake.history == "append":
-                got = self._append(spec, src)
+                got = self._append(spec, src, now)
             else:
                 got = self._merge_scd2(spec, src, now)
             log(f"Datalake: snapshot {snap['snapshot_id']} applied: {got.inserted} new, {got.updated} changed, "
@@ -959,7 +966,7 @@ class SparkIcebergEngine(TableSchemas):
         self._snapshots["datalake"] = self._current_snapshot(ident)
         return result
 
-    def _append(self, spec: ObjectSpec, src) -> MergeResult:
+    def _append(self, spec: ObjectSpec, src, now: datetime) -> MergeResult:
         from pyspark.sql import functions as F
 
         ident = self.ident(spec, "datalake")
@@ -967,8 +974,86 @@ class SparkIcebergEngine(TableSchemas):
         out = src.withColumn("load_date", F.to_date(F.col(self.settings.col("load_timestamp")))) \
             .withColumn("key_hash", self._key_hash(spec))
         n = out.count()
-        out.select(*cols).writeTo(ident).append()
+        if n:
+            with self._listed(spec, now, out, lambda: out.select(
+                    "key_hash", *change_list.parent_columns(spec), F.lit(change_list.NEW).alias("change_type"))
+                    .dropDuplicates(["key_hash"])):
+                out.select(*cols).writeTo(ident).append()
         return MergeResult(inserted=n, updated=0, skipped=0)
+
+    # Change list (D185) ------------------------------------------------------------------------
+    @contextmanager
+    def _listed(self, spec: ObjectSpec, now: datetime, load, changes: Callable[[], Any]) -> Iterator[None]:
+        """Write the change list, then let the datalake save inside carry its position. `load` is a Load, or a
+        DataFrame with a row of the batch. `changes` gives key_hash, change_type and changed_columns for each key."""
+        if not spec.datalake.change_list:
+            yield
+            return
+        from pyspark.sql import functions as F
+
+        everything = change_list.starts_over(self._last_save(self.ident(spec, "datalake")), now)
+        shape = change_list.schema(self.settings, spec)
+        if isinstance(load, change_list.Load):
+            about = load.columns(self.settings)
+            names = [n for n in shape.names if n in about]
+            load = self.frame_from_arrow(pa.Table.from_pylist([about], schema=pa.schema([shape.field(n) for n in names])))
+        else:
+            ts = self.settings.col("load_timestamp")
+            load = load.limit(1).select(*(self.settings.col(n) for n in ("batch_id", "load_timestamp",
+                                                                         "etl_business_date")),
+                                        F.to_date(F.col(ts)).alias("load_date"))
+        rows = load.withColumn("change_type", F.lit(change_list.ALL)) if everything else \
+            changes().crossJoin(F.broadcast(load))
+        rows = rows.select(*(F.col(f.name) if f.name in rows.columns else
+                             F.lit(None).cast(spark_sql_type(f.type)).alias(f.name) for f in shape))
+        ident = self._fit(spec, f"{self.cat}.datalake.{change_list.table_name(spec.table_name)}", "datalake", shape)
+        rows.writeTo(ident).append()
+        carry = change_list.save_properties(self._current_snapshot(ident), everything, now)
+        keys = {f"spark.sql.iceberg.snapshot-property.{k}": v for k, v in carry.items()}
+        for k, v in keys.items():
+            self.spark.conf.set(k, v)
+        try:
+            yield
+        finally:
+            for k in keys:
+                self.spark.conf.unset(k)
+
+    def _last_save(self, ident: str) -> dict[str, str] | None:
+        """The summary of the latest save that changed rows; one that only rewrote files is passed over."""
+        table = self._iceberg_table(ident)
+        snap = table.currentSnapshot()
+        while snap is not None and snap.operation() == "replace":
+            snap = table.snapshot(snap.parentId()) if snap.parentId() is not None else None
+        return dict(snap.summary()) if snap is not None else None
+
+    def _net_changes(self, spec: ObjectSpec, kept, current, has_old: bool):
+        """What the batch did to each key it touched, from its last version (`kept`) and the row before the batch."""
+        from pyspark.sql import functions as F
+
+        names, parent = change_list.compared_columns(spec), change_list.parent_columns(spec)
+        gone = F.coalesce(F.col(self.settings.col("op_type")), F.lit("")) == OP_DELETE
+        kind = F.when(gone, change_list.GONE).when(F.col("_has_cur"), change_list.CHANGED).otherwise(change_list.NEW)
+        last = kept.where(F.col("_last"))
+        if not has_old or not names:
+            blank = F.array().cast("array<string>")
+            return last.select("key_hash", *parent, kind.alias("change_type"),
+                               F.when(kind == change_list.CHANGED, blank).alias("changed_columns"))
+        new = last.select("key_hash", *parent, kind.alias("change_type"),
+                          *(F.col(n).alias(f"_new_{i}") for i, n in enumerate(names)))
+        old = current.select("key_hash", *(F.col(n).alias(f"_old_{i}") for i, n in enumerate(names)))
+        differs = F.filter(F.array(*(F.when(~F.col(f"_new_{i}").eqNullSafe(F.col(f"_old_{i}")), F.lit(n))
+                                     for i, n in enumerate(names))), lambda x: x.isNotNull())
+        return new.join(old, "key_hash", "left").select(
+            "key_hash", *parent, "change_type",
+            F.when(F.col("change_type") == change_list.CHANGED, differs).alias("changed_columns"))
+
+    def _gone_changes(self, spec: ObjectSpec, gone):
+        """The changes for datalake rows that a load closes; `gone` has their key as _merge_key."""
+        from pyspark.sql import functions as F
+
+        return gone.select(F.col("_merge_key").alias("key_hash"), *change_list.parent_columns(spec),
+                           F.lit(change_list.GONE).alias("change_type"),
+                           F.lit(None).cast("array<string>").alias("changed_columns"))
 
     def _merge_scd2(self, spec: ObjectSpec, src, now: datetime) -> MergeResult:
         """One snapshot into the SCD2 datalake with a single MERGE INTO.
@@ -1046,6 +1131,7 @@ class SparkIcebergEngine(TableSchemas):
                 .withColumn("_prev_state", F.when(k_first, F.col("_has_cur")).otherwise(
                     F.coalesce(F.lag(op).over(w2), F.lit("")) != OP_DELETE))
                 .withColumn("_first", k_first)
+                .withColumn("_last", F.lead(F.lit(1)).over(w2).isNull())
                 .withColumn(eff_col, F.col("_eff"))
                 .withColumn(exp_col, F.when(is_delete, F.col("_eff"))
                             .otherwise(F.coalesce(F.col("_next_eff"), self._open_end())))
@@ -1073,12 +1159,13 @@ class SparkIcebergEngine(TableSchemas):
             gone_at = F.lit(now).cast("timestamp")
             if spec.datalake.effective_date in ("business_date", "file_name"):
                 gone_at = F.lit(src.select(eff.alias("e")).limit(1).collect()[0]["e"]).cast("timestamp")
-            gone = current.select("key_hash").join(all_keys, "key_hash", "left_anti").select(
-                F.col("key_hash").alias("_merge_key"), gone_at.alias("_close_at"))
+            parent = change_list.parent_columns(spec)
+            gone = current.select("key_hash", *parent).join(all_keys, "key_hash", "left_anti").select(
+                F.col("key_hash").alias("_merge_key"), gone_at.alias("_close_at"), *parent)
             n_gone = gone.count()
             deleted += n_gone
             changes += n_gone
-            closes = closes.unionByName(gone)
+            closes = closes.unionByName(gone.drop(*parent))
 
         if not changes:
             kept.unpersist()
@@ -1093,12 +1180,18 @@ class SparkIcebergEngine(TableSchemas):
         view = f"prism_src_{spec.table_name}"
         source.createOrReplaceTempView(view)
         col_list = ", ".join(_q(n) for n in cols)
-        self.spark.sql(f"""
-            MERGE INTO {ident} t USING {view} s
-            ON t.key_hash = s._merge_key AND (t.{_q(cur_col)} = '{self._flag['current']}' OR t.{_q(cur_col)} IS NULL)
-            WHEN MATCHED THEN UPDATE SET t.{_q(exp_col)} = s._close_at, t.{_q(cur_col)} = '{self._flag['expired']}'
-            WHEN NOT MATCHED AND s._merge_key IS NULL THEN INSERT ({col_list}) VALUES ({', '.join('s.' + _q(n) for n in cols)})
-        """)
+
+        def listed():
+            touched = self._net_changes(spec, kept, current, has_old=updated > 0)
+            return touched.unionByName(self._gone_changes(spec, gone)) if spec.load_mode == "full_file" else touched
+
+        with self._listed(spec, now, cached, listed):
+            self.spark.sql(f"""
+                MERGE INTO {ident} t USING {view} s
+                ON t.key_hash = s._merge_key AND (t.{_q(cur_col)} = '{self._flag['current']}' OR t.{_q(cur_col)} IS NULL)
+                WHEN MATCHED THEN UPDATE SET t.{_q(exp_col)} = s._close_at, t.{_q(cur_col)} = '{self._flag['expired']}'
+                WHEN NOT MATCHED AND s._merge_key IS NULL THEN INSERT ({col_list}) VALUES ({', '.join('s.' + _q(n) for n in cols)})
+            """)
         self.spark.catalog.dropTempView(view)
         kept.unpersist()
         cached.unpersist()
@@ -1140,7 +1233,8 @@ class SparkIcebergEngine(TableSchemas):
         last = Window.partitionBy("key_hash").orderBy(order.desc())
         return src.withColumn("_rn", F.row_number().over(last)).where(F.col("_rn") == 1).drop("_rn"), dups
 
-    def close_missing_keys(self, spec: ObjectSpec, keys: set[str], now: datetime, business_date=None) -> int:
+    def close_missing_keys(self, spec: ObjectSpec, keys: set[str], now: datetime, business_date=None,
+                           batch_id: str | None = None) -> int:
         """After the last part of a chunked full snapshot (D69): close the current datalake version of every key
         that was in none of the parts, with one MERGE. Returns the number closed."""
         from pyspark.sql import functions as F
@@ -1150,26 +1244,30 @@ class SparkIcebergEngine(TableSchemas):
         seen = self.frame_from_arrow(pa.table({"key_hash": pa.array(keys, pa.string())}))
         at = datetime.combine(business_date, datetime.min.time(), timezone.utc) if (
             business_date and spec.datalake.effective_date == "business_date") else now
-        gone = (self.spark.table(ident).where(self._is_current_col()).select("key_hash")
+        parent = change_list.parent_columns(spec)
+        gone = (self.spark.table(ident).where(self._is_current_col()).select("key_hash", *parent)
                 .join(seen, "key_hash", "left_anti").select(F.col("key_hash").alias("_merge_key"),
-                                                            F.lit(at).cast("timestamp").alias("_close_at")).cache())
+                                                            F.lit(at).cast("timestamp").alias("_close_at"), *parent)
+                .cache())
         n = gone.count()
         if n:
             view = f"prism_gone_{spec.table_name}"
             gone.createOrReplaceTempView(view)
-            self.spark.sql(f"""
-                MERGE INTO {ident} t USING {view} s
-                ON t.key_hash = s._merge_key AND (t.{_q(cur_col)} = '{self._flag['current']}' OR t.{_q(cur_col)} IS NULL)
-                WHEN MATCHED THEN UPDATE SET t.{_q(exp_col)} = s._close_at, t.{_q(cur_col)} = '{self._flag['expired']}'
-            """)
+            with self._listed(spec, now, change_list.Load(batch_id, now, business_date), lambda: self._gone_changes(spec, gone)):
+                self.spark.sql(f"""
+                    MERGE INTO {ident} t USING {view} s
+                    ON t.key_hash = s._merge_key AND (t.{_q(cur_col)} = '{self._flag['current']}' OR t.{_q(cur_col)} IS NULL)
+                    WHEN MATCHED THEN UPDATE SET t.{_q(exp_col)} = s._close_at, t.{_q(cur_col)} = '{self._flag['expired']}'
+                """)
             self.spark.catalog.dropTempView(view)
             log(f"Datalake: closed {n} current version(s) of keys missing from the chunked full snapshot")
         gone.unpersist()
         return n
 
-    def close_rows(self, spec: ObjectSpec, column: str, values: dict[str, datetime], keep: set[str]) -> int:
+    def close_rows(self, spec: ObjectSpec, column: str, values: dict[str, datetime], keep: set[str],
+                   load: change_list.Load | None = None) -> int:
         """Close the current datalake versions whose `column` is in `values`, at the time given there, except the keys
-        in `keep` (D178), with one MERGE. Same result as the local engine."""
+        in `keep` (D178), with one MERGE. `load` is for the change list. Same result as the local engine."""
         if not values:
             return 0
         from pyspark.sql import functions as F
@@ -1181,18 +1279,22 @@ class SparkIcebergEngine(TableSchemas):
             "_close_at": pa.array(values.values(), pa.timestamp("us", tz="UTC"))}))
         kept = self.frame_from_arrow(pa.table({"key_hash": pa.array(keep, pa.string())}))
 
-        gone = (self.spark.table(ident).where(self._is_current_col()).select("key_hash", F.col(column).alias("_in"))
+        parent = change_list.parent_columns(spec)
+        load = load or change_list.Load(None, datetime.now(timezone.utc), None)
+        gone = (self.spark.table(ident).where(self._is_current_col())
+                .select("key_hash", F.col(column).alias("_in"), *parent)
                 .join(gone_at, "_in").join(kept, "key_hash", "left_anti")
-                .select(F.col("key_hash").alias("_merge_key"), "_close_at").cache())
+                .select(F.col("key_hash").alias("_merge_key"), "_close_at", *parent).cache())
         n = gone.count()
         if n:
             view = f"prism_close_{spec.table_name}"
             gone.createOrReplaceTempView(view)
-            self.spark.sql(f"""
-                MERGE INTO {ident} t USING {view} s
-                ON t.key_hash = s._merge_key AND (t.{_q(cur_col)} = '{self._flag['current']}' OR t.{_q(cur_col)} IS NULL)
-                WHEN MATCHED THEN UPDATE SET t.{_q(exp_col)} = s._close_at, t.{_q(cur_col)} = '{self._flag['expired']}'
-            """)
+            with self._listed(spec, load.at, load, lambda: self._gone_changes(spec, gone)):
+                self.spark.sql(f"""
+                    MERGE INTO {ident} t USING {view} s
+                    ON t.key_hash = s._merge_key AND (t.{_q(cur_col)} = '{self._flag['current']}' OR t.{_q(cur_col)} IS NULL)
+                    WHEN MATCHED THEN UPDATE SET t.{_q(exp_col)} = s._close_at, t.{_q(cur_col)} = '{self._flag['expired']}'
+                """)
             self.spark.catalog.dropTempView(view)
         gone.unpersist()
         return n
@@ -1536,12 +1638,15 @@ class SparkIcebergEngine(TableSchemas):
     def rename_tables(self, old_table: str, new_table: str) -> list[str]:
         """The local Hadoop catalog cannot rename tables; a catalog that can (Glue, REST) renames all three."""
         renamed = []
-        for layer in LAYERS:
-            old, new = f"{self.cat}.{layer}.{old_table}", f"{self.cat}.{layer}.{new_table}"
+        names = [(layer, old_table, new_table) for layer in LAYERS]
+        names.append(("datalake", change_list.table_name(old_table), change_list.table_name(new_table)))
+        for layer, a, b in names:
+            old, new = f"{self.cat}.{layer}.{a}", f"{self.cat}.{layer}.{b}"
             if self._exists(old):
                 try:
                     self.spark.sql(f"ALTER TABLE {old} RENAME TO {new}")
-                    renamed.append(layer)
+                    if a == old_table:
+                        renamed.append(layer)
                 except Exception:  # noqa: BLE001 - HadoopCatalog: rename not supported
                     continue
         return renamed
@@ -1604,8 +1709,8 @@ def drop_spark_tables(settings: Settings, table_name: str) -> list[str]:
     import shutil
 
     dropped = []
-    for layer in LAYERS:
-        folder = spark_warehouse(settings) / layer / table_name
+    for layer, name in [*((x, table_name) for x in LAYERS), ("datalake", change_list.table_name(table_name))]:
+        folder = spark_warehouse(settings) / layer / name
         if _session is not None:
             try:
                 import hashlib
@@ -1613,12 +1718,12 @@ def drop_spark_tables(settings: Settings, table_name: str) -> list[str]:
                 wanted = session_conf(settings)[f"spark.sql.catalog.{CATALOG}.warehouse"]
                 cat = CATALOG if _session.conf.get(f"spark.sql.catalog.{CATALOG}.warehouse", None) == wanted else \
                     f"{CATALOG}_{hashlib.sha1(wanted.encode('utf-8')).hexdigest()[:10]}"
-                _session.sql(f"DROP TABLE IF EXISTS {cat}.{layer}.{table_name} PURGE")
+                _session.sql(f"DROP TABLE IF EXISTS {cat}.{layer}.{name} PURGE")
             except Exception as exc:  # noqa: BLE001 - fall back to removing the folder
-                log(f"Spark: DROP TABLE {layer}.{table_name} failed ({exc}); removing its folder", "warn")
+                log(f"Spark: DROP TABLE {layer}.{name} failed ({exc}); removing its folder", "warn")
         if folder.exists():
             shutil.rmtree(folder, ignore_errors=True)
-        if not folder.exists():
+        if not folder.exists() and name == table_name:
             dropped.append(layer)
     return dropped
 

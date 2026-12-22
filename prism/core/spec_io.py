@@ -124,6 +124,8 @@ def dump_object_spec(spec: ObjectSpec) -> str:
     for table in (data, *data.get("child_tables", [])):
         table["columns"] = [_FlowDict({k: v for k, v in c.items() if (k, v) not in LEFT_OUT})
                             for c in table["columns"]]
+    if not data.get("datalake", {}).get("change_list", True):  # off is not written, as before D185
+        del data["datalake"]["change_list"]
     for child in data.get("child_tables", []):
         child["key"] = _flow_list(child["key"])
     if "key" in data:

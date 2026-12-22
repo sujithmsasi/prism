@@ -36,6 +36,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from prism.connectors.file_json import Part, RecordIndex, SplitResult
+from prism.core.change_list import Load
 from prism.core.checks import CheckResult
 from prism.core.config import Settings
 from prism.core.pipeline import SUCCEEDED, RunResult
@@ -206,7 +207,7 @@ class _File:
     def transaction(self) -> Iterator[_File]:
         yield self
 
-    def append(self, rows: pa.Table) -> None:
+    def append(self, rows: pa.Table, **_: Any) -> None:
         if rows.num_rows:
             pq.write_table(rows, self.path, compression="zstd")
             self.written(self.path.name)
@@ -233,6 +234,9 @@ class _PartEngine(LocalIcebergEngine):
 
     def close_rows(self, *_: Any) -> int:
         return 0  # nothing is there to close
+
+    def _list_changes(self, *_: Any) -> dict[str, str]:
+        return {}  # the save of the whole table writes it (add_files)
 
 
 def prepare_part(job: Job) -> int:
@@ -403,7 +407,8 @@ def _save(load, plan: Plan, parts: list[dict[str, dict[str, str]]], saved: set[s
     for table in waiting:
         table_files = sorted(joined[table.spec.object].glob("*.parquet"))
         if table_files:
-            add_files(engine, table.spec, table_files, plan.id)
+            add_files(engine, table.spec, table_files, plan.id,
+                      Load(load.batch_id, plan.now, load.business_date))
     for table in load.tables:
         for file in files("staging", table.spec):
             engine.table(table.spec, "staging").overwrite(
@@ -411,11 +416,12 @@ def _save(load, plan: Plan, parts: list[dict[str, dict[str, str]]], saved: set[s
     log(f"First load: saved {len(load.tables)} tables")
 
 
-def add_files(engine: LocalIcebergEngine, spec: ObjectSpec, files: list[Path], load_id: str) -> None:
+def add_files(engine: LocalIcebergEngine, spec: ObjectSpec, files: list[Path], load_id: str, load: Load) -> None:
     """Copy the files into the table's own folder and add them to the table in one save, with the mark of this load."""
     table = engine.table(spec, "datalake")
     names = [f"{table.location()}/data/first-{load_id}-{_own()}.parquet" for _ in files]
     for file, name in zip(files, names):
         with open(file, "rb") as source, table.io.new_output(name).create() as target:
             shutil.copyfileobj(source, target, 1024 * 1024)
-    table.add_files(names, snapshot_properties={MARK: load_id})
+    listed = engine._list_changes(spec, table, load, load.at, list)  # an empty table: one row that says everything
+    table.add_files(names, snapshot_properties={MARK: load_id, **listed})
