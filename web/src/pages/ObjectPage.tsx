@@ -25,7 +25,7 @@ import {
   Upload,
   SquareTerminal,
 } from "lucide-react";
-import { api, type ChildTableSummary, type JsonRun, type ObjectSpec, type Run, type SchemaEvent, type SpecVersion } from "@/api";
+import { api, type ChildTableSummary, type JsonRun, type ChildTable, type ObjectSpec, type Run, type SchemaEvent, type SpecVersion } from "@/api";
 import { ChecksTable } from "@/components/ChecksTable";
 import { DataTable } from "@/components/DataTable";
 import { DomainRepoPanel } from "@/components/DomainRepoPublish";
@@ -34,6 +34,7 @@ import { RenameObject } from "@/components/RenameObject";
 import { LiveRunLog, SavedRunLog } from "@/components/RunLog";
 import { Callout, EmptyState, ErrorState, Meta, Mono, PageHeader, PageSkeleton } from "@/components/page";
 import { RunStatusBadge } from "@/components/status";
+import { MANY_TABLES, useFold } from "@/components/Fold";
 import { LongList } from "@/components/LongList";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -573,6 +574,49 @@ export function JsonRunDetails({ run }: { run: JsonRun }) {
   );
 }
 
+function ChildTableCard({ spec, table: t, closed }: { spec: ObjectSpec; table: ChildTable; closed: boolean }) {
+  const { open, toggle } = useFold(t.name, t.columns.length, closed);
+  return (
+    <Card>
+      <CardHeader>
+        <div>
+          <CardTitle>
+            Table <Mono>{spec.object}_{t.name}</Mono>
+          </CardTitle>
+          <CardDescription>
+            {t.description ? `${t.description}. ` : ""}One row for each item of {t.path}. Every row also carries {spec.key.join(", ")}.
+          </CardDescription>
+        </div>
+        {closed && <div className="ml-auto">{toggle}</div>}
+      </CardHeader>
+      {open && <LongList items={t.columns} text={(c) => `${c.name} ${c.source}`} what={`columns of ${t.name}`}>
+        {(rows) => (
+          <Table>
+            <TableBody>
+              {rows.map(({ item: c }) => (
+                <TableRow key={c.name}>
+                  <TableCell className="py-2 font-mono text-[13px]">{c.name}</TableCell>
+                  <TableCell className="py-2 text-muted-foreground">{c.source === "@index" ? "Place in the list" : c.source === "@parent_index" ? "Place of the outer item" : c.source}</TableCell>
+                  <TableCell className="py-2">
+                    <Badge tone="outline" className="font-mono">{c.type}</Badge>
+                  </TableCell>
+                  <TableCell className="py-2">
+                    {t.key.includes(c.name) && (
+                      <Badge tone="muted">
+                        <KeyRound /> Key
+                      </Badge>
+                    )}
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        )}
+      </LongList>}
+    </Card>
+  );
+}
+
 function SpecTab({ spec, yaml, versions }: { spec: ObjectSpec; yaml: string; versions: SpecVersion[] }) {
   return (
     <div className="grid gap-6 2xl:grid-cols-5">
@@ -625,42 +669,7 @@ function SpecTab({ spec, yaml, versions }: { spec: ObjectSpec; yaml: string; ver
           </LongList>
         </Card>
         {(spec.child_tables ?? []).map((t) => (
-          <Card key={t.name}>
-            <CardHeader>
-              <div>
-                <CardTitle>
-                  Table <Mono>{spec.object}_{t.name}</Mono>
-                </CardTitle>
-                <CardDescription>
-                  {t.description ? `${t.description}. ` : ""}One row for each item of {t.path}. Every row also carries {spec.key.join(", ")}.
-                </CardDescription>
-              </div>
-            </CardHeader>
-            <LongList items={t.columns} text={(c) => `${c.name} ${c.source}`} what={`columns of ${t.name}`}>
-              {(rows) => (
-                <Table>
-                  <TableBody>
-                    {rows.map(({ item: c }) => (
-                      <TableRow key={c.name}>
-                        <TableCell className="py-2 font-mono text-[13px]">{c.name}</TableCell>
-                        <TableCell className="py-2 text-muted-foreground">{c.source === "@index" ? "Place in the list" : c.source}</TableCell>
-                        <TableCell className="py-2">
-                          <Badge tone="outline" className="font-mono">{c.type}</Badge>
-                        </TableCell>
-                        <TableCell className="py-2">
-                          {t.key.includes(c.name) && (
-                            <Badge tone="muted">
-                              <KeyRound /> Key
-                            </Badge>
-                          )}
-                        </TableCell>
-                      </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
-              )}
-            </LongList>
-          </Card>
+          <ChildTableCard key={t.name} spec={spec} table={t} closed={(spec.child_tables ?? []).length > MANY_TABLES} />
         ))}
         <div className="grid gap-6 md:grid-cols-2">
           <Card>

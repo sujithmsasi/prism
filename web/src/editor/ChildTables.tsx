@@ -1,5 +1,6 @@
 import { Plus, Trash2 } from "lucide-react";
 import type { ChildTable, Column, FieldError, ObjectSpec, SpecSource } from "@/api";
+import { MANY_TABLES, useFold } from "@/components/Fold";
 import { LongList } from "@/components/LongList";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -103,6 +104,17 @@ function JsonField({ label, errors, className, children }: { label: string; erro
   );
 }
 
+/** The columns of one table. With many tables, each opens with its own button. */
+function Fold({ name, columns, closed, problem, children }: { name: string; columns: number; closed: boolean; problem: boolean; children: React.ReactNode }) {
+  const { open, toggle } = useFold(name, columns, closed, problem);
+  return (
+    <>
+      {closed && <div className="px-2 py-1">{toggle}</div>}
+      {open && children}
+    </>
+  );
+}
+
 const newColumn = (n: number): Column => ({
   name: `new_column_${n}`, source: `$.new_column_${n}`, type: "string", required: false, pattern: null, time_zone_from: null, description: null,
 });
@@ -144,6 +156,7 @@ export function ChildTablesCard({
           <CardTitle>Tables for lists in the record</CardTitle>
           <CardDescription>
             Each list becomes its own table, with one row for each item and the key of its record. When an item is gone from the record, its row is closed.
+            For a list inside another list, write [] after the outer list, such as $.lines[].taxes. There, @parent.id is a value of the outer item.
           </CardDescription>
         </div>
         <Button variant="outline" size="sm" className="ml-auto" onClick={add}>
@@ -173,88 +186,90 @@ export function ChildTablesCard({
               {errs.map((e) => (
                 <div key={e.loc.join(".") + e.msg} className="px-3 pt-2 text-xs text-danger">{e.msg}</div>
               ))}
-              <LongList
-                items={t.columns}
-                text={(c) => `${c.name} ${c.source}`}
-                what={`columns of ${t.name}`}
-                always={(j) => errorsAt(errors, ["child_tables", i, "columns", j]).length > 0}
-              >
-                {(rows) => (
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-sm">
-                      <thead>
-                        <tr className="border-b text-left text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
-                          <th className="px-3 py-2">Name</th>
-                          <th className="px-2 py-2 text-center">Key</th>
-                          <th className="px-3 py-2">Path in the item</th>
-                          <th className="px-3 py-2">Take</th>
-                          <th className="px-3 py-2">Type</th>
-                          <th className="px-2 py-2 text-center">Required</th>
-                          <th className="px-3 py-2">Sensitivity</th>
-                          <th className="px-3 py-2">Pattern</th>
-                          <th className="px-3 py-2">Description</th>
-                          <th className="px-2 py-2" />
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {rows.map(({ item: c, index: j }) => (
-                          <tr key={j} className="border-b last:border-0">
-                            <td className="px-3 py-1.5">
-                              <Input aria-label={`${t.name} column ${j + 1} name`} className={`min-w-40 ${mono}`} value={c.name} onChange={(e) => updateColumn(i, j, { name: e.target.value })} />
-                            </td>
-                            <td className="px-2 py-1.5 text-center align-middle">
-                              <Checkbox
-                                aria-label={`${t.name} column ${j + 1} in key`}
-                                checked={t.key.includes(c.name)}
-                                onChange={() => update(i, { key: t.key.includes(c.name) ? t.key.filter((k) => k !== c.name) : [...t.key, c.name],
-                                  columns: t.columns.map((x, k) => (k === j && !t.key.includes(c.name) ? { ...x, required: true } : x)) })}
-                              />
-                            </td>
-                            <td className="px-3 py-1.5">
-                              <Input aria-label={`${t.name} column ${j + 1} path`} className={`min-w-48 ${mono}`} value={c.source} onChange={(e) => updateColumn(i, j, { source: e.target.value })} />
-                            </td>
-                            <td className="px-3 py-1.5">
-                              {c.source !== "@index" && (
-                                <PickSelect column={c} label={`${t.name} column ${j + 1} take`} winners={!!draft.source.values} onChange={(pick) => updateColumn(i, j, { pick })} />
-                              )}
-                            </td>
-                            <td className="px-3 py-1.5">
-                              <Input aria-label={`${t.name} column ${j + 1} type`} className={`min-w-28 ${mono}`} list="child-types" value={c.type} onChange={(e) => updateColumn(i, j, { type: e.target.value })} />
-                            </td>
-                            <td className="px-2 py-1.5 text-center align-middle">
-                              <Checkbox aria-label={`${t.name} column ${j + 1} required`} checked={c.required} onChange={(e) => updateColumn(i, j, { required: e.target.checked })} />
-                            </td>
-                            <td className="px-3 py-1.5">
-                              {sensitivity(`${t.name} column ${j + 1} sensitivity`, c.classification ?? null, (v) => updateColumn(i, j, { classification: v }))}
-                            </td>
-                            <td className="px-3 py-1.5">
-                              <Input aria-label={`${t.name} column ${j + 1} pattern`} className={`min-w-28 ${mono}`} value={c.pattern ?? ""} onChange={(e) => updateColumn(i, j, { pattern: blankToNull(e.target.value) })} />
-                            </td>
-                            <td className="px-3 py-1.5">
-                              <Input aria-label={`${t.name} column ${j + 1} description`} className="min-w-40" value={c.description ?? ""} onChange={(e) => updateColumn(i, j, { description: blankToNull(e.target.value) })} />
-                            </td>
-                            <td className="px-2 py-1.5">
-                              <Button
-                                variant="ghost"
-                                size="icon"
-                                aria-label={`Remove ${t.name} column ${j + 1}`}
-                                onClick={() => update(i, { columns: t.columns.filter((_, k) => k !== j), key: t.key.filter((k) => k !== c.name) })}
-                              >
-                                <Trash2 className="text-muted-foreground" />
-                              </Button>
-                            </td>
+              <Fold name={t.name} columns={t.columns.length} closed={tables.length > MANY_TABLES} problem={errs.length > 0}>
+                <LongList
+                  items={t.columns}
+                  text={(c) => `${c.name} ${c.source}`}
+                  what={`columns of ${t.name}`}
+                  always={(j) => errorsAt(errors, ["child_tables", i, "columns", j]).length > 0}
+                >
+                  {(rows) => (
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-sm">
+                        <thead>
+                          <tr className="border-b text-left text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                            <th className="px-3 py-2">Name</th>
+                            <th className="px-2 py-2 text-center">Key</th>
+                            <th className="px-3 py-2">Path in the item</th>
+                            <th className="px-3 py-2">Take</th>
+                            <th className="px-3 py-2">Type</th>
+                            <th className="px-2 py-2 text-center">Required</th>
+                            <th className="px-3 py-2">Sensitivity</th>
+                            <th className="px-3 py-2">Pattern</th>
+                            <th className="px-3 py-2">Description</th>
+                            <th className="px-2 py-2" />
                           </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-              </LongList>
-              <div className="border-t p-2">
-                <Button variant="ghost" size="sm" onClick={() => update(i, { columns: [...t.columns, newColumn(t.columns.length + 1)] })}>
-                  <Plus /> Add a column to {t.name}
-                </Button>
-              </div>
+                        </thead>
+                        <tbody>
+                          {rows.map(({ item: c, index: j }) => (
+                            <tr key={j} className="border-b last:border-0">
+                              <td className="px-3 py-1.5">
+                                <Input aria-label={`${t.name} column ${j + 1} name`} className={`min-w-40 ${mono}`} value={c.name} onChange={(e) => updateColumn(i, j, { name: e.target.value })} />
+                              </td>
+                              <td className="px-2 py-1.5 text-center align-middle">
+                                <Checkbox
+                                  aria-label={`${t.name} column ${j + 1} in key`}
+                                  checked={t.key.includes(c.name)}
+                                  onChange={() => update(i, { key: t.key.includes(c.name) ? t.key.filter((k) => k !== c.name) : [...t.key, c.name],
+                                    columns: t.columns.map((x, k) => (k === j && !t.key.includes(c.name) ? { ...x, required: true } : x)) })}
+                                />
+                              </td>
+                              <td className="px-3 py-1.5">
+                                <Input aria-label={`${t.name} column ${j + 1} path`} className={`min-w-48 ${mono}`} value={c.source} onChange={(e) => updateColumn(i, j, { source: e.target.value })} />
+                              </td>
+                              <td className="px-3 py-1.5">
+                                {!["@index", "@parent_index"].includes(c.source) && (
+                                  <PickSelect column={c} label={`${t.name} column ${j + 1} take`} winners={!!draft.source.values} onChange={(pick) => updateColumn(i, j, { pick })} />
+                                )}
+                              </td>
+                              <td className="px-3 py-1.5">
+                                <Input aria-label={`${t.name} column ${j + 1} type`} className={`min-w-28 ${mono}`} list="child-types" value={c.type} onChange={(e) => updateColumn(i, j, { type: e.target.value })} />
+                              </td>
+                              <td className="px-2 py-1.5 text-center align-middle">
+                                <Checkbox aria-label={`${t.name} column ${j + 1} required`} checked={c.required} onChange={(e) => updateColumn(i, j, { required: e.target.checked })} />
+                              </td>
+                              <td className="px-3 py-1.5">
+                                {sensitivity(`${t.name} column ${j + 1} sensitivity`, c.classification ?? null, (v) => updateColumn(i, j, { classification: v }))}
+                              </td>
+                              <td className="px-3 py-1.5">
+                                <Input aria-label={`${t.name} column ${j + 1} pattern`} className={`min-w-28 ${mono}`} value={c.pattern ?? ""} onChange={(e) => updateColumn(i, j, { pattern: blankToNull(e.target.value) })} />
+                              </td>
+                              <td className="px-3 py-1.5">
+                                <Input aria-label={`${t.name} column ${j + 1} description`} className="min-w-40" value={c.description ?? ""} onChange={(e) => updateColumn(i, j, { description: blankToNull(e.target.value) })} />
+                              </td>
+                              <td className="px-2 py-1.5">
+                                <Button
+                                  variant="ghost"
+                                  size="icon"
+                                  aria-label={`Remove ${t.name} column ${j + 1}`}
+                                  onClick={() => update(i, { columns: t.columns.filter((_, k) => k !== j), key: t.key.filter((k) => k !== c.name) })}
+                                >
+                                  <Trash2 className="text-muted-foreground" />
+                                </Button>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </LongList>
+                <div className="border-t p-2">
+                  <Button variant="ghost" size="sm" onClick={() => update(i, { columns: [...t.columns, newColumn(t.columns.length + 1)] })}>
+                    <Plus /> Add a column to {t.name}
+                  </Button>
+                </div>
+              </Fold>
             </section>
           );
         })}

@@ -22,7 +22,7 @@ const PROFILE = {
   kinds: { path: "$.type", kinds: [{ value: "person", records: 294 }, { value: "company", records: 6 }] },
   keep: { path: "$.type", equals: "person" }, deleted_when: null, updated_column: null,
   columns: [column("$.uri", "uri"), column("$.name", "name")], candidate_key: ["$.uri"],
-  child_tables: [{ name: "phone", path: "$.phones", key: ["phone_uri"], columns: [column("$.uri", "phone_uri")], items: 5, records: 3, most_items: 2, more_columns: 0, nested_lists: ["$.uses"] }],
+  child_tables: [{ name: "phone", path: "$.phones", key: ["phone_uri"], columns: [column("$.uri", "phone_uri")], items: 5, records: 3, most_items: 2, more_columns: 0 }],
   more_columns: 0, max_columns: 2000,
 };
 
@@ -49,7 +49,6 @@ describe("JSON onboarding", () => {
     wrap(<JsonOnboarding domain="fin" />);
     fireEvent.click(await screen.findByText("Use the synthetic customer sample"));
     expect(await screen.findByText("hub_customers_phone")).toBeTruthy();
-    expect(screen.getByText(/lists, which are left out: \$\.uses\./)).toBeTruthy();
     fireEvent.change(screen.getByLabelText("Kind of record to load"), { target: { value: "company" } });
     await waitFor(() => expect(calls.some((c) => c.url.endsWith("/profile?kind=company"))).toBe(true));
     await waitFor(() => expect(screen.getByText("Draft and open the editor").closest("button")?.disabled).toBe(false));
@@ -165,5 +164,34 @@ describe("a long list of columns", () => {
     render(list(names(50)));
     expect(shown()).toHaveLength(50);
     expect(screen.queryByLabelText("Find in columns")).toBeNull();
+  });
+});
+
+describe("an object with many tables", () => {
+  const table = (n: number, columns = [column("$.id", `id_${n}`)]) => ({
+    name: `list_${n}`, path: `$.list_${n}`, description: null, key: [`id_${n}`],
+    columns: columns.map((c) => ({ name: c.name, source: c.header, type: "string", required: true, pattern: null, time_zone_from: null, description: null })),
+  });
+  const draft = (tables: number) => ({ object: "party", columns: [], key: [], source: { connector: "file_json" }, child_tables: Array.from({ length: tables }, (_, i) => table(i)) }) as unknown as ObjectSpec;
+  const card = (tables: number, errors: { loc: string[]; msg: string }[] = []) =>
+    render(<ChildTablesCard draft={draft(tables)} errors={errors} onChange={() => {}} sensitivity={() => null} />);
+
+  it("shows each table closed, and opens the one a person needs", () => {
+    card(50);
+    expect(screen.queryByLabelText("list_7 column 1 name")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Show columns of list_7" }));
+    expect(screen.getByLabelText("list_7 column 1 name")).toBeTruthy();
+    expect(screen.queryByLabelText("list_8 column 1 name")).toBeNull();
+  });
+
+  it("keeps a table with a problem open", () => {
+    card(50, [{ loc: ["child_tables", "3", "columns", "0", "type"], msg: "unknown type" }]);
+    expect(screen.getByLabelText("list_3 column 1 name")).toBeTruthy();
+  });
+
+  it("shows a few tables open", () => {
+    card(3);
+    expect(screen.getByLabelText("list_2 column 1 name")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Hide columns of list_2" })).toBeNull();
   });
 });

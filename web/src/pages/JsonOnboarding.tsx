@@ -2,6 +2,7 @@ import { useRef, useState } from "react";
 import { Braces, KeyRound, ListTree, ScanSearch, Sparkles, Upload, Wand2 } from "lucide-react";
 import { api, isJsonName, JSON_SAMPLE_BYTES, type ColumnProfile, type JsonProfile, type LoadedBefore } from "@/api";
 import { ActionBar } from "@/components/ActionBar";
+import { MANY_TABLES, useFold } from "@/components/Fold";
 import { LongList } from "@/components/LongList";
 import { methodsLabel } from "@/components/health";
 import { Callout, ErrorState, Mono, PageHeader, PageSkeleton, StatCard } from "@/components/page";
@@ -15,6 +16,7 @@ import { href } from "@/router";
 import { METHOD_NAME_HINT, methodOnlyName } from "@/workspace";
 import { ChangeType, ensureMethod, LoadedBeforeNote, methodOf, Stepper } from "./OnboardWizard";
 
+const PLACES: Record<string, string> = { "@index": "Place in the list", "@parent_index": "Place of the outer item" };
 const SNAKE = /^[a-z][a-z0-9_]*$/;
 const errText = (e: unknown) => (e instanceof Error ? e.message.replace(/^\d+: /, "") : String(e));
 const LAYOUT: Record<string, string> = {
@@ -24,12 +26,13 @@ const LAYOUT: Record<string, string> = {
   concatenated: "Records one after another",
 };
 
-/** What a table of a list holds, and which lists inside its items are left out. */
+const firstFew = (names: string[], most = 6) =>
+  names.slice(0, most).join(", ") + (names.length > most ? ` and ${names.length - most} more` : "");
+
+/** Where the items of a table are, in words. */
 function childNote(t: JsonProfile["child_tables"][number]): string {
-  const left = t.nested_lists.length
-    ? ` The items have their own lists, which are left out: ${t.nested_lists.join(", ")}. To keep one, add a column with its path in the editor.`
-    : "";
-  return `One row for each item of ${t.path}. A record has up to ${t.most_items} of them.${left}`;
+  const inside = t.path.includes("[]") ? " This list is inside the items of another list." : "";
+  return `One row for each item of ${t.path}. One list has up to ${t.most_items} of them.${inside}`;
 }
 
 /** Onboard a JSON object from a sample (D178). For a very large file only its first part is sent. */
@@ -212,7 +215,7 @@ export function JsonOnboarding({ domain, system: initialSystem = null }: { domai
           <div className="grid grid-cols-2 gap-4 xl:grid-cols-4">
             <StatCard label="Records read" value={profile.rows.toLocaleString()} hint={LAYOUT[profile.layout] ?? profile.layout} icon={<ScanSearch />} />
             <StatCard label="Columns" value={allColumns.toLocaleString()} hint={`${profile.columns.length.toLocaleString()} in the record's own table`} icon={<Braces />} />
-            <StatCard label="Lists that become tables" value={profile.child_tables.length} hint={profile.child_tables.map((t) => t.name).join(", ")} icon={<ListTree />} />
+            <StatCard label="Lists that become tables" value={profile.child_tables.length} hint={firstFew(profile.child_tables.map((t) => t.name))} icon={<ListTree />} />
             <StatCard label="Key" value={profile.candidate_key.length} hint={profile.candidate_key.join(", ")} icon={<KeyRound />} />
           </div>
 
@@ -279,6 +282,7 @@ export function JsonOnboarding({ domain, system: initialSystem = null }: { domai
               what={`columns of ${t.name}`}
               note={childNote(t)}
               columns={t.columns}
+              closed={profile.child_tables.length > MANY_TABLES}
               keys={t.columns.filter((c) => t.key.includes(c.name)).map((c) => c.header)}
             />
           ))}
@@ -324,7 +328,8 @@ export function JsonOnboarding({ domain, system: initialSystem = null }: { domai
   );
 }
 
-function ProfileTable({ title, what, note, columns, keys }: { title: React.ReactNode; what: string; note: string; columns: ColumnProfile[]; keys: string[] }) {
+function ProfileTable({ title, what, note, columns, keys, closed = false }: { title: React.ReactNode; what: string; note: string; columns: ColumnProfile[]; keys: string[]; closed?: boolean }) {
+  const { open, toggle } = useFold(what.replace("columns of ", ""), columns.length, closed);
   return (
     <Card>
       <CardHeader>
@@ -332,8 +337,9 @@ function ProfileTable({ title, what, note, columns, keys }: { title: React.React
           <CardTitle>{title}</CardTitle>
           <CardDescription>{note}</CardDescription>
         </div>
+        {closed && <div className="ml-auto">{toggle}</div>}
       </CardHeader>
-      <LongList items={columns} text={(c) => `${c.name} ${c.header}`} what={what}>
+      {open && <LongList items={columns} text={(c) => `${c.name} ${c.header}`} what={what}>
         {(rows) => (
           <Table>
             <TableHeader>
@@ -348,7 +354,7 @@ function ProfileTable({ title, what, note, columns, keys }: { title: React.React
             <TableBody>
               {rows.map(({ item: c }) => (
                 <TableRow key={c.header}>
-                  <TableCell className="py-2 font-mono text-xs">{c.header === "@index" ? "Place in the list" : c.header}</TableCell>
+                  <TableCell className="py-2 font-mono text-xs">{PLACES[c.header] ?? c.header}</TableCell>
                   <TableCell className="py-2 font-mono text-xs">
                     {c.name}{" "}
                     {keys.includes(c.header) && (
@@ -369,7 +375,7 @@ function ProfileTable({ title, what, note, columns, keys }: { title: React.React
             </TableBody>
           </Table>
         )}
-      </LongList>
+      </LongList>}
     </Card>
   );
 }

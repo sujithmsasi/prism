@@ -880,7 +880,7 @@ export interface JsonProfile extends Profile {
   keep: JsonMatch | null;
   deleted_when: JsonMatch | null;
   updated_column: string | null;
-  child_tables: { name: string; path: string; key: string[]; columns: ColumnProfile[]; items: number; records: number; most_items: number; more_columns: number; nested_lists: string[] }[];
+  child_tables: { name: string; path: string; key: string[]; columns: ColumnProfile[]; items: number; records: number; most_items: number; more_columns: number }[];
   more_columns: number;
   max_columns: number;
 }
