@@ -166,6 +166,21 @@ def test_onboard_approve_publish_and_run(client, settings):
     assert rows["total"] == 430 and "phone_number" in rows["columns"]
 
 
+def test_the_table_list_counts_the_rows_of_the_tables_on_screen(client, settings, loaded):
+    """The same numbers as the table below the list: the chosen layer and engine, closed versions too."""
+    for layer in ("staging", "datalake"):
+        counts = _call(client, "GET", f"/api/objects/{D}/customer/row-counts?layer={layer}")["rows"]
+        assert set(counts) == {"customer", *(c.object for c in loaded.child_specs())}
+        for table, rows in counts.items():
+            shown = _call(client, "GET", f"/api/objects/{D}/{table}/data?layer={layer}")
+            assert rows == shown["total"] > 0, (layer, table)
+    # Nothing ran on Spark, so its tables have no rows, whatever the local tables hold.
+    spark = _call(client, "GET", f"/api/objects/{D}/customer/row-counts?layer=datalake&engine=spark")["rows"]
+    assert set(spark.values()) == {0}
+    assert client.get(f"/api/objects/{D}/customer/row-counts?layer=gold").status_code == 404
+    assert client.get(f"/api/objects/{D}/nope/row-counts").status_code == 404
+
+
 def test_the_first_part_of_a_large_file_is_a_sample_but_not_a_run_option(client, settings):
     body = b'[{"id": 1, "a": "x"}, {"id": 2, "a": "y"}, {"id": 3, "a'
     sample = _call(client, "POST", "/api/samples/upload?filename=customers_9.json&partial=true", content=body)
