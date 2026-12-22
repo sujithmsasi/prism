@@ -167,6 +167,8 @@ child_tables:
 - **A list inside a list** gets its own table too: `path: "$.attributes.Products[].value.Prices"`. In its columns,
   `@parent.uri` is a value of the item around it, and `@parent_index` is the place of that item. Onboarding suggests
   these tables with the column that joins them to the outer table.
+- **A column that stays in staging.** `staging_only: true` on a column of the record or of a child table keeps it out of
+  the datalake. Staging still has it (D182).
 - **Deleted records.** `deleted_when` closes a record that the file marks as deleted. With `load_mode: full_file`, a
   record that is missing from the file is closed too.
 - **New attributes** do not stop the load. They are flagged on the object page, and Review in spec editor adds them.

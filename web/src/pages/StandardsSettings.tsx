@@ -14,7 +14,7 @@ import { href } from "@/router";
 const LAYERS = { staging: "Staging", datalake: "Datalake", base: "Base" } as const;
 const ONLY = {
   history: "Only in tables that keep history",
-  child: "Only in tables made from a list in a JSON file",
+  child: "Only in tables made from a list inside a record",
   spark: "Only when Spark loads the table",
 } as const;
 
