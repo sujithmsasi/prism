@@ -181,6 +181,26 @@ def test_the_table_list_counts_the_rows_of_the_tables_on_screen(client, settings
     assert client.get(f"/api/objects/{D}/nope/row-counts").status_code == 404
 
 
+def test_a_table_not_made_yet_has_no_rows_and_a_broken_one_has_no_number(settings, monkeypatch):
+    from prism.engine import local_iceberg, spark_iceberg
+
+    spec = catalog.load_object(settings, D, "customer")
+    for engine in ("local", "spark"):
+        assert set(catalog.row_counts(settings, spec, "datalake", engine).values()) == {0}
+
+    def broken(self_or_settings, spec_or_layer, layer_or_name):
+        name = getattr(spec_or_layer, "table_name", layer_or_name)
+        if name.endswith("_phone"):
+            raise FileNotFoundError(name)
+        return 7
+
+    monkeypatch.setattr(local_iceberg.LocalTableCounts, "count", broken)
+    monkeypatch.setattr(spark_iceberg, "count_spark_layer", broken)
+    for engine in ("local", "spark"):
+        counts = catalog.row_counts(settings, spec, "datalake", engine)
+        assert "customer_phone" not in counts and counts["customer"] == counts["customer_address"] == 7
+
+
 def test_the_first_part_of_a_large_file_is_a_sample_but_not_a_run_option(client, settings):
     body = b'[{"id": 1, "a": "x"}, {"id": 2, "a": "y"}, {"id": 3, "a'
     sample = _call(client, "POST", "/api/samples/upload?filename=customers_9.json&partial=true", content=body)

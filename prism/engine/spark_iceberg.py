@@ -1574,9 +1574,18 @@ def read_spark_table(settings: Settings, spec: ObjectSpec, layer: str, limit: in
     return read_spark_layer(settings, layer, spec.table_name, limit)
 
 
-def _spark_static_table(settings: Settings, layer: str, name: str):
-    """A table the Spark engine wrote, opened from its metadata file without a Spark session. None when there is
-    none yet."""
+def count_spark_layer(settings: Settings, layer: str, name: str) -> int:
+    """Rows of a table the Spark engine wrote; 0 when it has not written the table yet. The number comes from the
+    table's metadata, and only files with deleted rows are read, one narrow column of them."""
+    tbl = static_table(settings, layer, name)
+    if tbl is None:
+        return 0
+    col = settings.col("batch_id")
+    return tbl.scan(selected_fields=(col,) if col in tbl.schema().column_names else ("*",)).count()
+
+
+def read_spark_layer(settings: Settings, layer: str, name: str, limit: int | None = None
+                     ) -> tuple[list[str], list[dict[str, Any]], int] | None:
     from pyiceberg.table import StaticTable
 
     meta = spark_warehouse(settings) / layer / name / "metadata"
@@ -1584,21 +1593,7 @@ def _spark_static_table(settings: Settings, layer: str, name: str):
     if not hint.exists():
         return None
     path = meta / f"v{hint.read_text(encoding='utf-8').strip()}.metadata.json"
-    return StaticTable.from_metadata(str(path), properties=file_io_properties())
-
-
-def count_spark_layer(settings: Settings, layer: str, name: str) -> int:
-    """Rows of a table the Spark engine wrote, taken from its metadata where no file has deleted rows; 0 when Spark
-    has not written it yet."""
-    tbl = _spark_static_table(settings, layer, name)
-    return tbl.scan().count() if tbl is not None else 0
-
-
-def read_spark_layer(settings: Settings, layer: str, name: str, limit: int | None = None
-                     ) -> tuple[list[str], list[dict[str, Any]], int] | None:
-    tbl = _spark_static_table(settings, layer, name)
-    if tbl is None:
-        return None
+    tbl = StaticTable.from_metadata(str(path), properties=file_io_properties())
     data = tbl.scan().to_arrow()
     if ROW_NUMBER in data.column_names:
         data = data.drop_columns([ROW_NUMBER])
