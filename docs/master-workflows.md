@@ -12,7 +12,7 @@ There are two levels, and PRISM needs both:
 2. **A workflow** (across jobs). A workflow spec chains object loads, run groups, models, waits for inputs, control gates, branches, notifications and existing jobs not built in PRISM, with dependencies between them. PRISM publishes it as one job config, `prism-workflow/v1`, and renders it for **Control-M**, the scheduler already in use: a Jobs-as-Code folder whose jobs call the existing launcher with a parameter file per node, which PRISM also generates. Other orchestrators are renderers of the same neutral plan, added only if a domain needs one.
 3. **Write, audit, publish (WAP).** Every model writes to an Iceberg branch, its tests and controls run on that branch, and only a passing run is published to `main` by a fast-forward. Consumers never see a failed load, and a workflow can publish all its tables together at the end.
 
-Downstream jobs find changed rows in the change list of their input table (D186), with each consumer's position kept in the central control tables, never by "processed" flags written back into the tables. Parameters, branching and restart are designed into both levels, with a small expression language instead of Python, so every condition can be checked in PRISM, shown in the UI and rendered for any orchestrator.
+Downstream jobs find changed rows in the change list of their input table (D187), with each consumer's position kept in the central control tables, never by "processed" flags written back into the tables. Parameters, branching and restart are designed into both levels, with a small expression language instead of Python, so every condition can be checked in PRISM, shown in the UI and rendered for any orchestrator.
 
 ## What the scanned job shows
 
@@ -45,7 +45,7 @@ Things PRISM should catch in a job like this, which a reviewer of one long scrip
 | No tests or controls | Bad data reaches consumers | Generated tests, business rules and SQL controls (D50, D63) run before the load commits |
 | Whole job reruns on failure | Long reruns, no partial progress | Restart from the failed node; optional checkpoints inside a model |
 | Tests, if any, after the write to the live table | Consumers read bad data before anyone notices | Write, audit, publish: the run writes to a branch and only a passing audit reaches `main` |
-| Processed flags updated on the master for downstream jobs | Row-level updates on every run, full scans for unprocessed rows, snapshot build-up, storage request and audit-log cost | Reads of a change list (D186), positions in the control tables (below) |
+| Processed flags updated on the master for downstream jobs | Row-level updates on every run, full scans for unprocessed rows, snapshot build-up, storage request and audit-log cost | Reads of a change list (D187), positions in the control tables (below) |
 | Personal data in the output (names, contact details, dates of birth) | Exposure without review | Output columns inherit classification from their inputs by lineage; a classified column needs the steward's sign-off (D82) |
 
 ## Level 1: the multi-step model
@@ -112,7 +112,7 @@ Two steps of the scan are deliberately **not** carried over:
   - all of that is storage requests (object store API cost) and, where data events are audited, a matching audit-log volume and cost;
   - one flag serves one consumer: a second consumer needs a second flag, and the producer's table changes every time a consumer is added.
 
-  PRISM does not write processed flags. A consumer reads **only what changed since it last ran**, from the input's change list (`read: changes`, `docs/change-list.md`). The list is a table of its own that loads only add to, because Iceberg's incremental read returns nothing for a table written with MERGE (D186). Each consumer's position, per input, is kept in the **central control tables** in DynamoDB that the solution architect is designing (D83), not in the producer's table, so any number of consumers read the same table without touching it, and a rerun or backfill moves a consumer's position back without updating a single row. An existing consumer that still reads a flag is moved to `read: changes` when its job is brought into PRISM; until then it keeps its current job, outside PRISM. The **Import existing job** agent recognises flag reads and writes and proposes this replacement.
+  PRISM does not write processed flags. A consumer reads **only what changed since it last ran**, from the input's change list (`read: changes`, `docs/change-list.md`). The list is a table of its own that loads only add to, because Iceberg's incremental read returns nothing for a table written with MERGE (D187). Each consumer's position, per input, is kept in the **central control tables** in DynamoDB that the solution architect is designing (D83), not in the producer's table, so any number of consumers read the same table without touching it, and a rerun or backfill moves a consumer's position back without updating a single row. An existing consumer that still reads a flag is moved to `read: changes` when its job is brought into PRISM; until then it keeps its current job, outside PRISM. The **Import existing job** agent recognises flag reads and writes and proposes this replacement.
 - **The audit table.** Every run already writes a run record with per-step row counts and timings, control results and `iris-evidence/v1` events, and LUMEN reports runs to the same control tables. A domain that needs the old audit table reads it from those.
 
 ### An example, in generic terms
@@ -235,7 +235,7 @@ The validation step for every model, from an existing write-audit-publish (WAP) 
 Rules that keep it safe:
 
 - **One writer per table.** A fast-forward needs `main` not to have moved since the branch was made; jobs run one at a time per table (as Glue jobs do with one concurrent run, D91). If `main` did move, the publish fails and the rerun starts a new branch; branches are never merged.
-- **Consumers read only `main`.** A consumer takes its place in the change list from `main`'s latest snapshot (`read: changes`, D186), so it sees only published changes, and a consumer's position in the control tables never points at a snapshot that was rolled back.
+- **Consumers read only `main`.** A consumer takes its place in the change list from `main`'s latest snapshot (`read: changes`, D187), so it sees only published changes, and a consumer's position in the control tables never points at a snapshot that was rolled back.
 - **Rollback of a published run** is still a snapshot restore (D82); WAP removes the need for most of them.
 - **Checkpoints** (above) are separate: they are work tables for restart, not branches of the target.
 
@@ -550,7 +550,7 @@ To add to the LUMEN handoff brief (`lumen-handoff/lumen-brief.md` in the project
 | --- | --- |
 | Model runner | Reads `prism-model/v1`; checks the spec digest; resolves inputs to tables per environment (including other catalogs from `settings`); reads `current`, `history` or `changes` (positions from the control tables); runs the steps as temporary views in one Spark session; binds parameters |
 | Write, audit, publish | Branch per run, load into the branch, tests and controls on the branch, fast-forward `main` on pass, keep failed branches for the retention in config and expire them; `publish: at_end` reads upstream branches and a publish job fast-forwards in dependency order |
-| Consumer positions | For `read: changes`, read and advance each consumer's place in the change list of each input (D186) in the control tables, only after its own publish; move it back for a rerun or backfill |
+| Consumer positions | For `read: changes`, read and advance each consumer's place in the change list of each input (D187) in the control tables, only after its own publish; move it back for a rerun or backfill |
 | Step compiler | The same step types as PRISM, compiled to Spark SQL, with golden tests against PRISM's compiled SQL for the same spec |
 | Load patterns for models | `merge`, `full`, `append`, `scd1` and `scd2`, with record hash change detection, `when_no_rows`, `delete_missing`, create-on-first-run with table properties from `settings` and the spec's `table.options`, never a processed flag |
 | Checkpoints | Optional work tables per step, tagged with run id, digest and input snapshots; resume on a rerun of the same run; cleanup |

@@ -1,4 +1,4 @@
-"""The change list (D186): each datalake load writes one row for each key it touched, with the columns that changed."""
+"""The change list (D187): each datalake load writes one row for each key it touched, with the columns that changed."""
 
 from __future__ import annotations
 

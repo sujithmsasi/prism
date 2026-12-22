@@ -297,7 +297,7 @@ def _check_table_names(settings: Settings, domain: str, spec: ObjectSpec | None,
 
 
 def _check_change_list_names(spec: ObjectSpec, others: Iterable[ObjectSpec], kept: Callable[[str], bool]) -> None:
-    """The change list of a table is named <table>_changes (D186), so no other table may have that name. `kept` says
+    """The change list of a table is named <table>_changes (D187), so no other table may have that name. `kept` says
     whether a table has a change list from before: it stays when the list is turned off."""
     tables = {t.table_name: t for s in (spec, *others) for t in (s, *s.child_specs())}
     for table, t in tables.items():
@@ -1397,7 +1397,7 @@ def delete_object(settings: Settings, domain: str, obj: str) -> dict[str, Any]:
             names = [spec.table_name, *(c.table_name for c in spec.child_specs())]
             with engine_session(settings, "local") as engine:
                 for name in names:
-                    with suppress(Exception):  # only an object with a change list has one (D186)
+                    with suppress(Exception):  # only an object with a change list has one (D187)
                         engine.catalog.drop_table(f"datalake.{change_list.table_name(name)}")
                     for layer in LAYERS:
                         try:

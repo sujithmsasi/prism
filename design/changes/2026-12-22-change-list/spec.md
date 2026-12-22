@@ -2,7 +2,7 @@
 
 - Intent: `./intent.md` (approved 2026-12-22)
 - Status: approved 2026-12-22
-- Decisions: adds D186; changes the `read: changes` part of D94; relies on D58 to D60, D178, D182
+- Decisions: adds D187; changes the `read: changes` part of D94; relies on D58 to D60, D178, D182
 
 ## Design
 - Spec fields: `datalake.change_list: true`. Off when left out, and then not written in the YAML. It covers the object

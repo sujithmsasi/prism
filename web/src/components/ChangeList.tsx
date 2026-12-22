@@ -1,6 +1,6 @@
-// The change list of an object (D186): the switch in its spec, and what each load changed.
+// The change list of an object (D187): the switch in its spec, and what each load changed.
 import { useState } from "react";
-import type { ChangeListLoad, ObjectSpec } from "@/api";
+import type { ChangeListLoad, ObjectSpec, Run } from "@/api";
 import { useChanges } from "@/queries";
 import { formatTime } from "@/format";
 import { Button } from "@/components/ui/button";
@@ -38,7 +38,7 @@ export function changedColumns(columns: { name: string; rows: number }[]): strin
   return shown.join(", ") + (more > 0 ? ` and ${more.toLocaleString()} more` : "");
 }
 
-function LoadRows({ load, many }: { load: ChangeListLoad; many: boolean }) {
+function LoadRows({ load, file, many }: { load: ChangeListLoad; file?: string; many: boolean }) {
   return (
     <>
       {load.tables.map((t, i) => {
@@ -47,6 +47,7 @@ function LoadRows({ load, many }: { load: ChangeListLoad; many: boolean }) {
         return (
           <TableRow key={t.object}>
             <TableCell className="whitespace-nowrap text-muted-foreground">{i === 0 && formatTime(load.time)}</TableCell>
+            <TableCell className="font-mono text-xs">{i === 0 && (file ?? "—")}</TableCell>
             {many && <TableCell className="font-mono text-xs">{t.object}</TableCell>}
             <TableCell className="text-right tabular-nums">{n(t.new)}</TableCell>
             <TableCell className="text-right tabular-nums">{n(t.changed)}</TableCell>
@@ -62,7 +63,7 @@ function LoadRows({ load, many }: { load: ChangeListLoad; many: boolean }) {
 }
 
 /** What the loads of one engine changed. Nothing when the object has never had a change list. */
-export function ChangeListCard({ domain, object, engine }: { domain: string; object: string; engine: string }) {
+export function ChangeListCard({ domain, object, engine, runs }: { domain: string; object: string; engine: string; runs: Run[] }) {
   const { data, error } = useChanges(domain, object, engine);
   const [all, setAll] = useState(false);
   if (error) return <ErrorState error={error} />;
@@ -72,12 +73,14 @@ export function ChangeListCard({ domain, object, engine }: { domain: string; obj
   return (
     <Card>
       <CardHeader>
-        <CardTitle>Change list</CardTitle>
-        <CardDescription>
-          The keys each load changed in the datalake, in the last {data.days} days on the {data.engine === "spark" ? "Spark" : "local"} engine. A number after a column is
-          how many rows have a new value in it.
-          {!data.on && " The change list is off now, so new loads do not add to it."}
-        </CardDescription>
+        <div>
+          <CardTitle>Change list</CardTitle>
+          <CardDescription>
+            The keys each load changed in the datalake, in the last {data.days} days on the {data.engine === "spark" ? "Spark" : "local"} engine. A key counts once,
+            also when a file changes it many times. A number after a column is how many keys have a new value in it.
+            {!data.on && " The change list is off now, so new loads do not add to it."}
+          </CardDescription>
+        </div>
       </CardHeader>
       {loads.length === 0 ? (
         <CardContent className="text-sm text-muted-foreground">No load has changed anything in this time.</CardContent>
@@ -86,6 +89,7 @@ export function ChangeListCard({ domain, object, engine }: { domain: string; obj
           <TableHeader>
             <TableRow className="hover:bg-transparent">
               <TableHead>Loaded</TableHead>
+              <TableHead>File</TableHead>
               {many && <TableHead>Table</TableHead>}
               <TableHead className="text-right">New</TableHead>
               <TableHead className="text-right">Changed</TableHead>
@@ -95,7 +99,7 @@ export function ChangeListCard({ domain, object, engine }: { domain: string; obj
           </TableHeader>
           <TableBody>
             {loads.map((l) => (
-              <LoadRows key={l.batch_id} load={l} many={many} />
+              <LoadRows key={l.batch_id} load={l} file={runs.find((r) => r.batch_id === l.batch_id)?.file} many={many} />
             ))}
           </TableBody>
         </Table>

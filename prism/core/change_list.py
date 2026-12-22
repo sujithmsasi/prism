@@ -1,4 +1,4 @@
-"""The change list of a datalake table (D186): one small row for each key a load touched, with the columns that changed.
+"""The change list of a datalake table (D187): one small row for each key a load touched, with the columns that changed.
 
 It is a table of its own, `datalake.<table>_changes`, that is only added to. The engine saves the list first. The
 datalake save after it carries the id of that list snapshot as a snapshot property. So a reader that takes the id from

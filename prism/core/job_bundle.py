@@ -104,7 +104,7 @@ ADAPTER_SINCE = {SPLIT_ADAPTER: "0.2.1", "appflow": "0.5.0", "salesforce_bulk": 
                  "json_split": "0.7.0", "rest_pull": "0.8.0"}
 # The first LUMEN release that keeps a column in staging only (D182), proposed; runtime.staging_only_since overrides it.
 STAGING_ONLY_SINCE = "0.4.0"
-# The first LUMEN release that writes a change list (D186), proposed; runtime.change_list_since overrides it.
+# The first LUMEN release that writes a change list (D187), proposed; runtime.change_list_since overrides it.
 CHANGE_LIST_SINCE = "0.9.0"
 # Adapters with no stand-in: a rule that names one is kept even when the job's LUMEN cannot run it yet, and the
 # preview says which release it needs (nothing else can load what an AppFlow flow writes).
@@ -283,7 +283,7 @@ def staging_only_reason(settings: Settings, specs: list[ObjectSpec], lumen_versi
 
 
 def change_list_reason(settings: Settings, specs: list[ObjectSpec], lumen_version: str) -> str | None:
-    """Why specs with a change list cannot be published on this LUMEN release (D186), else None: an older release
+    """Why specs with a change list cannot be published on this LUMEN release (D187), else None: an older release
     does not write the list, so a model that reads it would miss every change."""
     names = [s.object for s in specs if s.datalake.change_list]
     since = str((_config(settings).get("runtime") or {}).get("change_list_since") or CHANGE_LIST_SINCE)

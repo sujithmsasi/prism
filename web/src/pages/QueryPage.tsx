@@ -39,6 +39,8 @@ import { href, type QueryParams } from "@/router";
 
 const LAYER_ORDER = ["staging", "datalake", "base", "master", "mart"];
 
+const NAME_END = 8; // letters of a table name that are never cut: "_changes"
+
 export interface Scope {
   kind: QueryScopeKind;
   ref: string;
@@ -463,11 +465,13 @@ function TableBrowser({
                         </button>
                         <Table2 className="size-3.5 shrink-0 text-muted-foreground" />
                         <button
-                          className="min-w-0 flex-1 cursor-pointer truncate text-left font-mono text-xs"
+                          className="flex min-w-0 flex-1 cursor-pointer text-left font-mono text-xs"
                           title={t.exists ? `Insert ${t.name}` : `${t.name}: no data yet`}
                           onClick={() => onInsert(t.name)}
                         >
-                          {t.table}
+                          {/* The end always shows: a table and its change list differ only there. */}
+                          <span className="truncate">{t.table.slice(0, -NAME_END)}</span>
+                          <span className="shrink-0">{t.table.slice(-NAME_END)}</span>
                         </button>
                         {t.exists ? (
                           <>

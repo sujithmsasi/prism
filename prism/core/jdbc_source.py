@@ -586,7 +586,7 @@ def part_keys(settings: Settings, spec: ObjectSpec, path: Path, now: datetime, b
 def close_missing_keys(engine, spec: ObjectSpec, keys: set[str], now: datetime, business_date: date | None,
                        batch_id: str) -> int:
     """Close the current datalake version of every key not in keys (the whole snapshot of a chunked full load).
-    `batch_id` is the run that closes them, for the change list (D186)."""
+    `batch_id` is the run that closes them, for the change list (D187)."""
     close = getattr(engine, "close_missing_keys", None)
     if close is None or spec.datalake.history != "scd2":
         return 0

@@ -341,7 +341,7 @@ class LocalIcebergEngine(TableSchemas):
                                         lambda: self._net_changes(spec, tbl, {}, after))
         tbl.append(self._arrow(spec, "datalake", enriched), snapshot_properties=listed)
 
-    # Change list (D186) ----------------------------------------------------------------------
+    # Change list (D187) ----------------------------------------------------------------------
     def _change_table(self, spec: ObjectSpec):
         ident, wanted = f"datalake.{change_list.table_name(spec.table_name)}", change_list.schema(self.settings, spec)
         try:

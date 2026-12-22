@@ -1274,7 +1274,7 @@ D176 proposed LUMEN 0.7.0 for `rest_pull`, and D178 proposed 0.8.0 for `json_spl
 Why: the loader is built once, and no release has to refuse REST API objects with lists.
 Revisit if: a LUMEN release ships without the adapter planned for it. Set `runtime.adapter_since` first; it needs no new code.
 
-## D186. A datalake table can keep a change list: one row for each key a load touched, with the columns that changed
+## D187. A datalake table can keep a change list: one row for each key a load touched, with the columns that changed
 Details in `docs/change-list.md`.
 - **Why not Iceberg's own reads.** Tested on Spark 4.1.4 and Iceberg 1.11.0: an incremental read between snapshots returns nothing after a MERGE, with no error, and `create_changelog_view` fails on merge-on-read tables. Neither names the columns.
 - **Spec.** `datalake.change_list: true` covers the object and its child tables. It is off when left out, and then not written, so digests of today's specs stay the same.
@@ -1324,7 +1324,7 @@ Revisit if: Iceberg can list row changes of merge-on-read tables (row lineage in
 - Wide layout (D126): whether the page width choice moves to Settings with the other preferences once settings are per user
 - AI evals (D166, D174, D175): floors for models other than claude-opus-5-5, which cases run on every pull request that touches a prompt, and whether eval results go to IRIS as release evidence
 - AI readiness (D140, D154): the organisation's classification levels and tags (the default scheme in `sensitive_data` stands until then), the directory group behind the admin role
-- Change list (D186): which LUMEN release writes it, how many days of it to keep, and whether master tables get one
+- Change list (D187): which LUMEN release writes it, how many days of it to keep, and whether master tables get one
 - Speed and register (D183): which dashboard reads the export and how, whether the standards (30 minutes, 5 minutes) are right, and which LUMEN release accepts the new spec fields
 - VS Code and Cursor extension (D146): whether the org laptop allows `.vsix` installs, Cursor and the Red Hat YAML extension; which private marketplace; whether engineers may save straight to repo files; when single sign-on lets it use a shared server; the publisher id
 - REST API ingestion (D176): how the first API (booking times) signs in, pages and filters by date, its network and volume, and the time zone of its times

@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
-// The change list (D186): the switch in the spec editor, and what each load changed on the Runs tab.
+// The change list (D187): the switch in the spec editor, and what each load changed on the Runs tab.
 import { afterEach, expect, test, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { api, type ChangeList, type ObjectSpec } from "@/api";
+import { api, type ChangeList, type ObjectSpec, type Run } from "@/api";
 import { KeyAndBaseBadges } from "@/pages/ObjectPage";
 import { ChangeListCard, changedColumns, ChangeListField } from "./ChangeList";
 
@@ -35,12 +35,14 @@ test("the badge says that a change list is kept", () => {
 const table = (object: string, over = {}) => ({ object, table: object, all: false, new: 0, changed: 0, gone: 0, columns: [], ...over });
 const load = (n: number, ...tables: ReturnType<typeof table>[]) => ({ batch_id: `b${n}`, time: `2026-12-${10 + n}T06:00:00+00:00`, tables });
 
+const RUNS = [{ batch_id: "b2", file: "customer_2.json" }] as unknown as Run[];
+
 function card(over: Partial<ChangeList>) {
   vi.spyOn(api, "changes").mockResolvedValue({ on: true, exists: true, engine: "local", days: 30, loads: [], total_loads: over.loads?.length ?? 0, ...over });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(
     <QueryClientProvider client={client}>
-      <ChangeListCard domain="d" object="customer" engine="local" />
+      <ChangeListCard domain="d" object="customer" engine="local" runs={RUNS} />
     </QueryClientProvider>,
   );
 }
@@ -55,9 +57,9 @@ test("each load shows new, changed and gone keys with the columns, for child tab
   const rows = within(await screen.findByRole("table", { name: "Change list" })).getAllByRole("row").slice(1);
   const cells = rows.map((r) => within(r).getAllByRole("cell").slice(1).map((c) => c.textContent));
   expect(cells).toEqual([
-    ["customer", "1,200", "3", "1", "status (3), tier (1)"],
-    ["customer_phone", "0", "0", "2", "—"],
-    ["customer", "—", "—", "—", "All rows may be new or changed"],
+    ["customer_2.json", "customer", "1,200", "3", "1", "status (3), tier (1)"],
+    ["", "customer_phone", "0", "0", "2", "—"],
+    ["—", "customer", "—", "—", "—", "All rows may be new or changed"],
   ]);
 });
 
@@ -81,7 +83,7 @@ test("a list that cannot be read says so", async () => {
   vi.spyOn(api, "changes").mockRejectedValue(new Error("The change list cannot be read"));
   render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-      <ChangeListCard domain="d" object="customer" engine="local" />
+      <ChangeListCard domain="d" object="customer" engine="local" runs={RUNS} />
     </QueryClientProvider>,
   );
   expect((await screen.findByRole("alert")).textContent).toContain("cannot be read");

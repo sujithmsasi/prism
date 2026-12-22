@@ -459,7 +459,7 @@ export function ObjectPage({ domain, object, tab }: { domain: string; object: st
           <SpecTab spec={spec} yaml={yaml} versions={versions} />
         </TabsContent>
         <TabsContent value="runs" className="space-y-6">
-          {runList.length > 0 && <ChangeListCard domain={domain} object={object} engine={runList[0].engine?.startsWith("spark") ? "spark" : "local"} />}
+          {runList.length > 0 && <ChangeListCard domain={domain} object={object} engine={runList[0].engine?.startsWith("spark") ? "spark" : "local"} runs={runList} />}
           <RunsTab
             domain={domain}
             objectName={object}

@@ -1,6 +1,6 @@
 # The change list of a datalake table
 
-A load into the datalake touches a few rows. The change list (D186) writes down which ones, so a later job can work on those rows only. It is off unless an object asks for it.
+A load into the datalake touches a few rows. The change list (D187) writes down which ones, so a later job can work on those rows only. It is off unless an object asks for it.
 
 ## Turning it on
 

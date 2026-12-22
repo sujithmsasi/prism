@@ -53,7 +53,7 @@ DUPLICATE_KEY_LIMIT = 1000  # duplicate_current_keys returns at most this many k
 ICEBERG_VERSION = "1.11.0"  # the Iceberg release; the runtime artifact comes from the Spark PySpark starts (D88)
 TESTED_SPARK = "4.1"  # the Spark line PRISM pins (pyproject extra `spark`) and tests
 PINNED_PYSPARK = "4.1.4"  # fallback when the installed package metadata cannot be read; keep equal to pyproject
-FEW_KEYS = 200_000  # touched keys, at most, that Spark sends to every task to find their old rows (D186)
+FEW_KEYS = 200_000  # touched keys, at most, that Spark sends to every task to find their old rows (D187)
 PARTITION_BYTES = 64 * 2**20  # rows PRISM hands to Spark: one task, and so one data file, for each 64 MB
 DEFAULT_PACKAGES = f"org.apache.iceberg:iceberg-spark-runtime-{TESTED_SPARK}_2.13:{ICEBERG_VERSION}"
 TABLE_PROPERTIES = {
@@ -982,7 +982,7 @@ class SparkIcebergEngine(TableSchemas):
                 out.select(*cols).writeTo(ident).append()
         return MergeResult(inserted=n, updated=0, skipped=0)
 
-    # Change list (D186) ------------------------------------------------------------------------
+    # Change list (D187) ------------------------------------------------------------------------
     @contextmanager
     def _listed(self, spec: ObjectSpec, now: datetime, load, changes: Callable[[], Any]) -> Iterator[None]:
         """Write the change list, then let the datalake save inside carry its position. `load` is a Load, or a

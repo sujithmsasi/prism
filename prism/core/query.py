@@ -68,7 +68,7 @@ def _domain_targets(settings: Settings, domain: str) -> list[dict[str, Any]]:
         out += [{"layer": layer, "table": spec.table_name, **about} for layer in OBJECT_LAYERS]
         if (changes := change_list.table_name(spec.table_name)) not in own:
             out.append({"layer": "datalake", "table": changes, **about,
-                        "optional": not spec.datalake.change_list})  # it stays when the list is turned off (D186)
+                        "optional": not spec.datalake.change_list})  # it stays when the list is turned off (D187)
     for m in modelling.list_models(settings, domain):
         try:
             mspec, _ = modelling.load_model(settings, domain, m["model"])
