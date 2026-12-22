@@ -1599,6 +1599,16 @@ def read_spark_table(settings: Settings, spec: ObjectSpec, layer: str, limit: in
     return read_spark_layer(settings, layer, spec.table_name, limit)
 
 
+def count_spark_layer(settings: Settings, layer: str, name: str) -> int:
+    """Rows of a table the Spark engine wrote; 0 when it has not written the table yet. The number comes from the
+    table's metadata, and only files with deleted rows are read, one narrow column of them."""
+    tbl = static_table(settings, layer, name)
+    if tbl is None:
+        return 0
+    col = settings.col("batch_id")
+    return tbl.scan(selected_fields=(col,) if col in tbl.schema().column_names else ("*",)).count()
+
+
 def read_spark_layer(settings: Settings, layer: str, name: str, limit: int | None = None
                      ) -> tuple[list[str], list[dict[str, Any]], int] | None:
     from pyiceberg.table import StaticTable

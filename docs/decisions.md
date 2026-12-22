@@ -1195,9 +1195,43 @@ Design, measurements and the AWS plan in `docs/json-files.md`; it changes the JS
 - **Spec.** A column's `source` is a JSON path and `pick` says what to take from a list (winner, `first`, `all`, `count`). The source gains `records_path`, `values`, `keep`, `deleted_when` and `updated_column`. `child_tables` lists the nested lists that become tables; each is an ordinary object to the engines, named `<object>_<child>`, with the parent's key and its own SCD2 history. Child rows that a changed record no longer has are closed. A list inside a list item is a child table too (`$.lines[].taxes`), with `@parent.<path>` and `@parent_index` for the item around it. Splitting is a choice for each list, made at onboarding or later in the editor: its own table (suggested when the items have named fields), one column with its JSON text (`pick: json` where a winner mark would else take one value), or left out. One item sent without its list counts as a list of one.
 - **New attributes** are flagged and the load goes on, unlike a new CSV column, which stops it (D21). A wide export gains attributes often, and an undeclared one does not change the declared columns. The attributes of the onboarding sample are kept, so the first load flags the ones the sample did not have.
 - **From D103**: `flatten` becomes `columns` and `child_tables`; the hash is of the record's text, not of sorted JSON; the long table of undeclared attributes is not built.
-- **AWS** (design): adapter `json_split`, one Lambda step before D97's split load, saving its place after 25 minutes (exit code 42, D176). Publishing waits for LUMEN 0.8.0 (proposed) and is refused until then.
+- **AWS**: adapter `json_split`, one Lambda step before D97's split load, saving its place after 25 minutes (exit code 42, D176). D180 adds what PRISM publishes. Publishing waits for LUMEN 0.8.0 (proposed) and is refused until then.
 Why: Spark reads one long JSON list in a single task that needs memory for all of it (out of memory on a 4 GB file with a 4 GB heap), and it flattens a full export again every day although few records change. A streaming reader handles the same file in 89 seconds on one core with 159 MB. Finding the change first makes the load follow the change and not the file: a 1 GB export loaded in 125 seconds on day 1 and in 25 on day 2. With many tables the first load is mostly saves, one per table and part, so the parts are prepared first and each table is saved once. Declaring JSON columns like any other keeps types, tests, sensitivity labels and models working without a second mechanism.
 Revisit if: exports arrive as one record per line with most records changed (then Spark reads them in parallel and the splitter saves little), one core cannot finish an export in its time window, or an exporter changes the order of fields on every run (then hash sorted JSON).
+
+## D179. Lists in a REST API answer become tables the same way as lists in a JSON file
+Extends D177 with D178's child tables; how to use it is in `docs/rest-api-ingestion.md`.
+- **One choice, one set of tables.** `child_tables` and `pick` now work on `rest_api` specs with the same paths, keys and SCD2 rules. Each list becomes its own table, one column with its JSON text, or nothing. A list of objects is suggested as a table; a list of plain values as text.
+- **One loader.** `rest_tables` reads the raw pages of a window and hands each part to D178's `TableLoad`, so an item its record no longer has is closed, and a deleted record closes its items. No change index is kept: an API with a date filter sends only what changed, and the merge compares the rest.
+- **One run for the window** when an object has such tables, with the counts of each table. An object without them keeps one run for each part (D177).
+- **Order.** The window moves only when every table has loaded. A window that stops halfway is pulled again, and equal rows add no version.
+- **Full compare** closes the items first and the record last, and closes nothing above 5% missing (D107).
+- **Times without a zone** inside an item are in the spec's `time_zone`, as for the record's own fields.
+- **Choices make no call.** The records of a sample are kept beside it, so a changed choice reads them again and does not call the API. The editor reads the newest landed pages first.
+- **New fields inside an item** are reported once with the list they are in. A field that was in the sample and left out is a choice, not news.
+- **Safe when an API changes.** Two records with the same key stop the load. A field of another shape in one record loads blank, as it does without tables. When no record has a list any more, its rows close and the run says so.
+- **An empty list is not a new field.** It is reported once it has an item, also for objects without tables.
+- **The AI is not told of these lists.** Rules draft their tables, and the sensitivity labels read each column (D154).
+Why: the same nested record can come as a file or from an API. One set of rules for both means one thing to learn and one loader to test.
+Revisit if: an API sends full answers so large that comparing every row each time costs more than a change index, or lists have their own endpoint and must be asked for record by record.
+
+## D180. PRISM writes the AWS files for a JSON object now, and holds the publish back until a LUMEN release can run them
+Details in `docs/json-files.md`; it builds the AWS part of D178.
+- **Stack.** `json_split` uses D97's stack: one Lambda and one Glue job. The Lambda gets 30 minutes and 10 GB of disk. There is no function of its own for the splitter; the same image does every step, and for a first load it calls itself once for each part.
+- **Job config.** The `split` section of D97 stays, without `whole_run_on_glue_above_mb`, because Glue never opens the JSON file. A new `json` section holds the part sizes, where the parts and the index are kept, when the Lambda saves its place, the exit code for "more", and how many parts a first load prepares at the same time. Only JSON jobs carry it, so other job configs keep their shape.
+- **Working files** are kept under `_prism/json/` in the landing bucket, outside the object's landing folder, so the object's file pattern never picks up a part.
+- **Start.** The orchestrator only (D113). A run may end with "more", and after a file event or the workflow's "Start one job" nobody would start it again.
+- **Held back.** The preview shows every file, but publishing is refused while the job's LUMEN is older than the release that runs `json_split` (0.8.0 proposed, `runtime.adapter_since`). Other adapters only warn (D97). A run group with a JSON object is refused too, and so is any publish that would move a JSON job to a release that cannot run it.
+Why: the job config is the contract LUMEN builds against, so having it with tests and a real template lets that work start. A warning alone is too weak here: with an older release every run would fail, and no other adapter can open the file in its place.
+Revisit if: LUMEN needs the splitter in a function of its own (for example more memory than the load), or a first load needs more parts at the same time than an account's Lambda limit allows.
+
+## D181. A model job config carries the landing and history column names, as an object job config does
+- `prism-model/v1` `settings` now holds `landing_columns` and `scd2` (`columns`, `flags`, `open_end`) next to `audit_columns`, in the same shape as `prism-job/v1` and `prism-run-group/v1`. All three come from one function, `job_bundle.column_settings`, which reads `config.yaml`.
+- Every model job config carries them, also one with only model inputs, so the shape does not depend on the inputs and a model with `history: scd2` has its own history column names too.
+- The change only adds fields, so it stays `prism-model/v1`. A model published before this has the old settings and must be published again to run on LUMEN.
+- **Pull request check.** `column_settings` (PRISM-MODEL-02) fails a model job config that reads an object but has no `landing_columns` or `scd2`, and says to publish the model again. A model that reads only other models is not checked.
+Why: the runtime reads an object input's current rows by the current-row flag and its value, and its batch and load time by their configured names. These names are runtime settings that another organisation can change, so the runtime cannot assume the defaults, and the model job config is the only file it reads for a model.
+Revisit if: models read another layer's tables with their own column standard, or the names move into a shared settings file that every job config points to.
 
 ## D182. Small loads on Spark are quick: rows go in through Arrow, as one file, with few queries
 A load of 294 JSON records into four tables took 8 min 50 s on a Windows laptop with 12 cores. The data was not the reason; the small steps around it were.

@@ -353,6 +353,8 @@ export interface Run extends RunBrief {
   /** Spec columns the file lacked, loaded blank (D106). */
   blank_columns?: string[];
   json?: JsonRun;
+  /** REST API objects with tables for lists: what changed in each table (D179). */
+  rest_api?: { window: string; pages: number; records: number; tables?: JsonRun["tables"] };
 }
 
 export interface Column {
@@ -365,7 +367,7 @@ export interface Column {
   description: string | null;
   /** Sensitivity label from the scheme in config; decides what the AI sees of this column's values (D154). */
   classification?: string | null;
-  /** JSON files: which value to take when the path holds a list (D178). */
+  /** JSON files and REST APIs: which value to take when the path holds a list (D178). */
   pick?: "winner" | "first" | "all" | "count" | "json" | null;
 }
 
@@ -587,6 +589,9 @@ export interface RestAnswer {
   source: RestSource;
   /** JSON path of a field -> the column name the draft gives it */
   columns: Record<string, string>;
+  /** The lists inside a record, and the tables they give (D179). */
+  lists: JsonList[];
+  child_tables: ProfiledTable[];
   settings: RestSetting[];
   questions: string[];
   records: number;
@@ -999,6 +1004,18 @@ export interface JsonList {
   most_items: number;
 }
 
+/** The table a list gives, as found in a sample. */
+export interface ProfiledTable {
+  name: string;
+  path: string;
+  key: string[];
+  columns: ColumnProfile[];
+  items: number;
+  records: number;
+  most_items: number;
+  more_columns: number;
+}
+
 /** What a JSON sample holds (D178). */
 export interface JsonProfile extends Profile {
   format: "json";
@@ -1011,7 +1028,7 @@ export interface JsonProfile extends Profile {
   keep: JsonMatch | null;
   deleted_when: JsonMatch | null;
   updated_column: string | null;
-  child_tables: { name: string; path: string; key: string[]; columns: ColumnProfile[]; items: number; records: number; most_items: number; more_columns: number }[];
+  child_tables: ProfiledTable[];
   lists: JsonList[];
   more_columns: number;
   max_columns: number;
@@ -1633,6 +1650,8 @@ export interface PublishPreview {
   digest: string;
   adapter: string;
   reason: string;
+  /** Which of the warnings stops the publish; the others are things to check. */
+  refusal?: string | null;
   adapters: { value: string; label: string; publishable: boolean }[];
   lumen_version: string;
   /** "job": the job's own LUMEN pin; "domain": the repository link's default (D96). */
@@ -2184,6 +2203,9 @@ export const api = {
     request<{ spec: ObjectSpec; event: SchemaEvent }>(`${obj(domain, name)}/schema-events/${batchId}/draft`),
   data: (domain: string, name: string, layer: string, engine = "local") =>
     request<DataPreview>(`${obj(domain, name)}/data?layer=${layer}&engine=${engine}`),
+  /** Rows of the object's own table and of its child tables, by table name, for one layer and engine. */
+  rowCounts: (domain: string, name: string, layer: string, engine = "local") =>
+    request<{ rows: Record<string, number> }>(`${obj(domain, name)}/row-counts?layer=${layer}&engine=${engine}`),
   samples: () => request<Sample[]>("/api/samples"),
   startDraft: (domain: string, name: string, sourceEvent?: string | null) =>
     request<Draft>(`${obj(domain, name)}/drafts`, {
@@ -2331,8 +2353,11 @@ export const api = {
     request<RestAnswer>(`${sys(d, s)}/rest/sample`, { method: "POST", body: JSON.stringify({ texts, source }) }),
   tryRest: (d: string, s: string, source: RestSource, key: string[] | null, sampleId: string | null = null) =>
     request<RestAnswer>(`${sys(d, s)}/rest/try`, { method: "POST", body: JSON.stringify({ source, key, sample_id: sampleId }) }),
-  draftRest: (d: string, s: string, body: { object: string; source: RestSource; sample_id: string; key: string[]; use_ai: boolean }) =>
+  draftRest: (d: string, s: string, body: { object: string; source: RestSource; sample_id: string; key: string[]; use_ai: boolean; lists?: JsonChoices["lists"] }) =>
     request<Draft>(`${sys(d, s)}/rest/draft`, { method: "POST", body: JSON.stringify(body) }),
+  /** What each list in the sample becomes, with the person's choices. The API is not called (D179). */
+  restLists: (d: string, s: string, body: { sample_id: string; lists: JsonChoices["lists"]; key: string[]; time_zone?: string }) =>
+    request<Pick<RestAnswer, "lists" | "child_tables">>(`${sys(d, s)}/rest/lists`, { method: "POST", body: JSON.stringify(body) }),
   salesforceConnections: (d: string, s: string) => request<SalesforceConnectionRef[]>(`${sys(d, s)}/salesforce/connections`),
   addSalesforceConnection: (d: string, s: string, name: string, description?: string) =>
     request<SourceSystem>(`${sys(d, s)}/salesforce/connections`, { method: "POST", body: JSON.stringify({ name, description: description || null }) }),

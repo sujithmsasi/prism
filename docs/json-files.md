@@ -1,8 +1,8 @@
 # JSON files of any size: split first, load only what changed (D178)
 
 PRISM reads JSON files with nested lists, such as a customer master (MDM) export. The file can be larger than the
-memory of the machine. The local run, onboarding, the spec editor and both engines work today. The AWS side is
-designed here and waits for a LUMEN release (last section).
+memory of the machine. The local run, onboarding, the spec editor and both engines work today. PRISM also
+writes the files that publish such an object to AWS. Publishing them waits for a LUMEN release (last section).
 
 ## The short answer
 
@@ -117,6 +117,8 @@ How each shape is read:
 | The whole file is one record | Set "Where the records are" to "The file itself" |
 | Field names that are ids or dates, such as `{"2026-01-01": {...}}` | One column for each name. Not handled well yet, see Limits |
 
+REST API objects have the same choices and use the same loader (D179, `docs/rest-api-ingestion.md`).
+
 ## File layouts
 
 The reader finds the layout from the first characters. No setting is needed for the first two.
@@ -186,7 +188,8 @@ child_tables:
   tables, each is closed until it is opened.
 - **Spec editor.** Every setting above can be edited in the form.
 - **Object page.** Run now shows how many records were read, how many were unchanged, and the change in each table.
-  The Data tab and the query page show the child tables. Models can use them as inputs.
+  The Data tab and the query page show the child tables, and the table list counts the rows of the layer and engine on
+  screen. Models can use them as inputs.
 
 ## Try a real file
 
@@ -200,13 +203,15 @@ It prints the layout, the number of records, the speed and the lists it found. A
 the next day's file to see how much really changed. `python -m prism json-sample --out FILE --mb 1000 --layout array`
 writes a synthetic file of any size. Add `--wide` for records with about 1000 attributes in about 50 tables.
 
-## On AWS (design)
+## On AWS
 
-A new adapter, `json_split`, puts one step in front of the split load of D97:
+PRISM writes the job config and the stack (D180). LUMEN has to build the program that runs in it. Nothing has run on
+AWS yet. The adapter, `json_split`, puts one step in front of the split load of D97:
 
 1. Control-M starts the job through `lumen-launch` (D95, D113). A Lambda opens the export as a stream from S3. The file
    is never copied to the Lambda's disk. A zip is read with range requests, because its list of files is at the end.
-2. It writes parts to `.../_parts/<batch_id>/` and keeps the index file in S3 beside the object's landing folder.
+2. It writes parts to `_prism/json/<domain>/<system>/<object>/parts/<batch_id>/` in the landing bucket and keeps the
+   index file `index.db` beside them. This is outside the object's landing folder, so a file pattern never finds a part.
 3. After 25 of the Lambda's 30 minutes it saves its place and answers "more" (exit code 42, as in D176). The next call
    carries on from the byte after the last record. For a `.gz` or `.zip` file it must unpack from the start again, which
    is quick because nothing is parsed.
@@ -216,6 +221,34 @@ A new adapter, `json_split`, puts one step in front of the split load of D97:
 
 One core is enough because the file can only be read in order. When an export comes as several files, each file can
 have its own Lambda, and they run at the same time.
+
+### What PRISM publishes
+
+The stack has one Lambda and one Glue job, the same two as D97. The Lambda gets 30 minutes, 3,008 MB of memory and 10 GB
+of disk for the index. It also calls itself, once for each part of a first load, so the job role needs
+`lambda:InvokeFunction` on it. It reads, writes and deletes files under `_prism/json/` in the landing bucket.
+
+The job config has the `split` section of D97, without `whole_run_on_glue_above_mb`: Glue loads rows from staging and
+never opens the JSON file. A `json` section says the rest:
+
+```json
+"json": {
+  "landing": {"bucket_parameter": "LandingBucket"},
+  "split": {"part_records": 20000, "part_mb": 128,
+            "parts_prefix": "_prism/json/<domain>/<system>/<object>/parts/",
+            "index_key": "_prism/json/<domain>/<system>/<object>/index.db"},
+  "save_place_after_seconds": 1500,
+  "more_exit_code": 42,
+  "first_load": {"when": "tables_empty", "parts_at_the_same_time": 20}
+}
+```
+
+The part sizes come from `json_files` in `config.yaml`. The time limit and the number of parts at the same time come from
+`runtime.json_split`. A too large number is
+cut to 256 MB a part and 100 parts at the same time. Only Control-M starts the job. A new file or the "Start one job"
+step of the GitHub workflow cannot start it, because nothing would run it again after "more".
+
+The publish page shows these files today. It refuses to publish them until the job is on LUMEN 0.8.0 or later.
 
 ### What it may cost
 
@@ -295,6 +328,7 @@ table of undeclared attributes is not built, because new attributes are flagged 
 | `child_tables` | Loads several datalake tables in one batch and closes the child rows a changed record no longer has |
 | `json_first_load` | Parts prepared by many Lambdas at the same time, then one save for each table |
 | `runner:json_split` | The Lambda above. `prism/connectors/file_json` uses only the standard library, so it can be copied as it is |
+| `json` section of `prism-job/v1` | Reads the settings above. The Lambda's `run` step answers "more", and `lumen-launch` turns that into exit code 42 |
 
 Proposed for LUMEN 0.8.0, or earlier beside the split load. Until the pinned release has it, PRISM refuses to publish a
 JSON object and says why.

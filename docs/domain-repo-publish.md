@@ -118,7 +118,7 @@ Every publish keeps the repository consistent: it writes the lock with the base 
 
 - **Digest**: SHA-256 of the spec file's exact bytes. LUMEN refuses to run when the spec it reads has another digest, so what runs is what was approved (D78).
 - **Names from config**: landing and SCD2 column names travel in `settings`, so another organisation's standard needs no LUMEN change (CLAUDE.md data standards).
-- **Engine**: chosen by the routing rules of D79 (`runtime.routing` in `config.yaml`, first match wins; default `jdbc -> glue_spark`, everything else `glue_spark` until size classes exist), or picked by the person in the publish dialog, which is recorded as the reason. The spec never names an engine. Templates exist for `glue_spark` and `lambda_pyiceberg`; `appflow` renders the flow with the split load (D112, `docs/salesforce-appflow.md`). `emr_serverless_spark` (Kafka, Salesforce Pub/Sub API) `salesforce_bulk` (Salesforce Bulk API, D114) and `salesforce_rest` (Salesforce REST API, D120) render a job config but are refused at publish until their templates exist.
+- **Engine**: chosen by the routing rules of D79 (`runtime.routing` in `config.yaml`, first match wins; default `jdbc -> glue_spark`, everything else `glue_spark` until size classes exist), or picked by the person in the publish dialog, which is recorded as the reason. The spec never names an engine. Templates exist for `glue_spark` and `lambda_pyiceberg`; `appflow` renders the flow with the split load (D112, `docs/salesforce-appflow.md`), and `json_split` renders a Lambda that splits a large JSON file before the split load (D180, `docs/json-files.md`). The preview shows the files of a JSON object, but publishing is refused until its job is on a LUMEN release that can run them. `emr_serverless_spark` (Kafka, Salesforce Pub/Sub API) `salesforce_bulk` (Salesforce Bulk API, D114) and `salesforce_rest` (Salesforce REST API, D120) render a job config but are refused at publish until their templates exist.
 - **Names in AWS**: `<environment>-prism-<domain>-<system>-<object>` with `_` turned into `-`. Lambda allows 64 characters, so a Lambda job's base name is held to 48 with a short hash when cut.
 
 ### CloudFormation
@@ -179,6 +179,8 @@ The template has `Function` (LUMEN's Lambda image) and `DatalakeJob` (Glue, one 
 ```
 
 and `deploy.datalake_job_name`. The limits come from `runtime.split` in config, else the small size class (`runtime.size_classes.small`), else the values above. `JobRoleArn` must trust both `lambda.amazonaws.com` and `glue.amazonaws.com`, read the landing bucket, and allow `glue:StartJobRun` and `glue:GetJobRuns` on the datalake job.
+
+A `json_split` job has the same stack and `split` section, without `whole_run_on_glue_above_mb`, and a `json` section with its own settings (D180, `docs/json-files.md`, "What PRISM publishes"). Only the orchestrator starts it.
 
 ### How the Lambda starts (D113)
 
@@ -270,7 +272,9 @@ publish step, **Domain repository** panel), the same way as an object:
 - **Job config**: the spec by contract name (`prism-model-spec/v1`), path and digest, LUMEN release and runner, the target table and key, each input with
   the table LUMEN reads (`datalake.<table>` for objects, `<layer>.<model>` for models) and how (`current`, `history`,
   `changes`), the build mode and step types, the declared load (or `rebuild`), parameters, the capability ids the
-  model needs (`requires`, for D90's gate), audit column names and resources.
+  model needs (`requires`, for D90's gate), the column names in `settings` and resources. `settings` holds the
+  audit column names and, as in an object job config, `landing_columns` and `scd2` (columns, flags and open end),
+  so LUMEN reads an object input's current rows, batch and load time by the configured names (D181).
 - **Compiled Spark SQL** (D155): PRISM compiles the model with the same code Verify runs and writes the result in
   a `compiled` block, so LUMEN runs it and needs no SQL converter of its own:
   - `sql`: the whole model as one Spark SQL query (steps as common table expressions, ending with the output
@@ -386,6 +390,7 @@ With `include_checks` on (the default, in either deploy mode), PRISM adds `.gith
 | `lumen_pin` | `PRISM-BUNDLE-02` | The job config's LUMEN release is the one `prism.lock` gives it (its own pin under `jobs`, else the default), and its template deploys that release (D96) |
 | `template_matches_job` | `PRISM-BUNDLE-03` | The template exists and was rendered for this job config and spec digest |
 | `compiled_sql` | `PRISM-MODEL-01` | Model job configs only: the `compiled` block is there and matches its digest (D155); a model published by an older PRISM fails until it is published again |
+| `column_settings` | `PRISM-MODEL-02` | Model job configs that read an object: `settings` names `landing_columns` and `scd2` (D181); a model published by an older PRISM fails until it is published again |
 | `cfn_lint` | `PRISM-IAC-01` | cfn-lint reports no errors (warnings do not fail) |
 | `data_tests.<test>` | `PRISM-DATA-01` | LUMEN's `lumen.check`, at the pinned release, passes the spec's data tests on `prism/fixtures/<system>/<object>/` |
 
