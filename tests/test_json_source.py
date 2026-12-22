@@ -234,8 +234,9 @@ def test_a_record_twice_in_a_file_loads_the_last_one(engine, load):
     assert lines(engine, order_spec()) == [("A", "1", "7.00"), ("B", "1", "5.00")]
 
 
-def _small_parts(settings: Settings, n=2) -> Settings:
-    return settings.__class__(**{**settings.__dict__, "json_files": {"part_records": n}})
+def _small_parts(settings: Settings, n=2, workers=0) -> Settings:
+    """workers 0: one part after another, also on an empty table."""
+    return settings.__class__(**{**settings.__dict__, "json_files": {"part_records": n, "workers": workers}})
 
 
 def test_a_file_in_several_parts_gives_the_same_tables(settings, engine, load):

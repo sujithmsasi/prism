@@ -44,6 +44,19 @@ class RecordIndex:
             self.db.execute("INSERT OR REPLACE INTO meta VALUES ('digest', ?)", (digest,))
         self.db.commit()
 
+    @classmethod
+    def read_only(cls, path: str | Path) -> "RecordIndex":
+        """For a second process, which only asks where the records of this run are."""
+        self = cls.__new__(cls)
+        self.path = Path(path)
+        self.db = sqlite3.connect(f"{self.path.resolve().as_uri()}?mode=ro", uri=True, timeout=60)
+        return self
+
+    def part_of(self, key: bytes) -> int | None:
+        """The part that has the last version of this record."""
+        found = self.db.execute("SELECT part FROM pending WHERE key = ?", (key,)).fetchone()
+        return found[0] if found else None
+
     def close(self) -> None:
         self.db.close()
 

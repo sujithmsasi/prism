@@ -9,7 +9,7 @@ One run loads one delivered file into the object's own table and all its child t
 3. Child rows follow their record: an item the record no longer has is closed.
 
 A run that stops halfway is simply run again. The parts already in the datalake are skipped, as their records are now
-unchanged.
+unchanged. The first load of several parts goes a quicker way: see `json_first_load`.
 """
 
 from __future__ import annotations
@@ -31,7 +31,7 @@ from prism.connectors.file_json.flatten import (IN_ITEM, ITEM_NUMBER, FlattenErr
                                                   item_paths, matches, read_value, spec_digest)
 from prism.connectors.file_json.index import text_hash
 from prism.connectors.file_json.splitter import PART_BYTES, PART_RECORDS
-from prism.core import json_path
+from prism.core import json_first_load, json_path
 from prism.core.checks import CheckResult
 from prism.core.config import Settings
 from prism.core.ledger import Ledger
@@ -215,6 +215,7 @@ class _Load:
             self.tables.append(_Table(plan, [c.name in keep for c in plan.spec.columns]))
         self.attributes = _Attributes(_state(settings, "json_paths", engine, spec, ".json"), spec, plans[0].values)
         self.repeated = 0
+        self.part_of: Callable[[bytes], int | None] | None = None  # set when parts are opened at the same time
 
     def _row(self, table: _Table, values: list[str], batch_id: str, op: str) -> dict[str, Any]:
         c = self.settings.col
@@ -239,6 +240,9 @@ class _Load:
                 if i < WALK_ALL or i % WALK_EVERY == 0:
                     self.attributes.look(record)
                 key = self.records.key_hash(record)
+                if self.part_of and self.part_of(_short(key)) != part.number:
+                    self.repeated += 1  # a later part has this record again
+                    continue
                 if found.pop(key, None) is not None:
                     self.repeated += 1
                 found[key] = record
@@ -262,9 +266,12 @@ class _Load:
                 return self.now  # the staging tests stop this part before anything is closed
         return effective_time(self.settings, self.spec, row, self.now)
 
+    def part_batch_id(self, number: int, total: int) -> str:
+        return self.batch_id if total == 1 else f"{self.batch_id}_p{number:05d}"
+
     def load_part(self, part: Part, total: int) -> RunResult | None:
         """Load one part into every table. Returns the result that stopped the run, or None when all loaded."""
-        batch_id = self.batch_id if total == 1 else f"{self.batch_id}_p{part.number:05d}"
+        batch_id = self.part_batch_id(part.number, total)
         parents = self._read(part, batch_id)
         for table in self.tables:
             keys: set[str] = set()
@@ -420,6 +427,8 @@ def run_json_file(settings: Settings, spec: ObjectSpec, engine, path: str | Path
         f"business date {business_date}, batch {batch_id}")
     previous = ledger.loaded_before(ledger_table, file_hash)
 
+    first = False
+
     def finish(status: str, message: str) -> dict[str, Any]:
         level = "info" if status in (SUCCEEDED, SKIPPED) else "error" if status == FAILED else "warn"
         log(f"{path.name}: {status.replace('_', ' ')}: {message}", level)
@@ -428,6 +437,7 @@ def run_json_file(settings: Settings, spec: ObjectSpec, engine, path: str | Path
         details = {"layout": split.layout, "records": split.records, "changed": split.changed,
                    "unchanged": split.unchanged, "left_out": split.left_out, "parts": len(split.parts),
                    "megabytes": round(split.bytes_read / 1e6, 1), "split_seconds": round(split.seconds, 1),
+                   "first_load": first,
                    "tables": [{"ref": t.spec.object, "table": t.spec.table_name,
                                "new": r.rows["datalake_inserted"], "changed": r.rows["datalake_updated"],
                                "unchanged": r.rows["datalake_skipped"], "closed": r.rows.get("datalake_deleted", 0)}
@@ -455,9 +465,11 @@ def run_json_file(settings: Settings, spec: ObjectSpec, engine, path: str | Path
         return finish(SKIPPED, skip_message(spec, previous))
 
     parts_dir = _state(settings, "json_parts", engine, spec)
-    shutil.rmtree(parts_dir, ignore_errors=True)
     full = spec.load_mode == "full_file"
-    index = RecordIndex(_state(settings, "json_index", engine, spec, ".db"), spec_digest(spec))
+    index_path = _state(settings, "json_index", engine, spec, ".db")
+    index = RecordIndex(index_path, spec_digest(spec))
+    plan = json_first_load.Plan(parts_dir, file_hash, spec_digest(spec), business_date)
+    keep_parts = False  # after a stop in a first load, so the next run carries on
     told = 0
 
     def progress(s: SplitResult) -> None:
@@ -470,13 +482,21 @@ def run_json_file(settings: Settings, spec: ObjectSpec, engine, path: str | Path
     try:
         if not engine.count(spec, "datalake"):  # new, emptied or dropped tables: nothing counts as loaded
             index.forget_all()
-        try:
-            split = split_file(path, parts_dir, key_of=load.records.short_key, records_path=spec.source.records_path,
-                               keep=load.records.kept, index=index, track_seen=full, reload_all=force,
-                               part_records=_number(settings, "part_records", PART_RECORDS),
-                               part_bytes=_number(settings, "part_mb", PART_BYTES // 2**20) * 2**20, progress=progress)
-        except (JsonFileError, FlattenError) as exc:
-            return finish(FAILED, f"{exc}. Nothing was loaded")
+        ready = plan.read()
+        if ready and json_first_load.fits(settings, spec, engine, plan.saved):
+            split = ready
+            log(f"Split: the {len(split.parts)} parts of the run that stopped are still here, so the file is not read again")
+        else:
+            shutil.rmtree(parts_dir, ignore_errors=True)
+            plan.data = {}
+            try:
+                split = split_file(path, parts_dir, key_of=load.records.short_key, records_path=spec.source.records_path,
+                                   keep=load.records.kept, index=index, track_seen=full, reload_all=force,
+                                   part_records=_number(settings, "part_records", PART_RECORDS),
+                                   part_bytes=_number(settings, "part_mb", PART_BYTES // 2**20) * 2**20,
+                                   progress=progress)
+            except (JsonFileError, FlattenError) as exc:
+                return finish(FAILED, f"{exc}. Nothing was loaded")
         log(f"Split: {split.records:,} records in {split.seconds:.1f} seconds ({split.layout}): {split.changed:,} new "
             f"or changed in {len(split.parts)} parts, {split.unchanged:,} unchanged"
             + (f", {split.left_out:,} left out by the spec" if split.left_out else ""))
@@ -486,7 +506,17 @@ def run_json_file(settings: Settings, spec: ObjectSpec, engine, path: str | Path
             return finish("stopped_empty_file", f"none of the {split.records:,} records in the file is of the kind the "
                                                 "spec loads, so nothing was closed")
         index.start_loading()
-        for part in split.parts:
+        first = bool(plan.data) or (len(split.parts) > 1 and json_first_load.fits(settings, spec, engine))
+        if first:
+            if not plan.data:
+                plan.start(split)
+            keep_parts = True
+            stopped = json_first_load.run(load, split, plan, index_path)
+            if stopped is not None:
+                return finish(stopped.status, stopped.message)
+            index.part_loaded(len(split.parts))
+            keep_parts = False
+        for part in () if first else split.parts:
             log(f"Load: part {part.number} of {len(split.parts)}, {part.records:,} records")
             stopped = load.load_part(part, len(split.parts))
             if stopped is not None:
@@ -509,7 +539,8 @@ def run_json_file(settings: Settings, spec: ObjectSpec, engine, path: str | Path
         return finish(FAILED, f"load failed: {exc}")
     finally:
         index.close()
-        shutil.rmtree(parts_dir, ignore_errors=True)
+        if not keep_parts:
+            shutil.rmtree(parts_dir, ignore_errors=True)
 
 
 def _flag_new_attributes(ledger: Ledger, load: _Load) -> str:
