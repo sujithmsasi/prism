@@ -1199,6 +1199,20 @@ Design, measurements and the AWS plan in `docs/json-files.md`; it changes the JS
 Why: Spark reads one long JSON list in a single task that needs memory for all of it (out of memory on a 4 GB file with a 4 GB heap), and it flattens a full export again every day although few records change. A streaming reader handles the same file in 89 seconds on one core with 159 MB. Finding the change first makes the load follow the change and not the file: a 1 GB export loaded in 125 seconds on day 1 and in 25 on day 2. With many tables the first load is mostly saves, one per table and part, so the parts are prepared first and each table is saved once. Declaring JSON columns like any other keeps types, tests, sensitivity labels and models working without a second mechanism.
 Revisit if: exports arrive as one record per line with most records changed (then Spark reads them in parallel and the splitter saves little), one core cannot finish an export in its time window, or an exporter changes the order of fields on every run (then hash sorted JSON).
 
+## D179. Lists in a REST API answer become tables the same way as lists in a JSON file
+Extends D177 with D178's child tables; how to use it is in `docs/rest-api-ingestion.md`.
+- **One choice, one set of tables.** `child_tables` and `pick` now work on `rest_api` specs with the same paths, keys and SCD2 rules. Each list becomes its own table, one column with its JSON text, or nothing. A list of objects is suggested as a table; a list of plain values as text.
+- **One loader.** `rest_tables` reads the raw pages of a window and hands each part to D178's `TableLoad`, so an item its record no longer has is closed, and a deleted record closes its items. No change index is kept: an API with a date filter sends only what changed, and the merge compares the rest.
+- **One run for the window** when an object has such tables, with the counts of each table. An object without them keeps one run for each part (D177).
+- **Order.** The window moves only when every table has loaded. A window that stops halfway is pulled again, and equal rows add no version.
+- **Full compare** closes the items first and the record last, and closes nothing above 5% missing (D107).
+- **Times without a zone** inside an item are in the spec's `time_zone`, as for the record's own fields.
+- **Choices make no call.** The records of a sample are kept beside it, so a changed choice reads them again and does not call the API. The editor reads the newest landed pages first.
+- **New fields inside an item** are reported once with the list they are in. A field that was in the sample and left out is a choice, not news.
+- **The AI is not told of these lists.** Rules draft their tables, and the sensitivity labels read each column (D154).
+Why: the same nested record can come as a file or from an API. One set of rules for both means one thing to learn and one loader to test.
+Revisit if: an API sends full answers so large that comparing every row each time costs more than a change index, or lists have their own endpoint and must be asked for record by record.
+
 ## Open
 - Where Spark runs: locally in-process (D64); Glue or EMR Serverless for AWS (D47). CLAUDE.md's engine line still names SDP; D63 and D64 chose our own runner on MERGE
 - LLM provider: config chooses (D29); `anthropic` with an API key, `bedrock` where only Bedrock is reachable
