@@ -50,6 +50,7 @@ DUPLICATE_KEY_LIMIT = 1000  # duplicate_current_keys returns at most this many k
 ICEBERG_VERSION = "1.11.0"  # the Iceberg release; the runtime artifact comes from the Spark PySpark starts (D88)
 TESTED_SPARK = "4.1"  # the Spark line PRISM pins (pyproject extra `spark`) and tests
 PINNED_PYSPARK = "4.1.4"  # fallback when the installed package metadata cannot be read; keep equal to pyproject
+PARTITION_BYTES = 64 * 2**20  # rows PRISM hands to Spark: one task, and so one data file, for each 64 MB
 DEFAULT_PACKAGES = f"org.apache.iceberg:iceberg-spark-runtime-{TESTED_SPARK}_2.13:{ICEBERG_VERSION}"
 TABLE_PROPERTIES = {
     "format-version": "2",
@@ -784,8 +785,14 @@ class SparkIcebergEngine(TableSchemas):
 
     def _frame(self, spec: ObjectSpec, layer: str, rows: list[dict[str, Any]]):
         schema = self.spark_schema(spec, layer)
-        data = [tuple(r.get(f.name) for f in schema) for r in rows]
-        return self.spark.createDataFrame(data, struct_type(schema))
+        return self.frame_from_arrow(pa.Table.from_pylist(rows, schema=schema), struct_type(schema))
+
+    def frame_from_arrow(self, table: pa.Table, schema=None):
+        """Rows of this process as a DataFrame. They go through Arrow, which the JVM reads itself (D181): rows given
+        as Python objects need a Python program for each task, and on Windows Spark starts a new one every time.
+        Spark would also cut a small batch into one piece, and one data file, for each processor core."""
+        df = self.spark.createDataFrame(table, schema)
+        return df.coalesce(max(1, -(-table.nbytes // PARTITION_BYTES)))
 
     # SCD2 column helpers -----------------------------------------------------------------------
     @property
@@ -1096,11 +1103,10 @@ class SparkIcebergEngine(TableSchemas):
         """After the last part of a chunked full snapshot (D69): close the current datalake version of every key
         that was in none of the parts, with one MERGE. Returns the number closed."""
         from pyspark.sql import functions as F
-        from pyspark.sql.types import StringType, StructField, StructType
 
         ident = self.table(spec, "datalake")
         cur_col, exp_col = self._cur, self.settings.scd2("effective_to")
-        seen = self.spark.createDataFrame([(k,) for k in keys], StructType([StructField("key_hash", StringType())]))
+        seen = self.frame_from_arrow(pa.table({"key_hash": pa.array(keys, pa.string())}))
         at = datetime.combine(business_date, datetime.min.time(), timezone.utc) if (
             business_date and spec.datalake.effective_date == "business_date") else now
         gone = (self.spark.table(ident).where(self._is_current_col()).select("key_hash")
@@ -1126,13 +1132,13 @@ class SparkIcebergEngine(TableSchemas):
         if not values:
             return 0
         from pyspark.sql import functions as F
-        from pyspark.sql.types import StringType, StructField, StructType, TimestampType
 
         ident = self.table(spec, "datalake")
         cur_col, exp_col = self._cur, self.settings.scd2("effective_to")
-        gone_at = self.spark.createDataFrame(list(values.items()), StructType([StructField("_in", StringType()),
-                                                                               StructField("_close_at", TimestampType())]))
-        kept = self.spark.createDataFrame([(k,) for k in keep], StructType([StructField("key_hash", StringType())]))
+        gone_at = self.frame_from_arrow(pa.table({
+            "_in": pa.array(values, pa.string()),
+            "_close_at": pa.array(values.values(), pa.timestamp("us", tz="UTC"))}))
+        kept = self.frame_from_arrow(pa.table({"key_hash": pa.array(keep, pa.string())}))
 
         gone = (self.spark.table(ident).where(self._is_current_col()).select("key_hash", F.col(column).alias("_in"))
                 .join(gone_at, "_in").join(kept, "key_hash", "left_anti")
@@ -1368,13 +1374,10 @@ class SparkIcebergEngine(TableSchemas):
         df.createOrReplaceTempView("__flt")
         try:
             out = self.spark.sql(sql, args=params) if params else self.spark.sql(sql)
-            out = self.spark.createDataFrame(out.toArrow())  # detach from the temporary view before it is dropped
+            out = self.frame_from_arrow(out.toArrow())  # detach from the temporary view before it is dropped
         finally:
             self.spark.catalog.dropTempView("__flt")
         return out
-
-    def frame_from_arrow(self, table: pa.Table):
-        return self.spark.createDataFrame(table)
 
     def to_arrow(self, df) -> pa.Table:
         return df.toArrow()
@@ -1452,7 +1455,7 @@ class SparkIcebergEngine(TableSchemas):
         """Rebuild a model's output table in full (models are rebuilt, not merged)."""
         self.spark.sql(f"CREATE NAMESPACE IF NOT EXISTS {self.cat}.{layer}")
         ident = f"{self.cat}.{layer}.{name}"
-        writer = self.spark.createDataFrame(data).writeTo(ident).using("iceberg")
+        writer = self.frame_from_arrow(data).writeTo(ident).using("iceberg")
         for key, value in TABLE_PROPERTIES.items():
             writer = writer.tableProperty(key, value)
         writer.createOrReplace()
