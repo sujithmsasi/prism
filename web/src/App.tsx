@@ -19,6 +19,7 @@ import { RequestPage } from "@/pages/RequestPage";
 import { RequestsPage } from "@/pages/RequestsPage";
 import { WorkItemsSettingsPage } from "@/pages/WorkItemsSettings";
 import { OnboardWizard } from "@/pages/OnboardWizard";
+import { RestApiOnboarding } from "@/pages/RestApiOnboarding";
 import { DomainReposPage } from "@/pages/DomainReposPage";
 import { AiUsePage } from "@/pages/AiUsePage";
 import { LoggingSettingsPage, LogsPage } from "@/pages/LogsPage";
@@ -103,7 +104,10 @@ export function App() {
         <SourceSystemPage key={`${route.domain}/${route.system}`} domain={route.domain} system={route.system} tab={route.tab} query={route.query} />
       )}
       {route.page === "object" && <ObjectPage key={`${route.domain}/${route.object}`} domain={route.domain} object={route.object} tab={route.tab} />}
-      {route.page === "onboard" && (
+      {route.page === "onboard" && route.type === "rest_api" && (
+        <RestApiOnboarding key={`${route.domain}/${route.system ?? ""}`} domain={route.domain} system={route.system} />
+      )}
+      {route.page === "onboard" && route.type !== "rest_api" && (
         <OnboardWizard key={`${route.domain}/${route.type ?? ""}/${route.system ?? ""}`} domain={route.domain} type={route.type} system={route.system} />
       )}
       {route.page === "edit" && (

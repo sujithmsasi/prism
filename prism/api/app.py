@@ -37,6 +37,7 @@ from prism.core import (
     modelling,
     navigation,
     onboard,
+    rest_source,
     run_groups,
     salesforce_source,
     settings_store,
@@ -227,6 +228,35 @@ class TableImport(BaseModel):
 
 class SalesforceConnection(BaseModel):
     details: dict[str, Any] | None = None  # flow, instance_url, client_id, secrets...; empty clears; never returned
+
+
+class RestConnection(BaseModel):
+    details: dict[str, Any] | None = None  # {"base_url", "auth": {"flow", ...}, "ca_bundle"}; none clears it
+    requests_per_minute: int | None = None
+    path: str = ""  # test only: a path to read
+
+
+class RestCurl(BaseModel):
+    text: str
+
+
+class RestSample(BaseModel):
+    texts: list[str]  # one or more JSON answers, as text
+    source: dict[str, Any] | None = None  # settings already in the form
+
+
+class RestTry(BaseModel):
+    source: dict[str, Any]
+    key: list[str] | None = None
+    sample_id: str | None = None  # the answer the page shows already
+
+
+class RestDraft(BaseModel):
+    object: str
+    source: dict[str, Any]
+    sample_id: str
+    key: list[str] | None = None
+    use_ai: bool = False
 
 
 class SalesforceObjectRef(BaseModel):
@@ -882,6 +912,56 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
     def remove_salesforce_connection(request: Request, domain: str, system: str, name: str) -> dict[str, Any]:
         return salesforce_call(_method_call, system_methods.remove_connection, domain, system, name, request=request)
 
+    # REST API sources (D177) ---------------------------------------------------------------------------------------
+
+    def rest_call(fn, *args, request: Request | None = None, **kwargs) -> dict[str, Any]:
+        if request is not None and not settings_store.is_local_client(request.client.host if request.client else None):
+            raise HTTPException(status_code=403, detail="Connections can only be changed from this machine")
+        try:
+            return fn(settings, *args, **kwargs)
+        except catalog.NotFound as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except (rest_source.RestSourceError, onboard.SampleError, LifecycleError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    rest = "/api/domains/{domain}/systems/{system}/rest"
+
+    @app.get(rest + "/connection")
+    def rest_connection(domain: str, system: str) -> dict[str, Any]:
+        return rest_call(rest_source.connection_view, domain, system)
+
+    @app.put(rest + "/connection")
+    def save_rest_connection(request: Request, domain: str, system: str, req: RestConnection) -> dict[str, Any]:
+        return rest_call(rest_source.save_connection, domain, system, req.details, req.requests_per_minute,
+                         request=request)
+
+    @app.post(rest + "/connection/demo")
+    def use_rest_demo(request: Request, domain: str, system: str) -> dict[str, Any]:
+        return rest_call(rest_source.use_demo, domain, system, request=request)
+
+    @app.post(rest + "/connection/test")
+    def test_rest_connection(request: Request, domain: str, system: str, req: RestConnection) -> dict[str, Any]:
+        return rest_call(rest_source.test_connection, domain, system, req.details, req.path, request=request)
+
+    @app.post(rest + "/curl")
+    def read_rest_curl(request: Request, domain: str, system: str, req: RestCurl) -> dict[str, Any]:
+        """Read a pasted curl command as text. It is never run."""
+        return rest_call(rest_source.from_curl, domain, system, req.text, request=request)
+
+    @app.post(rest + "/sample")
+    def read_rest_sample(domain: str, system: str, req: RestSample) -> dict[str, Any]:
+        return rest_call(rest_source.from_sample, domain, system, req.texts, req.source)
+
+    @app.post(rest + "/try")
+    def try_rest_source(request: Request, domain: str, system: str, req: RestTry) -> dict[str, Any]:
+        return rest_call(rest_source.try_it, domain, system, req.source, req.key, req.sample_id,
+                         request=request)
+
+    @app.post(rest + "/draft")
+    def draft_rest_object(domain: str, system: str, req: RestDraft) -> dict[str, Any]:
+        return rest_call(rest_source.draft_object, domain, system, req.object, req.source, req.sample_id, key=req.key,
+                         use_ai=req.use_ai)
+
     # Sign in with Salesforce (D111): the org's login window comes back to one fixed callback URL, which must be
     # listed on the external client app, so the callback is not under a domain or system.
 
@@ -1209,7 +1289,7 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
         return lifecycle_call(catalog.delete_object, domain, name)
 
     @app.get("/api/objects/{domain}/{name}/run-options")
-    def run_options(domain: str, name: str) -> list[dict[str, str]]:
+    def run_options(domain: str, name: str) -> list[dict[str, Any]]:
         return catalog.run_options(settings, obj(domain, name))
 
     @app.post("/api/samples/upload")

@@ -418,7 +418,7 @@ export interface ObjectSpec {
   tests: { generated: string[]; business: BusinessTest[] };
 }
 
-export type Connector = "file_csv" | "file_json" | "jdbc" | "cdc" | "kafka" | "salesforce";
+export type Connector = "file_csv" | "file_json" | "jdbc" | "cdc" | "kafka" | "salesforce" | "rest_api";
 
 /** A choice on the onboarding wizard's first step (D53). Only file and jdbc run in the prototype. */
 export interface SourceType {
@@ -490,8 +490,115 @@ export interface SpecSource {
   connection?: string | null;
   flow_name?: string | null;
   channel?: string | null;
-  deletes?: "query_all" | "key_compare" | "none" | null; // bulk_api, rest_api and appflow (D107, D110, D112, D120)
+  // Salesforce: query_all, key_compare, none (D107, D110, D112, D120). REST API: flag, full_compare, none (D177).
+  deletes?: "query_all" | "key_compare" | "flag" | "full_compare" | "none" | null;
   appflow?: AppFlowOptions | null; // api appflow (D112)
+  // REST API objects (D177): each column's source is a JSON path in a record
+  request?: RestRequestSettings;
+  response?: { records_path?: string; total_path?: string | null };
+  paging?: RestPagingSettings;
+  window?: RestWindowSettings | null;
+  initial_from?: string | null;
+  time_zone?: string;
+  recheck?: { every: "daily" | "weekly" | "monthly"; days: number } | null;
+}
+
+export type RestValue = string | number | boolean;
+
+export interface RestRequestSettings {
+  method?: "GET" | "POST";
+  path?: string;
+  params?: Record<string, RestValue>;
+  headers?: Record<string, string>;
+}
+
+export interface RestPagingSettings {
+  style?: "none" | "page_number" | "offset" | "cursor" | "next_link" | "link_header";
+  param?: string | null;
+  next_path?: string | null;
+  next_header?: string | null;
+  size_param?: string | null;
+  size?: number | null;
+  first_page?: number;
+  more_path?: string | null;
+}
+
+export interface RestWindowSettings {
+  kind?: "changed_since" | "date_range";
+  from_param?: string;
+  to_param?: string | null;
+  format?: string;
+  days_back?: number;
+  days_ahead?: number;
+  date_column?: string | null;
+}
+
+/** The source settings of a REST API object while it is being onboarded: any of them may still be blank. */
+export type RestSource = Pick<
+  SpecSource,
+  "request" | "response" | "paging" | "window" | "watermark_column" | "initial_from" | "deletes" | "deleted_when" | "time_zone" | "recheck"
+> & { extract?: string };
+
+export interface RestFlow {
+  id: "none" | "api_key" | "bearer_token" | "basic" | "oauth_client_credentials";
+  label: string;
+  needs: string[];
+  optional: string[];
+  hint: string;
+}
+
+/** The connection form's values; a blank secret keeps the saved one while the server is the same (D177). */
+export interface RestConnectionDetails {
+  base_url: string;
+  auth: { flow: string } & Record<string, string>;
+  ca_bundle?: string;
+}
+
+export interface RestConnection {
+  system: string;
+  connection_ref: string;
+  configured: boolean;
+  source: string | null;
+  error: string | null;
+  is_demo: boolean;
+  details: { base_url: string; flow: RestFlow["id"]; auth: Record<string, string>; ca_bundle: string; set: Record<string, boolean> } | null;
+  flows: RestFlow[];
+  demo_url: string;
+  demo_curl: string;
+  requests_per_minute: number;
+  key_location: string | null;
+}
+
+export interface RestSetting {
+  id: string;
+  label: string;
+  status: "checked" | "sample" | "unknown" | "failed";
+  note: string;
+  question: string | null;
+}
+
+/** What a sample answer or Try it told PRISM. `source` is the form with what was found filled in. */
+export interface RestAnswer {
+  ok: boolean;
+  message: string | null;
+  sample_id: string | null;
+  profile: Profile | null;
+  source: RestSource;
+  /** JSON path of a field -> the column name the draft gives it */
+  columns: Record<string, string>;
+  settings: RestSetting[];
+  questions: string[];
+  records: number;
+  calls: number;
+  object: string | null;
+}
+
+export interface RestCurlAnswer {
+  clean: string;
+  notes: string[];
+  connection_saved: boolean;
+  source: RestSource;
+  connection: RestConnection;
 }
 
 export interface SpecVersion {
@@ -629,6 +736,9 @@ export interface SchemaEvent {
   /** Why Load with blanks is not offered (a key or required column, the file left landing). */
   actions_note?: string;
   resolved_in_batch?: string;
+  /** REST API (D177): the records loaded all the same, and how many had each new field. */
+  loaded?: boolean;
+  counts?: Record<string, number>;
 }
 
 export interface DataPreview {
@@ -648,6 +758,8 @@ export interface RunOption {
   value: string;
   label: string;
   hint: string;
+  /** Asks for a from and a to date, sent as `<value>:<from>..<to>` (D177). */
+  range?: boolean;
 }
 
 /** A jdbc source system's connection, without the URL itself (D49). */
@@ -2204,6 +2316,24 @@ export const api = {
     request<{ system: string; instance_url: string; api_version: string; is_demo: boolean; objects: SalesforceObject[] }>(
       `${sys(d, s)}/salesforce/objects${connQuery(c)}`,
     ),
+  // REST API sources (D177)
+  restConnection: (d: string, s: string) => request<RestConnection>(`${sys(d, s)}/rest/connection`),
+  saveRestConnection: (d: string, s: string, details: RestConnectionDetails | null, requests_per_minute?: number | null) =>
+    request<RestConnection>(`${sys(d, s)}/rest/connection`, {
+      method: "PUT",
+      body: JSON.stringify({ details, requests_per_minute: requests_per_minute ?? null }),
+    }),
+  useRestDemo: (d: string, s: string) => request<RestConnection>(`${sys(d, s)}/rest/connection/demo`, { method: "POST" }),
+  testRestConnection: (d: string, s: string, details: RestConnectionDetails | null, path = "") =>
+    request<{ ok: boolean; message: string }>(`${sys(d, s)}/rest/connection/test`, { method: "POST", body: JSON.stringify({ details, path }) }),
+  readRestCurl: (d: string, s: string, text: string) =>
+    request<RestCurlAnswer>(`${sys(d, s)}/rest/curl`, { method: "POST", body: JSON.stringify({ text }) }),
+  readRestSample: (d: string, s: string, texts: string[], source: RestSource) =>
+    request<RestAnswer>(`${sys(d, s)}/rest/sample`, { method: "POST", body: JSON.stringify({ texts, source }) }),
+  tryRest: (d: string, s: string, source: RestSource, key: string[] | null, sampleId: string | null = null) =>
+    request<RestAnswer>(`${sys(d, s)}/rest/try`, { method: "POST", body: JSON.stringify({ source, key, sample_id: sampleId }) }),
+  draftRest: (d: string, s: string, body: { object: string; source: RestSource; sample_id: string; key: string[]; use_ai: boolean }) =>
+    request<Draft>(`${sys(d, s)}/rest/draft`, { method: "POST", body: JSON.stringify(body) }),
   salesforceConnections: (d: string, s: string) => request<SalesforceConnectionRef[]>(`${sys(d, s)}/salesforce/connections`),
   addSalesforceConnection: (d: string, s: string, name: string, description?: string) =>
     request<SourceSystem>(`${sys(d, s)}/salesforce/connections`, { method: "POST", body: JSON.stringify({ name, description: description || null }) }),

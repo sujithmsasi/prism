@@ -183,6 +183,7 @@ def merge_proposal(proposal: dict[str, Any], base_draft: dict[str, Any], headers
     out["columns"] = sorted(
         ({**c, "time_zone_from": None} for c in columns), key=lambda c: order[c["source"]]
     )
+    _follow_renames(out, base_draft)
     if isinstance(out.get("tests"), dict):
         gen = out["tests"].get("generated")
         if isinstance(gen, list):
@@ -191,6 +192,18 @@ def merge_proposal(proposal: dict[str, Any], base_draft: dict[str, Any], headers
             if isinstance(test, dict):
                 test.setdefault("status", "to_confirm")
     return out
+
+
+def _follow_renames(spec: dict[str, Any], base_draft: dict[str, Any]) -> None:
+    """Source settings that name a column (the last-changed column) keep pointing at it when the model renames it."""
+    was = {c["name"]: c["source"] for c in base_draft["columns"]}
+    now = {c["source"]: c.get("name") for c in spec["columns"]}
+    source = spec["source"]
+    if source.get("watermark_column") in was:
+        source["watermark_column"] = now[was[source["watermark_column"]]]
+    window = source.get("window")
+    if isinstance(window, dict) and window.get("date_column") in was:
+        source["window"] = {**window, "date_column": now[was[window["date_column"]]]}
 
 
 def check_against_sample(spec: ObjectSpec, rows: list[dict[str, str]]) -> list[str]:
