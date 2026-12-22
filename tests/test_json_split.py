@@ -205,6 +205,17 @@ def test_memory_stays_flat_however_large_the_file_is(tmp_path):
     assert peaks[1] < peaks[0] * 1.5
 
 
+def test_records_with_a_thousand_attributes_do_not_need_more_memory(tmp_path):
+    import tracemalloc
+
+    file = write_mdm(tmp_path / "wide.json.gz", 1500, layout="array", wide=True)  # over 100 MB of JSON
+    tracemalloc.start()
+    result = split_file(file, tmp_path / "parts", key_of=lambda r: r["uri"].encode())
+    peak = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    assert result.records == 1500 and peak < 80_000_000
+
+
 def test_a_number_before_the_list_may_sit_on_a_block_boundary(monkeypatch):
     import io
 
