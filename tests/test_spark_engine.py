@@ -401,3 +401,7 @@ def test_a_large_frame_keeps_its_partitions(settings, spark_ok, monkeypatch):
         monkeypatch.setattr(spark_iceberg, "PARTITION_BYTES", 10**9)
         assert eng.frame_from_arrow(table).rdd.getNumPartitions() == 1
         assert eng.frame_from_arrow(table.slice(0, 0)).count() == 0
+        monkeypatch.setattr(type(eng.spark), "version", property(lambda _: "3.5.6"))  # Glue: no Arrow table there
+        two = pa.table({"k": ["a", None], "n": pa.array([1, 2], pa.int32())})
+        assert [tuple(r) for r in eng.frame_from_arrow(two).collect()] == [("a", 1), (None, 2)]
+        assert eng.frame_from_arrow(two.slice(0, 0)).count() == 0

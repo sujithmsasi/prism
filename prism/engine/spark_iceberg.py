@@ -782,7 +782,7 @@ class SparkIcebergEngine(TableSchemas):
 
     def _iceberg_table(self, ident: str):
         """The Iceberg table behind a name. Its snapshots are read from here, because the same question asked as a
-        query on the table's metadata tables is a Spark job each time (D181)."""
+        query on the table's metadata tables is a Spark job each time (D182)."""
         util = self.spark.sparkContext._jvm.org.apache.iceberg.spark.Spark3Util
         return util.loadIcebergTable(self.spark._jsparkSession, ident)
 
@@ -795,10 +795,14 @@ class SparkIcebergEngine(TableSchemas):
         return self.frame_from_arrow(pa.Table.from_pylist(rows, schema=schema), struct_type(schema))
 
     def frame_from_arrow(self, table: pa.Table, schema=None):
-        """Rows of this process as a DataFrame. They go through Arrow, which the JVM reads itself (D181): rows given
+        """Rows of this process as a DataFrame. They go through Arrow, which the JVM reads itself (D182): rows given
         as Python objects need a Python program for each task, and on Windows Spark starts a new one every time.
         Spark would also cut a small batch into one piece, and one data file, for each processor core."""
-        df = self.spark.createDataFrame(table, schema)
+        if self.spark.version.startswith("3."):  # Spark 3.5 (Glue) takes no Arrow table
+            rows = list(zip(*(c.to_pylist() for c in table.columns)))
+            df = self.spark.createDataFrame(rows, schema or struct_type(table.schema))
+        else:
+            df = self.spark.createDataFrame(table, schema)
         return df.coalesce(max(1, -(-table.nbytes // PARTITION_BYTES)))
 
     # SCD2 column helpers -----------------------------------------------------------------------
