@@ -19,6 +19,7 @@ from typing import Any, Iterator
 
 from pydantic import ValidationError
 
+from prism.connectors.file_json.flatten import IN_ITEM
 from prism.core import domain_store, json_path, lifecycle, local_systems, onboard
 from prism.core.config import Settings
 from prism.core.ledger import Ledger
@@ -1150,13 +1151,19 @@ def snake_case(header: str) -> str:
 def draft_from_schema_event(settings: Settings, spec: ObjectSpec, event: dict[str, Any]) -> dict[str, Any]:
     """The current spec with the event's new columns added as optional strings, for the editor."""
     data = spec.model_dump(mode="json")
-    taken = {c["name"] for c in data["columns"]}
+    lists = {t["path"]: t for t in data.get("child_tables") or []} if spec.is_json else {}
     for header in event.get("added", []):
+        table = data
+        if spec.is_json and IN_ITEM in header:  # an attribute inside a list goes to the table of that list
+            where, _, inside = header.partition(IN_ITEM)
+            if where not in lists:
+                continue  # that table is no longer in the spec
+            table, header = lists[where], f"${inside}"
+        taken = {c["name"] for c in table["columns"]} | set(table["key"]) | (set(spec.key) if table is not data else set())
         name = onboard.snake_case(json_path.parse_path(header)[-1]) if spec.is_json else snake_case(header)
         while name in taken:
             name += "_new"
-        taken.add(name)
-        data["columns"].append({
+        table["columns"].append({
             "name": name, "source": header, "type": "string", "required": False,
             "pattern": None, "time_zone_from": None,
             "description": f"Added from the schema change in {event.get('file')}",
@@ -1426,7 +1433,7 @@ def onboard_draft(settings: Settings, domain: str, system: str, obj: str, sample
 
 def _json_draft(settings: Settings, profile: dict[str, Any], domain: str, system: str, obj: str, owner: str,
                 landing: str | None, sample_id: str) -> dict[str, Any]:
-    from prism.core import ai_draft, json_onboard, sensitive_data
+    from prism.core import ai_draft, json_onboard, json_source, sensitive_data
 
     data = json_onboard.draft(profile, domain=domain, system=system, obj=obj, owner=owner, landing=landing)
     guard = sensitive_data.Guard.for_settings(settings)
@@ -1438,5 +1445,9 @@ def _json_draft(settings: Settings, profile: dict[str, Any], domain: str, system
         for column, label in zip(table["columns"], labels):
             if label.get("classification"):
                 column["classification"] = label["classification"]
+    try:
+        json_source.learn(settings, ObjectSpec.model_validate(data), profile["attributes"])
+    except ValidationError:
+        pass  # the editor shows what to correct; the first load then only learns
     return lifecycle.create_draft(settings, domain, obj, data, None, source="onboard",
                                   extra={"sample_id": sample_id, "drafter": "rules", "ai": None})

@@ -21,7 +21,8 @@ from typing import Any
 from prism.connectors.file_json.index import RecordIndex, text_hash
 from prism.connectors.file_json.reader import JsonFileError, RecordReader, open_members
 
-BATCH = 1000
+BATCH = 1000  # records compared with the index together, or fewer when they are large:
+BATCH_BYTES = 8 * 1024 * 1024
 PART_RECORDS = 20_000
 PART_BYTES = 128 * 1024 * 1024  # of JSON text, before compression
 _ONE_LINE = bytes.maketrans(b"\r\n", b"  ")  # a line break in JSON is always between values, never inside one
@@ -171,10 +172,13 @@ def split_file(path: str | Path, folder: str | Path, *, key_of: Callable[[dict[s
             before = result.bytes_read
             first = reader._base
             batch: list[tuple[bytes, dict[str, Any] | None, int]] = []
+            waiting = 0
             for raw, value in reader:
                 batch.append((raw, value, reader.count))
-                if len(batch) >= BATCH:
+                waiting += len(raw)
+                if len(batch) >= BATCH or waiting >= BATCH_BYTES:
                     handle(reader, batch)
+                    waiting = 0
                     result.bytes_read = before + reader.offset - first
                     result.seconds = time.monotonic() - began
                     if progress:

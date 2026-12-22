@@ -27,8 +27,8 @@ from prism.connectors.file_csv import FileRead, SchemaChange, file_sha256, recor
 from prism.connectors.file_csv.connector import OP_DELETE, OP_INSERT, hashed_columns
 from prism.connectors.file_json import (JsonFileError, Part, RecordIndex, SplitResult, no_garbage_checks,
                                         split_file, table_plans)
-from prism.connectors.file_json.flatten import (FlattenError, TablePlan, Values, attribute_paths, matches, read_value,
-                                                  spec_digest)
+from prism.connectors.file_json.flatten import (IN_ITEM, ITEM_NUMBER, FlattenError, TablePlan, Values, attribute_paths,
+                                                  item_paths, matches, read_value, spec_digest)
 from prism.connectors.file_json.index import text_hash
 from prism.connectors.file_json.splitter import PART_BYTES, PART_RECORDS
 from prism.core import json_path
@@ -65,6 +65,16 @@ def forget(settings: Settings, table: str) -> None:
         (settings.warehouse / "_prism" / "json_index" / f"{scope}{table}.db").unlink(missing_ok=True)
         (settings.warehouse / "_prism" / "json_paths" / f"{scope}{table}.json").unlink(missing_ok=True)
         shutil.rmtree(settings.warehouse / "_prism" / "json_parts" / f"{scope}{table}", ignore_errors=True)
+
+
+def learn(settings: Settings, spec: ObjectSpec, paths: list[str]) -> None:
+    """Remember the attributes of the sample an object was drafted from. The first load then flags the ones the
+    sample did not have. The others were on screen, so leaving one out was a choice."""
+    for scope in ("", "spark_"):
+        path = settings.warehouse / "_prism" / "json_paths" / f"{scope}{spec.table_name}.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(dict.fromkeys(paths, "sample"), indent=1, sort_keys=True, ensure_ascii=False),
+                        encoding="utf-8")
 
 
 def rename(settings: Settings, old: str, new: str) -> None:
@@ -139,21 +149,34 @@ class _Attributes:
         self.declared = [json_path.parse_path(p) for p in (
             *(c.source for c in spec.columns), *(t.path for t in spec.child_tables),
             *(m.path for m in (src.keep, src.deleted_when) if m))]
-        self.found: dict[str, int] = {}
+        self.lists = {t.path: [json_path.parse_path(c.source) for c in t.columns if c.source != ITEM_NUMBER]
+                      for t in spec.child_tables}
+        self.found: set[str] = set()
 
     def look(self, record: dict[str, Any]) -> None:
-        for path, _ in attribute_paths(record, self.values):
-            self.found[path] = self.found.get(path, 0) + 1
+        for path, value in attribute_paths(record, self.values):
+            self.found.add(path)
+            if path in self.lists and isinstance(value, list):
+                self.found.update(item_paths(path, value, self.values))
 
     def _is_declared(self, path: str) -> bool:
-        steps = json_path.parse_path(path)
-        return any(steps[: len(d)] == d or d[: len(steps)] == steps for d in self.declared)
+        where, _, inside = path.partition(IN_ITEM)
+        steps = json_path.parse_path(f"${inside}" if inside else path)
+        declared = self.lists.get(where, []) if inside else self.declared
+        return any(steps[: len(d)] == d or d[: len(steps)] == steps for d in declared)
+
+    def _is_new_list(self, path: str) -> bool:
+        """The first time a child table is loaded, the attributes of its items are learned, not reported."""
+        where, inside, _ = path.partition(IN_ITEM)
+        return bool(inside) and not any(k.startswith(where + IN_ITEM) for k in self.known or ())
 
     def new(self) -> list[str]:
-        """Attributes not seen before and not in the spec. The first load only learns what there is."""
+        """Attributes not seen before and not in the spec. With nothing known from a sample or an earlier load, the
+        load only learns what there is."""
         if self.known is None:
             return []
-        return sorted(p for p in self.found if p not in self.known and not self._is_declared(p))
+        return sorted(p for p in self.found
+                      if p not in self.known and not self._is_declared(p) and not self._is_new_list(p))
 
     def save(self, today: str) -> None:
         known = {**{p: today for p in self.found}, **(self.known or {})}

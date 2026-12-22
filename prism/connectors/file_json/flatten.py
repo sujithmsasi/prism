@@ -22,6 +22,7 @@ from prism.core.json_path import MISSING, format_path, parse_path, to_text
 from prism.core.spec import PARENT_KEY, ObjectSpec, parse_type
 
 ITEM_NUMBER = "@index"  # the position of an item in its list, from 1
+IN_ITEM = "[]"  # between the path of a list and a path inside its items: $.lines[].amount
 _EPOCH_MILLIS = re.compile(r"\d{13}")
 _EPOCH_SECONDS = re.compile(r"\d{10}")
 
@@ -188,3 +189,6 @@ def attribute_paths(record: Any, values: Values | None, prefix: tuple[str, ...] 
         yield format_path(prefix), record
 
 
+def item_paths(path: str, items: list[Any], values: Values | None) -> set[str]:
+    """Every attribute of the items of a list, as `$.lines[].amount`."""
+    return {f"{path}{IN_ITEM}{inside[1:]}" for item in items for inside, _ in attribute_paths(item, values)}

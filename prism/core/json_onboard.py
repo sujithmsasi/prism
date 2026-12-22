@@ -14,13 +14,13 @@ from pathlib import Path
 from typing import Any, BinaryIO
 
 from prism.connectors.file_json import JsonFileError, RecordReader, no_garbage_checks, open_members
-from prism.connectors.file_json.flatten import ITEM_NUMBER, Values, as_text, attribute_paths, read_value
+from prism.connectors.file_json.flatten import ITEM_NUMBER, Values, as_text, attribute_paths, item_paths, read_value
 from prism.core.json_path import format_path, parse_path, to_text
 
 ROWS = 2000
 READ_BYTES = 32 * 1024 * 1024  # of JSON text, whatever the size of the file
 SCAN_CHARS = 2_000_000  # read to find where the list of records starts
-MAX_COLUMNS = 200
+MAX_COLUMNS = 2000  # in one table; a field for each date or id, not an attribute, is what goes over this
 KINDS = ("type", "entitytype", "recordtype", "objecttype", "kind")
 UPDATED = re.compile(r"(updated|modified|changed)", re.I)
 TIME_NAME = re.compile(r"(time|date|_at|_on|timestamp)$")
@@ -207,6 +207,22 @@ def _attributes(records: list[Any], values: Values | None) -> dict[str, _Attribu
     return out
 
 
+def _open_groups(items: list[Any], found: dict[str, _Attribute], values: Values | None) -> dict[str, _Attribute]:
+    """Inside a list item, a group with one winner (the geo location of an address) gives its values as columns of
+    the item. A list with several winners stays a list."""
+    out: dict[str, _Attribute] = {}
+    for path, a in found.items():
+        winners = Counter(i for i, _, item in a.items if values and as_text(item.get(values.winner_flag), "") == "true")
+        if not winners or max(winners.values()) > 1:
+            out[path] = a
+            continue
+        steps = parse_path(path)
+        inner = [read_value(item, steps, None, values, path) for item in items]
+        for sub, b in _attributes(inner, values).items():
+            out[format_path((*steps, *parse_path(sub)))] = b
+    return out
+
+
 def _one_type(column: dict[str, Any]) -> bool:
     """The same text on every item says nothing about it (an attribute's type name in an MDM export)."""
     return column["distinct"] <= 1 and column["name"].endswith("type") and column["nulls"] == 0
@@ -215,7 +231,7 @@ def _one_type(column: dict[str, Any]) -> bool:
 def _child_table(path: str, attribute: _Attribute, values: Values | None, name: str,
                  taken: set[str]) -> dict[str, Any]:
     items = [item for _, _, item in attribute.items]
-    found = _attributes(items, values)
+    found = _open_groups(items, _attributes(items, values), values)
     columns, nested = [], []
     for item_path, a in found.items():
         if a.is_table():
@@ -245,7 +261,8 @@ def _child_table(path: str, attribute: _Attribute, values: Values | None, name: 
         while key in taken:
             key += "_2"
         columns.insert(0, {**_column(ITEM_NUMBER, [str(i) for _, i, _ in attribute.items], set(), key)})
-    return {"name": name, "path": path, "key": [key], "columns": columns[:MAX_COLUMNS], "items": len(items),
+    return {"name": name, "path": path, "key": [key], "columns": columns[:MAX_COLUMNS],
+            "more_columns": max(0, len(columns) - MAX_COLUMNS), "items": len(items),
             "records": len({p for p in parents}), "most_items": attribute.most, "nested_lists": nested}
 
 
@@ -323,7 +340,9 @@ def profile(path: str | Path, *, records_path: str | None = None, kind: str | No
         "values": {"winner_flag": values.winner_flag, "value_field": values.value_field} if values else None,
         "kinds": kinds, "keep": keep, "deleted_when": gone, "updated_column": updated,
         "columns": columns[:MAX_COLUMNS], "more_columns": max(0, len(columns) - MAX_COLUMNS),
-        "candidate_key": [by_name[key]["header"]], "child_tables": tables,
+        "max_columns": MAX_COLUMNS, "candidate_key": [by_name[key]["header"]], "child_tables": tables,
+        "attributes": sorted({*found, *(p for path, a in found.items() if a.is_table()
+                                        for p in item_paths(path, [item for _, _, item in a.items], values))}),
     }
 
 

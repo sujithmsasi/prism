@@ -69,7 +69,8 @@ def test_a_record_with_a_thousand_attributes_is_drafted_whole(tmp_path):
     tables = {t["name"]: len(t["columns"]) for t in p["child_tables"]}
     assert set(tables) == {"address", "crosswalk", "email", "marketing", "phone", "preference", "product"}
     assert len(p["columns"]) + sum(tables.values()) > 980 and p["more_columns"] == 0
-    draft = json_onboard.draft(p, domain=D, system="customer_mdm", obj="customer_wide", owner="team")
+    draft = json_onboard.draft({**p, "sample": {"name": "customers_1.json.gz"}}, domain=D, system="customer_mdm",
+                               obj="customer_wide", owner="team")
     spec = ObjectSpec.model_validate(draft)
     assert len(spec.columns) == len(p["columns"]) > 500
 
