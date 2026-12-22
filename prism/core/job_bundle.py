@@ -99,8 +99,7 @@ DEFAULT_ADAPTER = "glue_spark"
 ONLY_ADAPTER = {"appflow": "appflow", "bulk_api": "salesforce_bulk", "rest_api": "salesforce_rest"}
 # The first LUMEN release that runs an adapter. Until LUMEN publishes its capability manifest (D90) this is PRISM's
 # own table; config.yaml runtime.adapter_since overrides it. LUMEN shipped lambda_glue_split in 0.2.1; Salesforce
-# Bulk API, REST API and AppFlow are planned for 0.5.0, JSON files (D178) for 0.7.0, and rest_pull (D176) for 0.8.0,
-# because it loads its lists with the child-table loader that JSON files bring (LUMEN's release order, D155).
+# Bulk API, REST API and AppFlow are planned for 0.5.0 (D155), JSON files for 0.7.0 and rest_pull for 0.8.0 (D185).
 ADAPTER_SINCE = {SPLIT_ADAPTER: "0.2.1", "appflow": "0.5.0", "salesforce_bulk": "0.5.0", "salesforce_rest": "0.5.0",
                  "json_split": "0.7.0", "rest_pull": "0.8.0"}
 # The first LUMEN release that keeps a column in staging only (D182), proposed; runtime.staging_only_since overrides it.

@@ -1166,7 +1166,7 @@ Design in `docs/rest-api-ingestion.md`; steps 1 and 2 are built in D177.
 - **JSON to rows**: one record is one row, a list stays as JSON text until D103's `flatten` is built, a new field is reported and does not stop the load, and a missing required field does.
 - **Onboarding without documents**: a pasted curl command (read as text, never run, its secrets moved to the encrypted store) or a sample response gives a rule-based draft, which the AI improves on masked values (D154). A setting with no evidence comes back as a question. Try it makes small real calls to check the sign-in, paging, date filter and key before Approve.
 - **Orchestration**: one Control-M job per object through `lumen-launch`, run again on exit code 42 until the window is loaded (D107, D113). File arrival does not apply.
-- **LUMEN**: `runner:rest_pull` and `source_type:rest_api`, planned for 0.8.0, after JSON files in 0.7.0, because both use one loader for child tables (D179).
+- **LUMEN**: `runner:rest_pull` and `source_type:rest_api`, proposed for 0.7.0, or earlier beside `salesforce_rest`, because it needs only the split.
 Why: internal and vendor APIs differ in a few known ways (sign-in, paging, date filter), so settings cover them without code for each API. Calling an API is mostly waiting, which costs little on a Lambda and wastes Spark workers. Saving the place after each page removes the time limit as a reason to choose Glue. Raw pages in landing let a load be repeated without calling the API again. Glue Python shell stops at Python 3.9, below what PRISM and LUMEN need. An internal API often has no documents, so the draft has to come from a real call or sample and be checked against the API.
 Revisit if: Glue's REST connector gains the missing parts (custom certificates on private APIs, POST body filters) and keeping our own connector costs more than it saves, an API's cursors expire between calls, an API returns something other than JSON, or many objects share one account's call limit (then the limit needs a shared counter).
 
@@ -1182,7 +1182,7 @@ Builds steps 1 and 2 of D176; publishing and AWS stay design only.
 - **A date range has no holes.** After days without a run, the range starts from the last run, not from today.
 - **Recheck is a visible setting.** The draft and the form turn on a weekly read of the last 30 days for page number and offset paging. Core never adds it silently.
 - **A new field is a note, not a stop.** It is recorded once as a schema event marked as loaded. Older records stay blank in a column added later until everything is pulled again.
-- **Not in this build**: named connections, parallel requests, REST API objects in run groups, and an adapter to publish with. Publish names the release that will carry `rest_pull` (0.8.0).
+- **Not in this build**: named connections, parallel requests, REST API objects in run groups, and an adapter to publish with. Publish names the release that will carry `rest_pull` (0.7.0).
 Why: people looked for a general API under Salesforce, where it does not belong, so it needs its own place in the app. Most wrong settings of an unknown API fail quietly: an ignored date filter returns everything, and a wrong page setting returns page one again. Only a call shows this, so the checks run before Approve and go stale when a setting changes. A stand-in API makes this testable without a network or an account.
 Revisit if: a real API needs a setting that has no field, a second account is needed on one system, or people tick unchecked settings as a habit.
 
@@ -1195,7 +1195,7 @@ Design, measurements and the AWS plan in `docs/json-files.md`; it changes the JS
 - **Spec.** A column's `source` is a JSON path and `pick` says what to take from a list (winner, `first`, `all`, `count`). The source gains `records_path`, `values`, `keep`, `deleted_when` and `updated_column`. `child_tables` lists the nested lists that become tables; each is an ordinary object to the engines, named `<object>_<child>`, with the parent's key and its own SCD2 history. Child rows that a changed record no longer has are closed. A list inside a list item is a child table too (`$.lines[].taxes`), with `@parent.<path>` and `@parent_index` for the item around it. Splitting is a choice for each list, made at onboarding or later in the editor: its own table (suggested when the items have named fields), one column with its JSON text (`pick: json` where a winner mark would else take one value), or left out. One item sent without its list counts as a list of one.
 - **New attributes** are flagged and the load goes on, unlike a new CSV column, which stops it (D21). A wide export gains attributes often, and an undeclared one does not change the declared columns. The attributes of the onboarding sample are kept, so the first load flags the ones the sample did not have.
 - **From D103**: `flatten` becomes `columns` and `child_tables`; the hash is of the record's text, not of sorted JSON; the long table of undeclared attributes is not built.
-- **AWS**: adapter `json_split`, one Lambda step before D97's split load, saving its place after 25 minutes (exit code 42, D176). D180 adds what PRISM publishes. Publishing waits for LUMEN 0.7.0 and is refused until then.
+- **AWS**: adapter `json_split`, one Lambda step before D97's split load, saving its place after 25 minutes (exit code 42, D176). D180 adds what PRISM publishes. Publishing waits for LUMEN 0.8.0 (proposed) and is refused until then.
 Why: Spark reads one long JSON list in a single task that needs memory for all of it (out of memory on a 4 GB file with a 4 GB heap), and it flattens a full export again every day although few records change. A streaming reader handles the same file in 89 seconds on one core with 159 MB. Finding the change first makes the load follow the change and not the file: a 1 GB export loaded in 125 seconds on day 1 and in 25 on day 2. With many tables the first load is mostly saves, one per table and part, so the parts are prepared first and each table is saved once. Declaring JSON columns like any other keeps types, tests, sensitivity labels and models working without a second mechanism.
 Revisit if: exports arrive as one record per line with most records changed (then Spark reads them in parallel and the splitter saves little), one core cannot finish an export in its time window, or an exporter changes the order of fields on every run (then hash sorted JSON).
 
@@ -1221,7 +1221,7 @@ Details in `docs/json-files.md`; it builds the AWS part of D178.
 - **Job config.** The `split` section of D97 stays, without `whole_run_on_glue_above_mb`, because Glue never opens the JSON file. A new `json` section holds the part sizes, where the parts and the index are kept, when the Lambda saves its place, the exit code for "more", and how many parts a first load prepares at the same time. Only JSON jobs carry it, so other job configs keep their shape.
 - **Working files** are kept under `_prism/json/` in the landing bucket, outside the object's landing folder, so the object's file pattern never picks up a part.
 - **Start.** The orchestrator only (D113). A run may end with "more", and after a file event or the workflow's "Start one job" nobody would start it again.
-- **Held back.** The preview shows every file, but publishing is refused while the job's LUMEN is older than the release that runs `json_split` (0.7.0, `runtime.adapter_since`). Other adapters only warn (D97). A run group with a JSON object is refused too, and so is any publish that would move a JSON job to a release that cannot run it.
+- **Held back.** The preview shows every file, but publishing is refused while the job's LUMEN is older than the release that runs `json_split` (0.8.0 proposed, `runtime.adapter_since`). Other adapters only warn (D97). A run group with a JSON object is refused too, and so is any publish that would move a JSON job to a release that cannot run it.
 Why: the job config is the contract LUMEN builds against, so having it with tests and a real template lets that work start. A warning alone is too weak here: with an older release every run would fail, and no other adapter can open the file in its place.
 Revisit if: LUMEN needs the splitter in a function of its own (for example more memory than the load), or a first load needs more parts at the same time than an account's Lambda limit allows.
 
@@ -1254,6 +1254,14 @@ A load of 294 JSON records into four tables took 8 min 50 s on a Windows laptop 
 - **The run log reads well.** Spark's own lines are folded away behind "Show N Spark lines"; the newest one shows while Spark works. A line says why records are left out: which ones the spec loads, and what the others have.
 Why: people try Spark first with a small file on a laptop, and judge it by that run.
 Revisit if: a load is so large that 64 MB for each task is too coarse, or Spark on Windows keeps its Python programs.
+
+## D185. JSON files wait for LUMEN 0.7.0, and REST API objects for 0.8.0
+D176 proposed LUMEN 0.7.0 for `rest_pull`, and D178 proposed 0.8.0 for `json_split`. LUMEN builds them in the other order.
+- **JSON files come first, in 0.7.0.** They bring the loader for child tables.
+- **REST API follows in 0.8.0.** A list in an API answer becomes a child table too (D179), so it uses the same loader. `rest_pull` then loads these lists from its first release.
+- `ADAPTER_SINCE` has the new numbers. A JSON object can be published once its job is on 0.7.0 or later. REST API objects still cannot be published; the message names 0.8.0.
+Why: the loader is built once, and no release has to refuse REST API objects with lists.
+Revisit if: a LUMEN release ships without the adapter planned for it. Set `runtime.adapter_since` first; it needs no new code.
 
 ## Open
 - Where Spark runs: locally in-process (D64); Glue or EMR Serverless for AWS (D47). CLAUDE.md's engine line still names SDP; D63 and D64 chose our own runner on MERGE
@@ -1292,5 +1300,5 @@ Revisit if: a load is so large that 64 MB for each task is too coarse, or Spark 
 - AI evals (D166, D174, D175): floors for models other than claude-opus-5-5, which cases run on every pull request that touches a prompt, and whether eval results go to IRIS as release evidence
 - AI readiness (D140, D154): the organisation's classification levels and tags (the default scheme in `sensitive_data` stands until then), the directory group behind the admin role
 - VS Code and Cursor extension (D146): whether the org laptop allows `.vsix` installs, Cursor and the Red Hat YAML extension; which private marketplace; whether engineers may save straight to repo files; when single sign-on lets it use a shared server; the publisher id
-- REST API ingestion (D176): how the first API (booking times) signs in, pages and filters by date, its network and volume, the time zone of its times, and which LUMEN release carries `rest_pull`
-- JSON files (D178): the real MDM export's size, layout, number of files, daily change and way of showing deletes and merges; which nested lists are read downstream; whether one core of a Lambda reads as fast as the test machine; which LUMEN release carries `json_split`; whether JSON objects join run groups
+- REST API ingestion (D176): how the first API (booking times) signs in, pages and filters by date, its network and volume, and the time zone of its times
+- JSON files (D178): the real MDM export's size, layout, number of files, daily change and way of showing deletes and merges; which nested lists are read downstream; whether one core of a Lambda reads as fast as the test machine; whether JSON objects join run groups
