@@ -8,7 +8,7 @@
 2. Rows go to Spark through Arrow
 3. The reason for left-out records; Spark lines folded away
 4. Failing test for the number of stages, then fewer queries
-5. D182, docs, test record
+5. D184, docs, test record
 
 ## Done when
 - `make verify` ends `RESULT: PASS`, the Spark tests pass, and the times before and after are written down

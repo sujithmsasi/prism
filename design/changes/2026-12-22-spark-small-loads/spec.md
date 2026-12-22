@@ -2,7 +2,7 @@
 
 - Intent: `./intent.md` (approved 2026-12-22)
 - Status: approved 2026-12-22
-- Decisions: D182
+- Decisions: D184
 
 ## Design
 - `prism/engine/spark_iceberg.py`
@@ -25,7 +25,7 @@
 | A4 | test (Spark) | rows over the size for one task, no rows, Spark 3.5 | they go to Spark | several tasks, an empty table, and the same rows |
 | A5 | test | records of other kinds, long values and no value | load | the log and the result say which records load, and the most common kinds left out |
 | A6 | test (web) | a log with Spark lines | open it; tick the box | they are hidden, then shown; warnings always show; no box without Spark lines |
-| A7 | measure | a machine set to work as on Windows | the sample loads before and after | the times are written down in D182 |
+| A7 | measure | a machine set to work as on Windows | the sample loads before and after | the times are written down in D184 |
 | A8 | ui | the customer page | Run now on Spark, then open the log | PRISM's lines only, the reason for the 6 left-out records, and the box for the Spark lines |
 
 ## Tests to write first
@@ -33,8 +33,8 @@
   `web/src/pages/json.test.tsx`
 
 ## Standards check
-- engines-and-providers, datalake-scd2, plain-language, thin-front-ends, decisions-log (D182), tests-and-verify.
+- engines-and-providers, datalake-scd2, plain-language, thin-front-ends, decisions-log (D184), tests-and-verify.
 
 ## Risks and rollback
 - The skipped rows are now a sum. The Spark tests compare them with the local engine for every kind of file.
-- Rollback: revert the D182 commits; no table or config changes shape.
+- Rollback: revert the D184 commits; no table or config changes shape.

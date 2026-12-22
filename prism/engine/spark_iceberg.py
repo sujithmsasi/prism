@@ -784,7 +784,7 @@ class SparkIcebergEngine(TableSchemas):
 
     def _iceberg_table(self, ident: str):
         """The Iceberg table behind a name. Its snapshots are read from here, because the same question asked as a
-        query on the table's metadata tables is a Spark job each time (D182)."""
+        query on the table's metadata tables is a Spark job each time (D184)."""
         util = self.spark.sparkContext._jvm.org.apache.iceberg.spark.Spark3Util
         return util.loadIcebergTable(self.spark._jsparkSession, ident)
 
@@ -797,7 +797,7 @@ class SparkIcebergEngine(TableSchemas):
         return self.frame_from_arrow(pa.Table.from_pylist(rows, schema=schema), struct_type(schema))
 
     def frame_from_arrow(self, table: pa.Table, schema=None):
-        """Rows of this process as a DataFrame. They go through Arrow, which the JVM reads itself (D182): rows given
+        """Rows of this process as a DataFrame. They go through Arrow, which the JVM reads itself (D184): rows given
         as Python objects need a Python program for each task, and on Windows Spark starts a new one every time.
         Spark would also cut a small batch into one piece, and one data file, for each processor core."""
         if self.spark.version.startswith("3."):  # Spark 3.5 (Glue 5.1) takes no Arrow table

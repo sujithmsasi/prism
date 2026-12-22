@@ -1233,7 +1233,7 @@ Revisit if: LUMEN needs the splitter in a function of its own (for example more 
 Why: the runtime reads an object input's current rows by the current-row flag and its value, and its batch and load time by their configured names. These names are runtime settings that another organisation can change, so the runtime cannot assume the defaults, and the model job config is the only file it reads for a model.
 Revisit if: models read another layer's tables with their own column standard, or the names move into a shared settings file that every job config points to.
 
-## D182. Small loads on Spark are quick: rows go in through Arrow, as one file, with few queries
+## D184. Small loads on Spark are quick: rows go in through Arrow, as one file, with few queries
 A load of 294 JSON records into four tables took 8 min 50 s on a Windows laptop with 12 cores. The data was not the reason; the small steps around it were.
 - **No Python programs for rows.** Rows given to Spark as Python objects are read by a Python program for each task. On Linux Spark keeps these programs ready. On Windows it starts a new one for every task and never uses it again, so 12 tasks meant 12 starts, seven times in the run (325 of 530 seconds). Rows now go in as an Arrow table, which Spark's Java side reads itself. Spark 3.5 (Glue 5.1) does not take Arrow tables, so rows go in the old way there.
 - **One task and one file for each 64 MB.** Spark cut each batch by the number of cores, so 294 rows became 12 files. A small batch is now one file; a large one keeps its tasks.
