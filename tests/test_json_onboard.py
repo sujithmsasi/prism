@@ -12,9 +12,11 @@ from fastapi.testclient import TestClient
 from data.synthetic.mdm_json import write_mdm
 from prism.api.app import create_app
 from prism.core import catalog, job_bundle, json_onboard, lifecycle, modelling, navigation, onboard, query, system_renames
+from prism.core import json_source
 from prism.core.ledger import Ledger
 from prism.core.repo_link import DomainRepo
 from prism.core.spec import ObjectSpec
+from prism.engine.local_iceberg import LocalIcebergEngine
 
 D = "finance_accounting"
 
@@ -46,9 +48,9 @@ def test_records_inside_one_big_object_are_found(tmp_path):
 
 def test_a_person_can_say_where_the_records_are(tmp_path):
     data = {"sites": [{"code": "S1"}], "orders": orders()}
-    assert profile(tmp_path, data)["places"] == ["$.sites", "$.orders"]
+    assert profile(tmp_path, data)["places"] == ["$", "$.sites", "$.orders"]
     chosen = profile(tmp_path, data, records_path="$.orders")
-    assert chosen["rows"] == 30 and chosen["places"] == ["$.sites", "$.orders"]  # the other place can still be picked
+    assert chosen["rows"] == 30 and chosen["places"] == ["$", "$.sites", "$.orders"]  # the other place can still be picked
 
 
 def test_the_winner_flag_kinds_and_tables_of_a_customer_export(tmp_path):
@@ -285,3 +287,96 @@ def test_a_group_in_one_item_and_a_list_in_another_stay_a_list(tmp_path):
         {"no": "2", "addr": []}]))
     found = json_onboard.profile(file)
     assert [t["path"] for t in found["child_tables"]][0] == "$.addr"
+
+
+# A choice for each list ---------------------------------------------------------------------------------------
+
+LISTS = [{"no": f"P{i}", "tags": ["a", "b"], "grid": [[1, 2], [3]], "mix": [{"a": 1}, 5], "none": [],
+          "lines": [{"item": "x", "taxes": [{"rate": 1}, {"rate": 2}]}, {"item": "y"}]} for i in range(6)]
+
+
+def _spec(found, **over):
+    return ObjectSpec.model_validate({**json_onboard.draft({**found, "sample": {"name": "a.json"}}, domain=D,
+                                                           system="buying", obj="po", owner="x"), **over})
+
+
+def _load(settings, spec, file):
+    engine = LocalIcebergEngine(settings)
+    run = json_source.run_json_file(settings, spec, engine, file)
+    assert run["status"] == "succeeded", run["message"]
+    rows = {t.object: engine.read_table(t, "datalake") for t in (spec, *spec.child_specs())}
+    engine.close()
+    return rows
+
+
+def test_a_list_of_objects_becomes_a_table_and_any_other_list_one_column(tmp_path):
+    p = profile(tmp_path, LISTS)
+    assert {x["path"]: (x["choice"], x["objects"], x["most_items"]) for x in p["lists"]} == {
+        "$.tags": ("text", False, 2), "$.grid": ("text", False, 2), "$.mix": ("text", False, 2),
+        "$.lines": ("table", True, 2), "$.lines[].taxes": ("table", True, 2)}
+    assert [t["path"] for t in p["child_tables"]] == ["$.lines", "$.lines[].taxes"]
+    assert "$.none" not in p["attributes"]  # so its first items are flagged
+
+
+def test_every_list_can_be_a_table(settings, tmp_path):
+    p = profile(tmp_path, LISTS, lists={"*": "table"})
+    rows = _load(settings, _spec(p), tmp_path / "a.json")
+    assert {k: len(v) for k, v in rows.items()} == {"po": 6, "po_tag": 12, "po_grid": 12, "po_mix": 12, "po_line": 12,
+                                                    "po_line_tax": 12}
+    first = [r for r in rows["po_grid"] if r["no"] == "P0"]
+    assert sorted((r["item_number"], r["value"]) for r in first) == [(1, "[1,2]"), (2, "[3]")]
+    assert sorted(r["value"] for r in rows["po_mix"] if r["no"] == "P0") == ["5", '{"a":1}']
+
+
+def test_a_list_can_stay_as_text_or_be_left_out(settings, tmp_path):
+    p = profile(tmp_path, LISTS, lists={"$.lines": "text", "$.tags": "leave_out"})
+    assert p["child_tables"] == [] and "$.tags" in p["attributes"]
+    (row, *_) = _load(settings, _spec(p), tmp_path / "a.json")["po"]
+    assert json.loads(row["lines"]) == LISTS[0]["lines"] and "tags" not in row
+    inner = profile(tmp_path, LISTS, lists={"$.lines[].taxes": "text"})
+    rows = _load(settings, _spec(inner, object="po2"), tmp_path / "a.json")["po2_line"]
+    assert {r["taxes"] for r in rows} == {'[{"rate":1},{"rate":2}]', None}
+
+
+def test_text_of_a_list_with_a_winner_keeps_all_of_it(settings, tmp_path):
+    path = write_mdm(tmp_path / "customers_1.jsonl", 30)
+    p = json_onboard.profile(path, lists={"*": "text"})
+    assert p["child_tables"] == []
+    rows = _load(settings, _spec(p), path)["po"]
+    address = next(json.loads(r["address"]) for r in rows if r["address"])
+    assert {"uri", "ov", "value"} <= set(address[0])
+
+
+def test_one_item_without_a_list_is_a_list_of_one(settings, tmp_path):
+    data = [{"no": f"P{i}", "phone": {"no": "1", "use": "home"} if i % 2 else [{"no": "1"}, {"no": "2"}],
+             "tag": "a" if i % 2 else ["a", "b"]} for i in range(6)]
+    p = profile(tmp_path, data)
+    assert [c["header"] for c in p["columns"]] == ["$.no", "$.tag"]
+    rows = _load(settings, _spec(p), tmp_path / "a.json")
+    assert len(rows["po_phone"]) == 9 and {r["use"] for r in rows["po_phone"]} == {"home", None}
+    assert {r["tag"] for r in rows["po"]} == {"a", '["a","b"]'}
+
+
+def test_a_file_that_is_one_record(settings, tmp_path):
+    data = {"no": "P1", "lines": [{"item": "x"}, {"item": "y"}]}
+    p = profile(tmp_path, data)
+    assert p["records_path"] == "$.lines" and p["places"] == ["$", "$.lines"]
+    p = profile(tmp_path, data, records_path="$")
+    rows = _load(settings, _spec(p), tmp_path / "a.json")
+    assert (len(rows["po"]), len(rows["po_line"])) == (1, 2)
+
+
+def test_choices_reach_the_draft_and_the_editor_finds_the_other_lists(client):
+    sample = _call(client, "POST", "/api/samples/upload?filename=pos_1.json", content=json.dumps(LISTS).encode())
+    choice = {"lists": {"$.lines": "text"}}
+    assert _call(client, "POST", f"/api/samples/{sample['id']}/json-profile", json=choice)["child_tables"] == []
+    draft = _call(client, "POST", "/api/onboard", json={"domain": D, "system": "customer_mdm", "object": "po",
+                                                         "sample_id": sample["id"], **choice})
+    assert draft["spec"]["child_tables"] == []
+    found = _call(client, "GET", f"/api/drafts/{draft['id']}/json-lists")
+    assert found["file"] == "pos_1.json"
+    assert [x["path"] for x in found["lists"]] == ["$.tags", "$.grid", "$.mix", "$.lines", "$.lines[].taxes"]
+    spec = {**draft["spec"], "child_tables": [x["table"] for x in found["lists"]]}
+    assert len(ObjectSpec.model_validate(spec).child_specs()) == 5
+    bad = client.post(f"/api/samples/{sample['id']}/json-profile", json={"lists": {"$.lines": "x"}})
+    assert bad.status_code == 422

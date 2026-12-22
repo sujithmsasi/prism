@@ -58,7 +58,7 @@ class Column(_Model):
     classification: str | None = Field(
         default=None, description="Sensitivity label from the organisation's scheme; decides what the AI sees (D154)"
     )
-    pick: Literal["winner", "first", "all", "count"] | None = Field(
+    pick: Literal["winner", "first", "all", "count", "json"] | None = Field(
         default=None, description="file_json: which value to take when the path holds a list (D178). Left out: the "
                                   "winner of a list of values, else the whole list as JSON text")
 

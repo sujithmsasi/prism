@@ -174,15 +174,16 @@ def candidate_key(headers: list[str], rows: list[list[str]], stats: dict[str, di
 
 
 def profile_sample(settings: Settings, sample_id: str, records_path: str | None = None,
-                   kind: str | None = None) -> dict[str, Any]:
-    """What a sample holds. `records_path` and `kind` say where a JSON file's records are and which kind to load."""
+                   kind: str | None = None, lists: dict[str, str] | None = None) -> dict[str, Any]:
+    """What a sample holds. For a JSON file `records_path` says where the records are, `kind` which kind to load, and
+    `lists` what becomes of each list: a table, one column with its text, or nothing."""
     sample = get_sample(settings, sample_id)
     path = Path(sample["path"])
     if is_json_sample(sample["name"]):
         from prism.core import json_onboard
 
         try:
-            found = json_onboard.profile(path, records_path=records_path or None, kind=kind or None)
+            found = json_onboard.profile(path, records_path=records_path or None, kind=kind or None, lists=lists)
         except ValueError as exc:
             raise SampleError(str(exc)) from exc
         return {"sample": {k: v for k, v in sample.items() if k != "path"}, **found}

@@ -43,7 +43,7 @@ def _winner(items: list[Any], values: Values) -> Any:
     return next((i[values.value_field] for i in items if str(i.get(values.winner_flag)).lower() == "true"), MISSING)
 
 
-def _is_value_list(value: Any, values: Values | None) -> bool:
+def is_value_list(value: Any, values: Values | None) -> bool:
     """Every item has the value field, and at least one says whether it is the winner. Without the flag it is a list
     of things that happen to have a field of that name, such as the source records of a customer."""
     return (values is not None and isinstance(value, list) and bool(value)
@@ -57,7 +57,7 @@ def _open(value: Any, values: Values | None, path: str) -> Any:
         return value
     if not value:
         return MISSING
-    if _is_value_list(value, values):
+    if is_value_list(value, values):
         return _winner(value, values)
     raise FlattenError(f"{path} goes through a list, which has no single value. Make that list a child table")
 
@@ -71,14 +71,16 @@ def read_value(record: Any, steps: tuple[str, ...], pick: str | None, values: Va
         value = value[step]
     if not isinstance(value, list):
         return "1" if pick == "count" else value
+    if pick == "json":
+        return value
     if pick == "count":
         return str(len(value))
     if pick == "all":
-        return [i[values.value_field] for i in value] if _is_value_list(value, values) else value
+        return [i[values.value_field] for i in value] if is_value_list(value, values) else value
     if pick == "first":
         value = value[0] if value else MISSING
         return value[values.value_field] if values and isinstance(value, dict) and values.value_field in value else value
-    if _is_value_list(value, values):  # winner, also when pick is left out
+    if is_value_list(value, values):  # winner, also when pick is left out
         return _winner(value, values)
     return value  # a plain list stays as JSON text
 

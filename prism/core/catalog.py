@@ -1337,9 +1337,9 @@ def delete_object(settings: Settings, domain: str, obj: str) -> dict[str, Any]:
 # Onboarding ---------------------------------------------------------------------------------------
 
 def profile_sample(settings: Settings, sample_id: str, records_path: str | None = None,
-                   kind: str | None = None) -> dict[str, Any]:
+                   kind: str | None = None, lists: dict[str, str] | None = None) -> dict[str, Any]:
     try:
-        return onboard.profile_sample(settings, sample_id, records_path, kind)
+        return onboard.profile_sample(settings, sample_id, records_path, kind, lists)
     except LookupError as exc:
         raise NotFound(str(exc)) from exc
 
@@ -1384,9 +1384,10 @@ def ai_status(settings: Settings) -> dict[str, Any]:
 
 
 def onboard_draft(settings: Settings, domain: str, system: str, obj: str, sample_id: str,
-                  use_ai: bool = False, records_path: str | None = None, kind: str | None = None) -> dict[str, Any]:
+                  use_ai: bool = False, records_path: str | None = None, kind: str | None = None,
+                  lists: dict[str, str] | None = None) -> dict[str, Any]:
     """Start a draft for a new object from a profiled sample: rule-based, or AI with a rule-based fallback. A JSON
-    sample is always drafted by rules; records_path and kind are the person's choices for it (D178)."""
+    sample is always drafted by rules; records_path, kind and lists are the person's choices for it (D178)."""
     dom = load_domain(settings, domain)
     systems = {s.name: s for s in dom.source_systems}
     if system not in systems:
@@ -1407,7 +1408,7 @@ def onboard_draft(settings: Settings, domain: str, system: str, obj: str, sample
     if existing:
         return existing
     _check_table_names(settings, domain, None, obj)
-    profile = profile_sample(settings, sample_id, records_path, kind)
+    profile = profile_sample(settings, sample_id, records_path, kind, lists)
     if is_json:
         return _json_draft(settings, profile, domain, system, obj, dom.owner, method.landing_location, sample_id)
     data = onboard.draft_from_profile(profile, domain=domain, system=system, obj=obj, owner=dom.owner,
@@ -1428,6 +1429,35 @@ def onboard_draft(settings: Settings, domain: str, system: str, obj: str, sample
         extra["drafter"] = result["drafter"]
         extra["ai"] = result
     return lifecycle.create_draft(settings, domain, obj, data, None, source="onboard", extra=extra)
+
+
+def json_lists(settings: Settings, draft_id: str, records_path: str | None = None, kind: str | None = None
+               ) -> dict[str, Any]:
+    """Every list in the object's data, each with the table it would give, for the spec editor (D178). Reads the
+    newest landed file, else the sample the draft was made from."""
+    from prism.core import json_onboard
+
+    try:
+        draft = lifecycle.get_draft(settings, draft_id)
+    except LookupError as exc:
+        raise NotFound(str(exc)) from exc
+    path = None
+    try:
+        landed = landed_files(settings, ObjectSpec.model_validate(draft["spec"]))
+        path = landed[-1] if landed else None
+    except ValidationError:
+        pass  # a draft with a mistake in it can still use its sample
+    try:
+        path = path or Path(onboard.get_sample(settings, draft.get("sample_id") or "")["path"])
+        found = json_onboard.profile(path, records_path=records_path, kind=kind,
+                                     lists={json_onboard.ANY_LIST: json_onboard.TABLE})
+    except LookupError as exc:
+        raise lifecycle.LifecycleError("There is no landed file and no sample to read. Load a file first") from exc
+    except json_onboard.JsonSampleError as exc:
+        raise lifecycle.LifecycleError(str(exc)) from exc
+    tables = {t["path"]: t for t in json_onboard.child_table_specs(found)}
+    return {"file": path.name, "lists": [{**one, "table": tables[one["path"]]} for one in found["lists"]
+                                         if one["path"] in tables]}
 
 
 def _json_draft(settings: Settings, profile: dict[str, Any], domain: str, system: str, obj: str, owner: str,

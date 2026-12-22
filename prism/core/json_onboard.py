@@ -10,12 +10,13 @@ from __future__ import annotations
 import io
 import re
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, BinaryIO
 
 from prism.connectors.file_json import JsonFileError, RecordReader, no_garbage_checks, open_members
-from prism.connectors.file_json.flatten import FlattenError, Values, as_text, attribute_paths, item_paths, read_value
+from prism.connectors.file_json.flatten import (FlattenError, Values, as_text, attribute_paths, is_value_list, item_paths,
+                                                  read_value)
 from prism.core.json_path import (IN_ITEM, ITEM_NUMBER, OUTER, OUTER_NUMBER, format_path, outer_path, parse_path,
                                   to_text)
 
@@ -158,7 +159,7 @@ def _id_rank(name: str) -> int:
 
 
 def _column(path: str, texts: list[str], taken: set[str], name: str | None = None,
-            table: str | None = None) -> dict[str, Any]:
+            table: str | None = None, pick: str | None = None) -> dict[str, Any]:
     from prism.core.onboard import snake_case
 
     steps = parse_path(outer_path(path) or path) if path not in (ITEM_NUMBER, OUTER_NUMBER) else ()
@@ -177,17 +178,59 @@ def _column(path: str, texts: list[str], taken: set[str], name: str | None = Non
     return {"header": path, "name": name, "type": kind, "nulls": len(texts) - len(present),
             "null_rate": round((len(texts) - len(present)) / max(1, len(texts)), 4), "distinct": len(set(present)),
             "examples": [e[:80] for e in dict.fromkeys(present)][:3], "pattern": None,
-            "max_length": max((len(t) for t in present), default=0)}
+            "max_length": max((len(t) for t in present), default=0), **({"pick": pick} if pick else {})}
 
 
 class _Attribute:
     def __init__(self) -> None:
         self.texts: dict[int, str] = {}  # row number -> text of the one value
-        self.items: list[tuple[int, int, Any]] = []  # row, position, item: a list of objects
+        self.items: list[tuple[int, int, Any]] = []  # row, position, item: a list that can become a table
         self.most = 0
+        self.lists: dict[int, Any] = {}  # row number -> the list as the file has it
+        self.single: list[str] = []  # paths inside it in records that have one item and no list
+        self.pick: str | None = None  # how the one column reads it, when that is not the plain way
 
     def is_table(self) -> bool:
         return bool(self.items)
+
+    def of_objects(self) -> bool:
+        """Every item has named fields. Anything else (plain values, lists, a mix) has one value for each item."""
+        return all(isinstance(item, dict) for _, _, item in self.items)
+
+
+# A person's choice for a list
+TABLE, TEXT, LEAVE_OUT = "table", "text", "leave_out"
+CHOICES = (TABLE, TEXT, LEAVE_OUT)
+ANY_LIST = "*"  # the choice for every list that has none of its own
+
+
+@dataclass
+class _Lists:
+    """What becomes of each list: a table of its own, one column with its JSON text, or nothing."""
+
+    choices: dict[str, str]
+    found: list[dict[str, Any]] = field(default_factory=list)
+
+    def settle(self, attributes: dict[str, _Attribute], values: Values | None, inside: str = "") -> None:
+        """`inside` is the path of the list whose items these attributes are in."""
+        for path, a in list(attributes.items()):
+            if not a.items:
+                continue
+            full = f"{inside}{IN_ITEM}{path[1:]}" if inside else path
+            suggested = TABLE if a.of_objects() else TEXT
+            choice = self.choices.get(full) or self.choices.get(ANY_LIST) or suggested
+            self.found.append({"path": full, "choice": choice, "suggested": suggested, "objects": a.of_objects(),
+                               "items": len(a.items), "records": len(a.lists), "most_items": a.most})
+            if choice == TABLE:
+                a.texts = {}
+                continue
+            a.items = []
+            if choice == LEAVE_OUT:
+                del attributes[path]
+                continue
+            a.texts = {n: to_text(value) for n, value in a.lists.items()}
+            if any(is_value_list(v, values) for v in a.lists.values()):
+                a.pick = "json"  # else the column would hold only the winner
 
 
 def _attributes(records: list[Any], values: Values | None) -> dict[str, _Attribute]:
@@ -199,14 +242,44 @@ def _attributes(records: list[Any], values: Values | None) -> dict[str, _Attribu
             if isinstance(value, list) and value and all(isinstance(i, dict) for i in value):
                 winner = read_value(record, steps, None, values, path)
                 if winner is value or isinstance(winner, dict):  # a list of things, not one value with a winner
-                    a.items += [(n, i, item) for i, item in enumerate(value, start=1)]
-                    a.most = max(a.most, len(value))
+                    a.lists[n] = value
                     continue
                 value = winner
+            elif isinstance(value, list) and value:
+                a.lists[n] = value
+                continue
             if value == []:
                 continue  # says only that the list is empty
             a.texts[n] = to_text(value)
+    _add_single_items(records, out, values)
+    for a in out.values():
+        for n in sorted(a.lists):
+            items = a.lists[n] if isinstance(a.lists[n], list) else [a.lists[n]]
+            a.items += [(n, i, item) for i, item in enumerate(items, start=1)]
+            a.most = max(a.most, len(items))
     return out
+
+
+def _add_single_items(records: list[Any], found: dict[str, _Attribute], values: Values | None) -> None:
+    """Some systems send a list with one item as the item itself. Where other records have a list, that is a list of
+    one, so it does not give columns of its own."""
+    for path in sorted((p for p, a in found.items() if a.lists), key=lambda p: len(parse_path(p))):
+        a, steps = found.get(path), parse_path(path)
+        inside = [p for p in found if p != path and parse_path(p)[: len(steps)] == steps]
+        if a is None or not (inside or any(a.texts.values())):
+            continue
+        for n, record in enumerate(records):
+            if n in a.lists:
+                continue
+            try:
+                value = read_value(record, steps, None, values, path)
+            except FlattenError:
+                continue
+            if to_text(value) not in ("", "[]", "{}"):
+                a.lists[n] = value
+        a.single = inside
+        for p in inside:
+            del found[p]
 
 
 def _open_groups(items: list[Any], found: dict[str, _Attribute], values: Values | None) -> dict[str, _Attribute]:
@@ -214,7 +287,7 @@ def _open_groups(items: list[Any], found: dict[str, _Attribute], values: Values 
     the item. A list with several winners stays a list."""
     out: dict[str, _Attribute] = {}
     for path, a in found.items():
-        winners = Counter(i for i, _, item in a.items if values and as_text(item.get(values.winner_flag), "") == "true")
+        winners = Counter(i for i, _, item in a.items if values and a.of_objects() and as_text(item.get(values.winner_flag), "") == "true")
         if not winners or max(winners.values()) > 1:
             out[path] = a
             continue
@@ -244,7 +317,7 @@ class _Around:
 
 
 def _child_tables(path: str, attribute: _Attribute, values: Values | None, name: str, names: set[str],
-                  taken: set[str], around: _Around | None = None) -> list[dict[str, Any]]:
+                  taken: set[str], lists: _Lists, around: _Around | None = None) -> list[dict[str, Any]]:
     """The table of a list, followed by the tables of the lists inside its items."""
     from prism.core.onboard import snake_case
 
@@ -252,7 +325,13 @@ def _child_tables(path: str, attribute: _Attribute, values: Values | None, name:
         name += "_2"
     names.add(name)
     items = [item for _, _, item in attribute.items]
-    found = _open_groups(items, _attributes(items, values), values)
+    found: dict[str, _Attribute] = {}
+    if attribute.of_objects():
+        found = _open_groups(items, _attributes(items, values), values)
+        lists.settle(found, values, path)
+    else:
+        found["$"] = _Attribute()
+        found["$"].texts = {i: to_text(item) for i, item in enumerate(items)}
     used = set(taken)
     link = _link(around, values, used) if around else []
     columns, nested = [], []
@@ -263,17 +342,18 @@ def _child_tables(path: str, attribute: _Attribute, values: Values | None, name:
         if not a.texts:
             continue
         flag = values.winner_flag if values else None
-        named = "is_winner" if flag and item_path == format_path((flag,)) else None
-        c = _column(item_path, [a.texts.get(i, "") for i in range(len(items))], used, named, name)
+        named = "is_winner" if flag and item_path == format_path((flag,)) else "value" if item_path == "$" else None
+        c = _column(item_path, [a.texts.get(i, "") for i in range(len(items))], used, named, name, a.pick)
         if len(items) > 20 and _one_type(c):
             used.discard(c["name"])
             continue
         columns.append({**c, "values": a.texts})
     records = [row for row, _, _ in attribute.items]
+    plain = {"$", *(p for p, a in found.items() if a.lists)}  # the text of a list names no item
     key = None
     for c in sorted(columns, key=lambda c: _id_rank(c["name"])):
         texts = c["values"]
-        if _id_rank(c["name"]) < 2 and c["nulls"] == 0 and len(
+        if _id_rank(c["name"]) < 2 and c["header"] not in plain and c["nulls"] == 0 and len(
                 {(r, texts[i]) for i, r in enumerate(records)}) == len(items):
             key = c["name"]
             break
@@ -292,10 +372,10 @@ def _child_tables(path: str, attribute: _Attribute, values: Values | None, name:
     for item_path, a in nested:
         inner = _Attribute()  # the same items, with the record they are in instead of the item
         inner.items = [(records[n], i, item) for n, i, item in a.items]
-        inner.most = a.most
+        inner.most, inner.lists = a.most, a.lists
         out += _child_tables(f"{path}{IN_ITEM}{item_path[1:]}", inner, values,
                              f"{name}_{_singular(snake_case(parse_path(item_path)[-1]))}", names, taken,
-                             _Around(table, items, [n for n, _, _ in a.items]))
+                             lists, _Around(table, items, [n for n, _, _ in a.items]))
     return out
 
 
@@ -325,9 +405,9 @@ def _kind(records: list[dict[str, Any]], values: Values | None) -> dict[str, Any
 
 @no_garbage_checks()
 def profile(path: str | Path, *, records_path: str | None = None, kind: str | None = None,
-            limit: int = ROWS) -> dict[str, Any]:
-    """Records, attributes and lists of a sample. `records_path` and `kind` are a person's choices; left out, the
-    first list of objects and the most common kind of record are used."""
+            lists: dict[str, str] | None = None, limit: int = ROWS) -> dict[str, Any]:
+    """Records, attributes and lists of a sample. `records_path`, `kind` and `lists` are a person's choices; left out,
+    the first list of objects, the most common kind of record, and a table for each list of objects are used."""
     from prism.core.onboard import snake_case
 
     path = Path(path)
@@ -343,6 +423,8 @@ def profile(path: str | Path, *, records_path: str | None = None, kind: str | No
             places = []
         if records_path in (None, "") and places:  # one big object: its first list of objects holds the records
             records_path = places[0]
+        if places:
+            places = ["$", *places]  # or the object is one record, with lists of its own
         if records_path and records_path != "$":
             records, layout, cut = _records(path, records_path, limit)
     except JsonFileError as exc:
@@ -362,15 +444,19 @@ def profile(path: str | Path, *, records_path: str | None = None, kind: str | No
     taken: set[str] = set()
     columns, tables = [], []
     found = _attributes(records, values)
+    seen = {p for path, a in found.items() if a.texts or a.lists for p in (path, *a.single)}  # a list that is always empty is not known yet
+    all_lists = {path: [item for _, _, item in a.items] for path, a in found.items() if a.items}
+    settled = _Lists(lists or {})
+    settled.settle(found, values)
     for attribute_path, a in found.items():
         if a.texts and not a.is_table():
-            columns.append(_column(attribute_path, [a.texts.get(i, "") for i in range(len(records))], taken))
-    key = _key(columns, len(records))
+            columns.append(_column(attribute_path, [a.texts.get(i, "") for i in range(len(records))], taken, pick=a.pick))
+    key = _key([c for c in columns if not found[c["header"]].lists] or columns, len(records))
     names: set[str] = set()
     for attribute_path, a in found.items():
         if a.is_table():
             tables += _child_tables(attribute_path, a, values, _singular(snake_case(parse_path(attribute_path)[-1])),
-                                    names, {key, "parent_key_hash"})
+                                    names, {key, "parent_key_hash"}, settled)
     by_name = {c["name"]: c for c in columns}
     updated = next((c["name"] for c in columns if c["type"] == "timestamp" and UPDATED.search(c["name"])
                     and len(parse_path(c["header"])) == 1), None)
@@ -383,9 +469,9 @@ def profile(path: str | Path, *, records_path: str | None = None, kind: str | No
         "kinds": kinds, "keep": keep, "deleted_when": gone, "updated_column": updated,
         "columns": columns[:MAX_COLUMNS], "more_columns": max(0, len(columns) - MAX_COLUMNS),
         "max_columns": MAX_COLUMNS, "candidate_key": [by_name[key]["header"]], "child_tables": tables,
-        "attributes": sorted({*found, *(p for path, a in found.items() if a.is_table()
-                                        for p in item_paths(path, [item for _, _, item in a.items], values,
-                                                            {t["path"] for t in tables}))}),
+        "lists": settled.found,
+        "attributes": sorted({*seen, *(p for path, items in all_lists.items()
+                                       for p in item_paths(path, items, values, {t["path"] for t in tables}))}),
     }
 
 
@@ -431,19 +517,24 @@ def draft(profiled: dict[str, Any], *, domain: str, system: str, obj: str, owner
         "owner": owner, "source": source, "freshness_tier": "end_of_day", "load_mode": "incremental_file",
         "columns": [_spec_column(c, key) for c in profiled["columns"]],
         "key": key, "key_description": "Suggested from the sample: filled and different on every record.",
-        "child_tables": [{"name": t["name"], "path": t["path"], "key": t["key"],
-                          "description": f"One row for each item of {t['path']}",
-                          "columns": [_spec_column(c, t["key"]) for c in t["columns"]]}
-                         for t in profiled["child_tables"] if t["columns"]],
+        "child_tables": child_table_specs(profiled),
         "base": {"enabled": False, "history": "scd1", "dedupe": "exact_duplicates", "description": None},
         "schema_change": "stop_and_flag",
         "tests": {"generated": ["key_unique", "key_not_null", "required_not_null", "types_parse"], "business": []},
     }
 
 
+def child_table_specs(profiled: dict[str, Any]) -> list[dict[str, Any]]:
+    return [{"name": t["name"], "path": t["path"], "key": t["key"],
+             "description": f"One row for each item of {t['path']}",
+             "columns": [_spec_column(c, t["key"]) for c in t["columns"]]}
+            for t in profiled["child_tables"] if t["columns"]]
+
+
 def _spec_column(c: dict[str, Any], key: list[str]) -> dict[str, Any]:
     return {"name": c["name"], "source": c["header"], "type": c["type"], "required": c["name"] in key,
-            "pattern": None, "time_zone_from": None, "description": None}
+            "pattern": None, "time_zone_from": None, "description": None,
+            **({"pick": c["pick"]} if c.get("pick") else {})}
 
 
 def example_rows(columns: list[dict[str, Any]]) -> list[dict[str, str]]:

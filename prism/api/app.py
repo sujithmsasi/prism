@@ -67,6 +67,15 @@ class RenameRequest(BaseModel):
     new_name: str
 
 
+ListChoices = dict[str, Literal["table", "text", "leave_out"]]
+
+
+class JsonProfileRequest(BaseModel):
+    records_path: str | None = None
+    kind: str | None = None
+    lists: ListChoices | None = None
+
+
 class OnboardRequest(BaseModel):
     domain: str
     system: str
@@ -75,6 +84,7 @@ class OnboardRequest(BaseModel):
     use_ai: bool = False
     records_path: str | None = None  # a JSON sample: where its records are, and which kind to load (D178)
     kind: str | None = None
+    lists: ListChoices | None = None  # and what becomes of each list, by its path; * is any other list
 
 
 class SpecPreviewRequest(BaseModel):
@@ -1229,6 +1239,20 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
         except onboard.SampleError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
+    @app.post("/api/samples/{sample_id}/json-profile")
+    def json_profile(sample_id: str, req: JsonProfileRequest) -> dict[str, Any]:
+        """Read a JSON sample again with a person's choices (D178)."""
+        try:
+            return catalog.profile_sample(settings, sample_id, req.records_path, req.kind, req.lists)
+        except catalog.NotFound as exc:
+            raise _not_found(exc) from exc
+        except onboard.SampleError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.get("/api/drafts/{draft_id}/json-lists")
+    def json_lists(draft_id: str, records_path: str | None = None, kind: str | None = None) -> dict[str, Any]:
+        return lifecycle_call(catalog.json_lists, draft_id, records_path, kind)
+
     @app.get("/api/onboard/suggest")
     def onboard_suggest(domain: str, system: str, sample_id: str) -> dict[str, Any]:
         return lifecycle_call(catalog.onboard_suggestions, domain, sample_id, system)
@@ -1237,7 +1261,7 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
     def onboard_start(req: OnboardRequest) -> dict[str, Any]:
         try:
             draft = lifecycle_call(catalog.onboard_draft, req.domain, req.system, req.object, req.sample_id,
-                                   use_ai=req.use_ai, records_path=req.records_path, kind=req.kind)
+                                   use_ai=req.use_ai, records_path=req.records_path, kind=req.kind, lists=req.lists)
         except onboard.SampleError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         return lifecycle_call(catalog.get_draft, draft["id"])

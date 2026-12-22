@@ -161,6 +161,8 @@ class _Attributes:
 
     def look(self, record: dict[str, Any]) -> None:
         for path, value in attribute_paths(record, self.values):
+            if value == []:
+                continue  # nothing to load yet, so nothing to report
             self.found.add(path)
             if path in self.lists and isinstance(value, list):
                 self.found.update(item_paths(path, value, self.values, self.lists))
