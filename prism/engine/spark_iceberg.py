@@ -1574,8 +1574,9 @@ def read_spark_table(settings: Settings, spec: ObjectSpec, layer: str, limit: in
     return read_spark_layer(settings, layer, spec.table_name, limit)
 
 
-def read_spark_layer(settings: Settings, layer: str, name: str, limit: int | None = None
-                     ) -> tuple[list[str], list[dict[str, Any]], int] | None:
+def _spark_static_table(settings: Settings, layer: str, name: str):
+    """A table the Spark engine wrote, opened from its metadata file without a Spark session. None when there is
+    none yet."""
     from pyiceberg.table import StaticTable
 
     meta = spark_warehouse(settings) / layer / name / "metadata"
@@ -1583,7 +1584,21 @@ def read_spark_layer(settings: Settings, layer: str, name: str, limit: int | Non
     if not hint.exists():
         return None
     path = meta / f"v{hint.read_text(encoding='utf-8').strip()}.metadata.json"
-    tbl = StaticTable.from_metadata(str(path), properties=file_io_properties())
+    return StaticTable.from_metadata(str(path), properties=file_io_properties())
+
+
+def count_spark_layer(settings: Settings, layer: str, name: str) -> int:
+    """Rows of a table the Spark engine wrote, taken from its metadata where no file has deleted rows; 0 when Spark
+    has not written it yet."""
+    tbl = _spark_static_table(settings, layer, name)
+    return tbl.scan().count() if tbl is not None else 0
+
+
+def read_spark_layer(settings: Settings, layer: str, name: str, limit: int | None = None
+                     ) -> tuple[list[str], list[dict[str, Any]], int] | None:
+    tbl = _spark_static_table(settings, layer, name)
+    if tbl is None:
+        return None
     data = tbl.scan().to_arrow()
     if ROW_NUMBER in data.column_names:
         data = data.drop_columns([ROW_NUMBER])

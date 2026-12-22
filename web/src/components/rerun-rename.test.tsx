@@ -95,7 +95,7 @@ describe("DataTab", () => {
     vi.spyOn(api, "data").mockResolvedValue({ layer: "datalake", table: "datalake.t", total: 0, columns: [], rows: [] } as never);
     const counts = vi.spyOn(api, "rowCounts").mockImplementation(async (_d, _o, layer, engine) => {
       if (layer === "staging") throw new Error("500 no answer");
-      return { layer, engine: engine ?? "local", rows: engine === "spark" ? { o: 1300, o_phone: 430 } : { o: 0, o_phone: 0 } };
+      return { rows: engine === "spark" ? { o: 1300, o_phone: 430 } : { o: 0, o_phone: 0 } };
     });
     const child = { name: "phone", object: "o_phone", path: "$.phones", description: "", key: ["uri"], column_count: 3, table_name: "t_o_phone", datalake_rows: 0 };
     wrap(<DataTab domain="d" object="o" childTables={[child]} />);

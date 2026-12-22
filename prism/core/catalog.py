@@ -782,6 +782,32 @@ def preview(settings: Settings, spec: ObjectSpec, layer: str, limit: int = PREVI
     }
 
 
+def row_counts(settings: Settings, spec: ObjectSpec, layer: str, engine: str | None = None) -> dict[str, int]:
+    """Rows of the object's own table and of each child table, in one layer, as the chosen engine wrote them: the
+    totals preview() shows, for the table list on the Data tab."""
+    if layer not in LAYERS:
+        raise NotFound(f"layer {layer!r} not found; use one of {list(LAYERS)}")
+    tables = (spec, *spec.child_specs())
+    if resolve_engine(settings, engine) != "spark":
+        from prism.engine.local_iceberg import LocalTableCounts
+
+        counts = LocalTableCounts(settings)
+        try:
+            return {t.object: counts.count(t, layer) for t in tables}
+        finally:
+            counts.close()
+    from prism.engine.spark_iceberg import count_spark_layer
+
+    out = {}
+    for t in tables:
+        try:
+            out[t.object] = count_spark_layer(settings, layer, t.table_name)
+        except Exception as exc:  # noqa: BLE001 - files of the table deleted by hand: it shows empty (D72)
+            _log.warning("Spark table %s.%s cannot be counted: %s", layer, t.table_name, exc)
+            out[t.object] = 0
+    return out
+
+
 def run_control_for(settings: Settings, spec: ObjectSpec) -> list[dict[str, Any]]:
     """The object's runs from the run control, newest first, each with its layer counts and controls (D64)."""
     from prism.core.run_control import RunControl, object_key
