@@ -384,9 +384,8 @@ The Lambda timeout is 1,800 seconds for this adapter (other Lambda jobs keep 900
    with these fields. The sign-in flows and paging styles are listed in the source type's option schema, so PRISM offers
    only what the pinned release can run.
 
-**Release.** Proposed for 0.7.0, after Pub/Sub API (D155's order). It depends only on the split (0.2.1), so it can come
-earlier, for example beside `salesforce_rest` in 0.5.0. LUMEN's owner decides. PRISM's Publish names the release until
-the manifest exists.
+**Release.** Planned for 0.8.0, after JSON files in 0.7.0. JSON files bring the loader for child tables, and lists in a
+REST API answer use the same one (D179). PRISM's Publish names the release until the manifest exists.
 
 ## Steps
 

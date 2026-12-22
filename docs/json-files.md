@@ -250,7 +250,7 @@ The part sizes come from `json_files` in `config.yaml`. The time limit and the n
 cut to 256 MB a part and 100 parts at the same time. Only Control-M starts the job. A new file or the "Start one job"
 step of the GitHub workflow cannot start it, because nothing would run it again after "more".
 
-The publish page shows these files today. It refuses to publish them until the job is on LUMEN 0.8.0 or later.
+The publish page shows these files today. It refuses to publish them until the job is on LUMEN 0.7.0 or later.
 
 ### What it may cost
 
@@ -332,8 +332,7 @@ table of undeclared attributes is not built, because new attributes are flagged 
 | `runner:json_split` | The Lambda above. `prism/connectors/file_json` uses only the standard library, so it can be copied as it is |
 | `json` section of `prism-job/v1` | Reads the settings above. The Lambda's `run` step answers "more", and `lumen-launch` turns that into exit code 42 |
 
-Proposed for LUMEN 0.8.0, or earlier beside the split load. Until the pinned release has it, PRISM refuses to publish a
-JSON object and says why.
+Planned for LUMEN 0.7.0. Until the pinned release has it, PRISM refuses to publish a JSON object and says why.
 
 ## Assumptions and open questions
 
