@@ -399,6 +399,14 @@ def _version_meta(settings: Settings, spec: ObjectSpec) -> dict[str, Any]:
     return {"by": None, "at": None}  # the repo baseline: version 1 as committed
 
 
+def column_settings(settings: Settings) -> dict[str, Any]:
+    """The landing and history column names from config.yaml, in every job config LUMEN reads: an object job writes
+    them, and a run group or a model reads an object's table by them (current rows, batch and load time)."""
+    open_end = settings.scd2_open_end.isoformat() if settings.scd2_open_end else None
+    return {"landing_columns": dict(settings.landing_columns),
+            "scd2": {"columns": dict(settings.scd2_columns), "flags": dict(settings.scd2_flags), "open_end": open_end}}
+
+
 def job_config(settings: Settings, spec: ObjectSpec, repo: DomainRepo, *, spec_path: str, infra_path: str,
                digest: str, adapter: str, reason: str, lumen_version: str | None = None,
                refs: dict[str, str] | None = None, start: str = "orchestrator") -> dict[str, Any]:
@@ -406,7 +414,6 @@ def job_config(settings: Settings, spec: ObjectSpec, repo: DomainRepo, *, spec_p
     stack = resource_name(spec.domain, system, spec.object)
     name = resource_name(spec.domain, system, spec.object,
                          LAMBDA_NAME_LIMIT if adapter in ("lambda_pyiceberg", *SPLIT_LIKE) else None)
-    open_end = settings.scd2_open_end.isoformat() if settings.scd2_open_end else None
     deploy = {"iac": repo.iac, "template": infra_path, "stack": stack, "resource_name": name}
     extra: dict[str, Any] = {}
     if adapter in SPLIT_LIKE:
@@ -437,10 +444,7 @@ def job_config(settings: Settings, spec: ObjectSpec, repo: DomainRepo, *, spec_p
         "lumen": {"version": lumen_version or repo.lumen_version, "adapter": adapter,
                   "entry_point": ADAPTERS[adapter]["entry_point"]},
         "routing": {"adapter": adapter, "reason": reason},
-        "settings": {
-            "landing_columns": dict(settings.landing_columns),
-            "scd2": {"columns": dict(settings.scd2_columns), "flags": dict(settings.scd2_flags), "open_end": open_end},
-        },
+        "settings": column_settings(settings),
         "resources": {k: dict(v) if isinstance(v, dict) else v for k, v in resources.items()},
         **extra,
         "deploy": deploy,
@@ -1277,7 +1281,6 @@ def group_job_config(settings: Settings, group: Any, members: list[ObjectSpec], 
     from prism.core.run_group_spec import run_order
 
     stack = resource_name(group.domain, "rungroup", group.name)
-    open_end = settings.scd2_open_end.isoformat() if settings.scd2_open_end else None
     by_name = {m.object: m for m in members}
     after = {m.object: m.after for m in group.members}
     refs = connection_refs(settings, group.domain) if any(m.source.connector == "jdbc" for m in members) else {}
@@ -1314,10 +1317,7 @@ def group_job_config(settings: Settings, group: Any, members: list[ObjectSpec], 
                       "job_fails_on": group.job_fails_on, "member_timeout_minutes": group.member_timeout_minutes,
                       "budget": group.budget.model_dump()},
         "members": items,
-        "settings": {
-            "landing_columns": dict(settings.landing_columns),
-            "scd2": {"columns": dict(settings.scd2_columns), "flags": dict(settings.scd2_flags), "open_end": open_end},
-        },
+        "settings": column_settings(settings),
         "resources": glue_resources(group_resources(group), repo),
         "deploy": {"iac": repo.iac, "template": infra_path, "stack": stack, "resource_name": stack},
         "schedule": {"orchestrator": "external", "trigger": group.trigger},
@@ -1525,7 +1525,7 @@ def model_phases(spec: Any, adapter: str) -> list[dict[str, Any]] | None:
             {"name": "spark", "adapter": adapter, "steps": spark}]
 
 
-def model_job_config(spec: Any, repo: DomainRepo, *, spec_path: str, infra_path: str | None, digest: str,
+def model_job_config(settings: Settings, spec: Any, repo: DomainRepo, *, spec_path: str, infra_path: str | None, digest: str,
                      adapter: str, reason: str, inputs: list[dict[str, Any]], published: dict[str, Any],
                      compiled: dict[str, Any], lumen_version: str | None = None) -> dict[str, Any]:
     stack = resource_name(spec.domain, "model", spec.model)
@@ -1559,7 +1559,8 @@ def model_job_config(spec: Any, repo: DomainRepo, *, spec_path: str, infra_path:
         "load": spec.load.model_dump(mode="json") if spec.load is not None else {"pattern": "rebuild"},
         "params": [p.model_dump(mode="json", exclude_none=True) for p in spec.params],
         "requires": model_requires(spec, adapter),
-        "settings": {"audit_columns": dict(MODEL_AUDIT_COLUMNS)},
+        # The same column names as an object job config, so LUMEN reads an object input's current rows (D181).
+        "settings": {"audit_columns": dict(MODEL_AUDIT_COLUMNS), **column_settings(settings)},
         "resources": glue_resources(MODEL_RESOURCES[adapter], repo),
         "deploy": deploy,
         "schedule": {"orchestrator": "external"},
@@ -1657,9 +1658,10 @@ def render_model(settings: Settings, spec: Any, spec_text: str, repo: DomainRepo
     spec_path = repo.model_path("spec", spec.model)
     job_path = repo.model_path("job", spec.model)
     infra_path = repo.model_path("infra", spec.model) if chosen == "glue_spark" else None
-    job = model_job_config(spec, repo, spec_path=spec_path, infra_path=infra_path, digest=digest, adapter=chosen,
-                           reason=reason, inputs=inputs, published=published or {"by": None, "at": None},
-                           compiled=compiled, lumen_version=lumen_version)
+    job = model_job_config(settings, spec, repo, spec_path=spec_path, infra_path=infra_path, digest=digest,
+                           adapter=chosen, reason=reason, inputs=inputs,
+                           published=published or {"by": None, "at": None}, compiled=compiled,
+                           lumen_version=lumen_version)
     bundle = ModelBundle(domain=spec.domain, model=spec.model, layer=spec.layer, version=spec.spec_version,
                          digest=digest, adapter=chosen, reason=reason, lumen_version=job["lumen"]["version"], job=job,
                          lumen_source="job" if lumen_version else "domain")
