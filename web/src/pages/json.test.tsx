@@ -147,7 +147,7 @@ describe("Run of a JSON file", () => {
   it("shows how the file was split and what changed in each table", () => {
     const run = {
       batch_id: "b", file: "customers_2.jsonl", status: "succeeded", message: "ok", checks: [], rows: {},
-      json: { layout: "lines", records: 302, changed: 15, unchanged: 281, left_out: 6, parts: 1, megabytes: 1.6, split_seconds: 0.1,
+      json: { layout: "lines", records: 302, changed: 15, unchanged: 281, left_out: 6, left_out_why: "The spec loads only records where $.type is Person. Left out: 6 with Company.", parts: 1, megabytes: 1.6, split_seconds: 0.1,
         tables: [{ ref: "customer", table: "t", new: 2, changed: 9, unchanged: 4, closed: 1 }, { ref: "customer_phone", table: "p", new: 7, changed: 0, unchanged: 20, closed: 3 }] },
     } as unknown as Run;
     render(<RunResults results={[run]} />);
@@ -155,6 +155,7 @@ describe("Run of a JSON file", () => {
     const rows = within(screen.getByLabelText("Changes by table")).getAllByRole("row");
     expect(rows[2].textContent).toBe("customer_phone70203");
     expect(screen.getByText(/in under a second\./)).toBeTruthy();
+    expect(screen.getByText(/6 were left out\. The spec loads only records where \$\.type is Person\. Left out: 6 with Company\./)).toBeTruthy();
   });
 
   it("names only the first few of many new attributes", () => {

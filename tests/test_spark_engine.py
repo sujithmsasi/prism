@@ -11,6 +11,7 @@ import csv
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 
+import pyarrow as pa
 import pytest
 
 from data.synthetic import dms_cdc, qlik_cdc
@@ -328,3 +329,34 @@ def test_json_object_and_child_tables_match_the_local_engine(settings, spark_ok,
         assert a["status"] == b["status"] == "succeeded", b["message"]
         assert a["json"]["tables"] == b["json"]["tables"]
     assert tables["local"] == tables["spark"]
+
+
+def test_a_small_load_starts_no_python_programs_and_writes_one_file_a_table(settings, spark_ok, monkeypatch):
+    """Rows handed over as Python objects need a Python program for each task (on Windows a new one every time, never
+    reused), and one small file for each processor core. They now go through Arrow, which needs neither."""
+    from pyspark.core.rdd import RDD
+
+    def refuse(*_):
+        raise AssertionError("this step starts Python workers")
+
+    monkeypatch.setattr(RDD, "_to_java_object_rdd", refuse)
+    spec = catalog.load_object(settings, D, "customer")
+    for loads, sample in enumerate(("mdm_day1", "mdm_day2"), start=1):  # the second also closes rows
+        (run,) = catalog.run_object(settings, spec, sample=sample, engine="spark")
+        assert run["status"] == "succeeded", run["message"]
+        with catalog.engine_session(settings, "spark") as eng:
+            for table in (spec, *spec.child_specs()):
+                assert eng.spark.table(f"{eng.ident(table, 'staging')}.files").count() == loads, table.object
+
+
+def test_a_large_frame_keeps_its_partitions(settings, spark_ok, monkeypatch):
+    from prism.engine import spark_iceberg
+
+    monkeypatch.setattr(spark_iceberg, "PARTITION_BYTES", 1000)
+    with catalog.engine_session(settings, "spark") as eng:
+        table = pa.table({"k": [f"{i:06d}" for i in range(4000)]})
+        assert eng.frame_from_arrow(table).rdd.getNumPartitions() == min(4000, eng.spark.sparkContext.defaultParallelism)
+        assert sorted(r["k"] for r in eng.frame_from_arrow(table).collect()) == table["k"].to_pylist()
+        monkeypatch.setattr(spark_iceberg, "PARTITION_BYTES", 10**9)
+        assert eng.frame_from_arrow(table).rdd.getNumPartitions() == 1
+        assert eng.frame_from_arrow(table.slice(0, 0)).count() == 0

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { api } from "../api";
-import { LiveRunLog, SavedRunLog } from "./RunLog";
+import { LiveRunLog, LogLines, SavedRunLog } from "./RunLog";
 
 afterEach(() => {
   cleanup();
@@ -39,5 +39,36 @@ describe("SavedRunLog", () => {
     });
     render(<SavedRunLog domain="d" object="o" batchId="b1" onClose={() => {}} />);
     expect(await screen.findByText(/Truncated/)).toBeTruthy();
+  });
+});
+
+describe("Spark's own lines", () => {
+  const lines = [
+    { time: "10:00:00", level: "info" as const, text: "Staging: typed 294 rows" },
+    { time: "10:00:01", level: "spark" as const, text: "Spark stage 3 started: append (1 tasks)" },
+    { time: "10:00:02", level: "spark" as const, text: "Spark stage 3 finished (1/1 tasks)" },
+    { time: "10:00:03", level: "warn" as const, text: "Datalake: check this" },
+  ];
+
+  it("are folded away until asked for, and warnings stay", () => {
+    render(<LogLines lines={lines} />);
+    expect(screen.getByText("Staging: typed 294 rows")).toBeTruthy();
+    expect(screen.getByText("Datalake: check this")).toBeTruthy();
+    expect(screen.queryByText(/Spark stage 3/)).toBeNull();
+    fireEvent.click(screen.getByLabelText("Show 2 Spark lines"));
+    expect(screen.getAllByText(/Spark stage 3/)).toHaveLength(2);
+  });
+
+  it("the newest one shows while Spark is working, so a long step does not look stuck", () => {
+    const { rerender } = render(<LogLines lines={lines.slice(0, 3)} follow />);
+    expect(screen.queryByText(/stage 3 started/)).toBeNull();
+    expect(screen.getByText(/stage 3 finished/)).toBeTruthy();
+    rerender(<LogLines lines={lines} follow />);
+    expect(screen.queryByText(/stage 3 finished/)).toBeNull();
+  });
+
+  it("no switch without Spark lines", () => {
+    render(<LogLines lines={lines.slice(0, 1)} />);
+    expect(screen.queryByRole("checkbox")).toBeNull();
   });
 });
