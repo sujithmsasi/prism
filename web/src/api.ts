@@ -1787,8 +1787,34 @@ export interface LumenPin {
   set_by: string | null;
   set_at: string | null;
   repo: string | null;
-  /** Releases already in use in this domain, to pick from. */
+  /** Releases to pick from: LUMEN's own, and any already in use in this domain. */
   known: string[];
+  /** The newest LUMEN release PRISM knows (D186); absent from older servers. */
+  latest?: string | null;
+}
+
+/** The LUMEN releases PRISM knows, and where it read them (D186). */
+export interface LumenReleases {
+  editable: boolean;
+  /** Where LUMEN is published, as saved: owner/name, s3://bucket/prefix or a folder. Blank when not set. */
+  location: string;
+  /** True while PRISM looks in the background. */
+  looking: boolean;
+  from: string | null;
+  kind: "github" | "s3" | "folder" | "built_in";
+  checked_at: string | null;
+  error: string | null;
+  latest: string | null;
+  releases: {
+    version: string;
+    status: "current" | "supported" | "deprecated" | "yanked";
+    released_at: string | null;
+    summary: string;
+    changes: { kind: string; text: string }[];
+    breaking: boolean;
+  }[];
+  /** Repository links that use an older release. */
+  behind: { domain: string; link: string; version: string }[];
 }
 
 /** How an object's Lambda staging job starts (D113): the orchestrator invokes it, or a new landing file does. */
@@ -2494,6 +2520,10 @@ export const api = {
   addSystem: (d: string, body: { name: string; description?: string } & ConnectionPayload) =>
     request<DbConnection>(`/api/domains/${d}/systems`, { method: "POST", body: JSON.stringify(body) }),
   domainRepos: () => request<DomainReposView>("/api/settings/domain-repos"),
+  lumenReleases: () => request<LumenReleases>("/api/settings/lumen-releases"),
+  saveLumenLocation: (location: string) =>
+    request<LumenReleases>("/api/settings/lumen-releases", { method: "PUT", body: JSON.stringify({ values: { location } }) }),
+  lookForLumenReleases: () => request<LumenReleases>("/api/settings/lumen-releases/look", { method: "POST" }),
   saveGithubToken: (token: string | null) =>
     request<DomainReposView>("/api/settings/domain-repos/token", { method: "PUT", body: JSON.stringify({ token }) }),
   testDomainRepo: (values: Partial<DomainRepository>) =>

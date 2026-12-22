@@ -61,6 +61,17 @@ export const useLlmSettings = () => useQuery({ queryKey: ["settings", "llm"], qu
 export const useLlmStatus = () =>
   useQuery({ queryKey: ["settings", "llm", "status"], queryFn: api.llmStatus, refetchInterval: 60_000 });
 export const useDomainRepos = () => useQuery({ queryKey: ["settings", "domain-repos"], queryFn: api.domainRepos });
+export const useLumenReleases = () =>
+  // The shared client is passed in, so the repository editor also works where no provider wraps it (tests).
+  useQuery(
+    {
+      queryKey: ["settings", "lumen-releases"],
+      queryFn: api.lumenReleases,
+      staleTime: 5 * 60_000,
+      refetchInterval: (q) => (q.state.data?.looking ? 2_000 : false), // a look is running in the background
+    },
+    queryClient,
+  );
 export const useDomainRepoStatus = (d: string, o: string) =>
   useQuery({
     queryKey: ["domain-repo-status", d, o],

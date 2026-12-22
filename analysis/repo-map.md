@@ -128,7 +128,7 @@ Core (`prism/core/`):
   table with owner, speed, refresh, users and flags; CSV and JSON export). Web: `RegisterPage.tsx`, `SpeedFields.tsx`.
 - Workflows (D117): `workflow_spec`, `workflows`, `conditions`.
 - Requests (D134, D136, D143): `change_requests`, `request_agent` (with `request_templates/`), `request_delivery`, `request_fixes` (Fix with agent on failed Verify lines), `work_items`, `object_card` (check a name in a request, D160).
-- Publish: `domain_publish`, `job_bundle`, `github_client`, `domain_repos`, `repo_link`, `lumen_pins`,
+- Publish: `domain_publish`, `job_bundle`, `github_client`, `domain_repos`, `repo_link`, `lumen_pins`, `lumen_releases` (which LUMEN releases exist, D186),
   `job_start`, `domain_repo_files/prism_check.py` (copied into domain repos).
 - Assistant and data: `assistant`, `query`.
 - Wording (D142): `plain_language` (hard-word list, writing rules added to every LLM call, the checker behind

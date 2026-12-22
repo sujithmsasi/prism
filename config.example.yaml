@@ -104,6 +104,8 @@ github:                                  # Publish to domain repo (D86); reposit
   repo: "<owner>/<repo>"
   token_env: PRISM_GITHUB_TOKEN          # env var with the GitHub token; the Settings page writes it to .env
   api_url: https://api.github.com        # GitHub Enterprise Server: https://<host>/api/v3
+# lumen:
+#   releases_from: "<owner>/<lumen repo>"  # where PRISM looks for new LUMEN releases (D186): a GitHub repository, s3://<bucket>/lumen or a folder; Settings > LUMEN releases wins
 # runtime:                               # engine routing for published jobs (D79, D86); first match wins
 #   routing:
 #     - {match: {connector: cdc}, adapter: lambda_glue_split}   # the default: Lambda staging, Glue datalake when heavy (D97)
@@ -112,7 +114,7 @@ github:                                  # Publish to domain repo (D86); reposit
 #     - {match: {connector: salesforce, api: bulk_api}, adapter: salesforce_bulk}   # D107; no template yet
 #     - {match: {connector: salesforce, api: rest_api}, adapter: salesforce_rest}   # D120; no template yet
 #   default: glue_spark                  # Salesforce AppFlow, Bulk API and REST API objects never fall to it (D114, D120)
-#   adapter_since: {lambda_glue_split: "0.3.0"}  # first LUMEN release that runs it; older jobs skip the rule (D97)
+#   adapter_since: {lambda_glue_split: "0.3.0"}  # only to overrule what the releases say (D186); older jobs skip the rule (D97)
 #   staging_only_since: "0.4.0"            # first LUMEN release that can keep a column in staging only (D182)
 #   change_list_since: "0.9.0"             # first LUMEN release that writes a change list (D187)
 #   split:                               # lambda_glue_split limits (D97); on_lambda_when defaults to size_classes.small

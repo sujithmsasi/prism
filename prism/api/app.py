@@ -32,6 +32,7 @@ from prism.core import (
     job_start,
     legacy_import,
     lumen_pins,
+    lumen_releases,
     model_agent,
     model_steps,
     modelling,
@@ -1110,6 +1111,19 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
     @app.post("/api/settings/domain-repos/test")
     def test_domain_repo(request: Request, req: DomainRepoTest) -> dict[str, Any]:
         return settings_call(request, domain_repos.test_connection, req.values, write=False)
+
+    # LUMEN releases (D186)
+    @app.get("/api/settings/lumen-releases")
+    def lumen_release_list() -> dict[str, Any]:
+        return lumen_releases.view(settings)
+
+    @app.put("/api/settings/lumen-releases")
+    def save_lumen_location(request: Request, req: LLMSettingsSave) -> dict[str, Any]:
+        return settings_call(request, lumen_releases.save_location, req.values)
+
+    @app.post("/api/settings/lumen-releases/look")
+    def look_for_lumen_releases(request: Request) -> dict[str, Any]:
+        return settings_call(request, lumen_releases.look_now)
 
     def publish_call(fn, *args, **kwargs) -> dict[str, Any]:
         try:

@@ -70,7 +70,7 @@ Old rows are not deleted yet. A row is small (a key and a few names), and the ta
 
 ## Publishing
 
-LUMEN must write the same table, with the same order of saves. Until a job is on a release that does, PRISM refuses to publish an object with the list on. The first release is `runtime.change_list_since` in `config.yaml` (0.9.0 proposed).
+LUMEN must write the same table, with the same order of saves. Until a job is on a release that does, PRISM refuses to publish an object with the list on. The first release comes from LUMEN's release files, when one names `spec_field:change_list` (D186). Until then it is 0.9.0, a proposal. `runtime.change_list_since` in `config.yaml` wins over both.
 
 ## Not built yet
 
