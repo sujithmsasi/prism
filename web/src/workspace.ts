@@ -3,7 +3,10 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { request, type FieldError, type Health, type SystemMethod, type DomainRepository } from "./api";
 
-export type Role = "admin" | "engineer" | "steward" | "viewer";
+export type Role =
+  | "admin" | "engineer" | "steward" | "viewer"
+  // Roles from directory groups (D169).
+  | "governance_lead" | "product_owner" | "de_lead" | "ds_lead" | "data_scientist";
 
 export interface User {
   username: string;
@@ -175,4 +178,9 @@ export const ROLE_LABEL: Record<Role, string> = {
   engineer: "Engineer",
   steward: "Steward",
   viewer: "Viewer",
+  governance_lead: "Data governance lead",
+  product_owner: "Product owner",
+  de_lead: "Data engineering technical lead",
+  ds_lead: "Data science lead",
+  data_scientist: "Data scientist",
 };

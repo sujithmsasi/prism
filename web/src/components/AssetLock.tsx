@@ -71,8 +71,10 @@ const EVENT_TEXT: Record<LockEvent["event"], (e: LockEvent) => string> = {
   released: () => "Lock released",
 };
 
-function PickAndSay({ label, people, reasonLabel, onSubmit }: {
+function PickAndSay({ label, main, people, reasonLabel, onSubmit }: {
   label: string;
+  /** The next step for this person, so it shows as the main button. */
+  main?: boolean;
   people?: string[];
   reasonLabel?: string;
   onSubmit: (person: string, reason: string) => Promise<void>;
@@ -82,7 +84,7 @@ function PickAndSay({ label, people, reasonLabel, onSubmit }: {
   const [reason, setReason] = useState("");
   if (!open) {
     return (
-      <Button size="sm" variant="outline" onClick={() => setOpen(true)}>
+      <Button size="sm" variant={main ? "default" : "outline"} onClick={() => setOpen(true)}>
         {label}
       </Button>
     );
@@ -179,6 +181,7 @@ export function AssetLock({ domain, kind, name }: { domain: string; kind: AssetK
           {v.can_open && (
             <PickAndSay
               label="Open for a change"
+              main
               people={v.builders}
               reasonLabel="Why must it change?"
               onSubmit={(p, r) => run(() => locksApi.open(domain, kind, name, p, r))}

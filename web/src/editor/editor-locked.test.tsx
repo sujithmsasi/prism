@@ -6,6 +6,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { api } from "../api";
 import { queryClient } from "../queries";
+import { href } from "../router";
 import { locksApi, type AssetLockView } from "../components/AssetLock";
 import { SpecEditor } from "./SpecEditor";
 
@@ -47,7 +48,7 @@ describe("SpecEditor on an object the person may not change now", () => {
     fireEvent.click(screen.getAllByRole("button", { name: /Open for a change/ }).at(-1)!);
     expect(await screen.findByText("Locked: Data engineer is changing it.")).toBeTruthy();
     expect(post).toHaveBeenCalledWith("d", "object", "o", "Data engineer", "Add the speed settings.");
-    expect(screen.getByRole("link", { name: /Back to the object/ }).getAttribute("href")).toBe("#/objects/d/o");
+    expect(screen.getByRole("link", { name: /Back to the object/ }).getAttribute("href")).toBe(href.object("d", "o"));
   });
 
   it("shows the lock, not a schema change message, when it was opened from a flag", async () => {

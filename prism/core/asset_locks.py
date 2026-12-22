@@ -28,7 +28,7 @@ from __future__ import annotations
 import json
 import os
 import threading
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import UTC, datetime
@@ -187,11 +187,17 @@ def _describe(kind: str, name: str) -> str:
     return f"{KINDS[kind].capitalize()} {name}"
 
 
-def _ask(kind: str) -> str:
+def _ask(kind: str, roles: Iterable[str], lk: dict[str, Any] | None = None) -> str:
+    """What this person does next. The lead opens a published asset; while someone holds it, nobody else can."""
     if kind == "model":
         return "To change it, raise a request on it (Ask for a change)."
-    lead = access.label(access.LEADS["data_engineering"]).lower()
-    return f"To change it, ask the {lead} to open it for you."
+    if lk is not None:
+        return f"If it cannot wait, ask {lk['owner']} to hand it over."
+    lead = access.LEADS["data_engineering"]
+    if lead in roles:
+        return (f"As the {access.label(lead).lower()}, you can open it for an engineer. Press Open for a change on "
+                "its page.")
+    return f"To change it, ask the {access.label(lead).lower()} to open it for you."
 
 
 def _take(data: dict[str, Any], key: str, kind: str, domain: str, name: str, owner: str | None, reason: str,
@@ -230,16 +236,18 @@ def guard(settings: Settings, kind: str, domain: str, name: str, *, published: b
             raise LockError("Sign in first. Only the person who holds an asset's lock can change it.")
         if lk is not None:
             where = area_of(settings, kind, domain, name, layer)
-            lead = access.LEADS[where] in _roles(settings, domain, who)
+            roles = _roles(settings, domain, who)
+            lead = access.LEADS[where] in roles
             if lk.get("owner") == who or (lead and action in ("approve", "publish")):
                 if lk.get("request") and action not in DRAFT_ONLY:
                     raise LockError(f"This draft belongs to {lk['request']}. Only the request publishes it, and "
                                     f"it cannot be {_DONE[action]} outside the request.")
                 return
             raise LockError(f"{_describe(kind, name)} is locked: {_held(lk)}. Only they can change it until "
-                            f"{_until(lk)}. {_ask(kind)}")
+                            f"{_until(lk)}. {_ask(kind, roles, lk)}")
         if published:
-            raise LockError(f"{_describe(kind, name)} is published, so it is read-only. {_ask(kind)}")
+            raise LockError(f"{_describe(kind, name)} is published, so it is read-only. "
+                            f"{_ask(kind, _roles(settings, domain, who))}")
         where = area_of(settings, kind, domain, name, layer)
         makers = {access.BUILDERS[where], access.LEADS[where]}
         if not makers & set(_roles(settings, domain, who)):
@@ -355,9 +363,9 @@ def page(settings: Settings, kind: str, domain: str, name: str, viewer: str | No
     admin = _is_admin(settings, viewer)
     mine = lk is not None and lk.get("owner") == viewer
     if lk is not None:
-        why = None if mine else f"{_held(lk)}. Only they can change it until {_until(lk)}. {_ask(kind)}"
+        why = None if mine else f"{_held(lk)}. Only they can change it until {_until(lk)}. {_ask(kind, roles, lk)}"
     elif published:
-        why = f"It is published, so it is read-only. {_ask(kind)}"
+        why = f"It is published, so it is read-only. {_ask(kind, roles)}"
     elif not roles & {access.BUILDERS[where], access.LEADS[where]}:
         why = (f"Only a {access.label(access.BUILDERS[where]).lower()} or the "
                f"{access.label(access.LEADS[where]).lower()} can create or change it.")

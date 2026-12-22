@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { AlertTriangle, ArrowDown, ArrowUp, Check, CheckCircle2, FileCode2, GitCompare, Info, KeyRound, Pencil, Play, Plus, Rocket, Save, ShieldCheck, Sparkles, Trash2, XCircle } from "lucide-react";
+import { AlertTriangle, ArrowDown, ArrowLeft, ArrowUp, Check, CheckCircle2, FileCode2, GitCompare, Info, KeyRound, Pencil, Play, Plus, Rocket, Save, ShieldCheck, Sparkles, Trash2, XCircle } from "lucide-react";
 import { api, type AiDraftInfo, type SensitiveScheme, type AppFlowFilter, type AppFlowOptions, type Draft, type DraftStatus, type FieldError, type ObjectSpec, type RenameCheck, type SchemaEvent, type SpecPreview } from "@/api";
 import { ActionBar } from "@/components/ActionBar";
+import { AssetLock, lockKey, locksApi } from "@/components/AssetLock";
 import { SpeedFields } from "@/components/SpeedFields";
 import { Callout, ErrorState, Mono, PageHeader, PageSkeleton } from "@/components/page";
 import { ConfidenceBadge, ReviewChecklist, useTicks } from "@/components/AiReview";
@@ -61,6 +62,7 @@ export function SpecEditor({ domain, object, event }: Props) {
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [renaming, setRenaming] = useState(false);
   const [refused, setRefused] = useState<string | null>(null);
+  const [locked, setLocked] = useState(false);
   const scheme = useSensitiveScheme().data;
 
   const adopt = (d: Draft) => {
@@ -96,6 +98,16 @@ export function SpecEditor({ domain, object, event }: Props) {
       } catch (e) {
         if (cancelled) return;
         const message = e instanceof Error ? e.message : String(e);
+        // Refused by the asset lock (D171): show the lock card, so the lead can open the object from here.
+        if (message.startsWith("409")) {
+          const lock = await locksApi.get(domain, "object", object).catch(() => null);
+          if (cancelled) return;
+          if (lock?.enforced && !lock.can_edit) {
+            queryClient.setQueryData(lockKey(domain, "object", object), lock);
+            setLocked(true);
+            return;
+          }
+        }
         // A flag with no new columns opens no draft (D106): say why and point to its choices, not a bare error.
         if (event && message.startsWith("409")) setRefused(message.replace(/^\d+: /, ""));
         else setError(message);
@@ -134,6 +146,7 @@ export function SpecEditor({ domain, object, event }: Props) {
   // An AI draft is approved only once every item of its check list is ticked (D153).
   const ticks = useTicks(record?.status === "draft" ? record.review : null);
 
+  if (locked) return <EditLocked domain={domain} object={object} />;
   if (refused) return <EventRefused domain={domain} object={object} reason={refused} />;
   if (error) return <ErrorState error={error} />;
   if (!draft || !published || !record) return <PageSkeleton />;
@@ -1442,6 +1455,26 @@ export function NoChangeNotice({
       This draft is the same as the live spec, so there is nothing to approve. Change a field to edit the spec, or
       discard the draft.
     </Callout>
+  );
+}
+
+/** The person may not change this object now (D171): say who can, with the actions they have. */
+function EditLocked({ domain, object }: { domain: string; object: string }) {
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        eyebrow={<>Spec editor</>}
+        title={<Mono className="text-2xl">{object}</Mono>}
+        actions={
+          <Button variant="outline" asChild>
+            <a href={href.object(domain, object)} className="hover:no-underline">
+              <ArrowLeft /> Back to the object
+            </a>
+          </Button>
+        }
+      />
+      <AssetLock domain={domain} kind="object" name={object} />
+    </div>
   );
 }
 
