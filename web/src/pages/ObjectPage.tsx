@@ -53,7 +53,7 @@ import { changeKind, changeLines, formatTime, humanize, runStatus } from "@/form
 import { cn } from "@/lib/utils";
 import { pushRecent } from "@/lib/recent";
 import { Input, NativeSelect } from "@/components/ui/input";
-import { afterObjectDeleted, queryClient, useData, useEngines, useObject, useReset, useRunNow, useRunOptions, useRuns, useSchemaEvents } from "@/queries";
+import { afterObjectDeleted, queryClient, useData, useEngines, useObject, useReset, useRowCounts, useRunNow, useRunOptions, useRuns, useSchemaEvents } from "@/queries";
 import { AssetLock } from "@/components/AssetLock";
 import { href } from "@/router";
 
@@ -1054,6 +1054,11 @@ export function DataTab({ domain, object: parent, childTables = [] }: { domain: 
   const engines = useEngines();
   const showEngines = (engines.data ?? []).some((e) => e.value === "spark" && e.available);
   const data = useData(domain, object, layer, engine);
+  const counts = useRowCounts(domain, parent, layer, engine, childTables.length > 0);
+  const withRows = (table: string) => {
+    const rows = counts.data?.rows[table];
+    return rows == null ? table : `${table} (${rows.toLocaleString()} rows)`; // no count beats a wrong one
+  };
   return (
     <Card>
       <CardHeader className="items-center">
@@ -1073,9 +1078,9 @@ export function DataTab({ domain, object: parent, childTables = [] }: { domain: 
         </div>
         {childTables.length > 0 && (
           <NativeSelect aria-label="Table" className="w-auto font-mono text-xs" value={object} onChange={(e) => setObject(e.target.value)}>
-            <option value={parent}>{parent}</option>
+            <option value={parent}>{withRows(parent)}</option>
             {childTables.map((t) => (
-              <option key={t.object} value={t.object}>{t.object} ({t.datalake_rows.toLocaleString()} rows)</option>
+              <option key={t.object} value={t.object}>{withRows(t.object)}</option>
             ))}
           </NativeSelect>
         )}

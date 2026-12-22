@@ -185,7 +185,8 @@ child_tables:
   tables, each is closed until it is opened.
 - **Spec editor.** Every setting above can be edited in the form.
 - **Object page.** Run now shows how many records were read, how many were unchanged, and the change in each table.
-  The Data tab and the query page show the child tables. Models can use them as inputs.
+  The Data tab and the query page show the child tables, and the table list counts the rows of the layer and engine on
+  screen. Models can use them as inputs.
 
 ## Try a real file
 

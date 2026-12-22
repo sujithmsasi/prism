@@ -1215,6 +1215,14 @@ Extends D177 with D178's child tables; how to use it is in `docs/rest-api-ingest
 Why: the same nested record can come as a file or from an API. One set of rules for both means one thing to learn and one loader to test.
 Revisit if: an API sends full answers so large that comparing every row each time costs more than a change index, or lists have their own endpoint and must be asked for record by record.
 
+## D181. A model job config carries the landing and history column names, as an object job config does
+- `prism-model/v1` `settings` now holds `landing_columns` and `scd2` (`columns`, `flags`, `open_end`) next to `audit_columns`, in the same shape as `prism-job/v1` and `prism-run-group/v1`. All three come from one function, `job_bundle.column_settings`, which reads `config.yaml`.
+- Every model job config carries them, also one with only model inputs, so the shape does not depend on the inputs and a model with `history: scd2` has its own history column names too.
+- The change only adds fields, so it stays `prism-model/v1`. A model published before this has the old settings and must be published again to run on LUMEN.
+- **Pull request check.** `column_settings` (PRISM-MODEL-02) fails a model job config that reads an object but has no `landing_columns` or `scd2`, and says to publish the model again. A model that reads only other models is not checked.
+Why: the runtime reads an object input's current rows by the current-row flag and its value, and its batch and load time by their configured names. These names are runtime settings that another organisation can change, so the runtime cannot assume the defaults, and the model job config is the only file it reads for a model.
+Revisit if: models read another layer's tables with their own column standard, or the names move into a shared settings file that every job config points to.
+
 ## Open
 - Where Spark runs: locally in-process (D64); Glue or EMR Serverless for AWS (D47). CLAUDE.md's engine line still names SDP; D63 and D64 chose our own runner on MERGE
 - LLM provider: config chooses (D29); `anthropic` with an API key, `bedrock` where only Bedrock is reachable

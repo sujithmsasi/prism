@@ -1243,6 +1243,15 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
+    @app.get("/api/objects/{domain}/{name}/row-counts")
+    def row_counts(domain: str, name: str, layer: str = "datalake", engine: str | None = None) -> dict[str, Any]:
+        try:
+            return {"rows": catalog.row_counts(settings, catalog.load_object(settings, domain, name), layer, engine)}
+        except catalog.NotFound as exc:
+            raise _not_found(exc) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
     @app.get("/api/objects/{domain}/{name}/runs/{batch_id}/log")
     def run_log_saved(domain: str, name: str, batch_id: str) -> dict[str, Any]:
         try:

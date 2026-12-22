@@ -327,6 +327,10 @@ def test_json_object_and_child_tables_match_the_local_engine(settings, spark_ok,
     for a, b in zip(results["local"], results["spark"]):
         assert a["status"] == b["status"] == "succeeded", b["message"]
         assert a["json"]["tables"] == b["json"]["tables"]
+    for layer in ("staging", "datalake"):  # the table list on the Data tab, read without a Spark session
+        counts = catalog.row_counts(settings, spec, layer, "spark")
+        assert counts == {s.object: catalog.preview(settings, s, layer, 1, engine="spark")["total"]
+                          for s in (spec, *spec.child_specs())} and all(counts.values())
     assert tables["local"] == tables["spark"]
 
 
