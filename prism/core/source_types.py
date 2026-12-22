@@ -41,6 +41,8 @@ SOURCE_TYPES: list[dict[str, Any]] = [
          {"id": "pubsub_api", "label": "Pub/Sub API", "runs": True,
           "hint": "Change events from the object's channel; locally, Run now listens for a few minutes."},
      ]},
+    {"id": "rest_api", "label": "REST API", "connector": "rest_api", "runs": True,
+     "hint": "Records read from any web API that returns JSON. Start from a curl command or a sample answer."},
 ]
 
 # Columns a change file always carries, by CDC tool: (column name, source header, description).
@@ -70,7 +72,7 @@ def _snake(value: str, what: str) -> str:
 
 def add_system(settings: Settings, domain: str, name: str, connector: str, cdc_tool: str | None = None,
                description: str | None = None) -> dict[str, Any]:
-    """Add a file, cdc, kafka or salesforce source system from the UI (jdbc systems go through jdbc_source)."""
+    """Add a file, cdc, kafka, salesforce or rest_api source system from the UI (jdbc systems go through jdbc_source)."""
     dom = catalog.load_domain(settings, domain)
     name = _snake(name, "system name")
     if name in {s.name for s in dom.source_systems}:
@@ -222,13 +224,15 @@ def draft_object(settings: Settings, domain: str, system: str, obj: str, source:
     sys = systems[system]
     connector = source.get("connector") or None
     if connector is None:
-        options = [c for c in sys.connectors if c not in ("file_csv", "jdbc")]
+        options = [c for c in sys.connectors if c not in ("file_csv", "jdbc", "rest_api")]
         if not options:
             raise SourceTypeError(f"{system!r} has no CDC, Kafka or Salesforce method. Add one to the system first. "
                                   "File and jdbc objects come from a sample file or from importing tables")
         if len(options) != 1:
             raise SourceTypeError(f"say which method of {system!r} the object uses (source.connector)")
         connector = options[0]
+    if connector == "rest_api":
+        raise SourceTypeError("REST API objects are onboarded from a curl command, a sample answer or the form")
     if connector in ("file_csv", "jdbc"):
         raise SourceTypeError(f"{connector} objects are onboarded from a sample file or by importing tables")
     method = sys.method(connector)

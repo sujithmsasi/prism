@@ -154,6 +154,9 @@ def sensitive_columns(spec: ObjectSpec) -> list[str]:
 def load_pattern(spec: ObjectSpec) -> str:
     if spec.source.connector == "cdc":
         how = "each file has changes from the source (new, changed and deleted rows)"
+    elif spec.source.connector == "rest_api":
+        how = ("each run asks the API for new and changed rows" if spec.source.extract == "incremental"
+               else "each run asks the API for all the rows")
     else:
         how = LOAD_MODE.get(spec.load_mode, spec.load_mode)
     parts = [how, HISTORY.get(spec.datalake.history, spec.datalake.history)]

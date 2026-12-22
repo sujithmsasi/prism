@@ -362,10 +362,10 @@ def runs_locally(spec: ObjectSpec) -> bool:
     """Whether Run now works for this object: files, JDBC and CDC objects, Salesforce objects copied by AppFlow,
     whose flow output is simulated locally (D112), and Salesforce Bulk API and REST API objects, whose records are
     pulled from the org (D120), and Salesforce Pub/Sub API objects, which listen to their channel for a short
-    window (D121)."""
+    window (D121), and REST API objects, whose pages are pulled from the API or the demo API (D177)."""
     from prism.core import appflow, salesforce_pubsub, salesforce_pull
 
-    return (spec.source.connector in RUNNABLE_CONNECTORS or appflow.is_appflow(spec)
+    return (spec.source.connector in (*RUNNABLE_CONNECTORS, "rest_api") or appflow.is_appflow(spec)
             or salesforce_pull.is_pullable(spec) or salesforce_pubsub.is_pubsub(spec))
 
 
@@ -405,6 +405,9 @@ def source_details(spec: ObjectSpec) -> dict[str, Any]:
             out.update(flow=af.flow, trigger=af.trigger, schedule=af.schedule,
                        landing_prefix=appflow.landing_prefix(spec), flow_names=appflow.flow_names(spec))
         return out
+    if src.connector == "rest_api":
+        return {"path": src.request.path, "extract": src.extract, "paging": src.paging.style,
+                "watermark_column": src.watermark_column, "deletes": src.deletes}
     out = {"location": src.location, "file_pattern": src.file_pattern}
     if src.connector == "cdc":
         out.update(op_column=src.op_column, sequence_column=src.sequence_column)
@@ -612,17 +615,23 @@ def get_draft(settings: Settings, draft_id: str) -> dict[str, Any]:
 
 
 def _ai_review_items(draft: dict[str, Any], live: ObjectSpec | None) -> list[dict[str, Any]] | None:
-    """What a person checks before approving an AI draft (D153), from the draft as it is now. None for other
-    drafts, and for a draft that does not validate yet (the editor shows its errors first)."""
+    """What a person checks before approving an AI draft (D153), from the draft as it is now, and the REST API
+    settings Try it has not proved (D177). None for other drafts, and for a draft that does not validate yet (the
+    editor shows its errors first)."""
     from prism.core import ai_review
 
-    if draft.get("drafter") != "ai":
+    if draft.get("drafter") != "ai" and not draft.get("rest_checks"):
         return None
     try:
         spec = ObjectSpec.model_validate(draft["spec"])
     except ValidationError:
         return None
-    return ai_review.spec_checklist(spec, live)
+    items = ai_review.spec_checklist(spec, live) if draft.get("drafter") == "ai" else []
+    if draft.get("rest_checks"):
+        from prism.core import rest_source
+
+        items += rest_source.open_items(draft, spec)
+    return items or None
 
 
 def save_draft(settings: Settings, draft_id: str, spec_data: dict[str, Any]) -> dict[str, Any]:
@@ -794,6 +803,10 @@ def run_options(settings: Settings, spec: ObjectSpec) -> list[dict[str, str]]:
         if salesforce_pubsub.is_pubsub(spec):
             return salesforce_pubsub.run_options(settings, spec)
         return appflow.run_options(spec) if appflow.is_appflow(spec) else []
+    if spec.source.connector == "rest_api":
+        from prism.core import rest_pull
+
+        return rest_pull.run_options(settings, spec)
     if spec.source.connector not in RUNNABLE_CONNECTORS:
         return []
     pattern = spec.source.file_pattern
@@ -841,7 +854,7 @@ def run_object(settings: Settings, spec: ObjectSpec, *, sample: str | None = Non
 
     if not runs_locally(spec):
         raise NotRunnable(f"Run is not available yet for {spec.source.connector} objects; "
-                          "file_csv, jdbc, cdc and Salesforce objects run in the prototype")
+                          "file_csv, jdbc, cdc, Salesforce and REST API objects run in the prototype")
     if spec.source.connector == "salesforce":
         from prism.core import appflow, salesforce_pubsub, salesforce_pull
 
@@ -850,6 +863,11 @@ def run_object(settings: Settings, spec: ObjectSpec, *, sample: str | None = Non
                    else appflow.samples(spec))
         if sample not in (None, "landed") and sample not in allowed:
             raise NotFound(f"run option {sample!r} not found; use one of {sorted(allowed)}")
+    if spec.source.connector == "rest_api":
+        from prism.core import rest_pull
+
+        if not rest_pull.allowed(settings, spec, sample):
+            raise NotFound(f"run option {sample!r} not found")
     if spec.source.connector == "jdbc" and sample not in (None, "extract", "extract_full"):
         raise NotFound(f"run option {sample!r} not found; use extract or extract_full")
     with run_log.capture(log_id), _run_lock:
@@ -878,6 +896,10 @@ def _run_with(settings: Settings, spec: ObjectSpec, eng, *, sample: str | None, 
         if salesforce_pubsub.is_pubsub(spec):
             return salesforce_pubsub.run(settings, spec, eng, sample=sample, force=force, business_date=business_date)
         return appflow.run(settings, spec, eng, sample=sample, force=force, business_date=business_date)
+    if spec.source.connector == "rest_api":
+        from prism.core import rest_pull
+
+        return rest_pull.run(settings, spec, eng, sample=sample, force=force, business_date=business_date)
     if sample is not None:
         files = [land_file(settings, spec, sample_file(settings, sample))]
     else:
@@ -1162,8 +1184,9 @@ def delete_object(settings: Settings, domain: str, obj: str) -> dict[str, Any]:
             Ledger(settings.warehouse).forget_object(obj, spec.table_name)
             RunControl(settings.warehouse).forget_object(object_key(spec))
             jdbc_source.forget_watermark(settings, spec.table_name)
-            from prism.core import salesforce_pubsub, salesforce_pull
+            from prism.core import rest_pull, salesforce_pubsub, salesforce_pull
 
+            rest_pull.forget_watermark(settings, spec.table_name)
             salesforce_pull.forget_watermark(settings, spec.table_name)
             salesforce_pubsub.forget_replay(settings, spec.table_name)
         drafts = lifecycle.delete_store(settings, domain, obj)
