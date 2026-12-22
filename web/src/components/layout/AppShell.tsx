@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import {
   BarChart3,
+  BookOpenCheck,
   Boxes,
   Check,
   ChevronDown,
@@ -171,6 +172,7 @@ export const NAV_TIPS = {
   importJob: "Turn an existing PySpark or SQL job into a draft multi-step model",
   runGroups: "Objects that load together in one job",
   workflows: "Order, waits and branches between jobs",
+  register: "Every table with its owner, how often it should be refreshed, and who uses it",
   query: "Read-only SQL over your local test tables",
   lineage: "Column lineage from specs and model SQL; not built yet",
   settings: "LLM connection, repositories, logging, Jira and Confluence",
@@ -480,6 +482,9 @@ function Sidebar({ route, activeSystem, onNavigate }: { route: Route; activeSyst
             tip={NAV_TIPS.workflows}
           >
             Workflows
+          </NavItem>
+          <NavItem icon={<BookOpenCheck />} href={forDomain(href.register)} active={route.page === "register"} disabled={!domain} tip={NAV_TIPS.register}>
+            Table register
           </NavItem>
           <NavItem icon={<SquareTerminal />} href={forDomain((d) => href.query(d))} active={route.page === "query"} disabled={!domain} tip={NAV_TIPS.query}>
             Query data

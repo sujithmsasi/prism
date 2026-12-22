@@ -416,3 +416,15 @@ def test_examples_run_on_their_own_rows_and_compare_expected_output(settings):
     modelling.save_model(settings, D, data)  # examples survive save and run with every build
     out = modelling.preview(settings, D, modelling.load_model(settings, D, "card_transaction")[0].model_dump(exclude_none=True))
     assert {t["name"] for t in out["tests"] if t.get("kind") == "example"} == {"refund_is_negative", "wrong_expectation", "bad_column"}
+
+
+def test_a_model_can_read_a_child_table_of_a_json_object(settings):
+    """The input picker offers child tables (D178), so a model that reads one can be saved."""
+    child = catalog.load_object(settings, D, "customer").child_specs()[0]
+    assert child.object in [o["ref"] for o in modelling.input_catalog(settings, D)["objects"]]
+    key = child.key[0]
+    detail = modelling.save_model(settings, D, {
+        "model": "customer_contact", "layer": "base", "key": [key],
+        "inputs": [{"ref": child.object, "alias": "c", "kind": "object"}],
+        "build": {"mode": "sql", "sql": f"SELECT DISTINCT c.{key} AS {key} FROM c"}})
+    assert detail["build_error"] is None and [c["name"] for c in detail["target_columns"]] == [key]

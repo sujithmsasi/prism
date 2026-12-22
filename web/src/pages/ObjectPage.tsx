@@ -49,7 +49,7 @@ import {
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { changeKind, changeLines, formatTime, humanize, runStatus } from "@/format";
+import { changeKind, changeLines, formatTime, humanize, runStatus, speedLabel } from "@/format";
 import { cn } from "@/lib/utils";
 import { pushRecent } from "@/lib/recent";
 import { Input, NativeSelect } from "@/components/ui/input";
@@ -155,7 +155,9 @@ export function ObjectPage({ domain, object, tab }: { domain: string; object: st
         meta={
           <>
             <Meta icon={<Plug />} label="Source">{summary.system} · {summary.connector}</Meta>
-            <Meta icon={<Timer />} label="Tier">{humanize(summary.freshness_tier)}</Meta>
+            <Meta icon={<Timer />} label="Speed">
+              {speedLabel(summary.freshness_tier)}{summary.refresh?.every && `, every ${summary.refresh.every}`}
+            </Meta>
             <Meta icon={<Layers />} label="Load">{humanize(summary.load_mode)}</Meta>
             {summary.base_enabled === true && <Meta icon={<History />} label="Base history">{summary.history.toUpperCase()}</Meta>}
             <Meta icon={<Table2 />} label="Table">

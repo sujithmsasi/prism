@@ -15,6 +15,7 @@ import { RunGroupPage } from "@/pages/RunGroupPage";
 import { RunGroupEditor } from "@/pages/RunGroupEditor";
 import { ObjectPage } from "@/pages/ObjectPage";
 import { QueryPage } from "@/pages/QueryPage";
+import { RegisterPage } from "@/pages/RegisterPage";
 import { RequestPage } from "@/pages/RequestPage";
 import { RequestsPage } from "@/pages/RequestsPage";
 import { WorkItemsSettingsPage } from "@/pages/WorkItemsSettings";
@@ -63,6 +64,7 @@ export function crumbsFor(route: Route, objectSystem: string | null): Crumb[] {
   }
   if (route.page === "run-groups") return [domain, { label: "Run groups" }];
   if (route.page === "query") return [domain, { label: "Query data" }];
+  if (route.page === "register") return [domain, { label: "Table register" }];
   if (route.page === "run-group" || route.page === "run-group-edit") {
     const groups = { label: "Run groups", href: href.runGroups(route.domain) };
     if (route.page === "run-group-edit" && route.group === "new") return [domain, groups, { label: "New run group" }];
@@ -142,6 +144,7 @@ export function App() {
       {route.page === "run-group-edit" && (
         <RunGroupEditor key={`${route.domain}/${route.group}/${route.add.join(",")}`} domain={route.domain} group={route.group} add={route.add} />
       )}
+      {route.page === "register" && <RegisterPage key={route.domain} domain={route.domain} />}
       {route.page === "query" && (
         <QueryPage key={`${route.domain}/${JSON.stringify(route.params)}`} domain={route.domain} params={route.params} />
       )}

@@ -19,7 +19,7 @@ from typing import Any, Iterator
 
 from pydantic import ValidationError
 
-from prism.core import domain_store, json_path, lifecycle, local_systems, onboard, standard_columns
+from prism.core import domain_store, freshness, json_path, lifecycle, local_systems, onboard, standard_columns
 from prism.core.config import Settings
 from prism.core.ledger import Ledger
 from prism.core.spec import DomainSpec, ObjectSpec
@@ -513,6 +513,7 @@ def object_summary(settings: Settings, spec: ObjectSpec, engine=None, *, all_run
         "tags": spec.tags,
         "runnable": runs_locally(spec),
         "freshness_tier": spec.freshness_tier,
+        "refresh": freshness.effective(settings, spec.freshness_tier, spec.refresh),
         "load_mode": spec.load_mode,
         "history": spec.base.history,
         "base_enabled": spec.base.enabled,
