@@ -1199,6 +1199,17 @@ Design, measurements and the AWS plan in `docs/json-files.md`; it changes the JS
 Why: Spark reads one long JSON list in a single task that needs memory for all of it (out of memory on a 4 GB file with a 4 GB heap), and it flattens a full export again every day although few records change. A streaming reader handles the same file in 89 seconds on one core with 159 MB. Finding the change first makes the load follow the change and not the file: a 1 GB export loaded in 125 seconds on day 1 and in 25 on day 2. With many tables the first load is mostly saves, one per table and part, so the parts are prepared first and each table is saved once. Declaring JSON columns like any other keeps types, tests, sensitivity labels and models working without a second mechanism.
 Revisit if: exports arrive as one record per line with most records changed (then Spark reads them in parallel and the splitter saves little), one core cannot finish an export in its time window, or an exporter changes the order of fields on every run (then hash sorted JSON).
 
+## D182. Every table has a speed, an expected refresh and an allowed delay on its spec, and the table register lists them with who uses each table
+Details in `docs/table-register.md`. This builds the first part of the `operations` block planned in D83.
+- **Spec.** Objects and models get an optional `refresh` block (`every`, `allowed_delay`), and models get `freshness_tier`. Times are written as a number and a unit (`30 minutes`, `1 month`). A blank value uses the standard of the speed from `freshness:` in config, and stays out of the YAML, so published specs keep their digest (D27).
+- **Limits.** Core refuses only what contradicts the speed: end of day is once a day or slower, the other two are more than once a day. The finer limits (1 hour for intraday, 15 minutes for near real time) are settings and only raise a flag.
+- **Register.** One row for each published table, worked out from specs alone: owner, speed, refresh, the models that read it and the masters and marts it reaches. It flags a fast table nobody needs that fast, a fast model on slow inputs, and a missing owner or speed. Flags never stop a publish.
+- **Owner.** A stand-in such as "domain owner" does not count as an owner, and the domain's owner is used then.
+- **Export.** CSV and JSON (`prism-register/v1`), with ISO 8601 durations beside the text.
+- **Not in this build.** The settings start no run, and the register does not check whether a table is late.
+Why: the speed was a label that said nothing about how often to expect new data, and models had none. A fast load costs money every run, so it must serve a master or mart that needs it, and a fast mart on daily inputs only looks fresh. A dashboard that knows each table's own refresh does not mark a monthly table late after a few days. The change list, change-driven models and the scheduler all need these settings first.
+Revisit if: a scheduler needs exact times or a calendar (then add the rest of D83's `operations` block), a table has readers outside PRISM that must count as users, or the dashboard needs one export for all domains.
+
 ## Open
 - Where Spark runs: locally in-process (D64); Glue or EMR Serverless for AWS (D47). CLAUDE.md's engine line still names SDP; D63 and D64 chose our own runner on MERGE
 - LLM provider: config chooses (D29); `anthropic` with an API key, `bedrock` where only Bedrock is reachable
@@ -1235,6 +1246,7 @@ Revisit if: exports arrive as one record per line with most records changed (the
 - Wide layout (D126): whether the page width choice moves to Settings with the other preferences once settings are per user
 - AI evals (D166, D174, D175): floors for models other than claude-opus-5-5, which cases run on every pull request that touches a prompt, and whether eval results go to IRIS as release evidence
 - AI readiness (D140, D154): the organisation's classification levels and tags (the default scheme in `sensitive_data` stands until then), the directory group behind the admin role
+- Speed and register (D182): which dashboard reads the export and how, whether the standards (30 minutes, 5 minutes) are right, and which LUMEN release accepts the new spec fields
 - VS Code and Cursor extension (D146): whether the org laptop allows `.vsix` installs, Cursor and the Red Hat YAML extension; which private marketplace; whether engineers may save straight to repo files; when single sign-on lets it use a shared server; the publisher id
 - REST API ingestion (D176): how the first API (booking times) signs in, pages and filters by date, its network and volume, the time zone of its times, and which LUMEN release carries `rest_pull`
 - JSON files (D178): the real MDM export's size, layout, number of files, daily change and way of showing deletes and merges; which nested lists are read downstream; whether one core of a Lambda reads as fast as the test machine; which LUMEN release carries `json_split`; whether JSON objects join run groups

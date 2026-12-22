@@ -80,14 +80,14 @@ export function RegisterPage({ domain }: { domain: string }) {
   if (q.error) return <ErrorState error={q.error} />;
   if (!q.data) return <PageSkeleton />;
   const { summary, draft_models: drafts } = q.data;
-  const speedLine = SPEEDS.map((s) => `${summary.speeds[s.value] ?? 0} ${s.label.toLowerCase()}`).join(", ");
+  const speedLine = SPEEDS.map((s) => `${summary.speeds[s.value] ?? 0} ${s.label.toLowerCase()}`).join(", ") + (summary.speeds.not_set ? `, ${summary.speeds.not_set} not set` : "");
 
   return (
     <div className="space-y-5">
       <PageHeader
         eyebrow="Run and check"
         title="Table register"
-        description="Every published table in this domain: who owns it, how often it should be refreshed, and which masters and marts use it. The refresh is what to expect. It does not start any run yet."
+        description="Every published table in this domain, with its owner and how often it should be refreshed. You also see which masters and marts use it. These settings do not start any run yet."
         actions={(["csv", "json"] as const).map((format) => (
           <Button key={format} variant="outline" asChild>
             <a href={api.registerExportUrl(domain, format)} download className="hover:no-underline">
@@ -159,7 +159,7 @@ export function RegisterPage({ domain }: { domain: string }) {
                   </TableCell>
                   <TableCell><Badge tone="outline">{t.layer}</Badge></TableCell>
                   <TableCell className="max-w-48 text-sm">
-                    {t.owner ?? <span className="text-xs text-muted-foreground">Not named</span>}
+                    {t.owner ?? <span className="whitespace-nowrap text-xs text-muted-foreground">Not named</span>}
                     {t.owner_from === "domain" && <div className="text-xs text-muted-foreground">Domain owner</div>}
                   </TableCell>
                   <TableCell><Badge tone={t.speed && t.speed !== "end_of_day" ? "info" : "muted"}>{speedLabel(t.speed)}</Badge></TableCell>

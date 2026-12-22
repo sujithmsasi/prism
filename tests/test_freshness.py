@@ -115,3 +115,19 @@ def test_changing_the_refresh_is_a_compatible_change(settings):
     old = catalog.load_object(settings, D, "payment_in_transit")
     new = ObjectSpec.model_validate(object_data(settings, refresh={"every": "20 minutes"}))
     assert catalog.classify_change(old, new)["kind"] == "compatible"
+
+
+def test_publish_says_when_a_spec_uses_the_new_fields(settings):
+    """An older LUMEN release can refuse a field it does not know, so the publish preview names it."""
+    from prism.core import job_bundle
+    from prism.core.repo_link import DomainRepository
+
+    repo = DomainRepository(name="main", repo="a/b")
+    plain = ObjectSpec.model_validate(object_data(settings))
+    own = ObjectSpec.model_validate(object_data(settings, refresh={"every": "20 minutes"}))
+    assert not [w for w in job_bundle.render(settings, plain, repo).warnings if "Older LUMEN" in w]
+    assert [w for w in job_bundle.render(settings, own, repo).warnings if "`refresh`" in w]
+    model = ModelSpec.model_validate(model_data(settings, freshness_tier="intraday"))
+    assert "`freshness_tier`" in job_bundle.speed_notes(model, ("freshness_tier", "refresh"))[0]
+    unset = ModelSpec.model_validate(model_data(settings, freshness_tier=None))
+    assert job_bundle.speed_notes(unset, ("freshness_tier", "refresh")) == []

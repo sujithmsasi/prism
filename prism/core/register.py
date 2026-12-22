@@ -73,8 +73,8 @@ def register(settings: Settings, domain: str) -> dict[str, Any]:
             r["flags"].append(_flag("no_speed", "No speed is set. Choose one, so that people know when to expect new "
                                                 "data."))
         if r["owner"] is None:
-            r["flags"].append(_flag("no_owner", "No owner is named. Name one here, or on the domain to cover all its "
-                                                "tables."))
+            r["flags"].append(_flag("no_owner", "No owner is named. Name one on the spec, or on the domain to cover "
+                                                "all its tables."))
     return {"domain": domain, "domain_owner": dom.owner if real_owner(dom.owner) else None, "standards": standards,
             "tables": rows, "summary": _summary(rows), "draft_models": drafts}
 

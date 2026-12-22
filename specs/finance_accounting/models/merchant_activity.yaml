@@ -5,7 +5,6 @@ layer: master
 description: One row per merchant account with card transaction totals, totals per currency and the card schemes
   seen, built in steps from APS transactions and cards.
 owner: domain owner
-freshness_tier: end_of_day
 inputs:
 - ref: onetimetransaction
   alias: txn

@@ -784,6 +784,8 @@ def group_preview(settings: Settings, domain: str, group: str, repo_name: str | 
         "members": [{"object": m["object"], "system": m["system"], "version": m["spec"]["version"]}
                     for m in bundle.job["members"]],
         "files": files, "warnings": (_group_warnings(files, tree, bundle) + _member_pin_notes(settings, bundle)
+                                     + [f"{m.object}: {note}" for m in bundle.member_specs
+                                        for note in job_bundle.speed_notes(m)]
                                      + job_bundle.archive_notes(repo, bundle.adapter, bundle.lumen_version)
                                      + job_bundle.connection_notes(repo, bundle.adapter, bundle.job["members"],
                                                                    bundle.lumen_version)

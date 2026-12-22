@@ -125,7 +125,7 @@ def test_a_real_domain_owner_covers_the_placeholders(settings):
                                  "steward": dom.steward, "classification": dom.classification, "tags": dom.tags})
     publish_object(settings, "paninfo", owner="Card data team")
     got = rows(settings)
-    assert all(not codes(r, "details") for r in got.values())
+    assert all("no_owner" not in codes(r, "details") for r in got.values())
     assert (got["datalake", "payment_in_transit"]["owner"], got["datalake", "payment_in_transit"]["owner_from"]) == (
         "Payments data team", "domain")
     assert (got["datalake", "paninfo"]["owner"], got["datalake", "paninfo"]["owner_from"]) == ("Card data team", "spec")

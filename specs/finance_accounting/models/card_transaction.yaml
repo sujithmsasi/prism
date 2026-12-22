@@ -4,7 +4,6 @@ model: card_transaction
 layer: base
 description: One-time card transactions from APS with their card details, one row per transaction.
 owner: domain owner
-freshness_tier: end_of_day
 inputs:
 - ref: onetimetransaction
   alias: txn
