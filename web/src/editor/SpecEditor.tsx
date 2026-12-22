@@ -63,6 +63,7 @@ export function SpecEditor({ domain, object, event }: Props) {
   const [renaming, setRenaming] = useState(false);
   const [refused, setRefused] = useState<string | null>(null);
   const [locked, setLocked] = useState(false);
+  const [attempt, setAttempt] = useState(0); // opened again after the lock came to this person
   const scheme = useSensitiveScheme().data;
 
   const adopt = (d: Draft) => {
@@ -116,7 +117,7 @@ export function SpecEditor({ domain, object, event }: Props) {
     return () => {
       cancelled = true;
     };
-  }, [domain, object, event]);
+  }, [domain, object, event, attempt]);
 
   // Validate in core on every change (debounced); the form never keeps its own copy of the rules.
   useEffect(() => {
@@ -146,7 +147,13 @@ export function SpecEditor({ domain, object, event }: Props) {
   // An AI draft is approved only once every item of its check list is ticked (D153).
   const ticks = useTicks(record?.status === "draft" ? record.review : null);
 
-  if (locked) return <EditLocked domain={domain} object={object} />;
+  if (locked) {
+    const again = () => {
+      setLocked(false);
+      setAttempt((n) => n + 1);
+    };
+    return <EditLocked domain={domain} object={object} onEditable={again} />;
+  }
   if (refused) return <EventRefused domain={domain} object={object} reason={refused} />;
   if (error) return <ErrorState error={error} />;
   if (!draft || !published || !record) return <PageSkeleton />;
@@ -1459,7 +1466,7 @@ export function NoChangeNotice({
 }
 
 /** The person may not change this object now (D171): say who can, with the actions they have. */
-function EditLocked({ domain, object }: { domain: string; object: string }) {
+function EditLocked({ domain, object, onEditable }: { domain: string; object: string; onEditable: () => void }) {
   return (
     <div className="space-y-6">
       <PageHeader
@@ -1473,7 +1480,7 @@ function EditLocked({ domain, object }: { domain: string; object: string }) {
           </Button>
         }
       />
-      <AssetLock domain={domain} kind="object" name={object} />
+      <AssetLock domain={domain} kind="object" name={object} onEditable={onEditable} />
     </div>
   );
 }

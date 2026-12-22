@@ -7,7 +7,8 @@ directory groups, D169):
   named engineer when it reaches Plan (Build for a Minor fix or Emergency), and the lock goes when the request is
   live, archived or deleted. Outside the request the engineer may only edit or discard the draft; the request
   publishes it. Requests do not cover the other assets yet, so the area lead opens one for a named engineer with a
-  reason; the lock goes when that work is published or discarded.
+  reason, or for themselves with a second reason when no engineer is available (D188); the lock goes when that
+  work is published or discarded.
 - A new asset is locked to the person who creates it, until its first publish.
 - The lock holder, or the area lead, approves and publishes. The owner can hand the lock to another builder, or
   let it go. A platform admin can release any lock with a written reason. Every lock event is kept on the asset's
@@ -195,8 +196,8 @@ def _ask(kind: str, roles: Iterable[str], lk: dict[str, Any] | None = None) -> s
         return f"If it cannot wait, ask {lk['owner']} to hand it over."
     lead = access.LEADS["data_engineering"]
     if lead in roles:
-        return (f"As the {access.label(lead).lower()}, you can open it for an engineer. Press Open for a change on "
-                "its page.")
+        return (f"As the {access.label(lead).lower()}, you can open it for an engineer, or for yourself if no "
+                "engineer is available. Press Open for a change on its page.")
     return f"To change it, ask the {access.label(lead).lower()} to open it for you."
 
 
@@ -357,7 +358,7 @@ def page(settings: Settings, kind: str, domain: str, name: str, viewer: str | No
     history = list(reversed(data["history"].get(key, [])))[:20]
     if not enforced(settings):
         return {"enforced": False, "published": published, "lock": lk, "can_edit": True, "why": None,
-                "history": history, "can_open": False, "can_hand_over": False, "can_release": False, "builders": []}
+                "history": history, "can_open": False, "open_self": None, "can_hand_over": False, "can_release": False, "builders": []}
     where = area_of(settings, kind, domain, name)
     roles = set(_roles(settings, domain, viewer))
     admin = _is_admin(settings, viewer)
@@ -371,12 +372,15 @@ def page(settings: Settings, kind: str, domain: str, name: str, viewer: str | No
                f"{access.label(access.LEADS[where]).lower()} can create or change it.")
     else:
         why = None
+    builders = _builders(settings, domain, where)
+    can_open = kind != "model" and lk is None and published and access.LEADS[where] in roles
     return {
         "enforced": True, "published": published, "lock": lk, "can_edit": why is None, "why": why, "history": history,
-        "can_open": (kind != "model" and lk is None and published and access.LEADS[where] in roles),
+        "can_open": can_open,
+        "open_self": viewer if can_open and viewer not in builders else None,  # needs a second reason (D188)
         "can_hand_over": lk is not None and not lk.get("request") and (mine or admin),
         "can_release": lk is not None and (admin or (mine and not lk.get("request"))),
-        "builders": _builders(settings, domain, where),
+        "builders": builders,
         "lead": access.label(access.LEADS[where]),
     }
 
@@ -389,9 +393,9 @@ def _note(text: str | None, what: str) -> str:
 
 
 def open_for_change(settings: Settings, kind: str, domain: str, name: str, engineer: str, reason: str,
-                    actor: str | None) -> dict[str, Any]:
-    """The area lead opens a published ingestion object, run group or workflow for a named builder. Models change
-    only through a request."""
+                    actor: str | None, no_engineer: str = "") -> dict[str, Any]:
+    """The area lead opens a published ingestion object, run group or workflow for a named builder, or for
+    themselves when they say why no builder is available (D188). Models change only through a request."""
     if not enforced(settings):
         raise LockError("Locks are on only when roles come from directory groups (Settings > Access).")
     if kind == "model":
@@ -401,9 +405,13 @@ def open_for_change(settings: Settings, kind: str, domain: str, name: str, engin
     where = area_of(settings, kind, domain, name)
     if access.LEADS[where] not in _roles(settings, domain, actor):
         raise LockError(f"Only the {access.label(access.LEADS[where]).lower()} can open it for a change.")
-    if engineer not in _builders(settings, domain, where):
+    alone = engineer == actor and engineer not in _builders(settings, domain, where)
+    if not alone and engineer not in _builders(settings, domain, where):
         raise LockError(f"{engineer or 'That person'} is not a {access.label(access.BUILDERS[where]).lower()} here.")
     note = _note(reason, "why it must change")
+    if alone:
+        builder = access.BUILDERS[where].replace("_", " ")
+        note = f"{note} No {builder} available: {_note(no_engineer, f'why no {builder} is available')}"
     key = _key(kind, domain, name)
     with _lock:
         data = _read(settings)

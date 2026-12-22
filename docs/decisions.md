@@ -1274,6 +1274,15 @@ D176 proposed LUMEN 0.7.0 for `rest_pull`, and D178 proposed 0.8.0 for `json_spl
 Why: the loader is built once, and no release has to refuse REST API objects with lists.
 Revisit if: a LUMEN release ships without the adapter planned for it. Set `runtime.adapter_since` first; it needs no new code.
 
+## D188. The lead may open a published asset for themselves when no engineer is available
+Changes one rule of D171: an area lead could open an ingestion object, run group or workflow only for a named engineer.
+- The lead picks an engineer, as before, or themselves. For themselves they write two reasons: why it must change, and why no engineer is available. Both stay on the asset's lock history. PRISM keeps the reason; it does not check it.
+- The lead then holds the lock like an engineer: they edit, approve and publish, or hand it to an engineer. The lock goes at publish or discard, so each change needs new reasons.
+- Models do not change here. A model changes only through a request.
+- Edit spec shows the lock card on an object the person may not change, with the button to open it. The message names what this person can do, so the lead is not told to ask the lead.
+Why: a small change, such as the speed settings of one table, waited for an engineer even when none was available. The release to production still goes through IRIS (D78), where someone else approves.
+Revisit if: leads often edit alone, a second person must approve such a change inside PRISM, or requests cover ingestion objects.
+
 ## Open
 - Where Spark runs: locally in-process (D64); Glue or EMR Serverless for AWS (D47). CLAUDE.md's engine line still names SDP; D63 and D64 chose our own runner on MERGE
 - LLM provider: config chooses (D29); `anthropic` with an API key, `bedrock` where only Bedrock is reachable

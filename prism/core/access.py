@@ -77,7 +77,8 @@ POLICIES = [
     {"step": "Create a new asset", "who": "An engineer, a data scientist (mart) or the area lead. It stays locked to "
                                           "them until its first publish", "blocked": "Everyone else"},
     {"step": "Change a published asset", "who": "A model: the engineer of a request on it. Ingestion, run groups and "
-                                                "workflows: the engineer the area lead opens it for",
+                                                "workflows: the engineer the area lead opens it for, or the lead "
+                                                "with a reason why no engineer is available",
      "blocked": "Everyone else, admins too"},
     {"step": "Release an asset lock", "who": "The person who holds it, or a platform admin with a reason",
      "blocked": "Everyone else"},
