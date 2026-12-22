@@ -123,10 +123,16 @@ columns:
   - {name: booking_id,   source: "$.id",            type: string, required: true}
   - {name: booking_time, source: "$.booking_time",  type: timestamp}
   - {name: site_code,    source: "$.site.code",     type: string}
-  - {name: slots,        source: "$.slots",         type: string}     # a list stays as JSON text
   - {name: status,       source: "$.status",        type: string}
   - {name: updated_at,   source: "$.updated_at",    type: timestamp}
 key: [booking_id]
+child_tables:                         # a list with its own table; left out, a list is a column with its JSON text
+  - name: slot
+    path: "$.slots"
+    key: [item_number]
+    columns:
+      - {name: item_number, source: "@index",    type: int, required: true}
+      - {name: minutes,     source: "$.minutes", type: int}
 ```
 
 Paths use a small part of JSONPath only: `$.a.b`, and `$['a name']` for names with spaces. PRISM reads them itself, so
@@ -223,8 +229,7 @@ range. A `cancelled` status is normally a real state to keep, not a delete; onbo
 ### Turning JSON into rows
 
 - One record becomes one row. Fields inside objects are read by path (`$.site.code`).
-- **A list inside a record stays as JSON text in one column** in the first version. A model can open it up later.
-  Separate child tables come from D103's `flatten` section, which this source type reuses when it is built.
+- **A list inside a record** becomes its own table, one column with its JSON text, or nothing (D179). See below.
 - Numbers are read as text and then typed, so an amount never loses digits.
 - JSON often leaves out empty fields. A missing optional field is a blank, not a schema change. A missing **required**
   field stops the load.
@@ -232,6 +237,18 @@ range. A `cancelled` status is normally a real state to keep, not a delete; onbo
   raw page keeps it. Adding it as a column is the usual reviewed change.
 - A time without a zone uses the spec's `time_zone`. Today such a time is read as UTC, which would be wrong for a
   booking time given in local time.
+
+### Lists with their own table
+
+The rules are the ones for JSON files (`docs/json-files.md`, "Tables only where they are needed"). What differs for an API:
+
+- PRISM suggests a table for each list of objects as soon as it has a first answer. Changing a choice does not call the
+  API again.
+- The answer for a record must hold its whole list. If an API sends only the changed items of a list, the other items
+  look gone and are closed. Keep such a list as text, or read it from its own endpoint as a separate object.
+- A record that comes without the list has no items, so its rows are closed.
+- Every table loads from the same pages, so a list costs no extra calls.
+- A table added later fills as records come again. "Pull everything again" fills it at once.
 
 ## How a run works
 
@@ -379,7 +396,7 @@ the manifest exists.
    (D166) is still to come.
 3. **Publish**: the `rest_pull` template, job config, network parameters and pull request checks.
 4. **LUMEN release**, then a first run in the lowest AWS environment against the real API.
-5. **Later, when needed**: child tables from lists (D103), OpenAPI files, client certificates, SigV4, `pull_engine: glue`.
+5. **Later, when needed**: OpenAPI files, client certificates, SigV4, `pull_engine: glue`.
 
 Slices 1 and 2 need nothing from AWS or LUMEN.
 

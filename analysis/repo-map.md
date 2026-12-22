@@ -52,7 +52,8 @@ Local state, all gitignored: `landing/`, `warehouse/` (Iceberg tables, SQLite ca
    generated flow plus the split load.
    REST API objects (D176, D177): `RestApiOnboarding.tsx` and `RestApiSource.tsx` -> `rest_source` (connection, sample,
    Try it checks, draft; `rest_curl` reads a pasted curl command) -> `connectors/rest_api`. Run now -> `rest_pull`
-   (window, raw pages and part files in landing, deletes, watermark) -> flow 2.
+   (window, raw pages and part files in landing, deletes, watermark) -> flow 2, or `rest_tables` when lists have their
+   own tables (D179: `json_source.TableLoad`, one run for the window).
 4. **CDC files** (D61, D97, D98). Qlik and AWS DMS change files are file objects with an op column and a CDC tool
    on the system method (`system_methods`, `catalog.cdc_tool`); flow 2 applies inserts, updates and deletes.
    **JSON files** (D178). `JsonOnboarding.tsx` -> `json_onboard` (profile and rule draft) -> editor (`ChildTables.tsx`).
@@ -112,7 +113,8 @@ Core (`prism/core/`):
   changed records read again by Id, deletes closed, replay id).
 - REST API (D177): `rest_source` (connection, first answer to settings, checks with fingerprints, rule-based draft,
   open items before Approve), `rest_curl` (curl text to request, secrets taken out), `rest_pull` (Run now: windows,
-  slices, recheck, date range again, deletes, new-field events).
+  slices, recheck, date range again, deletes, new-field events), `rest_tables` (one window into the object's table and
+  its child tables, D179).
 - Shared by pulls: `watermarks` (last loaded window per object), `json_path` (`$.a.b` paths, numbers kept as text;
   also used for JSON files).
 - Running: `pipeline`, `staging`, `checks`, `rules`, `ledger`, `run_control`, `run_log`, `run_groups`,

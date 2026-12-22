@@ -114,6 +114,8 @@ How each shape is read:
 | The whole file is one record | Set "Where the records are" to "The file itself" |
 | Field names that are ids or dates, such as `{"2026-01-01": {...}}` | One column for each name. Not handled well yet, see Limits |
 
+REST API objects have the same choices and use the same loader (D179, `docs/rest-api-ingestion.md`).
+
 ## File layouts
 
 The reader finds the layout from the first characters. No setting is needed for the first two.
@@ -183,7 +185,8 @@ child_tables:
   tables, each is closed until it is opened.
 - **Spec editor.** Every setting above can be edited in the form.
 - **Object page.** Run now shows how many records were read, how many were unchanged, and the change in each table.
-  The Data tab and the query page show the child tables. Models can use them as inputs.
+  The Data tab and the query page show the child tables, and the table list counts the rows of the layer and engine on
+  screen. Models can use them as inputs.
 
 ## Try a real file
 

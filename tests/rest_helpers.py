@@ -30,16 +30,19 @@ def add_system(settings, system=SYS):
     rest_source.use_demo(settings, D, system)
 
 
-def draft(settings, **changes):
+def draft(settings, lists=None, **changes):
+    """Lists stay text in one column unless a test says otherwise."""
+    lists = lists or {"*": "text"}
     source = {**SOURCE, **changes}
     source = {k: v for k, v in source.items() if v is not None}
     tried = rest_source.try_it(settings, D, SYS, source)
-    return rest_source.draft_object(settings, D, SYS, OBJ, {**tried["source"], **source}, tried["sample_id"])
+    return rest_source.draft_object(settings, D, SYS, OBJ, {**tried["source"], **source}, tried["sample_id"],
+                                    lists=lists)
 
 
-def onboard(settings, **changes):
+def onboard(settings, lists=None, **changes):
     """A published object on the demo API."""
-    d = catalog.get_draft(settings, draft(settings, **changes)["id"])
+    d = catalog.get_draft(settings, draft(settings, lists, **changes)["id"])
     assert d["valid"], d["errors"]
     catalog.approve_draft(settings, d["id"], checked=[i["id"] for i in d["review"] or []])
     catalog.publish_draft(settings, d["id"])

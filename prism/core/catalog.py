@@ -451,7 +451,8 @@ def source_details(spec: ObjectSpec) -> dict[str, Any]:
         return out
     if src.connector == "rest_api":
         return {"path": src.request.path, "extract": src.extract, "paging": src.paging.style,
-                "watermark_column": src.watermark_column, "deletes": src.deletes}
+                "watermark_column": src.watermark_column, "deletes": src.deletes,
+                "child_tables": [t.name for t in spec.child_tables]}
     out = {"location": src.location, "file_pattern": src.file_pattern}
     if src.connector == "cdc":
         out.update(op_column=src.op_column, sequence_column=src.sequence_column)
@@ -780,6 +781,30 @@ def preview(settings: Settings, spec: ObjectSpec, layer: str, limit: int = PREVI
         "rows": [{k: _json_value(v) for k, v in r.items()} for r in rows],
         "total": total,
     }
+
+
+def row_counts(settings: Settings, spec: ObjectSpec, layer: str, engine: str | None = None) -> dict[str, int]:
+    """Rows of the object's own table and of each child table, in one layer, as the chosen engine wrote them: the
+    totals preview() shows (closed versions too), for the table list on the Data tab. A table that is not made yet
+    has 0 rows; one that cannot be read is left out, so the list shows its name without a number."""
+    if layer not in LAYERS:
+        raise NotFound(f"layer {layer!r} not found; use one of {list(LAYERS)}")
+    from prism.engine.local_iceberg import LocalTableCounts
+    from prism.engine.spark_iceberg import count_spark_layer
+
+    spark = resolve_engine(settings, engine) == "spark"
+    local = LocalTableCounts(settings)
+    out = {}
+    try:
+        for table in (spec, *spec.child_specs()):
+            try:
+                out[table.object] = (count_spark_layer(settings, layer, table.table_name) if spark
+                                     else local.count(table, layer))
+            except Exception as exc:  # noqa: BLE001 - files of one table deleted by hand must not hide the others
+                _log.warning("Table %s.%s cannot be counted: %s", layer, table.table_name, exc)
+    finally:
+        local.close()
+    return out
 
 
 def run_control_for(settings: Settings, spec: ObjectSpec) -> list[dict[str, Any]]:
@@ -1173,16 +1198,16 @@ def snake_case(header: str) -> str:
 def draft_from_schema_event(settings: Settings, spec: ObjectSpec, event: dict[str, Any]) -> dict[str, Any]:
     """The current spec with the event's new columns added as optional strings, for the editor."""
     data = spec.model_dump(mode="json")
-    lists = {t["path"]: t for t in data.get("child_tables") or []} if spec.is_json else {}
+    lists = {t["path"]: t for t in data.get("child_tables") or []}
     for header in event.get("added", []):
         table = data
-        where, inside = json_path.split_item_path(header) if spec.is_json else ("", header)
+        where, inside = json_path.split_item_path(header) if spec.has_lists else ("", header)
         if where:  # an attribute inside a list goes to the table of that list
             if where not in lists:
                 continue  # that table is no longer in the spec
             table, header = lists[where], inside
         taken = {c["name"] for c in table["columns"]} | set(table["key"]) | (set(spec.key) if table is not data else set())
-        name = onboard.snake_case(json_path.parse_path(header)[-1]) if spec.is_json else snake_case(header)
+        name = onboard.snake_case(json_path.parse_path(header)[-1]) if spec.is_json or where else snake_case(header)
         while name in taken:
             name += "_new"
         table["columns"].append({
@@ -1254,7 +1279,7 @@ def rename_object(settings: Settings, domain: str, old: str, new: str) -> dict[s
             for a, b in zip(spec.child_specs(), renamed.child_specs()):
                 ledger.rename_table(a.table_name, b.table_name)
             ledger.rename_object(old, new, spec.table_name, renamed.table_name)
-            if spec.is_json:
+            if spec.has_lists:
                 from prism.core import json_source
 
                 json_source.rename(settings, spec.table_name, renamed.table_name)
@@ -1332,7 +1357,7 @@ def delete_object(settings: Settings, domain: str, obj: str) -> dict[str, Any]:
             Ledger(settings.warehouse).forget_object(obj, spec.table_name)
             for s in (spec, *spec.child_specs()):
                 RunControl(settings.warehouse).forget_object(object_key(s))
-            if spec.is_json:
+            if spec.has_lists:
                 from prism.core import json_source
 
                 json_source.forget(settings, spec.table_name)
@@ -1466,6 +1491,10 @@ def json_lists(settings: Settings, draft_id: str, records_path: str | None = Non
         draft = lifecycle.get_draft(settings, draft_id)
     except LookupError as exc:
         raise NotFound(str(exc)) from exc
+    if (draft["spec"].get("source") or {}).get("connector") == "rest_api":
+        from prism.core import rest_source
+
+        return rest_source.draft_lists(settings, draft)
     path = None
     try:
         landed = landed_files(settings, ObjectSpec.model_validate(draft["spec"]))
@@ -1487,18 +1516,13 @@ def json_lists(settings: Settings, draft_id: str, records_path: str | None = Non
 
 def _json_draft(settings: Settings, profile: dict[str, Any], domain: str, system: str, obj: str, owner: str,
                 landing: str | None, sample_id: str) -> dict[str, Any]:
-    from prism.core import ai_draft, json_onboard, json_source, sensitive_data
+    from prism.core import json_onboard, json_source, sensitive_data
 
     data = json_onboard.draft(profile, domain=domain, system=system, obj=obj, owner=owner, landing=landing)
     guard = sensitive_data.Guard.for_settings(settings)
     for table, found in ((data, profile), *zip(data["child_tables"],
                                                [t for t in profile["child_tables"] if t["columns"]])):
-        # The guard looks at plain names and values, so it reads a column by its name, not by its path (D154).
-        named = {"columns": [{"source": c["name"], "classification": None} for c in table["columns"]]}
-        labels = ai_draft.label_columns(named, guard, json_onboard.example_rows(found["columns"]))["columns"]
-        for column, label in zip(table["columns"], labels):
-            if label.get("classification"):
-                column["classification"] = label["classification"]
+        json_onboard.label_columns(table["columns"], found["columns"], guard)
     try:
         json_source.learn(settings, ObjectSpec.model_validate(data), profile["attributes"])
     except ValidationError:

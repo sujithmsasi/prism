@@ -1209,6 +1209,30 @@ Details in `docs/json-files.md`; it builds the AWS part of D178.
 Why: the job config is the contract LUMEN builds against, so having it with tests and a real template lets that work start. A warning alone is too weak here: with an older release every run would fail, and no other adapter can open the file in its place.
 Revisit if: LUMEN needs the splitter in a function of its own (for example more memory than the load), or a first load needs more parts at the same time than an account's Lambda limit allows.
 
+## D179. Lists in a REST API answer become tables the same way as lists in a JSON file
+Extends D177 with D178's child tables; how to use it is in `docs/rest-api-ingestion.md`.
+- **One choice, one set of tables.** `child_tables` and `pick` now work on `rest_api` specs with the same paths, keys and SCD2 rules. Each list becomes its own table, one column with its JSON text, or nothing. A list of objects is suggested as a table; a list of plain values as text.
+- **One loader.** `rest_tables` reads the raw pages of a window and hands each part to D178's `TableLoad`, so an item its record no longer has is closed, and a deleted record closes its items. No change index is kept: an API with a date filter sends only what changed, and the merge compares the rest.
+- **One run for the window** when an object has such tables, with the counts of each table. An object without them keeps one run for each part (D177).
+- **Order.** The window moves only when every table has loaded. A window that stops halfway is pulled again, and equal rows add no version.
+- **Full compare** closes the items first and the record last, and closes nothing above 5% missing (D107).
+- **Times without a zone** inside an item are in the spec's `time_zone`, as for the record's own fields.
+- **Choices make no call.** The records of a sample are kept beside it, so a changed choice reads them again and does not call the API. The editor reads the newest landed pages first.
+- **New fields inside an item** are reported once with the list they are in. A field that was in the sample and left out is a choice, not news.
+- **Safe when an API changes.** Two records with the same key stop the load. A field of another shape in one record loads blank, as it does without tables. When no record has a list any more, its rows close and the run says so.
+- **An empty list is not a new field.** It is reported once it has an item, also for objects without tables.
+- **The AI is not told of these lists.** Rules draft their tables, and the sensitivity labels read each column (D154).
+Why: the same nested record can come as a file or from an API. One set of rules for both means one thing to learn and one loader to test.
+Revisit if: an API sends full answers so large that comparing every row each time costs more than a change index, or lists have their own endpoint and must be asked for record by record.
+
+## D181. A model job config carries the landing and history column names, as an object job config does
+- `prism-model/v1` `settings` now holds `landing_columns` and `scd2` (`columns`, `flags`, `open_end`) next to `audit_columns`, in the same shape as `prism-job/v1` and `prism-run-group/v1`. All three come from one function, `job_bundle.column_settings`, which reads `config.yaml`.
+- Every model job config carries them, also one with only model inputs, so the shape does not depend on the inputs and a model with `history: scd2` has its own history column names too.
+- The change only adds fields, so it stays `prism-model/v1`. A model published before this has the old settings and must be published again to run on LUMEN.
+- **Pull request check.** `column_settings` (PRISM-MODEL-02) fails a model job config that reads an object but has no `landing_columns` or `scd2`, and says to publish the model again. A model that reads only other models is not checked.
+Why: the runtime reads an object input's current rows by the current-row flag and its value, and its batch and load time by their configured names. These names are runtime settings that another organisation can change, so the runtime cannot assume the defaults, and the model job config is the only file it reads for a model.
+Revisit if: models read another layer's tables with their own column standard, or the names move into a shared settings file that every job config points to.
+
 ## Open
 - Where Spark runs: locally in-process (D64); Glue or EMR Serverless for AWS (D47). CLAUDE.md's engine line still names SDP; D63 and D64 chose our own runner on MERGE
 - LLM provider: config chooses (D29); `anthropic` with an API key, `bedrock` where only Bedrock is reachable
