@@ -22,19 +22,19 @@ import os
 import re
 import time
 import urllib.parse
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from datetime import datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
 from pydantic import ValidationError
 
+from prism.connectors.file_json.flatten import read_moment
 from prism.connectors.rest_api import FLOWS, Connection, ConnectionInvalid, RestApiError, RestSession, SignInRefused
 from prism.connectors.rest_api.client import DEFAULT_REQUESTS_PER_MINUTE
 from prism.connectors.rest_api.connection import DEMO_URL, SECRET_FIELDS
 from prism.connectors.rest_api.pages import Page, fetch_pages, find_records, window_value
-from prism.connectors.rest_api.reader import _moment
-from prism.core import catalog, json_path, lifecycle, local_systems, onboard, rest_curl, secret_store
+from prism.core import catalog, json_onboard, json_path, lifecycle, local_systems, onboard, rest_curl, secret_store
 from prism.core.config import Settings
 from prism.core.spec import ObjectSpec, RestApiSource, SourceSystem
 
@@ -357,31 +357,26 @@ def _time_like(path: tuple[str, ...]) -> bool:
     return bool(re.search(r"(at|time|date|on|timestamp|stamp|updated|created|modified|changed)$", _squash(path[-1])))
 
 
-def flatten(records: list[dict[str, Any]], zone: str = "UTC") -> tuple[list[str], list[list[str]], list[str]]:
-    """(paths, rows of raw text, times without a zone). A path every record leaves empty is kept as a text column."""
+def flatten(records: list[dict[str, Any]], zone: str = "UTC", lists: Collection[str] = ()
+            ) -> tuple[list[str], list[list[str]], list[str]]:
+    """(paths, rows of raw text, times without a zone). A path every record leaves empty is kept as a text column.
+    `lists` are the lists the records hold: one is a single column with its JSON text, also where a record has just
+    the one item and no list around it."""
+    whole = {json_path.parse_path(p) for p in lists}
     paths: dict[tuple[str, ...], None] = {}
     for r in records:
         for parts, _ in json_path.leaf_paths(r):
-            paths.setdefault(parts, None)
+            paths.setdefault(next((parts[:n] for n in range(1, len(parts)) if parts[:n] in whole), parts), None)
     # An object that is empty or null in one record and filled in another is read by its inner fields only.
     parents = {p[:n] for p in paths for n in range(1, len(p))}
     keep = [p for p in paths if p not in parents]
     columns: list[list[str]] = []
     naive: list[str] = []
     for parts in keep:
-        texts = [json_path.to_text(json_path.get(r, parts)) for r in records]
-        filled = [t for t in texts if t.strip()]
-        numbers = bool(filled) and all(re.fullmatch(r"\d{10}|\d{13}", t) for t in filled)
-        if filled and all(re.fullmatch(r"\d{4}-\d\d-\d\d[T ]00:00(:00(\.0+)?)?(Z|[+-]\d\d:?\d\d)?", t) for t in filled):
-            texts = [t[:10] for t in texts]  # dates sent as midnight
-        elif filled and (not numbers or _time_like(parts)):
-            moments = [_moment(t.strip(), zone) for t in filled]
-            if all(m is not None for m in moments):
-                if not numbers and not any(re.search(r"(Z|[+-]\d\d:?\d\d)$", t.strip(), re.I) for t in filled):
-                    naive.append(json_path.format_path(parts))
-                it = iter(moments)
-                texts = [next(it).strftime("%Y-%m-%dT%H:%M:%S.%f%z") if t.strip() else "" for t in texts]
-                texts = [re.sub(r"\.000000", "", re.sub(r"\+0000$", "Z", t)) for t in texts]
+        texts, no_zone = json_onboard.zoned_texts([json_path.to_text(json_path.get(r, parts)) for r in records],
+                                                  _time_like(parts), zone)
+        if no_zone:
+            naive.append(json_path.format_path(parts))
         columns.append(texts)
     return [json_path.format_path(p) for p in keep], [list(row) for row in zip(*columns)] if columns else [], naive
 
@@ -430,15 +425,21 @@ def describe(settings: Settings, bodies: list[Any], source: dict[str, Any] | Non
             raise RestSourceError(str(exc)) from exc
     if not records:
         raise RestSourceError("this sample has no records in it. Paste an answer with at least one record")
-    headers, rows, naive = flatten(records, src.get("time_zone") or "UTC")
+    zone = src.get("time_zone") or "UTC"
+    different = list({json_path.dumps(one): one for one in records}.values())  # two samples may hold the same record
+    in_lists = [one["path"] for one in json_onboard.record_lists(different, [], zone=zone)["lists"]
+                if not json_path.split_item_path(one["path"])[0]]
+    headers, rows, naive = flatten(records, zone, in_lists)
     seen, once = set(), []
-    for row in rows:  # two samples may hold the same record
+    for row in rows:
         if tuple(row) not in seen:
             seen.add(tuple(row))
             once.append(row)
     sample = _save_flat(settings, sample_name(src), headers, once)
+    _records_path(settings, sample["id"]).write_text(json_path.dumps(different, in_order=True), encoding="utf-8")
     profile = onboard.profile_sample(settings, sample["id"])
     names = column_names(profile)
+    found = _sample_lists(settings, sample["id"], [names[p] for p in profile["candidate_key"]], None, zone)
     types = {c["header"]: c["type"] for c in profile["columns"]}
 
     hints = paging_hints(bodies[0], records_path, src.get("paging"))
@@ -460,7 +461,8 @@ def describe(settings: Settings, bodies: list[Any], source: dict[str, Any] | Non
         if flag:
             out.update(deletes="flag", deleted_when=flag)
     return {"sample_id": sample["id"], "profile": profile, "source": out, "columns": names,
-            "change_column": changed, "naive_times": naive, "paging_why": hints["why"], "records": len(records)}
+            "change_column": changed, "naive_times": [*naive, *found["naive_times"]],
+            "lists": found["lists"], "child_tables": found["child_tables"], "paging_why": hints["why"], "records": len(records)}
 
 
 def _deleted_flag(profile: dict[str, Any]) -> dict[str, str] | None:
@@ -556,7 +558,7 @@ def _answer(settings: Settings, domain: str, system: str, found: dict[str, Any],
     questions = [k["question"] for k in known if k["question"]]
     name = sample_name(found["source"])
     return {"sample_id": found["sample_id"], "profile": found["profile"], "source": found["source"],
-            "columns": found["columns"], "settings": known, "records": found["records"],
+            "columns": found["columns"], "lists": found["lists"], "child_tables": found["child_tables"], "settings": known, "records": found["records"],
             "questions": questions, "object": name if name.startswith(f"{system}_") else f"{system}_{name}",
             "calls": 0, "ok": True, "message": None, **more}
 
@@ -675,7 +677,8 @@ def try_it(settings: Settings, domain: str, system: str, source: dict[str, Any],
         if sample_id:
             _keep_checks(settings, sample_id, failed, {})
         return {"ok": False, "message": text, "settings": failed, "calls": s.calls, "questions": [], "source": asked,
-                "sample_id": None, "profile": None, "columns": {}, "records": 0, "object": None}
+                "sample_id": None, "profile": None, "columns": {}, "lists": [], "child_tables": [], "records": 0,
+                "object": None}
     first = pages[0]
     if first.records:
         # The first answer fills in what is still blank (where the records are, the paging), so one Try it is enough.
@@ -766,7 +769,7 @@ def _check_filter(s: RestSession, src: RestApiSource, found: dict[str, Any], fir
         text = json_path.to_text(json_path.get(record, path))
         if re.fullmatch(r"\d{4}-\d\d-\d\d", text):
             text += "T00:00:00"
-        return _moment(text, src.time_zone)
+        return read_moment(text, src.time_zone)
 
     times = sorted({m for r in first.records if (m := moment(r)) is not None})
     if len(times) < 3:
@@ -807,6 +810,54 @@ def _check_filter(s: RestSession, src: RestApiSource, found: dict[str, Any], fir
 def _checks_path(settings: Settings, sample_id: str):
     onboard.get_sample(settings, sample_id)  # a known sample only
     return onboard._samples_dir(settings) / sample_id / "rest_checks.json"
+
+
+def _records_path(settings: Settings, sample_id: str):
+    return _checks_path(settings, sample_id).with_name("rest_records.json")
+
+
+def _sample_lists(settings: Settings, sample_id: str, key: list[str], lists: dict[str, str] | None, zone: str
+           ) -> dict[str, Any]:
+    """What becomes of each list in the records of a sample, and the tables they give (D179)."""
+    path = _records_path(settings, sample_id)
+    records = json_path.loads(path.read_text(encoding="utf-8")) if path.exists() else []
+    return json_onboard.record_lists(records, key, lists, zone)
+
+
+def choose_lists(settings: Settings, domain: str, system: str, sample_id: str, lists: dict[str, str],
+                 key: list[str] | None = None, time_zone: str | None = None) -> dict[str, Any]:
+    """The lists of a sample with the person's choice for each. No call is made."""
+    rest_system(settings, domain, system)
+    if not key:
+        profile = catalog.profile_sample(settings, sample_id)
+        names = column_names(profile)
+        key = [names[p] for p in profile["candidate_key"]]
+    found = _sample_lists(settings, sample_id, key, lists, time_zone or "UTC")
+    return {"lists": found["lists"], "child_tables": found["child_tables"]}
+
+
+def draft_lists(settings: Settings, draft: dict[str, Any]) -> dict[str, Any]:
+    """Every list in the object's newest pull, else in its sample, each with the table it would give, for the spec
+    editor (D179)."""
+    from prism.core import rest_pull
+
+    source, every = draft["spec"].get("source") or {}, {json_onboard.ANY_LIST: json_onboard.TABLE}
+    key, zone = draft["spec"].get("key") or [], source.get("time_zone") or "UTC"
+    try:
+        spec = ObjectSpec.model_validate(draft["spec"])
+    except ValidationError:
+        spec = None  # a draft with a mistake in it can still use its sample
+    records = rest_pull.newest_records(settings, spec, json_onboard.ROWS) if spec else []
+    if records:
+        name, found = "the newest pulls", json_onboard.record_lists(records, key, every, zone)
+    else:
+        try:
+            name, found = "the sample", _sample_lists(settings, draft.get("sample_id") or "", key, every, zone)
+        except LookupError as exc:
+            raise lifecycle.LifecycleError("There is no pull and no sample to read. Run the object first") from exc
+    tables = {t["path"]: t for t in json_onboard.child_table_specs(found)}
+    return {"file": name, "lists": [{**one, "table": tables[one["path"]]} for one in found["lists"]
+                                    if one["path"] in tables]}
 
 
 def _keep_checks(settings: Settings, sample_id: str, known: list[dict[str, Any]], prints: dict[str, str]) -> None:
@@ -881,10 +932,12 @@ def _label_lists(guard: Any, rows: list[dict[str, str]]) -> set[str]:
 # The draft -----------------------------------------------------------------------------------------------------
 
 def draft_object(settings: Settings, domain: str, system: str, obj: str, source: dict[str, Any], sample_id: str, *,
-                 key: list[str] | None = None, use_ai: bool = False) -> dict[str, Any]:
+                 key: list[str] | None = None, use_ai: bool = False,
+                 lists: dict[str, str] | None = None) -> dict[str, Any]:
     """A draft for a new object from the settings and a profiled sample: by rules, or AI with the rules as fallback.
-    The AI names and describes columns; it never changes the source settings, which only evidence fills in."""
-    from prism.core import ai_draft, sensitive_data
+    The AI names and describes columns; it never changes the source settings, which only evidence fills in, nor the
+    tables for lists. `lists` is the person's choice for each list: a table, its text in one column, or nothing."""
+    from prism.core import ai_draft, json_source, sensitive_data
 
     dom = catalog.load_domain(settings, domain)
     rest_system(settings, domain, system)
@@ -905,13 +958,20 @@ def draft_object(settings: Settings, domain: str, system: str, obj: str, source:
         data["key"] = key
         for c in data["columns"]:
             c["required"] = c["name"] in key
+    found = _sample_lists(settings, sample_id, data["key"], lists, source.get("time_zone") or "UTC")
+    gone = {one["path"] for one in found["lists"] if one["choice"] != json_onboard.TEXT}
+    if clash := sorted(c["name"] for c in data["columns"] if c["source"] in gone and c["name"] in data["key"]):
+        raise RestSourceError(f"{', '.join(clash)} holds a list, so it cannot be in the key. Pick another column")
+    data["columns"] = [c for c in data["columns"] if c["source"] not in gone]
+    profile["columns"] = [c for c in profile["columns"] if c["header"] not in gone]
     src = {k: v for k, v in _clean_source(source).items() if k in RestApiSource.model_fields}
     src.update(system=system, connector=CONNECTOR)
     if src.get("extract") != "incremental":
         src.pop("window", None)
         src.pop("recheck", None)
     data.update(description=f"Read from the REST API at {src.get('request', {}).get('path')}.", source=src,
-                load_mode="incremental_file", schema_change="allow_new_columns")
+                load_mode="incremental_file", schema_change="allow_new_columns",
+                child_tables=json_onboard.child_table_specs(found))
     try:
         checked = ObjectSpec.model_validate(data)
     except ValidationError as exc:
@@ -920,20 +980,26 @@ def draft_object(settings: Settings, domain: str, system: str, obj: str, source:
 
     extra: dict[str, Any] = {"sample_id": sample_id, "drafter": "rules", "ai": None,
                              "rest_checks": _read_checks(settings, sample_id)}
-    rows = ai_draft.read_sample_rows(onboard.get_sample(settings, sample_id)["path"], onboard.PROFILE_ROWS)
+    rows = [{k: v for k, v in row.items() if k not in gone} for row in
+            ai_draft.read_sample_rows(onboard.get_sample(settings, sample_id)["path"], onboard.PROFILE_ROWS)]
     guard = sensitive_data.Guard.for_settings(settings)
-    lists = _label_lists(guard, rows)
+    as_text = _label_lists(guard, rows)
     data = ai_draft.label_columns(data, guard, rows)
+    tables = data.pop("child_tables")
+    for table, profiled in zip(tables, [t for t in found["child_tables"] if t["columns"]]):
+        json_onboard.label_columns(table["columns"], profiled["columns"], guard)
     if use_ai:
         from prism.core import llm
 
         for c in profile["columns"]:
-            if c["header"] in lists:
+            if c["header"] in as_text:
                 c["examples"] = [LIST_SHOWN]
-        shown = [{k: LIST_SHOWN if k in lists and v else v for k, v in r.items()}
+        shown = [{k: LIST_SHOWN if k in as_text and v else v for k, v in r.items()}
                  for r in rows[:ai_draft.SAMPLE_ROWS]]
         result = ai_draft.draft_with_ai(llm.load_llm_settings(settings), profile, shown, data, check_rows=rows,
                                         guard=guard)
         data = result.pop("spec")
         extra.update(drafter=result["drafter"], ai=result)
+    data["child_tables"] = tables
+    json_source.learn(settings, checked, [c["source"] for c in data["columns"]] + found["attributes"])
     return lifecycle.create_draft(settings, domain, obj, data, None, source="onboard", extra=extra)

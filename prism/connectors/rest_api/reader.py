@@ -15,12 +15,11 @@ from __future__ import annotations
 
 import gzip
 import json
-import re
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
 from typing import Any
-from zoneinfo import ZoneInfo
 
+from prism.connectors.file_json.flatten import as_text, read_value
 from prism.core import json_path
 from prism.core.spec import ObjectSpec, parse_type
 
@@ -60,36 +59,15 @@ def is_deleted(spec: ObjectSpec, record: dict[str, Any]) -> bool:
     return json_path.to_text(json_path.get(record, when.path)).strip().lower() == when.equals.strip().lower()
 
 
-def _moment(text: str, zone: str) -> datetime | None:
-    if re.fullmatch(r"\d{10}|\d{13}", text):  # seconds or milliseconds since 1970
-        return datetime.fromtimestamp(int(text) / (1000 if len(text) == 13 else 1), tz=timezone.utc)
-    if not re.match(r"\d{4}-\d\d-\d\d[T ]\d\d", text):
-        return None
-    try:
-        found = datetime.fromisoformat(re.sub(r"(\.\d{6})\d+", r"\1", text))
-    except ValueError:
-        return None
-    return found if found.tzinfo else found.replace(tzinfo=ZoneInfo(zone))
-
-
 def value_text(value: Any, type_name: str, zone: str = "UTC") -> str:
     """One field as raw text for its column. Text that is not a time comes back as it is, and the type test says so."""
-    text = json_path.to_text(value)
-    kind = parse_type(type_name)[0]
-    if not text or kind not in ("timestamp", "date"):
-        return text
-    if kind == "date":  # many APIs send a date as midnight
-        m = re.fullmatch(r"(\d{4}-\d\d-\d\d)[T ]00:00(?::00(?:\.0+)?)?(?:Z|[+-]\d\d:?\d\d)?", text)
-        return m.group(1) if m else text
-    moment = _moment(text.strip(), zone)
-    if moment is None:
-        return text
-    return moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    return as_text(value, parse_type(type_name)[0], zone)
 
 
 def row_values(spec: ObjectSpec, record: dict[str, Any]) -> list[str]:
     zone = getattr(spec.source, "time_zone", "UTC")
-    return [value_text(json_path.get(record, c.source), c.type, zone) for c in spec.columns]
+    return [value_text(read_value(record, json_path.parse_path(c.source), c.pick, None, c.source) if c.pick
+                       else json_path.get(record, c.source), c.type, zone) for c in spec.columns]
 
 
 def read_part(spec: ObjectSpec, path: Path) -> tuple[list[str], list[list[str]], list[bool]]:
@@ -101,16 +79,37 @@ def read_part(spec: ObjectSpec, path: Path) -> tuple[list[str], list[list[str]],
 
 
 def new_fields(spec: ObjectSpec, records: list[dict[str, Any]], counts: dict[str, int]) -> None:
-    """Count fields the spec does not name. A field inside a path the spec keeps whole is not new."""
+    """Count the records that have a field the spec does not name, also inside the items of a list with a table.
+    A field inside a path the spec keeps whole is not new."""
     known = {json_path.parse_path(c.source) for c in spec.columns}
     when = getattr(spec.source, "deleted_when", None)
     if when is not None:
         known.add(json_path.parse_path(when.path))
+    inside = {t.path: {json_path.parse_path(c.source) for c in t.columns if c.source.startswith("$")}
+              for t in spec.child_tables}
+    for path in inside:
+        outer, own = json_path.split_item_path(path)
+        inside.get(outer, known).add(json_path.parse_path(own))
     for record in records:
-        for parts, value in json_path.leaf_paths(record):
-            if value is None or any(parts[:n] in known for n in range(1, len(parts) + 1)):
-                continue
-            if any(k[:len(parts)] == parts for k in known):  # an empty object where the spec reads inside it
-                continue
-            name = json_path.format_path(parts)
+        found: set[str] = set()
+        _find_new(record, "", known, inside, found)
+        for name in found:
             counts[name] = counts.get(name, 0) + 1
+
+
+def _find_new(value: Any, around: str, known: set[tuple[str, ...]], inside: dict[str, set[tuple[str, ...]]],
+              found: set[str]) -> None:
+    """`around` is the list the value is an item of, such as $.lines, or blank for the record itself."""
+    for path in inside:  # the lists of this record or item that have a table
+        outer, own = json_path.split_item_path(path)
+        if outer == around:
+            items = json_path.get(value, own)
+            for item in items if isinstance(items, list) else [items]:
+                _find_new(item, path, inside[path], inside, found)
+    for parts, one in json_path.leaf_paths(value):
+        if one is None or one == [] or any(parts[:n] in known for n in range(1, len(parts) + 1)):
+            continue
+        if any(k[:len(parts)] == parts for k in known):  # an empty object where the spec reads inside it
+            continue
+        name = json_path.format_path(parts)
+        found.add(f"{around}{json_path.IN_ITEM}{name[1:]}" if around else name)

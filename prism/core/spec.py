@@ -585,6 +585,10 @@ class RestDeletedWhen(_Model):
     def _equals(cls, v: Any) -> Any:
         return ("true" if v else "false") if isinstance(v, bool) else str(v) if isinstance(v, (int, float)) else v
 
+    @property
+    def wanted(self) -> set[str]:
+        return {self.equals}
+
 
 class RestRecheck(_Model):
     """Read older days again now and then, because page numbers can skip a row that moved while we were paging."""
@@ -780,7 +784,8 @@ class ObjectSpec(_Model):
     key: list[str] = Field(min_length=1)
     key_description: str | None = None
     child_tables: list[ChildTable] = Field(
-        default_factory=list, description="file_json: lists inside the record that become their own tables (D178)")
+        default_factory=list,
+        description="file_json and rest_api: lists inside the record that become their own tables (D178, D179)")
     datalake: DatalakeLayer = Field(default_factory=DatalakeLayer)
     base: BaseLayer = Field(default_factory=BaseLayer)
     schema_change: Literal["stop_and_flag", "allow_new_columns"] = "stop_and_flag"
@@ -797,8 +802,8 @@ class ObjectSpec(_Model):
         dupes = sorted({n for n in names if names.count(n) > 1})
         if dupes:
             raise ValueError(f"duplicate column names: {dupes}")
-        sources = [(c.source, c.pick) if self.is_json else c.source for c in self.columns]
-        dup_src = sorted({str(s[0] if self.is_json else s) for s in sources if sources.count(s) > 1})
+        sources = [(c.source, c.pick) if self.has_lists else c.source for c in self.columns]
+        dup_src = sorted({str(s[0] if self.has_lists else s) for s in sources if sources.count(s) > 1})
         if dup_src:
             raise ValueError(f"duplicate source headers: {dup_src}")
         for c in self.columns:
@@ -853,17 +858,22 @@ class ObjectSpec(_Model):
     def is_json(self) -> bool:
         return self.source.connector == "file_json"
 
+    @property
+    def has_lists(self) -> bool:
+        """The source sends JSON records, so a list inside one can become a child table (D178, D179)."""
+        return self.source.connector in ("file_json", "rest_api")
+
     def _check_json(self) -> None:
         """A JSON object's paths can be read, and its child tables do not clash with the record's own columns."""
         from prism.core.json_path import ITEM_NUMBER, OUTER, OUTER_NUMBER, outer_path, split_item_path
 
         tables = [("", self.columns, False)] + [(f"child table {t.name}: ", t.columns, bool(split_item_path(t.path)[0]))
                                                 for t in self.child_tables]
-        if not self.is_json:
+        if not self.has_lists:
             if self.child_tables:
-                raise ValueError("child_tables are only for JSON files")
+                raise ValueError("child_tables are only for JSON files and REST APIs")
             if any(c.pick for c in self.columns):
-                raise ValueError("pick is only for columns read from JSON files")
+                raise ValueError("pick is only for columns read from JSON files and REST APIs")
             return
         for where, columns, inside in tables:
             for c in columns:
@@ -878,7 +888,7 @@ class ObjectSpec(_Model):
                     _check_json_path(outer_path(c.source) or c.source)
                 except ValueError as exc:
                     raise ValueError(f"{where}column {c.name}: {exc}") from exc
-                if c.pick == "winner" and self.source.values is None:
+                if c.pick == "winner" and getattr(self.source, "values", None) is None:
                     raise ValueError(f"{where}column {c.name}: pick winner needs source.values, which says how the "
                                      "winner is marked")
                 if where and c.time_zone_from and c.time_zone_from not in {x.name for x in columns}:

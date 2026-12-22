@@ -237,11 +237,11 @@ class _PartEngine(LocalIcebergEngine):
 
 def prepare_part(job: Job) -> int:
     """Open a part, test it and write its Parquet files. The result goes to disk, for this run or the next one."""
-    from prism.core.json_source import _Load
+    from prism.core.json_source import TableLoad
 
     spec = ObjectSpec.model_validate_json(job.spec)
     engine = _PartEngine(job.settings, job)
-    load = _Load(job.settings, spec, engine, job.path, job.file_hash, job.now, job.business_date, job.batch_id)
+    load = TableLoad(job.settings, spec, engine, job.path, job.file_hash, job.now, job.business_date, job.batch_id)
     index = RecordIndex.read_only(job.index)
     try:
         load.part_of = index.part_of

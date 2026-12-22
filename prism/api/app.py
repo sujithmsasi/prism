@@ -257,6 +257,14 @@ class RestDraft(BaseModel):
     sample_id: str
     key: list[str] | None = None
     use_ai: bool = False
+    lists: dict[str, Literal["table", "text", "leave_out"]] | None = None  # by path: what becomes of each list
+
+
+class RestLists(BaseModel):
+    sample_id: str
+    lists: dict[str, Literal["table", "text", "leave_out"]] = {}
+    key: list[str] | None = None
+    time_zone: str | None = None
 
 
 class SalesforceObjectRef(BaseModel):
@@ -960,7 +968,12 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
     @app.post(rest + "/draft")
     def draft_rest_object(domain: str, system: str, req: RestDraft) -> dict[str, Any]:
         return rest_call(rest_source.draft_object, domain, system, req.object, req.source, req.sample_id, key=req.key,
-                         use_ai=req.use_ai)
+                         use_ai=req.use_ai, lists=req.lists)
+
+    @app.post(rest + "/lists")
+    def choose_rest_lists(domain: str, system: str, req: RestLists) -> dict[str, Any]:
+        """What each list in the sample becomes, with the person's choices (D179). No call is made."""
+        return rest_call(rest_source.choose_lists, domain, system, req.sample_id, req.lists, req.key, req.time_zone)
 
     # Sign in with Salesforce (D111): the org's login window comes back to one fixed callback URL, which must be
     # listed on the external client app, so the callback is not under a domain or system.

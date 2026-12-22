@@ -328,3 +328,37 @@ def test_json_object_and_child_tables_match_the_local_engine(settings, spark_ok,
         assert a["status"] == b["status"] == "succeeded", b["message"]
         assert a["json"]["tables"] == b["json"]["tables"]
     assert tables["local"] == tables["spark"]
+
+
+def test_rest_api_object_and_the_tables_of_its_lists_match_the_local_engine(settings, spark_ok):
+    """D179: a full pull, then one booking changed, one with an item less and one gone, on both engines."""
+    import copy
+
+    from rest_helpers import SYS, add_system, onboard
+
+    from prism.connectors.rest_api.mock_api import demo_api, reset_demo_api
+
+    reset_demo_api()
+    add_system(settings, SYS)
+    spec = onboard(settings, lists={"$.slots": "table"}, extract="full", window=None, initial_from=None,
+                   deletes="full_compare", deleted_when=None)
+    before = copy.deepcopy(demo_api().records)
+    after = copy.deepcopy(before)
+    after[0]["slots"][0]["minutes"] = 5
+    next(r for r in after if len(r["slots"]) == 2)["slots"].pop()
+    after.pop()
+    changes, tables = {}, {}
+    for name in ("local", "spark"):
+        changes[name] = []
+        for records in (before, after):
+            demo_api().records = copy.deepcopy(records)
+            [run] = catalog.run_object(settings, spec, sample="pull", engine=name)
+            assert run["status"] == "succeeded", run["message"]
+            changes[name].append(run["rest_api"]["tables"])
+        with catalog.engine_session(settings, name) as eng:
+            flag = settings.scd2("is_current")
+            tables[name] = [[(r["record_hash"], r["key_hash"], r[flag]) for r in _rows(eng, s, "datalake")]
+                            for s in (spec, *spec.child_specs())]
+    reset_demo_api()
+    assert changes["local"] == changes["spark"]
+    assert [sorted(t) for t in tables["local"]] == [sorted(t) for t in tables["spark"]]

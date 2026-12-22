@@ -1,9 +1,11 @@
 import { useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Check, CheckCircle2, CircleHelp, ClipboardList, Copy, FileJson, KeyRound, Play, Sparkles, Terminal, TriangleAlert, Upload, Wand2, XCircle } from "lucide-react";
-import { api, type RestAnswer, type RestCurlAnswer, type RestSetting, type RestSource } from "@/api";
+import { api, type JsonChoices, type RestAnswer, type RestCurlAnswer, type RestSetting, type RestSource } from "@/api";
 import { ActionBar } from "@/components/ActionBar";
+import { MANY_TABLES } from "@/components/Fold";
 import { ConnectorIcon, methodsLabel } from "@/components/health";
+import { childNote, ListChoices, ProfileTable } from "@/components/JsonLists";
 import { Callout, ErrorState, Mono, PageHeader, PageSkeleton } from "@/components/page";
 import { RestSourceFields } from "@/components/RestSourceFields";
 import { Badge } from "@/components/ui/badge";
@@ -94,6 +96,9 @@ export function RestApiOnboarding({ domain, system: initial = null }: { domain: 
   );
 }
 
+/** Lists that are not a column of the record: they have their own table, or are left out. */
+const notColumns = (answer: RestAnswer | null) => new Set((answer?.lists ?? []).filter((l) => l.choice !== "text").map((l) => l.path));
+
 const STATUS: Record<RestSetting["status"], { label: string; tone: "good" | "info" | "warn" | "bad"; icon: typeof Check }> = {
   checked: { label: "Checked", tone: "good", icon: CheckCircle2 },
   sample: { label: "From the sample", tone: "info", icon: FileJson },
@@ -121,6 +126,7 @@ function RestObject({ domain, system, taken }: { domain: string; system: string;
   const [checkedWith, setCheckedWith] = useState<string | null>(null); // the connection of the last answer
   const [key, setKey] = useState<string[] | null>(null);
   const [name, setName] = useState("");
+  const [lists, setLists] = useState<JsonChoices["lists"]>(); // the person's choices; the rest is as PRISM suggests
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<{ at: string; error: unknown } | null>(null);
   const file = useRef<HTMLInputElement>(null);
@@ -139,7 +145,8 @@ function RestObject({ domain, system, taken }: { domain: string; system: string;
     }
   };
   /** Keep what the server found: the filled-in form, the fields and, the first time, a name for the object. */
-  const adopt = (a: RestAnswer) => {
+  const adopt = async (a: RestAnswer) => {
+    if (lists && a.sample_id) a = { ...a, ...(await api.restLists(domain, system, { sample_id: a.sample_id, lists, key: key ?? [], time_zone: a.source.time_zone })) };
     setSource(a.source);
     setEdited(false);
     setCheckedWith(connection);
@@ -155,16 +162,23 @@ function RestObject({ domain, system, taken }: { domain: string; system: string;
       setSource(r.source);
       setAnswer(null);
       setKey(null);
+      setLists(undefined);
       queryClient.setQueryData([...restKey(domain, system), "connection"], r.connection);
     });
-  const readSample = () => run("sample", async () => adopt(await api.readRestSample(domain, system, [sample], source)));
-  const tryIt = () => run("try", async () => adopt(await api.tryRest(domain, system, source, key, answer?.sample_id ?? null)));
+  const readSample = () => run("sample", async () => await adopt(await api.readRestSample(domain, system, [sample], source)));
+  const tryIt = () => run("try", async () => await adopt(await api.tryRest(domain, system, source, key, answer?.sample_id ?? null)));
+  const chooseLists = (next: JsonChoices["lists"]) =>
+    run("lists", async () => {
+      const found = await api.restLists(domain, system, { sample_id: answer?.sample_id ?? "", lists: next ?? {}, key: keyColumns, time_zone: source.time_zone });
+      setLists(next);
+      setAnswer((old) => old && { ...old, ...found });
+    });
   const edit = (patch: RestSource) => {
     setSource((s) => ({ ...s, ...patch }));
     setEdited(true);
   };
 
-  const columns = Object.entries(answer?.columns ?? {}).map(([path, column]) => ({ name: column, source: path }));
+  const columns = Object.entries(answer?.columns ?? {}).filter(([path]) => !notColumns(answer).has(path)).map(([path, column]) => ({ name: column, source: path }));
   const keyColumns = key ?? (answer?.profile?.candidate_key ?? []).map((p) => answer?.columns[p] ?? p);
   const nameTaken = taken.includes(name);
   const nameOk = SNAKE.test(name) && !nameTaken;
@@ -172,7 +186,7 @@ function RestObject({ domain, system, taken }: { domain: string; system: string;
   const canDraft = !!answer?.sample_id && nameOk && hasPath && keyColumns.length > 0;
   const draft = (useAi: boolean) =>
     run(useAi ? "ai" : "rules", async () => {
-      await api.draftRest(domain, system, { object: name, source, sample_id: answer?.sample_id ?? "", key: keyColumns, use_ai: useAi });
+      await api.draftRest(domain, system, { object: name, source, sample_id: answer?.sample_id ?? "", key: keyColumns, use_ai: useAi, lists });
       await queryClient.invalidateQueries();
       window.location.hash = href.edit(domain, name);
     });
@@ -274,6 +288,19 @@ function RestObject({ domain, system, taken }: { domain: string; system: string;
       {answer?.profile && (
         <>
           <Fields answer={answer} keyColumns={keyColumns} onKey={(k) => { setKey(k); setEdited(true); }} />
+          {(answer.lists ?? []).length > 0 && <ListChoices lists={answer.lists} choices={lists} busy={busy !== null} onChange={chooseLists} />}
+          {error?.at === "lists" && <ErrorState error={error.error} />}
+          {(answer.child_tables ?? []).map((t) => (
+            <ProfileTable
+              key={t.path}
+              title={<>Table <Mono>{name || "object"}_{t.name}</Mono></>}
+              what={`columns of ${t.name}`}
+              note={childNote(t)}
+              columns={t.columns}
+              closed={answer.child_tables.length > MANY_TABLES}
+              keys={t.columns.filter((c) => t.key.includes(c.name)).map((c) => c.header)}
+            />
+          ))}
           <Card className="mb-0 rounded-b-none">
             <CardHeader>
               <div>
@@ -354,13 +381,15 @@ export function Checks({ answer, changed }: { answer: RestAnswer; changed: boole
 function Fields({ answer, keyColumns, onKey }: { answer: RestAnswer; keyColumns: string[]; onKey: (key: string[]) => void }) {
   const profile = answer.profile;
   if (!profile) return null;
+  const gone = notColumns(answer);
+  const fields = profile.columns.filter((c) => !gone.has(c.header));
   return (
     <Card>
       <CardHeader>
         <div>
           <CardTitle>6. Fields</CardTitle>
           <CardDescription>
-            {profile.columns.length} fields in {answer.records.toLocaleString()} records. A list inside a record stays in one column, as JSON text.
+            {fields.length} fields in {answer.records.toLocaleString()} records.{gone.size > 0 && " Lists with their own table are shown below."}
           </CardDescription>
         </div>
       </CardHeader>
@@ -376,7 +405,7 @@ function Fields({ answer, keyColumns, onKey }: { answer: RestAnswer; keyColumns:
           </TableRow>
         </TableHeader>
         <TableBody>
-          {profile.columns.map((c) => {
+          {fields.map((c) => {
             const column = answer.columns[c.header] ?? c.name;
             const on = keyColumns.includes(column);
             return (

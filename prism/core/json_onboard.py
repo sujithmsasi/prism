@@ -16,7 +16,7 @@ from typing import Any, BinaryIO
 
 from prism.connectors.file_json import JsonFileError, RecordReader, no_garbage_checks, open_members
 from prism.connectors.file_json.flatten import (FlattenError, Values, as_text, attribute_paths, is_value_list, item_paths,
-                                                  read_value)
+                                                  read_moment, read_value)
 from prism.core.json_path import (IN_ITEM, ITEM_NUMBER, OUTER, OUTER_NUMBER, format_path, outer_path, parse_path,
                                   to_text)
 
@@ -159,7 +159,7 @@ def _id_rank(name: str) -> int:
 
 
 def _column(path: str, texts: list[str], taken: set[str], name: str | None = None,
-            table: str | None = None, pick: str | None = None) -> dict[str, Any]:
+            table: str | None = None, pick: str | None = None, lists: "_Lists | None" = None) -> dict[str, Any]:
     from prism.core.onboard import snake_case
 
     steps = parse_path(outer_path(path) or path) if path not in (ITEM_NUMBER, OUTER_NUMBER) else ()
@@ -171,6 +171,10 @@ def _column(path: str, texts: list[str], taken: set[str], name: str | None = Non
     while name in taken:
         name += "_2"
     taken.add(name)
+    if lists and lists.zone:
+        texts, naive = zoned_texts(texts, bool(TIME_NAME.search(name) or UPDATED.search(name)), lists.zone)
+        if naive:
+            lists.naive.append(path)
     kind = _type_of(texts, name)
     if kind in ("timestamp", "date"):
         texts = [as_text(t, kind) for t in texts]
@@ -179,6 +183,22 @@ def _column(path: str, texts: list[str], taken: set[str], name: str | None = Non
             "null_rate": round((len(texts) - len(present)) / max(1, len(texts)), 4), "distinct": len(set(present)),
             "examples": [e[:80] for e in dict.fromkeys(present)][:3], "pattern": None,
             "max_length": max((len(t) for t in present), default=0), **({"pick": pick} if pick else {})}
+
+
+def zoned_texts(texts: list[str], time_name: bool, zone: str) -> tuple[list[str], bool]:
+    """The texts of one column of an API with its times as UTC, or its midnights as dates. Also says whether they
+    are times without a zone. A plain number is a time only when the column is named like one."""
+    filled = [t for t in texts if t.strip()]
+    numbers = bool(filled) and all(re.fullmatch(r"\d{10}|\d{13}", t) for t in filled)
+    if filled and all(re.fullmatch(r"\d{4}-\d\d-\d\d[T ]00:00(:00(\.0+)?)?(Z|[+-]\d\d:?\d\d)?", t) for t in filled):
+        return [t[:10] for t in texts], False  # dates sent as midnight
+    moments = [read_moment(t.strip(), zone) for t in filled] if not numbers or time_name else [None]
+    if not filled or any(m is None for m in moments):
+        return texts, False
+    it = iter(moments)
+    out = [next(it).strftime("%Y-%m-%dT%H:%M:%S.%f%z") if t.strip() else "" for t in texts]
+    return ([re.sub(r"\.000000", "", re.sub(r"\+0000$", "Z", t)) for t in out],
+            not numbers and not any(re.search(r"(Z|[+-]\d\d:?\d\d)$", t.strip(), re.I) for t in filled))
 
 
 class _Attribute:
@@ -210,6 +230,8 @@ class _Lists:
 
     choices: dict[str, str]
     found: list[dict[str, Any]] = field(default_factory=list)
+    zone: str | None = None  # REST APIs: the zone of a time sent without one
+    naive: list[str] = field(default_factory=list)  # and the columns inside lists that have such times
 
     def settle(self, attributes: dict[str, _Attribute], values: Values | None, inside: str = "") -> None:
         """`inside` is the path of the list whose items these attributes are in."""
@@ -343,7 +365,8 @@ def _child_tables(path: str, attribute: _Attribute, values: Values | None, name:
             continue
         flag = values.winner_flag if values else None
         named = "is_winner" if flag and item_path == format_path((flag,)) else "value" if item_path == "$" else None
-        c = _column(item_path, [a.texts.get(i, "") for i in range(len(items))], used, named, name, a.pick)
+        c = _column(item_path, [a.texts.get(i, "") for i in range(len(items))], used, named, name, a.pick,
+                    lists)
         if len(items) > 20 and _one_type(c):
             used.discard(c["name"])
             continue
@@ -408,8 +431,6 @@ def profile(path: str | Path, *, records_path: str | None = None, kind: str | No
             lists: dict[str, str] | None = None, limit: int = ROWS) -> dict[str, Any]:
     """Records, attributes and lists of a sample. `records_path`, `kind` and `lists` are a person's choices; left out,
     the first list of objects, the most common kind of record, and a table for each list of objects are used."""
-    from prism.core.onboard import snake_case
-
     path = Path(path)
     places = lists_of_records(path)
     try:
@@ -442,21 +463,16 @@ def profile(path: str | Path, *, records_path: str | None = None, kind: str | No
         steps = parse_path(kinds["path"])
         records = [r for r in records if to_text(read_value(r, steps, None, values, kinds["path"])) == chosen]
     taken: set[str] = set()
-    columns, tables = [], []
+    columns: list[dict[str, Any]] = []
     found = _attributes(records, values)
-    seen = {p for path, a in found.items() if a.texts or a.lists for p in (path, *a.single)}  # a list that is always empty is not known yet
-    all_lists = {path: [item for _, _, item in a.items] for path, a in found.items() if a.items}
+    seen, all_lists = _seen(found)
     settled = _Lists(lists or {})
     settled.settle(found, values)
     for attribute_path, a in found.items():
         if a.texts and not a.is_table():
             columns.append(_column(attribute_path, [a.texts.get(i, "") for i in range(len(records))], taken, pick=a.pick))
     key = _key([c for c in columns if not found[c["header"]].lists] or columns, len(records))
-    names: set[str] = set()
-    for attribute_path, a in found.items():
-        if a.is_table():
-            tables += _child_tables(attribute_path, a, values, _singular(snake_case(parse_path(attribute_path)[-1])),
-                                    names, {key, "parent_key_hash"}, settled)
+    tables = _tables(found, values, [key], settled)
     by_name = {c["name"]: c for c in columns}
     updated = next((c["name"] for c in columns if c["type"] == "timestamp" and UPDATED.search(c["name"])
                     and len(parse_path(c["header"])) == 1), None)
@@ -470,9 +486,43 @@ def profile(path: str | Path, *, records_path: str | None = None, kind: str | No
         "columns": columns[:MAX_COLUMNS], "more_columns": max(0, len(columns) - MAX_COLUMNS),
         "max_columns": MAX_COLUMNS, "candidate_key": [by_name[key]["header"]], "child_tables": tables,
         "lists": settled.found,
-        "attributes": sorted({*seen, *(p for path, items in all_lists.items()
-                                       for p in item_paths(path, items, values, {t["path"] for t in tables}))}),
+        "attributes": _all_paths(seen, all_lists, values, tables),
     }
+
+
+def record_lists(records: list[dict[str, Any]], key: list[str], lists: dict[str, str] | None = None,
+                 zone: str = "UTC") -> dict[str, Any]:
+    """The lists in records already read, as from a REST API (D179): what becomes of each, and the tables they
+    give. `key` is the columns that name a record, which every item row repeats."""
+    found = _attributes(records, None)
+    seen, all_lists = _seen(found)
+    settled = _Lists(lists or {}, zone=zone)
+    settled.settle(found, None)
+    tables = _tables(found, None, key, settled)
+    return {"lists": settled.found, "child_tables": tables, "naive_times": settled.naive,
+            "attributes": _all_paths(seen, all_lists, None, tables)}
+
+
+def _seen(found: dict[str, _Attribute]) -> tuple[set[str], dict[str, list[Any]]]:
+    """The attributes the records have, and the items of each list. One that is always empty is not known yet."""
+    return ({p for path, a in found.items() if a.texts or a.lists for p in (path, *a.single)},
+            {path: [item for _, _, item in a.items] for path, a in found.items() if a.items})
+
+
+def _all_paths(seen: set[str], lists: dict[str, list[Any]], values: Values | None,
+               tables: list[dict[str, Any]]) -> list[str]:
+    opened = {t["path"] for t in tables}
+    return sorted({*seen, *(p for path, items in lists.items() for p in item_paths(path, items, values, opened))})
+
+
+def _tables(found: dict[str, _Attribute], values: Values | None, key: list[str], lists: _Lists
+            ) -> list[dict[str, Any]]:
+    from prism.core.onboard import snake_case
+
+    names: set[str] = set()
+    return [t for path, a in found.items() if a.is_table()
+            for t in _child_tables(path, a, values, _singular(snake_case(parse_path(path)[-1])), names,
+                                   {*key, "parent_key_hash"}, lists)]
 
 
 def _texts(attribute: _Attribute) -> list[str]:
@@ -535,6 +585,17 @@ def _spec_column(c: dict[str, Any], key: list[str]) -> dict[str, Any]:
     return {"name": c["name"], "source": c["header"], "type": c["type"], "required": c["name"] in key,
             "pattern": None, "time_zone_from": None, "description": None,
             **({"pick": c["pick"]} if c.get("pick") else {})}
+
+
+def label_columns(columns: list[dict[str, Any]], found: list[dict[str, Any]], guard) -> None:
+    """Sensitivity labels for the columns of one table (D154). The guard looks at plain names and values, so it reads
+    a column by its name, not by its path. `found` is the same columns as the profile has them."""
+    from prism.core import ai_draft
+
+    named = {"columns": [{"source": c["name"], "classification": None} for c in columns]}
+    for column, label in zip(columns, ai_draft.label_columns(named, guard, example_rows(found))["columns"]):
+        if label.get("classification"):
+            column["classification"] = label["classification"]
 
 
 def example_rows(columns: list[dict[str, Any]]) -> list[dict[str, str]]:
