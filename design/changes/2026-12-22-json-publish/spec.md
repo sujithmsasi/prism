@@ -20,12 +20,13 @@
 | --- | --- | --- | --- | --- |
 | A1 | ui | `customer` on a link with a LUMEN older than 0.8.0 | open the publish preview | spec, job settings and stack are shown, with the reason; the button to open a pull request is off |
 | A2 | ui | the same link on LUMEN 0.8.0 | open the preview | it can be published, and the notes name the job role's extra rights and exit code 42 |
-| A3 | test | the older release | publish through the API or CLI | refused with the same reason |
+| A3 | test | the older release | publish through the API | refused with the same reason |
 | A4 | test | a JSON object | render the job settings | `json` and `split` sections as in `docs/json-files.md`; parts and index outside the landing folder |
 | A5 | test | a CSV, CDC or database object | render or pick `json_split` | its job settings do not change, and picking `json_split` is refused |
 | A6 | test | the stack | cfn-lint and PRISM's pull request checks | both pass |
-| A7 | test | wrong or too large limits in `config.yaml` | render | the default is used, and the Lambda always has two minutes left to save its place |
-| A8 | test | a GitHub Actions repository with the earlier workflow, not edited | publish | the workflow is brought up to date and can start a JSON job |
+| A7 | test | wrong or too large limits in `config.yaml` | render | a wrong value gives the default and a too large one is cut; the Lambda always has two minutes left to save its place |
+| A8 | test | a run group with a JSON object in it | preview or publish the group | refused with the reason, and no pull request |
+| A9 | test | a published JSON job, and the domain's LUMEN set back to an older release | publish another object | refused; the message says to pin the JSON job first |
 
 ## Tests to write first
 `tests/test_json_publish.py`, one test or more for each line.
@@ -38,7 +39,7 @@
 
 ## Risks and rollback
 - LUMEN may ask for changes in the `json` section. Nothing is published before 0.8.0, so it can still change freely.
-- Domain repositories that use GitHub Actions get a one-line workflow change with their next publish.
+- "Start one job" in the GitHub Actions workflow does not start a JSON job, because nobody watches that call.
 
 ## Not in this spec
 The intent's list.

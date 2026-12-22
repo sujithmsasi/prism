@@ -238,8 +238,9 @@ never opens the JSON file. A `json` section says the rest:
 ```
 
 The part sizes come from `json_files` in `config.yaml`. The time limit and the number of parts at the same time come from
-`runtime.json_split`. Only Control-M starts the job. A new file cannot start it, because nothing would run it again
-after "more".
+`runtime.json_split`. A too large number is
+cut to 256 MB a part and 100 parts at the same time. Only Control-M starts the job. A new file or the "Start one job"
+step of the GitHub workflow cannot start it, because nothing would run it again after "more".
 
 The publish page shows these files today. It refuses to publish them until the job is on LUMEN 0.8.0 or later.
 

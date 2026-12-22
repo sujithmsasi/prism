@@ -1188,8 +1188,8 @@ Details in `docs/json-files.md`; it builds the AWS part of D178.
 - **Stack.** `json_split` uses D97's stack: one Lambda and one Glue job. The Lambda gets 30 minutes and 10 GB of disk. There is no function of its own for the splitter; the same image does every step, and for a first load it calls itself once for each part.
 - **Job config.** The `split` section of D97 stays, without `whole_run_on_glue_above_mb`, because Glue never opens the JSON file. A new `json` section holds the part sizes, where the parts and the index are kept, when the Lambda saves its place, the exit code for "more", and how many parts a first load prepares at the same time. Only JSON jobs carry it, so other job configs keep their shape.
 - **Working files** are kept under `_prism/json/` in the landing bucket, outside the object's landing folder, so the object's file pattern never picks up a part.
-- **Start.** The orchestrator only (D113). A run may end with "more", and a file event has nobody to start it again.
-- **Held back.** The preview shows every file, but publishing is refused while the job's LUMEN is older than the release that runs `json_split` (0.8.0 proposed, `runtime.adapter_since`). Other adapters only warn (D97).
+- **Start.** The orchestrator only (D113). A run may end with "more", and after a file event or the workflow's "Start one job" nobody would start it again.
+- **Held back.** The preview shows every file, but publishing is refused while the job's LUMEN is older than the release that runs `json_split` (0.8.0 proposed, `runtime.adapter_since`). Other adapters only warn (D97). A run group with a JSON object is refused too, and so is any publish that would move a JSON job to a release that cannot run it.
 Why: the job config is the contract LUMEN builds against, so having it with tests and a real template lets that work start. A warning alone is too weak here: with an older release every run would fail, and no other adapter can open the file in its place.
 Revisit if: LUMEN needs the splitter in a function of its own (for example more memory than the load), or a first load needs more parts at the same time than an account's Lambda limit allows.
 

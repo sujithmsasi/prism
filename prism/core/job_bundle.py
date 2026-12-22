@@ -116,11 +116,14 @@ RESOURCES["appflow"] = {"lambda": dict(RESOURCES["lambda_pyiceberg"]), "glue": d
 RESOURCES[JSON_ADAPTER] = {
     "lambda": {**RESOURCES["lambda_pyiceberg"], "timeout_seconds": 1800, "ephemeral_storage_mb": 10240},
     "glue": dict(RESOURCES["glue_spark"])}
-# runtime.json_split overrides these (D180).
-JSON_SPLIT_DEFAULTS = {
-    "save_place_after_seconds": 1500,  # then the Lambda saves its place and answers "more"
-    "parts_at_the_same_time": 20,      # first load only: Lambdas that prepare one part each
+# runtime.json_split overrides these (D180): (default, least, most).
+JSON_SPLIT_LIMITS = {
+    # then the Lambda saves its place and answers "more"; two minutes before AWS stops it at the latest
+    "save_place_after_seconds": (1500, 60, RESOURCES[JSON_ADAPTER]["lambda"]["timeout_seconds"] - 120),
+    # first load only: Lambdas that prepare one part each; an account runs 1,000 at the same time for all its jobs
+    "parts_at_the_same_time": (20, 1, 100),
 }
+JSON_PART_MB = 256  # the largest part on AWS: its rows have to fit in the Lambda's memory
 MORE_EXIT_CODE = 42  # lumen-launch ends with it when there is more to do, and Control-M runs the job again (D107)
 # When the datalake step stays on the Lambda (D97). The batch limits default to the small size class (D81,
 # runtime.size_classes.small), which is already set at a third of the Lambda limits; runtime.split overrides any.
@@ -508,19 +511,18 @@ def json_block(settings: Settings, spec: ObjectSpec) -> dict[str, Any]:
     from prism.core import json_source
 
     given = (_config(settings).get("runtime") or {}).get("json_split")
-    limits = dict(JSON_SPLIT_DEFAULTS)
-    for key in limits:
+    limits = {}
+    for key, (default, least, most) in JSON_SPLIT_LIMITS.items():
         value = given.get(key) if isinstance(given, dict) else None
-        if isinstance(value, int) and not isinstance(value, bool) and value > 0:
-            limits[key] = value
-    latest = RESOURCES[JSON_ADAPTER]["lambda"]["timeout_seconds"] - 120  # time left to write the place it reached
+        ok = isinstance(value, int) and not isinstance(value, bool) and value > 0
+        limits[key] = min(most, max(least, value)) if ok else default
     part_records, part_bytes = json_source.part_limits(settings)
     folder = f"_prism/json/{spec.domain}/{spec.source.system}/{spec.object}"
     return {
         "landing": {"bucket_parameter": "LandingBucket"},
-        "split": {"part_records": part_records, "part_mb": part_bytes // 2**20, "parts_prefix": f"{folder}/parts/",
+        "split": {"part_records": part_records, "part_mb": min(JSON_PART_MB, part_bytes // 2**20), "parts_prefix": f"{folder}/parts/",
                   "index_key": f"{folder}/index.db"},
-        "save_place_after_seconds": min(limits["save_place_after_seconds"], latest),
+        "save_place_after_seconds": limits["save_place_after_seconds"],
         "more_exit_code": MORE_EXIT_CODE,
         "first_load": {"when": "tables_empty", "parts_at_the_same_time": limits["parts_at_the_same_time"]},
     }
@@ -842,16 +844,15 @@ def _contract_test(legacy: bool, indent: str, models: bool = True) -> str:
 
 
 def render_workflow(repo: DomainRepo, legacy: bool = False, archive: bool = True, landing: bool = True,
-                    alerts: bool = True, models: bool = True, json_files: bool = True) -> str:
+                    alerts: bool = True, models: bool = True) -> str:
     """The domain repository's deploy workflow: GitHub Actions with OIDC into AWS. Every name comes from
     repository variables, so nothing about an account is written here. legacy renders the copy from before run
     groups, archive=False the one from before ArchiveUri (D93), landing=False the one from before LandingBucket
-    (D97), alerts=False the one from before AlertTopicArn (D113), models=False the one from before model jobs
-    (D129) and json_files=False the one from before JSON jobs (D180), to recognise them in a repository."""
+    (D97), alerts=False the one from before AlertTopicArn (D113) and models=False the one from before model jobs
+    (D129), to recognise them in a repository."""
     landing = landing and archive and not legacy
     alerts = alerts and landing
     models = models and alerts
-    json_files = json_files and models
     archive_var = " ARCHIVE_URI (optional, D93)," if archive and not legacy else ""
     archive_var += " LANDING_BUCKET (optional, D97)," if landing else ""
     archive_override = (' \\\n                ArchiveUri="${{ vars.ARCHIVE_URI }}"' if archive and not legacy else "")
@@ -859,7 +860,6 @@ def render_workflow(repo: DomainRepo, legacy: bool = False, archive: bool = True
     archive_var += " ALERT_TOPIC_ARN (optional, D113)," if alerts else ""
     archive_override += ' AlertTopicArn="${{ vars.ALERT_TOPIC_ARN }}"' if alerts else ""
     lambda_case = "lambda_pyiceberg|lambda_glue_split" if landing else "lambda_pyiceberg"
-    lambda_case += f"|{JSON_ADAPTER}" if json_files else ""
     upload = "\n".join(
         f'          aws s3 sync "{d}" "${{DOMAIN_ARTIFACT_URI}}/{d}" --delete --only-show-errors'
         for d in repo.managed_dirs())
@@ -1054,8 +1054,7 @@ def repo_files(repo: DomainRepo, pins: dict[str, str | None] | None = None) -> l
         files.append(BundleFile(WORKFLOW_PATH, render_workflow(repo), "workflow", bootstrap=True,
                                 legacy=[render_workflow(repo, legacy=True), render_workflow(repo, archive=False),
                                         render_workflow(repo, landing=False), render_workflow(repo, alerts=False),
-                                        render_workflow(repo, models=False),
-                                        render_workflow(repo, json_files=False)]))
+                                        render_workflow(repo, models=False)]))
     elif repo.include_workflow:
         files.append(BundleFile(repo.buildspec_path(), render_buildspec(repo), "buildspec", bootstrap=True,
                                 legacy=[render_buildspec(repo, legacy=True), render_buildspec(repo, archive=False),
@@ -1314,6 +1313,11 @@ class GroupBundle:
     def publishable(self) -> bool:
         return ADAPTERS[self.adapter]["iac"] and not self.warnings
 
+    @property
+    def refusal(self) -> str | None:
+        """Why the group cannot be published."""
+        return " ".join(self.warnings) or None
+
 
 def group_resources(group: Any) -> dict[str, Any]:
     """Glue sizing for a group: two G.1X workers up to four members at once, then one more per two; the job
@@ -1444,7 +1448,8 @@ def render_group(settings: Settings, group: Any, group_text: str, members: list[
                          adapter=GROUP_ADAPTER, reason=job["routing"]["reason"], lumen_version=job["lumen"]["version"],
                          job=job, member_specs=list(members), lumen_source="job" if lumen_version else "domain")
     if json_members := [m.object for m in members if m.is_json]:
-        bundle.warnings.append(f"The Glue job of a run group cannot open JSON files yet: {', '.join(json_members)}")
+        bundle.warnings.append(f"The Glue job of a run group cannot open JSON files yet: {', '.join(json_members)}. "
+                               "Take them out of the group to publish it.")
     bundle.files.append(BundleFile(spec_path, group_text, "group_spec"))
     bundle.files.append(BundleFile(job_path, json.dumps(job, indent=2) + "\n", "group_job"))
     bundle.files.append(BundleFile(infra_path, render_group_cloudformation(job, repo, job_path), "infra"))

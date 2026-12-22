@@ -460,7 +460,7 @@ export function PublishDialog({
                   key={w}
                   tone="warn"
                   icon={w === p.refusal ? <XCircle /> : <AlertTriangle />}
-                  title={w === p.refusal ? "This job cannot be published yet" : "Check before publishing"}
+                  title={w === p.refusal ? "This cannot be published" : "Check before publishing"}
                 >
                   {w}
                 </Callout>

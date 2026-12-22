@@ -219,7 +219,7 @@ describe("Publish to domain repo", () => {
     mockFetch(() => ({ ...preview, adapter: "emr_serverless_spark", publishable: false, refusal: "No template yet", warnings: ["No template yet", "Set the landing bucket"] }));
     wrap(<PublishDialog domain="finance_accounting" object="adyen_settlement_detail" onClose={() => {}} />);
     expect(await screen.findByText("No template yet")).toBeTruthy();
-    expect(screen.getAllByText("This job cannot be published yet")).toHaveLength(1);
+    expect(screen.getAllByText("This cannot be published")).toHaveLength(1);
     expect(screen.getAllByText("Check before publishing")).toHaveLength(1);
     expect((screen.getByRole("button", { name: /Open pull request/ }) as HTMLButtonElement).disabled).toBe(true);
   });
@@ -229,7 +229,7 @@ describe("Publish to domain repo", () => {
     wrap(<PublishDialog domain="finance_accounting" object="opportunity" onClose={() => {}} />);
     expect(await screen.findByText("Start the initial flow once")).toBeTruthy();
     expect(screen.getByText("Check before publishing")).toBeTruthy();
-    expect(screen.queryByText("This job cannot be published yet")).toBeNull();
+    expect(screen.queryByText("This cannot be published")).toBeNull();
   });
 
   it("panel points to settings when the domain has no repository", async () => {
