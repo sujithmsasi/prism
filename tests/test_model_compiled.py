@@ -196,6 +196,7 @@ def test_pr_check_refuses_a_model_job_config_without_the_column_names_its_object
     proc, events = _run_checks(repo_dir, tmp_path)
     assert proc.returncode == 1 and events["column_settings"]["check"]["state"] == "failed"
     assert "Publish the model again" in events["column_settings"]["check"]["reason"]
+    assert "`scd2.flags.current`" in events["column_settings"]["check"]["reason"]
     job["inputs"] = [{**i, "kind": "model"} for i in job["inputs"]]
     path.write_text(json.dumps(job, indent=2) + "\n")
     proc, events = _run_checks(repo_dir, tmp_path)

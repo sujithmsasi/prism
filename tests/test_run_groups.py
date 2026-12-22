@@ -277,6 +277,29 @@ def _group_bundle(settings):
     return job_bundle.render_group(settings, spec, run_groups.dump_group(spec), members, repo)
 
 
+def _job(bundle, kind):
+    return json.loads(next(f.content for f in bundle.files if f.kind == kind))
+
+
+def test_object_run_group_and_model_job_configs_name_the_same_columns(settings):
+    """D181: one set of landing and history column names in every job config LUMEN reads, renamed ones included."""
+    settings.landing_columns["load_timestamp"] = "loaded_at"
+    settings.scd2_columns["effective_from"] = "valid_from"
+    settings.scd2_flags["expired"] = "0"
+    _published_group(settings)
+    obj = catalog.load_object(settings, DOMAIN, ADYEN)
+    repo = catalog.load_domain(settings, DOMAIN).repository_for(obj.source.system)
+    obj_job = _job(job_bundle.render(settings, obj, repo), "job")
+    group_job = _job(_group_bundle(settings), "group_job")
+    model_job = _job(domain_publish._model_bundle(settings, DOMAIN, "settlement_entry", None)[2], "model_job")
+    want = job_bundle.column_settings(settings)
+    assert want["landing_columns"]["load_timestamp"] == "loaded_at"
+    assert want["scd2"]["columns"]["effective_from"] == "valid_from" and want["scd2"]["flags"]["expired"] == "0"
+    for job in (obj_job, group_job):
+        assert job["settings"] == want
+    assert model_job["settings"] == {"audit_columns": {"created": "created_ts", "updated": "updated_ts"}, **want}
+
+
 def test_group_bundle_files_and_job_config(settings):
     _published_group(settings, members=["paninfo", {"object": ADYEN, "after": ["paninfo"]}], max_parallel=6)
     bundle = _group_bundle(settings)

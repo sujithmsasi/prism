@@ -2,7 +2,7 @@
 
 - Date: 2026-12-22
 - Owner: data engineer in a domain team
-- Status: approved 2026-12-22 (the runtime's ask to PRISM, a fix to an agreed contract)
+- Status: approved 2026-12-22 (a fix to an agreed contract)
 - Ticket: none
 
 ## Problem

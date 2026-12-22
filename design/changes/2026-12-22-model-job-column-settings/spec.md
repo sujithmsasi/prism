@@ -15,12 +15,12 @@
 |---|---|---|---|---|
 | A1 | test (python) | a model that reads an object, config with changed column names and flag value | render | `settings` has `audit_columns`, `landing_columns` and `scd2` with the changed names, same shape as an object job config |
 | A2 | test (python) | that model's job config in a domain repository | PR check | `column_settings` passed |
-| A3 | test (python) | the job config with `landing_columns` and `scd2` taken out | PR check | failed, and the reason says to publish the model again |
+| A3 | test (python) | the job config with `landing_columns` and `scd2` taken out | PR check | failed; the reason names the missing settings and says to publish the model again |
 | A4 | test (python) | the job config reading only models | PR check | not applicable |
-| A5 | test (python) | object and run group job configs | render | `settings` unchanged (existing tests) |
+| A5 | test (python) | an object, a run group and a model, config with renamed columns | render | the same `landing_columns` and `scd2` in all three; the model also has `audit_columns` |
 
 ## Tests to write first
-- `tests/test_model_publish.py` (A1), `tests/test_model_compiled.py` (A2 to A4).
+- `tests/test_model_publish.py` (A1), `tests/test_model_compiled.py` (A2 to A4), `tests/test_run_groups.py` (A5).
 
 ## Standards check
 - tests-and-verify, data-standards, decisions-log (D181), company-free, plain-language (check reason).
