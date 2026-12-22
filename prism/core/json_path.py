@@ -92,15 +92,16 @@ def loads(raw: bytes | str) -> Any:
     return json.loads(text, parse_float=Number, parse_int=Number, parse_constant=_refuse_constant)
 
 
-def dumps(value: Any) -> str:
-    """Compact JSON text with sorted field names, so the same value always gives the same text and record hash."""
+def dumps(value: Any, *, in_order: bool = False) -> str:
+    """Compact JSON text with sorted field names, so the same value always gives the same text and record hash.
+    `in_order` keeps the fields as they came."""
     if isinstance(value, Number):
         return str(value)
     if isinstance(value, dict):
-        return "{" + ",".join(f"{json.dumps(str(k), ensure_ascii=False)}:{dumps(value[k])}"
-                              for k in sorted(value)) + "}"
+        return "{" + ",".join(f"{json.dumps(str(k), ensure_ascii=False)}:{dumps(value[k], in_order=in_order)}"
+                              for k in (value if in_order else sorted(value))) + "}"
     if isinstance(value, (list, tuple)):
-        return "[" + ",".join(dumps(v) for v in value) + "]"
+        return "[" + ",".join(dumps(v, in_order=in_order) for v in value) + "]"
     return json.dumps(value, ensure_ascii=False)
 
 
