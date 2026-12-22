@@ -341,6 +341,24 @@ def test_spark_monitor_logs_a_stage_that_ends_between_polls(spark_ok, tmp_path, 
     assert any(t.startswith("Spark stage") and "finished" in t for t in lines)
 
 
+def test_the_lines_under_a_spark_error_keep_its_level(spark_ok, tmp_path, monkeypatch):
+    """Spark's own lines are folded away in the app, so the rest of an error must not count as one of them."""
+    from prism.core.config import load_settings
+    from prism.engine import spark_iceberg
+
+    lines: list[tuple[str, str]] = []
+    monkeypatch.setattr(spark_iceberg, "log", lambda text, level="info": lines.append((level, text)))
+    path = tmp_path / "spark.log"
+    with spark_iceberg.SparkMonitor(spark_iceberg.get_session(load_settings()), path, interval=60) as monitor:
+        path.write_text("10:00:00 INFO SparkWrite: Committed\n10:00:01 ERROR Executor: Task failed\n"
+                        "java.io.IOException: disk\n", encoding="utf-8")
+        monitor._poll()
+        with path.open("a", encoding="utf-8") as fh:
+            fh.write("Caused by: no space\n10:00:02 INFO SparkWrite: Committed\n")
+    assert [level for level, text in lines if not text.startswith("Spark stage")] == [
+        "spark", "error", "error", "error", "spark"]
+
+
 def test_json_object_and_child_tables_match_the_local_engine(settings, spark_ok, tmp_path):
     """D178: the same two exports, split and opened into four tables, on both engines."""
     from data.synthetic.mdm_json import write_files
@@ -393,7 +411,7 @@ def test_a_small_load_asks_spark_few_questions(settings, spark_ok):
 def test_a_large_frame_keeps_its_partitions(settings, spark_ok, monkeypatch):
     from prism.engine import spark_iceberg
 
-    monkeypatch.setattr(spark_iceberg, "PARTITION_BYTES", 1000)
+    monkeypatch.setattr(spark_iceberg, "PARTITION_BYTES", 100)
     with catalog.engine_session(settings, "spark") as eng:
         table = pa.table({"k": [f"{i:06d}" for i in range(4000)]})
         assert eng.frame_from_arrow(table).rdd.getNumPartitions() == min(4000, eng.spark.sparkContext.defaultParallelism)
