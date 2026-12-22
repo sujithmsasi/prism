@@ -36,6 +36,7 @@ from typing import Any
 
 from prism.core.config import Settings
 from prism.core.spec import ObjectSpec
+from prism.core.watermarks import WatermarkStore
 
 PULL_APIS = ("bulk_api", "rest_api")
 API_LABEL = {"bulk_api": "Bulk API 2.0", "rest_api": "REST API"}
@@ -68,32 +69,20 @@ def part_rows(settings: Settings) -> int:
 
 # Watermarks -------------------------------------------------------------------------------------------------
 
-def _state_path(settings: Settings) -> Path:
-    return settings.warehouse / "_prism" / "salesforce_watermarks.json"
-
-
-def _read_state(settings: Settings) -> dict[str, Any]:
-    path = _state_path(settings)
-    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+def _watermarks(settings: Settings) -> WatermarkStore:
+    return WatermarkStore(settings, "salesforce")
 
 
 def watermark(settings: Settings, spec: ObjectSpec) -> datetime | None:
-    item = _read_state(settings).get(spec.table_name)
-    return datetime.fromisoformat(item["window_end"]) if item else None
+    return _watermarks(settings).window_end(spec.table_name)
 
 
 def _save_watermark(settings: Settings, spec: ObjectSpec, window_end: datetime, batch_id: str, api: str) -> None:
-    state = _read_state(settings)
-    state[spec.table_name] = {"window_end": window_end.isoformat(), "batch_id": batch_id, "api": api}
-    path = _state_path(settings)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(state, indent=2), encoding="utf-8")
+    _watermarks(settings).save(spec.table_name, window_end, batch_id=batch_id, api=api)
 
 
 def forget_watermark(settings: Settings, table_name: str) -> None:
-    state = _read_state(settings)
-    if state.pop(table_name, None) is not None:
-        _state_path(settings).write_text(json.dumps(state, indent=2), encoding="utf-8")
+    _watermarks(settings).forget(table_name)
 
 
 # SOQL -------------------------------------------------------------------------------------------------------
