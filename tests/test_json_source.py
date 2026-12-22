@@ -220,12 +220,13 @@ def test_a_column_path_through_a_plain_list_says_to_use_a_child_table():
 
 def test_two_days_of_the_customer_export(settings, engine, tmp_path):
     spec = load_object_spec(CUSTOMER)
-    first, second = (json_source.run_json_file(settings, spec, engine, f, now=T0 + timedelta(days=i))
-                     for i, f in enumerate(write_files(tmp_path).values()))
+    with run_log.capture("two-days"):
+        first, second = (json_source.run_json_file(settings, spec, engine, f, now=T0 + timedelta(days=i))
+                         for i, f in enumerate(write_files(tmp_path).values()))
     assert first["status"] == second["status"] == "succeeded"
     assert first["json"]["changed"] == 294 and first["json"]["left_out"] == 6
     why = ("The spec loads only records where $.type is entityTypes/Individual. "
-           "Left out: 6 with entityTypes/Organization.")
+           "Left out: 6 with entityTypes/Organisation.")
     assert first["json"]["left_out_why"] == why
     log = [line["text"] for line in run_log.saved(settings.warehouse, first["batch_id"])]
     assert f"Split: 6 records are left out. {why}" in log

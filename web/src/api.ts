@@ -147,6 +147,7 @@ export interface JsonRun {
   changed: number;
   unchanged: number;
   left_out: number;
+  left_out_why?: string;
   parts: number;
   megabytes: number;
   split_seconds: number;

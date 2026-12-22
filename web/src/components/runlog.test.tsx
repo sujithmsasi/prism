@@ -60,10 +60,10 @@ describe("Spark's own lines", () => {
   });
 
   it("the newest one shows while Spark is working, so a long step does not look stuck", () => {
-    const { rerender } = render(<LogLines lines={lines.slice(0, 3)} follow />);
+    const { rerender } = render(<LogLines lines={lines.slice(0, 3)} working />);
     expect(screen.queryByText(/stage 3 started/)).toBeNull();
     expect(screen.getByText(/stage 3 finished/)).toBeTruthy();
-    rerender(<LogLines lines={lines} follow />);
+    rerender(<LogLines lines={lines} working />);
     expect(screen.queryByText(/stage 3 finished/)).toBeNull();
   });
 

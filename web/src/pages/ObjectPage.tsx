@@ -560,7 +560,7 @@ export function JsonRunDetails({ run }: { run: JsonRun }) {
       <p className="text-muted-foreground">
         Read {n(run.records)} records ({n(run.megabytes)} MB) in {run.split_seconds < 1 ? "under a second" : run.split_seconds < 2 ? "1 second" : `${n(Math.floor(run.split_seconds))} seconds`}. {n(run.changed)} new or changed records went into{" "}
         {n(run.parts)} {run.parts === 1 ? "part" : "parts"}. {n(run.unchanged)} were unchanged.
-        {run.left_out > 0 && ` ${n(run.left_out)} are of a kind the spec leaves out.`}
+        {run.left_out > 0 && ` ${n(run.left_out)} ${run.left_out === 1 ? "was" : "were"} left out. ${run.left_out_why || "The spec does not load their kind."}`}
       </p>
       <table className="text-xs" aria-label="Changes by table">
         <thead>
