@@ -103,6 +103,8 @@ Query data (D102, `docs/query-panel.md`): after a local run, "Query data" in the
 
 VS Code and Cursor extension (D146, `docs/vscode-extension.md`): a plan, not built yet. Data engineers would get the domain tree, spec checks and autocomplete, Run now and Query inside their editor, against the same PRISM server the web app uses. Analysts and stewards keep using the web app.
 
+Guided tour (D198): press Tour in the top bar, or open http://127.0.0.1:8000/#/tour, for a 3-minute walk through the main pages. It only opens pages and changes nothing. A new viewer can follow it alone; the walkthrough below is for a person who shows PRISM.
+
 ## Full demo walkthrough (about 20 minutes)
 Everything below runs on one machine with synthetic data. Start the app as in "The UI demo" above and open http://127.0.0.1:8000. For a clean start, open any object, ⋯ menu, "Reset local data" (or restart from a fresh checkout).
 

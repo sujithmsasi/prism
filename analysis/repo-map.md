@@ -16,7 +16,7 @@ runs the jobs in AWS and IRIS gates releases; both are separate repositories.
 | `prism/api/app.py` | FastAPI routes (thin, ~1,100 lines); serves `web/dist` |
 | `prism/cli.py` | `python -m prism ...`: validate, fmt, schema, generate, land, run, json-split, json-sample, show, demo, engines, runs, lineage, glossary, serve |
 | `prism/mcp/`, `prism/agents/onboard/` | Placeholders for the MCP server and agent; empty today |
-| `web/src/` | React app: `pages/` (one file per screen), `editor/` (spec editor), `assistant/`, `components/`, `api.ts` |
+| `web/src/` | React app: `pages/` (one file per screen), `editor/` (spec editor), `assistant/`, `components/`, `tour/` (the guided tour, D198), `api.ts` |
 | `specs/finance_accounting/` | `_domain.yaml`, objects per system (`adyen`, `aps`, `bank_gateway`, `customer_mdm`, `fin`, `treasury`), `models/` |
 | `data/synthetic/` | Generators: `catalog_seed` (seeded specs), `generate` (Adyen), `qlik_cdc`, `dms_cdc`, `mdm_json` (customer export of any size), `sample_db`, `payouts` |
 | `skills/` | Runtime skills the AI drafter and assistant read (Adyen report, file CSV, platform standards, business glossary, data governance, data classification) |
