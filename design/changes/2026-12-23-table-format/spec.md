@@ -31,6 +31,7 @@ The warning:
 
 > A table cannot go back from format 3 to format 2.
 > People who use the normal Athena engine cannot read this table any more. A load that runs on Lambda cannot write it.
+> The next run on Spark moves the table, also a run of a draft.
 > Ask the people who read this table first. Format 3 is worth it only for a table that merges many times a day.
 
 ## Acceptance
