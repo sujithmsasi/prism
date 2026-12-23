@@ -1357,7 +1357,7 @@ With `load.rebuild: changed` a run reads the change list of each input, works ou
 - **The job importer** takes a flag condition out only when the column says "processed" or the job itself sets it to a fixed value. Any other flag stays in the SQL, with a question, because it can be a rule of the business.
 - **Kept rows in Spark** are cut off from where they came from, because Spark forgets a persisted frame when the view it was read by is dropped. Up to 200,000 rows become part of the plan.
 Reverses: D94's `read: changes` and its positions in the control tables, the line in D187 that kept those positions, and D116's `read: changes` in imported drafts. Still no processed flags.
-Why: a refresh every 30 minutes should cost what changed, not the whole table. {TIMES}
+Why: a refresh every 30 minutes should cost what changed, not the whole table. With 500 changes and 1 crore rows, a run took 22 to 24 seconds and a full build 62 to 65; with 10 lakh rows 7.5 and 14.1 (`design/changes/2026-12-23-rebuild-changed-rows/timings.md`).
 Revisit if: the full builds find wrong rows, or Iceberg can list changes after a MERGE.
 
 ## Open
