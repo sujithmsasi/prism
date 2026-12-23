@@ -111,3 +111,13 @@ def test_the_cli_writes_the_sheet(tmp_path, capsys):
     assert main(["glossary", D, "--table", ACTIVITY, "--out", str(out)]) == 0
     assert len(read(out.read_bytes())) == 2
     assert main(["glossary", D, "--table", TXN, "--out", str(out)]) == 1 and "masters and marts" in capsys.readouterr().err
+
+
+def test_a_retired_term_is_not_in_the_sheet(settings):
+    tid = term(settings)["id"]
+    glossary.save_column(settings, D, ACTIVITY, "merchant_account", {"term": tid, "cde": True})
+    glossary.save_term(settings, D, {"status": "retired"}, tid)
+    found, open_ = glossary_sheet.rows(glossary.Glossary(settings, D), [ACTIVITY])
+    row = next(r for r in found if r["column"] == "merchant_account")
+    assert row["term"] == row["term_description"] == glossary.TO_CONFIRM
+    assert any("is retired" in x[2] for x in open_)

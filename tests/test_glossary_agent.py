@@ -116,3 +116,21 @@ def test_an_ai_that_fails_half_way_keeps_what_it_wrote(settings, ai, monkeypatch
     ai([GOOD], llm.LLMUnavailable("The limit is reached."))
     out = glossary_agent.draft(settings, D, ACTIVITY)
     assert out["drafted"]["columns"] == ["total_signed_amount"] and "The limit is reached" in out["drafted"]["notice"]
+
+
+def test_one_bad_field_does_not_lose_the_other_drafts(settings, ai):
+    """Text that is too long, or of the wrong kind, goes back to the agent. The good fields are kept."""
+    bad = {**GOOD, "calculation": "x" * 2001, "description": ["a", "list"], "term": {**GOOD["term"], "synonyms": "MID"}}
+    calls = ai([bad])
+    out = glossary_agent.draft(settings, D, ACTIVITY)
+    asked = calls[1]["messages"][-1]["content"]
+    assert "calculation is too long" in asked and "description must be text" in asked and "synonyms must be a list" in asked
+    got = rules(settings, ACTIVITY, "total_signed_amount")
+    assert got["cde"]["by"] == "agent" and got["term"]["value"] is None and "left out" in out["drafted"]["notice"]
+
+
+@pytest.mark.parametrize("term", [{"use": ["x"]}, {"name": {"a": 1}, "definition": "x"}, {"name": "Merchant Number", "definition": "x" * 2001}])
+def test_a_term_of_the_wrong_kind_is_not_kept(settings, ai, term):
+    ai([{**GOOD, "term": term}])
+    glossary_agent.draft(settings, D, ACTIVITY)
+    assert glossary.overview(settings, D)["terms"] == []

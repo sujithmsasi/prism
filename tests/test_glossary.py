@@ -4,6 +4,8 @@ import json
 
 import pytest
 
+from test_rerun_rename import _onboard_payouts
+
 from prism.core import catalog, glossary, lineage, modelling, term_names
 from prism.core.glossary import GlossaryError
 
@@ -126,6 +128,55 @@ def test_the_rules_start_at_the_datalake(settings):
     assert day["value"] and day["checked"]
 
 
+def test_a_column_with_the_same_name_gets_the_new_words_of_its_input(settings):
+    """Publishing a model copies the description of an input column with the same name. That copy is nobody's own words."""
+    table = save(settings, "shops", "SELECT merchant_account, transaction_id FROM src", "transaction_id")
+    glossary.save_column(settings, D, TXN, "merchant_account", {"description": "The shop that took the payment."})
+    got = rules(settings, table, "merchant_account")["description"]
+    assert (got["value"], got["by"]) == ("The shop that took the payment.", "inherited")
+
+
+def test_a_worked_out_column_with_the_name_of_its_input_needs_its_own_description(settings):
+    table = save(settings, "sums", "SELECT merchant_account, SUM(amount) AS amount FROM src GROUP BY 1", "merchant_account")
+    got = column(settings, table, "amount")
+    assert got["rules"]["description"]["value"] is None and "description" in [x["rule"] for x in got["to_check"]]
+
+
+def test_a_description_written_in_the_mapping_is_the_models_own(settings):
+    got = rules(settings, f"{D}.settlement_entry@base", "total_fees")["description"]
+    assert got["by"] == "spec" and got["checked"]
+
+
+def test_a_union_with_a_fixed_value_is_not_a_plain_copy(settings):
+    glossary.save_column(settings, D, TXN, "merchant_account", {"cde": True})
+    table = save(settings, "shops", "SELECT merchant_account AS shop, transaction_id FROM src UNION ALL "
+                 "SELECT 'unknown' AS shop, transaction_id FROM src", "transaction_id")
+    got = column(settings, table, "shop")
+    assert got["kind"] == "worked_out" and not got["rules"]["cde"]["value"]
+    assert "Copied" not in (got["rules"]["calculation"]["value"] or "")
+
+
+def test_a_label_that_a_person_set_is_stronger_than_a_guess_from_the_name(settings):
+    base = save(settings, "places", "SELECT merchant_account AS pin_code, transaction_id FROM src", "transaction_id", layer="base")
+    assert rules(settings, base, "pin_code")["classification"]["value"] == "restricted"
+    glossary.save_column(settings, D, base, "pin_code", {"classification": "internal"})
+    table = save(settings, "place_list", "SELECT pin_code, transaction_id FROM src", "transaction_id", ref="places", kind="model")
+    got = rules(settings, table, "pin_code")
+    assert (got["classification"]["value"], got["classification"]["by"]) == ("internal", "inherited") and not got["cde"]["value"]
+
+
+def test_a_person_can_say_that_a_value_is_still_right(settings):
+    table = save(settings, "sums", "SELECT merchant_account, SUM(amount) AS total FROM src GROUP BY 1", "merchant_account")
+    glossary.save_column(settings, D, table, "total", {"description": "All payments."}, "Asha")
+    glossary.save_drafts(settings, D, table, [{"column": "total", "cde": True}])
+    save(settings, "sums", "SELECT merchant_account, SUM(-amount) AS total FROM src GROUP BY 1", "merchant_account")
+    assert rules(settings, table, "total")["cde"]["stale"]
+    glossary.accept(settings, D, table, ["total"], "Ravi", still_right=True)
+    got = rules(settings, table, "total")
+    assert not any(r["stale"] for r in got.values())
+    assert got["description"]["value"] == "All payments." and got["cde"]["by"] == "person" and got["cde"]["who"] == "Ravi"
+
+
 # What PRISM suggests ----------------------------------------------------------------------------------------------
 
 def test_the_label_of_a_datalake_column_is_changed_on_its_spec(settings):
@@ -175,6 +226,42 @@ def test_the_rules_follow_a_renamed_object(settings):
     assert list(data["columns"]) == [f"{D}.card_payment@datalake.amount"] and list(data["tables"]) == [f"{D}.card_payment@datalake"]
 
 
+def test_a_rename_and_a_delete_in_prism_reach_the_glossary(settings, tmp_path):
+    """Through the real rename and delete. What was left behind under the new name never wins."""
+    _onboard_payouts(settings, tmp_path, "card_payout")
+    old, new = f"{D}.card_payout@datalake", f"{D}.payouts@datalake"
+    name = next(c["name"] for c in glossary.table_view(settings, D, old)["columns"] if not c["system"])
+    glossary.save_column(settings, D, old, name, {"description": "Paid out."})
+    path = settings.warehouse / "_prism" / "glossary" / f"{D}.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["columns"][f"{new}.{name}"] = {"description": {"value": "Left behind.", "by": "person", "made_from": None}}
+    path.write_text(json.dumps(data), encoding="utf-8")
+    catalog.rename_object(settings, D, "card_payout", "payouts")
+    assert rules(settings, new, name)["description"]["value"] == "Paid out."
+    catalog.delete_object(settings, D, "payouts")
+    assert json.loads(path.read_text(encoding="utf-8"))["columns"] == {}
+
+
+def test_deleting_a_model_takes_its_rules_away(settings):
+    table = save(settings, "shops", "SELECT merchant_account AS shop, transaction_id FROM src", "transaction_id")
+    glossary.save_column(settings, D, table, "shop", {"cde": True})
+    glossary.save_column(settings, D, TXN, "amount", {"cde": True})
+    modelling.delete_model(settings, D, "shops")
+    data = json.loads((settings.warehouse / "_prism" / "glossary" / f"{D}.json").read_text(encoding="utf-8"))
+    assert list(data["columns"]) == [f"{TXN}.amount"]
+
+
+def test_a_renamed_input_does_not_ask_for_a_new_look(settings):
+    table = save(settings, "shops", "SELECT merchant_account AS shop, transaction_id FROM src", "transaction_id")
+    g = glossary.Glossary(settings, D)
+    before = g.made_from((table, "shop"))
+    g.data["was"] = {"onetimetransaction": "older_name"}
+    assert g.made_from((table, "shop")) != before  # the print has the first name of the input
+    glossary.save_column(settings, D, TXN, "amount", {"cde": True})
+    glossary.rename_object(settings, D, "onetimetransaction", "card_payment", [])
+    assert glossary._load(settings, D)["was"] == {"card_payment": "onetimetransaction"}
+
+
 def test_the_glossary_can_live_in_another_folder(settings, tmp_path):
     settings.glossary = {"folder": str(tmp_path / "private")}
     term(settings)
@@ -206,6 +293,14 @@ def test_accept_does_not_take_a_draft_that_is_out_of_date(settings):
     save(settings, "sums", "SELECT merchant_account, MAX(amount) AS total FROM src GROUP BY 1", "merchant_account")
     glossary.accept(settings, D, table)
     assert rules(settings, table, "total")["calculation"]["by"] == "agent"
+
+
+def test_accept_leaves_a_term_that_was_not_drafted_here(settings):
+    """The page's Accept all covers a table. A draft term that a column inherits is checked where it was drafted."""
+    glossary.save_drafts(settings, D, TXN, [{"column": "merchant_account", "term": {"name": "Merchant Number", "definition": "A number."}}])
+    glossary.save_drafts(settings, D, ACTIVITY, [{"column": "total_signed_amount", "description": "All payments."}])
+    glossary.accept(settings, D, ACTIVITY, None, "Asha")
+    assert glossary.overview(settings, D)["terms"][0]["status"] == "draft"
 
 
 def test_two_drafts_with_one_meaning_share_a_term(settings):
@@ -254,6 +349,29 @@ def test_a_term_in_the_catalogue_is_locked(settings):
     assert kept["definition"] == "The number of a merchant's account." and kept["status"] == "in_catalogue"
     glossary.save_term(settings, D, {"status": "draft"}, tid)
     assert glossary.save_term(settings, D, {"definition": "New words."}, tid)["status"] == "checked"
+
+
+def test_a_new_state_does_not_open_the_lock(settings):
+    tid = term(settings)["id"]
+    glossary.save_term(settings, D, {"status": "in_catalogue"}, tid)
+    for status in ("checked", "retired", "draft"):
+        with pytest.raises(GlossaryError, match="changed there first"):
+            glossary.save_term(settings, D, {"definition": "New words.", "status": status}, tid)
+    glossary.save_term(settings, D, {"status": "draft"}, tid)
+    with pytest.raises(GlossaryError, match="was in the data catalogue"):
+        glossary.delete_term(settings, D, tid)
+
+
+def test_a_retired_term_is_something_to_check(settings):
+    tid = term(settings)["id"]
+    glossary.save_column(settings, D, ACTIVITY, "merchant_account", {"term": tid})
+    glossary.save_term(settings, D, {"status": "retired"}, tid)
+    got = column(settings, ACTIVITY, "merchant_account")
+    assert "The term Merchant Account Number is retired. Choose another one." in [x["message"] for x in got["to_check"]]
+    assert {t["id"]: t["status"] for t in glossary.table_view(settings, D, ACTIVITY)["terms"]} == {tid: "retired"}
+    with pytest.raises(GlossaryError, match="Bring it back"):
+        term(settings)
+    assert glossary.save_term(settings, D, {"status": "draft"}, tid)["status"] == "draft"
 
 
 def test_the_id_of_a_term_stays_when_its_name_changes(settings):
