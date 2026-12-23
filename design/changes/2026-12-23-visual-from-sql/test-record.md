@@ -1,7 +1,7 @@
 # Test record: all 10 acceptance lines pass
 
 - Spec: `./spec.md`
-- Commit: a38be25 on `feat/project-thread-akeo6f`. After it, only this record changed
+- Commit: 213930c on `feat/project-thread-akeo6f`, with `feature/prism-demo` merged in. After it, only this record changed
 - Where: Linux, Python 3.13.18, Node v22.24.0, local engine. PySpark was not installed
 - Recorded by: the author of the change, 2026-12-23. The reviewer agent ran. Its six blocking findings are fixed, and each has
   a test. The verifier agent did not run
@@ -12,13 +12,13 @@ the reason). A line nobody saw run is NOT OBSERVED, never PASS.
 ## make verify
 Run as `python scripts/verify.py`, with the Python tests on four workers.
 ```
-PRISM verify summary: commit a38be25, Linux 6.18.44-fc-v5705, Python 3.13.18, Node v22.24.0
+PRISM verify summary: commit 213930c, Linux 6.18.44-fc-v5705, Python 3.13.18, Node v22.24.0
 ========================================================================
-PASS          python tests                       2346 passed, 113 skipped, 4 warning [150s]
-NOT OBSERVED  skipped python tests               113 skipped: 98 x Spark engine not available: PySpark is not installed; 6 x could not import 'anthropic'; 5 x cfn-lint is not installed; 3 x could not import 'boto3'; 1 x could not import 'grpc'
+PASS          python tests                       2359 passed, 123 skipped, 4 warning [182s]
+NOT OBSERVED  skipped python tests               123 skipped: 108 x Spark engine not available: PySpark is not installed; 6 x could not import 'anthropic'; 5 x cfn-lint is not installed; 3 x could not import 'boto3'; 1 x could not import 'grpc'
 PASS          AI evals (stand-in AI)             11 golden cases, score 1.00 [3s]
 PASS          web build (type check + bundle)     [18s]
-PASS          web tests                          498 passed [30s]
+PASS          web tests                          499 passed [30s]
 PASS          line endings
 NOT OBSERVED  scrub: secrets                     gitleaks is not installed: https://github.com/gitleaks/gitleaks
 NOT OBSERVED  scrub: personal patterns           no .scrub-patterns file (or only blank lines): add your personal details, one per line
@@ -32,7 +32,8 @@ RESULT: PASS (3 not observed)
 
 ## Acceptance lines
 The app ran on a throwaway root with synthetic data, walked in Chromium. The model was a base model with 187 lines of SQL.
-Screenshots are kept outside the repo. The walk was on the same code as a38be25; only two notes and a comment changed after it.
+Screenshots are kept outside the repo. The walk was before the
+merge of `feature/prism-demo`. The code of this change is the same after it, but for two notes and a comment.
 
 | # | Status | Evidence |
 |---|---|---|
