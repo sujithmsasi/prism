@@ -1898,9 +1898,9 @@ class SparkIcebergEngine(TableSchemas):
                     lost, value = filled.count(), F.lit(None).cast(t)
                 if lost:
                     raise RowsDoNotFit(
-                        f"Column {c} is now {t}, and {lost} rows that the table keeps have a value of the old type "
-                        f"({have[c]}) that does not fit. Nothing is written. Give the column a new name, or turn on "
-                        "delete_missing to remove rows the model does not give any more")
+                        f"Column {c} is now {t}, but was {have[c]}. {lost} rows that stay in the table have a value "
+                        "that does not fit. Nothing is written. Give the column a new name, or turn on "
+                        "delete_missing to remove these rows")
             columns.append(value.alias(c))
         return old.select(*columns)
 
@@ -2052,13 +2052,17 @@ def read_spark_table(settings: Settings, spec: ObjectSpec, layer: str, limit: in
 
 
 def count_spark_layer(settings: Settings, layer: str, name: str) -> int:
-    """Rows of a table the Spark engine wrote; 0 when it has not written the table yet. The number comes from the
-    table's metadata, and only files with deleted rows are read, one narrow column of them."""
+    """Rows of a table the Spark engine wrote; 0 when it has not written the table yet."""
     tbl = static_table(settings, layer, name)
-    if tbl is None:
-        return 0
-    col = settings.col("batch_id")
-    return tbl.scan(selected_fields=(col,) if col in tbl.schema().column_names else ("*",)).count()
+    return 0 if tbl is None else count_rows(settings, tbl)
+
+
+def count_rows(settings: Settings, tbl) -> int:
+    """Rows of an Iceberg table, read with PyIceberg. The number in the last save also has the rows a MERGE replaced
+    or removed. So files with such rows are read, one narrow column of them; the others give their number."""
+    columns = tbl.schema().column_names
+    col = next((c for c in (settings.col("batch_id"), "updated_ts") if c in columns), "*")
+    return tbl.scan(selected_fields=(col,)).count()
 
 
 def read_spark_layer(settings: Settings, layer: str, name: str, limit: int | None = None, of_object: bool = False

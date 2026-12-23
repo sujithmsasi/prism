@@ -121,16 +121,16 @@ class _Reader:
 
 
 def _describe(settings: Settings, layer: str, tbl) -> dict[str, Any]:
+    from prism.engine.spark_iceberg import count_rows
+
     snap = tbl.current_snapshot()
-    rows = None
-    if snap is not None and snap.summary is not None:
-        try:
-            rows = int(snap.summary["total-records"])
-        except (KeyError, TypeError, ValueError):
-            rows = None
+    try:
+        rows = count_rows(settings, tbl) if snap is not None else 0
+    except OSError:  # files of the table deleted by hand: the list still opens
+        rows = None
     types = {f.name: str(f.field_type) for f in tbl.schema().fields}
     return {
-        "rows": rows if snap is not None else 0,
+        "rows": rows,
         "columns": [{"name": new, "type": types[old]}
                     for old, new in standard_columns.arranged(settings, layer, list(types))],
         "snapshot_id": snap.snapshot_id if snap is not None else None,
