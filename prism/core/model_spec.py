@@ -10,16 +10,34 @@ from __future__ import annotations
 import re
 from typing import Annotated, Any, Literal
 
-from pydantic import ConfigDict, Field, ValidationInfo, field_validator, model_validator
+from pydantic import ConfigDict, Field, ValidationInfo, field_validator, model_serializer, model_validator
 
-from prism.core.freshness import Tier
+from prism.core.freshness import Tier, interval
 from prism.core.spec import Refresh, _check_snake, _Model, checked_refresh
 
 ModelTest = Literal["key_unique", "key_not_null", "row_counts"]
+FULL_EVERY = "7 days"  # how often a model with `rebuild: changed` builds all rows again, when it does not say
 QUALIFIED = re.compile(r"^([a-z][a-z0-9_]*)\.([a-z][a-z0-9_]*)$")
 
 
-class ModelInput(_Model):
+class _Quiet(_Model):
+    """Fields that are left out of every file while they have their default, so older specs, job configs and digests
+    stay as they are (D192)."""
+
+    @model_serializer(mode="wrap")
+    def _leave_out(self, handler) -> dict[str, Any]:
+        out = handler(self)
+        for name in self._quiet():
+            if getattr(self, name) == type(self).model_fields[name].default:
+                out.pop(name, None)
+        return out
+
+    @classmethod
+    def _quiet(cls) -> tuple[str, ...]:
+        raise NotImplementedError
+
+
+class ModelInput(_Quiet):
     ref: str = Field(description="Object or model name in this domain")
     alias: str = Field(description="Table name of this input in the model's SQL")
     kind: Literal["object", "model"] = "object"
@@ -27,11 +45,28 @@ class ModelInput(_Model):
         "current", description="current: latest row per key; history: every version; changes: rows changed since "
                                "the model last ran (Iceberg incremental read in LUMEN, D94)")
     filter: str | None = Field(None, description="Optional SQL condition applied when the input is read")
+    touches: dict[str, str] | str | None = Field(
+        None, description="rebuild: changed: the output rows that a change here touches. Key column of the model -> "
+                          "column of this input, or a SELECT that gives key columns. In it the name of this input "
+                          "stands for its changed rows. Blank: a change here builds all rows (D192)")
+    on_change: Literal["build", "ignore"] = Field(
+        "build", description="ignore: a change here waits for the next build of all rows (D192)")
+
+    @classmethod
+    def _quiet(cls) -> tuple[str, ...]:
+        return "touches", "on_change"
 
     @field_validator("ref", "alias")
     @classmethod
     def _snake(cls, v: str) -> str:
         return _check_snake(v, "input name")
+
+    @field_validator("touches")
+    @classmethod
+    def _touches(cls, v: dict[str, str] | str | None) -> dict[str, str] | str | None:
+        if isinstance(v, str):
+            v = v.strip().rstrip(";").strip()
+        return v or None
 
 
 class JoinKey(_Model):
@@ -344,7 +379,7 @@ class ModelParam(_Model):
         return v
 
 
-class Load(_Model):
+class Load(_Quiet):
     """How the output is written (D94). Absent: a full rebuild, as before."""
 
     pattern: Literal["merge", "full", "append"] = "merge"
@@ -352,6 +387,25 @@ class Load(_Model):
     when_no_rows: Literal["skip", "succeed_empty", "fail"] = "skip"
     delete_missing: bool = Field(False, description="merge: keys no longer produced are removed")
     publish: Literal["wap", "direct"] = Field("wap", description="wap: write to a branch, audit, then publish")
+    rebuild: Literal["all", "changed"] = Field(
+        "all", description="changed: a run builds only the output rows that changed inputs touch (D192)")
+    full_every: str | None = Field(None, description=f"rebuild: changed: all rows are built again after this time. "
+                                                     f"Blank: {FULL_EVERY}")
+
+    @classmethod
+    def _quiet(cls) -> tuple[str, ...]:
+        return "rebuild", "full_every"
+
+    @field_validator("full_every")
+    @classmethod
+    def _full_every(cls, v: str | None) -> str | None:
+        return interval(v) if v and v.strip() else None
+
+    @model_validator(mode="after")
+    def _merge_only(self) -> "Load":
+        if self.rebuild == "changed" and self.pattern != "merge":
+            raise ValueError("only the changed rows can be built with pattern: merge. Choose merge, or build all rows")
+        return self
 
 
 class TableOptions(_Model):
@@ -489,6 +543,11 @@ class ModelSpec(_Model):
             missing = [k for k in self.key if k not in names]
             if missing:
                 raise ValueError(f"key columns {missing} are not target columns")
+        for i in self.inputs:
+            strange = [k for k in i.touches if k not in self.key] if isinstance(i.touches, dict) else []
+            if strange:
+                raise ValueError(f"input {i.alias}: touches names {', '.join(strange)}, which is not a key column of "
+                                 f"this model ({', '.join(self.key)})")
         names = [r.name for r in self.tests.business]
         if len(set(names)) != len(names):
             raise ValueError("business rule names must be unique")

@@ -9,16 +9,18 @@ from __future__ import annotations
 import os
 import warnings
 from collections import defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from contextlib import suppress
 from datetime import date, datetime, time, timezone
 from pathlib import Path
 from typing import Any
 
 import pyarrow as pa
+import pyarrow.compute as pc
 from pyiceberg.catalog.sql import SqlCatalog
 from pyiceberg.exceptions import NamespaceAlreadyExistsError, NoSuchTableError
 from pyiceberg.expressions import And, EqualTo, In, IsNull, Or
+from pyiceberg.io.pyarrow import ArrowScan
 from pyiceberg.table.snapshots import Operation
 from pyiceberg.types import BooleanType
 
@@ -718,6 +720,53 @@ class LocalIcebergEngine(TableSchemas):
             counts[k] += 1
         return sorted(k for k, n in counts.items() if n > 1)
 
+    # What a model reads to build only the changed rows (D192) --------------------------------------
+    def _found(self, layer: str, name: str):
+        try:
+            return self.catalog.load_table(f"{layer}.{name}")
+        except NoSuchTableError:
+            return None
+
+    @staticmethod
+    def _saves(tbl, snapshot_id: int | None = None) -> Iterator[Any]:
+        """The saves behind a snapshot (the current one by default), newest first."""
+        snap = tbl.current_snapshot() if snapshot_id is None else tbl.snapshot_by_id(snapshot_id)
+        while snap is not None:
+            yield snap
+            snap = tbl.snapshot_by_id(snap.parent_snapshot_id) if snap.parent_snapshot_id is not None else None
+
+    def save_place(self, layer: str, name: str) -> dict[str, Any] | None:
+        """The table's latest save that changed rows, and the place in its change list that belongs to it."""
+        tbl = self._found(layer, name)
+        for snap in self._saves(tbl) if tbl is not None else ():
+            if snap.summary is None or snap.summary.operation != Operation.REPLACE:
+                at = snap.summary.additional_properties.get(change_list.POSITION) if snap.summary else None
+                return {"snapshot": snap.snapshot_id, "list": int(at) if at else None}
+        return None
+
+    def has_save(self, layer: str, name: str, snapshot_id: int) -> bool:
+        tbl = self._found(layer, name)
+        return tbl is not None and any(s.snapshot_id == snapshot_id for s in self._saves(tbl))
+
+    def listed_keys(self, layer: str, name: str, after: int, upto: int) -> tuple[bool, pa.Table | None]:
+        """The keys a change list got after one of its saves, up to another: whether a row says that all rows may have
+        changed, and the keys. No keys when the list does not have both saves in this order."""
+        tbl = self._found(layer, name)
+        if tbl is None or after == upto or after not in [s.snapshot_id for s in self._saves(tbl, upto)]:
+            return False, None
+        old = {t.file.file_path for t in tbl.scan(snapshot_id=after).plan_files()}
+        scan = tbl.scan(snapshot_id=upto, selected_fields=("key_hash", "change_type"))
+        reader = ArrowScan(tbl.metadata, tbl.io, scan.projection(), scan.row_filter)
+        rows = reader.to_table([t for t in scan.plan_files() if t.file.file_path not in old])
+        everything = change_list.ALL in rows["change_type"].unique().to_pylist()
+        keys = pc.unique(rows["key_hash"]).drop_null()
+        return everything, pa.table({"key_hash": keys})
+
+    def model_place(self, layer: str, name: str) -> str | None:
+        """What the model's last run saved with its rows (change_list.READ_UP_TO)."""
+        tbl = self._found(layer, name)
+        return (self._last_save(tbl) or {}).get(change_list.READ_UP_TO) if tbl is not None else None
+
     # Model tables (D51) -------------------------------------------------------------------------
     def load_arrow(self, layer: str, name: str) -> pa.Table | None:
         """The whole table as Arrow, or None when it does not exist yet (never creates it)."""
@@ -727,8 +776,10 @@ class LocalIcebergEngine(TableSchemas):
             return None
         return standard_columns.arrange(self.settings, layer, data)
 
-    def replace_table(self, layer: str, name: str, data: pa.Table) -> None:
-        """Rebuild a model's output in full. A changed schema recreates the table (models are rebuilt, not merged)."""
+    def replace_table(self, layer: str, name: str, data: pa.Table, place: str | None = None) -> None:
+        """Rebuild a model's output in full. A changed schema recreates the table (models are rebuilt, not merged).
+        `place`: what the save carries for a model that builds only its changed rows (D192)."""
+        carry = {change_list.READ_UP_TO: place} if place else {}
         try:
             self.catalog.create_namespace(layer)
         except NamespaceAlreadyExistsError:
@@ -743,9 +794,9 @@ class LocalIcebergEngine(TableSchemas):
             tbl = None
         if tbl is not None:
             try:
-                tbl.overwrite(data)
+                tbl.overwrite(data, snapshot_properties=carry)
                 return
             except (ValueError, TypeError):  # a column changed type: recreate
                 self.catalog.drop_table(ident)
         tbl = self.catalog.create_table(ident, schema=data.schema, properties=TABLE_PROPERTIES)
-        tbl.overwrite(data)
+        tbl.overwrite(data, snapshot_properties=carry)

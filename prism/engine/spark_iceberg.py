@@ -1058,8 +1058,13 @@ class SparkIcebergEngine(TableSchemas):
                              F.lit(None).cast(spark_sql_type(f.type)).alias(f.name) for f in shape))
         ident = self._fit(spec, f"{self.cat}.datalake.{change_list.table_name(spec.table_name)}", "datalake", shape)
         rows.writeTo(ident).append()
-        carry = change_list.save_properties(self._current_snapshot(ident), everything, now)
-        keys = {f"spark.sql.iceberg.snapshot-property.{k}": v for k, v in carry.items()}
+        with self._carrying(change_list.save_properties(self._current_snapshot(ident), everything, now)):
+            yield
+
+    @contextmanager
+    def _carrying(self, properties: dict[str, str]) -> Iterator[None]:
+        """Each save in the block carries these snapshot properties."""
+        keys = {f"spark.sql.iceberg.snapshot-property.{k}": v for k, v in properties.items()}
         for k, v in keys.items():
             self.spark.conf.set(k, v)
         try:
@@ -1686,6 +1691,62 @@ class SparkIcebergEngine(TableSchemas):
             writer = writer.tableProperty(key, value)
         writer.createOrReplace()
 
+    # What a model reads to build only the changed rows (D192) ------------------------------------
+    def save_place(self, layer: str, name: str) -> dict[str, Any] | None:
+        """The table's latest save that changed rows, and the place in its change list that belongs to it."""
+        ident = f"{self.cat}.{layer}.{name}"
+        if not self._exists(ident):
+            return None
+        table = self._iceberg_table(ident)
+        snap = table.currentSnapshot()
+        while snap is not None and snap.operation() == "replace":
+            snap = table.snapshot(snap.parentId()) if snap.parentId() is not None else None
+        if snap is None:
+            return None
+        at = snap.summary().get(change_list.POSITION)
+        return {"snapshot": snap.snapshotId(), "list": int(at) if at else None}
+
+    def has_save(self, layer: str, name: str, snapshot_id: int) -> bool:
+        return self._ancestors(f"{self.cat}.{layer}.{name}", snapshot_id)[1]
+
+    def listed_keys(self, layer: str, name: str, after: int, upto: int) -> tuple[bool, Any]:
+        """The keys a change list got after one of its saves, up to another: whether a row says that all rows may have
+        changed, and the keys. No keys when the list does not have both saves in this order."""
+        from pyspark.sql import functions as F
+
+        ident = f"{self.cat}.{layer}.{name}"
+        if after == upto or not self._exists(ident):
+            return False, None
+        table = self._iceberg_table(ident)
+        snap = table.snapshot(upto)
+        while snap is not None and snap.snapshotId() != after:
+            snap = table.snapshot(snap.parentId()) if snap.parentId() is not None else None
+        if snap is None:
+            return False, None
+        rows = self.spark.read.format("iceberg").option("start-snapshot-id", after).option("end-snapshot-id", upto) \
+            .load(ident).select("key_hash", "change_type")
+        everything = rows.where(F.col("change_type") == change_list.ALL).limit(1).count() > 0
+        return everything, rows.where(F.col("key_hash").isNotNull()).select("key_hash").distinct()
+
+    def model_place(self, layer: str, name: str) -> str | None:
+        """What the model's last run saved with its rows (changed_rows.Place)."""
+        ident = f"{self.cat}.{layer}.{name}"
+        return (self._last_save(ident) or {}).get(change_list.READ_UP_TO) if self._exists(ident) else None
+
+    def query_frame(self, sql: str, frames: dict[str, Any]) -> Any:
+        """Spark SQL over named frames, as a DataFrame. Spark has looked up the names by then, so they can go."""
+        for name, df in frames.items():
+            df.createOrReplaceTempView(name)
+        try:
+            return self.spark.sql(sql)
+        finally:
+            for name in frames:
+                self.spark.catalog.dropTempView(name)
+
+    def save_model_place(self, layer: str, name: str, place: str) -> None:
+        """A save without rows, for a run that found nothing to write: the next run reads only what comes after."""
+        self._iceberg_table(f"{self.cat}.{layer}.{name}").newAppend().set(change_list.READ_UP_TO, place).commit()
+
     # Models written with a MERGE (D191) ---------------------------------------------------------
     def with_hashes(self, df, key: list[str], business: list[str] | None = None):
         """`df` with `key_hash` and `record_hash` (of all its columns, or of `business`), the same values as
@@ -1724,10 +1785,14 @@ class SparkIcebergEngine(TableSchemas):
             self.spark.sql(f"DROP TABLE IF EXISTS {ident} PURGE")
 
     def write_model(self, layer: str, name: str, rows, key: list[str], now: datetime, *, pattern: str = "merge",
-                    detect: bool = True, delete_missing: bool = False) -> tuple[dict[str, int], int]:
+                    detect: bool = True, delete_missing: bool = False, rebuild: Any = None, ops: Any = None
+                    ) -> tuple[dict[str, int], int]:
         """Write a model's rows (from `with_hashes` and `staged`) and return the counts and the rows in the table.
         merge: one MERGE with only the new, changed and gone rows; append: the rows are added. The table is written
-        again as a whole only when its columns are not the same any more, or it has more than one row for a key."""
+        again as a whole only when its columns are not the same any more, or it has more than one row for a key.
+
+        With `rebuild` (changed_rows.Rebuild) the save also carries the place in the inputs. When it built only the
+        touched rows, they are compared with the old rows of the touched keys (`rebuild.old`), and only those can go."""
         from pyspark.sql import functions as F
 
         ident = f"{self.cat}.{layer}.{name}"
@@ -1753,15 +1818,21 @@ class SparkIcebergEngine(TableSchemas):
                 self._replace(layer, name, _union(parts), one_row_per_key=False)
             return {"inserted": total, "updated": 0, "unchanged": 0, "deleted": 0}, self.spark.table(ident).count()
 
+        def carry(rows_after: int) -> dict[str, str]:
+            return {change_list.READ_UP_TO: rebuild.place(rows_after)} if rebuild is not None else {}
+
         if old is None:
-            self._replace(layer, name, new, one_row_per_key=True, hashed_key=",".join(key))
+            with self._carrying(carry(total)):
+                self._replace(layer, name, new, one_row_per_key=True, hashed_key=",".join(key))
             return {"inserted": total, "updated": 0, "unchanged": 0, "deleted": 0}, total
+        few = rebuild is not None and not rebuild.all_rows
 
         whole = not same_columns or not self._one_row_per_key(ident)
         if whole:
             old = _one_row(old, F.col("updated_ts").desc())
         # Only the hashes are compared, not the whole rows
-        found = old.select("key_hash", F.col("record_hash").alias("__prism_old"), F.lit(True).alias("__prism_there"))
+        found = (rebuild.old if few else old).select("key_hash", F.col("record_hash").alias("__prism_old"),
+                                                     F.lit(True).alias("__prism_there"))
         same = F.col("__prism_old").eqNullSafe(F.col("__prism_new")) if detect else F.lit(False)
         op = F.when(F.col("__prism_new").isNull(), "D").when(F.col("__prism_there").isNull(), "I") \
             .when(same, "S").otherwise("U")
@@ -1773,19 +1844,27 @@ class SparkIcebergEngine(TableSchemas):
             counted = {r[OP]: r["count"] for r in touched.groupBy(OP).count().collect()}
             inserted, updated, deleted = (counted.get(x, 0) for x in "IUD")
             n = inserted + updated + deleted
+            after = (rebuild.before.rows if few else old.count()) + inserted - deleted
+            if rebuild is not None:
+                changes = self._changed_rows(old, new, touched, n) if n else None
+                rebuild.compared(changes.select(*key) if n else None, ops)
             if whole:
                 log(f"The columns or keys of {ident} are not as before, so the whole table is written again")
-                self._replace(layer, name, self._all_rows(old, new, touched, delete_missing), one_row_per_key=True,
-                              hashed_key=",".join(key) if delete_missing else "")
+                with self._carrying(carry(after)):
+                    self._replace(layer, name, self._all_rows(old, new, touched), one_row_per_key=True,
+                                  hashed_key=",".join(key) if delete_missing else "")
             elif n:
-                changes = self._changed_rows(old, new, touched, n)
+                changes = changes if changes is not None else self._changed_rows(old, new, touched, n)
                 if n <= FEW_KEYS:
                     changes = changes.persist()
-                self._merge_model(ident, name, changes, key, n)
+                with self._carrying(carry(after)):
+                    self._merge_model(ident, name, changes, key, n)
             else:
                 log(f"No row of {ident} changed, so nothing is written")
+                if rebuild is not None and rebuild.moved(after):
+                    self.save_model_place(layer, name, rebuild.place(after))
             return ({"inserted": inserted, "updated": updated, "unchanged": total - inserted - updated,
-                     "deleted": deleted}, self.spark.table(ident).count())
+                     "deleted": deleted}, after)
         finally:
             touched.unpersist()
             if changes is not None:
@@ -1810,7 +1889,7 @@ class SparkIcebergEngine(TableSchemas):
         return new.join(ops.where(f"{OP} <> 'D'"), "key_hash").select(*new.columns, OP).unionByName(
             old.join(ops.where(f"{OP} = 'D'"), "key_hash").select(*new.columns, OP))
 
-    def _all_rows(self, old, new, touched, delete_missing: bool):
+    def _all_rows(self, old, new, touched):
         """The whole table after the load. A row that did not change keeps its times, a changed one its first time."""
         from pyspark.sql import functions as F
 
@@ -1820,10 +1899,9 @@ class SparkIcebergEngine(TableSchemas):
         out = new.join(times, "key_hash", "left").join(touched, "key_hash", "left") \
             .withColumn("created_ts", F.coalesce(first, "created_ts")) \
             .withColumn("updated_ts", F.when(F.col(OP).isNull(), last).otherwise(F.col("updated_ts")))
-        parts = [out.select(*new.columns)]
-        if not delete_missing:
-            parts.append(self._fit_rows(old.join(new.select("key_hash"), "key_hash", "left_anti"), new))
-        return _union(parts)
+        gone = touched.where(f"{OP} = 'D'").select("key_hash")
+        stay = old.join(new.select("key_hash").unionByName(gone), "key_hash", "left_anti")
+        return _union([out.select(*new.columns), self._fit_rows(stay, new)])
 
     def _merge_model(self, ident: str, name: str, changes, key: list[str], n: int) -> None:
         """One MERGE with the changed rows. Its condition also names the changed keys, or at least their lowest and

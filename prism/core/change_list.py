@@ -28,6 +28,7 @@ from prism.core.types import arrow_type
 
 SUFFIX = "_changes"
 POSITION = "prism.change-list"  # on a datalake save: the list snapshot that has every change up to this save
+READ_UP_TO = "prism.inputs"  # on a model's save: which changes of its inputs it has read (D192, changed_rows.Place)
 ALL_FROM = "prism.change-list-all"  # with it: the time of the load that wrote A, so its next parts write A too
 NEW, CHANGED, GONE, ALL = "I", "U", "D", "A"
 LOAD_COLUMNS = ("batch_id", "load_timestamp", "etl_business_date", "load_date")
