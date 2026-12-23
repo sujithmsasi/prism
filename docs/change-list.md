@@ -74,6 +74,5 @@ LUMEN must write the same table, with the same order of saves. Until a job is on
 
 ## Not built yet
 
-- A model that reads the list (`read: changes`) and builds only the touched keys again.
 - Change lists for base, master and mart tables.
 - Deleting old rows.

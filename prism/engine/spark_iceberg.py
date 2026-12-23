@@ -1550,7 +1550,15 @@ class SparkIcebergEngine(TableSchemas):
         if layer == "datalake":  # not loaded since a standard column got a new name: read it under that name
             for old, new in standard_columns.earlier_names(self.settings, df.columns).items():
                 df = df.withColumnRenamed(old, new)
-        return df if df.limit(1).count() else None
+        return df if self._surely_has_rows(ident) or df.limit(1).count() else None
+
+    def _surely_has_rows(self, ident: str) -> bool:
+        """Whether the numbers that Iceberg keeps with the last save already show a row that is not deleted."""
+        snap = self._iceberg_table(ident).currentSnapshot()
+        if snap is None:
+            return False
+        rows, *deleted = (int(snap.summary().get(f"total-{x}") or 0) for x in ("records", "position-deletes", "equality-deletes"))
+        return rows > sum(deleted)
 
     def current_state(self, spec: ObjectSpec):
         """An object's current rows in the Spark datalake (latest row per key, current versions only): its

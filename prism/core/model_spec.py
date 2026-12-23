@@ -42,8 +42,8 @@ class ModelInput(_Quiet):
     alias: str = Field(description="Table name of this input in the model's SQL")
     kind: Literal["object", "model"] = "object"
     read: Literal["current", "history", "changes"] = Field(
-        "current", description="current: latest row per key; history: every version; changes: rows changed since "
-                               "the model last ran (Iceberg incremental read in LUMEN, D94)")
+        "current", description="current: latest row per key; history: every version; changes: of older specs, read "
+                               "as current, and not published any more. Use rebuild: changed (D192)")
     filter: str | None = Field(None, description="Optional SQL condition applied when the input is read")
     touches: dict[str, str] | str | None = Field(
         None, description="rebuild: changed: the output rows that a change here touches. Key column of the model -> "
