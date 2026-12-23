@@ -742,10 +742,11 @@ def test_an_input_model_with_no_rows_left(make, engine):
     assert "was not read from its own table" in w.both(MASTER)["reason"]
 
 
-def test_a_master_reads_its_base_as_of_the_save_it_notes(make, monkeypatch):
+@pytest.mark.parametrize("engine", ENGINES)
+def test_a_master_reads_its_base_as_of_the_save_it_notes(make, engine, monkeypatch):
     """Another PRISM can finish a run of the base while the master runs. The master must not use rows that its saved
     place does not have: their old values would be nowhere when they change again."""
-    w = make()
+    w = make(engine)
     w.load()
     chain(w)
     w.both(BASE)
@@ -841,6 +842,57 @@ def test_no_model_takes_the_name_of_a_change_list(make):
     following = modelling.load_model(w.settings, D, BASE)[0].model_dump(mode="json", exclude_none=True)
     with pytest.raises(modelling.ModelError, match="The change list of other is the table base.other_changes"):
         modelling.save_model(w.settings, D, {**following, "model": "other"})
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+def test_a_change_list_and_a_model_never_share_a_table(make, engine):
+    """The list stays when the setting is turned off, and its rows must not become rows of a model."""
+    w = make(engine)
+    w.load()
+    w.save()
+    w.run()
+    data = modelling.load_model(w.settings, D, BASE)[0].model_dump(mode="json", exclude_none=True)
+    off = {**data, "load": {**data["load"], "rebuild": "all"}}
+    w.put(off)
+    w.put({**off, "model": f"{BASE}_changes"})
+    out = modelling.run_model(w.settings, D, f"{BASE}_changes", engine=engine)
+    assert out["status"] == "failed" and "base.card_transaction_changes is the change list of card_transaction" in out["message"]
+    assert [r["change_type"] for r in model_list(w, "base", BASE)] == ["A"]
+    # The other way round: the model is there first
+    w.put({**off, "model": "other_changes"})
+    w.run("other_changes")
+    before = w.table("other_changes")
+    modelling._paths(w.settings, D, "other_changes")["published"].unlink()  # deleted; its table stays
+    w.put({**data, "model": "other"})
+    out = modelling.run_model(w.settings, D, "other", engine=engine)
+    assert out["status"] == "failed" and "base.other_changes is not a change list" in out["message"], out["message"]
+    with catalog.engine_session(w.settings, engine) as eng:
+        assert eng.load_arrow("base", "other_changes").num_rows == len(before)
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+def test_two_input_models_that_change_in_one_run_one_with_a_filter(make, engine):
+    w = make(engine)
+    w.load()
+    chain(w)
+    joined = "SELECT t.transaction_id, t.status, c.n FROM t LEFT JOIN c ON c.pan_token = t.pan_token"
+    w.put({"spec_version": 1, "domain": D, "owner": "domain owner", "history": "scd1", "model": "with_total",
+           "layer": "master", "description": "Each settled transaction with the number of its card.",
+           "key": ["transaction_id"], "inputs": [{"ref": BASE, "alias": "t", "kind": "model", "filter": "status <> 'held'"},
+                                                 {"ref": MASTER, "alias": "c", "kind": "model"}],
+           "build": {"mode": "sql", "sql": joined}, "tests": {"generated": ["key_unique"]}})
+    w.save("with_total", touches={"t": {"transaction_id": "transaction_id"},
+                                  "c": joined.replace("t.status, c.n", "").replace("transaction_id, ", "transaction_id ").replace("LEFT ", "")})
+    for m in (BASE, MASTER, "with_total"):
+        w.both(m)
+    for values in ({"status": "held"}, {"status": "ok", "pan_id": w.rows[PAN][1]["pan_id"]}):  # out of the filter, and in again
+        w.set(TXN, 0, **values)
+        w.rows[TXN].pop()
+        w.load(TXN)
+        w.both(BASE)
+        w.both(MASTER)
+        built = w.both("with_total")
+        assert built["mode"] == "changed" and set(names(built)) == {BASE, MASTER}
 
 
 def test_the_list_of_a_model_is_in_the_form_the_query_page_and_the_job_config(make):

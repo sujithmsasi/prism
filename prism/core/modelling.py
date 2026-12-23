@@ -364,6 +364,20 @@ def _check_change_list_names(settings: Settings, domain: str, spec: ModelSpec) -
                              "no model can have that name. Give one of them another name")
 
 
+def _check_tables(engine, spec: ModelSpec) -> None:
+    """Before a run writes: its table is no change list, and its change list is no other table. A list stays when the
+    setting is turned off, and a table when its model is deleted, so the names of today's models do not tell (D196)."""
+    own = engine.table_columns(spec.layer, spec.model)
+    if own is not None and change_list.is_list(own):
+        raise ModelError(f"The table {spec.layer}.{spec.model} is the change list of "
+                         f"{spec.model.removesuffix(change_list.SUFFIX)}. Give this model another name")
+    name = change_list.table_name(spec.model)
+    listed = engine.table_columns(spec.layer, name) if keeps_change_list(spec) else None
+    if listed is not None and not change_list.is_list(listed):
+        raise ModelError(f"This model keeps its change list in {spec.layer}.{name}, and the table {spec.layer}.{name} is "
+                         "not a change list. Give this model another name")
+
+
 def publish_model(settings: Settings, domain: str, model: str, via_request: str | None = None) -> dict[str, Any]:
     """Publish the draft. It must build: the published spec always carries its target columns. While a request
     is changing the model, only that request's approval publishes it (via_request)."""
@@ -814,7 +828,8 @@ def _spark_changed_rows(settings: Settings, spec: ModelSpec) -> dict[str, Any]:
     def condition(text: str | None) -> str | None:
         return None if text is None else spark_sql(f"SELECT 1 WHERE {text}").split("WHERE", 1)[1].strip()
 
-    return {"key": list(spec.key), "change_list": f"{spec.layer}.{change_list.table_name(spec.model)}", "full_every": spec.load.full_every or FULL_EVERY, "limit": changed_rows.limit(settings),
+    return {"key": list(spec.key), "change_list": f"{spec.layer}.{change_list.table_name(spec.model)}",
+            "full_every": spec.load.full_every or FULL_EVERY, "limit": changed_rows.limit(settings),
             "few_rows": changed_rows.FEW_ROWS, "params": plan.params,
             "sets": {name: {"inputs": aliases, "columns": plan.input(aliases[0]).columns, "rows": condition(plan.rows[name])}
                      for name, aliases in plan.sets.items()},
@@ -1994,6 +2009,7 @@ def _run_model(settings: Settings, domain: str, model: str, name: str,
         params = model_steps.resolve_params(spec, values, run_id=run_id)
         record["params"] = {k: catalog._json_value(v) for k, v in params.items()}
         with _model_session(settings, name) as engine, ExitStack() as run:
+            _check_tables(engine, spec)
             in_spark = is_spark(engine) and load is not None and load.pattern in ("merge", "append")
             rebuild = _rebuild(settings, engine, spec, params, started, all_rows) \
                 if load is not None and load.rebuild == "changed" else None

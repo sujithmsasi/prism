@@ -105,6 +105,12 @@ def same_place(last_save: Mapping[str, str] | None) -> dict[str, str]:
     return {POSITION: at} if at else {}
 
 
+def is_list(columns: Iterable[str]) -> bool:
+    """Whether a table is a change list, by its columns. A model's own table always has created_ts."""
+    names = set(columns)
+    return {"key_hash", "change_type", "changed_columns"} <= names and "created_ts" not in names
+
+
 def save_properties(list_snapshot: int, everything: bool, now: datetime) -> dict[str, str]:
     """What the datalake save after the list carries. Called when the list is saved, so it also goes in the run log."""
     log("Change list: one row that says everything may have changed" if everything else

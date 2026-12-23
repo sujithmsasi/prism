@@ -786,6 +786,10 @@ class LocalIcebergEngine(TableSchemas):
         tbl = self._found(layer, name)
         return (self._last_save(tbl) or {}).get(change_list.READ_UP_TO) if tbl is not None else None
 
+    def table_columns(self, layer: str, name: str) -> list[str] | None:
+        tbl = self._found(layer, name)
+        return tbl.schema().column_names if tbl is not None else None
+
     # Model tables (D51) -------------------------------------------------------------------------
     def load_arrow(self, layer: str, name: str, save: int | None = None) -> pa.Table | None:
         """The whole table as Arrow, now or as of one of its saves; None when it does not exist yet (never creates it)."""

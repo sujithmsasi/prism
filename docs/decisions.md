@@ -1401,7 +1401,7 @@ Revisit if: terms are approved in PRISM, one term is used in many domains, or th
 - **A model input is read as of the save that the run notes.** Without this, a run of the base that ends while the master runs gives the master rows whose old values the next run cannot find.
 - **A save without a changed row carries the same place in the list.** The reader sees that nothing came after, and builds nothing.
 - An input table with no rows counts as not read from its own table, because a model then reads other rows (D128).
-- In one layer, no model can have the name of another model's change list.
+- In one layer, no model can have the name of another model's change list. A save refuses it, and a run looks at the table itself, because a list stays when the setting is turned off or the model is deleted.
 Why: without a list, a master that reads one base model builds all its rows for each small change, so a quick chain from the datalake to a mart is not possible.
 Revisit if: old saves of model tables must be cleaned up more often than their readers run, or base models get history (then the closed rows give the old values), or a model should pass over changes in columns it does not use (then the list must name them).
 

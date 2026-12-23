@@ -77,5 +77,4 @@ LUMEN must write the same table, with the same order of saves. Until a job is on
 
 ## Not built yet
 
-- Change lists for base, master and mart tables.
 - Deleting old rows.

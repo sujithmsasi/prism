@@ -1799,6 +1799,10 @@ class SparkIcebergEngine(TableSchemas):
             save = save.set(key, value)
         save.commit()
 
+    def table_columns(self, layer: str, name: str) -> list[str] | None:
+        ident = f"{self.cat}.{layer}.{name}"
+        return self.spark.table(ident).columns if self._exists(ident) else None
+
     # Models written with a MERGE (D191) ---------------------------------------------------------
     def with_hashes(self, df, key: list[str], business: list[str] | None = None):
         """`df` with `key_hash` and `record_hash` (of all its columns, or of `business`), the same values as
