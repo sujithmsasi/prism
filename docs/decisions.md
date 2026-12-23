@@ -1405,6 +1405,17 @@ Revisit if: terms are approved in PRISM, one term is used in many domains, or th
 Why: without a list, a master that reads one base model builds all its rows for each small change, so a quick chain from the datalake to a mart is not possible.
 Revisit if: old saves of model tables must be cleaned up more often than their readers run, or base models get history (then the closed rows give the old values), or a model should pass over changes in columns it does not use (then the list must name them).
 
+## D197. The Visual tab reads the SQL of a model, and the SQL stays the only copy
+- The Visual tab of a SQL model is worked out from the SQL each time (`sql_view`, with sqlglot). It shows each `WITH` part and inner query with its tables, joins, filters and expressions, and a diagram of how the rows flow. Opening it changes nothing.
+- An edit in Visual changes the SQL text at that one place (`sql_text`). Other lines, comments, short forms such as `x::date` and layout stay as they are. The parser then checks that the new text means the old query with only that edit in it. If not, the edit is refused.
+- Each edit carries what the page showed at that place. When the SQL is no longer the same there, the edit is refused, so a fast second click never lands on another line. A save waits for an edit that is on its way.
+- What cannot be read is shown as it is, or named with a message. It is never guessed or dropped.
+- A model in steps shows the same diagram, but is changed only in the Steps tab.
+- When a suggestion, the agent, the start of steps or "Edit this SQL" replaces the build, the earlier model is kept as `earlier.yaml` beside the draft. "Bring it back" swaps the two. One is kept, so a suggestion that nobody changed, or a mapping turned into SQL, does not take its place. It stays after a publish, and goes when the draft is discarded.
+- A suggestion from the inputs changes only the build and the key.
+Why: two copies of the same logic, one as SQL and one as a mapping, would drift. Most agent SQL has parts and inner queries that the simple mapping cannot hold, so turning it into a mapping would lose logic.
+Revisit if: people need to add tables and joins from Visual, or a SQL model must become typed steps.
+
 ## D199. The object page keeps run controls in a bar of their own, and page buttons that wrap start at the left
 - The bar under the title holds everything a run needs: the file or table, the business date, the engine, Run now and Upload file and run. The links (Edit spec, Query data, Lineage, Glossary, More actions) stay beside the title.
 - In every page header, buttons beside the title sit at the right edge. When they do not fit there, they go under the title and start at its left edge.

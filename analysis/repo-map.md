@@ -135,6 +135,10 @@ Core (`prism/core/`):
 - Lineage (D193): `sql_lineage` (follows the columns of one query to its inputs), `lineage` (the graph of a domain from
   the published specs: map, table, column, impact of a spec change, CSV and JSON export). Worked out on request, not
   stored. Web: `LineagePage.tsx`, `LineageMap.tsx`, `ImpactList.tsx` (in the spec editor).
+- Visual tab of a SQL model (D197): `sql_view` (reads a query into parts, makes and checks one edit),
+  `sql_text` (where each piece is in the text, and changes made right there; a wrong place would change other SQL, so change
+  it only with `tests/test_sql_view.py`),
+  `modelling.sql_parts`, and the kept earlier build (`earlier.yaml`). Web: `SqlVisual.tsx`, `SqlFlow.tsx` (the diagram).
 - Glossary (D195): `glossary` (rules of each column, inherited through `lineage`, and the terms; one JSON file for each
   domain), `term_names` (naming rules), `glossary_agent` (drafts, no table values), `glossary_sheet` and `xlsx` (the Excel
   sheet). Web: `GlossaryPage.tsx`, `TermForm.tsx`. The rules people follow are in `skills/business-glossary`.

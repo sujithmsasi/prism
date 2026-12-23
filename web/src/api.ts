@@ -1805,7 +1805,64 @@ export interface ModelDetail {
   changed_check?: ChangedCheck | null;
   target_columns: OutputColumn[];
   build_error: string | null;
+  /** The model before its SQL or mapping was replaced, kept so it can be brought back (D197). */
+  earlier?: ModelSpec | null;
 }
+
+// The SQL of a model as parts, for the Visual tab and its flow diagram (D197) ------------------------
+
+export interface SqlSource {
+  /** A block id, or `input:<alias>`; blank for a table this model does not name as an input. */
+  id: string | null;
+  name: string;
+  alias: string;
+}
+
+export interface SqlCondition {
+  text: string;
+  left?: string;
+  right?: string;
+}
+
+export interface SqlPart {
+  id: string;
+  from: SqlSource | null;
+  joins: (SqlSource & { how: string; on: SqlCondition[]; using: string[] })[];
+  filters: SqlCondition[];
+  columns: { name: string | null; expr: string; kind: "copy" | "cast" | "transform" | "aggregate" | "all" }[];
+  rest: { what: string; text: string }[];
+}
+
+export interface SqlBlockView {
+  id: string;
+  name: string;
+  reads: { id: string; role: "from" | "join" | "stack" | "check" }[];
+  /** Between the parts, such as UNION ALL. Blank for a block of one part. */
+  stacked_by: string[];
+  parts: SqlPart[];
+  rest: { what: string; text: string }[];
+}
+
+export interface SqlParts {
+  sql: string;
+  blocks: SqlBlockView[];
+  problem: string | null;
+  build_error: string | null;
+}
+
+/** What the page showed at that place, so core can refuse an edit made on an older view. */
+type Was = (string | null)[];
+
+/** One change to a part. `join` is the number of the join; without it, the condition is a filter. */
+export type SqlEdit = { part: string } & (
+  | { op: "set_column"; index: number; was: Was; name?: string; expr?: string }
+  | { op: "add_column"; name: string; expr: string }
+  | { op: "remove_column"; index: number; was: Was }
+  | { op: "set_condition"; join?: number; index: number; side?: "left" | "right"; was: Was; text: string }
+  | { op: "add_condition"; join?: number; text: string }
+  | { op: "remove_condition"; join?: number; index: number; was: Was }
+  | { op: "set_join"; index: number; was: Was; how: "left" | "inner" }
+);
 
 /** What a reviewer sees when they click a catalog name in a request (D160). */
 export interface CatalogCard {
@@ -2464,8 +2521,10 @@ export const api = {
     ),
   modelSkills: () => request<ModelSkill[]>("/api/model-skills"),
   model: (domain: string, model: string) => request<ModelDetail>(`/api/domains/${domain}/models/${model}`),
-  saveModel: (domain: string, model: string, spec: ModelSpec) =>
-    request<ModelDetail>(`/api/domains/${domain}/models/${model}`, { method: "PUT", body: JSON.stringify({ spec }) }),
+  saveModel: (domain: string, model: string, spec: ModelSpec, earlier?: ModelSpec | null) =>
+    request<ModelDetail>(`/api/domains/${domain}/models/${model}`, { method: "PUT", body: JSON.stringify(earlier ? { spec, earlier } : { spec }) }),
+  sqlParts: (domain: string, spec: Pick<ModelSpec, "inputs" | "build" | "params">, edit?: SqlEdit) =>
+    request<SqlParts>(`/api/domains/${domain}/models/sql-parts`, { method: "POST", body: JSON.stringify({ spec, edit: edit ?? null }) }),
   changedRows: (domain: string, spec: ModelSpec) =>
     request<ChangedRowsOptions>(`/api/domains/${domain}/models/changed-rows`, { method: "POST", body: JSON.stringify({ spec }) }),
   checkChangedRows: (domain: string, model: string) =>

@@ -66,6 +66,10 @@ def _scan_params(sql: str) -> list[tuple[int, int, str]]:
             j = sql.find("\n", i)
             i = n if j == -1 else j
             continue
+        if ch == "/" and sql.startswith("/*", i):
+            j = sql.find("*/", i + 2)
+            i = n if j == -1 else j + 2
+            continue
         if ch == ":" and (i == 0 or sql[i - 1] != ":") and not sql.startswith("::", i):
             m = _PARAM.match(sql, i + 1)
             if m:
