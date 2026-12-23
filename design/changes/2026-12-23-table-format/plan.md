@@ -8,7 +8,7 @@
 2. The two spec fields, and the engines
 3. Publish: the capability, Lambda, the split and Athena steps
 4. The choice and the warning in the web app (A2), and the line in the pull request
-5. The decision, `docs/changed-rows.md`, `docs/production-path.md`, repo map
+5. The decision, `docs/changed-rows.md`, `docs/engine-choice-and-athena-steps.md`, repo map
 6. `make verify`, test record, pull request
 
 ## Dependencies
