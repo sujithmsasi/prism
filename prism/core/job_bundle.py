@@ -30,7 +30,7 @@ from typing import Any, Callable
 
 import yaml
 
-from prism.core import appflow, lifecycle, lumen_releases
+from prism.core import appflow, lifecycle, lumen_releases, table_format
 from prism.core.config import Settings
 from prism.core.domain_repos import _config
 from prism.core.repo_link import GLUE_LUMEN_SINCE, GRAVITON_SINCE, JDBC_SINCE, DomainRepo, glue_release, lumen_release
@@ -115,6 +115,10 @@ CHANGE_LIST = "spec_field:change_list"
 # it comes after them. A release file that names the capability wins, and runtime.rebuild_changed_since wins over both.
 REBUILD_CHANGED_SINCE = "0.10.0"
 REBUILD_CHANGED = "load_rebuild:changed"
+# The first LUMEN release that writes tables in Iceberg format 3 (D197), proposed. A release file that names the capability
+# wins, and runtime.table_format_since wins over both.
+TABLE_FORMAT_SINCE = "0.11.0"
+TABLE_FORMAT = "table_format:3"
 # Adapters with no stand-in: a rule that names one is kept even when the job's LUMEN cannot run it yet, and the
 # preview says which release it needs (nothing else can load what an AppFlow flow writes).
 NO_FALLBACK = {"appflow", "salesforce_bulk", "salesforce_rest", "rest_pull", "json_split"}
@@ -306,9 +310,35 @@ def change_list_reason(settings: Settings, specs: list[ObjectSpec], lumen_versio
             "list off.")
 
 
+def table_format_reason(settings: Settings, names: list[str], lumen_version: str) -> str | None:
+    """Why tables in Iceberg format 3 cannot be published on this LUMEN release (D197), else None: an older release refuses
+    the setting, or would make the tables in format 2."""
+    since = str((_config(settings).get("runtime") or {}).get("table_format_since")
+                or lumen_releases.since(settings, TABLE_FORMAT, TABLE_FORMAT_SINCE))
+    if not names or lumen_release(lumen_version) >= lumen_release(since):
+        return None
+    return (f"{', '.join(names)} asks for Iceberg table format 3. LUMEN can write it from release {since}, and this job uses "
+            f"{lumen_version}. So it cannot be published yet. It still runs in PRISM. To publish now, choose format 2.")
+
+
+def athena_reason(settings: Settings, domain: str, spec: ObjectSpec) -> str | None:
+    """Why an object in Iceberg format 3 cannot be published while a model reads it in an Athena step (D197)."""
+    if not table_format.wants(spec):
+        return None
+    models = table_format.athena_models(settings, domain, "object", {s.object for s in (spec, *spec.child_specs())})
+    return _athena_text(spec.object, models) if models else None
+
+
+def _athena_text(name: str, models: list[str]) -> str:
+    return (f"{name} asks for Iceberg table format 3, and Athena cannot read that. An Athena step reads it in "
+            f"{', '.join(models)}. Run that step in Spark, or choose format 2.")
+
+
 def spec_reasons(settings: Settings, specs: list[ObjectSpec], lumen_version: str) -> list[str]:
     """What these specs ask for that the LUMEN release cannot do."""
-    found = (staging_only_reason(settings, specs, lumen_version), change_list_reason(settings, specs, lumen_version))
+    found = (staging_only_reason(settings, specs, lumen_version), change_list_reason(settings, specs, lumen_version),
+             table_format_reason(settings, [s.object for s in specs if table_format.wants(s)], lumen_version),
+             *(athena_reason(settings, s.domain, s) for s in specs))
     return [r for r in found if r]
 
 
@@ -590,11 +620,14 @@ def split_block(settings: Settings, spec: ObjectSpec, start: str = "orchestrator
                         "catch_up_minutes": limits["catch_up_minutes"],
                         "alerts": {"topic_parameter": "AlertTopicArn"}})
     downstream = ["datalake"] + (["base"] if spec.base.enabled else [])
+    on_lambda = dict(limits["datalake_on_lambda"])
+    if table_format.wants(spec):  # a Lambda cannot write format 3, so no load is small enough for it (D197)
+        on_lambda = dict.fromkeys(on_lambda, 0)
     return {
         "staging": {"adapter": "lambda_pyiceberg", "entry_point": ADAPTERS["lambda_pyiceberg"]["entry_point"],
                     "layers": ["staging"]},
         "datalake": {"adapter": "glue_spark", "entry_point": ADAPTERS["glue_spark"]["entry_point"],
-                     "layers": downstream, "on_lambda_when": dict(limits["datalake_on_lambda"])},
+                     "layers": downstream, "on_lambda_when": on_lambda},
         "whole_run_on_glue_above_mb": limits["whole_run_on_glue_above_mb"],
         "trigger": trigger,
     }
@@ -1066,6 +1099,9 @@ def render(settings: Settings, spec: ObjectSpec, repo: DomainRepo, *, adapter: s
     elif spec.source.connector == "rest_api" and chosen != "rest_pull":
         raise_split = (f"{ADAPTERS[chosen]['label']} cannot read a REST API. Only {ADAPTERS['rest_pull']['label']} "
                        "can.")
+    elif chosen == "lambda_pyiceberg" and table_format.wants(spec):
+        raise_split = (f"{spec.object} asks for Iceberg table format 3, and {ADAPTERS[chosen]['label']} can write only format "
+                       "2. Pick an engine that runs Spark, or choose format 2.")
     else:
         raise_split = appflow.blocked_reason(spec, repo, chosen)
     spec_path = repo.path(repo.spec_path, spec.domain, system, spec.object)
@@ -1678,6 +1714,8 @@ def model_requires(spec: Any, adapter: str) -> list[str]:
         out.add(f"load_pattern:{spec.load.pattern}")
         if spec.load.rebuild == "changed":
             out.add(REBUILD_CHANGED)
+        if table_format.wants(spec):
+            out.add(TABLE_FORMAT)
     if any(i.read == "changes" for i in spec.inputs):
         out.add("input_read:changes")
     return sorted(out)
@@ -1697,6 +1735,14 @@ def model_reasons(settings: Settings, spec: Any, lumen_version: str) -> list[str
         out.append(f"This model builds only its changed rows. LUMEN can do this from release {since}, and this job uses "
                    f"{lumen_version}. So it cannot be published yet. It still runs in PRISM. To publish now, set Rebuild "
                    "to \"All rows\".")
+    if table_format.wants(spec):
+        models = table_format.athena_models(settings, spec.domain, "model", {spec.model})
+        out += [r for r in (table_format_reason(settings, [spec.model], lumen_version),
+                            _athena_text(spec.model, models) if models else None) if r]
+    for (kind, name), steps in table_format.athena_reads(spec).items():
+        if table_format.asks(settings, spec.domain, kind, name):
+            out.append(f"{name} is in Iceberg table format 3, and Athena cannot read that. Athena reads it in the step "
+                       f"{', '.join(steps)}. Run that step in Spark.")
     return out
 
 

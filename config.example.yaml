@@ -125,6 +125,7 @@ github:                                  # Publish to domain repo (D86); reposit
 #   staging_only_since: "0.4.0"            # first LUMEN release that can keep a column in staging only (D182)
 #   change_list_since: "0.9.0"             # first LUMEN release that writes a change list (D187)
 #   rebuild_changed_since: "0.10.0"        # first LUMEN release that builds only the changed rows of a model (D192)
+#   table_format_since: "0.11.0"           # first LUMEN release that writes Iceberg table format 3 (D197)
 #   split:                               # lambda_glue_split limits (D97); on_lambda_when defaults to size_classes.small
 #     datalake_on_lambda: {max_input_mb: 256, max_rows_in: 2000000, max_target_rows: 5000000}
 #     whole_run_on_glue_above_mb: 512    # a bigger file skips the Lambda: Glue loads both layers
