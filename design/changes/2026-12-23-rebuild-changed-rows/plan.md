@@ -1,6 +1,6 @@
 # Plan: a model builds only the rows that changed
 
-- Spec: `./spec.md` (draft; approved together with the intent and this plan)
+- Spec: `./spec.md` (approved 2026-12-23)
 - Branch: `feature/prism-model-merge`, then one branch for each later part
 - Each part is one pull request into `feature/prism-demo`
 

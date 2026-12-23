@@ -1329,6 +1329,17 @@ A column in an ingestion spec is copied from the file, by its header. Nothing wo
 Why: a column with no source and no rule is almost always a mistake, and the first sign of it was a blank column after the load.
 Revisit if: ingestion specs get columns with a rule, or the other source types need the same check.
 
+## D191. A model on Spark writes only its new, changed and gone rows, with one MERGE
+Changes "the table rewritten" in D115 for the Spark engine. A model with `pattern: merge` brought all its input and output rows into Python and wrote the whole table again, also when a few rows changed.
+- **Rows stay in Spark.** The result goes to a work table (`work.<model>__result__<run>`, dropped at the end). The tests, the step counts and the write read it there. Join warnings and step samples are for Verify, which still shows them; a run does not work them out.
+- **What changed.** Only `key_hash` and `record_hash` of the result and the table are compared. The new, changed and, with `delete_missing`, gone rows go into one MERGE. When there are none, nothing is saved. `append` only adds rows.
+- **The MERGE condition names the keys**, up to 1,000, in lists of 200, because Iceberg skips no file for a longer list. It also has the lowest and highest value of each key column that is a number, date or time and is not blank. So Spark reads fewer files.
+- **The hashes do not change.** Spark makes the same text as `prism/core/row_hash.py` for the common types. Other types (a floating point number, a list) go through that code in Python. A test compares both.
+- **The whole table is still written again** when the model's columns changed, or when the table has more than one row for a key because it was appended to. A table property, `prism.one-row-per-key`, remembers the answer.
+- `full`, models without a load block and the local engine load as before. No bucket key is added, and the write method stays merge-on-read (timings in `design/changes/2026-12-23-rebuild-changed-rows/timings.md`).
+Why: 450 changed rows in a table of 10 lakh rows took 61 seconds, and takes 14. Bringing the rows into Python also needs memory for all of them.
+Revisit if: the work table costs more than it saves on S3, or Iceberg skips files for longer lists.
+
 ## Open
 - Where Spark runs: locally in-process (D64); Glue or EMR Serverless for AWS (D47). CLAUDE.md's engine line still names SDP; D63 and D64 chose our own runner on MERGE
 - LLM provider: config chooses (D29); `anthropic` with an API key, `bedrock` where only Bedrock is reachable

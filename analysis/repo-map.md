@@ -153,7 +153,7 @@ Core (`prism/core/`):
   rest, key outside the repo, D111), `web_bundle` (serve warns when web/dist is older than web/src, D139).
 
 Engines (`prism/engine/`): `base` (interface), `local_iceberg` (PyIceberg + SQLite catalog, default),
-`spark_iceberg` (PySpark 4.1 MERGE INTO, run control tables, model stages with cache/persist/work tables).
+`spark_iceberg` (PySpark 4.1 MERGE INTO, run control tables, model stages with cache/persist/work tables, models written with a MERGE).
 
 Connectors (`prism/connectors/`): `file_csv/connector`; `file_json/reader` (one record at a time, every layout),
 `file_json/index` (record hashes in SQLite), `file_json/splitter` (parts and checkpoints), `file_json/flatten` (records to
@@ -169,7 +169,7 @@ connection JSON), `rest_api/client` (calls with rate limit and token renewal), `
 ## Risky areas
 - **`catalog.py` (~1,000 lines) and `api/app.py` (~1,100 lines).** Every front end goes through them. Keep routes
   thin; new behaviour goes in a focused core module with its own tests.
-- **`engine/spark_iceberg.py` (~1,400 lines).** Its tests are skipped without PySpark and Java, so in the cloud and
+- **`engine/spark_iceberg.py` (~2,000 lines).** Its tests are skipped without PySpark and Java, so in the cloud and
   on most laptops they are NOT OBSERVED. SCD2 changes must land in both engines and be run on Spark once.
 - **SCD2 and reconciliation** (`local_iceberg`, `spark_iceberg`, `pipeline`). Silent data errors: duplicate
   current rows, unclosed keys on full extracts, reprocessing that adds versions.

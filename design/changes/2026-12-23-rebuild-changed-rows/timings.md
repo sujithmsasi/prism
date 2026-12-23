@@ -26,6 +26,22 @@ What this says:
 - **Sorting by the key hash helps a little.** The hash is random, so the changed keys are in every file.
 - **An id that grows with time helps a lot** when mostly new ids change, because Spark then reads only the newest file.
 
+## Part 1: a whole model run in PRISM
+
+A model that copies its input, with `pattern: merge`, 21 columns, in PRISM on the same machine. All rows are still
+read and worked out; only the writing changed.
+
+| Rows in the table | Changed | Before part 1 | After part 1 |
+|---|---|---|---|
+| 10 lakh | first run | 47 s | 15 s |
+| 10 lakh | 451 | 61 s | 14 s |
+| 10 lakh | none | 59 s | 8 s |
+| 1 crore | 451 | not measured | 59 s, of which the merge is 3 s |
+| 1 crore | 5,000 | not measured | 69 s, of which the merge is 7 s |
+
+Most of the time left is working out and comparing all rows,
+which part 2 avoids.
+
 ## A model: all rows, or only the changed ones
 
 A customer with its address and the list of its phones: 1 crore customers, 1 crore addresses, 1.5 crore phones. 300
