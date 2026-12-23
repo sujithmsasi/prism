@@ -122,6 +122,7 @@ Core (`prism/core/`):
   `run_group_spec`.
 - Models: `model_spec`, `modelling`, `model_steps` (multi-step models: step compiler and parameters, D115),
   `legacy_import` (Import existing job: script to draft multi-step model, D116), `import_sources` (script from a Glue job or a linked repo, D118), `model_agent`, `sample_data`.
+- Hashes on model tables: `row_hash` (key and record hash; the Spark engine makes the same text in Spark SQL, D191).
 - Change list (D187): `change_list` (table, columns, what counts as a change, recent changes by load). Both engines write
   it before the datalake save (`_list_changes`, `_listed`). Web: `ChangeList.tsx`.
 - Table register (D183): `freshness` (times such as "30 minutes", the standard of each speed), `register` (every published

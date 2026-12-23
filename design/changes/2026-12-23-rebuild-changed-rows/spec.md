@@ -106,7 +106,8 @@ A wrong `touches` would leave old values in the table, so nobody should have to 
 Today PRISM on Spark brings a model's whole result into Python and writes the whole table again, also for
 `pattern: merge`. This changes first:
 - `pattern: merge` is written with one `MERGE`, and rows with the same record hash are not touched. `append` only adds
-  rows. `full`, and models without a load block, replace the table as before.
+  rows. `full`, and models without a load block, replace the table as before. The table is also replaced when the
+  model's columns changed.
 - Inputs and result stay in Spark. The result goes to a work table, and tests and step counts run there as queries.
   Join warnings are shown in Verify, as today; a run does not record them.
 - `key_hash` and `record_hash` made in Spark must equal the ones PRISM's Python code writes today. If not, the first
