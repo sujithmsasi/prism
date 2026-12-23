@@ -10,7 +10,7 @@ from decimal import Decimal
 import pyarrow as pa
 import pytest
 
-from prism.core import catalog, modelling, row_hash
+from prism.core import catalog, modelling, query, row_hash
 from tests.test_model_inputs_engines import spark_ok  # noqa: F401 - a fixture
 from tests.test_model_steps import steps_spec
 
@@ -356,6 +356,13 @@ def test_columns_named_like_words_the_merge_uses(settings):
     both(settings, model(extra=extra, load=load))
     both(settings, model(changed="t.transaction_id = 3", where="t.transaction_id <> 4", extra=extra, load=load))
     both(settings, model(extra=extra + ", 5 AS _there", load=load))
+
+
+def test_the_query_page_counts_a_replaced_row_once(settings):
+    run(settings, model())
+    n = run(settings, model(changed="t.transaction_id < 5"))["rows_out"]
+    found = query.list_tables(settings, D, "spark")["tables"]
+    assert [t["rows"] for t in found if t["name"] == "master.mm"] == [n]
 
 
 def test_no_work_table_is_left(settings):
