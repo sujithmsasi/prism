@@ -1377,8 +1377,10 @@ def rename_object(settings: Settings, domain: str, old: str, new: str) -> dict[s
     asset_locks.guard(settings, "object", domain, old, published=exists, action="rename")  # D171
     with _run_lock:
         tables: list[str] = []
+        lists: list[str] = []
         if exists:
             spec = load_object(settings, domain, old)
+            lists = [t.name for t in spec.child_tables]
             renamed = spec.model_copy(update={"object": new})
             _check_table_names(settings, domain, renamed, new)
             if renamed.table_name != spec.table_name:
@@ -1405,6 +1407,9 @@ def rename_object(settings: Settings, domain: str, old: str, new: str) -> dict[s
         from prism.core import query
 
         query.rename_scope(settings, domain, "object", old, new)  # saved queries follow the object (D102)
+        from prism.core import glossary
+
+        glossary.rename_object(settings, domain, old, new, lists)  # what people wrote about its columns (D195)
     asset_locks.renamed(settings, "object", domain, old, new)
     return {"domain": domain, "old": old, "object": new, "tables_renamed": tables}
 
