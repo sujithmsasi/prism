@@ -1,8 +1,8 @@
 # Spec: choose Iceberg format 3 for a table, with a clear warning
 
-- Intent: `./intent.md` (draft)
-- Status: draft
-- Decisions: adds one, with the next free number at build time
+- Intent: `./intent.md` (approved 2026-12-23)
+- Status: approved 2026-12-23
+- Decisions: D197
 
 ## Design
 - **Spec fields**: `datalake.table_format` on an object and `load.table_format` on a model, `2` (default) or `3`. The
@@ -20,14 +20,16 @@
   - a model of the same domain reads the table in an Athena step
 - **Lambda and Glue split**: the datalake step of a format 3 object always runs on Glue. Its limits for Lambda are 0.
 - **UI**: one choice, **Table format**, beside the change list on the object page and beside **Rebuild** in the model
-  designer. Picking 3 opens the warning, with a box to tick before it can be saved. The page and the pull request
-  also show the warning.
-- **API**: the spec routes carry the field. The table's present format is added to the answer that the page reads.
+  designer. Picking 3 opens the warning, with a box to tick. Only the tick changes the spec. The pull request also shows
+  the warning.
+- **Approval**: for an object, 2 to 3 is a breaking change, so the approver confirms it.
+- **API**: the spec routes carry the field. `GET /api/domains/{domain}/table-format/{kind}/{name}` gives the warning, the
+  format each table has now, and the models that read it in an Athena step.
 
 The warning:
 
 > A table cannot go back from format 3 to format 2.
-> People who use the normal Athena engine cannot read this table any more. Neither can a load that runs on Lambda.
+> People who use the normal Athena engine cannot read this table any more. A load that runs on Lambda cannot write it.
 > Ask the people who read this table first. Format 3 is worth it only for a table that merges many times a day.
 
 ## Acceptance
@@ -35,7 +37,7 @@ The warning:
 | # | Kind | Given | When | Then |
 |---|---|---|---|---|
 | A1 | test | the seeded specs | they are loaded and saved | their YAML and digests are the same as before |
-| A2 | ui | the designer of `card_transaction` | the engineer picks **Format 3** | the warning shows, and Save waits for the tick |
+| A2 | ui | the designer of `card_transaction` | the engineer picks **Format 3** | the warning shows, and the model changes only after the tick |
 | A3 | test | a model table in format 2 on Spark | the spec says 3 and the model runs | the table is in format 3, with the rows a format 2 twin has. The run says that it moved |
 | A4 | test | an object with history on Spark, in format 3 | a second file loads | the history is the same as in a format 2 twin |
 | A5 | test | a table in format 3 | the spec says 2, and all rows are built | the run succeeds, the table stays in 3, and a warning says why |
@@ -47,9 +49,7 @@ The warning:
 
 ## Tests to write first
 - A1, A10: `tests/test_table_format.py` (spec)
-- A3 to A6: `tests/test_table_format_spark.py`
-- A7, A8: `tests/test_table_format.py`, `tests/test_query.py`
-- A9: `tests/test_job_bundle.py`, `tests/test_domain_publish.py`
+- A3 to A9: `tests/test_table_format.py` (A3 to A7 need Spark)
 - A2: `web/src/components/tableFormat.test.tsx`
 
 ## Standards check

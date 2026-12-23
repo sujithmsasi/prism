@@ -1405,6 +1405,17 @@ Revisit if: terms are approved in PRISM, one term is used in many domains, or th
 Why: without a list, a master that reads one base model builds all its rows for each small change, so a quick chain from the datalake to a mart is not possible.
 Revisit if: old saves of model tables must be cleaned up more often than their readers run, or base models get history (then the closed rows give the old values), or a model should pass over changes in columns it does not use (then the list must name them).
 
+## D197. Iceberg table format 3 is a choice for one object or one model, and format 2 stays the default
+- `datalake.table_format` on an object and `load.table_format` on a model, 2 or 3. Only tables that a load merges into can have 3. Staging tables and change lists stay in 2.
+- **A table only goes up.** Iceberg cannot take a table from 3 to 2, and refuses to replace a format 3 table with a format 2 one. So every write uses the higher of the table's own format and the one in the spec, with a warning when they differ.
+- **The warning comes before the setting.** The page sets format 3 only after the person ticks that the readers of the table were asked. The approver of an object confirms it as a breaking change. The pull request repeats it.
+- **The local engine writes format 2**, because PyIceberg cannot write 3. The rows are the same, so the spec does not change between engines.
+- **Publish is refused** on a LUMEN release without `table_format:3`, for a load on Lambda only, and when a model reads the table in an Athena step. With staging on Lambda, the datalake step always runs on Glue.
+- The format is not part of the text that a model's check and saved place belong to (D192), because it changes no row.
+Details in `docs/table-format.md`.
+Why: format 3 keeps reads quick between clean-ups on a table that merges many times a day (0.7 and not 1.1 seconds after 48 merges on 1 crore rows). But the normal Athena engine cannot read it, and there is no way back.
+Revisit if: the Athena engine that reads format 3 is ready for production (then 3 can be the default for new tables), or PyIceberg can write format 3 (then the local engine and Lambda loads can use it).
+
 ## Open
 - Business glossary (D195): who approves a change to a Tier 2 CDE, the allowed values of Master Layer, if a column that is not a CDE needs a term, loading approved terms from the catalogue, shared terms of many domains, labels that reach the AI guard through the lineage (a renamed sensitive column in a model is found only by its new name), the name of the data catalogue as a setting (the page says Collibra), a first live eval run of the glossary drafts
 - Where Spark runs: locally in-process (D64); Glue or EMR Serverless for AWS (D47). CLAUDE.md's engine line still names SDP; D63 and D64 chose our own runner on MERGE
@@ -1430,6 +1441,7 @@ Revisit if: old saves of model tables must be cleaned up more often than their r
 - Import sources (D118): Glue jobs whose script is a zip or wheel of several modules, scripts on another branch than the base branch, and whether Glue Studio visual jobs (no script) are imported from their graph
 - Workflows (D117): retries and timeouts applied by the orchestrator only, notification channels and how they map to the domain's alerting (an alert topic or a chat channel), `publish: at_end` with audit branches once model publish lands, workflow publish to Control-M (step 5)
 - Multi-step models (D115): when checkpoints run locally, whether `table.partition_by` is checked against LUMEN's table options; model publish is built (D129), and LUMEN 0.3.0 is the planned model runner release (D155)
+- Table format (D197): which LUMEN release writes format 3, and who outside PRISM reads each table
 - Changed rows (D192): how LUMEN reports the rows built and the rows that were wrong, and whether 10% and 7 days are right on S3
 - Master workflows (D94): the launcher's parameter file format and whether it waits for the AWS job, how domains deploy Control-M folders, retention of failed audit branches, where other-catalog inputs are mapped
 - Control-M launcher (D95): job name template and prefixes, S3 access from scheduler hosts, the kill signal Control-M sends, when folders move to `exit_codes = v1`, upgrading `lumen-launch` on shared hosts

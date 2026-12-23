@@ -2,7 +2,7 @@
 
 - Date: 2026-12-23
 - Owner: data platform lead
-- Status: draft
+- Status: approved 2026-12-23
 - Ticket: none
 
 ## Problem
@@ -63,6 +63,5 @@ Sources: [AWS guidance on format 3](https://docs.aws.amazon.com/prescriptive-gui
 - As a platform owner, I can make format 3 the default for a domain.
 
 ## Open questions
-- OQ1 Build this now, or when the Athena engine that reads format 3 is ready for production? -> data platform lead, on
-  this pull request
+- OQ1 Build this now, or when the Athena engine that reads format 3 is ready for production? -> answered: now
 - OQ2 Which LUMEN release writes format 3? -> runtime (LUMEN) owner, before the build is merged

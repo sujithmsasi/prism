@@ -130,6 +130,8 @@ Core (`prism/core/`):
   ways compared). `modelling` has the two `Ops` (DuckDB, Spark). Web: `ChangedRows.tsx`. Such a model keeps its own
   change list, written by both engines in `_list_model_changes` (D196). Risky: a wrong `touches` leaves old
   rows and gives no error, so change these only with `tests/test_sql_reach.py` and `tests/test_rebuild_changed.py`.
+- Iceberg table format 2 or 3 (D197): `table_format` (texts, who reads a table in Athena, the format each table has now).
+  The Spark engine moves a table up in `_in_format`; nothing moves one down. Web: `TableFormat.tsx`.
 - Table register (D183): `freshness` (times such as "30 minutes", the standard of each speed), `register` (every published
   table with owner, speed, refresh, users and flags; CSV and JSON export). Web: `RegisterPage.tsx`, `SpeedFields.tsx`.
 - Lineage (D193): `sql_lineage` (follows the columns of one query to its inputs), `lineage` (the graph of a domain from
