@@ -1,4 +1,4 @@
-# The change list of a datalake table
+# The change list of a table
 
 A load into the datalake touches a few rows. The change list (D187) writes down which ones, so a later job can work on those rows only. It is off unless an object asks for it.
 
@@ -11,6 +11,9 @@ datalake:
   history: scd2
   change_list: true
 ```
+
+A model needs no setting for it. When it builds only its changed rows, it keeps the same list for its own table,
+`<layer>.<model>_changes` (D196, `docs/changed-rows.md`). The rest of this page is about the datalake.
 
 It covers the object's own table and its child tables. The **Runs** tab then shows, for each load, how many keys are new, changed or gone, and which columns changed.
 

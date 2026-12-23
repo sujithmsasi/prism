@@ -274,6 +274,8 @@ def changed_keys(engine: Any, plan: InputPlan, table: tuple[str, str], before: d
         return f"{plan.ref} changed, and it keeps no change list, or did not keep one yet at the last run", None
     if not engine.has_save(layer, name, before["snapshot"]):
         return f"The table of {plan.ref} was made again or put back to an earlier time", None
+    if now["list"] == before["list"]:  # a save of a model without a changed row (change_list.same_place)
+        return None, None
     everything, keys = engine.listed_keys(layer, change_list.table_name(name), before["list"], now["list"])
     if keys is None:
         return f"The change list of {plan.ref} does not go back to the last run", None
@@ -308,8 +310,10 @@ class Ops(Protocol):
     def keep(self, frame: Frame) -> Frame:
         """The same rows, worked out once."""
 
-    def versions(self, alias: str, keys: Frame, columns: list[str]) -> Frame:
-        """Every version of the input's rows with these key hashes, also the closed ones."""
+    def versions(self, alias: str, keys: Frame, columns: list[str], saves: tuple[int, int]) -> Frame:
+        """Every version of the input's rows with these key hashes that a run can have read: for an object also the
+        closed ones. A model's table has no closed rows, so there it is the rows as of the two saves, the one that the
+        last run read and the one of this run."""
 
     def written(self) -> Frame | None:
         """The model's table as it is before the run."""
@@ -323,6 +327,7 @@ class Rebuild:
         self.spec, self.plan, self.print, self.started = spec, plan, print_, started
         self.limit = limit(settings)
         self.params = {n: params.get(n) for n in plan.params}
+        self.load = change_list.Load(params.get("run_id"), started, params.get("business_date"))
         self.before = Place.load(engine.model_place(spec.layer, spec.model))
         # Taken before the rows are read: a load that ends in between is then read again by the next run
         self.saves = {alias: engine.save_place(*table) for alias, table in tables.items()}
@@ -351,11 +356,19 @@ class Rebuild:
     def all_rows(self) -> bool:
         return self.why is not None
 
+    def reads(self, alias: str) -> int | None:
+        """The save of an input that this run reads and notes as its place. For a model input it must be this one: when
+        another run writes that table meanwhile, its older rows are gone for the next run."""
+        save = self.saves[alias]
+        return save["snapshot"] if save else None
+
     def narrow(self, views: Mapping[str, Frame], ops: Ops, columns: Callable[[Frame], list[str]]) -> Mapping[str, Frame]:
         """The inputs for this run: what the touched keys need, or all of them."""
         if self.all_rows and not self.compare:
             return views
-        changed = {a: ops.versions(a, keys, columns(views[a])) for a, keys in self.changed.items()}
+        assert self.before is not None or not self.changed
+        changed = {a: ops.versions(a, keys, columns(views[a]), (self.before.inputs[a]["snapshot"], self.saves[a]["snapshot"]))
+                   for a, keys in self.changed.items()}
 
         def kept(sql: str, frames: Mapping[str, Frame]) -> Frame:
             return ops.keep(ops.run(sql, frames))

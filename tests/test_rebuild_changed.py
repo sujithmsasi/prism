@@ -655,7 +655,7 @@ def test_the_change_list_of_a_model(make, engine):
     rows = model_list(w, "base", BASE)
     assert [(r["change_type"], r["key_hash"]) for r in rows] == [("A", None)]  # a new table: read all of it
     w.set(TXN, 0, status="held")
-    new = {**w.rows[TXN][1], "transaction_id": "T-new"}
+    new = {**w.rows[TXN][1], "transaction_id": 999_999}
     gone = w.rows[TXN].pop()
     w.rows[TXN].append(new)
     w.load(TXN)

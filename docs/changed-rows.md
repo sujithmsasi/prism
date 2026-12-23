@@ -32,8 +32,8 @@ load:
 - Two `touches` may not read each other's input. Take the key `card_scheme || currency`, made from a card and its
   transaction. When both change in one run, the old key needs both old rows, and each query sees only one of them. PRISM
   then fills in `touches` for one of the two, and a change in the other builds all rows.
-- Each input needs its change list (`docs/change-list.md`). Without it, a change there builds all rows. A model keeps no
-  change list yet, so a model that reads a model builds all rows when that one changes.
+- Each input needs its change list (`docs/change-list.md`). Without it, a change there builds all rows. An object keeps
+  one when its spec asks for it. A model keeps one when it builds only its changed rows itself.
 
 ## What a run does
 1. It takes the latest save of each input, and reads from each change list the keys that came after the last run.
@@ -49,13 +49,35 @@ load:
    snapshot. So a run that fails is simply done again, and no change is lost or skipped. When no row changed, a save without
    rows moves the places on.
 
+## A model that reads a model
+A master can follow a base model, and a mart a master (D196). Set **Rebuild** to **Only the changed rows** on each of
+them. A model with this setting keeps a change list of its own table, `<layer>.<model>_changes`:
+
+- It is the same small table as for an object (`docs/change-list.md`): the key, new, changed or gone, the columns that
+  changed, and the run. `batch_id` is the id of the run.
+- A build of all rows also lists only the rows that are really different. So a master still builds a few rows after its
+  base model built all of them.
+- One row of type `A` is written instead when the table is new, has other columns than before, or had no list until now.
+- A run that changes no row adds nothing to the list. Its save carries the same place in the list as the one before.
+
+A model's table keeps no closed rows. So "every version" in step 2 above is found in another way: the listed rows as they
+were at the save that the last run read, and as they are at the save of this run. Two rules follow from this:
+
+- A run reads a model input **as of the save that it notes as its place**, and not as it is a moment later. Else a row
+  that changes in between was used by the rows built, and nobody could find its old value again.
+- The old save must still be there. When a clean-up of old snapshots removed it, the next run builds all rows. So keep
+  the snapshots of a model's table longer than the time between two runs of the models that read it.
+
+Run the models in order, base first. A workflow does this. When the base model ran three times since the master did, the
+master reads all three lists at once.
+
 ## When all rows are built
 A run builds all rows, and says why, when:
 - the check has not passed for this version of the model and its inputs
 - the table has no saved place, or the place is of another version of the model, an input or a parameter
 - an input changed that has no `touches` or no change list, or that was read from another engine or from sample rows
 - a change list says that everything may have changed, or does not go back to the last run
-- an input's table was made again or put back to an earlier time
+- an input's table was made again or put back to an earlier time, or the save that the last run read is gone
 - more than `models.changed_rows_limit` (0.1) of the rows are touched, and more than 1,000: a full build is then as quick
 - the last full build is older than `full_every`
 - a person chose **Build all rows now**
@@ -95,6 +117,7 @@ until the check has passed.
 | Field | What it is |
 |---|---|
 | `key`, `full_every`, `limit`, `few_rows` | as above |
+| `change_list` | the change list of this model's own table, which the run writes just before the table's save |
 | `params` | parameters that can change the rows: another value means a full build |
 | `sets` | name -> `inputs` that fill it, its key `columns`, and `rows`: the condition an output row `i` meets when its key is in the set |
 | `inputs[].on_change` | `touched`, `all` or `ignore` |
@@ -104,9 +127,11 @@ until the check has passed.
 An input is filtered with the conditions of all sets that have keys, joined with `OR`. The conditions read a set by its
 name.
 
+For an input that is a model, "all versions" are its listed rows as of two saves of its table: the one in the last place,
+and the one of this run. On Spark 4.1 with Iceberg 1.11, read a save with the option `versionAsOf`; `snapshot-id` is refused.
+
 An input with `read: changes` cannot be published. A total over only the changed rows would replace the right total. Use
 this setting instead.
 
 ## Not built yet
-- A model that follows the changes of another model.
 - The numbers of runs in AWS. PRISM shows them for its own runs; LUMEN has to report the others.
