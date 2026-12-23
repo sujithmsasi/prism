@@ -124,7 +124,11 @@ Today PRISM on Spark brings a model's whole result into Python and writes the wh
 
 A model table with `rebuild: changed` keeps its own change list, as an object does, in `<layer>.<model>_changes`. So a
 master can follow a base table, and a mart a master. A full build writes the real differences to the list, and writes
-`A` only when the table is new or its columns changed.
+`A` only when the table is new, its columns changed, or it had no list yet.
+
+A model's table has no closed rows. So the old values of a changed row are read from the table as it was at the save that
+the last run read. A run reads a model input as of the save that it notes as its place. The list does not name the changed columns, because
+that costs one more read of the old rows (D196).
 
 ### 8. Screens, API and publish
 

@@ -29,7 +29,7 @@ from pydantic import ValidationError
 
 from prism.core import activity, asset_locks, catalog, lifecycle, local_overrides
 from prism.core.config import Settings
-from prism.core import changed_rows, model_steps, sql_reach, sql_view
+from prism.core import change_list, changed_rows, model_steps, sql_reach, sql_view
 from prism.core.ledger import Ledger
 from prism.core.model_spec import (
     FULL_EVERY,
@@ -361,6 +361,7 @@ def save_model(settings: Settings, domain: str, data: dict[str, Any]) -> dict[st
             raise ModelError(f"input {inp.ref!r} is not an object in {domain}")
         if inp.kind == "model" and inp.ref not in model_names(settings, domain):
             raise ModelError(f"input {inp.ref!r} is not a model in {domain}")
+    _check_change_list_names(settings, domain, spec)
     _guard(settings, domain, spec.model, "save", spec.layer)  # after the checks: a refused save locks nothing
     try:
         spec = spec.model_copy(update={"columns": target_columns(settings, spec)})
@@ -370,6 +371,37 @@ def save_model(settings: Settings, domain: str, data: dict[str, Any]) -> dict[st
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(dump_model(spec), encoding="utf-8")
     return model_detail(settings, domain, spec.model)
+
+
+def _check_change_list_names(settings: Settings, domain: str, spec: ModelSpec) -> None:
+    """No model of the same layer may have the name of another one's change list, `<model>_changes` (D196)."""
+    listed = spec.model.removesuffix(change_list.SUFFIX)
+    pairs = [(listed, None)] if listed != spec.model else []
+    if keeps_change_list(spec):
+        pairs.append((spec.model, change_list.table_name(spec.model)))
+    names = set(model_names(settings, domain))
+    for owner, taken in pairs:
+        other = taken or owner
+        if other not in names:
+            continue
+        found, _ = load_model(settings, domain, other)
+        if found.layer == spec.layer and (taken or keeps_change_list(found)):
+            raise ModelError(f"The change list of {owner} is the table {spec.layer}.{change_list.table_name(owner)}, so "
+                             "no model can have that name. Give one of them another name")
+
+
+def _check_tables(engine, spec: ModelSpec) -> None:
+    """Before a run writes: its table is no change list, and its change list is no other table. A list stays when the
+    setting is turned off, and a table when its model is deleted, so the names of today's models do not tell (D196)."""
+    own = engine.table_columns(spec.layer, spec.model)
+    if own is not None and change_list.is_list(own):
+        raise ModelError(f"The table {spec.layer}.{spec.model} is the change list of "
+                         f"{spec.model.removesuffix(change_list.SUFFIX)}. Give this model another name")
+    name = change_list.table_name(spec.model)
+    listed = engine.table_columns(spec.layer, name) if keeps_change_list(spec) else None
+    if listed is not None and not change_list.is_list(listed):
+        raise ModelError(f"This model keeps its change list in {spec.layer}.{name}, and the table {spec.layer}.{name} is "
+                         "not a change list. Give this model another name")
 
 
 def publish_model(settings: Settings, domain: str, model: str, via_request: str | None = None) -> dict[str, Any]:
@@ -548,9 +580,10 @@ def _as_table(result: Any) -> pa.Table:
 
 
 def _input_table(settings: Settings, engine, con, domain: str, inp: ModelInput, depth: int,
-                 params: dict[str, Any] | None = None) -> tuple[pa.Table, str, list[str]]:
-    """An input's rows, where they came from, and the spec columns its datalake does not have yet (D158)."""
-    table, source, missing = _raw_input(settings, engine, con, domain, inp, depth)
+                 params: dict[str, Any] | None = None, save: int | None = None) -> tuple[pa.Table, str, list[str]]:
+    """An input's rows, where they came from, and the spec columns its datalake does not have yet (D158). `save`: a
+    model input is read as of this save of its table."""
+    table, source, missing = _raw_input(settings, engine, con, domain, inp, depth, save)
     if inp.read == "changes":
         log(f"Input {inp.alias}: read changes locally reads its current rows; LUMEN reads only the rows changed "
             "since this model last ran (Iceberg snapshot ids, D94)")
@@ -678,7 +711,7 @@ def sample_inputs(info: list[dict[str, Any]]) -> list[str]:
 
 
 def _raw_input(settings: Settings, engine, con, domain: str, inp: ModelInput,
-               depth: int) -> tuple[pa.Table, str, list[str]]:
+               depth: int, save: int | None = None) -> tuple[pa.Table, str, list[str]]:
     if inp.kind == "object":
         spec = catalog.load_table_spec(settings, domain, inp.ref)
         rows, missing = _object_rows(con, spec, engine.load_arrow("datalake", spec.table_name), inp.read, settings)
@@ -691,7 +724,7 @@ def _raw_input(settings: Settings, engine, con, domain: str, inp: ModelInput,
     mspec, _ = load_model(settings, domain, inp.ref)
     if depth >= MAX_DEPTH:
         raise ModelError(f"models nest more than {MAX_DEPTH} deep (is there a cycle through {inp.ref}?)")
-    built = engine.load_arrow(mspec.layer, mspec.model)
+    built = engine.load_arrow(mspec.layer, mspec.model, save)
     if built is not None and built.num_rows:
         return built, f"{mspec.layer} table", []
     inner = _build(settings, engine, mspec, depth + 1)
@@ -894,7 +927,8 @@ def _spark_changed_rows(settings: Settings, spec: ModelSpec) -> dict[str, Any]:
     def condition(text: str | None) -> str | None:
         return None if text is None else spark_sql(f"SELECT 1 WHERE {text}").split("WHERE", 1)[1].strip()
 
-    return {"key": list(spec.key), "full_every": spec.load.full_every or FULL_EVERY, "limit": changed_rows.limit(settings),
+    return {"key": list(spec.key), "change_list": f"{spec.layer}.{change_list.table_name(spec.model)}",
+            "full_every": spec.load.full_every or FULL_EVERY, "limit": changed_rows.limit(settings),
             "few_rows": changed_rows.FEW_ROWS, "params": plan.params,
             "sets": {name: {"inputs": aliases, "columns": plan.input(aliases[0]).columns, "rows": condition(plan.rows[name])}
                      for name, aliases in plan.sets.items()},
@@ -1253,12 +1287,13 @@ def spark_sql(sql: str) -> str:
 
 
 def _spark_inputs(settings: Settings, engine, spec: ModelSpec, depth: int, params: dict[str, Any] | None = None,
-                  count: bool = True) -> tuple[dict[str, Any], list[dict]]:
+                  rebuild: changed_rows.Rebuild | None = None) -> tuple[dict[str, Any], list[dict]]:
     """Each input as a Spark DataFrame, read the way the local engine reads it (D128): an object's rows in the
     Spark datalake (current versions, or every version for `read: history`); before Spark has loaded the object,
     its rows in the local datalake; before either has, its synthetic sample with the same audit columns. A model
-    input is its Spark table, else the model built on Spark. An input's `filter` applies on Spark too. Without
-    `count`, the caller counts the rows it keeps (D192)."""
+    input is its Spark table, else the model built on Spark. An input's `filter` applies on Spark too. With `rebuild`,
+    the caller counts the rows it keeps, and a model input is read as of the save that the run notes (D192, D196)."""
+    count = rebuild is None
     views: dict[str, Any] = {}
     info = []
     for inp in spec.inputs:
@@ -1288,7 +1323,8 @@ def _spark_inputs(settings: Settings, engine, spec: ModelSpec, depth: int, param
             mspec, _ = load_model(settings, spec.domain, inp.ref)
             if depth >= MAX_DEPTH:
                 raise ModelError(f"models nest more than {MAX_DEPTH} deep (is there a cycle through {inp.ref}?)")
-            df, source = engine.table_frame(mspec.layer, mspec.model), f"spark {mspec.layer} table"
+            df = engine.table_frame(mspec.layer, mspec.model, rebuild.reads(inp.alias) if rebuild is not None else None)
+            source = f"spark {mspec.layer} table"
             if df is None:
                 inner = _build(settings, engine, mspec, depth + 1)
                 df, source = engine.frame_from_arrow(inner["output"]), _computed_source(inner["inputs"])
@@ -1457,7 +1493,8 @@ def _build(settings: Settings, engine, spec: ModelSpec, depth: int = 0, params: 
                 inputs[i["alias"]] = _utc(engine.to_arrow(views[i["alias"]]))
         else:
             for inp in spec.inputs:
-                table, source, missing = _input_table(settings, engine, con, spec.domain, inp, depth, params)
+                table, source, missing = _input_table(settings, engine, con, spec.domain, inp, depth, params,
+                                                      rebuild.reads(inp.alias) if rebuild is not None else None)
                 inputs[inp.alias] = table
                 info.append({"alias": inp.alias, "ref": inp.ref, "kind": inp.kind, "rows": table.num_rows,
                              "source": source, "columns": table.schema.names, "read": inp.read,
@@ -1534,7 +1571,7 @@ def _build_in_spark(settings: Settings, engine, spec: ModelSpec, params: dict[st
     there. Join warnings and step samples are for Verify, and are not worked out here. `rebuild` keeps only the rows
     this run builds (D192)."""
     params, sql = _start_build(spec, params)
-    views, info = _spark_inputs(settings, engine, spec, 0, params, count=rebuild is None)
+    views, info = _spark_inputs(settings, engine, spec, 0, params, rebuild)
     steps: list[dict[str, Any]] = []
     with ExitStack() as after:
         ops = _SparkOps(settings, engine, spec)
@@ -1846,10 +1883,15 @@ class _LocalOps:
     def keep(self, frame: pa.Table) -> pa.Table:
         return frame
 
-    def versions(self, alias: str, keys: pa.Table, columns: list[str]) -> pa.Table:
-        whole = _input_object(self.settings, self.spec, alias)
-        rows = self.engine.load_arrow("datalake", whole.table_name)
-        rows = rows.filter(pc.is_in(rows["key_hash"], value_set=keys["key_hash"].combine_chunks()))
+    def versions(self, alias: str, keys: pa.Table, columns: list[str], saves: tuple[int, int]) -> pa.Table:
+        def listed(rows: pa.Table) -> pa.Table:
+            return rows.filter(pc.is_in(rows["key_hash"], value_set=keys["key_hash"].combine_chunks()))
+
+        whole = _input_spec(self.settings, self.spec, alias)
+        if isinstance(whole, ModelSpec):
+            tables = [self.engine.load_arrow(whole.layer, whole.model, save) for save in saves]
+            return _utc(pa.concat_tables([listed(t).select(columns) for t in tables]))
+        rows = listed(self.engine.load_arrow("datalake", whole.table_name))
         return _utc(_with_spec_columns(rows, whole.in_datalake())[0]).select(columns)
 
     def written(self) -> pa.Table | None:
@@ -1874,8 +1916,12 @@ class _SparkOps:
         self.kept.append(self.engine.rows_as_they_are(frame))
         return self.kept[-1][0]
 
-    def versions(self, alias: str, keys: Any, columns: list[str]) -> Any:
-        whole = _input_object(self.settings, self.spec, alias)
+    def versions(self, alias: str, keys: Any, columns: list[str], saves: tuple[int, int]) -> Any:
+        whole = _input_spec(self.settings, self.spec, alias)
+        if isinstance(whole, ModelSpec):
+            was, now = (self.engine.table_frame(whole.layer, whole.model, save).join(keys, "key_hash", "left_semi")
+                        .select(*columns) for save in saves)
+            return was.unionByName(now)
         ospec = whole.in_datalake()
         df = self.engine.history_frame(ospec).join(keys, "key_hash", "left_semi")
         types = {c.name: arrow_type(c.type) for c in ospec.columns}
@@ -1888,13 +1934,21 @@ class _SparkOps:
             df.select(*self.spec.key, "key_hash", "record_hash")
 
 
-def _input_object(settings: Settings, spec: ModelSpec, alias: str) -> ObjectSpec:
-    return catalog.load_table_spec(settings, spec.domain, next(i.ref for i in spec.inputs if i.alias == alias))
+def _input_spec(settings: Settings, spec: ModelSpec, alias: str) -> ObjectSpec | ModelSpec:
+    i = next(i for i in spec.inputs if i.alias == alias)
+    return catalog.load_table_spec(settings, spec.domain, i.ref) if i.kind == "object" else \
+        load_model(settings, spec.domain, i.ref)[0]
 
 
 def input_specs(settings: Settings, spec: ModelSpec) -> dict[str, Any]:
-    return {i.alias: catalog.load_table_spec(settings, spec.domain, i.ref) if i.kind == "object" else
-            load_model(settings, spec.domain, i.ref)[0] for i in spec.inputs}
+    return {i.alias: _input_spec(settings, spec, i.alias) for i in spec.inputs}
+
+
+def keeps_change_list(spec: ObjectSpec | ModelSpec) -> bool:
+    """An object keeps one when its spec asks for it (D187), a model when it builds only its changed rows (D196)."""
+    if isinstance(spec, ModelSpec):
+        return spec.load is not None and spec.load.rebuild == "changed"
+    return spec.datalake.change_list
 
 
 @contextmanager
@@ -1961,7 +2015,7 @@ def changed_rows_options(settings: Settings, domain: str, data: dict[str, Any]) 
                 "full_every": FULL_EVERY, "limit": changed_rows.limit(settings),
                 "inputs": [{"alias": i.alias, "ref": i.ref, "kind": i.kind, "touches": uses[i.alias].touches,
                             "read_in_full": uses[i.alias].why_full or None,
-                            "change_list": i.kind == "object" and inputs[i.alias].datalake.change_list}
+                            "change_list": keeps_change_list(inputs[i.alias])}
                            for i in spec.inputs]}
 
 
@@ -2054,6 +2108,7 @@ def _run_model(settings: Settings, domain: str, model: str, name: str,
         params = model_steps.resolve_params(spec, values, run_id=run_id)
         record["params"] = {k: catalog._json_value(v) for k, v in params.items()}
         with _model_session(settings, name) as engine, ExitStack() as run:
+            _check_tables(engine, spec)
             in_spark = is_spark(engine) and load is not None and load.pattern in ("merge", "append")
             rebuild = _rebuild(settings, engine, spec, params, started, all_rows) \
                 if load is not None and load.rebuild == "changed" else None
@@ -2144,6 +2199,7 @@ def _write_declared(engine, spec: ModelSpec, load: Any, output: pa.Table, starte
             r["record_hash"] = record_hash(r, business)
     counts = {"inserted": 0, "updated": 0, "unchanged": 0, "deleted": 0}
     detect = load.change_detection == "record_hash"
+    changes: list[dict[str, Any]] = []
     if load.pattern == "append":
         rows = [dict(r) for r in old_rows]
         for r in output.to_pylist():
@@ -2165,6 +2221,7 @@ def _write_declared(engine, spec: ModelSpec, load: Any, output: pa.Table, starte
             if prev is None:
                 produced[kh] = {**r, "key_hash": kh, "record_hash": rh, "created_ts": now, "updated_ts": now}
                 counts["inserted"] += 1
+                changes.append({"key_hash": kh, "change_type": change_list.NEW})
             elif detect and prev.get("record_hash") == rh:
                 kept = {c: prev[c] for c, v in r.items() if v in (None, "") and prev.get(c) in (None, "") and c in prev}
                 produced[kh] = {**r, **kept, "key_hash": kh, "record_hash": rh, "created_ts": prev["created_ts"],
@@ -2174,6 +2231,7 @@ def _write_declared(engine, spec: ModelSpec, load: Any, output: pa.Table, starte
                 produced[kh] = {**r, "key_hash": kh, "record_hash": rh, "created_ts": prev["created_ts"],
                                 "updated_ts": now}
                 counts["updated"] += 1
+                changes.append({"key_hash": kh, "change_type": change_list.CHANGED})
         drop_missing = load.pattern == "full" or load.delete_missing
         few = set(rebuild.old["key_hash"].to_pylist()) if rebuild is not None and not rebuild.all_rows else None
         rows = []
@@ -2183,6 +2241,7 @@ def _write_declared(engine, spec: ModelSpec, load: Any, output: pa.Table, starte
                 continue
             if drop_missing and (few is None or kh in few):
                 counts["deleted"] += 1
+                changes.append({"key_hash": kh, "change_type": change_list.GONE})
                 gone.append(prev)
             else:
                 rows.append(prev)
@@ -2199,7 +2258,8 @@ def _write_declared(engine, spec: ModelSpec, load: Any, output: pa.Table, starte
                    if kh not in by_key or by_key[kh].get("record_hash") != r["record_hash"]] + gone
         rebuild.compared(pa.Table.from_pylist([{k: r[k] for k in spec.key} for r in written],
                                               schema=pa.schema([output.schema.field(k) for k in spec.key])), ops)
-        engine.replace_table(spec.layer, spec.model, table, place=rebuild.place(table.num_rows))
+        engine.replace_table(spec.layer, spec.model, table, place=rebuild.place(table.num_rows), load=rebuild.load,
+                             changes=changes)
     return _written(spec, load, counts, table.num_rows, rebuild, output.num_rows)
 
 

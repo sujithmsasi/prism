@@ -1,4 +1,4 @@
-"""The change list of a datalake table (D187): one small row for each key a load touched, with the columns that changed.
+"""The change list of a table (D187): one small row for each key a load touched, with the columns that changed.
 
 It is a table of its own, `datalake.<table>_changes`, that is only added to. The engine saves the list first. The
 datalake save after it carries the id of that list snapshot as a snapshot property. So a reader that takes the id from
@@ -6,6 +6,9 @@ the datalake's latest save, and reads the list from where it stopped up to that 
 datalake save fails the id does not move, and the next run lists its changes again.
 
 A load that cannot give a complete list writes one row of type A: everything may have changed, read the whole table.
+
+A model that builds only its changed rows keeps one too, `<layer>.<model>_changes`, so another model can follow it (D196). That
+list does not name the columns: it would mean reading the old rows once more, and no reader needs them.
 """
 
 from __future__ import annotations
@@ -41,8 +44,9 @@ def table_name(table: str) -> str:
     return f"{table}{SUFFIX}"
 
 
-def schema(settings: Settings, spec: ObjectSpec) -> pa.Schema:
-    """The keys, what happened, and the load, with the load columns under the names in use (D182)."""
+def schema(settings: Settings, spec: ObjectSpec | None) -> pa.Schema:
+    """The keys, what happened, and the load, with the load columns under the names in use (D182). A model has no spec
+    here: the list is the same, and its load is the run."""
     fields = [pa.field(n, pa.string()) for n in ("key_hash", *parent_columns(spec))]
     fields += [pa.field("change_type", pa.string()), pa.field("changed_columns", pa.list_(pa.string()))]
     for i in LOAD_COLUMNS:
@@ -51,9 +55,9 @@ def schema(settings: Settings, spec: ObjectSpec) -> pa.Schema:
     return pa.schema(fields)
 
 
-def parent_columns(spec: ObjectSpec) -> list[str]:
-    """The key of the record a child table's row came from; an object's own table has none."""
-    return [PARENT_KEY] if any(c.name == PARENT_KEY for c in spec.columns) else []
+def parent_columns(spec: ObjectSpec | None) -> list[str]:
+    """The key of the record a child table's row came from; an object's own table and a model have none."""
+    return [PARENT_KEY] if spec is not None and any(c.name == PARENT_KEY for c in spec.columns) else []
 
 
 def compared_columns(spec: ObjectSpec) -> list[str]:
@@ -95,6 +99,18 @@ def starts_over(last_save: Mapping[str, str] | None, now: datetime) -> bool:
     return not last_save or not last_save.get(POSITION) or last_save.get(ALL_FROM) == now.isoformat()
 
 
+def same_place(last_save: Mapping[str, str] | None) -> dict[str, str]:
+    """What a save without a changed row carries: the list goes no further, and a reader still finds its place."""
+    at = (last_save or {}).get(POSITION)
+    return {POSITION: at} if at else {}
+
+
+def is_list(columns: Iterable[str]) -> bool:
+    """Whether a table is a change list, by its columns. A model's own table always has created_ts."""
+    names = set(columns)
+    return {"key_hash", "change_type", "changed_columns"} <= names and "created_ts" not in names
+
+
 def save_properties(list_snapshot: int, everything: bool, now: datetime) -> dict[str, str]:
     """What the datalake save after the list carries. Called when the list is saved, so it also goes in the run log."""
     log("Change list: one row that says everything may have changed" if everything else
@@ -102,7 +118,7 @@ def save_properties(list_snapshot: int, everything: bool, now: datetime) -> dict
     return {POSITION: str(list_snapshot), **({ALL_FROM: now.isoformat()} if everything else {})}
 
 
-def rows_of(settings: Settings, spec: ObjectSpec, load: Load, changes: Iterable[dict[str, Any]]) -> pa.Table:
+def rows_of(settings: Settings, spec: ObjectSpec | None, load: Load, changes: Iterable[dict[str, Any]]) -> pa.Table:
     """Changes as an Arrow table: each has key_hash and change_type, and for U changed_columns."""
     shape, about = schema(settings, spec), load.columns(settings)
     return pa.Table.from_pylist([{**about, **c} for c in changes], schema=shape)
