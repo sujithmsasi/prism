@@ -1386,18 +1386,17 @@ def _build_in_spark(settings: Settings, engine, spec: ModelSpec, params: dict[st
     with _spark_result(engine, spec, views, params, sql, steps) as (df, _, _):
         _check_key(spec, df.columns)
         _blank_columns(info, "spark")
-        frame = engine.with_hashes(df, spec.key).persist()
-        try:
+        with engine.staged(engine.with_hashes(df, spec.key), spec.model) as frame:
             rows = frame.count()
             log(f"Spark SQL returned {rows} rows")
             frame.drop("key_hash", "record_hash").createOrReplaceTempView("__out")
-            tests = _tests(_SparkQueries(engine), spec, rows, info)
+            try:
+                tests = _tests(_SparkQueries(engine), spec, rows, info)
+            finally:
+                engine.spark.catalog.dropTempView("__out")
             tests += [run_example(settings, spec, ex) for ex in spec.tests.examples]
             _log_tests(tests)
             yield {"frame": frame, "rows": rows, "inputs": info, "tests": tests, "steps": steps}
-        finally:
-            engine.spark.catalog.dropTempView("__out")
-            frame.unpersist()
 
 
 def _join_warnings(con, spec: ModelSpec) -> list[dict[str, Any]]:

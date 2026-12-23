@@ -1692,75 +1692,83 @@ class SparkIcebergEngine(TableSchemas):
         sha = [F.sha2(F.concat_ws(row_hash.SEPARATOR, *parts), 256) for parts in ([text(k, " ") for k in key], named)]
         return df.select("*", sha[0].alias("key_hash"), sha[1].alias("record_hash"))
 
+    @contextmanager
+    def staged(self, df, name: str) -> Iterator[Any]:
+        """A model's result, worked out once and kept in a work table until the block ends. The checks and the write
+        then read only the columns they need, and the result does not have to fit in memory."""
+        ident = f"{self.cat}.work.{name}__result__{uuid.uuid4().hex[:8]}"
+        self.spark.sql(f"CREATE NAMESPACE IF NOT EXISTS {self.cat}.work")
+        try:
+            df.writeTo(ident).using("iceberg").create()
+            yield self.spark.table(ident)
+        finally:
+            self.spark.sql(f"DROP TABLE IF EXISTS {ident}")
+
     def write_model(self, layer: str, name: str, rows, key: list[str], now: datetime, *, pattern: str = "merge",
                     detect: bool = True, delete_missing: bool = False) -> tuple[dict[str, int], int]:
-        """Write a model's rows (a DataFrame from `with_hashes`) and return the counts and the rows in the table.
+        """Write a model's rows (from `with_hashes` and `staged`) and return the counts and the rows in the table.
         merge: one MERGE with only the new, changed and gone rows; append: the rows are added. The table is written
         again as a whole only when its columns are not the same any more, or it has more than one row for a key."""
-        from pyspark.sql import Window
         from pyspark.sql import functions as F
 
         ident = f"{self.cat}.{layer}.{name}"
         stamp = F.lit(now.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S.%f")).cast("timestamp")
-        for f in rows.schema.fields:  # after the hashes, whose text says whether a time has a zone
-            if f.dataType.simpleString() == "timestamp_ntz":
-                rows = rows.withColumn(f.name, F.col(f.name).cast("timestamp"))
+        for column, t in _types(rows).items():  # after the hashes, whose text says whether a time has a zone
+            if t == "timestamp_ntz":
+                rows = rows.withColumn(column, F.col(column).cast("timestamp"))
         new = rows.withColumn("created_ts", stamp).withColumn("updated_ts", stamp)
         old = self.spark.table(ident) if self._exists(ident) else None
         if old is not None and "key_hash" not in old.columns:
             old = None
+        total = rows.count()
+        if pattern == "append":
+            if old is not None and _types(old) == _types(new):
+                if self._property(ident, ONE_ROW_PER_KEY) != "false":
+                    self._set_property(ident, ONE_ROW_PER_KEY, "false")
+                new.writeTo(ident).append()
+            else:
+                before = [self._fit_rows(old, new, key)] if old is not None else []
+                self._replace(layer, name, _union([*before, new]), one_row_per_key=False)
+            return {"inserted": total, "updated": 0, "unchanged": 0, "deleted": 0}, self.spark.table(ident).count()
+
+        hashes = rows.groupBy("key_hash").agg(F.count(F.lit(1)).alias("_n"), F.first("record_hash").alias("_new"))
         kept = []
         try:
-            if pattern == "append":
-                added = rows.count()
-                if old is not None and _types(old) == _types(new):
-                    if self._property(ident, ONE_ROW_PER_KEY) != "false":
-                        self._set_property(ident, ONE_ROW_PER_KEY, "false")
-                    new.writeTo(ident).append()
-                else:
-                    before = [self._fit_rows(old, new, key)] if old is not None else []
-                    self._replace(layer, name, _union([*before, new]), one_row_per_key=False)
-                counts = {"inserted": added, "updated": 0, "unchanged": 0, "deleted": 0}
-                return counts, self.spark.table(ident).count()
-
-            total, keys = rows.agg(F.count(F.lit(1)), F.countDistinct("key_hash")).collect()[0]
-            if keys < total:
-                log(f"{total - keys} rows have the key of another row. One row for each key is written", "warn")
-                new, total = new.dropDuplicates(["key_hash"]).persist(), keys
-                kept.append(new)
             if old is None:
+                keys = hashes.count()
+                if keys < total:
+                    kept.append(new := self._one_of_each(new, total - keys))
                 self._replace(layer, name, new, one_row_per_key=True)
-                return {"inserted": total, "updated": 0, "unchanged": 0, "deleted": 0}, total
+                return {"inserted": keys, "updated": 0, "unchanged": 0, "deleted": 0}, keys
+
             whole = _types(old) != _types(new) or not self._one_row_per_key(ident)
             if whole:
-                latest = Window.partitionBy("key_hash").orderBy(F.col("updated_ts").desc())
-                old = self._fit_rows(old, new, key).withColumn("_n", F.row_number().over(latest)) \
-                    .where("_n = 1").drop("_n")
-            found = old.select("key_hash", F.col("record_hash").alias("_old_hash"),
-                               F.col("created_ts").alias("_created"), F.col("updated_ts").alias("_updated"),
-                               F.lit(True).alias("_there"))
-            same = F.col("_old_hash").eqNullSafe(F.col("record_hash")) if detect else F.lit(False)
-            op = F.when(F.col("_there").isNull(), "I").when(same, "S").otherwise("U")
-            joined = new.join(found, "key_hash", "left").withColumn("_op", op)
-            changes = joined.where("_op <> 'S'").select(*new.columns, "_op")
-            if delete_missing:
-                gone = old.join(new.select("key_hash"), "key_hash", "left_anti").withColumn("_op", F.lit("D"))
-                changes = changes.unionByName(gone.select(*new.columns, "_op"))
-            changes = changes.persist()
-            kept.append(changes)
-            n = {r["_op"]: r["count"] for r in changes.groupBy("_op").count().collect()}
-            counts = {"inserted": n.get("I", 0), "updated": n.get("U", 0),
-                      "unchanged": total - n.get("I", 0) - n.get("U", 0), "deleted": n.get("D", 0)}
+                old = self._latest_rows(self._fit_rows(old, new, key))
+            # Only the hashes are compared, not the whole rows. A row is gone (D), new (I), the same (S) or changed (U)
+            found = old.select("key_hash", F.col("record_hash").alias("_old"), F.lit(True).alias("_there"))
+            same = F.col("_old").eqNullSafe(F.col("_new")) if detect else F.lit(False)
+            op = F.when(F.col("_n").isNull(), "D").when(F.col("_there").isNull(), "I").when(same, "S").otherwise("U")
+            touched = hashes.join(found, "key_hash", "full" if delete_missing else "left").withColumn("_op", op) \
+                .where("_op <> 'S' OR _n > 1").select("key_hash", "_op", "_n").persist()
+            kept.append(touched)
+            counted = {r["_op"]: r for r in touched.groupBy("_op").agg(
+                F.count(F.lit(1)).alias("rows"), F.sum(F.col("_n") - 1).alias("extra")).collect()}
+            extra = sum(r["extra"] or 0 for r in counted.values())
+            if extra:
+                kept.append(rows := self._one_of_each(rows, extra))
+                return self.write_model(layer, name, rows, key, now, detect=detect, delete_missing=delete_missing)
+            inserted, updated, deleted = (counted[x]["rows"] if x in counted else 0 for x in "IUD")
+            counts = {"inserted": inserted, "updated": updated, "unchanged": total - inserted - updated,
+                      "deleted": deleted}
+            n = inserted + updated + deleted
             if whole:
                 log(f"The columns or keys of {ident} are not as before, so the whole table is written again")
-                dated = joined.withColumn("created_ts", F.coalesce("_created", "created_ts")) \
-                    .withColumn("updated_ts", F.when(F.col("_op") == "S", F.col("_updated")).otherwise(stamp))
-                parts = [dated.select(*new.columns)]
-                if not delete_missing:
-                    parts.append(old.join(new.select("key_hash"), "key_hash", "left_anti").select(*new.columns))
-                self._replace(layer, name, _union(parts), one_row_per_key=True)
-            elif sum(n.values()):
-                self._merge_model(ident, name, changes, key, sum(n.values()), stamp)
+                self._replace(layer, name, self._all_rows(old, new, touched, delete_missing), one_row_per_key=True)
+            elif n:
+                changes = self._changed_rows(old, new, touched, n)
+                if n <= FEW_KEYS:
+                    kept.append(changes.persist())
+                self._merge_model(ident, name, changes, key, n)
             else:
                 log(f"No row of {ident} changed, so nothing is written")
             return counts, self.spark.table(ident).count()
@@ -1768,7 +1776,41 @@ class SparkIcebergEngine(TableSchemas):
             for df in kept:
                 df.unpersist()
 
-    def _merge_model(self, ident: str, name: str, changes, key: list[str], n: int, stamp) -> None:
+    def _one_of_each(self, rows, extra: int):
+        log(f"{extra} rows have the key of another row. One row for each key is written", "warn")
+        return rows.dropDuplicates(["key_hash"]).persist()
+
+    def _latest_rows(self, old):
+        """One row for each key of a table that was appended to: the one written last."""
+        from pyspark.sql import Window
+        from pyspark.sql import functions as F
+
+        latest = Window.partitionBy("key_hash").orderBy(F.col("updated_ts").desc())
+        return old.withColumn("_n", F.row_number().over(latest)).where("_n = 1").drop("_n")
+
+    def _changed_rows(self, old, new, touched, n: int):
+        """The new and changed rows, and the old rows that are gone, each with its `_op`."""
+        from pyspark.sql import functions as F
+
+        ops = touched.select("key_hash", "_op")
+        ops = F.broadcast(ops) if n <= FEW_KEYS else ops
+        return new.join(ops.where("_op <> 'D'"), "key_hash").select(*new.columns, "_op").unionByName(
+            old.join(ops.where("_op = 'D'"), "key_hash").select(*new.columns, "_op"))
+
+    def _all_rows(self, old, new, touched, delete_missing: bool):
+        """The whole table after the load. A row that did not change keeps its times, a changed one its first time."""
+        from pyspark.sql import functions as F
+
+        times = old.select("key_hash", F.col("created_ts").alias("_created"), F.col("updated_ts").alias("_updated"))
+        out = new.join(times, "key_hash", "left").join(touched.select("key_hash", "_op"), "key_hash", "left") \
+            .withColumn("created_ts", F.coalesce("_created", "created_ts")) \
+            .withColumn("updated_ts", F.when(F.col("_op").isNull(), F.col("_updated")).otherwise(F.col("updated_ts")))
+        parts = [out.select(*new.columns)]
+        if not delete_missing:
+            parts.append(old.join(new.select("key_hash"), "key_hash", "left_anti").select(*new.columns))
+        return _union(parts)
+
+    def _merge_model(self, ident: str, name: str, changes, key: list[str], n: int) -> None:
         """One MERGE with the changed rows. Its condition also names the changed keys, or at least their lowest and
         highest value, so Spark reads only the files that can have them."""
         view = f"prism_model_{name}"
