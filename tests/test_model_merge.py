@@ -272,6 +272,101 @@ def test_a_model_with_no_rows(settings, when, status):
     assert out["status"] == status, out["message"]
 
 
+def test_the_key_of_the_model_changes(settings):
+    """The rows keep the hash of the old key. The lowest and highest value of the new key would leave them out."""
+    extra = ", t.transaction_id AS a, t.transaction_id + 100 AS b"
+    for where in ("TRUE", "t.transaction_id <> 4"):
+        both(settings, model(extra=extra, where=where, key=["a"]))
+        swapped = extra.replace("t.transaction_id AS a", "0 - t.transaction_id AS a") \
+            .replace("t.transaction_id + 100 AS b", "t.transaction_id AS b")
+        out = both(settings, model(extra=swapped, where=where, key=["b"]))
+        assert out["counts"]["inserted"] == 0
+        both(settings, model(changed="t.transaction_id = 3", extra=swapped, where=where, key=["b"]))
+
+
+@pytest.mark.parametrize("before, after", [
+    ("'abc'", "7"), ("DATE '2026-01-02'", "7"), ("CAST(123456 AS DECIMAL(18,2))", "CAST(1.5 AS DECIMAL(5,2))")])
+def test_a_column_gets_a_type_its_old_values_do_not_fit(settings, before, after):
+    both(settings, model(extra=f", {before} AS x"))
+    assert both(settings, model(extra=f", {after} AS x"))["counts"]["inserted"] == 0
+
+
+def test_a_row_that_is_kept_does_not_fit_the_new_type(settings):
+    both(settings, model(extra=", 'abc' AS x"))
+    data = model(extra=", 7 AS x", where="t.transaction_id <> 4")
+    modelling.save_model(settings, D, data)
+    modelling.publish_model(settings, D, "mm")
+    out = modelling.run_model(settings, D, "mm", engine="spark")
+    assert out["status"] == "failed" and "Column x is now int" in out["message"]
+    assert "Nothing is written" in out["message"]
+    data["load"]["delete_missing"] = True
+    assert run(settings, data)["counts"]["deleted"] == 1
+
+
+@pytest.mark.parametrize("load", [None, {"pattern": "merge"}])
+def test_a_filter_that_fails_on_the_rows_is_recorded(settings, load):
+    data = model()
+    data.pop("load") if load is None else data.update(load=load)
+    data["inputs"][0]["filter"] = "transaction_id / (transaction_id - 2) > 0"
+    modelling.save_model(settings, D, data)
+    modelling.publish_model(settings, D, "mm")
+    out = modelling.run_model(settings, D, "mm", engine="spark")
+    assert out["status"] == "failed" and out["message"].startswith("input t: filter does not run in Spark SQL")
+
+
+def test_an_empty_text_and_a_blank_are_the_same_value(settings):
+    """The hash does not tell them apart, so neither engine writes the row again."""
+    both(settings, model(extra=", CASE WHEN t.transaction_id = 3 THEN '' ELSE 'x' END AS note"))
+    out = both(settings, model(extra=", CASE WHEN t.transaction_id = 3 THEN NULL ELSE 'x' END AS note"))
+    assert out["counts"]["updated"] == 0
+
+
+def test_a_rule_is_checked_the_same_way_in_verify_and_in_a_run(settings):
+    rule = {"name": "odd", "rule": "transaction_id / (transaction_id - 2) <> 5", "status": "active"}
+    data = model(tests={"business": [rule]})
+    modelling.save_model(settings, D, data)
+    modelling.publish_model(settings, D, "mm")
+    seen = modelling.preview(settings, D, data, engine="spark")["tests"]
+    done = modelling.run_model(settings, D, "mm", engine="spark")["tests"]
+    assert [(t["name"], t["status"]) for t in seen] == [(t["name"], t["status"]) for t in done]
+    assert [t["status"] for t in seen if t["name"] == "odd"] == ["error"]  # Spark refuses to divide by zero
+
+
+def test_rows_with_the_same_key_give_one_row(settings):
+    data = model(extra=", t.status AS state", key=["state"], tests={"generated": ["key_not_null"]})
+    first = both(settings, data)
+    rows = arrow(settings, data).num_rows
+    assert first["rows_out"] > first["counts"]["inserted"] == rows
+    assert both(settings, data)["counts"] == {"inserted": 0, "updated": 0, "unchanged": rows, "deleted": 0}
+
+
+def test_a_column_with_the_name_of_an_audit_column_is_refused(settings):
+    data = model(extra=", t.created_at AS created_ts")
+    for engine in ("spark", "local"):
+        out = modelling.preview(settings, D, data, engine=engine)
+        assert not out["ok"] and "PRISM adds the column created_ts to every model table" in out["error"]
+    modelling.save_model(settings, D, data)
+    with pytest.raises(modelling.ModelError, match="created_ts"):
+        modelling.publish_model(settings, D, "mm")
+
+
+def test_columns_named_like_words_the_merge_uses(settings):
+    extra = ", 1 AS _op, 2 AS _n, 3 AS _created, 4 AS rows"
+    load = {"pattern": "merge", "delete_missing": True}
+    both(settings, model(extra=extra, load=load))
+    both(settings, model(changed="t.transaction_id = 3", where="t.transaction_id <> 4", extra=extra, load=load))
+    both(settings, model(extra=extra + ", 5 AS _there", load=load))
+
+
+def test_no_work_table_is_left(settings):
+    run(settings, model())
+    with catalog.engine_session(settings, "spark") as eng:
+        eng.spark.sql(f"CREATE TABLE {eng.cat}.work.mm__result__dead (a INT) USING iceberg")  # a run that was killed
+    run(settings, model(changed="t.transaction_id = 3"))
+    with catalog.engine_session(settings, "spark") as eng:
+        assert eng.spark.sql(f"SHOW TABLES IN {eng.cat}.work").count() == 0
+
+
 def test_spark_and_python_make_the_same_hashes(settings):
     """Every type that Spark formats itself, and one it does not (a number with a floating point)."""
     ts = pa.timestamp("us", tz="UTC")
@@ -284,14 +379,18 @@ def test_spark_and_python_make_the_same_hashes(settings):
         "d": pa.array([date(2026, 1, 2), None, date(1, 1, 1), date(9999, 12, 31)]),
         "t": pa.array([when, None, when.replace(microsecond=120), datetime(9999, 12, 31, tzinfo=timezone.utc)], ts),
     }
+    nested = {"z": "CAST(t AS TIMESTAMP_NTZ)", "at": "array(t, NULL)", "az": "array(CAST(t AS TIMESTAMP_NTZ))",
+              "ax": "array(x)", "st": "named_struct('timestamp', t, 'd', d, 'm', array(m))", "mp": "map(n, t)",
+              "bin": "CAST(s AS BINARY)", "small": "CAST(i AS SMALLINT)", "fl": "CAST(i AS FLOAT)"}
     plain = pa.table({**cols, "n": pa.array([0, 1, 2, 3])})
     for tab in (plain.drop(["x"]), plain, plain.append_column("r", pa.array([1e10, None, 0.1, 1e-7]))):
         names = tab.schema.names
+        used = {k: v for k, v in nested.items() if "x" in names or k == "z"}  # "z" alone: all of it made in Spark
         with catalog.engine_session(settings, "spark") as eng:
             df = eng.frame_from_arrow(tab)
-            df = df.selectExpr("*", "CAST(t AS TIMESTAMP_NTZ) AS z")
+            df = df.selectExpr("*", *(f"{sql} AS {name}" for name, sql in used.items()))
             got = {r["n"]: r for r in eng.with_hashes(df, names).select("n", "key_hash", "record_hash").toArrow().to_pylist()}
             rows = modelling._utc(df.toArrow()).to_pylist()
         for r in rows:
             assert got[r["n"]]["key_hash"] == row_hash.key_hash(r, names)
-            assert got[r["n"]]["record_hash"] == row_hash.record_hash(r, [*names, "z"])
+            assert got[r["n"]]["record_hash"] == row_hash.record_hash(r, [*names, *used])

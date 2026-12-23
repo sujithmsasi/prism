@@ -1,5 +1,5 @@
 """The hashes PRISM keeps on a model's rows (D51, D94): `key_hash` finds a row again, `record_hash` says whether it
-changed. Tables hold these values, so the text behind them must stay the same. The Spark engine makes the same
+changed ('' and a blank count as the same value). Tables hold these values, so the text behind them must stay the same. The Spark engine makes the same
 text in Spark SQL for the common types (`SparkIcebergEngine.with_hashes`) and calls this module for the others.
 """
 
@@ -7,10 +7,12 @@ from __future__ import annotations
 
 import hashlib
 from datetime import date, datetime
-from decimal import Decimal
+from decimal import Decimal, localcontext
+from functools import lru_cache
 from typing import Any
 
 SEPARATOR = "\x1f"
+MODEL_COLUMNS = ("key_hash", "record_hash", "created_ts", "updated_ts")  # what PRISM adds to a model's rows
 
 
 def _sha(parts: list[str]) -> str:
@@ -33,19 +35,55 @@ def record_hash(row: dict[str, Any], columns: list[str]) -> str:
     return _sha([f"{c}={'' if row.get(c) is None else _text(row[c])}" for c in sorted(columns)])
 
 
-def spark_text(value: Any) -> str | None:
-    """The text of a value as Spark hands it to Python, for the types Spark SQL writes in another way: a floating
-    point number or a list. Records and maps are first made what Arrow gives for them."""
-    def plain(v: Any) -> Any:
-        if hasattr(v, "asDict"):
-            return {k: plain(x) for k, x in v.asDict().items()}
-        if isinstance(v, dict):
-            return [(plain(k), plain(x)) for k, x in v.items()]
-        return [plain(x) for x in v] if isinstance(v, list) else v
-
-    return None if value is None else str(plain(value))
+def repeated_keys(extra: int) -> str:
+    return f"{extra} rows have the key of another row. One row for each key is written"
 
 
-def decimal_text(value: str | None) -> str | None:
-    """A decimal with a long scale, which Python writes as 1E-10 and Spark as 0.0000000001."""
-    return None if value is None else str(Decimal(value))
+def in_python(dtype: Any) -> tuple[Any, Any]:
+    """For a type that Spark SQL writes in another way (a floating point number, a list, a long decimal): the type to
+    send a value in, and the function that gives its text. The value first becomes what Arrow gives for it: a record
+    is a dict, a map a list of pairs, a decimal has its full scale, and a time has its zone. Times are sent without
+    a zone, because Spark hands the others over in the time zone of the machine."""
+    from pyspark.sql import types as T
+
+    def sent(t: Any) -> Any:
+        if isinstance(t, T.TimestampType):
+            return T.TimestampNTZType()
+        if isinstance(t, T.ArrayType):
+            return T.ArrayType(sent(t.elementType), t.containsNull)
+        if isinstance(t, T.MapType):
+            return T.MapType(sent(t.keyType), sent(t.valueType), t.valueContainsNull)
+        if isinstance(t, T.StructType):
+            return T.StructType([T.StructField(f.name, sent(f.dataType), f.nullable) for f in t.fields])
+        return t
+
+    def text(value: Any) -> str | None:
+        return None if value is None else str(_as_arrow(value, dtype))
+
+    return sent(dtype), text
+
+
+def _as_arrow(value: Any, dtype: Any) -> Any:
+    kind = dtype.typeName()
+    if value is None:
+        return None
+    if kind == "timestamp":
+        return value.replace(tzinfo=_arrow_utc())
+    if kind == "decimal":
+        with localcontext(prec=76):
+            return Decimal(value).quantize(Decimal(1).scaleb(-dtype.scale))
+    if kind == "array":
+        return [_as_arrow(v, dtype.elementType) for v in value]
+    if kind == "map":
+        return [(_as_arrow(k, dtype.keyType), _as_arrow(v, dtype.valueType)) for k, v in value.items()]
+    if kind == "struct":
+        return {f.name: _as_arrow(v, f.dataType) for f, v in zip(dtype.fields, value)}
+    return bytes(value) if kind == "binary" else value
+
+
+@lru_cache(maxsize=1)
+def _arrow_utc() -> Any:
+    """The zone object Arrow puts on a time: its name is part of the text of a list of times."""
+    import pyarrow as pa
+
+    return pa.scalar(0, pa.timestamp("us", tz="UTC")).as_py().tzinfo
