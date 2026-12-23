@@ -360,6 +360,19 @@ def cmd_register(args, settings: Settings) -> int:
     return _export(args, settings, register.export)
 
 
+def cmd_glossary(args, settings: Settings) -> int:
+    from prism.core import catalog, glossary, glossary_sheet
+
+    try:
+        data = glossary_sheet.export(settings, args.domain, args.table)
+    except (catalog.NotFound, glossary.GlossaryError) as exc:
+        print(exc, file=sys.stderr)
+        return 1
+    Path(args.out).write_bytes(data)
+    print(f"Wrote {args.out}")
+    return 0
+
+
 def cmd_lineage(args, settings: Settings) -> int:
     from prism.core import lineage
 
@@ -493,6 +506,13 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--format", choices=["csv", "json"], default="csv")
     s.add_argument("--out", help="write to this file instead of the screen")
     s.set_defaults(func=cmd_lineage)
+
+    s = sub.add_parser("glossary", help="write the Excel sheet of masters and marts for the data catalogue")
+    s.add_argument("domain")
+    s.add_argument("--table", action="append", help="only this table, such as finance_accounting.merchant_activity@master "
+                                                    "(repeat for more)")
+    s.add_argument("--out", required=True, help="the .xlsx file to write")
+    s.set_defaults(func=cmd_glossary)
 
     s = sub.add_parser("eval", help="score the AI features on the golden set (stand-in AI unless --live)")
     s.add_argument("--live", action="store_true", help="use the AI provider in Settings > LLM connection (costs money)")

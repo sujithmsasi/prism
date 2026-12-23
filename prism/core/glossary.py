@@ -31,7 +31,7 @@ from functools import cached_property
 from pathlib import Path
 from typing import Any
 
-from prism.core import catalog, lineage, sensitive_data, term_names
+from prism.core import catalog, lineage, sensitive_data, standard_columns, term_names
 from prism.core.config import Settings
 from prism.core.lineage import Edge, Node
 from prism.core.model_spec import ModelSpec
@@ -139,6 +139,11 @@ class Glossary:
                 for t in self.graph.tables.values()}
 
     @cached_property
+    def standard(self) -> dict[str, str]:
+        """What the standard columns mean, such as the business date. A model often writes them itself."""
+        return {standard_columns.name(self.settings, c): c.meaning for c in standard_columns.COLUMNS}
+
+    @cached_property
     def domain_owner(self) -> str | None:
         owner = catalog.load_domain(self.settings, self.domain).owner
         return owner if real_owner(owner) else None
@@ -150,6 +155,9 @@ class Glossary:
         return t
 
     def _inputs(self, node: Node) -> list[Edge]:
+        """The columns a value is made from. A datalake column has none: the glossary starts there, at ingestion."""
+        if self.graph.tables[node[0]]["layer"] == "datalake":
+            return []
         return [e for e in self.graph.into.get(node, []) if e.kind != "system"]
 
     def made_from(self, node: Node) -> str:
@@ -165,7 +173,7 @@ class Glossary:
             return "unknown"
         inputs = self._inputs(node)
         if not inputs:
-            return "worked_out" if self.columns[node]["made_by"] else "own"
+            return "worked_out" if self.graph.tables[node[0]]["kind"] == "model" else "own"
         return "same" if len(inputs) == 1 and inputs[0].kind in SAME else "worked_out"
 
     def rules(self, node: Node) -> dict[str, Any]:
@@ -201,7 +209,8 @@ class Glossary:
         def first(*found: dict[str, Any] | None) -> dict[str, Any]:
             return next((r for r in found if r), EMPTY)
 
-        spec_text = _rule(col["description"], "spec", checked=True) if col["description"] else None
+        known = col["description"] or (self.standard.get(node[1]) if kind == "worked_out" else None)
+        spec_text = _rule(known, "spec", checked=True) if known else None
         out = {"description": first(stored("description", "person"), spec_text, inherited("description"),
                                     stored("description", "agent")),
                "term": first(stored("term", "person"), inherited("term"), stored("term", "agent"))}
@@ -311,7 +320,10 @@ class Glossary:
         if not label["value"]:
             add("classification", "Choose a classification.")
         elif not label["checked"] and label["value"] != self.scheme.unlabelled:
-            add("classification", f"Check the classification {label['value']}{where(label)}.")
+            if self.graph.tables[node[0]]["kind"] == "model":
+                add("classification", f"Check the classification {label['value']}{where(label)}.")
+            else:
+                add("classification", f"Set the label {label['value']} in the spec of the object, if it is right.")
         if cde and not rules["cde"]["checked"]:
             add("cde", f"A CDE is suggested. Confirm it{where(rules['cde'])}, or say no.")
         in_sheet = self.graph.tables[node[0]]["layer"] in SHEET_LAYERS
@@ -359,7 +371,12 @@ def overview(settings: Settings, domain: str) -> dict[str, Any]:
               "problems": term_names.problems(term["name"], {k: v for k, v in names.items() if v != term["name"]}),
               "highest": _highest(g, uses.get(tid, []))}
              for tid, term in sorted(g.data["terms"].items(), key=lambda kv: kv[1]["name"].lower())]
-    return {"domain": domain, "tables": tables, "terms": terms, "labels": list(g.scheme.labels), "levels": list(LEVELS)}
+    return {"domain": domain, "tables": tables, "terms": terms, "labels": list(g.scheme.labels), "sensitive_labels": sensitive_labels(g), "levels": list(LEVELS)}
+
+
+def sensitive_labels(g: Glossary) -> list[str]:
+    """The labels whose values the AI does not see as they are (D154)."""
+    return [label for label, action in g.scheme.labels.items() if action != "keep"]
 
 
 def _highest(g: Glossary, uses: list[dict[str, str]]) -> str | None:
@@ -388,7 +405,7 @@ def _table_view(g: Glossary, table: str) -> dict[str, Any]:
                         "rules": rules, "to_check": g.to_check(node, rules),
                         "calculation_needed": g.calculation_needed(node, bool(rules["cde"]["value"]))})
     return {"table": {k: v for k, v in t.items() if k != "columns"}, "columns": columns, "details": details(g, table),
-            "in_sheet": t["layer"] in SHEET_LAYERS, "labels": list(g.scheme.labels), "levels": list(LEVELS),
+            "in_sheet": t["layer"] in SHEET_LAYERS, "labels": list(g.scheme.labels), "sensitive_labels": sensitive_labels(g), "levels": list(LEVELS),
             "terms": [{"id": i, "name": x["name"], "status": x["status"]} for i, x in sorted(g.data["terms"].items())
                       if x["status"] != "retired"]}
 

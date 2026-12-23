@@ -80,6 +80,11 @@ sensitive_data:                          # what the AI model may see of table va
     phone: confidential
     card_number: restricted              # 13 to 19 digits with a valid check digit
     iban: restricted                     # with valid check digits
+glossary:                                # the business glossary and its Excel sheet (D195)
+  folder:                                # where terms and column rules are kept; blank = warehouse/_prism/glossary, which Reset removes. Point it to a private repository to keep them
+  source:                                # the platform that holds the tables, for the column Source
+  schema: "{layer}"                      # the schema name of a table; {domain} and {layer} are filled in
+  # headings: {level: "Criticality Level"}  # other texts for the 16 headings; ids in prism/core/glossary_sheet.py
 auth:                                    # demo sign-in only (D45); a real deployment puts the organisation's SSO in front
   enabled: true                          # false skips the sign-in page
   enforce_api: false                     # true makes the API refuse requests without a session

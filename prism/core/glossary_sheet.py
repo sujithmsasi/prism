@@ -46,9 +46,16 @@ def _picked(g: Glossary, tables: list[str] | None) -> list[dict[str, Any]]:
     return sorted(picked, key=lineage.table_order)
 
 
+def _schema(g: Glossary, layer: str) -> str:
+    try:
+        return str(g.settings.glossary.get("schema") or "{layer}").format(domain=g.domain, layer=layer)
+    except (KeyError, IndexError, ValueError) as exc:
+        raise GlossaryError("glossary.schema in config.yaml can only have {domain} and {layer} in it") from exc
+
+
 def rows(g: Glossary, tables: list[str] | None = None) -> tuple[list[dict[str, Any]], list[list[str]]]:
     """The rows of the sheet by heading id, and what is still to be confirmed: table, column, what to do."""
-    config = g.settings.glossary
+    source = g.settings.glossary.get("source") or TO_CONFIRM
     out: list[dict[str, Any]] = []
     open_: list[list[str]] = []
     for t in _picked(g, tables):
@@ -64,8 +71,8 @@ def rows(g: Glossary, tables: list[str] | None = None) -> tuple[list[dict[str, A
             missing = TO_CONFIRM if cde else None
             needed = g.calculation_needed(node, cde) and not c["system"]
             out.append({
-                "number": len(out) + 1, "source": config.get("source") or TO_CONFIRM,
-                "schema": str(config.get("schema") or "{layer}").format(domain=g.domain, layer=t["layer"]),
+                "number": len(out) + 1, "source": source,
+                "schema": _schema(g, t["layer"]),
                 "table": t["name"], "column": c["name"],
                 "column_description": r["description"]["value"] or TO_CONFIRM,
                 "term": term["name"] if term else missing,

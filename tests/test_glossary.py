@@ -118,6 +118,14 @@ def test_a_model_that_cannot_be_followed_inherits_nothing(settings, monkeypatch)
     assert got["rules"]["classification"]["value"] is None
 
 
+def test_the_rules_start_at_the_datalake(settings):
+    """Nothing comes from the source system, and a standard column keeps its standard meaning in a model."""
+    for c in glossary.table_view(settings, D, TXN)["columns"]:
+        assert not c["inputs"] and all(r["source"] is None for r in c["rules"].values()), c["name"]
+    day = rules(settings, ACTIVITY, "etl_business_date")["description"]
+    assert day["value"] and day["checked"]
+
+
 # What PRISM suggests ----------------------------------------------------------------------------------------------
 
 def test_the_label_of_a_datalake_column_is_changed_on_its_spec(settings):

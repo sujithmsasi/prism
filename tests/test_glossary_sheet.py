@@ -5,8 +5,11 @@ import zipfile
 from xml.etree import ElementTree
 
 import pytest
+from fastapi.testclient import TestClient
 from test_glossary import ACTIVITY, D, TXN, save, term
 
+from prism.api.app import create_app
+from prism.cli import main
 from prism.core import glossary, glossary_sheet, xlsx
 from prism.core.glossary import TO_CONFIRM, GlossaryError
 
@@ -80,3 +83,31 @@ def test_text_that_looks_like_a_formula_stays_text():
     tab = read(xlsx.workbook([xlsx.Sheet("A & B", ["x"], [["=1+1"], ["<b>\x07"], [None], [7]])]))[0]
     assert tab == [["x"], ["=1+1"], ["<b>"], [None], [7]]
     assert [xlsx.column_letter(n) for n in (1, 26, 27, 703)] == ["A", "Z", "AA", "AAA"]
+
+
+# API and CLI ----------------------------------------------------------------------------------------------------
+
+def test_the_api_saves_drafts_and_exports(settings):
+    client = TestClient(create_app(settings))
+    base = f"/api/domains/{D}/glossary"
+    made = client.put(f"{base}/term", json={"values": {"name": "Merchant Account Number", "definition": "Its number."}}).json()
+    saved = client.put(f"{base}/column", json={"table": TXN, "column": "merchant_account", "changes": {"cde": True, "term": made["id"]}})
+    assert saved.status_code == 200
+    seen = client.get(f"{base}/table", params={"table": ACTIVITY}).json()
+    assert next(c for c in seen["columns"] if c["name"] == "merchant_account")["rules"]["term"]["value"] == made["id"]
+    assert client.get(base).json()["terms"][0]["used_by"]
+    assert client.post(f"{base}/check-name", json={"name": "Refund Flag"}).json()["better"] == "Refund Indicator"
+    assert client.put(f"{base}/table", json={"table": ACTIVITY, "values": {"master_layer": "Component master"}}).status_code == 200
+    assert client.post(f"{base}/accept", json={"table": ACTIVITY}).status_code == 200
+    out = client.get(f"{base}/export", params={"table": ACTIVITY})
+    assert "attachment" in out.headers["content-disposition"] and read(out.content)[0][1][5] == "merchant_account"
+    assert client.put(f"{base}/column", json={"table": TXN, "column": "amount", "changes": {"level": "Gold"}}).status_code == 422
+    assert client.get(f"{base}/table", params={"table": "nothing"}).status_code == 404
+    assert client.delete(f"{base}/term", params={"term": made["id"]}).status_code == 422
+
+
+def test_the_cli_writes_the_sheet(tmp_path, capsys):
+    out = tmp_path / "sheet.xlsx"
+    assert main(["glossary", D, "--table", ACTIVITY, "--out", str(out)]) == 0
+    assert len(read(out.read_bytes())) == 2
+    assert main(["glossary", D, "--table", TXN, "--out", str(out)]) == 1 and "masters and marts" in capsys.readouterr().err
