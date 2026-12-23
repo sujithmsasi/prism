@@ -1393,6 +1393,17 @@ Revisit if: the organisation's own levels replace the default scheme, or draftin
 Why: the facts for the catalogue sheet are already in the specs and the lineage. Rules set once at the datalake save the same typing for every model.
 Revisit if: terms are approved in PRISM, one term is used in many domains, or the sheet needs Excel functions that need a package.
 
+## D197. The Visual tab reads the SQL of a model, and the SQL stays the only copy
+- The Visual tab of a SQL model is worked out from the SQL each time (`sql_view`, with sqlglot). It shows each `WITH` part and inner query with its tables, joins, filters and expressions, and a diagram of how the rows flow. Opening it changes nothing.
+- An edit in Visual changes the SQL text at that one place (`sql_text`). Other lines, comments, short forms such as `x::date` and layout stay as they are. The parser then checks that the new text means the old query with only that edit in it. If not, the edit is refused.
+- Each edit carries what the page showed at that place. When the SQL is no longer the same there, the edit is refused, so a fast second click never lands on another line. A save waits for an edit that is on its way.
+- What cannot be read is shown as it is, or named with a message. It is never guessed or dropped.
+- A model in steps shows the same diagram, but is changed only in the Steps tab.
+- When a suggestion, the agent, the start of steps or "Edit this SQL" replaces the build, the earlier model is kept as `earlier.yaml` beside the draft. "Bring it back" swaps the two. One is kept, so a suggestion that nobody changed, or a mapping turned into SQL, does not take its place. It stays after a publish, and goes when the draft is discarded.
+- A suggestion from the inputs changes only the build and the key.
+Why: two copies of the same logic, one as SQL and one as a mapping, would drift. Most agent SQL has parts and inner queries that the simple mapping cannot hold, so turning it into a mapping would lose logic.
+Revisit if: people need to add tables and joins from Visual, or a SQL model must become typed steps.
+
 ## Open
 - Business glossary (D195): who approves a change to a Tier 2 CDE, the allowed values of Master Layer, if a column that is not a CDE needs a term, loading approved terms from the catalogue, shared terms of many domains, labels that reach the AI guard through the lineage (a renamed sensitive column in a model is found only by its new name), the name of the data catalogue as a setting (the page says Collibra), a first live eval run of the glossary drafts
 - Where Spark runs: locally in-process (D64); Glue or EMR Serverless for AWS (D47). CLAUDE.md's engine line still names SDP; D63 and D64 chose our own runner on MERGE
