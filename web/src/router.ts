@@ -24,6 +24,8 @@ export type Route =
   | { page: "run-group-edit"; domain: string; group: string; add: string[] }
   | { page: "query"; domain: string; params: QueryParams }
   | { page: "register"; domain: string }
+  | { page: "lineage"; domain: string; table: string | null; column: string | null }
+  | { page: "glossary"; domain: string; table: string | null; terms: boolean; term: string | null }
   | { page: "requests"; domain: string; model: string | null; story: string | null }
   | { page: "request"; domain: string; id: string };
 
@@ -65,6 +67,12 @@ export function parseRoute(hash: string): Route {
   }
   if (parts[0] === "run-groups" && parts[1]) return { page: "run-groups", domain: parts[1] };
   if (parts[0] === "register" && parts[1]) return { page: "register", domain: parts[1] };
+  if (parts[0] === "lineage" && parts[1]) {
+    return { page: "lineage", domain: parts[1], table: params.get("table"), column: params.get("column") };
+  }
+  if (parts[0] === "glossary" && parts[1]) {
+    return { page: "glossary", domain: parts[1], table: params.get("table"), terms: parts[2] === "terms", term: params.get("term") };
+  }
   if (parts[0] === "query" && parts[1]) {
     const get = (k: string) => params.get(k) || null;
     return {
@@ -143,6 +151,14 @@ export const href = {
   workflow: (d: string, w: string) => `#/workflows/${d}/${w}`,
   runGroups: (d: string) => `#/run-groups/${d}`,
   register: (d: string) => `#/register/${d}`,
+  /** The lineage map (D193), or one table of it, or one column. */
+  lineage: (d: string, table?: string | null, column?: string | null) => {
+    const q = new URLSearchParams(Object.entries({ table: table ?? "", column: column ?? "" }).filter(([, v]) => v)).toString();
+    return `#/lineage/${d}${q ? `?${q}` : ""}`;
+  },
+  /** The glossary (D195): its tables, or the column rules of one table. */
+  glossary: (d: string, table?: string | null) => `#/glossary/${d}${table ? `?${new URLSearchParams({ table })}` : ""}`,
+  terms: (d: string, term?: string | null) => `#/glossary/${d}/terms${term ? `?${new URLSearchParams({ term })}` : ""}`,
   query: (d: string, params?: Partial<QueryParams>) => {
     const q = new URLSearchParams(Object.entries(params ?? {}).filter(([, v]) => v) as [string, string][]).toString();
     return `#/query/${d}${q ? `?${q}` : ""}`;

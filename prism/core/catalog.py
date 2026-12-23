@@ -1163,7 +1163,8 @@ def preview_spec(data: dict[str, Any], published: ObjectSpec | None = None,
     """Validate an edited spec and return the canonical YAML, or errors with field paths.
 
     With the published spec, also label the change as none, compatible or breaking (D16). With settings, also check
-    that no source column has the name of a column PRISM adds (D182), and list new columns no file has (D190).
+    that no source column has the name of a column PRISM adds (D182), list new columns no file has (D190), and list the
+    models that use a column the change takes away, renames or gives another type (D193).
     """
     try:
         spec = ObjectSpec.model_validate(data)
@@ -1175,7 +1176,13 @@ def preview_spec(data: dict[str, Any], published: ObjectSpec | None = None,
         return {"valid": False, "errors": [{"loc": ["columns"], "msg": taken}], "yaml": None, "change": None}
     change = classify_change(published, spec) if published is not None else None
     unseen = unseen_columns(settings, spec, published) if settings is not None else []
-    return {"valid": True, "errors": [], "yaml": dump_object_spec(spec), "change": change, "unseen": unseen}
+    impact: list[dict[str, Any]] = []
+    if settings is not None and published is not None and change["kind"] == "breaking":
+        from prism.core import lineage  # it imports this module
+
+        impact = lineage.impact(settings, published, spec)
+    return {"valid": True, "errors": [], "yaml": dump_object_spec(spec), "change": change, "unseen": unseen,
+            "impact": impact}
 
 
 HEADERS_CHECKED = 50  # newest files whose header is looked at
@@ -1370,8 +1377,10 @@ def rename_object(settings: Settings, domain: str, old: str, new: str) -> dict[s
     asset_locks.guard(settings, "object", domain, old, published=exists, action="rename")  # D171
     with _run_lock:
         tables: list[str] = []
+        lists: list[str] = []
         if exists:
             spec = load_object(settings, domain, old)
+            lists = [t.name for t in spec.child_tables]
             renamed = spec.model_copy(update={"object": new})
             _check_table_names(settings, domain, renamed, new)
             if renamed.table_name != spec.table_name:
@@ -1398,6 +1407,9 @@ def rename_object(settings: Settings, domain: str, old: str, new: str) -> dict[s
         from prism.core import query
 
         query.rename_scope(settings, domain, "object", old, new)  # saved queries follow the object (D102)
+        from prism.core import glossary
+
+        glossary.rename_object(settings, domain, old, new, lists)  # what people wrote about its columns (D195)
     asset_locks.renamed(settings, "object", domain, old, new)
     return {"domain": domain, "old": old, "object": new, "tables_renamed": tables}
 
@@ -1438,9 +1450,11 @@ def delete_object(settings: Settings, domain: str, obj: str) -> dict[str, Any]:
     from prism.core.run_control import RunControl, object_key
 
     dropped: dict[str, list[str]] = {"local": [], "spark": []}
+    tables = [obj]
     with _run_lock:
         if exists:
             spec = load_object(settings, domain, obj)
+            tables += [c.object for c in spec.child_specs()]
             names = [spec.table_name, *(c.table_name for c in spec.child_specs())]
             with engine_session(settings, "local") as engine:
                 for name in names:
@@ -1480,6 +1494,9 @@ def delete_object(settings: Settings, domain: str, obj: str) -> dict[str, Any]:
         from prism.core import job_start
 
         job_start.forget(settings, domain, obj)
+        from prism.core import glossary
+
+        glossary.forget(settings, domain, tables)  # a new object with this name starts clean (D195)
         seeded = obj in baseline_paths(settings, domain)
         if seeded:  # the repo file stays; this workspace stops loading it (D76)
             from prism.core import local_overrides

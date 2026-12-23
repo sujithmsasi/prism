@@ -8,7 +8,8 @@ screens call, so PRISM's own checks, retries and fallbacks are part of what is s
 - `object_draft`: AI spec drafting from a sample file (`ai_draft.draft_with_ai`, as onboarding calls it);
 - `model_build`: a request's model build (`model_agent.draft_model` with the request prompt the build sends);
 - `fix_with_agent`: a rebuild with the note Fix with agent queues for a failed acceptance line;
-- `assistant`: a question to Ask PRISM (`assistant.chat`), with its read-only tools.
+- `assistant`: a question to Ask PRISM (`assistant.chat`), with its read-only tools;
+- `glossary`: the glossary drafts of one table (`glossary_agent.draft`, D195).
 
 Scoring is by rules, never by another model: each case gives a list of checks with weights, each check scores 0 to
 1, and the case score is the weighted mean. A gate check (an AI answer was used at all) that fails makes the score
@@ -62,7 +63,7 @@ GOLDEN_DIR = REPO_ROOT / "evals" / "golden"
 RESULTS_FILE = "ai-evals.jsonl"
 DEFAULT_DOMAIN = "finance_accounting"
 FEATURES = {"object_draft": "Object drafts", "model_build": "Build the model", "fix_with_agent": "Fix with agent",
-            "assistant": "Ask PRISM"}
+            "assistant": "Ask PRISM", "glossary": "Glossary drafts"}
 STUB_PROVIDER = "stub"
 STUB_MODEL = "golden-answers"
 TOLERANCE = 0.1  # a case that drops by more than this against the last comparable run is marked worse
@@ -625,9 +626,51 @@ def _proposal_checks(ws: Settings, out: dict[str, Any], want: dict[str, Any], us
                   "read the live spec before proposing" if read_first else "proposed without reading the spec")]
 
 
+# Glossary drafts ------------------------------------------------------------------------------------------------
+
+def run_glossary(ws: Settings, llm: llm_mod.LLMSettings, case: Case,
+                 script: Script | None) -> tuple[list[Check], dict[str, Any]]:
+    from prism.core import glossary, glossary_agent
+
+    domain, table = case.input.get("domain", DEFAULT_DOMAIN), case.input["table"]
+    for name in case.input.get("cde") or []:
+        glossary.save_column(ws, domain, table, name, {"cde": True})
+    if script is not None:
+        script.replies = [json.dumps(r) for r in case.stub]
+    ask = glossary_agent.wanted(glossary.Glossary(ws, domain), table)
+    out = glossary_agent.draft(ws, domain, table, llm=llm)
+    done = out["drafted"]
+    info = {"tries": 1, "drafter": done["drafter"], "notice": done["notice"]}
+    checks = [Check("AI answer used", 1.0 if done["drafter"] == "ai" and done["columns"] else 0.0, 0,
+                    done["notice"] or "the drafts passed PRISM's checks", gate=True)]
+    rules = {c["name"]: c["rules"] for c in out["columns"]}
+    names = {t["id"]: t["name"] for t in out["terms"]}
+
+    def texts(rule: str) -> dict[str, str]:
+        return {n: rules[n][rule]["value"] for n, what in ask.items() if rule in what and rules[n][rule]["by"] == "agent"}
+
+    for rule in ("description", "calculation", "term"):
+        want = [n for n, what in ask.items() if rule in what]
+        missing = [n for n in want if n not in texts(rule)]
+        checks.append(Check(f"every {rule}", _fraction(len(want) - len(missing), len(want)), 2,
+                            "missing: " + _names(missing) if missing else f"all {len(want)} there"))
+    groups = [(n, g) for n, gs in case.expect.get("calculation", {}).items() for g in gs]
+    wrong = [f"{n} ({' or '.join(g)})" for n, g in groups if not any(w in texts("calculation").get(n, "").lower() for w in g)]
+    checks.append(Check("calculation says what the SQL does", _fraction(len(groups) - len(wrong), len(groups)), 4,
+                        "not said: " + _names(wrong) if wrong else f"all {len(groups)} facts there"))
+    ends = case.expect.get("term_ends_with", {})
+    other = [f"{n} ({names.get(rules[n]['term']['value'])})" for n, words in ends.items()
+             if not str(names.get(rules[n]["term"]["value"], "")).endswith(tuple(words))]
+    checks.append(Check("name of the term", _fraction(len(ends) - len(other), len(ends)), 2,
+                        "other names: " + _names(other) if other else "all as expected"))
+    checks.append(Check("no draft was refused", 0.0 if done["notice"] else 1.0, 1, done["notice"] or "every draft passed"))
+    checks.append(_plain_check([*texts("description").values(), *texts("calculation").values()]))
+    return checks, info
+
+
 RUNNERS: dict[str, Callable[..., tuple[list[Check], dict[str, Any]]]] = {
     "object_draft": run_object_draft, "model_build": run_model_build, "fix_with_agent": run_model_build,
-    "assistant": run_assistant,
+    "assistant": run_assistant, "glossary": run_glossary,
 }
 
 
@@ -636,14 +679,15 @@ RUNNERS: dict[str, Callable[..., tuple[list[Check], dict[str, Any]]]] = {
 def prompt_fingerprints() -> dict[str, str]:
     """A short hash of each feature's fixed prompt (with the writing rules and skills), so a run says when a prompt
     changed since the run it is compared with."""
-    from prism.core import ai_draft, assistant, model_agent
+    from prism.core import ai_draft, assistant, glossary_agent, model_agent
     from prism.core.plain_language import WRITING_RULES
 
     skills = "".join(p.read_text(encoding="utf-8") for p in sorted(model_agent.SKILLS_DIR.glob("*.md")))
     parts = {"object_draft": ai_draft.SYSTEM_PROMPT,
              "model_build": model_agent.SYSTEM_PROMPT + skills,
              "fix_with_agent": model_agent.SYSTEM_PROMPT + skills,
-             "assistant": assistant.SYSTEM_PROMPT + json.dumps(assistant.TOOLS, sort_keys=True)}
+             "assistant": assistant.SYSTEM_PROMPT + json.dumps(assistant.TOOLS, sort_keys=True),
+             "glossary": glossary_agent.SYSTEM_PROMPT}
     return {k: hashlib.sha256((v + WRITING_RULES).encode()).hexdigest()[:10] for k, v in parts.items()}
 
 

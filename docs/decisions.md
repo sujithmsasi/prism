@@ -1360,7 +1360,41 @@ Reverses: D94's `read: changes` and its positions in the control tables, the lin
 Why: a refresh every 30 minutes should cost what changed, not the whole table. With 500 changes and 1 crore rows, a run took 22 to 24 seconds and a full build 62 to 65; with 10 lakh rows 7.5 and 14.1 (`design/changes/2026-12-23-rebuild-changed-rows/timings.md`).
 Revisit if: the full builds find wrong rows, or Iceberg can list changes after a MERGE.
 
+## D193. Lineage follows every column from its source to the marts, is worked out on request, and is never guessed
+Builds the lineage part of D101 for objects and models.
+- The Lineage page shows the map of a domain, one table, and one column followed from its source to every table that gets it, with the SQL of each step. The same graph is exported as CSV and as JSON (`prism-lineage/v1`), from the page, the API and `python -m prism lineage`.
+- Value kinds: copy, rename, cast, transform, aggregate, system. Row kinds: filter, join key, group by, order. A row kind belongs to the table, because a change in that column changes its rows and not one output column.
+- An address is `<domain>.<name>@<layer>` for a table, with `.<column>` for a column. Other parts of PRISM, such as a glossary, link to columns with this address.
+- PRISM walks the SQL itself after `sqlglot` has given every column its table, one step of a model at a time. `sqlglot.lineage` gives the value path only: it leaves out row kinds and the name of the step.
+- The graph is worked out when it is asked for, from the published specs. Reading SQL is kept in memory by the content of the spec. This changes D101, which kept the graph beside each spec version.
+- What cannot be followed is marked with the reason, on the column or the model. The model still shows the tables it reads.
+- When a spec change removes, renames or retypes a column, or keeps it in staging only, the spec editor lists the models that use it. It warns and does not stop the change.
+Why: a removed column can break models that nobody has listed, and a stored graph can be older than the spec it describes.
+Revisit if: a domain is too large to work out on request, a change must be stopped and not only warned about, or models read tables of another domain.
+
+## D194. The sensitive-data guard finds more columns by name: identity, health, income, vehicle and membership details
+- The default scheme (D154) gets more name parts. Restricted, so hidden: short forms of account and card number (`acct_no`, `cc_num`), driving licence, state ID, social security and social insurance number, PIN, passphrase, security and access codes, biometrics (fingerprint, DNA, a person's signature), diagnosis and other medical details, gender identity, tax number and national provider identifier. Confidential, so masked: age, location, credit score, salary, income, net worth, debt ratio, named balances (`account_balance`), health insurance, policy number, vehicle and plate number, veteran status, traveller, loyalty and member numbers, more person names and postal code.
+- Names, emails, phones and addresses stay confidential, so they stay masked. The table in `skills/data-classification` calls them Internal, but PRISM sends internal values to the AI as they are.
+- General words are left out: `balance`, `name`, `state`, `treatment`, `gender`, `signature` (a payment message has a technical signature). Ordinary finance columns use them, and hiding those would make drafts worse. A person sets the label on such a column.
+- Labels and actions do not change. A label on a spec still wins over the name. A `config.yaml` with its own `sensitive_data.names` keeps its own list, so the new names must be copied from `config.example.yaml`.
+Why: a column the guard does not find counts as internal, so a driving licence number or a diagnosis went to the AI model as it was.
+Revisit if: the organisation's own levels replace the default scheme, or drafting gets worse because a listed word is common in ordinary columns (`pin` and `security_code` are the likely ones).
+
+## D195. The business glossary lives beside the specs, and models inherit column rules through the lineage
+- A column has a description, a classification, a mark for a critical data element (CDE) with its level, a business term and a calculation. The value is the first one found: what a person wrote, the spec, the column it is a copy of, the agent's draft, what PRISM works out.
+- A copy, a new name or a new type inherits every rule. A worked out column inherits only the highest classification of its inputs. This is worked out from the lineage (D193) on each request, so nothing inherited is stored.
+- A person's value is never replaced. When the inputs or the SQL of the column change, PRISM asks for a new look.
+- What people and the agent write is one JSON file for each domain, in the warehouse folder or in `glossary.folder`. It is not a spec field. A definition makes no new spec version and no new job, and LUMEN never sees it.
+- The sensitivity label of a datalake column stays in its spec (D154), because it decides what the AI sees. The glossary shows it and does not change it.
+- The data catalogue holds the approved terms. PRISM has no approval step. A term marked as in the catalogue is locked here. The states are one list, so an approval state and a role can be added.
+- The agent gets names, types, descriptions and SQL, and no table values. It cannot write an owner, a classification or a level, because core does not read those fields from its answer.
+- PRISM copies the description of an input column into a model when it is saved. The glossary does not take that copy as the model's own words, else a corrected description would not reach the model.
+- The Excel file is written with the standard library. It needs text, numbers, a heading row and widths, which is about 100 lines.
+Why: the facts for the catalogue sheet are already in the specs and the lineage. Rules set once at the datalake save the same typing for every model.
+Revisit if: terms are approved in PRISM, one term is used in many domains, or the sheet needs Excel functions that need a package.
+
 ## Open
+- Business glossary (D195): who approves a change to a Tier 2 CDE, the allowed values of Master Layer, if a column that is not a CDE needs a term, loading approved terms from the catalogue, shared terms of many domains, labels that reach the AI guard through the lineage (a renamed sensitive column in a model is found only by its new name), the name of the data catalogue as a setting (the page says Collibra), a first live eval run of the glossary drafts
 - Where Spark runs: locally in-process (D64); Glue or EMR Serverless for AWS (D47). CLAUDE.md's engine line still names SDP; D63 and D64 chose our own runner on MERGE
 - LLM provider: config chooses (D29); `anthropic` with an API key, `bedrock` where only Bedrock is reachable
 - Key for base: null-safe key chosen (D18); confirm on the first realistic sample
@@ -1387,7 +1421,7 @@ Revisit if: the full builds find wrong rows, or Iceberg can list changes after a
 - Changed rows (D192): how LUMEN reports the rows built and the rows that were wrong, and whether 10% and 7 days are right on S3
 - Master workflows (D94): the launcher's parameter file format and whether it waits for the AWS job, how domains deploy Control-M folders, retention of failed audit branches, where other-catalog inputs are mapped
 - Control-M launcher (D95): job name template and prefixes, S3 access from scheduler hosts, the kill signal Control-M sends, when folders move to `exit_codes = v1`, upgrading `lumen-launch` on shared hosts
-- Lineage and test data (D101): which data catalog receives lineage, whether PRISM reads the lineage Glue 6.1 sends to the Glue Data Catalog by default (for imported jobs and a check that a job does what its spec says, D135), sensitive column tags across transform edges, the organisation's DMS endpoint settings and `AR_H_CHANGE_SEQ`, masked non-production data for legacy parity, who owns the reference model
+- Lineage and test data (D101, D193): which data catalog receives lineage and in which format, when `prism-lineage/v1` goes into the publish pull request with its check `PRISM-LIN-01`, whether PRISM reads the lineage Glue 6.1 sends to the Glue Data Catalog by default (for imported jobs and a check that a job does what its spec says, D135), sensitive column tags across transform edges, the organisation's DMS endpoint settings and `AR_H_CHANGE_SEQ`, masked non-production data for legacy parity, who owns the reference model
 - Query panel (D102): whether staging keeps rows an ingestion filter excludes (proposed: yes), CDC `on_unmatch` default, whether saved queries move into the repository
 - Engine choice and Athena steps (D103): who owns EMR Serverless applications, Athena workgroups and scan cutoffs, whether existing scratch tables are read downstream
 - Delivery loop (D105): whether `make verify` should also run the Spark tests where Java is present, who reviews intents when the owner is away, and whether change folders stay in this repo or move to the tracker once the organisation's Jira link (D85) exists
@@ -1396,7 +1430,7 @@ Revisit if: the full builds find wrong rows, or Iceberg can list changes after a
 - Salesforce AppFlow (D112): whether AppFlow's own Salesforce app is allowed for connector profiles, who owns the landing bucket policy for `appflow.amazonaws.com`, weekly or daily keys flows for `query_all` objects, whether AppFlow run history also goes into the central control tables; LUMEN's `appflow` adapter is proposed for 0.4.0
 - Wide layout (D126): whether the page width choice moves to Settings with the other preferences once settings are per user
 - AI evals (D166, D174, D175): floors for models other than claude-opus-5-5, which cases run on every pull request that touches a prompt, and whether eval results go to IRIS as release evidence
-- AI readiness (D140, D154): the organisation's classification levels and tags (the default scheme in `sensitive_data` stands until then), the directory group behind the admin role
+- AI readiness (D140, D154): the organisation's classification levels and tags (the default scheme in `sensitive_data` stands until then; a first table of levels is in `skills/data-classification`, with where it differs from the scheme), the directory group behind the admin role
 - Change list (D187): which LUMEN release writes it, how many days of it to keep, and whether master tables get one
 - Speed and register (D183): which dashboard reads the export and how, whether the standards (30 minutes, 5 minutes) are right, and which LUMEN release accepts the new spec fields
 - VS Code and Cursor extension (D146): whether the org laptop allows `.vsix` installs, Cursor and the Red Hat YAML extension; which private marketplace; whether engineers may save straight to repo files; when single sign-on lets it use a shared server; the publisher id

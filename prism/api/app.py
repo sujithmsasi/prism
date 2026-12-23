@@ -47,7 +47,7 @@ from prism.core import (
     workflows,
 )
 from prism.core import access, asset_locks, change_requests, evals, object_card, people, request_agent, sensitive_data
-from prism.core import change_list, changed_check, freshness, register, work_items
+from prism.core import change_list, changed_check, freshness, glossary, glossary_agent, glossary_sheet, lineage, register, work_items
 from prism.core import query as query_ops
 from prism.core import system_methods
 from prism.core import domains as domain_ops
@@ -106,6 +106,33 @@ class DraftApprove(BaseModel):
     confirm_breaking: bool = False
     checked: list[str] | None = None  # ids of the AI check list items the person ticked (D153)
     confirm_unseen: bool = False  # the source will send the new columns no file has yet (D190)
+
+
+class GlossaryColumnSave(BaseModel):
+    table: str
+    column: str
+    changes: dict[str, str | bool | None]  # a rule and its value; blank gives back the inherited or drafted one (D195)
+
+
+class GlossaryTableSave(BaseModel):
+    table: str
+    values: dict[str, str | None]
+
+
+class GlossaryTermSave(BaseModel):
+    term: str | None = None  # the id of the term to change; blank adds one
+    values: dict[str, str | list[str] | None]
+
+
+class GlossaryTableAsk(BaseModel):
+    table: str
+    columns: list[str] | None = None  # blank: every column of the table
+    still_right: bool = False  # keep the values of a column that is made in a new way
+
+
+class GlossaryNameCheck(BaseModel):
+    name: str
+    term: str | None = None  # the term that has this name now
 
 
 class LLMSettingsSave(BaseModel):
@@ -769,6 +796,84 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
             raise _not_found(exc) from exc
         return Response(text, media_type="text/csv" if format == "csv" else "application/json",
                         headers={"Content-Disposition": f'attachment; filename="{domain}-register.{format}"'})
+
+    def _lineage(call: Any, *args: Any) -> Any:
+        try:
+            return call(settings, *args)
+        except catalog.NotFound as exc:
+            raise _not_found(exc) from exc
+
+    @app.get("/api/domains/{domain}/lineage")
+    def domain_lineage(domain: str) -> dict[str, Any]:
+        return _lineage(lineage.overview, domain)
+
+    @app.get("/api/domains/{domain}/lineage/table")
+    def table_lineage(domain: str, table: str) -> dict[str, Any]:
+        return _lineage(lineage.table_view, domain, table)
+
+    @app.get("/api/domains/{domain}/lineage/column")
+    def column_lineage(domain: str, table: str, column: str) -> dict[str, Any]:
+        return _lineage(lineage.column_view, domain, table, column)
+
+    @app.get("/api/domains/{domain}/lineage/export")
+    def lineage_export(domain: str, format: Literal["csv", "json"] = "csv") -> Response:
+        return Response(_lineage(lineage.export, domain, format),
+                        media_type="text/csv" if format == "csv" else "application/json",
+                        headers={"Content-Disposition": f'attachment; filename="{domain}-lineage.{format}"'})
+
+    # Business glossary (D195) ------------------------------------------------------------------------
+    def _glossary(call: Any, *args: Any, **kwargs: Any) -> Any:
+        try:
+            return call(settings, *args, **kwargs)
+        except catalog.NotFound as exc:
+            raise _not_found(exc) from exc
+        except glossary.GlossaryError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    def _signed_in() -> str | None:
+        return (auth.current_user.get() or {}).get("name")
+
+    @app.get("/api/domains/{domain}/glossary")
+    def domain_glossary(domain: str) -> dict[str, Any]:
+        return _glossary(glossary.overview, domain)
+
+    @app.get("/api/domains/{domain}/glossary/table")
+    def glossary_table(domain: str, table: str) -> dict[str, Any]:
+        return _glossary(glossary.table_view, domain, table)
+
+    @app.put("/api/domains/{domain}/glossary/column")
+    def glossary_column_save(domain: str, req: GlossaryColumnSave) -> dict[str, Any]:
+        return _glossary(glossary.save_column, domain, req.table, req.column, req.changes, _signed_in())
+
+    @app.put("/api/domains/{domain}/glossary/table")
+    def glossary_table_save(domain: str, req: GlossaryTableSave) -> dict[str, Any]:
+        return _glossary(glossary.save_table, domain, req.table, req.values)
+
+    @app.post("/api/domains/{domain}/glossary/draft")
+    def glossary_draft(domain: str, req: GlossaryTableAsk) -> dict[str, Any]:
+        return _glossary(glossary_agent.draft, domain, req.table)
+
+    @app.post("/api/domains/{domain}/glossary/accept")
+    def glossary_accept(domain: str, req: GlossaryTableAsk) -> dict[str, Any]:
+        return _glossary(glossary.accept, domain, req.table, req.columns, _signed_in(), still_right=req.still_right)
+
+    @app.post("/api/domains/{domain}/glossary/check-name")
+    def glossary_check_name(domain: str, req: GlossaryNameCheck) -> dict[str, Any]:
+        return _glossary(glossary.check_name, domain, req.name, req.term)
+
+    @app.put("/api/domains/{domain}/glossary/term")
+    def glossary_term_save(domain: str, req: GlossaryTermSave) -> dict[str, Any]:
+        return _glossary(glossary.save_term, domain, req.values, req.term, _signed_in())
+
+    @app.delete("/api/domains/{domain}/glossary/term")
+    def glossary_term_delete(domain: str, term: str) -> dict[str, Any]:
+        return _glossary(glossary.delete_term, domain, term)
+
+    @app.get("/api/domains/{domain}/glossary/export")
+    def glossary_export(domain: str, table: str | None = None) -> Response:
+        return Response(_glossary(glossary_sheet.export, domain, [table] if table else None),
+                        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        headers={"Content-Disposition": f'attachment; filename="{domain}-glossary.xlsx"'})
 
     @app.get("/api/domains/{domain}/systems/{system}")
     def source_system(domain: str, system: str) -> dict[str, Any]:

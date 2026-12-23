@@ -6,6 +6,8 @@ import {
   Database,
   FileCode2,
   FlaskConical,
+  BookA,
+  GitBranch,
   GitCompare,
   History,
   KeyRound,
@@ -254,6 +256,16 @@ export function ObjectPage({ domain, object, tab }: { domain: string; object: st
             <Button variant="outline" asChild>
               <a href={href.query(domain, { object })} className="hover:no-underline" title="Query this object's local test data (read-only SQL)">
                 <SquareTerminal /> Query data
+              </a>
+            </Button>
+            <Button variant="outline" asChild>
+              <a href={href.lineage(domain, `${domain}.${object}@datalake`)} className="hover:no-underline" title="Where its columns come from, and what uses them">
+                <GitBranch /> Lineage
+              </a>
+            </Button>
+            <Button variant="outline" asChild>
+              <a href={href.glossary(domain, `${domain}.${object}@datalake`)} className="hover:no-underline" title="What its columns mean, how sensitive they are, and which are critical">
+                <BookA /> Glossary
               </a>
             </Button>
             <DropdownMenu>

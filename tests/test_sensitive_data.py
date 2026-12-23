@@ -110,6 +110,49 @@ def test_a_bank_account_column_is_restricted_by_name():
     assert scheme.label_from_name("bank_name") is None
 
 
+MISSED = {
+    "restricted": """acct_no acct_nbr account_no card_no debit_card_no cc_num passphrase passcode pin pin_number
+        security_code access_code social_security_number social_insurance_number sin_number drivers_license_number
+        driver_license_no driving_licence dl_number state_id biometric_id fingerprint diagnosis diagnosis_code
+        medical_history treatment_code gender_identity dna dna_sample finger_print customer_signature signature_image
+        tax_number tin npi national_provider_identifier health_information health_condition government_id""",
+    "confidential": """age customer_age birthday latitude longitude geolocation gps_location credit_score salary
+        annual_income net_worth debt_income_ratio account_balance current_balance health_insurance_number
+        health_plan_member_id policy_number policy_no cellphone work_telephone_number emergency_contact member_name
+        insured_name middle_name postal_code vin vehicle_identification_number vehicle_serial_number license_plate
+        plate_number veteran_status pnr pnr_number loyalty_number frequent_flyer_number member_number
+        known_traveler_number""",
+}
+
+
+@pytest.mark.parametrize("label, name", [(label, n) for label, names in MISSED.items() for n in names.split()])
+def test_more_sensitive_columns_are_found_by_name(label, name):
+    assert sd.Scheme().label_from_name(name) == label
+
+
+@pytest.mark.parametrize("name", ["email", "work_phone", "mobile_number", "first_name", "last_name", "customer_name",
+                                  "home_address", "mailing_address"])
+def test_personal_contact_columns_stay_masked(name):
+    scheme = sd.Scheme()
+    assert scheme.label_from_name(name) == "confidential" and scheme.action("confidential") == "mask"
+
+
+@pytest.mark.parametrize("name", ["Merchant Account", "balance", "batch_balances_to_payout", "country_code", "status_code",
+                                  "state", "page_number", "message", "policy_type", "member_type", "coverage",
+                                  "tax_treatment", "card_scheme", "shipping_cost", "last_updated", "has_diagnosis",
+                                  "transaction_id", "batch_number", "bank_name", "signature", "hmac_signature",
+                                  "tax_amount", "tax_code", "gender", "health_check_status", "has_signature"])
+def test_ordinary_columns_are_not_flagged_by_name(name):
+    assert sd.Scheme().label_from_name(name) is None
+
+
+def test_a_driving_licence_and_a_diagnosis_do_not_reach_the_ai():
+    out = sd.Guard().rows([{"drivers_license_number": "D1234567", "diagnosis": "asthma", "member_name": "Asha Rao",
+                            "amount": "12.50"}])
+    assert out == [{"drivers_license_number": "[hidden]", "diagnosis": "[hidden]", "member_name": "Xxxx Xxx",
+                    "amount": "12.50"}]
+
+
 def test_one_value_in_many_does_not_flag_a_column():
     guard = sd.Guard()
     rows = [{"ref": EMAIL}] + [{"ref": f"PO{i}"} for i in range(5)]
