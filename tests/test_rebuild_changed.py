@@ -162,7 +162,7 @@ def test_only_the_touched_rows_are_built(make, engine):
     w.save()
     first = w.both()
     n = first["of"]
-    assert first == {"mode": "all", "rows": n, "of": n, "reason": "The last run did not save which changes it had read"}
+    assert first == {"mode": "all", "rows": n, "of": n, "reason": "No earlier run saved which changes it had read"}
 
     w.set(PAN, 2, issuer_country="XX")
     w.set(TXN, 0, amount=Decimal("1.23"))
@@ -289,6 +289,15 @@ def test_a_run_builds_all_rows_when_the_changes_cannot_be_trusted(make, engine):
     w.load(PAN)
     assert w.both()["mode"] == "changed"
 
+    # The same, but the model did not run while the list was off: the list itself says it
+    w.edit(PAN, datalake={"history": "scd2"})
+    w.set(PAN, 0, issuer_country="QQ")
+    w.load(PAN)
+    w.edit(PAN, datalake={"history": "scd2", "change_list": True})
+    w.set(PAN, 1, issuer_country="QQ")
+    w.load(PAN)
+    assert w.both()["reason"] == f"The change list of {PAN} says that all its rows may have changed"
+
     # An input without `touches`, and one that waits
     w.save(touches={"txn": {"transaction_id": "transaction_id"}})
     assert "has a new version since the last run" in w.both()["reason"]
@@ -324,6 +333,18 @@ def test_an_input_read_from_sample_rows_builds_all_rows(make):
     w.set(TXN, 0, status="changed")
     w.load(TXN)
     assert w.both()["reason"].startswith(f"{PAN} was not read from its own table on this engine")
+
+
+@pytest.mark.spark
+def test_an_input_read_from_the_other_engine_builds_all_rows(make, spark_ok):  # noqa: F811
+    w = make()
+    w.load()
+    w.save()
+    w.engine = "spark"  # the inputs are loaded on the local engine only
+    for _ in range(2):
+        built = w.run()["built"]
+        assert built["mode"] == "all"
+    assert "was not read from its own table on this engine" in built["reason"]
 
 
 def test_many_touched_rows_build_all_rows(make, monkeypatch):

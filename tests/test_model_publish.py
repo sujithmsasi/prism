@@ -309,6 +309,17 @@ def test_changed_rows_are_not_published_before_the_check_passed(settings, fake):
     assert domain_publish.model_preview(settings, DOMAIN, CARD)["publishable"]
 
 
+def test_changed_rows_are_not_published_when_the_check_failed(settings, fake):
+    _changed_rows(settings, "0.10.0", check=False)
+    data = modelling.load_model(settings, DOMAIN, CARD)[0].model_dump(mode="json")
+    data["inputs"][1]["touches"] = "SELECT pan.pan_id AS transaction_id FROM pan"  # wrong on purpose
+    modelling.save_model(settings, DOMAIN, data)
+    modelling.publish_model(settings, DOMAIN, CARD)
+    assert not changed_check.check(settings, DOMAIN, CARD)["passed"]
+    preview = domain_publish.model_preview(settings, DOMAIN, CARD)
+    assert not preview["publishable"] and "Check changed rows has not passed" in preview["warnings"][0]
+
+
 def test_the_job_config_has_what_lumen_needs_to_build_only_the_changed_rows(settings):
     import sqlglot
 
@@ -316,7 +327,7 @@ def test_the_job_config_has_what_lumen_needs_to_build_only_the_changed_rows(sett
     job = _bundle(settings, CARD).job
     assert "load_rebuild:changed" in job["requires"] and job["load"]["rebuild"] == "changed"
     block = job["compiled"]["changed_rows"]
-    assert (block["key"], block["full_every"], block["limit"]) == (["transaction_id"], "7 days", 0.2)
+    assert (block["key"], block["full_every"], block["limit"]) == (["transaction_id"], "7 days", 0.1)
     (name, touched), = block["sets"].items()
     assert touched["inputs"] == ["txn", "pan"] and touched["columns"] == ["transaction_id"]
     txn, pan = block["inputs"]
@@ -334,8 +345,9 @@ def test_a_model_without_the_setting_is_published_as_before(settings):
     assert "rebuild" not in job["load"]
 
 
-def test_an_input_that_reads_only_its_changes_is_not_published(settings, fake):
-    link(settings, {**REPO, "lumen_version": "0.10.0"})
+@pytest.mark.parametrize("lumen", ["0.4.0", "0.10.0"])
+def test_an_input_that_reads_only_its_changes_is_not_published(settings, fake, lumen):
+    link(settings, {**REPO, "lumen_version": lumen})
     data = modelling.load_model(settings, DOMAIN, MODEL)[0].model_dump(mode="json")
     data["inputs"][1]["read"] = "changes"
     modelling.save_model(settings, DOMAIN, data)

@@ -243,7 +243,7 @@ def why_all(spec: ModelSpec, plan: Plan, place: Place | None, print_: str, param
     if not checked:
         return ("Check changed rows has not passed for this version of the model and its inputs", False)
     if place is None:
-        return ("The last run did not save which changes it had read" if not asked else "You asked for it", False)
+        return ("No earlier run saved which changes it had read" if not asked else "You asked for it", False)
     if place.spec != print_:
         return ("The model or one of its inputs has a new version since the last run", False)
     other = [n for n in plan.params if str(place.params.get(n)) != str(params.get(n))]

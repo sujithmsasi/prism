@@ -71,7 +71,7 @@ export function ChangedRows({ domain, spec, setSpec, saved, check, onChecked }: 
         </NativeSelect>
         {on && (
           <div className="space-y-1">
-            <Label className="text-xs" htmlFor="full-every">Build all rows again every</Label>
+            <Label className="block text-xs" htmlFor="full-every">Build all rows again every</Label>
             <Input id="full-every" value={spec.load?.full_every ?? ""} placeholder={found?.full_every ?? "7 days"} className="w-28"
               onChange={(e) => setSpec({ ...spec, load: { ...spec.load!, full_every: e.target.value || null } })} />
           </div>
@@ -136,7 +136,7 @@ function InputChange({ domain, input, option, onChange }: {
             </p>
           ) : (
             <>
-              <Textarea id={`touches-${input.alias}`} value={input.touches ?? ""} rows={4} className="font-mono text-xs"
+              <Textarea id={`touches-${input.alias}`} value={input.touches ?? ""} rows={Math.max(4, (input.touches ?? "").split("\n").length + 1)} className="font-mono text-xs"
                 onChange={(e) => onChange({ ...input, touches: e.target.value })} />
               <p className="text-xs text-muted-foreground">
                 A SELECT that gives key columns of this model. In it, <Mono>{input.alias}</Mono> has only the changed rows of this input.
