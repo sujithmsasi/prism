@@ -2,7 +2,7 @@
 
 - Date: 2026-12-23
 - Owner: data platform lead
-- Status: draft
+- Status: approved 2026-12-23
 - Ticket: none
 
 ## Problem

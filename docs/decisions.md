@@ -1329,6 +1329,20 @@ A column in an ingestion spec is copied from the file, by its header. Nothing wo
 Why: a column with no source and no rule is almost always a mistake, and the first sign of it was a blank column after the load.
 Revisit if: ingestion specs get columns with a rule, or the other source types need the same check.
 
+## D191. A model on Spark writes only its new, changed and gone rows, with one MERGE
+Changes "the table rewritten" in D115 for the Spark engine. A model with `pattern: merge` brought all its input and output rows into Python and wrote the whole table again, also when a few rows changed.
+- **Rows stay in Spark.** The result goes to a work table (`work.<model>__result__<run>`, dropped at the end). The tests, the step counts and the write read it there. Join warnings and step samples are for Verify, which still shows them; a run does not work them out.
+- **What changed.** Only `key_hash` and `record_hash` of the result and the table are compared. The new, changed and, with `delete_missing`, gone rows go into one MERGE. When there are none, nothing is saved. `append` only adds rows.
+- **The MERGE condition names the keys**, up to 1,000, in lists of 200, because Iceberg skips no file for a longer list. It also has the lowest and highest value of each key column that is a number, date or time and is not blank. So Spark reads fewer files. The range is left out when the table has hashes of an earlier key, because it could hide a row that must be updated.
+- **The hashes do not change.** Spark makes the same text as `prism/core/row_hash.py` for the common types. Other types (a floating point number, a list) go through that code in Python. A test compares both.
+- **The whole table is still written again** when the model's columns changed, or when the table has more than one row for a key because it was appended to. Two table properties, `prism.one-row-per-key` and `prism.hashed-key`, remember what a run found out about the keys. A run is refused, and names the column, when a kept row has a value that does not fit the new type.
+- **Both engines now agree on three cases.** Rows with the same key give one row, the one with the lowest record hash. A change between empty text and a blank is no change, because the hash is the same. A model may not name a column `key_hash`, `record_hash`, `created_ts` or `updated_ts`.
+- **Rules follow Spark on Spark.** Verify and Run on the Spark engine check the rules in Spark SQL, as LUMEN does. A rule that divides by zero, or uses a function that only DuckDB has, now shows an error there. On the local engine nothing changes.
+- **Row counts.** The Query page took the number from the last save, which also counts replaced rows. It now counts a replaced row once.
+- `full`, models without a load block and the local engine load as before. No bucket key is added, and the write method stays merge-on-read (timings in `design/changes/2026-12-23-rebuild-changed-rows/timings.md`).
+Why: 450 changed rows in a table of 10 lakh rows took 61 seconds, and takes 14. Bringing the rows into Python also needs memory for all of them.
+Revisit if: the work table costs more than it saves on S3, or Iceberg skips files for longer lists.
+
 ## D193. Lineage follows every column from its source to the marts, is worked out on request, and is never guessed
 Builds the lineage part of D101 for objects and models.
 - The Lineage page shows the map of a domain, one table, and one column followed from its source to every table that gets it, with the SQL of each step. The same graph is exported as CSV and as JSON (`prism-lineage/v1`), from the page, the API and `python -m prism lineage`.

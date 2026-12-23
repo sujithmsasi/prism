@@ -1,8 +1,8 @@
 # Spec: a model builds only the rows that changed
 
-- Intent: `./intent.md` (draft; approved together with this spec)
-- Status: draft
-- Decisions: one for each part, with the next free numbers at the build. They change the `read: changes` and saved
+- Intent: `./intent.md` (approved 2026-12-23)
+- Status: approved 2026-12-23
+- Decisions: D191 (part 1), then one for each later part. They change the `read: changes` and saved
   positions parts of D94 and D187, and "the table rewritten" in D115. They rely on D18, D155 and D156
 - Timings behind the choices: `./timings.md`
 
@@ -106,12 +106,14 @@ A wrong `touches` would leave old values in the table, so nobody should have to 
 Today PRISM on Spark brings a model's whole result into Python and writes the whole table again, also for
 `pattern: merge`. This changes first:
 - `pattern: merge` is written with one `MERGE`, and rows with the same record hash are not touched. `append` only adds
-  rows. `full`, and models without a load block, replace the table as before.
-- Inputs and result stay in Spark. Tests, step counts and join warnings run there as queries.
+  rows. `full`, and models without a load block, replace the table as before. The table is also replaced when the
+  model's columns changed.
+- Inputs and result stay in Spark. The result goes to a work table, and tests and step counts run there as queries.
+  Join warnings are shown in Verify, as today; a run does not record them.
 - `key_hash` and `record_hash` made in Spark must equal the ones PRISM's Python code writes today. If not, the first
   merge into an existing table would add every row again.
 - Up to 1,000 keys go into the merge condition, in lists of at most 200, because Iceberg does not skip files for a
-  longer list. 1,000 is a first guess, to be timed in part 1.
+  longer list. Timed in part 1: 3 to 4 s with 1,000 keys in the condition, 7 s for 5,000 rows without them.
 - When the model's key has a number or date that is never blank, its lowest and highest value go in as well. This
   helps only when mostly new ids change.
 - The write method stays merge-on-read, and no bucket key is added.
