@@ -145,6 +145,39 @@ To Be Confirmed
 <domain, subject area, category>
 ```
 
+### A filled example
+```markdown
+# Business Term: Chargeback Fee Amount
+
+## Definition
+The money the payment provider charges a merchant when a customer disputes a payment.
+
+## Descriptive Example
+A customer disputes a payment of 500. The provider charges a fee of 20. The Chargeback Fee Amount is 20.
+
+## Synonyms
+- Dispute Fee
+
+## Owner or Steward
+- Owner: To Be Confirmed
+- Steward: To Be Confirmed
+
+## References or Links
+- Chargeback standard: To Be Confirmed
+
+## Data Classification
+To Be Confirmed
+
+## Critical Data Element
+Yes. It is used in the merchant payout. Suggestion only
+
+## Calculation Rules
+Copied from `chargeback_fee`. Rows with no dispute are left out.
+
+## Taxonomy
+Finance and Accounting > Merchant Settlement > Chargebacks
+```
+
 ## Checklist before a term is sent
 - [ ] The name is clear, short and exact enough for its domain
 - [ ] No acronym, short form, symbol or camelCase in the name
@@ -158,7 +191,8 @@ To Be Confirmed
 
 ## Still to be confirmed
 - The needed parts. This guide uses the stricter list. A lighter list needs only a name and a definition
-- What Tier 1, Tier 2 and Tier 3 mean, and how to choose one
+- What Tier 1, Tier 2 and Tier 3 mean, and how to choose one. Bronze, Silver and Gold in the data governance guide (`skills/data-governance`) are tiers of tables. Do not take them as the same thing
 - The allowed values of Master Layer
-- The organisation's own classification levels
+- The full list of classification levels. The known ones are in the data classification guide (`skills/data-classification`)
 - If a column that is not a CDE should also get a business term
+- If a transactions master needs a glossary. The data governance guide has this as question Q4

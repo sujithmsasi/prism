@@ -1376,7 +1376,7 @@ Revisit if: a domain is too large to work out on request, a change must be stopp
 - Salesforce AppFlow (D112): whether AppFlow's own Salesforce app is allowed for connector profiles, who owns the landing bucket policy for `appflow.amazonaws.com`, weekly or daily keys flows for `query_all` objects, whether AppFlow run history also goes into the central control tables; LUMEN's `appflow` adapter is proposed for 0.4.0
 - Wide layout (D126): whether the page width choice moves to Settings with the other preferences once settings are per user
 - AI evals (D166, D174, D175): floors for models other than claude-opus-5-5, which cases run on every pull request that touches a prompt, and whether eval results go to IRIS as release evidence
-- AI readiness (D140, D154): the organisation's classification levels and tags (the default scheme in `sensitive_data` stands until then), the directory group behind the admin role
+- AI readiness (D140, D154): the organisation's classification levels and tags (the default scheme in `sensitive_data` stands until then; a first table of levels is in `skills/data-classification`, with where it differs from the scheme), the directory group behind the admin role
 - Change list (D187): which LUMEN release writes it, how many days of it to keep, and whether master tables get one
 - Speed and register (D183): which dashboard reads the export and how, whether the standards (30 minutes, 5 minutes) are right, and which LUMEN release accepts the new spec fields
 - VS Code and Cursor extension (D146): whether the org laptop allows `.vsix` installs, Cursor and the Red Hat YAML extension; which private marketplace; whether engineers may save straight to repo files; when single sign-on lets it use a shared server; the publisher id
