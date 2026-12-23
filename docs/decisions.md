@@ -1410,7 +1410,8 @@ Revisit if: old saves of model tables must be cleaned up more often than their r
 - **A table only goes up.** Iceberg cannot take a table from 3 to 2, and refuses to replace a format 3 table with a format 2 one. So every write uses the higher of the table's own format and the one in the spec, with a warning when they differ.
 - **The warning comes before the setting.** The page sets format 3 only after the person ticks that the readers of the table were asked. The approver of an object confirms it as a breaking change. The pull request repeats it.
 - **The local engine writes format 2**, because PyIceberg cannot write 3. The rows are the same, so the spec does not change between engines.
-- **Publish is refused** on a LUMEN release without `table_format:3`, for a load on Lambda only, and when a model reads the table in an Athena step. With staging on Lambda, the datalake step always runs on Glue.
+- **Publish is refused** on a LUMEN release without `table_format:3`, for a load on Lambda only, on Glue older than 5.1, and when a model reads the table in an Athena step. With staging on Lambda, the datalake step always runs on Glue.
+- **A version that was published with format 3 counts for good** for these rules, because its table may have moved. A later version with format 2 does not send its loads to a Lambda again.
 - The format is not part of the text that a model's check and saved place belong to (D192), because it changes no row.
 Details in `docs/table-format.md`.
 Why: format 3 keeps reads quick between clean-ups on a table that merges many times a day (0.7 and not 1.1 seconds after 48 merges on 1 crore rows). But the normal Athena engine cannot read it, and there is no way back.

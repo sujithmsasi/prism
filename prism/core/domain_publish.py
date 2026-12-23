@@ -343,7 +343,7 @@ def _format_text(bundle) -> str:
             names += [spec.get("model") or spec.get("object")] if part.get("table_format") == table_format.NEWER else []
     if not names:
         return ""
-    return (f"\n**Iceberg table format 3**: {', '.join(f'`{n}`' for n in names)}. The next run moves the tables to format 3. "
+    return (f"\n**Iceberg table format 3**: {', '.join(f'`{n}`' for n in names)}. The next run moves the tables to format 3, if they are not in it yet. "
             f"{' '.join(table_format.WARNING)}\n")
 
 
@@ -855,7 +855,9 @@ def standards_refusals(settings: Settings, gh, repo: DomainRepo, tree: dict[str,
             except catalog.NotFound:
                 continue
         before = _read_json(gh, repo, tree, f.path)
-        out += [*job_bundle.spec_reasons(settings, found, (job.get("lumen") or {}).get("version") or "0"),
+        lumen = job.get("lumen") or {}
+        out += [*job_bundle.spec_reasons(settings, found, lumen.get("version") or "0"),
+                *(r for s in found for r in job_bundle.format_3_reasons(settings, s, repo, lumen.get("adapter") or "")),
                 job_bundle.renamed_reason(settings, job, before) if before else None]
     return list(dict.fromkeys(r for r in out if r and r not in bundle.warnings))
 
@@ -1186,11 +1188,11 @@ def model_branch_name(repo: DomainRepo, bundle: job_bundle.ModelBundle) -> str:
     return f"{repo.branch_prefix}{bundle.domain}/models/{bundle.model}-v{bundle.version}"
 
 
-def _model_held(settings: Settings, spec, bundle) -> list[str]:
+def _model_held(settings: Settings, spec, bundle, repo: DomainRepo) -> list[str]:
     """Why a model cannot be published now (D192)."""
     from prism.core import modelling
 
-    out = job_bundle.model_reasons(settings, spec, bundle.lumen_version)
+    out = job_bundle.model_reasons(settings, spec, bundle.lumen_version, repo, bundle.adapter)
     if spec.load is not None and spec.load.rebuild == "changed" and not modelling.may_build_changed(settings, spec):
         out.append("This model builds only its changed rows, and Check changed rows has not passed for this version of "
                    "the model and its inputs. Run the check on the model's page, then publish.")
@@ -1229,7 +1231,7 @@ def model_preview(settings: Settings, domain: str, model: str, adapter: str | No
                      exc_info=not repo_empty)
     files = _compare(bundle, tree)
     writes = [f for f in files if f["status"] in ("new", "changed", "unknown")]
-    held = _model_held(settings, spec, bundle)
+    held = _model_held(settings, spec, bundle, repo)
     token_warning = _workflow_warning(gh, repo.repo, [f["path"] for f in writes])
     latest = model_records(settings, domain, model)
     return {
@@ -1309,7 +1311,7 @@ def open_model_pull_request(settings: Settings, domain: str, model: str, adapter
     if refusal:
         raise PublishError(refusal)
     spec, repo, bundle, meta = _model_bundle(settings, domain, model, adapter, repo_name)
-    held = _model_held(settings, spec, bundle)
+    held = _model_held(settings, spec, bundle, repo)
     if held:
         raise PublishError(held[0])
     try:

@@ -16,9 +16,10 @@
 - **Local engine**: it can only write format 2. The run says so and goes on, with the same rows.
 - **Publish** is refused, with the reason, when:
   - the LUMEN release of the job does not name `table_format:3`
-  - the job writes the datalake on Lambda only
+  - the job writes the datalake on Lambda only, or runs on Glue older than 5.1
   - a model of the same domain reads the table in an Athena step
 - **Lambda and Glue split**: the datalake step of a format 3 object always runs on Glue. Its limits for Lambda are 0.
+- **After 3, back to 2**: a version published with format 3 counts for good in the rules for Lambda, Glue and Athena.
 - **UI**: one choice, **Table format**, beside the change list on the object page and beside **Rebuild** in the model
   designer. Picking 3 opens the warning, with a box to tick. Only the tick changes the spec. The pull request also shows
   the warning.

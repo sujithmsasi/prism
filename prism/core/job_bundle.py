@@ -119,6 +119,7 @@ REBUILD_CHANGED = "load_rebuild:changed"
 # wins, and runtime.table_format_since wins over both.
 TABLE_FORMAT_SINCE = "0.11.0"
 TABLE_FORMAT = "table_format:3"
+FORMAT_3_GLUE = (5, 1)  # the first Glue version whose Spark writes it
 # Adapters with no stand-in: a rule that names one is kept even when the job's LUMEN cannot run it yet, and the
 # preview says which release it needs (nothing else can load what an AppFlow flow writes).
 NO_FALLBACK = {"appflow", "salesforce_bulk", "salesforce_rest", "rest_pull", "json_split"}
@@ -321,24 +322,30 @@ def table_format_reason(settings: Settings, names: list[str], lumen_version: str
             f"{lumen_version}. So it cannot be published yet. It still runs in PRISM. To publish now, choose format 2.")
 
 
-def athena_reason(settings: Settings, domain: str, spec: ObjectSpec) -> str | None:
-    """Why an object in Iceberg format 3 cannot be published while a model reads it in an Athena step (D197)."""
-    if not table_format.wants(spec):
-        return None
-    models = table_format.athena_models(settings, domain, "object", {s.object for s in (spec, *spec.child_specs())})
-    return _athena_text(spec.object, models) if models else None
-
-
-def _athena_text(name: str, models: list[str]) -> str:
-    return (f"{name} asks for Iceberg table format 3, and Athena cannot read that. An Athena step reads it in "
-            f"{', '.join(models)}. Run that step in Spark, or choose format 2.")
+def format_3_reasons(settings: Settings, spec: Any, repo: DomainRepo, adapter: str) -> list[str]:
+    """Why an object or a model whose tables are, or may be, in Iceberg format 3 cannot be published with this engine and
+    link (D197): the engine cannot write them, or a model reads them in an Athena step."""
+    why = table_format.why(settings, spec)
+    if why is None:
+        return []
+    out = []
+    if adapter == "lambda_pyiceberg":
+        out.append(f"{why}. {ADAPTERS[adapter]['label']} can write only format 2. Pick an engine that runs Spark.")
+    elif adapter in ("glue_spark", GROUP_ADAPTER, *SPLIT_LIKE) and glue_release(repo.glue_version) < FORMAT_3_GLUE:
+        out.append(f"{why}. Glue can write it from version {'.'.join(map(str, FORMAT_3_GLUE))}, and this link runs Glue "
+                   f"{repo.glue_version}. Set a later Glue version on the link.")
+    kind, names = ("object", {s.object for s in (spec, *spec.child_specs())}) if isinstance(spec, ObjectSpec) else \
+        ("model", {spec.model})
+    if models := table_format.athena_models(settings, spec.domain, kind, names):
+        out.append(f"{why}. Athena cannot read that, and an Athena step reads it in {', '.join(models)}. Run that step in "
+                   "Spark.")
+    return out
 
 
 def spec_reasons(settings: Settings, specs: list[ObjectSpec], lumen_version: str) -> list[str]:
     """What these specs ask for that the LUMEN release cannot do."""
     found = (staging_only_reason(settings, specs, lumen_version), change_list_reason(settings, specs, lumen_version),
-             table_format_reason(settings, [s.object for s in specs if table_format.wants(s)], lumen_version),
-             *(athena_reason(settings, s.domain, s) for s in specs))
+             table_format_reason(settings, [s.object for s in specs if table_format.wants(s)], lumen_version))
     return [r for r in found if r]
 
 
@@ -621,7 +628,7 @@ def split_block(settings: Settings, spec: ObjectSpec, start: str = "orchestrator
                         "alerts": {"topic_parameter": "AlertTopicArn"}})
     downstream = ["datalake"] + (["base"] if spec.base.enabled else [])
     on_lambda = dict(limits["datalake_on_lambda"])
-    if table_format.wants(spec):  # a Lambda cannot write format 3, so no load is small enough for it (D197)
+    if table_format.why(settings, spec):  # a Lambda cannot write format 3, so no load is small enough for it (D197)
         on_lambda = dict.fromkeys(on_lambda, 0)
     return {
         "staging": {"adapter": "lambda_pyiceberg", "entry_point": ADAPTERS["lambda_pyiceberg"]["entry_point"],
@@ -1099,9 +1106,6 @@ def render(settings: Settings, spec: ObjectSpec, repo: DomainRepo, *, adapter: s
     elif spec.source.connector == "rest_api" and chosen != "rest_pull":
         raise_split = (f"{ADAPTERS[chosen]['label']} cannot read a REST API. Only {ADAPTERS['rest_pull']['label']} "
                        "can.")
-    elif chosen == "lambda_pyiceberg" and table_format.wants(spec):
-        raise_split = (f"{spec.object} asks for Iceberg table format 3, and {ADAPTERS[chosen]['label']} can write only format "
-                       "2. Pick an engine that runs Spark, or choose format 2.")
     else:
         raise_split = appflow.blocked_reason(spec, repo, chosen)
     spec_path = repo.path(repo.spec_path, spec.domain, system, spec.object)
@@ -1121,7 +1125,8 @@ def render(settings: Settings, spec: ObjectSpec, repo: DomainRepo, *, adapter: s
                     lumen_source="job" if lumen_version else "domain")
     bundle.files.append(BundleFile(spec_path, spec_text, "spec"))
     bundle.files.append(BundleFile(job_path, json.dumps(job, indent=2) + "\n", "job"))
-    held = [raise_split] if raise_split else spec_reasons(settings, [spec], bundle.lumen_version)
+    held = [raise_split] if raise_split else [*spec_reasons(settings, [spec], bundle.lumen_version),
+                                              *format_3_reasons(settings, spec, repo, chosen)]
     if held:
         bundle.blocked = True
         bundle.warnings += held
@@ -1596,7 +1601,8 @@ def render_group(settings: Settings, group: Any, group_text: str, members: list[
     if json_members := [m.object for m in members if m.is_json]:
         bundle.warnings.append(f"The Glue job of a run group cannot open JSON files yet: {', '.join(json_members)}. "
                                "Take them out of the group to publish it.")
-    bundle.warnings += spec_reasons(settings, members, job["lumen"]["version"])
+    bundle.warnings += [*spec_reasons(settings, members, job["lumen"]["version"]),
+                        *(r for m in members for r in format_3_reasons(settings, m, repo, GROUP_ADAPTER))]
     bundle.files.append(BundleFile(spec_path, group_text, "group_spec"))
     bundle.files.append(BundleFile(job_path, json.dumps(job, indent=2) + "\n", "group_job"))
     bundle.files.append(BundleFile(infra_path, render_group_cloudformation(job, repo, job_path), "infra"))
@@ -1721,7 +1727,7 @@ def model_requires(spec: Any, adapter: str) -> list[str]:
     return sorted(out)
 
 
-def model_reasons(settings: Settings, spec: Any, lumen_version: str) -> list[str]:
+def model_reasons(settings: Settings, spec: Any, lumen_version: str, repo: DomainRepo, adapter: str) -> list[str]:
     """What a model asks for that its LUMEN release cannot do, or that gives wrong rows (D192)."""
     out = []
     changes = [i.alias for i in spec.inputs if i.read == "changes"]
@@ -1735,14 +1741,13 @@ def model_reasons(settings: Settings, spec: Any, lumen_version: str) -> list[str
         out.append(f"This model builds only its changed rows. LUMEN can do this from release {since}, and this job uses "
                    f"{lumen_version}. So it cannot be published yet. It still runs in PRISM. To publish now, set Rebuild "
                    "to \"All rows\".")
-    if table_format.wants(spec):
-        models = table_format.athena_models(settings, spec.domain, "model", {spec.model})
-        out += [r for r in (table_format_reason(settings, [spec.model], lumen_version),
-                            _athena_text(spec.model, models) if models else None) if r]
+    if table_format.wants(spec) and (reason := table_format_reason(settings, [spec.model], lumen_version)):
+        out.append(reason)
+    out += format_3_reasons(settings, spec, repo, adapter)
     for (kind, name), steps in table_format.athena_reads(spec).items():
-        if table_format.asks(settings, spec.domain, kind, name):
-            out.append(f"{name} is in Iceberg table format 3, and Athena cannot read that. Athena reads it in the step "
-                       f"{', '.join(steps)}. Run that step in Spark.")
+        if why := table_format.why_input(settings, spec.domain, kind, name):
+            out.append(f"{why}. Athena cannot read that, and it reads it in the step {', '.join(steps)}. Run that step in "
+                       "Spark.")
     return out
 
 

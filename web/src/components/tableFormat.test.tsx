@@ -46,6 +46,14 @@ test("going back to format 2 before the tick changes nothing", () => {
   expect(change).not.toHaveBeenCalled();
 });
 
+test("without the warning there is nothing to tick", async () => {
+  vi.mocked(api.tableFormat).mockRejectedValue(new Error("The server is away"));
+  field(2);
+  fireEvent.change(select(), { target: { value: "3" } });
+  expect(await screen.findByText(/format 3 cannot be chosen now/)).toBeTruthy();
+  expect(screen.queryByLabelText(/I asked the people/)).toBeNull();
+});
+
 test("the warning stays while format 3 is set, and format 2 can be chosen", async () => {
   const change = field(3);
   expect(await screen.findByText("A table cannot go back.")).toBeTruthy();

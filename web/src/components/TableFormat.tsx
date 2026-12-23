@@ -5,6 +5,7 @@ import { useState } from "react";
 import { api } from "@/api";
 import { Callout } from "@/components/page";
 import { Checkbox, NativeSelect } from "@/components/ui/input";
+import { plainError } from "@/format";
 
 export function TableFormatField({ domain, kind, name, value, onChange }: {
   domain: string;
@@ -14,7 +15,7 @@ export function TableFormatField({ domain, kind, name, value, onChange }: {
   onChange: (next: 2 | 3) => void;
 }) {
   const [asking, setAsking] = useState(false);
-  const { data } = useQuery({ queryKey: ["table-format", domain, kind, name], queryFn: () => api.tableFormat(domain, kind, name), enabled: name !== "" });
+  const { data, error } = useQuery({ queryKey: ["table-format", domain, kind, name], queryFn: () => api.tableFormat(domain, kind, name), enabled: name !== "" });
   const three = value === 3 || asking;
   const pick = (next: string) => {
     setAsking(next === "3" && value !== 3);
@@ -42,7 +43,8 @@ export function TableFormatField({ domain, kind, name, value, onChange }: {
               <li>These models read it in an Athena step, so it cannot be published before you change them: {data.athena_models.join(", ")}.</li>
             )}
           </ul>
-          {asking && (
+          {error && <p className="text-danger">PRISM could not read the full warning, so format 3 cannot be chosen now. {plainError(error)}</p>}
+          {asking && !error && (
             <label className="mt-2 flex cursor-pointer items-center gap-2 text-sm">
               <Checkbox
                 checked={false}

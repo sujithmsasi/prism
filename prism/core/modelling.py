@@ -427,6 +427,11 @@ def model_version_spec(settings: Settings, domain: str, model: str, version: int
     return _read(path) if path.exists() else None
 
 
+def version_paths(settings: Settings, domain: str, model: str) -> list[Path]:
+    """The files of the versions that PRISM kept."""
+    return sorted(_paths(settings, domain, model)["specs"].glob("*.yaml"))
+
+
 def discard_draft(settings: Settings, domain: str, model: str) -> dict[str, Any] | None:
     p = _paths(settings, domain, model)
     if p["draft"].exists():

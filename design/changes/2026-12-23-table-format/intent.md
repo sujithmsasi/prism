@@ -64,4 +64,5 @@ Sources: [AWS guidance on format 3](https://docs.aws.amazon.com/prescriptive-gui
 
 ## Open questions
 - OQ1 Build this now, or when the Athena engine that reads format 3 is ready for production? -> answered: now
-- OQ2 Which LUMEN release writes format 3? -> runtime (LUMEN) owner, before the build is merged
+- OQ2 Which LUMEN release writes format 3? -> runtime (LUMEN) owner. It does not hold up the merge: publish stays refused
+  until a release names it, and PRISM proposes 0.11.0

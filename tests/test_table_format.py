@@ -15,6 +15,7 @@ from prism.api.app import create_app
 from prism.core import catalog, domain_publish, job_bundle, modelling, query, run_log, spec_io, table_format
 from prism.core.spec import ObjectSpec
 from test_domain_publish import REPO, link, repo_of
+from test_run_groups import _published_group
 from test_model_publish import _bundle, fake  # noqa: F401 - a fixture
 from tests.conftest import REPO as REPO_DIR, payment_term_spec
 from tests.test_rebuild_changed import BASE, MASTER, TXN, chain, make  # noqa: F401 - a fixture
@@ -36,6 +37,15 @@ def publish(settings, model: str, **change) -> None:
     data = modelling.load_model(settings, D, model)[0].model_dump(mode="json", by_alias=True, exclude_none=True)
     modelling.save_model(settings, D, {**data, **change})
     modelling.publish_model(settings, D, model)
+
+
+def _publish_object(settings, name: str, **datalake) -> None:
+    draft = catalog.start_draft(settings, D, name)
+    spec = catalog.load_object(settings, D, name).model_dump(mode="json")
+    spec["datalake"].update(datalake)
+    catalog.save_draft(settings, draft["id"], spec)
+    catalog.approve_draft(settings, draft["id"], confirm_breaking=True)
+    catalog.publish_draft(settings, draft["id"])
 
 
 def choose(w, model: str, wanted: int, **load) -> None:
@@ -189,6 +199,10 @@ def test_an_object_in_format_3_waits_too_and_never_loads_on_a_lambda(settings):
     link(settings, {**REPO, "lumen_version": "0.11.0"})
     on_lambda = job_bundle.render(settings, spec, repo_of(settings), adapter="lambda_pyiceberg")
     assert not on_lambda.publishable and "can write only format 2" in on_lambda.refusal
+    link(settings, {**REPO, "lumen_version": "0.11.0", "glue_version": "5.0"})
+    old_glue = job_bundle.render(settings, spec, repo_of(settings))
+    assert not old_glue.publishable and "from version 5.1, and this link runs Glue 5.0" in old_glue.refusal
+    link(settings, {**REPO, "lumen_version": "0.11.0"})
     bundle = job_bundle.render(settings, spec, repo_of(settings))
     assert bundle.publishable
     assert "`adyen_settlement_detail`. The next run moves" in domain_publish.pr_body(
@@ -213,13 +227,52 @@ def test_an_athena_step_cannot_read_a_table_in_format_3(settings, fake, tmp_path
     name = athena_step(settings)
     link(settings, {**REPO, "lumen_version": "0.11.0"})
     bundle = job_bundle.render(settings, in_format_3(settings, name), repo_of(settings))
-    assert not bundle.publishable and f"An Athena step reads it in {ACTIVITY}" in bundle.refusal
+    assert not bundle.publishable and f"an Athena step reads it in {ACTIVITY}" in bundle.refusal
     assert domain_publish.model_preview(settings, D, ACTIVITY)["publishable"]
     settings = replace(settings, specs=shutil.copytree(REPO_DIR / "specs", tmp_path / "specs"))
     path = next(settings.specs.rglob(f"{name}.yaml"))
     path.write_text(spec_io.dump_object_spec(in_format_3(settings, name)), encoding="utf-8")
     preview = domain_publish.model_preview(settings, D, ACTIVITY)
-    assert not preview["publishable"] and f"{name} is in Iceberg table format 3" in preview["warnings"][0]
+    assert not preview["publishable"] and f"{name} asks for Iceberg table format 3" in preview["warnings"][0]
+
+
+def test_an_athena_step_written_in_sql_counts_too(settings):
+    data = modelling.load_model(settings, D, ACTIVITY)[0].model_dump(mode="json", by_alias=True, exclude_none=True)
+    first = data["build"]["steps"][0]
+    data["build"]["steps"][0] = {"name": first["name"], "type": "sql", "compute": "athena", "sql": f"SELECT * FROM {first['from']}"}
+    publish(settings, ACTIVITY, build=data["build"])
+    ((_, name),) = table_format.athena_reads(modelling.load_model(settings, D, ACTIVITY)[0])
+    link(settings, {**REPO, "lumen_version": "0.11.0"})
+    assert not job_bundle.render(settings, in_format_3(settings, name), repo_of(settings)).publishable
+
+
+def test_a_run_group_does_not_bring_format_3_to_a_job_on_lambda(settings, fake):  # noqa: F811
+    """The group writes the member's new spec, so the member's own job in the repository must be able to run it."""
+    name = "adyen_settlement_detail"
+    link(settings, {**REPO, "lumen_version": "0.11.0"})
+    domain_publish.open_pull_request(settings, D, name, adapter="lambda_pyiceberg")
+    fake.merge(1)
+    _publish_object(settings, name, table_format=3)
+    _published_group(settings)
+    link(settings, {**REPO, "lumen_version": "0.11.0"})
+    preview = domain_publish.group_preview(settings, D, "daily_small")
+    assert not preview["publishable"] and "can write only format 2" in preview["refusal"]
+
+
+def test_a_table_that_had_format_3_is_never_written_on_a_lambda_again(settings):
+    link(settings, {**REPO, "lumen_version": "0.11.0"})
+    name = "payment_in_transit"
+    _publish_object(settings, name, table_format=3)
+    _publish_object(settings, name, table_format=2)
+    spec = catalog.load_object(settings, D, name)
+    assert spec.datalake.table_format == 2
+    split = job_bundle.render(settings, spec, repo_of(settings))
+    assert split.publishable and set(split.job["split"]["datalake"]["on_lambda_when"].values()) == {0}
+    refused = job_bundle.render(settings, spec, repo_of(settings), adapter="lambda_pyiceberg").refusal
+    assert "An earlier version of payment_in_transit had Iceberg table format 3" in refused
+    publish(settings, BASE, load=MERGE)
+    publish(settings, BASE, load={"pattern": "merge"})
+    assert "a table cannot go back" in table_format.why(settings, modelling.load_model(settings, D, BASE)[0])
 
 
 # The page (A2, A7) ------------------------------------------------------------------------------------------------

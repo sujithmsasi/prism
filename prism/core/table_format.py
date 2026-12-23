@@ -6,15 +6,19 @@ the normal Athena engine cannot read format 3. So 2 is the default, and only tab
 
 from __future__ import annotations
 
+import re
+from pathlib import Path
 from typing import Any
 
 from prism.core.config import Settings
+from prism.core.model_spec import SqlStep
 
 DEFAULT = 2
 NEWER = 3
 WARNING = (
     "A table cannot go back from format 3 to format 2.",
     "People who use the normal Athena engine cannot read this table any more. A load that runs on Lambda cannot write it.",
+    "The next run on Spark moves the table, also a run of a draft.",
     "Ask the people who read this table first. Format 3 is worth it only for a table that merges many times a day.",
 )
 
@@ -39,15 +43,35 @@ def wants(spec: Any) -> bool:
     return part is not None and part.table_format == NEWER
 
 
-def asks(settings: Settings, domain: str, kind: str, name: str) -> bool:
-    """The same for an input by its name, also a child table. An input that is not published asks for nothing."""
+def why(settings: Settings, spec: Any) -> str | None:
+    """Why the tables of an object or a model are, or may be, in format 3 in AWS; None when they are not. A version that was
+    published with format 3 counts for good, because its tables may have moved since."""
+    from prism.core import lifecycle, modelling
+
+    is_object = hasattr(spec, "datalake")
+    name = spec.object if is_object else spec.model
+    if wants(spec):
+        return f"{name} asks for Iceberg table format {NEWER}"
+    texts = ([v["path"] for v in lifecycle.published_versions(settings, spec.domain, name)] if is_object else
+             modelling.version_paths(settings, spec.domain, name))
+    if any(_written_with(p) for p in texts):
+        return f"An earlier version of {name} had Iceberg table format {NEWER}, and a table cannot go back"
+    return None
+
+
+def _written_with(path: Path) -> bool:
+    return re.search(rf"^\s+table_format: {NEWER}$", path.read_text(encoding="utf-8"), re.MULTILINE) is not None
+
+
+def why_input(settings: Settings, domain: str, kind: str, name: str) -> str | None:
+    """The same for an input by its name, also a child table of an object."""
     from prism.core import catalog, modelling
 
     try:
-        return wants(catalog.load_table_spec(settings, domain, name) if kind == "object" else
-                     modelling.load_model(settings, domain, name, prefer_draft=False)[0])
-    except LookupError:
-        return False
+        return why(settings, catalog.load_object(settings, domain, catalog.table_owner(settings, domain, name))
+                   if kind == "object" else modelling.load_model(settings, domain, name, prefer_draft=False)[0])
+    except LookupError:  # not published: it has no table yet
+        return None
 
 
 def athena_reads(model: Any) -> dict[tuple[str, str], list[str]]:
@@ -57,7 +81,10 @@ def athena_reads(model: Any) -> dict[tuple[str, str], list[str]]:
     inputs = {i.alias: (i.kind, i.ref) for i in model.inputs}
     out: dict[tuple[str, str], list[str]] = {}
     for step in model.build.steps:
-        for name in step.reads() if step.compute == "athena" else ():
+        if step.compute != "athena":
+            continue
+        read = [a for a in inputs if re.search(rf"\b{re.escape(a)}\b", step.sql)] if isinstance(step, SqlStep) else step.reads()
+        for name in read:
             if name in inputs and step.name not in out.setdefault(inputs[name], []):
                 out[inputs[name]].append(step.name)
     return out

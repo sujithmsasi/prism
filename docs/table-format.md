@@ -47,11 +47,17 @@ builds only those.
 Publish is refused, with the reason, when:
 - the job's LUMEN release does not name `table_format:3`. The first one is planned as 0.11.0, a proposal.
   `runtime.table_format_since` in `config.yaml` overrides it
-- the job loads the datalake on Lambda only
+- the job loads the datalake on Lambda only. This also counts for a member's own job, when its run group is published
+- the job runs on Glue older than 5.1
 - a published model of the same domain reads the table in an Athena step
 
 When a Lambda loads staging and Glue loads the datalake, the datalake step always runs on Glue: the limits in `on_lambda_when`
-are 0. The pull request carries the warning. For an object, the approver also has to confirm the change, as for any
+are 0.
+
+These rules hold for good once a version with format 3 was published in PRISM, also when a later version says 2: the table
+in AWS may have moved since. To load on Lambda again, use a new object or model name.
+
+The pull request carries the warning. For an object, the approver also has to confirm the change, as for any
 change that cannot be undone.
 
 PRISM cannot see who reads a table outside PRISM. That is why the page asks the person to ask them first.
