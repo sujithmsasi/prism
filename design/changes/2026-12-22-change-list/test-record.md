@@ -13,14 +13,13 @@ Screenshots are in `/tmp/cl-shots/` on the test machine, not in the repo.
 
 ## make verify
 ```
-PRISM verify summary: commit 3294307, Linux 6.18.44-fc-v4990, Python 3.13.18, Node v22.24.0
+PRISM verify summary: commit 0ca7808, Linux 6.18.44-fc-v4990, Python 3.13.18, Node v22.24.0
 ========================================================================
-PASS          python tests                       1958 passed, 15 skipped, 1 warning [644s]
+PASS          python tests                       1989 passed, 15 skipped, 1 warning [776s]
 NOT OBSERVED  skipped python tests               15 skipped: 6 x could not import 'anthropic'; 5 x cfn-lint is not installed; 3 x could not import 'boto3'; 1 x could not import 'grpc'
-PASS          AI evals (stand-in AI)             10 golden cases, score 1.00 [2s]
-PASS          web dependencies (stale: npm ci)    [5s]
-PASS          web build (type check + bundle)     [12s]
-PASS          web tests                          442 passed [22s]
+PASS          AI evals (stand-in AI)             10 golden cases, score 1.00 [4s]
+PASS          web build (type check + bundle)     [23s]
+PASS          web tests                          446 passed [29s]
 PASS          line endings
 NOT OBSERVED  scrub: secrets                     gitleaks is not installed: https://github.com/gitleaks/gitleaks
 NOT OBSERVED  scrub: personal patterns           no .scrub-patterns file (or only blank lines): add your personal details, one per line
@@ -32,10 +31,9 @@ PASS          scrub: licence and copyright
 RESULT: PASS (3 not observed)
 ```
 
-After this run, only the page changed (see "Fixed after this walk") and the decision number in comments and docs. The
-web tests (442 passed), the type check and the web build ran again on the change, and the Python tests without Spark
-for the change list, the decision log and the wording (116 passed, 1 skipped). The full `make verify` was not run
-again.
+This run is on the branch with pull request 140 merged in. The acceptance lines were walked at 3294307, where the full
+check passed too. After the walk, the page changed (see "Fixed after this walk"), and the first LUMEN release that
+writes the list now comes from LUMEN's release files (`test_a_change_list_follows_the_release_file`).
 
 ## Acceptance lines
 The test lines come from one run of `python -m pytest -v tests/test_change_list.py` with Spark on:
