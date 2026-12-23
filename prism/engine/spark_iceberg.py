@@ -53,6 +53,8 @@ DUPLICATE_KEY_LIMIT = 1000  # duplicate_current_keys returns at most this many k
 ICEBERG_VERSION = "1.11.0"  # the Iceberg release; the runtime artifact comes from the Spark PySpark starts (D88)
 TESTED_SPARK = "4.1"  # the Spark line PRISM pins (pyproject extra `spark`) and tests
 PINNED_PYSPARK = "4.1.4"  # fallback when the installed package metadata cannot be read; keep equal to pyproject
+MERGE_KEYS = 1_000  # changed keys, at most, that a model's MERGE names, so Spark skips files without them (D191)
+KEYS_IN_A_LIST = 200  # Iceberg skips no file for a longer IN list
 FEW_KEYS = 200_000  # touched keys, at most, that Spark sends to every task to find their old rows (D187)
 PARTITION_BYTES = 64 * 2**20  # rows PRISM hands to Spark: one task, and so one data file, for each 64 MB
 DEFAULT_PACKAGES = f"org.apache.iceberg:iceberg-spark-runtime-{TESTED_SPARK}_2.13:{ICEBERG_VERSION}"
@@ -62,6 +64,7 @@ TABLE_PROPERTIES = {
     "write.update.mode": "merge-on-read",
     "write.merge.mode": "merge-on-read",
 }
+ONE_ROW_PER_KEY = "prism.one-row-per-key"  # on a model's table: whether a MERGE can find one row for each key (D191)
 MIN_JAVA = 17
 
 _session = None
@@ -704,6 +707,36 @@ def java_date_format(fmt: str) -> str:
 
 def _q(name: str) -> str:
     return f"`{name}`"
+
+
+def _types(df) -> dict[str, str]:
+    return {f.name: f.dataType.simpleString() for f in df.schema.fields}
+
+
+def _union(parts: list[Any]):
+    out = parts[0]
+    for df in parts[1:]:
+        out = out.unionByName(df)
+    return out
+
+
+def _hash_text(name: str, dtype: str, between: str) -> str | None:
+    """Spark SQL for the text prism/core/row_hash.py hashes for a value, or None for a type Spark writes in another
+    way (a floating point number, a list). `between` stands between a date and its time."""
+    col = _q(name)
+    if dtype == "string":
+        return col
+    if dtype == "boolean":
+        return f"CASE WHEN {col} THEN 'True' WHEN NOT {col} THEN 'False' END"
+    if dtype in ("timestamp", "timestamp_ntz"):
+        parts = f"date_format({col}, 'yyyy-MM-dd'), '{between}', date_format({col}, 'HH:mm:ss')"
+        fraction = f"date_format({col}, 'SSSSSS')"
+        zone = "'+00:00'" if dtype == "timestamp" else "''"
+        return f"concat({parts}, if({fraction} = '000000', '', concat('.', {fraction})), {zone})"
+    scale = re.fullmatch(r"decimal\(\d+,(\d+)\)", dtype)  # a longer scale can come out as 0E-10
+    if dtype in ("tinyint", "smallint", "int", "bigint", "date") or (scale and int(scale.group(1)) <= 6):
+        return f"cast({col} AS STRING)"
+    return None
 
 
 def _aware(value: Any) -> Any:
@@ -1528,36 +1561,47 @@ class SparkIcebergEngine(TableSchemas):
         first = [c for c in order if c in df.columns]
         return df.select(*first, *[c for c in df.columns if c not in first])
 
-    def filter_frame(self, df, sql: str, params: dict[str, Any] | None = None):
-        """A model input's filter (D128): `sql` selects from `__flt`, which is the input; parameters are bound by
-        Spark as named arguments. Returns a DataFrame (lazy, like the input)."""
+    def filter_frame(self, df, sql: str):
+        """A model input's filter (D128): `sql` selects from `__flt`, which is the input, with its values already
+        written in. Returns a DataFrame (lazy, like the input): Spark has looked up the view by then, so it can go."""
         df.createOrReplaceTempView("__flt")
         try:
-            out = self.spark.sql(sql, args=params) if params else self.spark.sql(sql)
-            out = self.frame_from_arrow(out.toArrow())  # detach from the temporary view before it is dropped
+            return self.spark.sql(sql)
         finally:
             self.spark.catalog.dropTempView("__flt")
-        return out
 
     def to_arrow(self, df) -> pa.Table:
         return df.toArrow()
 
-    def run_sql(self, sql: str, views: dict[str, Any], params: dict[str, Any] | None = None) -> pa.Table:
-        """Run a model's SELECT in Spark SQL over its inputs, registered as temporary views under their aliases.
-        Parameters are written :name and bound by Spark (named arguments), never pasted into the text."""
+    @contextmanager
+    def sql_frame(self, sql: str, views: dict[str, Any]) -> Iterator[Any]:
+        """A model's SELECT over its inputs, registered as temporary views under their aliases, as a DataFrame that
+        can be used until the block ends."""
         for alias, df in views.items():
             df.createOrReplaceTempView(alias)
         try:
-            return (self.spark.sql(sql, args=params) if params else self.spark.sql(sql)).toArrow()
+            yield self.spark.sql(sql)
         finally:
             for alias in views:
                 self.spark.catalog.dropTempView(alias)
 
+    def run_sql(self, sql: str, views: dict[str, Any]) -> pa.Table:
+        with self.sql_frame(sql, views) as df:
+            return df.toArrow()
+
     def run_stages(self, stages: list[dict[str, Any]], views: dict[str, Any], work: str) -> pa.Table:
+        """The last stage's rows, brought into Python."""
+        with self.stage_frame(stages, views, work) as df:
+            return df.toArrow()
+
+    @contextmanager
+    def stage_frame(self, stages: list[dict[str, Any]], views: dict[str, Any], work: str,
+                    ready: Callable[[dict[str, Any]], None] | None = None) -> Iterator[Any]:
         """Run a model as stages (D156), the way LUMEN runs them: each stage's SQL (values already written in)
         over the inputs and the earlier stages, kept as the stage says, then registered under the stage's name.
         A stage's `release` list is let go once its rows are worked out (at once for checkpoint and table stages,
-        after the output for the last stage). Returns the last stage's rows."""
+        after the output for the last stage). Gives the last stage as a DataFrame that can be used until the block
+        ends. `ready` is called for each stage while all it reads is still there."""
         from pyspark import StorageLevel
 
         for alias, df in views.items():
@@ -1566,7 +1610,6 @@ class SparkIcebergEngine(TableSchemas):
         tables: list[str] = []
         run = uuid.uuid4().hex[:8]  # two runs of one model never share a work table
         try:
-            out = None
             for i, stage in enumerate(stages):
                 df = self.spark.sql(stage["sql"])  # no WITH in stage SQL (D156): see modelling.spark_stages
                 keep = stage.get("keep", "none")
@@ -1585,11 +1628,12 @@ class SparkIcebergEngine(TableSchemas):
                 df.createOrReplaceTempView(stage["name"])
                 kept[stage["name"]] = (keep, df)
                 log(f"Stage {stage['name']} ready (keep: {keep})")
+                if ready is not None:
+                    ready(stage)
                 if i == len(stages) - 1:
-                    out = df.toArrow()
+                    yield df
                 for name in stage.get("release", []):
                     self._release(*kept[name], ident=f"{self.cat}.work.{work}__{name}__{run}")
-            return out
         finally:
             for name, (keep, df) in kept.items():
                 if keep in ("cache", "persist", "checkpoint"):
@@ -1614,14 +1658,188 @@ class SparkIcebergEngine(TableSchemas):
         return standard_columns.arrange(self.settings, layer, self.spark.table(ident).toArrow())
 
     def replace_table(self, layer: str, name: str, data: pa.Table) -> None:
-        """Rebuild a model's output table in full (models are rebuilt, not merged)."""
+        """Rebuild a model's output table in full, from rows in Python."""
+        self._replace(layer, name, self.frame_from_arrow(data), one_row_per_key=False)
+        log(f"Wrote {data.num_rows} rows to {self.cat}.{layer}.{name}")
+
+    def _replace(self, layer: str, name: str, df, one_row_per_key: bool) -> None:
         self.spark.sql(f"CREATE NAMESPACE IF NOT EXISTS {self.cat}.{layer}")
-        ident = f"{self.cat}.{layer}.{name}"
-        writer = self.frame_from_arrow(data).writeTo(ident).using("iceberg")
-        for key, value in TABLE_PROPERTIES.items():
+        writer = df.writeTo(f"{self.cat}.{layer}.{name}").using("iceberg")
+        for key, value in {**TABLE_PROPERTIES, ONE_ROW_PER_KEY: str(one_row_per_key).lower()}.items():
             writer = writer.tableProperty(key, value)
         writer.createOrReplace()
-        log(f"Wrote {data.num_rows} rows to {ident} (snapshot {self._current_snapshot(ident)})")
+
+    # Models written with a MERGE (D191) ---------------------------------------------------------
+    def with_hashes(self, df, key: list[str], business: list[str] | None = None):
+        """`df` with `key_hash` and `record_hash` (of all its columns, or of `business`), the same values as
+        prism/core/row_hash.py gives. Spark makes the text itself for the types in `_hash_text`. Values of any other
+        type go through that module in a Python program."""
+        from pyspark.sql import functions as F
+
+        from prism.core import row_hash
+
+        types = _types(df)
+        other, decimal = (F.udf(f, "string", useArrow=False) for f in (row_hash.spark_text, row_hash.decimal_text))
+
+        def text(name: str, between: str):
+            sql = _hash_text(name, types[name], between)
+            if sql is None:  # a decimal goes as text: Spark adds digits to some on the way to Python
+                sent = F.col(name).cast("string") if types[name].startswith("decimal") else F.col(name)
+                return F.coalesce((decimal if types[name].startswith("decimal") else other)(sent), F.lit(""))
+            return F.coalesce(F.expr(sql), F.lit(""))
+
+        named = [F.concat(F.lit(f"{c}="), text(c, "T")) for c in sorted(business or types)]
+        sha = [F.sha2(F.concat_ws(row_hash.SEPARATOR, *parts), 256) for parts in ([text(k, " ") for k in key], named)]
+        return df.select("*", sha[0].alias("key_hash"), sha[1].alias("record_hash"))
+
+    def write_model(self, layer: str, name: str, rows, key: list[str], now: datetime, *, pattern: str = "merge",
+                    detect: bool = True, delete_missing: bool = False) -> tuple[dict[str, int], int]:
+        """Write a model's rows (a DataFrame from `with_hashes`) and return the counts and the rows in the table.
+        merge: one MERGE with only the new, changed and gone rows; append: the rows are added. The table is written
+        again as a whole only when its columns are not the same any more, or it has more than one row for a key."""
+        from pyspark.sql import Window
+        from pyspark.sql import functions as F
+
+        ident = f"{self.cat}.{layer}.{name}"
+        stamp = F.lit(now.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S.%f")).cast("timestamp")
+        for f in rows.schema.fields:  # after the hashes, whose text says whether a time has a zone
+            if f.dataType.simpleString() == "timestamp_ntz":
+                rows = rows.withColumn(f.name, F.col(f.name).cast("timestamp"))
+        new = rows.withColumn("created_ts", stamp).withColumn("updated_ts", stamp)
+        old = self.spark.table(ident) if self._exists(ident) else None
+        if old is not None and "key_hash" not in old.columns:
+            old = None
+        kept = []
+        try:
+            if pattern == "append":
+                added = rows.count()
+                if old is not None and _types(old) == _types(new):
+                    if self._property(ident, ONE_ROW_PER_KEY) != "false":
+                        self._set_property(ident, ONE_ROW_PER_KEY, "false")
+                    new.writeTo(ident).append()
+                else:
+                    before = [self._fit_rows(old, new, key)] if old is not None else []
+                    self._replace(layer, name, _union([*before, new]), one_row_per_key=False)
+                counts = {"inserted": added, "updated": 0, "unchanged": 0, "deleted": 0}
+                return counts, self.spark.table(ident).count()
+
+            total, keys = rows.agg(F.count(F.lit(1)), F.countDistinct("key_hash")).collect()[0]
+            if keys < total:
+                log(f"{total - keys} rows have the key of another row. One row for each key is written", "warn")
+                new, total = new.dropDuplicates(["key_hash"]).persist(), keys
+                kept.append(new)
+            if old is None:
+                self._replace(layer, name, new, one_row_per_key=True)
+                return {"inserted": total, "updated": 0, "unchanged": 0, "deleted": 0}, total
+            whole = _types(old) != _types(new) or not self._one_row_per_key(ident)
+            if whole:
+                latest = Window.partitionBy("key_hash").orderBy(F.col("updated_ts").desc())
+                old = self._fit_rows(old, new, key).withColumn("_n", F.row_number().over(latest)) \
+                    .where("_n = 1").drop("_n")
+            found = old.select("key_hash", F.col("record_hash").alias("_old_hash"),
+                               F.col("created_ts").alias("_created"), F.col("updated_ts").alias("_updated"),
+                               F.lit(True).alias("_there"))
+            same = F.col("_old_hash").eqNullSafe(F.col("record_hash")) if detect else F.lit(False)
+            op = F.when(F.col("_there").isNull(), "I").when(same, "S").otherwise("U")
+            joined = new.join(found, "key_hash", "left").withColumn("_op", op)
+            changes = joined.where("_op <> 'S'").select(*new.columns, "_op")
+            if delete_missing:
+                gone = old.join(new.select("key_hash"), "key_hash", "left_anti").withColumn("_op", F.lit("D"))
+                changes = changes.unionByName(gone.select(*new.columns, "_op"))
+            changes = changes.persist()
+            kept.append(changes)
+            n = {r["_op"]: r["count"] for r in changes.groupBy("_op").count().collect()}
+            counts = {"inserted": n.get("I", 0), "updated": n.get("U", 0),
+                      "unchanged": total - n.get("I", 0) - n.get("U", 0), "deleted": n.get("D", 0)}
+            if whole:
+                log(f"The columns or keys of {ident} are not as before, so the whole table is written again")
+                dated = joined.withColumn("created_ts", F.coalesce("_created", "created_ts")) \
+                    .withColumn("updated_ts", F.when(F.col("_op") == "S", F.col("_updated")).otherwise(stamp))
+                parts = [dated.select(*new.columns)]
+                if not delete_missing:
+                    parts.append(old.join(new.select("key_hash"), "key_hash", "left_anti").select(*new.columns))
+                self._replace(layer, name, _union(parts), one_row_per_key=True)
+            elif sum(n.values()):
+                self._merge_model(ident, name, changes, key, sum(n.values()), stamp)
+            else:
+                log(f"No row of {ident} changed, so nothing is written")
+            return counts, self.spark.table(ident).count()
+        finally:
+            for df in kept:
+                df.unpersist()
+
+    def _merge_model(self, ident: str, name: str, changes, key: list[str], n: int, stamp) -> None:
+        """One MERGE with the changed rows. Its condition also names the changed keys, or at least their lowest and
+        highest value, so Spark reads only the files that can have them."""
+        view = f"prism_model_{name}"
+        columns = [c for c in changes.columns if c != "_op"]
+        on = ["t.key_hash = s.key_hash"]
+        if n <= MERGE_KEYS:
+            hashes = sorted(r[0] for r in changes.select("key_hash").collect())
+            lists = [hashes[i:i + KEYS_IN_A_LIST] for i in range(0, n, KEYS_IN_A_LIST)]
+            on.append("(" + " OR ".join(f"t.key_hash IN ({', '.join(repr(h) for h in some)})" for some in lists) + ")")
+        on += self._key_ranges(changes, key)
+        log(f"MERGE of {n} rows into {ident}" + (", with their keys in its condition" if n <= MERGE_KEYS else ""))
+        sets = ", ".join(f"t.{_q(c)} = s.{_q(c)}" for c in columns if c not in ("key_hash", "created_ts"))
+        changes.createOrReplaceTempView(view)
+        try:
+            self.spark.sql(f"""
+                MERGE INTO {ident} t USING {view} s ON {' AND '.join(on)}
+                WHEN MATCHED AND s._op = 'D' THEN DELETE
+                WHEN MATCHED THEN UPDATE SET {sets}
+                WHEN NOT MATCHED AND s._op <> 'D' THEN INSERT ({', '.join(_q(c) for c in columns)})
+                    VALUES ({', '.join('s.' + _q(c) for c in columns)})
+            """)
+        finally:
+            self.spark.catalog.dropTempView(view)
+        log(f"Saved {ident} (snapshot {self._current_snapshot(ident)})")
+
+    def _key_ranges(self, changes, key: list[str]) -> list[str]:
+        """The lowest and highest changed value of each key column that is a number, a date or a time. A column with
+        a blank value is left out: a range never matches a blank."""
+        from pyspark.sql import functions as F
+
+        types = {k: t for k, t in _types(changes).items() if k in key
+                 and (t in ("tinyint", "smallint", "int", "bigint", "date", "timestamp") or t.startswith("decimal"))}
+        if not types:
+            return []
+        ask = [f(k).cast("string").alias(f"{k}_{i}") for k in types for i, f in enumerate((F.min, F.max))]
+        found = changes.agg(F.count(F.lit(1)).alias("_n"), *[F.count(k).alias(f"{k}_n") for k in types],
+                            *ask).collect()[0]
+        return [f"t.{_q(k)} BETWEEN CAST('{found[k + '_0']}' AS {t}) AND CAST('{found[k + '_1']}' AS {t})"
+                for k, t in types.items() if found[f"{k}_n"] == found["_n"]]
+
+    def _fit_rows(self, old, new, key: list[str]):
+        """A model table's rows with the columns the model has now: a new column is blank, one that is gone is
+        dropped. Rows written before models had a record hash get it here."""
+        from pyspark.sql import functions as F
+
+        have, want = set(old.columns), _types(new)
+        df = old.select(*[(F.col(c) if c in have else F.lit(None)).cast(t).alias(c) for c, t in want.items()])
+        if "record_hash" in have:
+            return df
+        business = [c for c in want if c not in ("key_hash", "record_hash", "created_ts", "updated_ts")]
+        df = df.drop("record_hash").withColumnRenamed("key_hash", "_key_hash")
+        return self.with_hashes(df, key, business).drop("key_hash").withColumnRenamed("_key_hash", "key_hash") \
+            .select(*want)
+
+    def _property(self, ident: str, name: str) -> str | None:
+        return self._iceberg_table(ident).properties().get(name)
+
+    def _set_property(self, ident: str, name: str, value: str) -> None:
+        self.spark.sql(f"ALTER TABLE {ident} SET TBLPROPERTIES ('{name}'='{value}')")
+
+    def _one_row_per_key(self, ident: str) -> bool:
+        """Whether a MERGE finds one row for each key. Asked of the rows once, then kept on the table."""
+        if self._property(ident, ONE_ROW_PER_KEY) == "true":
+            return True
+        from pyspark.sql import functions as F
+
+        total, keys = self.spark.table(ident).agg(F.count(F.lit(1)), F.countDistinct("key_hash")).collect()[0]
+        if total != keys:
+            return False
+        self._set_property(ident, ONE_ROW_PER_KEY, "true")
+        return True
 
     # Reading -----------------------------------------------------------------------------------
     def read_table(self, spec: ObjectSpec, layer: str, limit: int | None = None) -> list[dict[str, Any]]:

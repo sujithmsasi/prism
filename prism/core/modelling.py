@@ -10,13 +10,13 @@ made from its spec. Preview writes nothing; a run rebuilds the Iceberg table <la
 
 from __future__ import annotations
 
-import hashlib
 import json
 import logging
 import re
 import shutil
 import uuid
-from contextlib import contextmanager, nullcontext
+from collections.abc import Iterator
+from contextlib import ExitStack, contextmanager, nullcontext
 from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -37,6 +37,7 @@ from prism.core.model_spec import (
     format_sql,
     model_sql,
 )
+from prism.core.row_hash import key_hash, record_hash
 from prism.core.run_log import log
 from prism.core.sample_data import arrow_type, sample_table
 from prism.core.spec import ObjectSpec
@@ -1163,8 +1164,9 @@ def _spark_inputs(settings: Settings, engine, spec: ModelSpec, depth: int,
         if inp.filter and inp.filter.strip():
             df = _spark_filter(engine, inp, df, params or {}, model_steps.param_types(spec))
         views[inp.alias] = df
-        log(f"Input {inp.alias} ({inp.ref}): {df.count()} rows from the {source}")
-        info.append({"alias": inp.alias, "ref": inp.ref, "kind": inp.kind, "rows": None, "source": source,
+        rows = df.count()
+        log(f"Input {inp.alias} ({inp.ref}): {rows} rows from the {source}")
+        info.append({"alias": inp.alias, "ref": inp.ref, "kind": inp.kind, "rows": rows, "source": source,
                      "columns": df.columns, "read": inp.read, "missing_columns": missing})
     return views, info
 
@@ -1196,12 +1198,99 @@ def _spark_filter(engine, inp: ModelInput, df, params: dict[str, Any], types: di
     """An input's filter, written for DuckDB like the model SQL, run in Spark SQL with its parameters bound."""
     sql = f"SELECT * FROM __flt WHERE ({inp.filter})"
     try:
-        return engine.filter_frame(df, bound_spark_sql(types, spark_sql(model_steps.to_duckdb_params(sql)),
-                                                        params))
+        return engine.filter_frame(df, bound_spark_sql(types, spark_sql(model_steps.to_duckdb_params(sql)), params))
     except ModelError:
         raise
     except Exception as exc:  # noqa: BLE001 - Spark analysis errors come back as the input's error
         raise ModelError(f"input {inp.alias}: filter does not run in Spark SQL: {_clean(exc).splitlines()[0]}") from exc
+
+
+def _start_build(spec: ModelSpec, params: dict[str, Any] | None) -> tuple[dict[str, Any], str]:
+    """The parameter values, and the model's SQL after its checks ("" for a model in steps, compiled later)."""
+    try:
+        if params is None:
+            params = model_steps.resolve_params(spec)
+        if spec.build.mode == "steps":
+            return params, ""
+        sql = model_sql(spec)
+        model_steps.check_params(spec, sql)
+    except model_steps.StepError as exc:
+        raise ModelError(str(exc)) from exc
+    check_select(model_steps.to_duckdb_params(sql))
+    return params, sql
+
+
+@contextmanager
+def _spark_result(engine, spec: ModelSpec, views: dict[str, Any], params: dict[str, Any], sql: str,
+                  steps: list[dict[str, Any]] | None = None) -> Iterator[tuple[Any, dict[str, Any] | None, str]]:
+    """The model over its Spark inputs: its rows as a DataFrame that can be used until the block ends, its compiled
+    steps, and the SQL Spark runs. With `steps`, the rows of each step are counted in Spark and added to it."""
+    types = model_steps.param_types(spec)
+    if spec.build.mode != "steps":
+        engine_sql = spark_sql(model_steps.to_duckdb_params(sql))
+        log(f"Running the model SQL in Spark SQL:\n{engine_sql}")
+        with _spark_errors(), engine.sql_frame(bound_spark_sql(types, engine_sql, params), views) as df:
+            yield df, None, engine_sql
+        return
+    con = _connect()
+    try:  # plan the steps over empty inputs with Spark's columns
+        for alias, df in views.items():
+            con.register(alias, _utc(engine.to_arrow(df.limit(0))))
+        plan = _compile_steps(con, spec, params)
+    finally:
+        con.close()
+    stages = spark_stages(spec, plan["compiled"], list(plan["compiled"]))  # as LUMEN runs them (D156)
+    engine_sql = "\n\n".join(f"-- stage {st['name']} (keep: {st['keep']})\n{st['sql']}" for st in stages)
+    log(f"Running the model in {len(stages)} Spark SQL stage(s):\n{engine_sql}")
+    for stage in stages:
+        stage["sql"] = bound_spark_sql(types, stage["sql"], params)
+    kinds = {st.name: st.type for st in spec.build.steps}
+
+    def count_steps(stage: dict[str, Any]) -> None:
+        for i, name in enumerate(stage["steps"]):
+            if name == stage["name"]:  # the stage itself, so rows that are kept are worked out once
+                rows = engine.spark.table(name).count()
+            else:
+                text = without_ctes(spark_sql(model_steps.to_duckdb_params(
+                    model_steps.chain_sql(plan["compiled"], name, only=stage["steps"][:i + 1]))))
+                rows = engine.spark.sql(bound_spark_sql(types, text, params)).count()
+            steps.append({"name": name, "type": kinds[name], "rows": rows})
+            log(f"Step {name} ({kinds[name]}): {rows} rows")
+
+    with _spark_errors(), engine.stage_frame(stages, views, spec.model,
+                                             ready=count_steps if steps is not None else None) as df:
+        yield df, plan, engine_sql
+
+
+@contextmanager
+def _spark_errors() -> Iterator[None]:
+    """Spark's own errors come back as the model's error. The engine and the checks raise ModelError themselves."""
+    from py4j.protocol import Py4JError
+    from pyspark.errors import PySparkException
+
+    try:
+        yield
+    except (PySparkException, Py4JError) as exc:
+        raise ModelError(f"Spark SQL failed: {_clean(exc).splitlines()[0]}") from exc
+
+
+def _check_key(spec: ModelSpec, columns: list[str]) -> None:
+    missing = [k for k in spec.key if k not in columns]
+    if missing:
+        raise ModelError(f"key columns {missing} are not in the output (columns: {columns})")
+
+
+def _blank_columns(info: list[dict[str, Any]], engine: str) -> list[dict[str, Any]]:
+    warnings = [missing_columns_warning(i, engine) for i in info if i.get("missing_columns")]
+    for w in warnings:
+        log(w["message"], "warn")
+    return warnings
+
+
+def _log_tests(tests: list[dict[str, Any]]) -> None:
+    for t in tests:
+        log(f"Test {t['name']}: {t['status']}: {t['message']}",
+            "error" if t["status"] in ("failed", "error") else "warn" if t["status"] == "warned" else "info")
 
 
 def _build(settings: Settings, engine, spec: ModelSpec, depth: int = 0, params: dict[str, Any] | None = None,
@@ -1210,19 +1299,8 @@ def _build(settings: Settings, engine, spec: ModelSpec, depth: int = 0, params: 
     engine the SQL runs in Spark SQL over the Spark tables; tests and join checks then run on the result.
     A multi-step model compiles its steps over the inputs first (D115); step_limit adds a preview per step."""
     duckdb = _duckdb()
-    if params is None:
-        try:
-            params = model_steps.resolve_params(spec)
-        except model_steps.StepError as exc:
-            raise ModelError(str(exc)) from exc
     steps_mode = spec.build.mode == "steps"
-    sql = "" if steps_mode else model_sql(spec)
-    if not steps_mode:
-        try:
-            model_steps.check_params(spec, sql)
-        except model_steps.StepError as exc:
-            raise ModelError(str(exc)) from exc
-        check_select(model_steps.to_duckdb_params(sql))
+    params, sql = _start_build(spec, params)
     con = _connect()
     plan: dict[str, Any] | None = None
     try:
@@ -1231,35 +1309,11 @@ def _build(settings: Settings, engine, spec: ModelSpec, depth: int = 0, params: 
         engine_sql = None
         if is_spark(engine):
             views, info = _spark_inputs(settings, engine, spec, depth, params)
-            if steps_mode:
-                for alias, df in views.items():  # plan the steps over empty inputs with Spark's columns
-                    con.register(alias, _utc(engine.to_arrow(df.limit(0))))
-                plan = _compile_steps(con, spec, params)
-                sql = plan["sql"]
-                for alias in views:
-                    con.unregister(alias)
-            types = model_steps.param_types(spec)
-            try:
-                if steps_mode:  # stage by stage, kept and hinted as LUMEN runs them (D156)
-                    stages = spark_stages(spec, plan["compiled"], list(plan["compiled"]))
-                    engine_sql = "\n\n".join(f"-- stage {st['name']} (keep: {st['keep']})\n{st['sql']}"
-                                             for st in stages)
-                    log(f"Running the model in {len(stages)} Spark SQL stage(s):\n{engine_sql}")
-                    for stage in stages:
-                        stage["sql"] = bound_spark_sql(types, stage["sql"], params)
-                    output = _utc(engine.run_stages(stages, views, work=spec.model))
-                else:
-                    engine_sql = spark_sql(model_steps.to_duckdb_params(sql))
-                    log(f"Running the model SQL in Spark SQL:\n{engine_sql}")
-                    output = _utc(engine.run_sql(bound_spark_sql(types, engine_sql, params), views))
-            except ModelError:
-                raise
-            except Exception as exc:  # noqa: BLE001 - Spark analysis errors come back as the model's error
-                raise ModelError(f"Spark SQL failed: {_clean(exc).splitlines()[0]}") from exc
+            with _spark_result(engine, spec, views, params, sql) as (df, plan, engine_sql):
+                output = _utc(engine.to_arrow(df))
             log(f"Spark SQL returned {output.num_rows} rows")
             for i in info:
                 inputs[i["alias"]] = _utc(engine.to_arrow(views[i["alias"]]))
-                i["rows"] = inputs[i["alias"]].num_rows
         else:
             for inp in spec.inputs:
                 table, source, missing = _input_table(settings, engine, con, spec.domain, inp, depth, params)
@@ -1272,6 +1326,7 @@ def _build(settings: Settings, engine, spec: ModelSpec, depth: int = 0, params: 
         _lock(con)
         if steps_mode and plan is None:
             plan = _compile_steps(con, spec, params)
+        if plan is not None:
             sql = plan["sql"]
         if not is_spark(engine):
             duck, bound = model_steps.bind(sql, params)
@@ -1279,13 +1334,8 @@ def _build(settings: Settings, engine, spec: ModelSpec, depth: int = 0, params: 
                 output = _utc(_as_table(con.sql(duck, params=bound or None).to_arrow_table()))
             except duckdb.Error as exc:
                 raise ModelError(f"SQL failed: {_clean(exc)}") from exc
-        missing = [k for k in spec.key if k not in output.schema.names]
-        if missing:
-            raise ModelError(f"key columns {missing} are not in the output (columns: {output.schema.names})")
-        warnings = [missing_columns_warning(i, "spark" if is_spark(engine) else "local")
-                    for i in info if i.get("missing_columns")]
-        for w in warnings:
-            log(w["message"], "warn")
+        _check_key(spec, output.schema.names)
+        warnings = _blank_columns(info, "spark" if is_spark(engine) else "local")
         warnings += _join_warnings(con, spec) if spec.build.mode == "mapping" else []
         steps = []
         if plan is not None:
@@ -1294,16 +1344,60 @@ def _build(settings: Settings, engine, spec: ModelSpec, depth: int = 0, params: 
                 warnings += [{**w, "step": st["name"]} for w in st["warnings"]]
                 log(f"Step {st['name']} ({st['type']}): {st['rows'] if st['rows'] is not None else '?'} rows")
         con.register("__out", output)
-        tests = _tests(con, spec, output, info)
+        tests = _tests(con, spec, output.num_rows, info)
     finally:
         con.close()
     if depth == 0:
         tests += [run_example(settings, spec, ex) for ex in spec.tests.examples]
-    for t in tests:
-        log(f"Test {t['name']}: {t['status']}: {t['message']}",
-            "error" if t["status"] in ("failed", "error") else "warn" if t["status"] == "warned" else "info")
+    _log_tests(tests)
     return {"sql": sql, "engine_sql": engine_sql, "output": output, "inputs": info, "warnings": warnings,
-            "input_tables": inputs, "tests": tests, "steps": steps, "params": {k: catalog._json_value(v) for k, v in params.items()}}
+            "input_tables": inputs, "tests": tests, "steps": steps, "rows": output.num_rows,
+            "params": {k: catalog._json_value(v) for k, v in params.items()}}
+
+
+class _SparkQueries:
+    """The two DuckDB calls the tests use, answered by Spark, so a test is written once for both engines."""
+
+    def __init__(self, engine):
+        self.engine = engine
+
+    def sql(self, text: str) -> "_SparkQueries":
+        with _spark_errors():
+            self.table = _utc(self.engine.to_arrow(self.engine.spark.sql(spark_sql(text))))
+        return self
+
+    execute = sql
+
+    def to_arrow_table(self) -> pa.Table:
+        return self.table
+
+    def fetchall(self) -> list[tuple]:
+        return [tuple(r.values()) for r in self.table.to_pylist()]
+
+
+@contextmanager
+def _build_in_spark(settings: Settings, engine, spec: ModelSpec, params: dict[str, Any]) -> Iterator[dict[str, Any]]:
+    """The model's rows, with their hashes, kept in Spark until the block ends (D191), with what a run records:
+    inputs, steps and tests. No input and no result is brought into Python, so a large table does not have to fit
+    there. Join warnings and step samples are for Verify, and are not worked out here."""
+    params, sql = _start_build(spec, params)
+    views, info = _spark_inputs(settings, engine, spec, 0, params)
+    steps: list[dict[str, Any]] = []
+    with _spark_result(engine, spec, views, params, sql, steps) as (df, _, _):
+        _check_key(spec, df.columns)
+        _blank_columns(info, "spark")
+        frame = engine.with_hashes(df, spec.key).persist()
+        try:
+            rows = frame.count()
+            log(f"Spark SQL returned {rows} rows")
+            frame.drop("key_hash", "record_hash").createOrReplaceTempView("__out")
+            tests = _tests(_SparkQueries(engine), spec, rows, info)
+            tests += [run_example(settings, spec, ex) for ex in spec.tests.examples]
+            _log_tests(tests)
+            yield {"frame": frame, "rows": rows, "inputs": info, "tests": tests, "steps": steps}
+        finally:
+            engine.spark.catalog.dropTempView("__out")
+            frame.unpersist()
 
 
 def _join_warnings(con, spec: ModelSpec) -> list[dict[str, Any]]:
@@ -1336,7 +1430,7 @@ def _rows(table: pa.Table) -> list[dict[str, Any]]:
     return [{k: catalog._json_value(v) for k, v in r.items()} for r in table.to_pylist()]
 
 
-def _tests(con, spec: ModelSpec, output: pa.Table, inputs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _tests(con, spec: ModelSpec, rows_out: int, inputs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     duckdb = _duckdb()
     results = []
     key = ", ".join(_q(k) for k in spec.key)
@@ -1355,9 +1449,9 @@ def _tests(con, spec: ModelSpec, output: pa.Table, inputs: list[dict[str, Any]])
                         "message": f"{n} rows have an empty key" if n else "every row has a key"})
     if "row_counts" in spec.tests.generated:
         counts = ", ".join(f"{i['alias']} {i['rows']}" for i in inputs)
-        status = "passed" if output.num_rows else "warned"
+        status = "passed" if rows_out else "warned"
         results.append({"name": "row_counts", "kind": "generated", "status": status, "failed_rows": 0, "samples": [],
-                        "message": f"output {output.num_rows} rows; inputs: {counts}"})
+                        "message": f"output {rows_out} rows; inputs: {counts}"})
     for rule in spec.tests.business:
         bad = "failed" if rule.status == "active" else "warned"
         where = f"NOT coalesce(({rule.rule}), TRUE)"
@@ -1555,11 +1649,6 @@ def _model_session(settings: Settings, engine: str):
 
 # Run ---------------------------------------------------------------------------------------------
 
-def _key_hash(row: dict[str, Any], key: list[str]) -> str:
-    parts = ["" if row.get(k) is None else str(row[k]) for k in key]
-    return hashlib.sha256("\x1f".join(parts).encode()).hexdigest()
-
-
 def run_model(settings: Settings, domain: str, model: str, engine: str | None = None,
               log_id: str | None = None, params: dict[str, Any] | None = None) -> dict[str, Any]:
     """Build the saved model and write <layer>.<model>; failing active tests stop the write. On the Spark
@@ -1569,12 +1658,6 @@ def run_model(settings: Settings, domain: str, model: str, engine: str | None = 
 
     with run_log.capture(log_id or f"model-{uuid.uuid4().hex[:12]}"):  # always captured: the run keeps its log
         return _run_model(settings, domain, model, catalog.resolve_engine(settings, engine), params)
-
-
-def record_hash(row: dict[str, Any], columns: list[str]) -> str:
-    """A stable hash of the business columns (sorted by name), so a column order change does not change it."""
-    parts = [f"{c}={'' if row.get(c) is None else catalog._json_value(row[c])}" for c in sorted(columns)]
-    return hashlib.sha256("\x1f".join(parts).encode()).hexdigest()
 
 
 def _run_model(settings: Settings, domain: str, model: str, name: str,
@@ -1593,18 +1676,20 @@ def _run_model(settings: Settings, domain: str, model: str, name: str,
     try:
         params = model_steps.resolve_params(spec, values, run_id=run_id)
         record["params"] = {k: catalog._json_value(v) for k, v in params.items()}
-        with _model_session(settings, name) as engine:
-            built = _build(settings, engine, spec, params=params)
+        with _model_session(settings, name) as engine, ExitStack() as run:
+            in_spark = is_spark(engine) and load is not None and load.pattern in ("merge", "append")
+            built = run.enter_context(_build_in_spark(settings, engine, spec, params)) if in_spark else \
+                _build(settings, engine, spec, params=params)
             failed = [t["name"] for t in built["tests"] if t["status"] in ("failed", "error")]
             record.update(inputs=[{k: i[k] for k in ("alias", "ref", "rows", "source", "missing_columns")
                                    if i.get(k) is not None} for i in built["inputs"]],
                           tests=[{k: t[k] for k in ("name", "status", "message")} for t in built["tests"]],
-                          rows_out=built["output"].num_rows)
+                          rows_out=built["rows"])
             if built["steps"]:
                 record["steps"] = [{k: st.get(k) for k in ("name", "type", "rows")} for st in built["steps"]
                                    if not st.get("unused")]
             wap = load is not None and load.publish == "wap"
-            if load is not None and built["output"].num_rows == 0 and load.when_no_rows != "succeed_empty":
+            if load is not None and built["rows"] == 0 and load.when_no_rows != "succeed_empty":
                 if load.when_no_rows == "skip":
                     record.update(status="skipped", message="The model produced no rows; nothing written "
                                                             "(when_no_rows: skip).")
@@ -1618,7 +1703,8 @@ def _run_model(settings: Settings, domain: str, model: str, name: str,
             elif load is None:
                 record.update(_write_full_rebuild(engine, spec, built["output"], started))
             else:
-                record.update(_write_declared(engine, spec, load, built["output"], started))
+                record.update(_write_in_spark(engine, spec, load, built["frame"], started) if in_spark else
+                              _write_declared(engine, spec, load, built["output"], started))
                 if wap:
                     record["audit"] = {"status": "passed", "checks": len(built["tests"]), "failed": []}
                     record["message"] = (f"Audited {len(built['tests'])} checks on the staged result, then "
@@ -1649,7 +1735,7 @@ def _write_full_rebuild(engine, spec: ModelSpec, output: pa.Table, started: date
     if old is not None and "key_hash" in old.schema.names:
         created = dict(zip(old.column("key_hash").to_pylist(), old.column("created_ts").to_pylist()))
     now = _ms(started)
-    hashes = [_key_hash(r, spec.key) for r in rows]
+    hashes = [key_hash(r, spec.key) for r in rows]
     ts = pa.timestamp("us", tz="UTC")
     out = output.append_column(pa.field("key_hash", pa.string()), pa.array(hashes, pa.string()))
     out = out.append_column(pa.field("created_ts", ts), pa.array([created.get(h, now) for h in hashes], ts))
@@ -1663,8 +1749,8 @@ def _write_full_rebuild(engine, spec: ModelSpec, output: pa.Table, started: date
 def _write_declared(engine, spec: ModelSpec, load: Any, output: pa.Table, started: datetime) -> dict[str, Any]:
     """merge, full or append as the load block says, with record-hash change detection (D94).
 
-    Locally the result is computed in memory and the table is rewritten; LUMEN runs the same outcome as an
-    Iceberg MERGE on a write-audit-publish branch."""
+    The result is computed in memory and the table is rewritten: for the local engine, and for `full` on Spark.
+    `_write_in_spark` gives the same rows with a MERGE."""
     now = _ms(started)
     business = [c for c in output.schema.names]
     ts = pa.timestamp("us", tz="UTC")
@@ -1678,14 +1764,14 @@ def _write_declared(engine, spec: ModelSpec, load: Any, output: pa.Table, starte
     if load.pattern == "append":
         rows = [dict(r) for r in old_rows]
         for r in output.to_pylist():
-            rows.append({**r, "key_hash": _key_hash(r, spec.key), "record_hash": record_hash(r, business),
+            rows.append({**r, "key_hash": key_hash(r, spec.key), "record_hash": record_hash(r, business),
                          "created_ts": now, "updated_ts": now})
         counts["inserted"] = output.num_rows
     else:
         by_key = {r["key_hash"]: r for r in old_rows}
         produced: dict[str, dict[str, Any]] = {}
         for r in output.to_pylist():
-            kh, rh = _key_hash(r, spec.key), record_hash(r, business)
+            kh, rh = key_hash(r, spec.key), record_hash(r, business)
             prev = by_key.get(kh)
             if prev is None:
                 produced[kh] = {**r, "key_hash": kh, "record_hash": rh, "created_ts": now, "updated_ts": now}
@@ -1713,9 +1799,22 @@ def _write_declared(engine, spec: ModelSpec, load: Any, output: pa.Table, starte
     schema = pa.schema(fields)
     table = pa.Table.from_pylist([{f.name: r.get(f.name) for f in fields} for r in rows], schema=schema)
     engine.replace_table(spec.layer, spec.model, table)
+    return _written(spec, load, counts, table.num_rows)
+
+
+def _write_in_spark(engine, spec: ModelSpec, load: Any, frame, started: datetime) -> dict[str, Any]:
+    """merge or append on the Spark engine: only the new, changed and gone rows are written (D191)."""
+    with _spark_errors():
+        counts, rows = engine.write_model(spec.layer, spec.model, frame, spec.key, _ms(started), pattern=load.pattern,
+                                          detect=load.change_detection == "record_hash",
+                                          delete_missing=load.delete_missing)
+    return _written(spec, load, counts, rows)
+
+
+def _written(spec: ModelSpec, load: Any, counts: dict[str, int], rows: int) -> dict[str, Any]:
     msg = (f"{load.pattern.capitalize()} into {spec.layer}.{spec.model}: {counts['inserted']} inserted, "
            f"{counts['updated']} updated, {counts['unchanged']} unchanged, {counts['deleted']} removed; "
-           f"{table.num_rows} rows in the table.")
+           f"{rows} rows in the table.")
     return {"status": "passed", "message": msg, "counts": counts}
 
 
