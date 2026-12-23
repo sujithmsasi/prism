@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, AlignLeft, ArrowLeft, ArrowRight, Bot, Check, CheckCircle2, ClipboardList, Code2, Database, FileText, FlaskConical, ListOrdered, Play, Plus, Rocket, Save, Search, Sparkles, SquareTerminal, Table2, Trash2, Wand2, Workflow, X, XCircle } from "lucide-react";
+import { AlertTriangle, AlignLeft, ArrowLeft, ArrowRight, Bot, Check, CheckCircle2, ClipboardList, Code2, Database, FileText, FlaskConical, GitBranch, ListOrdered, Play, Plus, Rocket, Save, Search, Sparkles, SquareTerminal, Table2, Trash2, Wand2, Workflow, X, XCircle } from "lucide-react";
 import {
   api,
   type EngineOption,
@@ -794,6 +794,13 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
               <Button variant="outline" asChild>
                 <a href={href.query(domain, { model: spec.model })} className="hover:no-underline" title="Query this model's table and its inputs (read-only SQL)">
                   <SquareTerminal /> Query data
+                </a>
+              </Button>
+            )}
+            {!isNew && (
+              <Button variant="outline" asChild>
+                <a href={href.lineage(domain, `${domain}.${spec.model}@${spec.layer}`)} className="hover:no-underline" title="Where its columns come from, and what uses them">
+                  <GitBranch /> Lineage
                 </a>
               </Button>
             )}

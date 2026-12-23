@@ -136,6 +136,97 @@ export interface RegisterTable extends EffectiveRefresh {
   flags: { code: string; kind: "speed" | "details"; message: string }[];
 }
 
+// Lineage (D193) ----------------------------------------------------------------------------------
+
+export type LineageLayer = "source" | "staging" | "datalake" | "base_copy" | "base" | "master" | "mart";
+export type ValueKind = "copy" | "rename" | "cast" | "transform" | "aggregate" | "system";
+export type RowKind = "filter" | "join_key" | "group_by" | "order";
+
+export interface LineageTable {
+  id: string;
+  name: string;
+  layer: LineageLayer;
+  kind: "source" | "object" | "child_table" | "base_copy" | "model";
+  /** The object that a source, staging or datalake table belongs to. */
+  object: string | null;
+  system: string | null;
+  status: "published" | "draft";
+  description: string | null;
+  /** Why PRISM cannot follow the SQL of this model. */
+  problem: string | null;
+  column_count: number;
+}
+
+export interface LineageColumn {
+  name: string;
+  type: string | null;
+  description: string | null;
+  /** PRISM adds this column. */
+  system: boolean;
+  classification: string | null;
+  /** The SQL that makes the value, first to last. */
+  made_by: { step: string; sql: string }[];
+  /** Why PRISM cannot say where the column comes from. */
+  unknown: string | null;
+}
+
+export interface LineageEnd {
+  table: string;
+  column: string;
+  kind: ValueKind;
+}
+
+/** A column that decides which rows the `target` table has. */
+export interface LineageRule {
+  table: string;
+  column: string;
+  kind: RowKind;
+  target: string;
+  condition: string;
+}
+
+export interface LineageLink {
+  source: string;
+  target: string;
+}
+
+export interface LineageMapData {
+  tables: LineageTable[];
+  links: LineageLink[];
+}
+
+export interface LineageOverview {
+  domain: string;
+  tables: (LineageTable & { columns: string[] })[];
+  links: LineageLink[];
+}
+
+export interface TableLineage {
+  table: LineageTable;
+  columns: (LineageColumn & { from: LineageEnd[]; used_by: LineageEnd[]; decides: LineageRule[] })[];
+  rules: LineageRule[];
+  map: LineageMapData;
+}
+
+export interface ColumnLineage {
+  table: string;
+  column: string;
+  tables: (LineageTable & { columns: LineageColumn[] })[];
+  edges: { source: LineageEnd; target: LineageEnd; kind: ValueKind }[];
+  decides: LineageRule[];
+}
+
+/** A column that a changed spec takes away, renames or gives another type, and the models that use it (D193). */
+export interface ColumnImpact {
+  table: string;
+  column: string;
+  change: "removed" | "renamed" | "type";
+  to: string | null;
+  models: { model: string; layer: string; status: string; columns: string[]; rows: RowKind[] }[];
+  /** Models that read the table with SQL that PRISM cannot follow. */
+  unclear: string[];
+}
+
 export interface Register {
   domain: string;
   domain_owner: string | null;
@@ -1175,6 +1266,8 @@ export interface SpecPreview {
   change: ChangeClass | null;
   /** New columns whose header is in no file PRISM has (D190); left out when the spec is not valid. */
   unseen?: { name: string; source: string }[];
+  /** The models that use a column this change takes away, renames or gives another type (D193). */
+  impact?: ColumnImpact[];
 }
 
 
@@ -2418,6 +2511,12 @@ export const api = {
   reset: () => request<{ status: string; left?: string[] }>("/api/local/reset", { method: "POST" }),
   domainPage: (domain: string) => request<DomainPage>(`/api/domains/${domain}/page`),
   freshnessStandards: () => request<FreshnessStandards>("/api/freshness/standards"),
+  lineage: (domain: string) => request<LineageOverview>(`/api/domains/${domain}/lineage`),
+  lineageTable: (domain: string, table: string) =>
+    request<TableLineage>(`/api/domains/${domain}/lineage/table?${new URLSearchParams({ table })}`),
+  lineageColumn: (domain: string, table: string, column: string) =>
+    request<ColumnLineage>(`/api/domains/${domain}/lineage/column?${new URLSearchParams({ table, column })}`),
+  lineageExportUrl: (domain: string, format: "csv" | "json") => `/api/domains/${domain}/lineage/export?format=${format}`,
   register: (domain: string) => request<Register>(`/api/domains/${domain}/register`),
   registerExportUrl: (domain: string, format: "csv" | "json") => `/api/domains/${domain}/register/export?format=${format}`,
   sidebar: (domain: string) => request<SidebarData>(`/api/domains/${domain}/sidebar`),

@@ -3,6 +3,7 @@ import { AlertTriangle, ArrowDown, ArrowLeft, ArrowUp, Check, CheckCircle2, File
 import { api, type AiDraftInfo, type SensitiveScheme, type AppFlowFilter, type AppFlowOptions, type Draft, type DraftStatus, type FieldError, type ObjectSpec, type RenameCheck, type SchemaEvent, type SpecPreview } from "@/api";
 import { ActionBar } from "@/components/ActionBar";
 import { AssetLock, lockKey, locksApi } from "@/components/AssetLock";
+import { ImpactList } from "@/components/ImpactList";
 import { SpeedFields } from "@/components/SpeedFields";
 import { Callout, ErrorState, Mono, PageHeader, PageSkeleton } from "@/components/page";
 import { ConfidenceBadge, ReviewChecklist, useTicks } from "@/components/AiReview";
@@ -982,6 +983,7 @@ export function SpecEditor({ domain, object, event }: Props) {
                   <li key={c}>{c}</li>
                 ))}
               </ul>
+              <ImpactList domain={domain} impact={preview.impact ?? []} />
               {preview.change.kind === "breaking" && (
                 <div className="mt-1 text-xs">The prototype does not rebuild base after a breaking change.</div>
               )}
