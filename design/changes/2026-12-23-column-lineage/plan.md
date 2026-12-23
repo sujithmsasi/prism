@@ -1,6 +1,6 @@
 # Plan: column lineage
 
-- Spec: `./spec.md` (approved 2026-12-23)
+- Spec: `./spec.md` (draft; reviewed with the pull request)
 - Branch: `feat/project-thread-pz0o2l` off `feature/prism-demo`
 
 ## Commits, in order

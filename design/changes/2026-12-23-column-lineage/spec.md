@@ -1,7 +1,7 @@
 # Spec: column lineage
 
-- Intent: `./intent.md` (approved 2026-12-23)
-- Status: approved 2026-12-23
+- Intent: `./intent.md` (draft; reviewed with the pull request)
+- Status: draft; reviewed with the pull request
 - Decisions: adds D193; relies on D83, D94, D101, D161, D178, D182
 
 ## Design

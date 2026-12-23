@@ -2,7 +2,7 @@
 
 - Date: 2026-12-23
 - Owner: data steward
-- Status: approved 2026-12-23
+- Status: draft; reviewed with the pull request
 - Ticket: none
 
 ## Problem

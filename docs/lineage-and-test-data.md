@@ -1,6 +1,8 @@
 # Lineage, test data and expected results (D101)
 
-A plan, not built yet. Three pieces that share one idea: PRISM already knows, from the specs, where every column comes from and what every load must do, so it can draw the lineage, generate the data that tests the loads, and hold the expected results that prove the business logic.
+Status: column lineage for objects and models is built (D193). The lineage file in the publish pull request, the check `PRISM-LIN-01`, the assistant's answers, test data and expected results are still a plan.
+
+Three pieces that share one idea: PRISM already knows, from the specs, where every column comes from and what every load must do, so it can draw the lineage, generate the data that tests the loads, and hold the expected results that prove the business logic.
 
 1. **Column-level lineage** across landing, staging, datalake, base and master, worked out from object specs (no parsing needed) and from model SQL with `sqlglot` (approved, D94).
 2. **Test data for the datalake**: synthetic source files, written from a short scenario per object, that cover every CDC operation and every SCD2 edge case, together with the datalake state the load must end in.
@@ -19,6 +21,11 @@ Ingestion comes first (decided 2026-12-06): pieces 1 and 2 can be built now; pie
 All three feed the pull request check that D87 already defined (`data_tests`, run by `lumen.check` on `prism/fixtures/...`), and nothing in them needs data from a real system.
 
 ## Part 1: column-level lineage
+
+What was built differs from this plan in three places (D193):
+- The graph is worked out when it is asked for, from the published specs. It is not kept beside each spec version.
+- PRISM walks the SQL itself, one step at a time, after `sqlglot` has given every column its table. It does not use `sqlglot.lineage`, which leaves out the columns that decide rows.
+- A table address is `<domain>.<name>@<layer>`, without the source system.
 
 ### What it covers
 
@@ -264,8 +271,8 @@ To add to the LUMEN handoff brief (`lumen-handoff/lumen-brief.md` in the project
 
 ## Steps
 
-1. **Object lineage**: `prism/core/lineage.py` for object specs, the column panel, impact on rename and drop in the editor. No new dependency.
-2. **Model lineage**: `sqlglot` lineage for `sql` and `mapping` models, influence edges, golden tests on the seeded models, the Lineage page, `prism-lineage/v1` in publish, `PRISM-LIN-01`.
+1. **Object lineage**: `prism/core/lineage.py` for object specs, the column panel, impact on rename and drop in the editor. No new dependency. Built (D193).
+2. **Model lineage**: `sqlglot` lineage for `sql` and `mapping` models, influence edges, golden tests on the seeded models, the Lineage page. Built (D193). Still to do: `prism-lineage/v1` in publish, `PRISM-LIN-01`.
 3. **Scenario and reference model**: `prism-scenario/v1`, the reference model, writers for files and Qlik, the default scenario from a spec, the Test data tab and `prism testdata`.
 4. **DMS and JDBC writers**: with the DMS connector work, the DMS writer and its endpoint settings; the JDBC writer on the sample database.
 5. **Fixtures in publish**: Save as fixtures, fixtures in the publish pull request, `PRISM-DATA-02` once LUMEN's `lumen.check` runs fixtures.

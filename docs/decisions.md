@@ -1329,6 +1329,18 @@ A column in an ingestion spec is copied from the file, by its header. Nothing wo
 Why: a column with no source and no rule is almost always a mistake, and the first sign of it was a blank column after the load.
 Revisit if: ingestion specs get columns with a rule, or the other source types need the same check.
 
+## D193. Lineage follows every column from its source to the marts, is worked out on request, and is never guessed
+Builds the lineage part of D101 for objects and models.
+- The Lineage page shows the map of a domain, one table, and one column followed from its source to every table that gets it, with the SQL of each step. The same graph is exported as CSV and as JSON (`prism-lineage/v1`), from the page, the API and `python -m prism lineage`.
+- Value kinds: copy, rename, cast, transform, aggregate, system. Row kinds: filter, join key, group by, order. A row kind belongs to the table, because a change in that column changes its rows and not one output column.
+- An address is `<domain>.<name>@<layer>` for a table, with `.<column>` for a column. Other parts of PRISM, such as a glossary, link to columns with this address.
+- PRISM walks the SQL itself after `sqlglot` has given every column its table, one step of a model at a time. `sqlglot.lineage` gives the value path only: it leaves out row kinds and the name of the step.
+- The graph is worked out when it is asked for, from the published specs. Reading SQL is kept in memory by the content of the spec. This changes D101, which kept the graph beside each spec version.
+- What cannot be followed is marked with the reason, on the column or the model. The model still shows the tables it reads.
+- When a spec change removes, renames or retypes a column, or keeps it in staging only, the spec editor lists the models that use it. It warns and does not stop the change.
+Why: a removed column can break models that nobody has listed, and a stored graph can be older than the spec it describes.
+Revisit if: a domain is too large to work out on request, a change must be stopped and not only warned about, or models read tables of another domain.
+
 ## Open
 - Where Spark runs: locally in-process (D64); Glue or EMR Serverless for AWS (D47). CLAUDE.md's engine line still names SDP; D63 and D64 chose our own runner on MERGE
 - LLM provider: config chooses (D29); `anthropic` with an API key, `bedrock` where only Bedrock is reachable
@@ -1355,7 +1367,7 @@ Revisit if: ingestion specs get columns with a rule, or the other source types n
 - Multi-step models (D115): when `read: changes` and checkpoints run locally, whether `table.partition_by` is checked against LUMEN's table options; model publish is built (D129), and LUMEN 0.3.0 is the planned model runner release (D155)
 - Master workflows (D94): the launcher's parameter file format and whether it waits for the AWS job, how domains deploy Control-M folders, consumer positions in the control tables (with the architect), retention of failed audit branches, where other-catalog inputs are mapped
 - Control-M launcher (D95): job name template and prefixes, S3 access from scheduler hosts, the kill signal Control-M sends, when folders move to `exit_codes = v1`, upgrading `lumen-launch` on shared hosts
-- Lineage and test data (D101): which data catalog receives lineage, whether PRISM reads the lineage Glue 6.1 sends to the Glue Data Catalog by default (for imported jobs and a check that a job does what its spec says, D135), sensitive column tags across transform edges, the organisation's DMS endpoint settings and `AR_H_CHANGE_SEQ`, masked non-production data for legacy parity, who owns the reference model
+- Lineage and test data (D101, D193): which data catalog receives lineage and in which format, when `prism-lineage/v1` goes into the publish pull request with its check `PRISM-LIN-01`, whether PRISM reads the lineage Glue 6.1 sends to the Glue Data Catalog by default (for imported jobs and a check that a job does what its spec says, D135), sensitive column tags across transform edges, the organisation's DMS endpoint settings and `AR_H_CHANGE_SEQ`, masked non-production data for legacy parity, who owns the reference model
 - Query panel (D102): whether staging keeps rows an ingestion filter excludes (proposed: yes), CDC `on_unmatch` default, whether saved queries move into the repository
 - Engine choice and Athena steps (D103): who owns EMR Serverless applications, Athena workgroups and scan cutoffs, whether existing scratch tables are read downstream
 - Delivery loop (D105): whether `make verify` should also run the Spark tests where Java is present, who reviews intents when the owner is away, and whether change folders stay in this repo or move to the tracker once the organisation's Jira link (D85) exists
