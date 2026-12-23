@@ -1,4 +1,4 @@
-// The guided tour (D198). Opening #/tour starts it from any page: it walks the real pages, lights up one part at a
+// The guided tour (D200). Opening #/tour starts it from any page: it walks the real pages, lights up one part at a
 // time and explains it on a small card. The page underneath cannot be clicked, so a tour never changes anything.
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -42,8 +42,15 @@ export function cardPlace(spot: Box | null, card: Size, view: Size): { left: num
   return { left: view.width - card.width - EDGE, top: view.height - card.height - EDGE };
 }
 
-/** The stop to show after the browser's Back or Forward button: the nearest one on that page, earlier ones first. */
-export function stopForHash(stops: TourStop[], at: number, hash: string): number | null {
+/** Two stops can share a page, so each page in the browser's history remembers which stop it showed. */
+const remember = (i: number) => window.history.replaceState({ ...window.history.state, tour: i }, "");
+
+/**
+ * The stop to show after the browser's Back or Forward button: the one that page remembers, else the nearest one on
+ * that page, earlier ones first. Null when the tour has no stop there.
+ */
+export function stopForHash(stops: TourStop[], at: number, hash: string, remembered?: number): number | null {
+  if (remembered != null && stops[remembered]?.to === hash) return remembered;
   if (stops[at]?.to === hash) return at;
   for (let i = at - 1; i >= 0; i--) if (stops[i].to === hash) return i;
   for (let i = at + 1; i < stops.length; i++) if (stops[i].to === hash) return i;
@@ -127,14 +134,25 @@ function TourCard({ stops, at, onGo, onEnd }: { stops: TourStop[]; at: number; o
     if (r && r.height && (r.width !== size.width || r.height !== size.height)) setSize({ width: r.width, height: r.height });
   });
 
-  useEffect(() => next.current?.focus({ preventScroll: true }), [stop]);
+  // At the end, focus goes back to where it was, so a keyboard user does not lose the place.
+  useEffect(() => {
+    const before = document.activeElement as HTMLElement | null;
+    return () => {
+      if (before?.isConnected) before.focus({ preventScroll: true });
+    };
+  }, []);
+  // Focus moves into the card, and stays on the button in use (Back pressed twice goes back twice).
+  useEffect(() => {
+    if (!card.current?.contains(document.activeElement)) next.current?.focus({ preventScroll: true });
+  }, [stop]);
 
   // Keys belong to the tour while it is open: the shortcuts of the page (search, Ask PRISM) wait.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      const plain = !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey; // Alt+Left is the browser's own Back
       if (e.key === "Escape") onEnd();
-      else if (e.key === "ArrowRight" && !last) onGo(at + 1);
-      else if (e.key === "ArrowLeft" && at > 0) onGo(at - 1);
+      else if (plain && e.key === "ArrowRight" && !last) onGo(at + 1);
+      else if (plain && e.key === "ArrowLeft" && at > 0) onGo(at - 1);
       else if (e.key === "Tab") {
         const all = [...(card.current?.querySelectorAll<HTMLElement>("button") ?? [])];
         const i = all.indexOf(document.activeElement as HTMLElement);
@@ -176,13 +194,11 @@ function TourCard({ stops, at, onGo, onEnd }: { stops: TourStop[]; at: number; o
           !ready && "opacity-0",
         )}
       >
-        <div className="flex items-start justify-between gap-3">
-          <h2 className="text-base font-semibold">{stop.title}</h2>
-          <Button variant="ghost" size="icon" className="-mr-1.5 -mt-1.5 shrink-0" onClick={onEnd} aria-label="End the tour">
-            <X />
-          </Button>
-        </div>
+        <Button variant="ghost" size="icon" className="absolute right-2.5 top-2.5" onClick={onEnd} aria-label="End the tour">
+          <X />
+        </Button>
         <div id="tour-text" aria-live="polite">
+          <h2 className="pr-9 text-base font-semibold">{stop.title}</h2>
           <p className="mt-1 text-sm leading-relaxed text-muted-foreground">{stop.text}</p>
           {stop.list && (
             <ol className="mt-3 flex flex-wrap gap-1.5" aria-label="Steps of a request">
@@ -228,6 +244,7 @@ export function Tour({ route, domain, ready }: { route: Route; domain: string | 
       setAt(0);
       // Replace, so the browser's Back button does not start the tour again.
       window.location.replace(found[0].to);
+      remember(0);
     });
     return () => {
       live = false;
@@ -238,6 +255,7 @@ export function Tour({ route, domain, ready }: { route: Route; domain: string | 
     if (!stops) return;
     setAt(i);
     if (window.location.hash !== stops[i].to) window.location.hash = stops[i].to;
+    remember(i);
   }, [stops]);
   const end = useCallback(() => setStops(null), []);
 
@@ -246,7 +264,7 @@ export function Tour({ route, domain, ready }: { route: Route; domain: string | 
     if (!stops) return;
     const onHash = () => {
       if (window.location.hash === "#/tour") return;
-      const i = stopForHash(stops, at, window.location.hash);
+      const i = stopForHash(stops, at, window.location.hash, (window.history.state as { tour?: number } | null)?.tour);
       if (i === null) end();
       else setAt(i);
     };

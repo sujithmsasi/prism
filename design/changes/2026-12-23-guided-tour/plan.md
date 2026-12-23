@@ -6,7 +6,7 @@
 ## Commits, in order
 1. Intent, spec and plan
 2. Tour, its links and marks on the pages, with Vitest
-3. D198, README and repo map
+3. D200, README and repo map
 4. `make verify`, test record, pull request
 
 ## Dependencies

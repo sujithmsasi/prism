@@ -1416,7 +1416,7 @@ Revisit if: old saves of model tables must be cleaned up more often than their r
 Why: two copies of the same logic, one as SQL and one as a mapping, would drift. Most agent SQL has parts and inner queries that the simple mapping cannot hold, so turning it into a mapping would lose logic.
 Revisit if: people need to add tables and joins from Visual, or a SQL model must become typed steps.
 
-## D198. A guided tour walks the real pages and changes nothing
+## D200. A guided tour walks the real pages and changes nothing
 - `#/tour` starts it. The Tour link in the top bar, the account menu and search open this address, so it is also a link to share. It waits through sign-in.
 - The tour opens the real pages and lights one part at a time. It shows what the domain has today: a table that loaded, the request that went furthest and its model.
 - When the domain has no load, request or model yet, the stop says so or is left out. The tour needs no AI connection.

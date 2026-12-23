@@ -110,7 +110,7 @@ export function routeDomain(route: Route): string | null {
 
 export const href = {
   home: () => "#/",
-  /** Starts the guided tour (D198); works as a link to share. */
+  /** Starts the guided tour (D200); works as a link to share. */
   tour: () => "#/tour",
   newDomain: () => "#/new-domain",
   activity: (kind?: string) => `#/activity${kind ? `?kind=${kind}` : ""}`,

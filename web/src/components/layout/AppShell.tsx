@@ -88,7 +88,7 @@ function AskButton({ open, onToggle }: { open: boolean; onToggle: () => void }) 
   );
 }
 
-/** Starts the guided tour (D198). On a phone it is in the account menu instead. */
+/** Starts the guided tour (D200). On a phone it is in the account menu instead. */
 function TourLink() {
   return (
     <a
@@ -636,6 +636,11 @@ export function AppShell({
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
+
+  // The Ask PRISM panel would cover what the tour shows (D200).
+  useEffect(() => {
+    if (route.page === "tour") setAssistant(false);
+  }, [route.page]);
 
   useEffect(() => {
     try {

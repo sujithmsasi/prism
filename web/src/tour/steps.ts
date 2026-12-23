@@ -1,4 +1,4 @@
-// What the guided tour shows (D198): one list of stops, each on a real page. A stop names its page and the part of
+// What the guided tour shows (D200): one list of stops, each on a real page. A stop names its page and the part of
 // the page to light up; the picks (which table, model and request) come from what the domain has today.
 import { api, type SidebarData, type ModelListItem } from "@/api";
 import { requestsApi, type RequestListItem } from "@/requestsApi";
@@ -8,7 +8,7 @@ import { href } from "@/router";
 export interface TourPicks {
   domain: string | null;
   object: string | null;
-  /** False when the picked table has no load yet, so its boxes are empty. */
+  /** False when the last load of the picked table is missing or did not go well, so its boxes can be empty. */
   loaded: boolean;
   model: string | null;
   request: string | null;
@@ -52,7 +52,7 @@ export function tourStops(p: TourPicks): TourStop[] {
     d && p.object ? {
       id: "pipeline",
       title: "From a file to the datalake",
-      text: `Every load follows these steps, from left to right. Staging is a waiting area where the checks run. If a check fails, the load stops there and bad rows go no further.${p.loaded ? "" : " This table has no load yet, so the boxes are empty."}`,
+      text: `Every load follows these steps, from left to right. Staging is a waiting area where the checks run. If a check that must pass fails, the load stops there. Bad rows go no further.${p.loaded ? "" : " This table has no good load yet, so some boxes can be empty."}`,
       to: href.object(d, p.object),
       spot: "pipeline",
     } : null,
@@ -111,14 +111,14 @@ export function tourStops(p: TourPicks): TourStop[] {
     {
       id: "ai-use",
       title: "Every AI call is on record",
-      text: "This page lists the AI calls: who made them, what they cost, and if the answer was used.",
+      text: "These are the totals of all AI calls, with their cost. The list below shows who made each call, and if its answer was used.",
       to: href.aiUse(),
       spot: "ai-use",
     },
     {
       id: "end",
       title: "That is the full path",
-      text: "Press Ask PRISM to ask a question about any page. To see this tour again, press Tour beside it, or use your account menu.",
+      text: "Ask PRISM, lit above, answers questions about the page you are on. To see this tour again, open your account menu and press Take a tour.",
       to: d ? href.domain(d) : href.home(),
       spot: "help",
     },
@@ -145,7 +145,7 @@ export function pickExamples(
   return {
     domain,
     object: object?.name ?? null,
-    loaded: object?.health !== "never_run",
+    loaded: object?.health === "healthy",
     model: model?.model ?? null,
     request: request?.id ?? null,
   };

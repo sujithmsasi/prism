@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// The guided tour (D198): it starts from #/tour, walks real pages, never writes, and is easy to leave and start again.
+// The guided tour (D200): it starts from #/tour, walks real pages, never writes, and is easy to leave and start again.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -36,7 +36,7 @@ describe("what the tour shows", () => {
     expect(picks).toEqual({ domain: "fin", object: "refunds", loaded: false, model: null, request: null });
     const stops = tourStops(picks);
     expect(stops.map((s) => s.id)).not.toContain("model");
-    expect(stops.find((s) => s.id === "pipeline")!.text).toContain("no load yet");
+    expect(stops.find((s) => s.id === "pipeline")!.text).toContain("no good load yet");
     const stages = stops.find((s) => s.id === "stages")!;
     expect(stages.to).toBe(href.requests("fin"));
     expect(stages.list).toHaveLength(8);
@@ -83,6 +83,8 @@ it("finds the nearest stop for the browser's Back button, and none for another p
   expect(stopForHash(stops, 4, href.object("fin", "payouts"))).toBe(3);
   expect(stopForHash(stops, 0, href.lineage("fin"))).toBe(8);
   expect(stopForHash(stops, 4, href.settings())).toBeNull();
+  expect(stopForHash(stops, 10, href.domain("fin"), 11)).toBe(11);
+  expect(stopForHash(stops, 10, href.requests("fin"), 11)).toBe(4);
 });
 
 describe("the tour in the app", () => {
@@ -131,7 +133,7 @@ describe("the tour in the app", () => {
     await waitFor(() => expect(window.location.hash).toBe(href.domain("fin")));
   });
 
-  it("opens each page in turn, goes back, and finishes, with no call that writes", async () => {
+  it("opens each page in turn, goes back, and finishes, with no call that saves", async () => {
     await open(href.requests("fin"));
     act(() => { window.location.hash = "#/tour"; });
     const stops = tourStops({ domain: "fin", object: "payouts", loaded: true, model: "settled", request: null });
@@ -152,6 +154,20 @@ describe("the tour in the app", () => {
     expect(calls.filter((c) => !c.startsWith("GET "))).toEqual([]);
   });
 
+  it("follows the browser's Back and Forward to the stop each page showed", async () => {
+    await open(href.requests("fin"));
+    act(() => { window.location.hash = "#/tour"; });
+    const last = tourStops({ domain: "fin", object: "payouts", loaded: true, model: "settled", request: null }).length;
+    await press("Start the tour");
+    for (let i = 2; i < last; i++) await press("Next");
+    const at = async (n: number) => waitFor(async () => expect((await card()).textContent).toContain(`${n} of ${last}`));
+    await at(last);
+    act(() => window.history.back());
+    await at(last - 1);
+    act(() => window.history.forward());
+    await at(last); // the first stops are on this page too
+  });
+
   it("ends with Escape or when another page opens, and starts again from the link", async () => {
     await open("#/tour");
     await card();
@@ -170,6 +186,8 @@ describe("the tour in the app", () => {
     fireEvent.keyDown(window, { key: "ArrowRight" });
     expect(within(await card()).getByRole("heading").textContent).toBe("Where the data comes from");
     fireEvent.keyDown(window, { key: "ArrowLeft" });
+    expect(within(await card()).getByRole("heading").textContent).toBe("Welcome to PRISM");
+    fireEvent.keyDown(window, { key: "ArrowRight", altKey: true }); // the browser's own shortcut
     expect(within(await card()).getByRole("heading").textContent).toBe("Welcome to PRISM");
     fireEvent.keyDown(window, { key: "k", ctrlKey: true });
     expect(screen.queryByRole("dialog", { name: "Search" })).toBeNull();
