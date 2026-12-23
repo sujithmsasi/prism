@@ -1746,8 +1746,8 @@ def model_reasons(settings: Settings, spec: Any, lumen_version: str, repo: Domai
     out += format_3_reasons(settings, spec, repo, adapter)
     for (kind, name), steps in table_format.athena_reads(spec).items():
         if why := table_format.why_input(settings, spec.domain, kind, name):
-            out.append(f"{why}. Athena cannot read that, and it reads it in the step {', '.join(steps)}. Run that step in "
-                       "Spark.")
+            out.append(f"{why}. Athena cannot read that, and this model reads it with Athena in the step "
+                       f"{', '.join(steps)}. Run that step in Spark.")
     return out
 
 
