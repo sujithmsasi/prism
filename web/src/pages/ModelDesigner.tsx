@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, AlignLeft, ArrowLeft, ArrowRight, BookA, Bot, Check, CheckCircle2, ClipboardList, Code2, Database, FileText, FlaskConical, GitBranch, ListOrdered, Play, Plus, Rocket, Save, Search, Sparkles, SquareTerminal, Table2, Trash2, Wand2, Workflow, X, XCircle } from "lucide-react";
+import { AlertTriangle, AlignLeft, ArrowLeft, ArrowRight, BookA, Bot, Check, CheckCircle2, ClipboardList, Code2, Database, FileText, FlaskConical, GitBranch, History, ListOrdered, Play, Plus, Rocket, Save, Search, Sparkles, SquareTerminal, Table2, Trash2, Undo2, Wand2, Workflow, X, XCircle } from "lucide-react";
 import {
   api,
   type EngineOption,
@@ -34,9 +34,10 @@ import { AssetLock } from "@/components/AssetLock";
 import { href } from "@/router";
 import { MODEL_STATUS } from "./ModelsPage";
 import { EngineBadge } from "./ObjectPage";
-import { addInput, emptySpec, leftColumns, ownSettings, parseKey, removeInput, toSql, warningTitle } from "./modelEdit";
+import { BUILD_NAME, addInput, bringBack, compileMapping, emptySpec, hasBuild, leftColumns, ownSettings, parseKey, removeInput, sameBuild, toSql, warningTitle, withSuggestion } from "./modelEdit";
 import { BuiltBadge, ChangedRows } from "./ChangedRows";
 import { LoadForm, ParamsEditor, StepsBuilder } from "./ModelSteps";
+import { ModelFlow, SqlVisual } from "./SqlVisual";
 
 const TAB_OF: Record<ModelSpec["build"]["mode"], string> = { mapping: "visual", sql: "sql", steps: "steps" };
 
@@ -168,17 +169,7 @@ function VisualBuilder({ spec, setSpec, columnsOf, onSuggest, suggesting }: {
   suggesting: boolean;
 }) {
   const m = spec.build.mapping;
-  if (spec.build.mode !== "mapping" || !m) {
-    return (
-      <Callout tone="info" icon={<Code2 />} title={spec.build.mode === "steps" ? "This model is built in steps" : "This model is written in SQL"} action={
-        <Button size="sm" variant="outline" onClick={onSuggest} disabled={suggesting || !spec.inputs.length}>
-          <Wand2 /> Start a visual mapping
-        </Button>
-      }>
-        Visual editing works for mapping models. Starting a visual mapping replaces the SQL with a suggestion from the inputs.
-      </Callout>
-    );
-  }
+  if (!m) return null;
   const setMapping = (patch: Partial<typeof m>) => setSpec({ ...spec, build: { ...spec.build, mapping: { ...m, ...patch } } });
   const joinable = spec.inputs.filter((i) => i.alias !== m.primary && !m.joins.some((j) => j.input === i.alias));
   const setColumn = (i: number, patch: Partial<TargetColumn>) =>
@@ -321,8 +312,10 @@ function VisualBuilder({ spec, setSpec, columnsOf, onSuggest, suggesting }: {
 
 // Build: SQL ---------------------------------------------------------------------------------------
 
-function SqlEditor({ spec, setSpec, columnsOf, compiled }: { spec: ModelSpec; setSpec: (s: ModelSpec) => void; columnsOf: (ref: string) => string[]; compiled?: string }) {
-  const sqlSpec = spec.build.mode === "sql" ? spec : null;
+function SqlEditor({ spec, setSpec, onConvert, columnsOf, compiled }: { spec: ModelSpec; setSpec: (s: ModelSpec) => void; onConvert: (s: ModelSpec) => void; columnsOf: (ref: string) => string[]; compiled?: string }) {
+  // A mapping with columns shows the SQL it makes. A new model has none, so its SQL can be typed at once.
+  const fromMapping = spec.build.mode === "mapping" && hasBuild(spec);
+  const sql = fromMapping && spec.build.mapping ? compileMapping(spec.build.mapping) : (spec.build.sql ?? "");
   if (spec.build.mode === "steps") {
     return (
       <div className="space-y-2">
@@ -336,25 +329,25 @@ function SqlEditor({ spec, setSpec, columnsOf, compiled }: { spec: ModelSpec; se
   return (
     <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_15rem]">
       <div className="space-y-2">
-        {!sqlSpec && (
-          <Callout tone="info" icon={<Code2 />} title="Edit as SQL" action={
-            <Button size="sm" variant="outline" onClick={() => setSpec(toSql(spec))}>Convert to SQL</Button>
+        {fromMapping && (
+          <Callout tone="info" icon={<Code2 />} title="This SQL is made from the visual mapping" action={
+            <Button size="sm" variant="outline" onClick={() => onConvert(toSql(spec))}>Edit this SQL</Button>
           }>
-            The visual mapping becomes one SELECT you can edit. This is one way: the model stays SQL afterwards.
+            Press Edit this SQL to change it here. The Visual tab then reads your SQL.
           </Callout>
         )}
         <Textarea
-          value={sqlSpec ? (spec.build.sql ?? "") : ""}
+          value={sql}
           onChange={(e) => setSpec({ ...spec, build: { mode: "sql", sql: e.target.value, mapping: null } })}
-          disabled={!sqlSpec}
+          readOnly={fromMapping}
           spellCheck={false}
-          className="min-h-80 font-mono text-xs leading-5"
+          className={cn("min-h-80 font-mono text-xs leading-5", fromMapping && "bg-muted/50")}
           placeholder={"SELECT ...\nFROM <alias>\nLEFT JOIN <alias> ON ..."}
           aria-label="Model SQL"
         />
         <div className="flex flex-wrap items-center justify-between gap-2">
           <p className="text-xs text-muted-foreground">One SELECT. Each input's alias is its table name. Keep to portable SQL so Spark can run it later.</p>
-          {sqlSpec && (
+          {!fromMapping && sql.trim() && (
             <Button
               size="sm"
               variant="outline"
@@ -651,6 +644,9 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
   const detail = useModel(domain, model);
   const inputs = useModelInputs(domain);
   const [spec, setSpecState] = useState<ModelSpec | null>(isNew ? newSpec(domain, startLayer, startPrompt) : null);
+  const latest = useRef(spec); // the model at this moment, for work that ends after the page was drawn
+  const edits = useRef<Promise<unknown>>(Promise.resolve()); // the last edit on its way from the Visual tab
+  const suggested = useRef<ModelSpec | null>(null); // a build that PRISM made and nobody changed yet
   const [dirty, setDirty] = useState(false);
   const [step, setStep] = useState(0);
   const [tab, setTab] = useState(isNew ? "agent" : "visual");
@@ -658,13 +654,16 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
   const [previewOf, setPreviewOf] = useState<string>("");
   const [keyText, setKeyText] = useState("");
   const [notes, setNotes] = useState<string[]>([]);
+  const [earlier, setEarlier] = useState<ModelSpec | null>(null); // what a suggestion, the agent or a switch replaced (D197)
   const [modal, setModal] = useState<"data" | "sql" | "table" | null>(null);
   const [message, setMessage] = useState<{ tone: "good" | "bad"; text: string } | null>(null);
   const [testValues, setTestValues] = useState<Record<string, string>>({});
 
   useEffect(() => {
     if (detail.data && !spec) {
+      latest.current = detail.data.spec;
       setSpecState(detail.data.spec);
+      setEarlier(detail.data.earlier ?? null);
       setTab(TAB_OF[detail.data.spec.build.mode]);
       setStep(WIZARD_STEPS.length - 1); // an existing model opens on its review
     }
@@ -673,10 +672,25 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
     if (spec) setKeyText(spec.key.join(", "));
   }, [spec?.key.join(",")]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const setSpec = (s: ModelSpec) => {
+  const show = (s: ModelSpec) => {
+    latest.current = s;
     setSpecState(s);
+  };
+  const setSpec = (s: ModelSpec) => {
+    show(s);
     setDirty(true);
     if (save.isError) save.reset(); // the message was about the old value
+  };
+  /** Put another build in the model and keep the one it replaces, so no click loses work. One is kept, so what is worth
+   *  less does not take its place: a suggestion nobody changed, or a mapping whose SQL says the same. */
+  const replaceBuild = (next: ModelSpec, how: "new" | "suggest" | "convert" | "back" = "new") => {
+    const now = latest.current;
+    const untouched = !!now && !!suggested.current && sameBuild(now, suggested.current);
+    const keep = how === "back" || (how === "convert" ? !earlier : !untouched);
+    if (now && hasBuild(now) && !sameBuild(now, next) && keep) setEarlier(now);
+    suggested.current = how === "suggest" || (how === "convert" && untouched) ? next : null;
+    setNotes([]);
+    setSpec(next);
   };
   const picks = useMemo(() => [...(inputs.data?.objects ?? []), ...(inputs.data?.models ?? [])], [inputs.data]);
   const pickOf = (ref: string) => picks.find((p) => p.ref === ref);
@@ -711,27 +725,32 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
   const suggest = useMutation({
     mutationFn: () => api.suggestModel(domain, { model: spec?.model || "new_model", layer: spec?.layer ?? "base", inputs: spec?.inputs ?? [] }),
     onSuccess: (r) => {
-      if (!spec) return;
-      setSpec({ ...r.spec, model: spec.model, ...ownSettings(spec), description: spec.description || r.spec.description, tests: { ...r.spec.tests, business: spec.tests.business } });
+      if (!latest.current) return;
+      replaceBuild(withSuggestion(latest.current, r.spec), "suggest");
       setNotes(r.notes);
       setTab("visual");
     },
   });
   const save = useMutation({
-    mutationFn: (s: ModelSpec) => api.saveModel(domain, s.model, s),
-    onSuccess: (d) => {
-      setDirty(false);
-      setSpecState(d.spec);
-      setMessage(d.build_error ? { tone: "bad", text: `Draft saved, but it does not build yet: ${d.build_error}` } : { tone: "good", text: "Draft saved." });
+    mutationFn: (s: ModelSpec) => api.saveModel(domain, s.model, s, earlier),
+    onSuccess: (d, sent) => {
+      if (latest.current === sent) { // what was typed while it was saving stays, as an unsaved change
+        setDirty(false);
+        show(d.spec);
+      }
+      if (earlier && !d.earlier) setMessage({ tone: "bad", text: "Draft saved. The earlier version is not complete, so it is kept only while this page is open." });
+      else setMessage(d.build_error ? { tone: "bad", text: `Draft saved, but it does not build yet: ${d.build_error}` } : { tone: "good", text: "Draft saved." });
       refresh();
       if (isNew) window.location.hash = href.model(domain, d.spec.model);
     },
     onError: (e) => setMessage({ tone: "bad", text: plainError(e) }),
   });
+  /** Save what is there after an edit that is still on its way. */
+  const saveNow = () => void edits.current.then(() => latest.current && save.mutate(latest.current));
   const publish = useMutation({
     mutationFn: () => api.publishModel(domain, model),
     onSuccess: (d) => {
-      setSpecState(d.spec);
+      show(d.spec);
       setMessage({ tone: "good", text: `Published with ${d.target_columns.length} target columns. Run it to build the table.` });
       refresh();
     },
@@ -812,7 +831,7 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
                 </a>
               </Button>
             )}
-            <Button variant="outline" onClick={() => save.mutate(spec)} disabled={save.isPending || !validName || !spec.inputs.length}>
+            <Button variant="outline" onClick={saveNow} disabled={save.isPending || !validName || !spec.inputs.length}>
               <Save /> {save.isPending ? "Saving…" : "Save draft"}
             </Button>
           </>
@@ -891,6 +910,19 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
               <ul className="list-disc pl-4">{notes.map((n) => <li key={n}>{n}</li>)}</ul>
             </Callout>
           )}
+          {earlier && !sameBuild(earlier, spec) && (
+            <Callout tone="info" icon={<History />} title={`Your earlier ${BUILD_NAME[earlier.build.mode]} ${earlier.build.mode === "steps" ? "are" : "is"} kept`} action={
+              <Button size="sm" variant="outline" onClick={() => {
+                const back = bringBack(spec, earlier);
+                replaceBuild(back, "back");
+                setTab(TAB_OF[back.build.mode]);
+              }}>
+                <Undo2 /> Bring it back
+              </Button>
+            }>
+              The model now uses the {BUILD_NAME[spec.build.mode]} below. Bringing the earlier one back keeps a copy of this one too.
+            </Callout>
+          )}
           <Tabs value={tab} onValueChange={setTab}>
             <TabsList>
               <TabsTrigger value="agent"><Sparkles /> Ask the agent</TabsTrigger>
@@ -900,13 +932,21 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
               <TabsTrigger value="steps"><ListOrdered /> Steps</TabsTrigger>
             </TabsList>
             <TabsContent value="visual" className="pt-4">
-              <VisualBuilder spec={spec} setSpec={setSpec} columnsOf={columnsOf} onSuggest={() => suggest.mutate()} suggesting={suggest.isPending} />
+              {spec.build.mode === "mapping" ? (
+                <div className="space-y-5">
+                  <ModelFlow domain={domain} spec={spec} />
+                  <VisualBuilder spec={spec} setSpec={setSpec} columnsOf={columnsOf} onSuggest={() => suggest.mutate()} suggesting={suggest.isPending} />
+                </div>
+              ) : (
+                <SqlVisual domain={domain} spec={spec} latest={() => latest.current ?? spec} setSpec={setSpec} onEdit={(edit) => { edits.current = edit; }}
+                  columnsOf={columnsOf} onSuggest={() => suggest.mutate()} suggesting={suggest.isPending} />
+              )}
             </TabsContent>
             <TabsContent value="sql" className="pt-4">
-              <SqlEditor spec={spec} setSpec={setSpec} columnsOf={columnsOf} compiled={preview?.sql ?? detail.data?.sql} />
+              <SqlEditor spec={spec} setSpec={setSpec} onConvert={(s) => replaceBuild(s, "convert")} columnsOf={columnsOf} compiled={preview?.sql ?? detail.data?.sql} />
             </TabsContent>
             <TabsContent value="steps" className="pt-4">
-              <StepsBuilder spec={spec} setSpec={setSpec} preview={preview} onVerify={() => runPreview.mutate(spec)} verifying={runPreview.isPending} />
+              <StepsBuilder spec={spec} setSpec={spec.build.mode === "steps" ? setSpec : replaceBuild} preview={preview} onVerify={() => runPreview.mutate(spec)} verifying={runPreview.isPending} />
             </TabsContent>
             <TabsContent value="agent" className="pt-4">
               <AgentPanel
@@ -914,7 +954,7 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
                 spec={spec}
                 onApply={(r) => {
                   const next = { ...r.spec, model: spec.model, ...ownSettings(spec) };
-                  setSpec(next);
+                  replaceBuild(next);
                   setPreview(r.preview);
                   setPreviewOf(JSON.stringify(next));
                   setTab(TAB_OF[next.build.mode]);
@@ -1024,7 +1064,7 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
             </Callout>
           )}
           <div className="flex flex-wrap items-center gap-2 border-t pt-4">
-            <Button variant="outline" onClick={() => save.mutate(spec)} disabled={save.isPending || !validName || !spec.inputs.length}>
+            <Button variant="outline" onClick={saveNow} disabled={save.isPending || !validName || !spec.inputs.length}>
               <Save /> Save draft
             </Button>
             <Button variant="outline" onClick={() => publish.mutate()} disabled={isNew || dirty || status !== "draft" || publish.isPending || !!detail.data?.publish_blocked} title={detail.data?.publish_blocked ?? undefined}>

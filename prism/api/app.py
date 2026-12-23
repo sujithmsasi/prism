@@ -324,6 +324,12 @@ class ModelBody(BaseModel):
     engine: str | None = None  # Verify on local (DuckDB, default) or spark (D66)
     log_id: str | None = None  # live log id, polled at /api/run-logs/{log_id}
     params: dict[str, Any] | None = None  # test values for a model's parameters (D115)
+    earlier: dict[str, Any] | None = None  # saving: the model before its SQL or mapping was replaced (D197)
+
+
+class SqlPartsBody(BaseModel):
+    spec: dict[str, Any]
+    edit: dict[str, Any] | None = None  # one change to make in the SQL first, see prism.core.sql_view.change
 
 
 class LegacyImportBody(BaseModel):
@@ -1657,7 +1663,13 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
 
     @app.put("/api/domains/{domain}/models/{model}")
     def model_save(domain: str, model: str, req: ModelBody) -> dict[str, Any]:
-        return model_call(modelling.save_model_from_client, settings, domain, {**req.spec, "model": model})
+        return model_call(modelling.save_model_from_client, settings, domain, {**req.spec, "model": model},
+                          req.earlier)
+
+    @app.post("/api/domains/{domain}/models/sql-parts")
+    def model_sql_parts(domain: str, req: SqlPartsBody) -> dict[str, Any]:
+        """The model's SQL as parts for the Visual tab, after one edit if there is one (D197)."""
+        return model_call(modelling.sql_parts, settings, domain, req.spec, req.edit)
 
     @app.post("/api/domains/{domain}/models/changed-rows")
     def model_changed_rows(domain: str, req: ModelBody) -> dict[str, Any]:
