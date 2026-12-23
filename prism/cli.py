@@ -355,10 +355,22 @@ def serve_address(args, settings: Settings) -> tuple[str, int]:
 
 
 def cmd_register(args, settings: Settings) -> int:
-    from prism.core import catalog, register
+    from prism.core import register
+
+    return _export(args, settings, register.export)
+
+
+def cmd_lineage(args, settings: Settings) -> int:
+    from prism.core import lineage
+
+    return _export(args, settings, lineage.export)
+
+
+def _export(args, settings: Settings, export) -> int:
+    from prism.core import catalog
 
     try:
-        text = register.export(settings, args.domain, args.format)
+        text = export(settings, args.domain, args.format)
     except catalog.NotFound as exc:
         print(exc, file=sys.stderr)
         return 1
@@ -475,6 +487,12 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--format", choices=["csv", "json"], default="csv")
     s.add_argument("--out", help="write to this file instead of the screen")
     s.set_defaults(func=cmd_register)
+
+    s = sub.add_parser("lineage", help="print where every column of a domain comes from")
+    s.add_argument("domain")
+    s.add_argument("--format", choices=["csv", "json"], default="csv")
+    s.add_argument("--out", help="write to this file instead of the screen")
+    s.set_defaults(func=cmd_lineage)
 
     s = sub.add_parser("eval", help="score the AI features on the golden set (stand-in AI unless --live)")
     s.add_argument("--live", action="store_true", help="use the AI provider in Settings > LLM connection (costs money)")
