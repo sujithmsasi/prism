@@ -597,6 +597,267 @@ def test_the_list_of_changes_is_read_from_the_saved_place_only(make):
         assert eng.listed_keys("datalake", listed, 1, now["list"]) == (False, None)
 
 
+# A18: a model that follows the changes of another model -----------------------------------------------------------
+
+BASE, MASTER, MART = "card_transaction", "card_total", "issuer_total"
+
+
+def chain(w: World, mart: bool = False) -> None:
+    """A master that reads the base model, and a mart that reads the master, each with its twin."""
+    w.save()
+    total = {"spec_version": 1, "domain": D, "owner": "domain owner", "history": "scd1", "tests": {"generated": ["key_unique"]}}
+    w.put({**total, "model": MASTER, "layer": "master", "description": "One row for each card.", "key": ["pan_token"],
+           "inputs": [{"ref": BASE, "alias": "t", "kind": "model"}],
+           "build": {"mode": "sql", "sql": "SELECT t.pan_token, max(t.issuer_country) AS issuer_country, count(*) AS n, "
+                                           "sum(t.signed_amount) AS amount FROM t GROUP BY t.pan_token"}})
+    w.save(MASTER, touches={"t": {"pan_token": "pan_token"}})
+    if mart:
+        w.put({**total, "model": MART, "layer": "mart", "description": "One row for each country.",
+               "key": ["issuer_country"], "inputs": [{"ref": MASTER, "alias": "c", "kind": "model"}],
+               "build": {"mode": "sql", "sql": "SELECT c.issuer_country, count(*) AS cards, sum(c.amount) AS amount "
+                                               "FROM c GROUP BY c.issuer_country"}})
+        w.save(MART, touches={"c": {"issuer_country": "issuer_country"}})
+
+
+def model_list(w: World, layer: str, model: str) -> list[dict]:
+    """The rows of a model's change list, oldest first."""
+    with catalog.engine_session(w.settings, w.engine) as eng:
+        rows = eng.load_arrow(layer, change_list.table_name(model)).to_pylist()
+    return sorted(rows, key=lambda r: (r[w.settings.col("load_timestamp")], r["key_hash"] or ""))
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+def test_a_master_builds_only_what_changed_in_its_base_model(make, engine):
+    w = make(engine)
+    w.load()
+    chain(w)
+    w.both(BASE)
+    assert w.both(MASTER)["reason"].startswith("No earlier run saved")
+    first = w.rows[TXN][0]
+    other = next(r["pan_id"] for r in w.rows[PAN] if r["pan_id"] != first["pan_id"] and r["pan_id"] in {t["pan_id"] for t in w.rows[TXN]})
+    w.set(TXN, 0, pan_id=other)  # to another card: both cards have a new total
+    w.load(TXN)
+    assert w.both(BASE)["rows"] == 1
+    built = w.both(MASTER)
+    assert built["mode"] == "changed" and built["rows"] == 2 and names(built) == {BASE: 2}
+    # A run of the base that finds nothing leaves nothing for the master
+    w.both(BASE)
+    built = w.both(MASTER)
+    assert built["mode"] == "changed" and built["rows"] == 0
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+def test_the_change_list_of_a_model(make, engine):
+    w = make(engine)
+    w.load()
+    w.save()
+    w.both()
+    rows = model_list(w, "base", BASE)
+    assert [(r["change_type"], r["key_hash"]) for r in rows] == [("A", None)]  # a new table: read all of it
+    w.set(TXN, 0, status="held")
+    new = {**w.rows[TXN][1], "transaction_id": "T-new"}
+    gone = w.rows[TXN].pop()
+    w.rows[TXN].append(new)
+    w.load(TXN)
+    out = w.run()
+    rows = model_list(w, "base", BASE)[1:]
+    assert sorted((r["change_type"], r["changed_columns"]) for r in rows) == [("D", None), ("I", None), ("U", ["status"])]
+    assert len({r["key_hash"] for r in rows}) == 3 and gone["transaction_id"] != new["transaction_id"]
+    c = w.settings.col
+    assert {r[c("batch_id")] for r in rows} == {out["run_id"]}
+    assert all(r[c("load_timestamp")] and r[c("etl_business_date")] and r["load_date"] for r in rows)
+    w.run()  # nothing changed: nothing more in the list, and the table still says where the list is
+    w.run(all_rows=True)
+    assert len(model_list(w, "base", BASE)) == 4
+    with catalog.engine_session(w.settings, w.engine) as eng:
+        assert eng.save_place("base", BASE)["list"]
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+def test_a_build_of_all_rows_lists_the_real_differences(make, engine):
+    """A mart follows a master, a master a base. When the base builds all its rows, the others still build a few."""
+    w = make(engine)
+    w.load()
+    chain(w, mart=True)
+    for m in (BASE, MASTER, MART):
+        w.both(m)
+    w.set(TXN, 0, amount=Decimal("999.99"))
+    w.load(TXN)
+    assert w.both(BASE, all_rows=True)["mode"] == "all"
+    assert w.both(MASTER)["rows"] == 1
+    built = w.both(MART)
+    assert built["mode"] == "changed" and built["rows"] == 1 and names(built) == {MASTER: 1}
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+def test_new_columns_in_a_base_model_build_all_rows_of_its_master(make, engine):
+    w = make(engine)
+    w.load()
+    chain(w)
+    w.both(BASE)
+    w.both(MASTER)
+    data = modelling.load_model(w.settings, D, BASE)[0].model_dump(mode="json", exclude_none=True)
+    data["build"]["sql"] = data["build"]["sql"].replace("txn.status,", "txn.status, txn.pan_id AS card,")
+    w.put({**data, "columns": []})
+    w.save()
+    w.both(BASE)
+    assert model_list(w, "base", BASE)[-1]["change_type"] == "A"
+    assert changed_check.check(w.settings, D, MASTER, rounds=3)["passed"]
+    w.both(MASTER)  # the base has other columns, so its text is new for the master
+    w.set(TXN, 0, amount=Decimal("5.00"))
+    w.load(TXN)
+    w.both(BASE)
+    assert w.both(MASTER)["mode"] == "changed"
+
+
+def test_a_master_whose_base_model_builds_all_rows_does_the_same(make):
+    w = make()
+    w.load()
+    chain(w)
+    data = modelling.load_model(w.settings, D, BASE)[0].model_dump(mode="json", exclude_none=True)
+    w.put({**data, "load": {**data["load"], "rebuild": "all"}})
+    changed_check.check(w.settings, D, MASTER, rounds=3)
+    w.run(BASE)
+    w.both(MASTER)
+    w.set(TXN, 0, amount=Decimal("5.00"))
+    w.load(TXN)
+    w.run(BASE)
+    assert "it keeps no change list" in w.both(MASTER)["reason"]
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+def test_an_input_model_with_no_rows_left(make, engine):
+    """Its rows then do not come from its own table (D128), so what it listed says nothing about them."""
+    w = make(engine)
+    w.load()
+    chain(w)
+    w.both(BASE)
+    w.both(MASTER)
+    with catalog.engine_session(w.settings, w.engine) as eng:
+        if engine == "local":
+            eng.catalog.load_table(f"base.{BASE}").delete("transaction_id IS NOT NULL")
+        else:
+            eng.spark.sql(f"DELETE FROM {eng.cat}.base.{BASE} WHERE transaction_id IS NOT NULL")
+        assert eng.save_place("base", BASE) is None
+    assert "was not read from its own table" in w.both(MASTER)["reason"]
+
+
+def test_a_master_reads_its_base_as_of_the_save_it_notes(make, monkeypatch):
+    """Another PRISM can finish a run of the base while the master runs. The master must not use rows that its saved
+    place does not have: their old values would be nowhere when they change again."""
+    w = make()
+    w.load()
+    chain(w)
+    w.both(BASE)
+    w.both(MASTER)
+    before = w.table(MASTER)
+    taken = changed_rows.Rebuild.__init__
+
+    def then_the_base_moves(self, *a, **k):
+        taken(self, *a, **k)
+        if self.spec.model == MASTER:
+            w.set(TXN, 0, amount=Decimal("77.00"))
+            w.load(TXN)
+            w.run(BASE)
+
+    with monkeypatch.context() as m:
+        m.setattr(changed_rows.Rebuild, "__init__", then_the_base_moves)
+        w.run(MASTER, all_rows=True)
+    assert w.table(MASTER) == before
+    assert w.both(MASTER)["rows"] == 1
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+def test_a_base_run_that_fails_in_the_write_lists_its_changes_again(make, engine, monkeypatch):
+    w = make(engine)
+    w.load()
+    chain(w)
+    w.both(BASE)
+    w.both(MASTER)
+    w.set(TXN, 0, amount=Decimal("5.00"))
+    w.load(TXN)
+
+    def broken(*a, **k):
+        raise RuntimeError("the disk is full")
+
+    with monkeypatch.context() as m:
+        if engine == "local":
+            from pyiceberg.table import Table
+
+            m.setattr(Table, "overwrite", broken)
+        else:
+            from prism.engine.spark_iceberg import SparkIcebergEngine
+
+            m.setattr(SparkIcebergEngine, "_merge_model", broken)
+        with pytest.raises(RuntimeError):
+            modelling.run_model(w.settings, D, BASE, engine=engine)
+    built = w.both(MASTER)
+    assert built["mode"] == "changed" and built["rows"] == 0  # the base table did not move
+    w.both(BASE)
+    assert w.both(MASTER)["rows"] == 1
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+def test_random_changes_through_a_chain_of_models(make, engine):
+    import random
+
+    rng = random.Random(5)
+    w = make(engine)
+    w.load()
+    chain(w, mart=True)
+    for m in (BASE, MASTER, MART):
+        w.both(m)
+    modes = set()
+    for _ in range(3 if engine == "spark" else 8):
+        for name in (TXN, PAN):
+            for _ in range(rng.randint(0, 2)):
+                n, other = rng.randrange(len(w.rows[name])), rng.choice(w.rows[name])
+                column = rng.choice([c for c in w.rows[name][n] if c not in w.spec(name).key])
+                w.set(name, n, **{column: other[column]})
+            if rng.random() < 0.3:
+                del w.rows[name][rng.randrange(len(w.rows[name]))]
+        w.load(TXN, PAN)
+        # The base can run more than once before the others do
+        ran = [BASE] + [m for m in (MASTER, MART) if rng.random() < 0.7]
+        for m in ran:
+            w.run(m)
+    for m in (BASE, MASTER, MART):
+        modes.add(w.both(m)["mode"])
+    assert modes == {"changed"}
+
+
+def test_no_model_takes_the_name_of_a_change_list(make):
+    w = make()
+    w.save(check=False)
+    data = modelling.load_model(w.settings, D, BASE)[0].model_dump(mode="json", exclude_none=True)
+    data["load"]["rebuild"] = "all"
+    for i in data["inputs"]:
+        i.pop("touches", None)
+    taken = {**data, "model": f"{BASE}_changes"}
+    with pytest.raises(modelling.ModelError, match="The change list of card_transaction is the table base.card_transaction_changes"):
+        modelling.save_model(w.settings, D, taken)
+    modelling.save_model(w.settings, D, {**taken, "layer": "master"})  # another layer, another table
+    modelling.save_model(w.settings, D, {**data, "model": "other_changes"})
+    following = modelling.load_model(w.settings, D, BASE)[0].model_dump(mode="json", exclude_none=True)
+    with pytest.raises(modelling.ModelError, match="The change list of other is the table base.other_changes"):
+        modelling.save_model(w.settings, D, {**following, "model": "other"})
+
+
+def test_the_list_of_a_model_is_in_the_form_the_query_page_and_the_job_config(make):
+    from prism.core import query
+
+    w = make()
+    w.load()
+    chain(w)
+    spec = modelling.load_model(w.settings, D, MASTER)[0]
+    found = modelling.changed_rows_options(w.settings, D, spec.model_dump(mode="json", exclude_none=True))
+    assert found["inputs"][0]["change_list"] is True
+    w.both(BASE)
+    listed = {(t["layer"], t["table"]) for t in query.list_tables(w.settings, D)["tables"]}
+    assert ("base", f"{BASE}_changes") in listed and ("master", f"{MASTER}_changes") not in listed
+    assert modelling.spark_compiled(w.settings, spec)["changed_rows"]["change_list"] == f"master.{MASTER}_changes"
+
+
 # The API of the model form and the Runs page ---------------------------------------------------------------------
 
 def test_the_form_can_ask_check_and_run_through_the_api(make):
