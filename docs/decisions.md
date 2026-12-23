@@ -1405,6 +1405,13 @@ Revisit if: terms are approved in PRISM, one term is used in many domains, or th
 Why: without a list, a master that reads one base model builds all its rows for each small change, so a quick chain from the datalake to a mart is not possible.
 Revisit if: old saves of model tables must be cleaned up more often than their readers run, or base models get history (then the closed rows give the old values), or a model should pass over changes in columns it does not use (then the list must name them).
 
+## D199. The object page keeps run controls in a bar of their own, and page buttons that wrap start at the left
+- The bar under the title holds everything a run needs: the file or table, the business date, the engine, Run now and Upload file and run. The links (Edit spec, Query data, Lineage, Glossary, More actions) stay beside the title.
+- In every page header, buttons beside the title sit at the right edge. When they do not fit there, they go under the title and start at its left edge.
+- The lock card draws no empty row when there is nothing to press, and the closed assistant panel casts no shadow on the page.
+Why: with nine controls in one row, a laptop-width window (1536 px) pushed Glossary and More actions to a second line at the right edge, away from the title and from the other buttons.
+Revisit if: the links beside the title grow past five; then move the least used ones into More actions.
+
 ## Open
 - Business glossary (D195): who approves a change to a Tier 2 CDE, the allowed values of Master Layer, if a column that is not a CDE needs a term, loading approved terms from the catalogue, shared terms of many domains, labels that reach the AI guard through the lineage (a renamed sensitive column in a model is found only by its new name), the name of the data catalogue as a setting (the page says Collibra), a first live eval run of the glossary drafts
 - Where Spark runs: locally in-process (D64); Glue or EMR Serverless for AWS (D47). CLAUDE.md's engine line still names SDP; D63 and D64 chose our own runner on MERGE

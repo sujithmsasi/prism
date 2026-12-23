@@ -177,77 +177,6 @@ export function ObjectPage({ domain, object, tab }: { domain: string; object: st
         }
         actions={
           <>
-            {summary.runnable === false ? (
-              <Badge tone="outline" className="h-9 px-3 text-sm" title="Running this source type needs engine support the prototype does not have yet">
-                Run not available yet for {summary.connector}
-              </Badge>
-            ) : (
-            <>
-            <Select value={sample} onValueChange={setPicked} disabled={runNow.isPending}>
-              <SelectTrigger className="w-72" aria-label="Run with">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {optionList.map((o) => (
-                  <SelectItem key={o.value} value={o.value} hint={o.hint}>
-                    {o.label}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            {asksDates && (
-              <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
-                <Input type="date" className="h-9 w-40" aria-label="Pull from" value={range.from} onChange={(e) => setRange((r) => ({ ...r, from: e.target.value }))} disabled={runNow.isPending} />
-                to
-                <Input type="date" className="h-9 w-40" aria-label="Pull to" value={range.to} onChange={(e) => setRange((r) => ({ ...r, to: e.target.value }))} disabled={runNow.isPending} />
-              </span>
-            )}
-            <Input
-              type="date"
-              className="h-9 w-40"
-              aria-label="Business date"
-              title="etl_business_date of the run; empty means today (UTC). An earlier date is a backfill."
-              value={businessDate}
-              onChange={(e) => setBusinessDate(e.target.value)}
-              disabled={runNow.isPending}
-            />
-            {engineList.length > 1 && (
-              <Select value={chosenEngine} onValueChange={setEngine} disabled={runNow.isPending}>
-                <SelectTrigger className="w-36" aria-label="Engine" title="Engine for this run (D64)">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {engineList.map((e) => (
-                    <SelectItem
-                      key={e.value}
-                      value={e.value}
-                      disabled={!e.available}
-                      hint={e.available ? e.detail || e.label : e.reason}
-                    >
-                      Engine: {e.value === "local" ? "Local" : "Spark"}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            )}
-            <Button onClick={run} disabled={runNow.isPending || !datesOk} title={datesOk ? undefined : "Pick a from date and a to date first"}>
-              <Play className={runNow.isPending ? "animate-pulse" : ""} /> {runNow.isPending ? (chosenEngine === "spark" ? "Running on Spark…" : "Running…") : "Run now"}
-            </Button>
-            <input
-              ref={fileInput}
-              type="file"
-              accept={summary.connector === "file_json" ? ".json,.jsonl,.ndjson,.gz,.zip" : ".csv,text/csv"}
-              className="hidden"
-              aria-label="Upload a file and run"
-              onChange={(e) => uploadAndRun(e.target.files?.[0])}
-            />
-            {(summary.connector === "file_csv" || summary.connector === "file_json") && (
-              <Button variant="outline" onClick={() => fileInput.current?.click()} disabled={runNow.isPending || uploading}>
-                <Upload /> {uploading ? "Uploading…" : "Upload file and run"}
-              </Button>
-            )}
-            </>
-            )}
             <Button variant="outline" asChild>
               <a href={href.edit(domain, object)} className="hover:no-underline">
                 <Pencil /> {openDraft ? "Continue draft" : "Edit spec"}
@@ -299,6 +228,80 @@ export function ObjectPage({ domain, object, tab }: { domain: string; object: st
           </>
         }
       />
+      {/* All a run needs, on one line of its own, so the links beside the title never wrap with it (D199). */}
+      <div role="group" aria-label="Run this object" className="flex flex-wrap items-center gap-2 rounded-xl border bg-card p-3 shadow-card">
+        {summary.runnable === false ? (
+          <Badge tone="outline" className="h-9 px-3 text-sm" title="Running this source type needs engine support the prototype does not have yet">
+            Run not available yet for {summary.connector}
+          </Badge>
+        ) : (
+          <>
+          <Select value={sample} onValueChange={setPicked} disabled={runNow.isPending}>
+            <SelectTrigger className="w-72" aria-label="Run with">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {optionList.map((o) => (
+                <SelectItem key={o.value} value={o.value} hint={o.hint}>
+                  {o.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          {asksDates && (
+            <span className="inline-flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+              <Input type="date" className="h-9 w-40" aria-label="Pull from" value={range.from} onChange={(e) => setRange((r) => ({ ...r, from: e.target.value }))} disabled={runNow.isPending} />
+              to
+              <Input type="date" className="h-9 w-40" aria-label="Pull to" value={range.to} onChange={(e) => setRange((r) => ({ ...r, to: e.target.value }))} disabled={runNow.isPending} />
+            </span>
+          )}
+          <Input
+            type="date"
+            className="h-9 w-40"
+            aria-label="Business date"
+            title="etl_business_date of the run; empty means today (UTC). An earlier date is a backfill."
+            value={businessDate}
+            onChange={(e) => setBusinessDate(e.target.value)}
+            disabled={runNow.isPending}
+          />
+          {engineList.length > 1 && (
+            <Select value={chosenEngine} onValueChange={setEngine} disabled={runNow.isPending}>
+              <SelectTrigger className="w-36" aria-label="Engine" title="Engine for this run (D64)">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {engineList.map((e) => (
+                  <SelectItem
+                    key={e.value}
+                    value={e.value}
+                    disabled={!e.available}
+                    hint={e.available ? e.detail || e.label : e.reason}
+                  >
+                    Engine: {e.value === "local" ? "Local" : "Spark"}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
+          <Button onClick={run} disabled={runNow.isPending || !datesOk} title={datesOk ? undefined : "Pick a from date and a to date first"}>
+            <Play className={runNow.isPending ? "animate-pulse" : ""} /> {runNow.isPending ? (chosenEngine === "spark" ? "Running on Spark…" : "Running…") : "Run now"}
+          </Button>
+          <input
+            ref={fileInput}
+            type="file"
+            accept={summary.connector === "file_json" ? ".json,.jsonl,.ndjson,.gz,.zip" : ".csv,text/csv"}
+            className="hidden"
+            aria-label="Upload a file and run"
+            onChange={(e) => uploadAndRun(e.target.files?.[0])}
+          />
+          {(summary.connector === "file_csv" || summary.connector === "file_json") && (
+            <Button variant="outline" onClick={() => fileInput.current?.click()} disabled={runNow.isPending || uploading}>
+              <Upload /> {uploading ? "Uploading…" : "Upload file and run"}
+            </Button>
+          )}
+          </>
+        )}
+      </div>
       <AssetLock domain={domain} kind="object" name={object} />
 
       {confirmReset && (
