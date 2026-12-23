@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import ast
 import re
+from collections.abc import Iterator
 from typing import Any
 
 import sqlglot
@@ -31,7 +32,8 @@ from prism.core.config import Settings
 from prism.core.model_spec import ModelSpec
 
 MAX_SCRIPT_CHARS = 400_000
-FLAG_COLUMN = re.compile(r"(processed|_flag$|_flg$|_ind$|^is_processed)", re.I)
+FLAG_COLUMN = re.compile(r"(processed|_flag$|_flg$|_ind$)", re.I)
+PROCESSED_COLUMN = re.compile(r"processed", re.I)  # says by its name that a job has read the row
 AUDIT_TABLE = re.compile(r"(audit|_log$|job_log|run_log|etl_log)", re.I)
 SNAKE = re.compile(r"[^a-z0-9_]+")
 HASH_COLUMN = re.compile(r"(^|_)(hash|md5|checksum)(_|$)", re.I)
@@ -381,23 +383,26 @@ def _table_key(t: exp.Table) -> str:
     return ".".join(p for p in (t.catalog, t.db, t.name) if p)
 
 
+def _nodes(statements: list[dict[str, Any]]) -> Iterator[exp.Expression]:
+    for st in statements:
+        try:
+            yield from filter(None, sqlglot.parse(re.sub(r"\{[^{}]+\}", "x", st["sql"]), read="spark"))
+        except sqlglot.errors.ParseError:
+            continue
+
+
 def _write_targets(statements: list[dict[str, Any]]) -> set[str]:
     """Tables the job writes (MERGE INTO, CREATE TABLE AS, INSERT): its own output, not inputs."""
     out: set[str] = set()
-    for st in statements:
-        try:
-            nodes = sqlglot.parse(re.sub(r"\{[^{}]+\}", "x", st["sql"]), read="spark")
-        except sqlglot.errors.ParseError:
-            continue
-        for node in nodes:
-            if isinstance(node, exp.Merge) and isinstance(node.this, exp.Table):
-                out.add(_table_key(node.this).lower())
-            elif isinstance(node, exp.Create) and isinstance(node.this, exp.Table) and node.args.get("kind", "").upper() == "TABLE":
-                out.add(_table_key(node.this).lower())
-            elif isinstance(node, exp.Insert):
-                target = node.this.this if isinstance(node.this, exp.Schema) else node.this
-                if isinstance(target, exp.Table) and not AUDIT_TABLE.search(_table_key(target)):
-                    out.add(_table_key(target).lower())
+    for node in _nodes(statements):
+        if isinstance(node, exp.Merge) and isinstance(node.this, exp.Table):
+            out.add(_table_key(node.this).lower())
+        elif isinstance(node, exp.Create) and isinstance(node.this, exp.Table) and node.args.get("kind", "").upper() == "TABLE":
+            out.add(_table_key(node.this).lower())
+        elif isinstance(node, exp.Insert):
+            target = node.this.this if isinstance(node.this, exp.Schema) else node.this
+            if isinstance(target, exp.Table) and not AUDIT_TABLE.search(_table_key(target)):
+                out.add(_table_key(target).lower())
     return out
 
 
@@ -566,6 +571,7 @@ def analyse(settings: Settings, domain: str, script: str, model: str | None = No
     output: str | None = None
     read_changes: set[str] = set()
     targets = _write_targets(statements)
+    written_flags = _written_flags(statements)
 
     def table_ref(t: exp.Table) -> str | None:
         """The name a table reference should have in step SQL: a step, an input alias, or None (left as is)."""
@@ -638,15 +644,20 @@ def analyse(settings: Settings, domain: str, script: str, model: str | None = No
         taken = {s["name"] for s in steps} | {t["alias"] for t in tables.values()}
         while name in taken:
             name, n = f"{base}_{n}", n + 1
-        for col in select.find_all(exp.Column):  # processed-flag reads
-            if FLAG_COLUMN.search(col.name) and isinstance(col.parent, (exp.EQ, exp.NEQ)):
+        for part in _flag_conditions(select):
+            names = {c.name.lower() for c in part.find_all(exp.Column)}
+            if all(PROCESSED_COLUMN.search(n) or n in written_flags for n in names):  # it only marks rows already read
                 for t in select.find_all(exp.Table):
                     read_changes.add(_table_key(t).lower())
-                replaced.append({"kind": "processed_flag_read", "line": line, "found": col.parent.sql("spark"),
+                replaced.append({"kind": "processed_flag_read", "line": line, "found": part.sql("spark"),
                                  "replaced_by": "rebuild: changed (each input's change list says what changed; the "
                                                 "place is kept on this model's own table, not in the producer's)"})
-                _drop_condition(col.parent)
-                break
+                _drop_condition(part)
+            else:
+                questions.append({"kind": "flag_condition", "line": line, "found": part.sql("spark"),
+                                  "question": f"Step {name} keeps this condition. Is it a rule of the business, or does "
+                                              "the flag only say that a job has read the row? If it only marks the rows "
+                                              "already read, take the condition out."})
         for join in select.find_all(exp.Join):
             on = join.args.get("on")
             if on is not None and on.find(exp.Cast) is not None:
@@ -905,8 +916,36 @@ def analyse(settings: Settings, domain: str, script: str, model: str | None = No
             "ready": not unmapped and bool(key) and not errors}
 
 
+def _written_flags(statements: list[dict[str, Any]]) -> set[str]:
+    """The flag columns that an UPDATE of the script sets to a fixed value: it marks the rows it has read."""
+    return {e.this.name.lower() for u in _nodes(statements) if isinstance(u, exp.Update) for e in u.expressions
+            if isinstance(e, exp.EQ) and isinstance(e.this, exp.Column) and FLAG_COLUMN.search(e.this.name)
+            and isinstance(e.expression, (exp.Literal, exp.Boolean))}
+
+
+def _flag_conditions(select: exp.Select) -> list[exp.Expression]:
+    """The conditions of each WHERE, split at AND, that use a flag column."""
+    found: list[exp.Expression] = []
+
+    def split(node: exp.Expression) -> None:
+        inside = node
+        while isinstance(inside, exp.Paren):
+            inside = inside.this
+        if isinstance(inside, exp.And):
+            split(inside.left)
+            split(inside.right)
+        elif any(FLAG_COLUMN.search(c.name) for c in inside.find_all(exp.Column)):
+            found.append(node)
+
+    for where in select.find_all(exp.Where):
+        split(where.this)
+    return found
+
+
 def _drop_condition(node: exp.Expression) -> None:
     """Take one condition out of a WHERE where it is joined to the others with AND."""
+    while isinstance(node.parent, exp.Paren):
+        node = node.parent
     above = node.parent
     if isinstance(above, exp.And):
         above.replace(above.right if above.left is node else above.left)

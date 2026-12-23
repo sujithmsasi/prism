@@ -71,8 +71,6 @@ SHAPES = {
     "two key columns, each worked out from one input": ([TXN, PAN], ["scheme", "cur"], """
         SELECT UPPER(pan.card_scheme) AS scheme, UPPER(txn.currency_code) AS cur, COUNT(*) AS n
         FROM txn JOIN pan ON pan.pan_id = txn.pan_id GROUP BY 1, 2""", "txn pan"),
-    "the history columns": ([HISTORY], ["transaction_id"], """
-        SELECT transaction_id, COUNT(*) AS n, MAX(record_effective_date) AS since FROM txn GROUP BY 1""", "txn"),
     "a right join": ([TXN, PAN], ["pan_id"], """
         SELECT pan.pan_id, COUNT(txn.transaction_id) AS n FROM txn RIGHT JOIN pan ON pan.pan_id = txn.pan_id GROUP BY 1""",
                      "txn pan"),

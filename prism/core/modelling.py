@@ -672,6 +672,9 @@ def _input_schema(settings: Settings, domain: str, inp: ModelInput) -> pa.Schema
     """The columns an input will have, without reading data: for planning a multi-step model's SQL."""
     if inp.kind == "object":
         spec = catalog.load_table_spec(settings, domain, inp.ref).in_datalake()
+        if inp.read == "history":  # every version, with the columns that say when it was current
+            with catalog.engine_session(settings) as engine:
+                return engine.schema(spec, "datalake")
         ts = pa.timestamp("us", tz="UTC")
         return pa.schema([pa.field(c.name, arrow_type(c.type)) for c in spec.columns]
                          + [pa.field(settings.col("batch_id"), pa.string()),
@@ -1870,7 +1873,8 @@ def with_changed_rows(settings: Settings, domain: str, data: dict[str, Any]) -> 
     if not found["possible"]:
         return data, found["reason"]
     touches = {i["alias"]: i["touches"] for i in found["inputs"]}
-    return {**data, "load": {**(data.get("load") or {}), "pattern": "merge", "rebuild": "changed"},
+    load = data.get("load") or {"delete_missing": True}  # a model without a load block replaces the whole table
+    return {**data, "load": {**load, "pattern": "merge", "rebuild": "changed"},
             "inputs": [{**i, **({"touches": touches[i["alias"]]} if touches.get(i["alias"]) else {})}
                        for i in data["inputs"]]}, None
 
@@ -2088,7 +2092,9 @@ def _write_declared(engine, spec: ModelSpec, load: Any, output: pa.Table, starte
     if rebuild is None:
         engine.replace_table(spec.layer, spec.model, table)
     else:
-        written = [r for r in produced.values() if r["updated_ts"] == now] + gone
+        # With `change_detection: none` a row with the same values is written again, and was not wrong
+        written = [r for kh, r in produced.items()
+                   if kh not in by_key or by_key[kh].get("record_hash") != r["record_hash"]] + gone
         rebuild.compared(pa.Table.from_pylist([{k: r[k] for k in spec.key} for r in written],
                                               schema=pa.schema([output.schema.field(k) for k in spec.key])), ops)
         engine.replace_table(spec.layer, spec.model, table, place=rebuild.place(table.num_rows))

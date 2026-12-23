@@ -123,6 +123,11 @@ def make(spec: ModelSpec, sql: str, reach: sql_reach.Reach, types_of: Callable[[
         name = next((n for n, s in set_types.items() if s[0] == shape), f"__prism_touched_{len(sets) + 1}")
         sets.setdefault(name, []).append(i.alias)
         set_types.setdefault(name, (shape, types))
+    around = sql_reach.circle({i.alias: i.touches for i in inputs if i.on_change == "touched"})
+    if around:
+        raise CannotRebuild(f"inputs {', '.join(around[:-1])} and {around[-1]} each read the other for \"a change here "
+                            "touches\". When both change in one run, an old key can be missed. For one of them, choose "
+                            "\"Build all rows\"")
     for plan in inputs:
         same, columns = reach.uses[plan.alias].same, types_of(f"SELECT * FROM {plan.alias}")
         for name, (_, types) in set_types.items():

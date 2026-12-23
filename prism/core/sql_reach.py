@@ -15,7 +15,7 @@ can touch every row.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import sqlglot
 from sqlglot import exp
@@ -107,7 +107,7 @@ def not_repeatable(sql: str) -> str | None:
         return None
     for node in tree.walk():
         name = node.name.lower() if isinstance(node, exp.Anonymous) else ""
-        if isinstance(node, CLOCK) or name in CLOCK_NAMES:
+        if isinstance(node, CLOCK) or name in CLOCK_NAMES or name == "age" and len(node.expressions) == 1:
             return (f"{node.sql(dialect='duckdb')} gives another value each day or each run. Use :business_date in its "
                     "place")
         if isinstance(node, RANDOM) or name in RANDOM_NAMES:
@@ -137,6 +137,7 @@ def read(sql: str, inputs: Mapping[str, Mapping[str, str]], input_keys: Mapping[
     except (SqlglotError, _Unclear, RecursionError) as exc:
         note = str(exc) if isinstance(exc, _Unclear) else unclear
         return Reach(uses={a: Use(why_full=note) for a in inputs})
+    found: dict[str, list[_Role]] = {}
     out = Reach(uses={a: Use(why_full="The SQL does not read it") for a in inputs},
                 joined=[((names[a], b), (names[c], d)) for (a, b), (c, d) in dict.fromkeys(reader.joined)])
     for low, alias in names.items():
@@ -148,7 +149,44 @@ def read(sql: str, inputs: Mapping[str, Mapping[str, str]], input_keys: Mapping[
         if mixed:
             return Reach(refused=mixed[0])
         out.uses[alias] = _use(alias, roles, key)
+        found[alias] = roles
+    _without_circles(out.uses, found, key)
     return out
+
+
+def circle(touches: Mapping[str, dict[str, str] | str | None]) -> list[str]:
+    """The inputs whose `touches` read each other in a circle, in order.
+
+    A `touches` sees every version of its own changed rows, but the other inputs only as they are now. When two inputs
+    of a circle change in one run, a key made from both old rows is found by neither. Without a circle, one of the inputs
+    that changed reads no other one that changed, so it finds the old key."""
+    reads = {a: {t.name for t in parse(sql).find_all(exp.Table)} & set(touches) - {a} if isinstance(sql, str) else set()
+             for a, sql in touches.items()}
+
+    def reached(alias: str) -> set[str]:
+        seen: set[str] = set()
+        todo = [alias]
+        while todo:
+            new = reads[todo.pop()] - seen
+            seen |= new
+            todo += new
+        return seen
+
+    far = {a: reached(a) for a in touches}
+    first = next((a for a in touches if a in far[a]), None)
+    return [a for a in touches if first and first in far[a] and a in far[first]]
+
+
+def _without_circles(uses: dict[str, Use], roles: dict[str, list[_Role]], key: list[str]) -> None:
+    """Change the proposals until none of them read each other in a circle. The last input of a circle gives fewer key
+    columns, or else a change there builds all rows."""
+    while around := circle({a: u.touches for a, u in uses.items() if u.touches}):
+        last, others = around[-1], ", ".join(around[:-1])
+        alone = [k for k in key if (t := _use(last, roles[last], [k]).touches) and not circle(
+            {**{a: uses[a].touches for a in around[:-1]}, last: t})]
+        uses[last] = replace(_use(last, roles[last], alone), why_full=uses[last].why_full) if alone else Use(
+            why_full=f"A key is made from this input and {others} together. When both change in one run, the old key cannot "
+                     "be found from one of them")
 
 
 def _reached(role: _Role, key: list[str]) -> dict[str, str]:

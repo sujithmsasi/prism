@@ -67,6 +67,7 @@ TABLE_PROPERTIES = {
 # On a model's table (D191): whether each key hash is there once, and the key columns all of its hashes were made of
 ONE_ROW_PER_KEY, HASHED_KEY = "prism.one-row-per-key", "prism.hashed-key"
 OP = "__prism_op"  # what a load does with a row: I new, U changed, D gone, S the same
+ALIKE = "__prism_alike"  # the old and the new row have the same values
 MIN_JAVA = 17
 
 _session = None
@@ -1848,11 +1849,12 @@ class SparkIcebergEngine(TableSchemas):
         found = (rebuild.old if few else old).select("key_hash", F.col("record_hash").alias("__prism_old"),
                                                      F.lit(True).alias("__prism_there"))
         same = F.col("__prism_old").eqNullSafe(F.col("__prism_new")) if detect else F.lit(False)
+        alike = F.col("__prism_old").eqNullSafe(F.col("__prism_new"))  # such a row was not wrong (D192)
         op = F.when(F.col("__prism_new").isNull(), "D").when(F.col("__prism_there").isNull(), "I") \
             .when(same, "S").otherwise("U")
         touched = rows.select("key_hash", F.col("record_hash").alias("__prism_new")) \
             .join(found, "key_hash", "full" if delete_missing else "left") \
-            .select("key_hash", op.alias(OP)).where(f"{OP} <> 'S'").persist()
+            .select("key_hash", op.alias(OP), alike.alias(ALIKE)).where(f"{OP} <> 'S'").persist()
         changes = None
         try:
             counted = {r[OP]: r["count"] for r in touched.groupBy(OP).count().collect()}
@@ -1861,7 +1863,8 @@ class SparkIcebergEngine(TableSchemas):
             after = (rebuild.before.rows if few else old.count()) + inserted - deleted
             if rebuild is not None:
                 changes = self._changed_rows(old, new, touched, n) if n else None
-                rebuild.compared(changes.select(*key) if n else None, ops)
+                differ = changes if detect or not n else self._changed_rows(old, new, touched.where(f"NOT {ALIKE}"), n)
+                rebuild.compared(differ.select(*key) if n else None, ops)
             if whole:
                 log(f"The columns or keys of {ident} are not as before, so the whole table is written again")
                 with self._carrying(carry(after)):

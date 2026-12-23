@@ -367,6 +367,23 @@ def test_a_key_from_two_inputs_when_both_change_in_one_run(make, monkeypatch):
     w.both("schemes")
 
 
+def test_a_model_that_reads_the_history_columns(make):
+    w = make()
+    w.load()
+    data = {"domain": D, "model": "versions", "layer": "master", "key": ["transaction_id"], "history": "scd1",
+            "inputs": [{"ref": TXN, "alias": "txn", "read": "history"}],
+            "load": {"pattern": "merge", "delete_missing": True}, "build": {"mode": "sql", "sql": """
+                SELECT transaction_id, COUNT(*) AS n, MAX(record_effective_date) AS since FROM txn GROUP BY 1"""}}
+    w.put({**data, "model": "versions_twin"})
+    w.put(modelling.with_changed_rows(w.settings, D, data)[0])
+    assert changed_check.check(w.settings, D, "versions", rounds=3)["passed"]
+    w.both("versions")
+    w.set(TXN, 0, status="changed")
+    w.load(TXN)
+    built = w.both("versions")
+    assert (built["mode"], built["rows"]) == ("changed", 1)
+
+
 @pytest.mark.parametrize("engine", ENGINES)
 def test_a_row_written_again_with_the_same_values_was_not_wrong(make, engine):
     w = make(engine)
