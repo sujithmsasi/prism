@@ -111,6 +111,10 @@ STAGING_ONLY = "spec_field:staging_only"
 # when 0.9.0 comes out without it the job keeps waiting. runtime.change_list_since wins over both.
 CHANGE_LIST_SINCE = "0.9.0"
 CHANGE_LIST = "spec_field:change_list"
+# The first LUMEN release that builds only the changed rows of a model (D192), proposed: it reads the change lists, so
+# it comes after them. A release file that names the capability wins, and runtime.rebuild_changed_since wins over both.
+REBUILD_CHANGED_SINCE = "0.10.0"
+REBUILD_CHANGED = "load_rebuild:changed"
 # Adapters with no stand-in: a rule that names one is kept even when the job's LUMEN cannot run it yet, and the
 # preview says which release it needs (nothing else can load what an AppFlow flow writes).
 NO_FALLBACK = {"appflow", "salesforce_bulk", "salesforce_rest", "rest_pull", "json_split"}
@@ -1672,9 +1676,28 @@ def model_requires(spec: Any, adapter: str) -> list[str]:
             out.add("step_compute:athena")
     if spec.load is not None:
         out.add(f"load_pattern:{spec.load.pattern}")
+        if spec.load.rebuild == "changed":
+            out.add(REBUILD_CHANGED)
     if any(i.read == "changes" for i in spec.inputs):
         out.add("input_read:changes")
     return sorted(out)
+
+
+def model_reasons(settings: Settings, spec: Any, lumen_version: str) -> list[str]:
+    """What a model asks for that its LUMEN release cannot do, or that gives wrong rows (D192)."""
+    out = []
+    changes = [i.alias for i in spec.inputs if i.read == "changes"]
+    if changes:
+        out.append(f"Input {', '.join(changes)} reads only its changed rows (read: changes). A total over only those rows "
+                   "would replace the right total. So the model cannot be published this way. Set the input to read its "
+                   "current rows, and set Rebuild to \"Only the changed rows\" in the model's load settings.")
+    since = str((_config(settings).get("runtime") or {}).get("rebuild_changed_since")
+                or lumen_releases.since(settings, REBUILD_CHANGED, REBUILD_CHANGED_SINCE))
+    if spec.load is not None and spec.load.rebuild == "changed" and lumen_release(lumen_version) < lumen_release(since):
+        out.append(f"This model builds only its changed rows. LUMEN can do this from release {since}, and this job uses "
+                   f"{lumen_version}. So it cannot be published yet. It still runs in PRISM. To publish now, set Rebuild "
+                   "to \"All rows\".")
+    return out
 
 
 def model_phases(spec: Any, adapter: str) -> list[dict[str, Any]] | None:
@@ -1805,9 +1828,6 @@ def model_notes(settings: Settings, bundle: ModelBundle, repo: DomainRepo) -> li
                    "need the domain's Athena workgroup and scratch database (AthenaWorkGroup, ScratchDatabase, "
                    "ScratchUri), which are not in the shared stack parameters yet; the Athena phase runs once LUMEN "
                    "runs Athena steps and those parameters are added.")
-    if any(i.get("read") == "changes" for i in bundle.job.get("inputs") or []):
-        out.append("An input reads only changed rows (read: changes): LUMEN keeps each input's last snapshot in the "
-                   "central control tables (D94).")
     return out
 
 

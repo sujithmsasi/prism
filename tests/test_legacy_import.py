@@ -37,7 +37,8 @@ def test_boilerplate_becomes_declarations(settings):
     assert "md5" not in new_rows["sql"].lower() and "processed_flag" not in new_rows["sql"]
     assert "merchant_master" not in new_rows["sql"]  # the anti-join to its own target is gone
     txn = next(i for i in r["spec"]["inputs"] if i["ref"] == "onetimetransaction")
-    assert txn["read"] == "changes"  # it marked rows as processed: it reads changes instead
+    assert txn.get("read") != "changes"  # part totals would replace the right ones (D192)
+    assert any(q["kind"] == "changed_rows" for q in r["questions"]) or txn["touches"]
 
 
 def test_questions_are_listed_never_decided(settings):

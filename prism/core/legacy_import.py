@@ -11,7 +11,7 @@ and written back in DuckDB's, which the local engine runs and sqlglot carries to
   the person to map.
 - Boilerplate becomes declarations, each listed: create-or-merge and table-exists checks become `load`, a hash
   and anti-join becomes record-hash change detection, a row-count gate becomes `when_no_rows: skip`, audit-table
-  writes become run records, processed-flag reads and writes become `read: changes`.
+  writes become run records, processed-flag reads and writes become `rebuild: changed` (D192).
 - Hard-coded environment values, commented-out conditions, casted join keys and duplicate removal become
   questions for the person, never decided silently.
 """
@@ -643,8 +643,9 @@ def analyse(settings: Settings, domain: str, script: str, model: str | None = No
                 for t in select.find_all(exp.Table):
                     read_changes.add(_table_key(t).lower())
                 replaced.append({"kind": "processed_flag_read", "line": line, "found": col.parent.sql("spark"),
-                                 "replaced_by": "input read: changes (Iceberg incremental read; the position is kept "
-                                                "in the control tables, not in the producer's table)"})
+                                 "replaced_by": "rebuild: changed (each input's change list says what changed; the "
+                                                "place is kept on this model's own table, not in the producer's)"})
+                _drop_condition(col.parent)
                 break
         for join in select.find_all(exp.Join):
             on = join.args.get("on")
@@ -792,10 +793,10 @@ def analyse(settings: Settings, domain: str, script: str, model: str | None = No
                 cols = [e.this.name for e in node.expressions if isinstance(e, exp.EQ) and isinstance(e.this, exp.Column)]
                 tname = _table_key(node.this).lower()
                 if any(FLAG_COLUMN.search(c) for c in cols):
-                    read_changes.add(tname)  # this job marks rows it consumed: it reads changes instead
+                    read_changes.add(tname)  # this job marks rows it consumed
                     replaced.append({"kind": "processed_flag_write", "line": st["line"], "found": f"UPDATE {tname} SET {', '.join(cols)}",
-                                     "replaced_by": "nothing: consumers read changes by snapshot id; PRISM never "
-                                                    "writes processed flags"})
+                                     "replaced_by": "nothing: this model reads the change list of each input and keeps "
+                                                    "its own place; PRISM never writes processed flags"})
                 else:
                     questions.append({"kind": "update", "line": st["line"], "found": f"UPDATE {tname}",
                                       "question": "The script updates a table in place. Is it part of this model's load?"})
@@ -867,8 +868,7 @@ def analyse(settings: Settings, domain: str, script: str, model: str | None = No
     inputs = []
     for t in tables.values():
         if t["ref"]:
-            inputs.append({"ref": t["ref"], "alias": t["alias"], "kind": t["kind"] or "object",
-                           **({"read": "changes"} if t["table"] in read_changes else {})})
+            inputs.append({"ref": t["ref"], "alias": t["alias"], "kind": t["kind"] or "object"})
     unmapped = [t["table"] for t in tables.values() if not t["ref"]]
     name = _snake(model or (hints.get("target", "").split(".")[-1]) or "imported_model")
     if not key:
@@ -888,14 +888,37 @@ def analyse(settings: Settings, domain: str, script: str, model: str | None = No
     }
     errors: list[dict[str, str]] = []
     if not unmapped and key:
+        if read_changes:
+            spec, refused = _changed_rows(settings, domain, spec)
+            if refused:
+                questions.append({"kind": "changed_rows", "line": None, "found": "",
+                                  "question": "The job read only new rows. PRISM builds all rows of this model in each run, "
+                                              f"because it cannot tell which rows a change touches. {refused}"})
+                spec["agent"]["requirements"] = [q["question"] for q in questions][:50]
         try:
             ModelSpec.model_validate(spec)
         except ValidationError as exc:
             errors = modelling.validation_errors(exc)
     return {"script_kind": kind, "statements": len(statements), "spec": spec, "source": source, "steps": steps, "output": output,
             "tables": list(tables.values()), "unmapped": unmapped, "replaced": replaced,
-            "questions": questions, "errors": errors, "load": load, "key": key,
+            "questions": questions, "errors": errors, "load": spec["load"], "key": key, "read_changes": bool(read_changes),
             "ready": not unmapped and bool(key) and not errors}
+
+
+def _drop_condition(node: exp.Expression) -> None:
+    """Take one condition out of a WHERE where it is joined to the others with AND."""
+    above = node.parent
+    if isinstance(above, exp.And):
+        above.replace(above.right if above.left is node else above.left)
+    elif isinstance(above, exp.Where):
+        above.pop()
+
+
+def _changed_rows(settings: Settings, domain: str, spec: dict[str, Any]) -> tuple[dict[str, Any], str | None]:
+    """The job read only the rows it had not processed yet, so the model builds only its changed rows (D192)."""
+    if spec["load"]["pattern"] != "merge":
+        return spec, None
+    return modelling.with_changed_rows(settings, domain, spec)
 
 
 def _origin(source: dict[str, Any] | None) -> str | None:
@@ -918,8 +941,11 @@ def create_draft(settings: Settings, domain: str, script: str, model: str | None
     """Analyse with the person's table mapping and key, and save the result as the model's draft."""
     result = analyse(settings, domain, script, model, layer, mapping, source, arguments)
     spec = result["spec"]
-    if key:
-        spec["key"] = [_snake(k) for k in key]
+    if key and (keys := [_snake(k) for k in key]) != spec["key"]:  # what a change touches is told in key columns
+        load = {k: v for k, v in spec["load"].items() if k != "rebuild"}
+        spec |= {"key": keys, "load": load, "inputs": [{k: v for k, v in i.items() if k != "touches"} for i in spec["inputs"]]}
+        if result["read_changes"] and not result["unmapped"]:
+            spec = _changed_rows(settings, domain, spec)[0]
     if result["unmapped"]:
         raise ImportError_("map every table to an object or model first: " + ", ".join(result["unmapped"]))
     if not spec["key"]:

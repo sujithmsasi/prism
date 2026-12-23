@@ -1163,6 +1163,17 @@ def model_branch_name(repo: DomainRepo, bundle: job_bundle.ModelBundle) -> str:
     return f"{repo.branch_prefix}{bundle.domain}/models/{bundle.model}-v{bundle.version}"
 
 
+def _model_held(settings: Settings, spec, bundle) -> list[str]:
+    """Why a model cannot be published now (D192)."""
+    from prism.core import modelling
+
+    out = job_bundle.model_reasons(settings, spec, bundle.lumen_version)
+    if spec.load is not None and spec.load.rebuild == "changed" and not modelling.may_build_changed(settings, spec):
+        out.append("This model builds only its changed rows, and Check changed rows has not passed for this version of "
+                   "the model and its inputs. Run the check on the model's page, then publish.")
+    return out
+
+
 def _model_warnings(files: list[dict[str, Any]], tree: dict[str, str] | None, bundle, repo: DomainRepo) -> list[str]:
     out = []
     for f in files:
@@ -1195,6 +1206,7 @@ def model_preview(settings: Settings, domain: str, model: str, adapter: str | No
                      exc_info=not repo_empty)
     files = _compare(bundle, tree)
     writes = [f for f in files if f["status"] in ("new", "changed", "unknown")]
+    held = _model_held(settings, spec, bundle)
     token_warning = _workflow_warning(gh, repo.repo, [f["path"] for f in writes])
     latest = model_records(settings, domain, model)
     return {
@@ -1208,10 +1220,10 @@ def model_preview(settings: Settings, domain: str, model: str, adapter: str | No
         "inputs": [{k: i[k] for k in ("alias", "ref", "kind", "read", "table")} for i in bundle.job["inputs"]],
         "phases": bundle.job.get("phases"),
         "files": files,
-        "warnings": (bundle.warnings + _model_warnings(files, tree, bundle, repo)
+        "warnings": (held + bundle.warnings + _model_warnings(files, tree, bundle, repo)
                      + job_bundle.glue_notes(repo, bundle.adapter, bundle.lumen_version)),
         "repo_error": repo_error, "repo_empty": repo_empty, "token_warning": token_warning,
-        "publishable": not repo_empty and (tree is None or bool(writes)), "up_to_date": tree is not None and not writes,
+        "publishable": not held and not repo_empty and (tree is None or bool(writes)), "up_to_date": tree is not None and not writes,
         "last": latest[-1] if latest else None,
     }
 
@@ -1224,7 +1236,8 @@ def model_pr_body(bundle: job_bundle.ModelBundle, repo: DomainRepo, files: list[
     load = bundle.job["load"]
     load_text = ("rebuilt in full each run" if load.get("pattern") == "rebuild" else
                  f"`{load.get('pattern')}`, change detection `{load.get('change_detection')}`, publish "
-                 f"`{load.get('publish')}`")
+                 f"`{load.get('publish')}`"
+                 + (f", only the changed rows, all rows every {load['full_every']}" if load.get("rebuild") == "changed" else ""))
     phases = bundle.job.get("phases")
     phase_text = (f"\n| Phases | Athena: {', '.join(phases[0]['steps'])}; then Spark: "
                   f"{', '.join(phases[1]['steps']) or '-'} |" if phases else "")
@@ -1273,6 +1286,9 @@ def open_model_pull_request(settings: Settings, domain: str, model: str, adapter
     if refusal:
         raise PublishError(refusal)
     spec, repo, bundle, meta = _model_bundle(settings, domain, model, adapter, repo_name)
+    held = _model_held(settings, spec, bundle)
+    if held:
+        raise PublishError(held[0])
     try:
         gh = domain_repos.client(settings)
         _log.info("Publishing model %s.%s v%s to %s (%s)", domain, model, bundle.version, repo.repo, repo.base_branch)

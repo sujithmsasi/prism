@@ -13,7 +13,7 @@ import yaml
 from fastapi.testclient import TestClient
 
 from prism.api.app import create_app
-from prism.core import catalog, domain_publish, job_bundle, lumen_pins, modelling
+from prism.core import catalog, changed_check, domain_publish, job_bundle, legacy_import, lumen_pins, modelling
 from test_domain_publish import REPO, FakeGitHub, _run_checks, _write_repo, link
 
 DOMAIN = "finance_accounting"
@@ -271,3 +271,89 @@ def test_api_round_trip(settings, fake):
     assert client.get(f"/api/domains/{DOMAIN}/models/nope/domain-repo/status").status_code == 404
     client.put(f"{base}/lumen-pin", json={"version": None})
     assert client.get(f"{base}/lumen-pin").json()["source"] == "domain"
+
+
+# Models that build only their changed rows (D192) ---------------------------------------------------------------
+
+CARD = "card_transaction"
+
+
+def _changed_rows(settings, lumen: str, check: bool = True):
+    """The seeded card model, set to build only its changed rows, on a job of this LUMEN release."""
+    link(settings, {**REPO, "lumen_version": lumen})
+    data = modelling.load_model(settings, DOMAIN, CARD)[0].model_dump(mode="json")
+    data, why = modelling.with_changed_rows(settings, DOMAIN, data)
+    assert why is None
+    modelling.save_model(settings, DOMAIN, data)
+    modelling.publish_model(settings, DOMAIN, CARD)
+    if check:
+        assert changed_check.check(settings, DOMAIN, CARD, rounds=2)["passed"]
+
+
+def test_changed_rows_wait_for_the_lumen_release_that_builds_them(settings, fake):
+    _changed_rows(settings, "0.4.0")
+    preview = domain_publish.model_preview(settings, DOMAIN, CARD)
+    said = "LUMEN can do this from release 0.10.0, and this job uses 0.4.0"
+    assert not preview["publishable"] and said in preview["warnings"][0]
+    with pytest.raises(domain_publish.PublishError, match=said):
+        domain_publish.open_model_pull_request(settings, DOMAIN, CARD)
+    (settings.root / "config.yaml").write_text("runtime:\n  rebuild_changed_since: 0.4.0\n")
+    assert domain_publish.model_preview(settings, DOMAIN, CARD)["publishable"]
+
+
+def test_changed_rows_are_not_published_before_the_check_passed(settings, fake):
+    _changed_rows(settings, "0.10.0", check=False)
+    preview = domain_publish.model_preview(settings, DOMAIN, CARD)
+    assert not preview["publishable"] and "Check changed rows has not passed" in preview["warnings"][0]
+    changed_check.check(settings, DOMAIN, CARD, rounds=2)
+    assert domain_publish.model_preview(settings, DOMAIN, CARD)["publishable"]
+
+
+def test_the_job_config_has_what_lumen_needs_to_build_only_the_changed_rows(settings):
+    import sqlglot
+
+    _changed_rows(settings, "0.10.0")
+    job = _bundle(settings, CARD).job
+    assert "load_rebuild:changed" in job["requires"] and job["load"]["rebuild"] == "changed"
+    block = job["compiled"]["changed_rows"]
+    assert (block["key"], block["full_every"], block["limit"]) == (["transaction_id"], "7 days", 0.2)
+    (name, touched), = block["sets"].items()
+    assert touched["inputs"] == ["txn", "pan"] and touched["columns"] == ["transaction_id"]
+    txn, pan = block["inputs"]
+    assert name in txn["filters"][name] and pan["filters"][name] is None  # the cards are read in full
+    for sql in (txn["touches"], pan["touches"], f"SELECT * FROM txn AS i WHERE {txn['filters'][name]}",
+                f"SELECT * FROM out AS i WHERE {touched['rows']}"):
+        sqlglot.parse_one(sql, read="spark")
+    assert job["compiled"]["digest"] == job_bundle.compiled_digest(job["compiled"])
+
+
+def test_a_model_without_the_setting_is_published_as_before(settings):
+    link(settings, REPO)
+    job = _bundle(settings, CARD).job
+    assert "changed_rows" not in job["compiled"] and "load_rebuild:changed" not in job["requires"]
+    assert "rebuild" not in job["load"]
+
+
+def test_an_input_that_reads_only_its_changes_is_not_published(settings, fake):
+    link(settings, {**REPO, "lumen_version": "0.10.0"})
+    data = modelling.load_model(settings, DOMAIN, MODEL)[0].model_dump(mode="json")
+    data["inputs"][1]["read"] = "changes"
+    modelling.save_model(settings, DOMAIN, data)
+    modelling.publish_model(settings, DOMAIN, MODEL)
+    preview = domain_publish.model_preview(settings, DOMAIN, MODEL)
+    assert not preview["publishable"] and 'set Rebuild to "Only the changed rows"' in preview["warnings"][0]
+
+
+def test_an_imported_job_that_marked_its_rows_builds_only_changed_rows(settings):
+    script = '''
+df = spark.sql("SELECT transaction_id, status FROM prod.onetimetransaction WHERE processed_flag = 'N'")
+df.createOrReplaceTempView("new_rows")
+spark.sql("""MERGE INTO prod.card_state t USING new_rows s ON t.transaction_id = s.transaction_id
+WHEN MATCHED THEN UPDATE SET t.status = s.status WHEN NOT MATCHED THEN INSERT *""")
+'''
+    r = legacy_import.analyse(settings, DOMAIN, script, model="card_state")
+    assert r["ready"], r
+    assert r["spec"]["load"]["rebuild"] == "changed"
+    assert r["spec"]["inputs"][0]["touches"] == {"transaction_id": "transaction_id"}
+    saved = legacy_import.create_draft(settings, DOMAIN, script, model="card_state", key=["status"])["spec"]
+    assert saved["key"] == ["status"] and saved["inputs"][0]["touches"] == {"status": "status"}

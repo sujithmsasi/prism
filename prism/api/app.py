@@ -47,7 +47,7 @@ from prism.core import (
     workflows,
 )
 from prism.core import access, asset_locks, change_requests, evals, object_card, people, request_agent, sensitive_data
-from prism.core import change_list, freshness, register, work_items
+from prism.core import change_list, changed_check, freshness, register, work_items
 from prism.core import query as query_ops
 from prism.core import system_methods
 from prism.core import domains as domain_ops
@@ -1554,6 +1554,14 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
     def model_save(domain: str, model: str, req: ModelBody) -> dict[str, Any]:
         return model_call(modelling.save_model_from_client, settings, domain, {**req.spec, "model": model})
 
+    @app.post("/api/domains/{domain}/models/changed-rows")
+    def model_changed_rows(domain: str, req: ModelBody) -> dict[str, Any]:
+        return model_call(modelling.changed_rows_options, settings, domain, req.spec)
+
+    @app.post("/api/domains/{domain}/models/{model}/check-changed")
+    def model_check_changed(domain: str, model: str) -> dict[str, Any]:
+        return model_call(changed_check.check, settings, domain, model)
+
     @app.post("/api/domains/{domain}/models/{model}/publish")
     def model_publish(domain: str, model: str) -> dict[str, Any]:
         return model_call(modelling.publish_model, settings, domain, model)
@@ -1876,9 +1884,10 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
 
     @app.post("/api/domains/{domain}/models/{model}/run")
     def model_run(domain: str, model: str, engine: str | None = None, log_id: str | None = None,
-                  business_date: str | None = None) -> dict[str, Any]:
+                  business_date: str | None = None, all_rows: bool = False) -> dict[str, Any]:
         params = {"business_date": business_date} if business_date else None
-        return model_call(modelling.run_model, settings, domain, model, engine=engine, log_id=log_id, params=params)
+        return model_call(modelling.run_model, settings, domain, model, engine=engine, log_id=log_id, params=params,
+                          all_rows=all_rows)
 
     @app.get("/api/domains/{domain}/models/{model}/data")
     def model_data(domain: str, model: str, engine: str | None = None) -> dict[str, Any]:
