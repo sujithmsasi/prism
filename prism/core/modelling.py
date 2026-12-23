@@ -29,13 +29,16 @@ from pydantic import ValidationError
 
 from prism.core import activity, asset_locks, catalog, lifecycle, local_overrides
 from prism.core.config import Settings
-from prism.core import changed_rows, model_steps, sql_reach
+from prism.core import changed_rows, model_steps, sql_reach, sql_view
 from prism.core.ledger import Ledger
 from prism.core.model_spec import (
     FULL_EVERY,
+    Build,
+    Mapping,
     ModelInput,
     ModelSpec,
     OutputColumn,
+    compile_mapping,
     format_sql,
     model_sql,
 )
@@ -130,7 +133,7 @@ def _paths(settings: Settings, domain: str, model: str) -> dict[str, Path]:
     return {"draft": local / "draft.yaml", "published": local / "published.yaml",
             "baseline": _baseline_dir(settings, domain) / f"{model}.yaml", "runs": local / "runs.jsonl",
             "versions": local / "versions.jsonl", "specs": local / "versions",
-            "check": local / "changed-check.json"}
+            "check": local / "changed-check.json", "earlier": local / "earlier.yaml"}
 
 
 def model_names(settings: Settings, domain: str) -> list[str]:
@@ -241,7 +244,7 @@ def model_detail(settings: Settings, domain: str, model: str) -> dict[str, Any]:
             "publish_blocked": change_requests.publish_refusal(settings, domain, model),
             "sql": _display_sql(planned_sql(settings, spec)), "runs": _runs(settings, domain, model),
             "target_columns": columns, "build_error": build_error,
-            "has_published": p["published"].exists() or p["baseline"].exists(),
+            "has_published": p["published"].exists() or p["baseline"].exists(), "earlier": _earlier(p),
             **({"changed_check": changed_check_state(settings, spec)} if spec.load and spec.load.rebuild == "changed" else {})}
 
 
@@ -295,10 +298,22 @@ def _example_rows(ex: dict[str, Any]) -> str:
     return json.dumps({k: ex.get(k) for k in ("inputs", "expect", "match")}, sort_keys=True, default=str)
 
 
-def save_model_from_client(settings: Settings, domain: str, data: dict[str, Any]) -> dict[str, Any]:
+def _earlier(p: dict[str, Path]) -> dict[str, Any] | None:
+    """The model as it was before its SQL or mapping was replaced (D197)."""
+    try:
+        return _read(p["earlier"]).model_dump(mode="json") if p["earlier"].exists() else None
+    except (ValidationError, ValueError, yaml.YAMLError):  # a copy that cannot be read must not close the model
+        return None
+
+
+def save_model_from_client(settings: Settings, domain: str, data: dict[str, Any],
+                           earlier: dict[str, Any] | None = None) -> dict[str, Any]:
     """A save from the Models page or any other client (D162). Who wrote and who read a worked example is set only
     by core: an example with the same name and rows as in the stored model keeps its marks, any other example
-    loses them (it then counts as not recorded until a person reads it on a request)."""
+    loses them (it then counts as not recorded until a person reads it on a request).
+
+    `earlier` is the model before a suggestion, the agent or a switch replaced how it is built. It is kept beside
+    the draft, so the person can bring it back after a reload too (D197)."""
     stored: dict[str, dict[str, Any]] = {}
     try:
         spec, _ = load_model(settings, domain, str(data.get("model") or ""))
@@ -318,7 +333,18 @@ def save_model_from_client(settings: Settings, domain: str, data: dict[str, Any]
         examples.append(clean)
     if examples:
         data = {**data, "tests": {**tests, "examples": examples}}
-    return save_model(settings, domain, data)
+    saved = save_model(settings, domain, data)
+    if earlier:
+        try:
+            # SQL can be replaced before it has a key, and must be kept all the same.
+            kept = ModelSpec.model_validate({**earlier, "domain": domain, "model": saved["spec"]["model"],
+                                             "key": earlier.get("key") or saved["spec"]["key"]})
+        except ValidationError:  # it was half typed: the open page still has it, and says so
+            return saved
+        p = _paths(settings, domain, kept.model)
+        p["earlier"].write_text(dump_model(kept), encoding="utf-8")
+        saved["earlier"] = _earlier(p)
+    return saved
 
 
 def save_model(settings: Settings, domain: str, data: dict[str, Any]) -> dict[str, Any]:
@@ -400,6 +426,7 @@ def discard_draft(settings: Settings, domain: str, model: str) -> dict[str, Any]
     if p["draft"].exists():
         _guard(settings, domain, model, "discard")
         p["draft"].unlink()
+        p["earlier"].unlink(missing_ok=True)
         asset_locks.done(settings, "model", domain, model, "draft discarded")
     try:
         return model_detail(settings, domain, model)
@@ -725,6 +752,78 @@ def planned_sql(settings: Settings, spec: ModelSpec) -> str:
         return ""
     finally:
         con.close()
+
+
+def sql_parts(settings: Settings, domain: str, data: dict[str, Any], edit: dict[str, Any] | None = None
+              ) -> dict[str, Any]:
+    """The model's SQL as parts for the Visual tab and its flow diagram (D197), for a model that may not be saved or
+    complete yet. With `edit`, the SQL is changed first; only a model written in SQL can be changed here.
+
+    `sql` is the SQL shown, `blocks` its parts, `problem` why it cannot be drawn, and `build_error` what the engine
+    says about it over empty inputs, so a wrong column name shows at once."""
+    build = data.get("build") or {}
+    raw = [i for i in data.get("inputs") or [] if i.get("ref") and i.get("alias")]
+    aliases = [str(i["alias"]) for i in raw]
+    out: dict[str, Any] = {"sql": "", "blocks": [], "problem": None, "build_error": None}
+    if edit is not None and build.get("mode") != "sql":
+        raise ModelError("Only a model written in SQL can be changed here")
+    try:
+        if build.get("mode") == "mapping":
+            mapping = build.get("mapping") or {}
+            if not mapping.get("columns"):
+                return out
+            build = {"mode": "sql", "sql": compile_mapping(Mapping.model_validate(mapping))}
+        if edit is None and (not raw or (build["mode"] == "sql" and not (build.get("sql") or "").strip())):
+            return {**out, "sql": build.get("sql") or ""}
+        # Only what the SQL needs: a key or a test that is not filled in yet must not hide the picture.
+        spec = ModelSpec.model_validate({
+            "domain": domain, "model": "sql_parts", "key": ["any"], "build": build, "params": data.get("params") or [],
+            "inputs": [{k: i[k] for k in ("ref", "alias", "kind", "read") if i.get(k)} for i in raw]})
+    except ValidationError as exc:
+        problem = validation_errors(exc)[0]["message"]
+        if edit is not None:  # never answer an edit with SQL that is not there
+            raise ModelError(problem) from exc
+        return {**out, "problem": problem}
+    if edit is not None:
+        try:
+            changed = sql_view.change(spec.build.sql or "", aliases, edit)
+        except sql_view.ViewError as exc:
+            raise ModelError(str(exc)) from exc
+        spec = spec.model_copy(update={"build": Build(mode="sql", sql=changed)})
+    out["sql"], out["build_error"] = _planned(settings, spec)
+    if out["sql"]:
+        try:
+            out["blocks"] = sql_view.read(out["sql"], aliases)
+            if spec.build.mode == "steps":  # the SQL ends with SELECT * from the output step: that step is the result
+                out["blocks"].pop()
+                out["blocks"][-1]["id"] = sql_view.RESULT
+        except sql_view.ViewError as exc:
+            out["problem"] = str(exc)
+    return out
+
+
+def _planned(settings: Settings, spec: ModelSpec) -> tuple[str, str | None]:
+    """The model's SQL and what is wrong with it, tried over empty inputs with the right columns."""
+    sql = "" if spec.build.mode == "steps" else model_sql(spec)
+    con = _connect()
+    try:
+        for inp in spec.inputs:
+            con.register(inp.alias, _input_schema(settings, spec.domain, inp).empty_table())
+        _lock(con)
+        params = model_steps.resolve_params(spec)
+        if spec.build.mode == "steps":
+            sql = _compile_steps(con, spec, params)["sql"]
+        model_steps.check_params(spec, sql)
+        check_select(model_steps.to_duckdb_params(sql))
+        duck, bound = model_steps.bind(f"SELECT * FROM (\n{sql}\n) AS __parts LIMIT 0", params)
+        con.sql(duck, params=bound or None).columns  # noqa: B018 - reading the columns makes DuckDB check the names
+    except (ModelError, catalog.NotFound, model_steps.StepError) as exc:
+        return sql, str(exc)
+    except _duckdb().Error as exc:
+        return sql, _clean(exc)
+    finally:
+        con.close()
+    return sql, None
 
 
 def spark_compiled(settings: Settings, spec: ModelSpec) -> dict[str, Any]:
