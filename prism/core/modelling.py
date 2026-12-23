@@ -1432,12 +1432,12 @@ def _build_in_spark(settings: Settings, engine, spec: ModelSpec, params: dict[st
     views, info = _spark_inputs(settings, engine, spec, 0, params, count=rebuild is None)
     steps: list[dict[str, Any]] = []
     with ExitStack() as after:
-        ops = after.enter_context(_SparkOps(settings, engine, spec))
+        ops = _SparkOps(settings, engine, spec)
         if rebuild is not None:
             with _spark_errors():
                 views = rebuild.narrow(views, ops, lambda df: df.columns)
                 for i in info:
-                    i["rows"] = views[i["alias"]].count()
+                    i["rows"] = ops.count(views[i["alias"]])
                     log(f"Input {i['alias']} ({i['ref']}): {i['rows']} rows from the {i['source']}")
         df, _, _ = after.enter_context(_spark_result(engine, spec, views, params, sql, steps))
         _check_columns(spec, df.columns)
@@ -1752,28 +1752,22 @@ class _LocalOps:
 
 
 class _SparkOps:
-    """changed_rows.Ops with Spark SQL. Frames that are kept are let go when the block ends."""
+    """changed_rows.Ops with Spark SQL."""
 
     def __init__(self, settings: Settings, engine, spec: ModelSpec):
         self.settings, self.engine, self.spec = settings, engine, spec
-        self.kept: list[Any] = []
-
-    def __enter__(self) -> "_SparkOps":
-        return self
-
-    def __exit__(self, *exc: Any) -> None:
-        for df in self.kept:
-            df.unpersist()
+        self.kept: list[tuple[Any, int]] = []  # with the number of rows
 
     def run(self, sql: str, frames: Any) -> Any:
         return self.engine.query_frame(spark_sql(sql), dict(frames))
 
     def count(self, frame: Any) -> int:
-        return frame.count()
+        known = [n for df, n in self.kept if df is frame]
+        return known[0] if known else frame.count()
 
     def keep(self, frame: Any) -> Any:
-        self.kept.append(frame.persist())
-        return self.kept[-1]
+        self.kept.append(self.engine.rows_as_they_are(frame))
+        return self.kept[-1][0]
 
     def versions(self, alias: str, keys: Any, columns: list[str]) -> Any:
         whole = _input_object(self.settings, self.spec, alias)

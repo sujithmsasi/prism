@@ -506,3 +506,34 @@ def test_the_list_of_changes_is_read_from_the_saved_place_only(make):
         assert not everything and keys.num_rows == 2
         assert eng.listed_keys("datalake", listed, now["list"], first["list"]) == (False, None)
         assert eng.listed_keys("datalake", listed, 1, now["list"]) == (False, None)
+
+
+# The API of the model form and the Runs page ---------------------------------------------------------------------
+
+def test_the_form_can_ask_check_and_run_through_the_api(make):
+    from fastapi.testclient import TestClient
+
+    from prism.api.app import create_app
+
+    w = make()
+    w.load()
+    client, base = TestClient(create_app(w.settings)), f"/api/domains/{D}/models"
+    spec = client.get(f"{base}/card_transaction").json()["spec"]
+    found = client.post(f"{base}/changed-rows", json={"spec": spec}).json()
+    assert found["possible"] and [i["change_list"] for i in found["inputs"]] == [True, True]
+    clock = {**spec, "build": {"mode": "sql", "sql": "SELECT transaction_id, CURRENT_DATE AS d FROM txn"}}
+    assert "Use :business_date" in client.post(f"{base}/changed-rows", json={"spec": clock}).json()["reason"]
+
+    data, _ = modelling.with_changed_rows(w.settings, D, spec)
+    detail = client.put(f"{base}/card_transaction", json={"spec": data}).json()
+    assert detail["changed_check"] is None and detail["spec"]["load"]["rebuild"] == "changed"
+    assert client.post(f"{base}/card_transaction/check-changed").json()["passed"]
+    check = client.get(f"{base}/card_transaction").json()["changed_check"]
+    assert check["passed"] and check["current"]
+    client.post(f"{base}/card_transaction/run")
+    assert client.post(f"{base}/card_transaction/run").json()["built"]["mode"] == "changed"
+    assert client.post(f"{base}/card_transaction/run?all_rows=true").json()["built"]["reason"] == "You asked for it"
+    runs = client.get(f"{base}/card_transaction").json()["runs"]
+    assert runs[0]["built"]["corrected"] == 0
+    bad = client.post(f"{base}/preview", json={"spec": {**data, "build": clock["build"]}}).json()
+    assert not bad["ok"] and "cannot build only its changed rows" in bad["error"]

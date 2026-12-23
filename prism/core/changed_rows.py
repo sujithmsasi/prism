@@ -177,7 +177,10 @@ def touched_keys(plan: Plan, views: Mapping[str, Frame], changed: Mapping[str, F
 
 
 def narrowed(plan: Plan, views: Mapping[str, Frame], keys: Mapping[str, Frame], run: RunSql) -> dict[str, Frame]:
-    """The inputs with only the rows the touched keys need, where that is safe. Others stay as they are."""
+    """The inputs with only the rows the touched keys need, where that is safe. Others stay as they are. Without a
+    touched key, no input is read."""
+    if not keys:
+        return {a: run(f"SELECT * FROM {a} WHERE FALSE", {a: view}) for a, view in views.items()}
     out = dict(views)
     for i in plan.inputs:
         conditions = [i.filters[name] for name in keys]
@@ -362,7 +365,7 @@ class Rebuild:
             return views
         self.old = ops.keep(rows_with(self.plan, self.keys, table, ops.run))
         self.why = too_many(max(ops.count(self.old), sum(self.counts.values())), self.before.rows, self.limit)
-        return views if self.all_rows else narrowed(self.plan, views, self.keys, ops.run)
+        return views if self.all_rows else narrowed(self.plan, views, self.keys, kept)
 
     def pick(self, rows: Frame, ops: Ops) -> Frame:
         return rows if self.all_rows else rows_with(self.plan, self.keys, rows, ops.run)

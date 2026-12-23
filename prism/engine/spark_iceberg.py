@@ -1743,6 +1743,20 @@ class SparkIcebergEngine(TableSchemas):
             for name in frames:
                 self.spark.catalog.dropTempView(name)
 
+    def rows_as_they_are(self, df) -> tuple[Any, int]:
+        """The rows of `df` worked out once, as a DataFrame that does not look back at where they came from, and how many
+        there are. `persist` alone does not do this for a frame that SQL reads by name: Spark lets the kept rows go when
+        the name is dropped or given to another frame. A few rows become part of the plan, so Spark knows their size and
+        does not shuffle the large table they are joined with."""
+        kept = df.persist()
+        try:
+            n = kept.count()
+            if n <= FEW_KEYS:
+                return self.frame_from_arrow(kept.toArrow(), kept.schema), n
+            return kept.localCheckpoint(), n
+        finally:
+            kept.unpersist()
+
     def save_model_place(self, layer: str, name: str, place: str) -> None:
         """A save without rows, for a run that found nothing to write: the next run reads only what comes after."""
         self._iceberg_table(f"{self.cat}.{layer}.{name}").newAppend().set(change_list.READ_UP_TO, place).commit()
