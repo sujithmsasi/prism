@@ -74,6 +74,44 @@ export function toSql(spec: ModelSpec): ModelSpec {
   return { ...spec, build: { mode: "sql", sql: compileMapping(spec.build.mapping), mapping: null } };
 }
 
+// Keeping what a switch replaces (D197) -------------------------------------------------------------
+
+/** What a person calls the way a model is built. */
+export const BUILD_NAME: Record<ModelSpec["build"]["mode"], string> = { mapping: "visual mapping", sql: "SQL", steps: "steps" };
+
+/** Whether there is work in the build that a person would miss. */
+export function hasBuild(spec: ModelSpec): boolean {
+  const b = spec.build;
+  if (b.mode === "sql") return !!b.sql?.trim();
+  return b.mode === "steps" ? !!b.steps?.length : !!b.mapping?.columns.length;
+}
+
+export const sameBuild = (a: ModelSpec, b: ModelSpec): boolean =>
+  a.build.mode === b.build.mode &&
+  (a.build.mode === "sql" ? a.build.sql?.trim() === b.build.sql?.trim()
+    : a.build.mode === "steps" ? JSON.stringify([a.build.steps, a.build.output]) === JSON.stringify([b.build.steps, b.build.output])
+      : JSON.stringify(a.build.mapping) === JSON.stringify(b.build.mapping));
+
+/** A suggested mapping put into the model. Only the mapping and the key change; the settings and tests stay. */
+export function withSuggestion(spec: ModelSpec, suggested: ModelSpec): ModelSpec {
+  const base = spec.load?.rebuild === "changed" && spec.key.join() !== suggested.key.join() ? buildAllRows(spec) : spec;
+  return { ...base, description: spec.description || suggested.description, build: suggested.build, key: suggested.key };
+}
+
+/** The earlier build again, with the key, tests and inputs it was written for. Inputs added since then stay. */
+export function bringBack(spec: ModelSpec, earlier: ModelSpec): ModelSpec {
+  const added = spec.inputs.filter((i) => !earlier.inputs.some((e) => e.ref === i.ref || e.alias === i.alias));
+  return {
+    ...spec,
+    inputs: [...earlier.inputs, ...added],
+    build: earlier.build,
+    key: earlier.key,
+    tests: earlier.tests,
+    params: earlier.params,
+    load: earlier.load,
+  };
+}
+
 /** Columns that can sit on the left of a join: every column of the inputs joined before `alias`. */
 export function leftColumns(spec: ModelSpec, alias: string, columnsOf: (ref: string) => string[]): string[] {
   const m = spec.build.mapping;
@@ -167,7 +205,7 @@ export function newStep(spec: ModelSpec, type: StepType): ModelStep {
   }
 }
 
-/** Turn a mapping or SQL model into a multi-step model: its SQL becomes the first step (one way). */
+/** Turn a mapping or SQL model into a multi-step model: its SQL becomes the first step. */
 export function toSteps(spec: ModelSpec): ModelSpec {
   if (spec.build.mode === "steps") return spec;
   const sql = toSql(spec).build.sql?.trim() || `SELECT *\nFROM ${spec.inputs[0]?.alias ?? ""}`;
@@ -236,7 +274,7 @@ export const buildAllRows = (spec: ModelSpec): ModelSpec => ({
   inputs: spec.inputs.map((i) => ({ ...i, touches: null, on_change: "build" })),
 });
 
-/** The model for a load that does not merge: neither only the changed rows nor table format 3 goes with it (D192, D197). */
+/** The model for a load that does not merge: neither only the changed rows nor table format 3 goes with it (D192, D198). */
 export const withoutMerge = (spec: ModelSpec): ModelSpec => {
   const next = spec.load?.rebuild === "changed" ? buildAllRows(spec) : spec;
   return next.load?.table_format === 3 ? { ...next, load: { ...next.load, table_format: 2 } } : next;

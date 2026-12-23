@@ -35,7 +35,7 @@ from prism.engine.base import MergeResult
 
 LAYERS = ("staging", "datalake", "base")
 TABLE_PROPERTIES = {
-    "format-version": str(table_format.DEFAULT),  # PyIceberg cannot write format 3 (D197)
+    "format-version": str(table_format.DEFAULT),  # PyIceberg cannot write format 3 (D198)
     # Merge-on-read per the platform standard. Spark honours these; PyIceberg writes copy-on-write.
     "write.delete.mode": "merge-on-read",
     "write.update.mode": "merge-on-read",
@@ -215,7 +215,7 @@ class LocalIcebergEngine(TableSchemas):
             uri=f"sqlite:///{db}",
             warehouse=warehouse_location(settings.warehouse),
         )
-        self._said: set[str] = set()  # tables this run said stay in format 2 (D197)
+        self._said: set[str] = set()  # tables this run said stay in format 2 (D198)
         for ns in LAYERS:
             try:
                 self.catalog.create_namespace(ns)

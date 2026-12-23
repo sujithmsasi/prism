@@ -115,7 +115,7 @@ CHANGE_LIST = "spec_field:change_list"
 # it comes after them. A release file that names the capability wins, and runtime.rebuild_changed_since wins over both.
 REBUILD_CHANGED_SINCE = "0.10.0"
 REBUILD_CHANGED = "load_rebuild:changed"
-# The first LUMEN release that writes tables in Iceberg format 3 (D197), proposed. A release file that names the capability
+# The first LUMEN release that writes tables in Iceberg format 3 (D198), proposed. A release file that names the capability
 # wins, and runtime.table_format_since wins over both.
 TABLE_FORMAT_SINCE = "0.11.0"
 TABLE_FORMAT = "table_format:3"
@@ -312,7 +312,7 @@ def change_list_reason(settings: Settings, specs: list[ObjectSpec], lumen_versio
 
 
 def table_format_reason(settings: Settings, names: list[str], lumen_version: str) -> str | None:
-    """Why tables in Iceberg format 3 cannot be published on this LUMEN release (D197), else None: an older release refuses
+    """Why tables in Iceberg format 3 cannot be published on this LUMEN release (D198), else None: an older release refuses
     the setting, or would make the tables in format 2."""
     since = str((_config(settings).get("runtime") or {}).get("table_format_since")
                 or lumen_releases.since(settings, TABLE_FORMAT, TABLE_FORMAT_SINCE))
@@ -324,7 +324,7 @@ def table_format_reason(settings: Settings, names: list[str], lumen_version: str
 
 def format_3_reasons(settings: Settings, spec: Any, repo: DomainRepo, adapter: str) -> list[str]:
     """Why an object or a model whose tables are, or may be, in Iceberg format 3 cannot be published with this engine and
-    link (D197): the engine cannot write them, or a model reads them in an Athena step."""
+    link (D198): the engine cannot write them, or a model reads them in an Athena step."""
     why = table_format.why(settings, spec)
     if why is None:
         return []
@@ -628,7 +628,7 @@ def split_block(settings: Settings, spec: ObjectSpec, start: str = "orchestrator
                         "alerts": {"topic_parameter": "AlertTopicArn"}})
     downstream = ["datalake"] + (["base"] if spec.base.enabled else [])
     on_lambda = dict(limits["datalake_on_lambda"])
-    if table_format.why(settings, spec):  # a Lambda cannot write format 3, so no load is small enough for it (D197)
+    if table_format.why(settings, spec):  # a Lambda cannot write format 3, so no load is small enough for it (D198)
         on_lambda = dict.fromkeys(on_lambda, 0)
     return {
         "staging": {"adapter": "lambda_pyiceberg", "entry_point": ADAPTERS["lambda_pyiceberg"]["entry_point"],

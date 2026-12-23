@@ -230,7 +230,7 @@ def fingerprint(spec: ModelSpec, inputs: Mapping[str, Any]) -> str:
     check and the saved place hold for this text only."""
     own = spec.model_dump(mode="json", include={"inputs", "build", "key", "params", "load"}, exclude_none=True)
     if own.get("load"):
-        own["load"].pop("table_format", None)  # it decides how the rows are kept, not which rows (D197)
+        own["load"].pop("table_format", None)  # it decides how the rows are kept, not which rows (D198)
     read = {}
     for alias, s in inputs.items():
         d = s.model_dump(mode="json", exclude_none=True)

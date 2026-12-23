@@ -790,7 +790,7 @@ class SparkIcebergEngine(TableSchemas):
         self.spark = spark or get_session(settings)
         self.control = RunControl(settings.warehouse)
         self._snapshots: dict[str, int] = {}  # layer -> snapshot id this run committed (table_audit)
-        self._stays: set[str] = set()  # tables this run said keep the newer Iceberg format (D197)
+        self._stays: set[str] = set()  # tables this run said keep the newer Iceberg format (D198)
         self.cat = self._register_catalog()
         for ns in LAYERS:
             self.spark.sql(f"CREATE NAMESPACE IF NOT EXISTS {self.cat}.{ns}")
@@ -835,7 +835,7 @@ class SparkIcebergEngine(TableSchemas):
         return self._fit(spec, self.ident(spec, layer), layer, self.spark_schema(spec, layer), wanted)
 
     def _in_format(self, ident: str, wanted: int) -> int:
-        """The Iceberg format to write a table in (D197): the higher of the one it has and the one its spec asks for,
+        """The Iceberg format to write a table in (D198): the higher of the one it has and the one its spec asks for,
         because a table never goes back. A table in the lower one moves first; that writes no data file again."""
         now = self._iceberg_table(ident).operations().current().formatVersion() if self._exists(ident) else wanted
         if now < wanted:

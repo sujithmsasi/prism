@@ -1,6 +1,6 @@
 # Iceberg table format 2 or 3
 
-Every PRISM table is an Iceberg table in **format 2**. One object or one model can ask for **format 3** (D197).
+Every PRISM table is an Iceberg table in **format 2**. One object or one model can ask for **format 3** (D198).
 
 ```yaml
 datalake:            # an object: the datalake table, its child tables and the 1:1 base table

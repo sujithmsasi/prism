@@ -392,7 +392,7 @@ class Load(_Quiet):
     full_every: str | None = Field(None, description=f"rebuild: changed: all rows are built again after this time. "
                                                      f"Blank: {FULL_EVERY}")
     table_format: Literal[2, 3] = Field(2, description="Iceberg format of the model's table. A table never goes back from "
-                                                       "3 to 2 (D197)")
+                                                       "3 to 2 (D198)")
 
     @classmethod
     def _quiet(cls) -> tuple[str, ...]:

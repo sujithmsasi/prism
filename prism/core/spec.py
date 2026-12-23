@@ -688,7 +688,7 @@ class DatalakeLayer(_Model):
     change_list: bool = Field(default=False, description="Also keep a table that lists the keys and columns each load "
                                                          "changed (D187)")
     table_format: Literal[2, 3] = Field(default=2, description="Iceberg format of the tables that a load merges into. A "
-                                                               "table never goes back from 3 to 2 (D197)")
+                                                               "table never goes back from 3 to 2 (D198)")
     description: str | None = None
 
     @model_validator(mode="after")

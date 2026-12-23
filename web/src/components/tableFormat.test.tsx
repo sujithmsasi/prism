@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// Iceberg table format 3 (D197): a one-way choice, so the warning comes before the setting.
+// Iceberg table format 3 (D198): a one-way choice, so the warning comes before the setting.
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";

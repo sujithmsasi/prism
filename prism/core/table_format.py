@@ -1,4 +1,4 @@
-"""The Iceberg format of a table: 2, or 3 where a spec asks for it (D197).
+"""The Iceberg format of a table: 2, or 3 where a spec asks for it (D198).
 
 Format 3 keeps a table that merges many times a day quick to read between clean-ups. A table never goes back to 2, and
 the normal Athena engine cannot read format 3. So 2 is the default, and only tables that a load merges into can have 3.

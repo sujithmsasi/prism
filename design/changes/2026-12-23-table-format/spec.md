@@ -2,7 +2,7 @@
 
 - Intent: `./intent.md` (approved 2026-12-23)
 - Status: approved 2026-12-23
-- Decisions: D197
+- Decisions: D198
 
 ## Design
 - **Spec fields**: `datalake.table_format` on an object and `load.table_format` on a model, `2` (default) or `3`. The

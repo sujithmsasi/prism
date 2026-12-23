@@ -1,4 +1,4 @@
-// The Iceberg format of a table (D197). Format 3 cannot be undone, so it is set only after the person ticks the warning.
+// The Iceberg format of a table (D198). Format 3 cannot be undone, so it is set only after the person ticks the warning.
 import { useQuery } from "@tanstack/react-query";
 import { AlertTriangle } from "lucide-react";
 import { useState } from "react";

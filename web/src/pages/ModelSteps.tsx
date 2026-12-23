@@ -410,8 +410,8 @@ export function StepsBuilder({ spec, setSpec, preview, onVerify, verifying }: {
           <Workflow /> Start a multi-step build
         </Button>
       }>
-        A chain of named steps (latest per key, derive, join, pivot, aggregate, union or SQL), each checked and previewed on its own,
-        for masters with many inputs and intermediate results. The current build becomes the first step; this is one way.
+        A chain of named steps, such as latest per key, join, aggregate or SQL. Each step is checked and shown on its own.
+        Good for a master with many inputs. The current build becomes the first step. A copy of it is kept, so you can go back.
       </Callout>
     );
   }

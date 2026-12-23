@@ -334,7 +334,7 @@ How it runs (D97): Lambda `<environment>-{deploy['resource_name']}` loads each w
 
 
 def _format_text(bundle) -> str:
-    """The warning of Iceberg format 3 (D197), for the pull request description: a merge is the step that moves tables."""
+    """The warning of Iceberg format 3 (D198), for the pull request description: a merge is the step that moves tables."""
     names = []
     for f in bundle.files:
         if f.kind in ("spec", "model_spec"):

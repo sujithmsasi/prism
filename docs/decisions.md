@@ -1405,7 +1405,18 @@ Revisit if: terms are approved in PRISM, one term is used in many domains, or th
 Why: without a list, a master that reads one base model builds all its rows for each small change, so a quick chain from the datalake to a mart is not possible.
 Revisit if: old saves of model tables must be cleaned up more often than their readers run, or base models get history (then the closed rows give the old values), or a model should pass over changes in columns it does not use (then the list must name them).
 
-## D197. Iceberg table format 3 is a choice for one object or one model, and format 2 stays the default
+## D197. The Visual tab reads the SQL of a model, and the SQL stays the only copy
+- The Visual tab of a SQL model is worked out from the SQL each time (`sql_view`, with sqlglot). It shows each `WITH` part and inner query with its tables, joins, filters and expressions, and a diagram of how the rows flow. Opening it changes nothing.
+- An edit in Visual changes the SQL text at that one place (`sql_text`). Other lines, comments, short forms such as `x::date` and layout stay as they are. The parser then checks that the new text means the old query with only that edit in it. If not, the edit is refused.
+- Each edit carries what the page showed at that place. When the SQL is no longer the same there, the edit is refused, so a fast second click never lands on another line. A save waits for an edit that is on its way.
+- What cannot be read is shown as it is, or named with a message. It is never guessed or dropped.
+- A model in steps shows the same diagram, but is changed only in the Steps tab.
+- When a suggestion, the agent, the start of steps or "Edit this SQL" replaces the build, the earlier model is kept as `earlier.yaml` beside the draft. "Bring it back" swaps the two. One is kept, so a suggestion that nobody changed, or a mapping turned into SQL, does not take its place. It stays after a publish, and goes when the draft is discarded.
+- A suggestion from the inputs changes only the build and the key.
+Why: two copies of the same logic, one as SQL and one as a mapping, would drift. Most agent SQL has parts and inner queries that the simple mapping cannot hold, so turning it into a mapping would lose logic.
+Revisit if: people need to add tables and joins from Visual, or a SQL model must become typed steps.
+
+## D198. Iceberg table format 3 is a choice for one object or one model, and format 2 stays the default
 - `datalake.table_format` on an object and `load.table_format` on a model, 2 or 3. Only tables that a load merges into can have 3. Staging tables and change lists stay in 2.
 - **A table only goes up.** Iceberg cannot take a table from 3 to 2, and refuses to replace a format 3 table with a format 2 one. So every write uses the higher of the table's own format and the one in the spec, with a warning when they differ.
 - **The warning comes before the setting.** The page sets format 3 only after the person ticks that the readers of the table were asked. The approver of an object confirms it as a breaking change. The pull request repeats it.
@@ -1442,7 +1453,7 @@ Revisit if: the Athena engine that reads format 3 is ready for production (then 
 - Import sources (D118): Glue jobs whose script is a zip or wheel of several modules, scripts on another branch than the base branch, and whether Glue Studio visual jobs (no script) are imported from their graph
 - Workflows (D117): retries and timeouts applied by the orchestrator only, notification channels and how they map to the domain's alerting (an alert topic or a chat channel), `publish: at_end` with audit branches once model publish lands, workflow publish to Control-M (step 5)
 - Multi-step models (D115): when checkpoints run locally, whether `table.partition_by` is checked against LUMEN's table options; model publish is built (D129), and LUMEN 0.3.0 is the planned model runner release (D155)
-- Table format (D197): which LUMEN release writes format 3, and who outside PRISM reads each table
+- Table format (D198): which LUMEN release writes format 3, and who outside PRISM reads each table
 - Changed rows (D192): how LUMEN reports the rows built and the rows that were wrong, and whether 10% and 7 days are right on S3
 - Master workflows (D94): the launcher's parameter file format and whether it waits for the AWS job, how domains deploy Control-M folders, retention of failed audit branches, where other-catalog inputs are mapped
 - Control-M launcher (D95): job name template and prefixes, S3 access from scheduler hosts, the kill signal Control-M sends, when folders move to `exit_codes = v1`, upgrading `lumen-launch` on shared hosts

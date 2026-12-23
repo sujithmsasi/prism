@@ -1,4 +1,4 @@
-"""Iceberg table format 3 for one object or one model (D197). A table never goes back from 3 to 2."""
+"""Iceberg table format 3 for one object or one model (D198). A table never goes back from 3 to 2."""
 
 from __future__ import annotations
 
