@@ -235,6 +235,18 @@ def test_reprocess_of_an_incremental_object_re_reads_the_table(settings, sample)
     assert catalog.preview(settings, spec, "base")["total"] == 40
 
 
+def test_source_changes_can_be_simulated_many_times(sample):
+    """Each time two rows are new, also after rows were removed, and a row that is new was not there just before."""
+    for seed in range(12):
+        with sqlite3.connect(sample / "finance.aps.db") as conn:
+            before = {r[0] for r in conn.execute("SELECT transaction_id FROM onetimetransaction")}
+        found = sample_db.apply_changes(sample, seed=seed)["aps.onetimetransaction"]
+        with sqlite3.connect(sample / "finance.aps.db") as conn:
+            after = {r[0] for r in conn.execute("SELECT transaction_id FROM onetimetransaction")}
+        assert found["inserted"] == 2 == len(after - before)
+        assert found["deleted"] == len(before - after)
+
+
 def test_full_load_reference_table_skips_unchanged_snapshot(settings, sample):
     spec = catalog.load_object(settings, DOMAIN, "paninfo")
     assert [o["value"] for o in catalog.run_options(settings, spec)] == ["extract"]
