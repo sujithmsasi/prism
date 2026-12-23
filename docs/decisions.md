@@ -1393,6 +1393,18 @@ Revisit if: the organisation's own levels replace the default scheme, or draftin
 Why: the facts for the catalogue sheet are already in the specs and the lineage. Rules set once at the datalake save the same typing for every model.
 Revisit if: terms are approved in PRISM, one term is used in many domains, or the sheet needs Excel functions that need a package.
 
+## D196. A model that builds only its changed rows keeps a change list too, so models can follow models
+- The table `<layer>.<model>_changes` has the same columns and rules as the change list of an object (D187): the list is saved first, and the model's save after it carries its place. `load.rebuild: changed` turns it on; there is no second setting.
+- **It does not name the changed columns.** That needs one more read of the old rows: 1.1 seconds of a 9 second run with 10 lakh rows, against 0.4 seconds for the list itself. A model needs only the keys.
+- **A build of all rows lists the real differences.** It compares the rows anyway. So one full build of a base model does not make every master and mart build all rows. Type `A` is written only when the table is new, has other columns, or had no list.
+- **Old values come from an earlier save.** A model's table has no closed rows. A reader takes the listed rows as of the save it read last and as of the save it reads now. When the old save was cleaned up, it builds all rows.
+- **A model input is read as of the save that the run notes.** Without this, a run of the base that ends while the master runs gives the master rows whose old values the next run cannot find.
+- **A save without a changed row carries the same place in the list.** The reader sees that nothing came after, and builds nothing.
+- An input table with no rows counts as not read from its own table, because a model then reads other rows (D128).
+- In one layer, no model can have the name of another model's change list. A save refuses it, and a run looks at the table itself, because a list stays when the setting is turned off or the model is deleted.
+Why: without a list, a master that reads one base model builds all its rows for each small change, so a quick chain from the datalake to a mart is not possible.
+Revisit if: old saves of model tables must be cleaned up more often than their readers run, or base models get history (then the closed rows give the old values), or a model should pass over changes in columns it does not use (then the list must name them).
+
 ## Open
 - Business glossary (D195): who approves a change to a Tier 2 CDE, the allowed values of Master Layer, if a column that is not a CDE needs a term, loading approved terms from the catalogue, shared terms of many domains, labels that reach the AI guard through the lineage (a renamed sensitive column in a model is found only by its new name), the name of the data catalogue as a setting (the page says Collibra), a first live eval run of the glossary drafts
 - Where Spark runs: locally in-process (D64); Glue or EMR Serverless for AWS (D47). CLAUDE.md's engine line still names SDP; D63 and D64 chose our own runner on MERGE
@@ -1431,7 +1443,7 @@ Revisit if: terms are approved in PRISM, one term is used in many domains, or th
 - Wide layout (D126): whether the page width choice moves to Settings with the other preferences once settings are per user
 - AI evals (D166, D174, D175): floors for models other than claude-opus-5-5, which cases run on every pull request that touches a prompt, and whether eval results go to IRIS as release evidence
 - AI readiness (D140, D154): the organisation's classification levels and tags (the default scheme in `sensitive_data` stands until then; a first table of levels is in `skills/data-classification`, with where it differs from the scheme), the directory group behind the admin role
-- Change list (D187): which LUMEN release writes it, how many days of it to keep, and whether master tables get one
+- Change list (D187): which LUMEN release writes it, how many days of it to keep, for objects and for models (D196)
 - Speed and register (D183): which dashboard reads the export and how, whether the standards (30 minutes, 5 minutes) are right, and which LUMEN release accepts the new spec fields
 - VS Code and Cursor extension (D146): whether the org laptop allows `.vsix` installs, Cursor and the Red Hat YAML extension; which private marketplace; whether engineers may save straight to repo files; when single sign-on lets it use a shared server; the publisher id
 - REST API ingestion (D176): how the first API (booking times) signs in, pages and filters by date, its network and volume, and the time zone of its times

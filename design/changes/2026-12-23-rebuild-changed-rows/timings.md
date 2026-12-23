@@ -112,3 +112,22 @@ Tried on datalake tables that PRISM's own load wrote (new, changed, gone and ret
 The change list stays the method: it works on format 2 and names the changed columns. PRISM's datalake merge also
 stopped with a Spark planning error on copy-on-write tables, until one Spark setting
 (`spark.sql.optimizer.runtime.rowLevelOperationGroupFilter.enabled`) was turned off.
+
+## Part 3: a master that follows a base model
+
+`card_transaction` as in part 2, and a master with one row for each card: the number of transactions and their total.
+Its twin is the same master and builds all rows. Each round changed 400 transactions and 100 cards. After each round,
+both masters had the same rows. Same machine and versions, with Spark already started.
+
+| Rows in the base table | Rows in the master | Base, only the changed rows | Master, only the changed rows | Master, all rows |
+|---|---|---|---|---|
+| 10 lakh | 2 lakh | 8.0 s without column names in the list | 5.8 s | 5.4 to 5.6 s |
+| 1 crore | 20 lakh | 24.8 s and 25.8 s | 10.6 s and 11.2 s | 14.2 s and 14.6 s |
+
+What this says:
+- **The gain is small for a light master**: about a quarter on 1 crore rows, and none on 10 lakh. This master is one simple
+  total, so building all of it is quick. The run reads the base table three times: the old rows, the new rows, and the
+  rows of the touched keys. A master with many joins has more to gain, but none was timed.
+- **A master with nothing to do takes 1 second**, also just after its base model built all rows (59.8 s).
+- **The change list costs the base model 0.4 s** on 10 lakh rows. On 1 crore the base took 1 to 4 s longer than in part 2.
+- Naming the changed columns in the list took 1.1 s more on 10 lakh rows, so the list leaves them out (D196).

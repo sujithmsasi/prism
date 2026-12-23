@@ -69,13 +69,16 @@ def _domain_targets(settings: Settings, domain: str) -> list[dict[str, Any]]:
         if (changes := change_list.table_name(spec.table_name)) not in own:
             out.append({"layer": "datalake", "table": changes, **about,
                         "optional": not spec.datalake.change_list})  # it stays when the list is turned off (D187)
-    for m in modelling.list_models(settings, domain):
+    models = modelling.list_models(settings, domain)
+    for m in models:
         try:
             mspec, _ = modelling.load_model(settings, domain, m["model"])
         except (modelling.ModelError, catalog.NotFound):
             continue
         out.append({"layer": mspec.layer, "table": mspec.model, "kind": "model", "ref": mspec.model,
                     "system": f"{mspec.layer} model"})
+        if (changes := change_list.table_name(mspec.model)) not in {x["model"] for x in models}:
+            out.append({**out[-1], "table": changes, "optional": True})  # shown once a run wrote it (D196)
     return out
 
 

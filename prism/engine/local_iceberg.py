@@ -252,11 +252,11 @@ class LocalIcebergEngine(TableSchemas):
             return tbl
         return self._create(spec, layer)
 
-    def _evolve(self, spec: ObjectSpec, layer: str, tbl, wanted: pa.Schema) -> bool:
+    def _evolve(self, spec: ObjectSpec | None, layer: str, tbl, wanted: pa.Schema) -> bool:
         """Bring a table made earlier to today's layout: earlier names of standard columns renamed, new columns added,
         and every column in its standard place (D182). Only the table's schema changes, never its files."""
         now = [f.name for f in tbl.schema().fields]
-        old = standard_columns.earlier_names(self.settings, now, [c.name for c in spec.columns])
+        old = standard_columns.earlier_names(self.settings, now, [c.name for c in spec.columns] if spec else ())
         named = [old.get(n, n) for n in now]
         full = named + [f.name for f in wanted if f.name not in named]
         order = standard_columns.in_order(self.settings, layer, full)
@@ -344,8 +344,8 @@ class LocalIcebergEngine(TableSchemas):
         tbl.append(self._arrow(spec, "datalake", enriched), snapshot_properties=listed)
 
     # Change list (D187) ----------------------------------------------------------------------
-    def _change_table(self, spec: ObjectSpec):
-        ident, wanted = f"datalake.{change_list.table_name(spec.table_name)}", change_list.schema(self.settings, spec)
+    def _change_table(self, ident: str, spec: ObjectSpec | None):
+        wanted = change_list.schema(self.settings, spec)
         try:
             tbl = self.catalog.load_table(ident)
         except NoSuchTableError:
@@ -362,9 +362,25 @@ class LocalIcebergEngine(TableSchemas):
             return {}
         everything = change_list.starts_over(self._last_save(lake), now)
         rows = [{"change_type": change_list.ALL}] if everything else changes()
-        tbl = self._change_table(spec)
+        return self._save_list(f"datalake.{change_list.table_name(spec.table_name)}", spec, load, now, everything, rows)
+
+    def _save_list(self, ident: str, spec: ObjectSpec | None, load: change_list.Load, now: datetime, everything: bool,
+                   rows: list[dict[str, Any]]) -> dict[str, str]:
+        tbl = self._change_table(ident, spec)
         tbl.append(change_list.rows_of(self.settings, spec, load, rows))
         return change_list.save_properties(tbl.current_snapshot().snapshot_id, everything, now)
+
+    def _list_model_changes(self, layer: str, name: str, columns: list[str], load: change_list.Load,
+                            changes: list[dict[str, Any]]) -> dict[str, str]:
+        """The same for a model's table (D196). `columns` are the ones it gets now."""
+        tbl = self._found(layer, name)
+        fits = tbl is not None and [f.name for f in tbl.schema().fields] == columns
+        last = self._last_save(tbl) if fits else None
+        everything = change_list.starts_over(last, load.at)
+        if not changes and not everything:
+            return change_list.same_place(last)
+        return self._save_list(f"{layer}.{change_list.table_name(name)}", None, load, load.at, everything,
+                               [{"change_type": change_list.ALL}] if everything else changes)
 
     @staticmethod
     def _last_save(tbl) -> dict[str, str] | None:
@@ -736,10 +752,13 @@ class LocalIcebergEngine(TableSchemas):
             snap = tbl.snapshot_by_id(snap.parent_snapshot_id) if snap.parent_snapshot_id is not None else None
 
     def save_place(self, layer: str, name: str) -> dict[str, Any] | None:
-        """The table's latest save that changed rows, and the place in its change list that belongs to it."""
+        """The table's latest save that changed rows, and the place in its change list that belongs to it. None for a
+        table without rows: a model then reads other rows (D128)."""
         tbl = self._found(layer, name)
         for snap in self._saves(tbl) if tbl is not None else ():
             if snap.summary is None or snap.summary.operation != Operation.REPLACE:
+                if snap.summary is not None and snap.summary.additional_properties.get("total-records") == "0":
+                    return None
                 at = snap.summary.additional_properties.get(change_list.POSITION) if snap.summary else None
                 return {"snapshot": snap.snapshot_id, "list": int(at) if at else None}
         return None
@@ -767,23 +786,32 @@ class LocalIcebergEngine(TableSchemas):
         tbl = self._found(layer, name)
         return (self._last_save(tbl) or {}).get(change_list.READ_UP_TO) if tbl is not None else None
 
+    def table_columns(self, layer: str, name: str) -> list[str] | None:
+        tbl = self._found(layer, name)
+        return tbl.schema().column_names if tbl is not None else None
+
     # Model tables (D51) -------------------------------------------------------------------------
-    def load_arrow(self, layer: str, name: str) -> pa.Table | None:
-        """The whole table as Arrow, or None when it does not exist yet (never creates it)."""
+    def load_arrow(self, layer: str, name: str, save: int | None = None) -> pa.Table | None:
+        """The whole table as Arrow, now or as of one of its saves; None when it does not exist yet (never creates it)."""
         try:
-            data = self.catalog.load_table(f"{layer}.{name}").scan().to_arrow()
+            data = self.catalog.load_table(f"{layer}.{name}").scan(snapshot_id=save).to_arrow()
         except NoSuchTableError:
             return None
         return standard_columns.arrange(self.settings, layer, data)
 
-    def replace_table(self, layer: str, name: str, data: pa.Table, place: str | None = None) -> None:
+    def replace_table(self, layer: str, name: str, data: pa.Table, place: str | None = None,
+                      load: change_list.Load | None = None, changes: Iterable[dict[str, Any]] = ()) -> None:
         """Rebuild a model's output in full. A changed schema recreates the table (models are rebuilt, not merged).
-        `place`: what the save carries for a model that builds only its changed rows (D192)."""
-        carry = {change_list.READ_UP_TO: place} if place else {}
+        A model that builds only its changed rows gives the `place` its save carries (D192), and the run and its
+        `changes` for its change list."""
         try:
             self.catalog.create_namespace(layer)
         except NamespaceAlreadyExistsError:
             pass
+        carry = {}
+        if place and load:
+            carry = {change_list.READ_UP_TO: place,
+                     **self._list_model_changes(layer, name, data.schema.names, load, list(changes))}
         ident = f"{layer}.{name}"
         try:
             tbl = self.catalog.load_table(ident)

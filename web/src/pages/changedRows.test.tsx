@@ -60,6 +60,22 @@ it("turns the setting on with a merge, and fills in what a change touches", asyn
   expect(screen.queryByText("Turn it on for onetimetransaction")).toBeNull();
 });
 
+it("follows an input model that keeps a change list, and says what to do for one that does not", async () => {
+  const input = { ref: "card_transaction", alias: "t", kind: "model" as const, touches: { pan_token: "pan_token" } };
+  const start: ModelSpec = { ...MODEL, model: "card_total", layer: "master", inputs: [input], key: ["pan_token"], load: { pattern: "merge", change_detection: "record_hash", when_no_rows: "fail", delete_missing: true, publish: "direct", rebuild: "changed" } };
+  const option = { alias: "t", ref: "card_transaction", kind: "model" as const, touches: input.touches, read_in_full: null };
+  vi.mocked(api.changedRows).mockResolvedValue({ ...OPTIONS, inputs: [{ ...option, change_list: false }] });
+  open(start);
+  const link = await screen.findByRole("link", { name: "Set Rebuild on card_transaction" });
+  expect(link.getAttribute("href")).toContain("card_transaction");
+  cleanup();
+  vi.mocked(api.changedRows).mockResolvedValue({ ...OPTIONS, inputs: [{ ...option, change_list: true }] });
+  open(start);
+  await waitFor(() => expect(screen.getByText(/The rows with the same/)).toBeTruthy());
+  await waitFor(() => expect(api.changedRows).toHaveBeenCalledTimes(2));
+  expect(screen.queryByText(/keeps no change list/)).toBeNull();
+});
+
 it("says why a model has to build all rows, and leaves it as it was", async () => {
   vi.mocked(api.changedRows).mockResolvedValue({ ...OPTIONS, possible: false, reason: "A rank runs over rows of different keys" });
   open();

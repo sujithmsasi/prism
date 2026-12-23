@@ -151,7 +151,9 @@ function InputChange({ domain, input, option, onChange }: {
       {when === "touched" && option && !option.change_list && (
         <p className="flex flex-wrap items-center gap-1.5 text-xs text-warning">
           <AlertTriangle className="size-3.5" />
-          {option.kind === "model" ? "A model keeps no change list yet, so a change here builds all rows." : (
+          {option.kind === "model" ? (
+            <>This model builds all its rows, so it keeps no change list, and a change here builds all rows. <a href={href.model(domain, input.ref)} className="underline">Set Rebuild on {input.ref}</a></>
+          ) : (
             <>This input keeps no change list, so a change here builds all rows. <a href={href.edit(domain, input.ref)} className="underline">Turn it on for {input.ref}</a></>
           )}
         </p>
