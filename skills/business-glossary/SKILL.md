@@ -1,6 +1,8 @@
 # Skill: business glossary and data dictionary
 
-The rules for business terms, critical data elements (CDEs) and the sheet that goes to Collibra. People follow them when they write a term. The PRISM agent follows them when it drafts one. All names and values in the examples are made up.
+The rules for business terms, critical data elements (CDEs) and the sheet that goes to the data catalogue, such as Collibra. People follow them when they write a term, and so does an AI agent that drafts one. All names and values in the examples are made up.
+
+**Planned, not built yet:** PRISM has no glossary page, drafts no terms and writes no sheet today. Where this guide says what PRISM or its agent fills, it means the plan.
 
 ## Glossary and dictionary
 | | Business glossary | Data dictionary |
@@ -55,7 +57,7 @@ Calculation rules say the formula, the source columns, the filters, what is left
 | Amt | Amount | Settlement Amount |
 | Dt | Date | Settlement Date |
 
-## The Collibra sheet
+## The catalogue sheet
 One row for each column of a master or mart table. The headings stay in this order. Their exact text is a setting, so it can match the sheet in use.
 
 | | Heading | What to write | Who or what fills it |
@@ -90,7 +92,7 @@ One row for each column of a master or mart table. The headings stay in this ord
 ## Who does what
 1. Data governance sends the sheet to the domain owner.
 2. The domain owner fills in the terms, definitions and owners. PRISM drafts them, and the domain owner corrects them.
-3. Data governance uploads the sheet to Collibra.
+3. Data governance uploads the sheet to the catalogue.
 4. Data governance decides which terms are CDEs, and makes sure each term has one definition.
 5. The domain owner reviews the terms, synonyms and taxonomy.
 6. Data governance and the domain owner complete the CDEs together, by the organisation's standard for them.
@@ -98,7 +100,7 @@ One row for each column of a master or mart table. The headings stay in this ord
 8. The domain owner watches the data quality and gets problems fixed.
 9. Both certify the table when its terms, owners and data quality are in order.
 
-PRISM helps with step 2, and its data tests can help with step 7. It never uploads to Collibra and never certifies a table.
+PRISM helps with step 2, and its data tests can help with step 7. It never uploads to the catalogue and never certifies a table.
 
 ## Rules for the agent
 1. Check the name against all nine rules. Say which rule it breaks, in one short line.
