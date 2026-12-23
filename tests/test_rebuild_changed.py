@@ -661,7 +661,7 @@ def test_the_change_list_of_a_model(make, engine):
     w.load(TXN)
     out = w.run()
     rows = model_list(w, "base", BASE)[1:]
-    assert sorted((r["change_type"], r["changed_columns"]) for r in rows) == [("D", None), ("I", None), ("U", ["status"])]
+    assert sorted(r["change_type"] for r in rows) == ["D", "I", "U"] and not any(r["changed_columns"] for r in rows)
     assert len({r["key_hash"] for r in rows}) == 3 and gone["transaction_id"] != new["transaction_id"]
     c = w.settings.col
     assert {r[c("batch_id")] for r in rows} == {out["run_id"]}

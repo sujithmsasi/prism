@@ -1910,7 +1910,7 @@ class SparkIcebergEngine(TableSchemas):
                 rebuild.compared(differ.select(*key) if n else None, ops)
 
             def listed():
-                return self._what_changed(old, changes, key, updated)
+                return touched.select("key_hash", F.col(OP).alias("change_type"))
 
             if whole:
                 log(f"The columns or keys of {ident} are not as before, so the whole table is written again")
@@ -1950,25 +1950,6 @@ class SparkIcebergEngine(TableSchemas):
         ops = F.broadcast(touched) if n <= FEW_KEYS else touched
         return new.join(ops.where(f"{OP} <> 'D'"), "key_hash").select(*new.columns, OP).unionByName(
             old.join(ops.where(f"{OP} = 'D'"), "key_hash").select(*new.columns, OP))
-
-    def _what_changed(self, old, changes, key: list[str], updated: int):
-        """The rows of the model's change list for `changes`: the key, what happened, and the columns that changed."""
-        from pyspark.sql import functions as F
-
-        names = [c for c in changes.columns if c not in (*key, "key_hash", "record_hash", "created_ts", "updated_ts", OP)]
-        kinds = changes.select("key_hash", F.col(OP).alias("change_type"),
-                               *(F.col(_q(c)).alias(f"_new_{i}") for i, c in enumerate(names)))
-        if not updated or not names:
-            blank = F.when(F.col("change_type") == change_list.CHANGED, F.array().cast("array<string>"))
-            return kinds.select("key_hash", "change_type", blank.alias("changed_columns"))
-        ids = kinds.where(F.col("change_type") == change_list.CHANGED).select("key_hash")
-        was = old.join(F.broadcast(ids) if updated <= FEW_KEYS else ids, "key_hash", "left_semi") \
-            .select("key_hash", *(F.col(_q(c)).alias(f"_old_{i}") for i, c in enumerate(names)))
-        differs = F.filter(F.array(*(F.when(~F.col(f"_new_{i}").eqNullSafe(F.col(f"_old_{i}")), F.lit(c))
-                                     for i, c in enumerate(names))), lambda x: x.isNotNull())
-        return kinds.join(was, "key_hash", "left").select(
-            "key_hash", "change_type",
-            F.when(F.col("change_type") == change_list.CHANGED, differs).alias("changed_columns"))
 
     def _all_rows(self, old, new, touched):
         """The whole table after the load. A row that did not change keeps its times, a changed one its first time."""

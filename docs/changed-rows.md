@@ -53,8 +53,9 @@ load:
 A master can follow a base model, and a mart a master (D196). Set **Rebuild** to **Only the changed rows** on each of
 them. A model with this setting keeps a change list of its own table, `<layer>.<model>_changes`:
 
-- It is the same small table as for an object (`docs/change-list.md`): the key, new, changed or gone, the columns that
-  changed, and the run. `batch_id` is the id of the run.
+- It is the same small table as for an object (`docs/change-list.md`): the key, new, changed or gone, and the run.
+  `batch_id` is the id of the run. `changed_columns` is blank: to fill it, the run would have to read the old rows once
+  more, and no reader needs it.
 - A build of all rows also lists only the rows that are really different. So a master still builds a few rows after its
   base model built all of them.
 - One row of type `A` is written instead when the table is new, has other columns than before, or had no list until now.

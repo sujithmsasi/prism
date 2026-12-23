@@ -2116,8 +2116,7 @@ def _write_declared(engine, spec: ModelSpec, load: Any, output: pa.Table, starte
                 produced[kh] = {**r, "key_hash": kh, "record_hash": rh, "created_ts": prev["created_ts"],
                                 "updated_ts": now}
                 counts["updated"] += 1
-                changes.append({"key_hash": kh, "change_type": change_list.CHANGED, "changed_columns": [
-                    c for c in business if c not in spec.key and prev.get(c) != r[c]]})
+                changes.append({"key_hash": kh, "change_type": change_list.CHANGED})
         drop_missing = load.pattern == "full" or load.delete_missing
         few = set(rebuild.old["key_hash"].to_pylist()) if rebuild is not None and not rebuild.all_rows else None
         rows = []

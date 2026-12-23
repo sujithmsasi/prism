@@ -1395,6 +1395,7 @@ Revisit if: terms are approved in PRISM, one term is used in many domains, or th
 
 ## D196. A model that builds only its changed rows keeps a change list too, so models can follow models
 - The table `<layer>.<model>_changes` has the same columns and rules as the change list of an object (D187): the list is saved first, and the model's save after it carries its place. `load.rebuild: changed` turns it on; there is no second setting.
+- **It does not name the changed columns.** That needs one more read of the old rows: 1.1 seconds of a 9 second run with 10 lakh rows, against 0.4 seconds for the list itself. A model needs only the keys.
 - **A build of all rows lists the real differences.** It compares the rows anyway. So one full build of a base model does not make every master and mart build all rows. Type `A` is written only when the table is new, has other columns, or had no list.
 - **Old values come from an earlier save.** A model's table has no closed rows. A reader takes the listed rows as of the save it read last and as of the save it reads now. When the old save was cleaned up, it builds all rows.
 - **A model input is read as of the save that the run notes.** Without this, a run of the base that ends while the master runs gives the master rows whose old values the next run cannot find.
@@ -1402,7 +1403,7 @@ Revisit if: terms are approved in PRISM, one term is used in many domains, or th
 - An input table with no rows counts as not read from its own table, because a model then reads other rows (D128).
 - In one layer, no model can have the name of another model's change list.
 Why: without a list, a master that reads one base model builds all its rows for each small change, so a quick chain from the datalake to a mart is not possible.
-Revisit if: old saves of model tables must be cleaned up more often than their readers run, or base models get history (then the closed rows give the old values).
+Revisit if: old saves of model tables must be cleaned up more often than their readers run, or base models get history (then the closed rows give the old values), or a model should pass over changes in columns it does not use (then the list must name them).
 
 ## Open
 - Business glossary (D195): who approves a change to a Tier 2 CDE, the allowed values of Master Layer, if a column that is not a CDE needs a term, loading approved terms from the catalogue, shared terms of many domains, labels that reach the AI guard through the lineage (a renamed sensitive column in a model is found only by its new name), the name of the data catalogue as a setting (the page says Collibra), a first live eval run of the glossary drafts

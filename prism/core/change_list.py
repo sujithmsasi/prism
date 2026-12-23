@@ -7,7 +7,8 @@ datalake save fails the id does not move, and the next run lists its changes aga
 
 A load that cannot give a complete list writes one row of type A: everything may have changed, read the whole table.
 
-A model that builds only its changed rows keeps one too, `<layer>.<model>_changes`, so another model can follow it (D196).
+A model that builds only its changed rows keeps one too, `<layer>.<model>_changes`, so another model can follow it (D196). That
+list does not name the columns: it would mean reading the old rows once more, and no reader needs them.
 """
 
 from __future__ import annotations
