@@ -114,7 +114,8 @@ MISSED = {
     "restricted": """acct_no acct_nbr account_no card_no debit_card_no cc_num passphrase passcode pin pin_number
         security_code access_code social_security_number social_insurance_number sin_number drivers_license_number
         driver_license_no driving_licence dl_number state_id biometric_id fingerprint diagnosis diagnosis_code
-        medical_history treatment_code""",
+        medical_history treatment_code gender_identity dna dna_sample finger_print customer_signature signature_image
+        tax_number tin npi national_provider_identifier health_information health_condition government_id""",
     "confidential": """age customer_age birthday latitude longitude geolocation gps_location credit_score salary
         annual_income net_worth debt_income_ratio account_balance current_balance health_insurance_number
         health_plan_member_id policy_number policy_no cellphone work_telephone_number emergency_contact member_name
@@ -139,7 +140,8 @@ def test_personal_contact_columns_stay_masked(name):
 @pytest.mark.parametrize("name", ["Merchant Account", "balance", "batch_balances_to_payout", "country_code", "status_code",
                                   "state", "page_number", "message", "policy_type", "member_type", "coverage",
                                   "tax_treatment", "card_scheme", "shipping_cost", "last_updated", "has_diagnosis",
-                                  "transaction_id", "batch_number", "bank_name"])
+                                  "transaction_id", "batch_number", "bank_name", "signature", "hmac_signature",
+                                  "tax_amount", "tax_code", "gender", "health_check_status", "has_signature"])
 def test_ordinary_columns_are_not_flagged_by_name(name):
     assert sd.Scheme().label_from_name(name) is None
 
