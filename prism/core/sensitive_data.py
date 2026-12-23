@@ -69,7 +69,9 @@ DEFAULT_NAMES: dict[str, tuple[str, ...]] = {
                    "drivers_license", "driver_licence", "drivers_licence", "driving_license",
                    "driving_licence", "dl_no", "dl_number", "state_id", "identity_card",
                    "biometric", "biometrics", "fingerprint", "voiceprint", "diagnosis", "medical",
-                   "treatment_code", "treatment_plan", "prescription"),
+                   "treatment_code", "treatment_plan", "prescription", "gender_identity", "dna",
+                   "finger_print", "customer_signature", "member_signature", "signature_image", "tax_number", "tin",
+                   "npi", "national_provider", "health_information", "health_condition", "government_id"),
 }
 DEFAULT_VALUES: dict[str, str] = {"email": "confidential", "phone": "confidential", "card_number": "restricted",
                                   "iban": "restricted"}

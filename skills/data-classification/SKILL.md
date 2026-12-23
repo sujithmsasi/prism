@@ -71,8 +71,9 @@ PRISM finds a sensitive column from its label, its name or its values. A column 
 | Name, email, phone and address columns | Internal | Confidential, so masked. PRISM is stricter |
 | Numbers 27 to 33 of the table, such as member number and vehicle plate | Internal | Confidential, so masked. PRISM is stricter |
 | Health insurance account number | Confidential | Confidential, or restricted when the name has `account_number` |
+| Gender identity, tax number, national provider identifier, DNA, a person's signature | SRD, from the Tier 1 list (Q6) | Restricted, so hidden |
 | Appraisal information | Internal | Not found by name, so the AI model gets the real value |
-| Columns with only a general name, such as `name`, `balance` or `treatment` | Internal, Confidential, SRD | Not found by name, as ordinary columns use these words too |
+| Columns with only a general name, such as `name`, `balance`, `treatment`, `gender` or `signature` | Internal, Confidential, SRD | Not found by name, as ordinary columns use these words too |
 
 PRISM finds the other kinds of data in the table by their usual column names (D194).
 
@@ -94,3 +95,5 @@ PRISM finds the other kinds of data in the table by their usual column names (D1
 - **Q3.** If the highest level rule is also meant for tables and reports. The source names only files
 - **Q4.** What each level needs. For example, who may see it, how it is encrypted, shared and kept
 - **Q5.** If data with an SRD or Confidential label may go to an AI model at all, even when masked
+- **Q6.** If the kinds that only the Tier 1 list of critical data elements names are also SRD in the table: gender identity, tax number, national provider identifier, DNA and signature. That list calls its group "sensitive restricted data or sensitive personal data"
+- **Q7.** What SRD stands for. The table says Sensitive Regulated Data and the Tier 1 list says Sensitive Restricted Data. PRISM treats them as the same level
