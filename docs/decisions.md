@@ -1349,7 +1349,20 @@ Revisit if: a domain is too large to work out on request, a change must be stopp
 Why: a column the guard does not find counts as internal, so a driving licence number or a diagnosis went to the AI model as it was.
 Revisit if: the organisation's own levels replace the default scheme, or drafting gets worse because a listed word is common in ordinary columns (`pin` and `security_code` are the likely ones).
 
+## D195. The business glossary lives beside the specs, and models inherit column rules through the lineage
+- A column has a description, a classification, a mark for a critical data element (CDE) with its level, a business term and a calculation. The value is the first one found: what a person wrote, the spec, the column it is a copy of, the agent's draft, what PRISM works out.
+- A copy, a new name or a new type inherits every rule. A worked out column inherits only the highest classification of its inputs. This is worked out from the lineage (D193) on each request, so nothing inherited is stored.
+- A person's value is never replaced. When the inputs or the SQL of the column change, PRISM asks for a new look.
+- What people and the agent write is one JSON file for each domain, in the warehouse folder or in `glossary.folder`. It is not a spec field. A definition makes no new spec version and no new job, and LUMEN never sees it.
+- The sensitivity label of a datalake column stays in its spec (D154), because it decides what the AI sees. The glossary shows it and does not change it.
+- The data catalogue holds the approved terms. PRISM has no approval step. A term marked as in the catalogue is locked here. The states are one list, so an approval state and a role can be added.
+- The agent gets names, types, descriptions and SQL, and no table values. It cannot write an owner, a classification or a level, because core does not read those fields from its answer.
+- The Excel file is written with the standard library. It needs text, numbers, a heading row and widths, which is about 100 lines.
+Why: the facts for the catalogue sheet are already in the specs and the lineage. Rules set once at the datalake save the same typing for every model.
+Revisit if: terms are approved in PRISM, one term is used in many domains, or the sheet needs Excel functions that need a package.
+
 ## Open
+- Business glossary (D195): who approves a change to a Tier 2 CDE, the allowed values of Master Layer, if a column that is not a CDE needs a term, loading approved terms from the catalogue, shared terms of many domains, labels that reach the AI guard through the lineage (a renamed sensitive column in a model is found only by its new name)
 - Where Spark runs: locally in-process (D64); Glue or EMR Serverless for AWS (D47). CLAUDE.md's engine line still names SDP; D63 and D64 chose our own runner on MERGE
 - LLM provider: config chooses (D29); `anthropic` with an API key, `bedrock` where only Bedrock is reachable
 - Key for base: null-safe key chosen (D18); confirm on the first realistic sample
