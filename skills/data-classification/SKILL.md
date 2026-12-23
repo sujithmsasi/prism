@@ -69,21 +69,19 @@ PRISM finds a sensitive column from its label, its name or its values. A column 
 | Kind of data | In the table | In PRISM today |
 |---|---|---|
 | Name, email, phone and address columns | Internal | Confidential, so masked. PRISM is stricter |
-| Health insurance account number | Confidential | Restricted, so hidden. PRISM is stricter |
-| Driving licence and state ID | SRD | Not found by name |
-| Biometrics, diagnosis, treatment | SRD | Not found by name |
-| PIN, passphrase, security code, access code | SRD | Not found by name. `password` is found |
-| Social security number | SRD | `ssn` is found. `social_security_number` is not |
-| Short names such as `acct_no` and `cc_num` | SRD | Not found by name. A valid card number is still found by its value |
-| Age, location, credit score, income, net worth, debt ratio, balance | Confidential | Not found by name |
-| Insurance policy number | Confidential | Not found by name |
-| Numbers 27 to 33 of the table, and `member_name` | Internal | Not found by name |
+| Numbers 27 to 33 of the table, such as member number and vehicle plate | Internal | Confidential, so masked. PRISM is stricter |
+| Health insurance account number | Confidential | Confidential, or restricted when the name has `account_number` |
+| Gender identity, tax number, national provider identifier, DNA, a person's signature | SRD, from the Tier 1 list (Q6) | Restricted, so hidden |
+| Appraisal information | Internal | Not found by name, so the AI model gets the real value |
+| Columns with only a general name, such as `name`, `balance`, `treatment`, `gender` or `signature` | Internal, Confidential, SRD | Not found by name, as ordinary columns use these words too |
+
+PRISM finds the other kinds of data in the table by their usual column names (D194).
 
 ### Before the table goes into PRISM
 - **Do not copy the levels as they are.** PRISM sends internal values to the AI model as they are. With a plain copy, names, emails, phones and addresses would no longer be masked.
 - The level of a column and what the AI model may see are two choices. Internal personal data can be Internal and still be masked.
 - The level of a whole domain in PRISM can only be one of PRISM's own four words. That needs a code change.
-- The names that PRISM does not find are the bigger risk. Until they are added, set the label by hand on such columns.
+- PRISM cannot know every column name. Set the label by hand on a sensitive column that it does not find.
 
 ## Rules for the agent
 1. Suggest a label only from the table, and say the number of the row.
@@ -97,3 +95,5 @@ PRISM finds a sensitive column from its label, its name or its values. A column 
 - **Q3.** If the highest level rule is also meant for tables and reports. The source names only files
 - **Q4.** What each level needs. For example, who may see it, how it is encrypted, shared and kept
 - **Q5.** If data with an SRD or Confidential label may go to an AI model at all, even when masked
+- **Q6.** If the kinds that only the Tier 1 list of critical data elements names are also SRD in the table: gender identity, tax number, national provider identifier, DNA and signature. That list calls its group "sensitive restricted data or sensitive personal data"
+- **Q7.** What SRD stands for. The table says Sensitive Regulated Data and the Tier 1 list says Sensitive Restricted Data. PRISM treats them as the same level

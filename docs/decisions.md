@@ -1341,6 +1341,14 @@ Builds the lineage part of D101 for objects and models.
 Why: a removed column can break models that nobody has listed, and a stored graph can be older than the spec it describes.
 Revisit if: a domain is too large to work out on request, a change must be stopped and not only warned about, or models read tables of another domain.
 
+## D194. The sensitive-data guard finds more columns by name: identity, health, income, vehicle and membership details
+- The default scheme (D154) gets more name parts. Restricted, so hidden: short forms of account and card number (`acct_no`, `cc_num`), driving licence, state ID, social security and social insurance number, PIN, passphrase, security and access codes, biometrics (fingerprint, DNA, a person's signature), diagnosis and other medical details, gender identity, tax number and national provider identifier. Confidential, so masked: age, location, credit score, salary, income, net worth, debt ratio, named balances (`account_balance`), health insurance, policy number, vehicle and plate number, veteran status, traveller, loyalty and member numbers, more person names and postal code.
+- Names, emails, phones and addresses stay confidential, so they stay masked. The table in `skills/data-classification` calls them Internal, but PRISM sends internal values to the AI as they are.
+- General words are left out: `balance`, `name`, `state`, `treatment`, `gender`, `signature` (a payment message has a technical signature). Ordinary finance columns use them, and hiding those would make drafts worse. A person sets the label on such a column.
+- Labels and actions do not change. A label on a spec still wins over the name. A `config.yaml` with its own `sensitive_data.names` keeps its own list, so the new names must be copied from `config.example.yaml`.
+Why: a column the guard does not find counts as internal, so a driving licence number or a diagnosis went to the AI model as it was.
+Revisit if: the organisation's own levels replace the default scheme, or drafting gets worse because a listed word is common in ordinary columns (`pin` and `security_code` are the likely ones).
+
 ## Open
 - Where Spark runs: locally in-process (D64); Glue or EMR Serverless for AWS (D47). CLAUDE.md's engine line still names SDP; D63 and D64 chose our own runner on MERGE
 - LLM provider: config chooses (D29); `anthropic` with an API key, `bedrock` where only Bedrock is reachable
