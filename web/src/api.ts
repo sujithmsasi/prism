@@ -136,6 +136,201 @@ export interface RegisterTable extends EffectiveRefresh {
   flags: { code: string; kind: "speed" | "details"; message: string }[];
 }
 
+// Lineage (D193) ----------------------------------------------------------------------------------
+
+export type LineageLayer = "source" | "staging" | "datalake" | "base_copy" | "base" | "master" | "mart";
+export type ValueKind = "copy" | "rename" | "cast" | "transform" | "aggregate" | "system";
+export type RowKind = "filter" | "join_key" | "group_by" | "order";
+
+export interface LineageTable {
+  id: string;
+  name: string;
+  layer: LineageLayer;
+  kind: "source" | "object" | "child_table" | "base_copy" | "model";
+  /** The object that a source, staging or datalake table belongs to. */
+  object: string | null;
+  system: string | null;
+  status: "published" | "draft";
+  description: string | null;
+  /** Why PRISM cannot follow the SQL of this model. */
+  problem: string | null;
+  column_count: number;
+}
+
+export interface LineageColumn {
+  name: string;
+  type: string | null;
+  description: string | null;
+  /** PRISM adds this column. */
+  system: boolean;
+  classification: string | null;
+  /** The SQL that makes the value, first to last. */
+  made_by: { step: string; sql: string }[];
+  /** Why PRISM cannot say where the column comes from. */
+  unknown: string | null;
+}
+
+export interface LineageEnd {
+  table: string;
+  column: string;
+  kind: ValueKind;
+}
+
+/** A column that decides which rows the `target` table has. */
+export interface LineageRule {
+  table: string;
+  column: string;
+  kind: RowKind;
+  target: string;
+  condition: string;
+}
+
+export interface LineageLink {
+  source: string;
+  target: string;
+}
+
+export interface LineageMapData {
+  tables: LineageTable[];
+  links: LineageLink[];
+}
+
+export interface LineageOverview {
+  domain: string;
+  tables: (LineageTable & { columns: string[] })[];
+  links: LineageLink[];
+}
+
+export interface TableLineage {
+  table: LineageTable;
+  columns: (LineageColumn & { from: LineageEnd[]; used_by: LineageEnd[]; decides: LineageRule[] })[];
+  rules: LineageRule[];
+  map: LineageMapData;
+}
+
+export interface ColumnLineage {
+  table: string;
+  column: string;
+  tables: (LineageTable & { columns: LineageColumn[] })[];
+  edges: { source: LineageEnd; target: LineageEnd; kind: ValueKind }[];
+  decides: LineageRule[];
+}
+
+/** A column that a changed spec takes away, renames or gives another type, and the models that use it (D193). */
+export interface ColumnImpact {
+  table: string;
+  column: string;
+  change: "removed" | "renamed" | "type";
+  to: string | null;
+  models: { model: string; layer: string; status: string; columns: string[]; rows: RowKind[] }[];
+  /** Models that read the table with SQL that PRISM cannot follow. */
+  unclear: string[];
+}
+
+// Business glossary (D195) ------------------------------------------------------------------------
+
+export type GlossaryRuleName = "description" | "classification" | "cde" | "level" | "term" | "calculation";
+
+/** One rule of a column. `by` says where the value comes from; `checked`: a person or the spec stands behind it. */
+export interface GlossaryRule<T = string> {
+  value: T | null;
+  by: "person" | "spec" | "inherited" | "agent" | "prism" | null;
+  checked: boolean;
+  reason: string | null;
+  stale: boolean;
+  who: string | null;
+  source: { table: string; column: string } | null;
+}
+
+export type GlossaryRules = { [K in Exclude<GlossaryRuleName, "cde">]: GlossaryRule } & { cde: GlossaryRule<boolean> };
+
+export interface GlossaryTableRow {
+  id: string;
+  name: string;
+  layer: LineageLayer;
+  kind: string;
+  status: string;
+  description: string | null;
+  problem: string | null;
+  columns: number;
+  described: number;
+  cdes: number;
+  drafts: number;
+  to_check: number;
+}
+
+export type TermStatus = "draft" | "checked" | "in_catalogue" | "retired";
+
+export interface NameProblem {
+  rule: string;
+  message: string;
+}
+
+export interface GlossaryTerm {
+  id: string;
+  name: string;
+  definition: string | null;
+  example: string | null;
+  synonyms: string[];
+  owner: string | null;
+  steward: string | null;
+  classification: string | null;
+  taxonomy: string | null;
+  links: string[];
+  status: TermStatus;
+  was_in_catalogue?: boolean;
+  by: "person" | "agent";
+  who: string | null;
+  reason: string | null;
+  used_by: { table: string; name: string; layer: LineageLayer; column: string }[];
+  problems: NameProblem[];
+  highest: string | null;
+}
+
+export interface GlossaryOverview {
+  domain: string;
+  tables: GlossaryTableRow[];
+  terms: GlossaryTerm[];
+  labels: string[];
+  levels: string[];
+}
+
+export interface GlossaryColumn {
+  name: string;
+  type: string | null;
+  system: boolean;
+  kind: "same" | "worked_out" | "unknown" | "own" | "system";
+  unknown: string | null;
+  key: boolean;
+  inputs: { table: string; name: string; column: string; kind: ValueKind }[];
+  rules: GlossaryRules;
+  to_check: { rule: GlossaryRuleName; message: string }[];
+  calculation_needed: boolean;
+}
+
+export type GlossaryDetails = Record<"master_layer" | "data_owner" | "technical_stewards" | "business_stewards" | "data_science_lead", string | null>;
+
+export interface GlossaryTable {
+  table: LineageTable;
+  columns: GlossaryColumn[];
+  details: GlossaryDetails;
+  in_sheet: boolean;
+  labels: string[];
+  sensitive_labels: string[];
+  levels: string[];
+  terms: { id: string; name: string; status: TermStatus }[];
+  drafted?: { columns: string[]; drafter: "ai" | "rules" | null; notice: string | null };
+}
+
+export type GlossaryChanges = Partial<Record<GlossaryRuleName, string | boolean | null>>;
+export type TermValues = Partial<Pick<GlossaryTerm, "name" | "definition" | "example" | "synonyms" | "owner" | "steward" | "classification" | "taxonomy" | "links" | "status">>;
+
+export interface NameCheck {
+  name: string;
+  problems: NameProblem[];
+  better: string | null;
+}
+
 export interface Register {
   domain: string;
   domain_owner: string | null;
@@ -1175,6 +1370,8 @@ export interface SpecPreview {
   change: ChangeClass | null;
   /** New columns whose header is in no file PRISM has (D190); left out when the spec is not valid. */
   unseen?: { name: string; source: string }[];
+  /** The models that use a column this change takes away, renames or gives another type (D193). */
+  impact?: ColumnImpact[];
 }
 
 
@@ -2418,6 +2615,31 @@ export const api = {
   reset: () => request<{ status: string; left?: string[] }>("/api/local/reset", { method: "POST" }),
   domainPage: (domain: string) => request<DomainPage>(`/api/domains/${domain}/page`),
   freshnessStandards: () => request<FreshnessStandards>("/api/freshness/standards"),
+  lineage: (domain: string) => request<LineageOverview>(`/api/domains/${domain}/lineage`),
+  lineageTable: (domain: string, table: string) =>
+    request<TableLineage>(`/api/domains/${domain}/lineage/table?${new URLSearchParams({ table })}`),
+  lineageColumn: (domain: string, table: string, column: string) =>
+    request<ColumnLineage>(`/api/domains/${domain}/lineage/column?${new URLSearchParams({ table, column })}`),
+  lineageExportUrl: (domain: string, format: "csv" | "json") => `/api/domains/${domain}/lineage/export?format=${format}`,
+  glossary: (domain: string) => request<GlossaryOverview>(`/api/domains/${domain}/glossary`),
+  glossaryTable: (domain: string, table: string) =>
+    request<GlossaryTable>(`/api/domains/${domain}/glossary/table?${new URLSearchParams({ table })}`),
+  saveGlossaryColumn: (domain: string, table: string, column: string, changes: GlossaryChanges) =>
+    request<GlossaryTable>(`/api/domains/${domain}/glossary/column`, { method: "PUT", body: JSON.stringify({ table, column, changes }) }),
+  saveGlossaryTable: (domain: string, table: string, values: Partial<GlossaryDetails>) =>
+    request<GlossaryTable>(`/api/domains/${domain}/glossary/table`, { method: "PUT", body: JSON.stringify({ table, values }) }),
+  draftGlossary: (domain: string, table: string) =>
+    request<GlossaryTable>(`/api/domains/${domain}/glossary/draft`, { method: "POST", body: JSON.stringify({ table }) }),
+  acceptGlossary: (domain: string, table: string, columns?: string[], still_right?: boolean) =>
+    request<GlossaryTable>(`/api/domains/${domain}/glossary/accept`, { method: "POST", body: JSON.stringify({ table, columns, still_right }) }),
+  checkTermName: (domain: string, name: string, term?: string) =>
+    request<NameCheck>(`/api/domains/${domain}/glossary/check-name`, { method: "POST", body: JSON.stringify({ name, term }) }),
+  saveTerm: (domain: string, values: TermValues, term?: string) =>
+    request<GlossaryTerm>(`/api/domains/${domain}/glossary/term`, { method: "PUT", body: JSON.stringify({ term, values }) }),
+  deleteTerm: (domain: string, term: string) =>
+    request<{ deleted: boolean }>(`/api/domains/${domain}/glossary/term?${new URLSearchParams({ term })}`, { method: "DELETE" }),
+  glossaryExportUrl: (domain: string, table?: string) =>
+    `/api/domains/${domain}/glossary/export${table ? `?${new URLSearchParams({ table })}` : ""}`,
   register: (domain: string) => request<Register>(`/api/domains/${domain}/register`),
   registerExportUrl: (domain: string, format: "csv" | "json") => `/api/domains/${domain}/register/export?format=${format}`,
   sidebar: (domain: string) => request<SidebarData>(`/api/domains/${domain}/sidebar`),

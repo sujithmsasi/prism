@@ -451,6 +451,9 @@ def delete_model(settings: Settings, domain: str, model: str, actor: str | None 
     hidden = p["baseline"].exists()
     if hidden:
         local_overrides.hide_model(settings, domain, model)
+    from prism.core import glossary  # it imports this module
+
+    glossary.forget(settings, domain, [model], model=True)  # what people wrote about its columns (D195)
     verb = "Hid repo model" if hidden else "Deleted model"
     activity.record(settings, "model_deleted", actor, f"{verb} {domain}.{model}", domain=domain, model=model)
     asset_locks.done(settings, "model", domain, model, "deleted")
