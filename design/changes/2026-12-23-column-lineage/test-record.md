@@ -1,9 +1,10 @@
 # Test record: all 10 acceptance lines pass
 
 - Spec: `./spec.md`
-- Commit: 9e6e64a on `feat/project-thread-pz0o2l`. Later commits only add text files
+- Commit: 0006d75 on `feat/project-thread-pz0o2l`. After it, only this record changed
 - Where: Linux (Ubuntu 24.04), Python 3.13.18, Node v22.24.0; local engine and Spark (PySpark 4.1.4)
-- Recorded by: the author of the change, 2026-12-23. The verifier agent did not run
+- Recorded by: the author of the change, 2026-12-23. The reviewer agent ran and its findings
+  on wrong lineage are fixed. The verifier agent did not run
 
 Status per line: PASS (seen, with evidence), FAIL (seen failing, with evidence) or NOT OBSERVED (not run, with
 the reason). A line nobody saw run is NOT OBSERVED, never PASS.
@@ -11,13 +12,13 @@ the reason). A line nobody saw run is NOT OBSERVED, never PASS.
 ## make verify
 Run as `python scripts/verify.py`, with PySpark and Java, so the Spark tests ran too.
 ```
-PRISM verify summary: commit 9e6e64a, Linux 6.18.44-fc-v5705, Python 3.13.18, Node v22.24.0
+PRISM verify summary: commit 0006d75, Linux 6.18.44-fc-v5705, Python 3.13.18, Node v22.24.0
 ========================================================================
-PASS          python tests                       2048 passed, 15 skipped, 1 warning [1085s]
+PASS          python tests                       2059 passed, 15 skipped, 1 warning [1027s]
 NOT OBSERVED  skipped python tests               15 skipped: 6 x could not import 'anthropic'; 5 x cfn-lint is not installed; 3 x could not import 'boto3'; 1 x could not import 'grpc'
-PASS          AI evals (stand-in AI)             10 golden cases, score 1.00 [4s]
-PASS          web build (type check + bundle)     [30s]
-PASS          web tests                          463 passed [46s]
+PASS          AI evals (stand-in AI)             10 golden cases, score 1.00 [5s]
+PASS          web build (type check + bundle)     [31s]
+PASS          web tests                          463 passed [39s]
 PASS          line endings
 NOT OBSERVED  scrub: secrets                     gitleaks is not installed: https://github.com/gitleaks/gitleaks
 NOT OBSERVED  scrub: personal patterns           no .scrub-patterns file (or only blank lines): add your personal details, one per line
@@ -30,7 +31,8 @@ RESULT: PASS (3 not observed)
 ```
 
 ## Acceptance lines
-The app ran on a throwaway root with synthetic data, walked in Chromium. Screenshots are kept outside the repo.
+The app ran on a throwaway root with synthetic data, walked in Chromium. Screenshots are kept outside the repo. The walk
+was on commit 9e6e64a. The fixes after it changed how rare SQL is followed, and no seeded model uses that SQL.
 
 | # | Status | Evidence |
 |---|---|---|
