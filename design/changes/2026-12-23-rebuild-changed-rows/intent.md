@@ -31,5 +31,5 @@ these changes touch, the run says how many and why, and a full build gives the s
 - As an engineer, I can keep history (SCD2) in a base table.
 
 ## Open questions
-- OQ1 Which LUMEN release builds only the changed rows? -> LUMEN. 0.9.0 is agreed for the change list; publishing such
-  a model waits for the answer.
+- OQ1 Which LUMEN release builds only the changed rows? -> runtime (LUMEN) owner, before part 2 is
+  merged. 0.9.0 is agreed for the change list; publishing such a model waits for the answer.
