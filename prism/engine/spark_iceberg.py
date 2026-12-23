@@ -37,7 +37,7 @@ from typing import Any
 import pyarrow as pa
 from pyiceberg.io.pyarrow import PyArrowFileIO
 
-from prism.core import change_list, row_hash, standard_columns
+from prism.core import change_list, row_hash, standard_columns, table_format
 from prism.core.checks import CheckResult
 from prism.core.config import Settings
 from prism.core.run_control import HOP_STAGING_TO_DATALAKE, RunControl
@@ -59,11 +59,16 @@ FEW_KEYS = 200_000  # touched keys, at most, that Spark sends to every task to f
 PARTITION_BYTES = 64 * 2**20  # rows PRISM hands to Spark: one task, and so one data file, for each 64 MB
 DEFAULT_PACKAGES = f"org.apache.iceberg:iceberg-spark-runtime-{TESTED_SPARK}_2.13:{ICEBERG_VERSION}"
 TABLE_PROPERTIES = {
-    "format-version": "2",
     "write.delete.mode": "merge-on-read",
     "write.update.mode": "merge-on-read",
     "write.merge.mode": "merge-on-read",
 }
+
+
+def table_properties(written_in: int = table_format.DEFAULT) -> dict[str, str]:
+    return {"format-version": str(written_in), **TABLE_PROPERTIES}
+
+
 # On a model's table (D191): whether each key hash is there once, and the key columns all of its hashes were made of
 ONE_ROW_PER_KEY, HASHED_KEY = "prism.one-row-per-key", "prism.hashed-key"
 OP = "__prism_op"  # what a load does with a row: I new, U changed, D gone, S the same
@@ -785,6 +790,7 @@ class SparkIcebergEngine(TableSchemas):
         self.spark = spark or get_session(settings)
         self.control = RunControl(settings.warehouse)
         self._snapshots: dict[str, int] = {}  # layer -> snapshot id this run committed (table_audit)
+        self._stays: set[str] = set()  # tables this run said keep the newer Iceberg format (D197)
         self.cat = self._register_catalog()
         for ns in LAYERS:
             self.spark.sql(f"CREATE NAMESPACE IF NOT EXISTS {self.cat}.{ns}")
@@ -825,13 +831,28 @@ class SparkIcebergEngine(TableSchemas):
 
     def table(self, spec: ObjectSpec, layer: str) -> str:
         """Create the table on first use; add columns a newer spec version brings (null for old rows)."""
-        return self._fit(spec, self.ident(spec, layer), layer, self.spark_schema(spec, layer))
+        wanted = spec.datalake.table_format if layer != "staging" else table_format.DEFAULT  # staging only gets new rows
+        return self._fit(spec, self.ident(spec, layer), layer, self.spark_schema(spec, layer), wanted)
 
-    def _fit(self, spec: ObjectSpec | None, ident: str, layer: str, schema: pa.Schema) -> str:
+    def _in_format(self, ident: str, wanted: int) -> int:
+        """The Iceberg format to write a table in (D197): the higher of the one it has and the one its spec asks for,
+        because a table never goes back. A table in the lower one moves first; that writes no data file again."""
+        now = self._iceberg_table(ident).operations().current().formatVersion() if self._exists(ident) else wanted
+        if now < wanted:
+            self._set_property(ident, "format-version", str(wanted))
+            log(table_format.moved(ident, wanted))
+        elif now > wanted and ident not in self._stays:
+            log(table_format.stays(ident, now, wanted), "warn")
+            self._stays.add(ident)
+        return max(now, wanted)
+
+    def _fit(self, spec: ObjectSpec | None, ident: str, layer: str, schema: pa.Schema,
+             wanted: int = table_format.DEFAULT) -> str:
+        written_in = self._in_format(ident, wanted)
         if not self._exists(ident):
             cols = ", ".join(f"{_q(f.name)} {spark_sql_type(f.type)}" for f in schema)
             part = " PARTITIONED BY (load_date)" if layer == "datalake" else ""
-            props = ", ".join(f"'{k}'='{v}'" for k, v in TABLE_PROPERTIES.items())
+            props = ", ".join(f"'{k}'='{v}'" for k, v in table_properties(written_in).items())
             self.spark.sql(f"CREATE TABLE {ident} ({cols}) USING iceberg{part} TBLPROPERTIES ({props})")
             return ident
         now = self.spark.table(ident).columns
@@ -1717,10 +1738,12 @@ class SparkIcebergEngine(TableSchemas):
         self._replace(layer, name, self.frame_from_arrow(data), one_row_per_key=False)
         log(f"Wrote {data.num_rows} rows to {self.cat}.{layer}.{name}")
 
-    def _replace(self, layer: str, name: str, df, one_row_per_key: bool, hashed_key: str = "") -> None:
+    def _replace(self, layer: str, name: str, df, one_row_per_key: bool, hashed_key: str = "",
+                 wanted: int = table_format.DEFAULT) -> None:
         self.spark.sql(f"CREATE NAMESPACE IF NOT EXISTS {self.cat}.{layer}")
-        writer = df.writeTo(f"{self.cat}.{layer}.{name}").using("iceberg")
-        for key, value in {**TABLE_PROPERTIES, ONE_ROW_PER_KEY: str(one_row_per_key).lower(),
+        ident = f"{self.cat}.{layer}.{name}"
+        writer = df.writeTo(ident).using("iceberg")
+        for key, value in {**table_properties(self._in_format(ident, wanted)), ONE_ROW_PER_KEY: str(one_row_per_key).lower(),
                            HASHED_KEY: hashed_key}.items():
             writer = writer.tableProperty(key, value)
         writer.createOrReplace()
@@ -1841,8 +1864,8 @@ class SparkIcebergEngine(TableSchemas):
             self.spark.sql(f"DROP TABLE IF EXISTS {ident} PURGE")
 
     def write_model(self, layer: str, name: str, rows, key: list[str], now: datetime, *, pattern: str = "merge",
-                    detect: bool = True, delete_missing: bool = False, rebuild: Any = None, ops: Any = None
-                    ) -> tuple[dict[str, int], int]:
+                    detect: bool = True, delete_missing: bool = False, rebuild: Any = None, ops: Any = None,
+                    wanted: int = table_format.DEFAULT) -> tuple[dict[str, int], int]:
         """Write a model's rows (from `with_hashes` and `staged`) and return the counts and the rows in the table.
         merge: one MERGE with only the new, changed and gone rows; append: the rows are added. The table is written
         again as a whole only when its columns are not the same any more, or it has more than one row for a key.
@@ -1857,6 +1880,7 @@ class SparkIcebergEngine(TableSchemas):
             if t == "timestamp_ntz":
                 rows = rows.withColumn(column, F.col(column).cast("timestamp"))
         new = rows.withColumn("created_ts", stamp).withColumn("updated_ts", stamp)
+        self._in_format(ident, wanted)
         old = self.spark.table(ident) if self._exists(ident) else None
         if old is not None and "key_hash" not in old.columns:
             old = None
@@ -1871,7 +1895,7 @@ class SparkIcebergEngine(TableSchemas):
                 new.writeTo(ident).append()
             else:
                 parts = [new] if old is None else [self._fit_rows(old, new), new]
-                self._replace(layer, name, _union(parts), one_row_per_key=False)
+                self._replace(layer, name, _union(parts), one_row_per_key=False, wanted=wanted)
             return {"inserted": total, "updated": 0, "unchanged": 0, "deleted": 0}, self.spark.table(ident).count()
 
         def carry(rows_after: int, n: int = 0, listed: Callable[[], Any] = lambda: None) -> dict[str, str]:
@@ -1882,7 +1906,7 @@ class SparkIcebergEngine(TableSchemas):
 
         if old is None:
             with self._carrying(carry(total)):
-                self._replace(layer, name, new, one_row_per_key=True, hashed_key=",".join(key))
+                self._replace(layer, name, new, one_row_per_key=True, hashed_key=",".join(key), wanted=wanted)
             return {"inserted": total, "updated": 0, "unchanged": 0, "deleted": 0}, total
         few = rebuild is not None and not rebuild.all_rows
 
@@ -1920,7 +1944,7 @@ class SparkIcebergEngine(TableSchemas):
                 log(f"The columns or keys of {ident} are not as before, so the whole table is written again")
                 with self._carrying(carry(after, n, listed)):
                     self._replace(layer, name, self._all_rows(old, new, touched), one_row_per_key=True,
-                                  hashed_key=",".join(key) if delete_missing else "")
+                                  hashed_key=",".join(key) if delete_missing else "", wanted=wanted)
             elif n:
                 with self._carrying(carry(after, n, listed)):
                     self._merge_model(ident, name, changes, key, n)

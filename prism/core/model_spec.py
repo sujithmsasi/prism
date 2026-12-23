@@ -391,10 +391,12 @@ class Load(_Quiet):
         "all", description="changed: a run builds only the output rows that changed inputs touch (D192)")
     full_every: str | None = Field(None, description=f"rebuild: changed: all rows are built again after this time. "
                                                      f"Blank: {FULL_EVERY}")
+    table_format: Literal[2, 3] = Field(2, description="Iceberg format of the model's table. A table never goes back from "
+                                                       "3 to 2 (D197)")
 
     @classmethod
     def _quiet(cls) -> tuple[str, ...]:
-        return "rebuild", "full_every"
+        return "rebuild", "full_every", "table_format"
 
     @field_validator("full_every")
     @classmethod
@@ -405,6 +407,9 @@ class Load(_Quiet):
     def _merge_only(self) -> "Load":
         if self.rebuild == "changed" and self.pattern != "merge":
             raise ValueError("only the changed rows can be built with pattern: merge. Choose merge, or build all rows")
+        if self.table_format == 3 and self.pattern != "merge":
+            raise ValueError(f"table format 3 helps only a table with pattern: merge. This one is {self.pattern}, so keep "
+                             "format 2")
         return self
 
 
