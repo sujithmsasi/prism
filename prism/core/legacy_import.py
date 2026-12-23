@@ -11,7 +11,7 @@ and written back in DuckDB's, which the local engine runs and sqlglot carries to
   the person to map.
 - Boilerplate becomes declarations, each listed: create-or-merge and table-exists checks become `load`, a hash
   and anti-join becomes record-hash change detection, a row-count gate becomes `when_no_rows: skip`, audit-table
-  writes become run records, processed-flag reads and writes become `read: changes`.
+  writes become run records, processed-flag reads and writes become `rebuild: changed` (D192).
 - Hard-coded environment values, commented-out conditions, casted join keys and duplicate removal become
   questions for the person, never decided silently.
 """
@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import ast
 import re
+from collections.abc import Iterator
 from typing import Any
 
 import sqlglot
@@ -31,7 +32,8 @@ from prism.core.config import Settings
 from prism.core.model_spec import ModelSpec
 
 MAX_SCRIPT_CHARS = 400_000
-FLAG_COLUMN = re.compile(r"(processed|_flag$|_flg$|_ind$|^is_processed)", re.I)
+FLAG_COLUMN = re.compile(r"(processed|_flag$|_flg$|_ind$)", re.I)
+PROCESSED_COLUMN = re.compile(r"processed", re.I)  # says by its name that a job has read the row
 AUDIT_TABLE = re.compile(r"(audit|_log$|job_log|run_log|etl_log)", re.I)
 SNAKE = re.compile(r"[^a-z0-9_]+")
 HASH_COLUMN = re.compile(r"(^|_)(hash|md5|checksum)(_|$)", re.I)
@@ -381,23 +383,26 @@ def _table_key(t: exp.Table) -> str:
     return ".".join(p for p in (t.catalog, t.db, t.name) if p)
 
 
+def _nodes(statements: list[dict[str, Any]]) -> Iterator[exp.Expression]:
+    for st in statements:
+        try:
+            yield from filter(None, sqlglot.parse(re.sub(r"\{[^{}]+\}", "x", st["sql"]), read="spark"))
+        except sqlglot.errors.ParseError:
+            continue
+
+
 def _write_targets(statements: list[dict[str, Any]]) -> set[str]:
     """Tables the job writes (MERGE INTO, CREATE TABLE AS, INSERT): its own output, not inputs."""
     out: set[str] = set()
-    for st in statements:
-        try:
-            nodes = sqlglot.parse(re.sub(r"\{[^{}]+\}", "x", st["sql"]), read="spark")
-        except sqlglot.errors.ParseError:
-            continue
-        for node in nodes:
-            if isinstance(node, exp.Merge) and isinstance(node.this, exp.Table):
-                out.add(_table_key(node.this).lower())
-            elif isinstance(node, exp.Create) and isinstance(node.this, exp.Table) and node.args.get("kind", "").upper() == "TABLE":
-                out.add(_table_key(node.this).lower())
-            elif isinstance(node, exp.Insert):
-                target = node.this.this if isinstance(node.this, exp.Schema) else node.this
-                if isinstance(target, exp.Table) and not AUDIT_TABLE.search(_table_key(target)):
-                    out.add(_table_key(target).lower())
+    for node in _nodes(statements):
+        if isinstance(node, exp.Merge) and isinstance(node.this, exp.Table):
+            out.add(_table_key(node.this).lower())
+        elif isinstance(node, exp.Create) and isinstance(node.this, exp.Table) and node.args.get("kind", "").upper() == "TABLE":
+            out.add(_table_key(node.this).lower())
+        elif isinstance(node, exp.Insert):
+            target = node.this.this if isinstance(node.this, exp.Schema) else node.this
+            if isinstance(target, exp.Table) and not AUDIT_TABLE.search(_table_key(target)):
+                out.add(_table_key(target).lower())
     return out
 
 
@@ -566,6 +571,7 @@ def analyse(settings: Settings, domain: str, script: str, model: str | None = No
     output: str | None = None
     read_changes: set[str] = set()
     targets = _write_targets(statements)
+    written_flags = _written_flags(statements)
 
     def table_ref(t: exp.Table) -> str | None:
         """The name a table reference should have in step SQL: a step, an input alias, or None (left as is)."""
@@ -638,14 +644,20 @@ def analyse(settings: Settings, domain: str, script: str, model: str | None = No
         taken = {s["name"] for s in steps} | {t["alias"] for t in tables.values()}
         while name in taken:
             name, n = f"{base}_{n}", n + 1
-        for col in select.find_all(exp.Column):  # processed-flag reads
-            if FLAG_COLUMN.search(col.name) and isinstance(col.parent, (exp.EQ, exp.NEQ)):
+        for part in _flag_conditions(select):
+            names = {c.name.lower() for c in part.find_all(exp.Column)}
+            if all(PROCESSED_COLUMN.search(n) or n in written_flags for n in names):  # it only marks rows already read
                 for t in select.find_all(exp.Table):
                     read_changes.add(_table_key(t).lower())
-                replaced.append({"kind": "processed_flag_read", "line": line, "found": col.parent.sql("spark"),
-                                 "replaced_by": "input read: changes (Iceberg incremental read; the position is kept "
-                                                "in the control tables, not in the producer's table)"})
-                break
+                replaced.append({"kind": "processed_flag_read", "line": line, "found": part.sql("spark"),
+                                 "replaced_by": "rebuild: changed (each input's change list says what changed; the "
+                                                "place is kept on this model's own table, not in the producer's)"})
+                _drop_condition(part)
+            else:
+                questions.append({"kind": "flag_condition", "line": line, "found": part.sql("spark"),
+                                  "question": f"Step {name} keeps this condition. Is it a rule of the business, or does "
+                                              "the flag only say that a job has read the row? If it only marks the rows "
+                                              "already read, take the condition out."})
         for join in select.find_all(exp.Join):
             on = join.args.get("on")
             if on is not None and on.find(exp.Cast) is not None:
@@ -792,10 +804,10 @@ def analyse(settings: Settings, domain: str, script: str, model: str | None = No
                 cols = [e.this.name for e in node.expressions if isinstance(e, exp.EQ) and isinstance(e.this, exp.Column)]
                 tname = _table_key(node.this).lower()
                 if any(FLAG_COLUMN.search(c) for c in cols):
-                    read_changes.add(tname)  # this job marks rows it consumed: it reads changes instead
+                    read_changes.add(tname)  # this job marks rows it consumed
                     replaced.append({"kind": "processed_flag_write", "line": st["line"], "found": f"UPDATE {tname} SET {', '.join(cols)}",
-                                     "replaced_by": "nothing: consumers read changes by snapshot id; PRISM never "
-                                                    "writes processed flags"})
+                                     "replaced_by": "nothing: this model reads the change list of each input and keeps "
+                                                    "its own place; PRISM never writes processed flags"})
                 else:
                     questions.append({"kind": "update", "line": st["line"], "found": f"UPDATE {tname}",
                                       "question": "The script updates a table in place. Is it part of this model's load?"})
@@ -867,8 +879,7 @@ def analyse(settings: Settings, domain: str, script: str, model: str | None = No
     inputs = []
     for t in tables.values():
         if t["ref"]:
-            inputs.append({"ref": t["ref"], "alias": t["alias"], "kind": t["kind"] or "object",
-                           **({"read": "changes"} if t["table"] in read_changes else {})})
+            inputs.append({"ref": t["ref"], "alias": t["alias"], "kind": t["kind"] or "object"})
     unmapped = [t["table"] for t in tables.values() if not t["ref"]]
     name = _snake(model or (hints.get("target", "").split(".")[-1]) or "imported_model")
     if not key:
@@ -888,14 +899,65 @@ def analyse(settings: Settings, domain: str, script: str, model: str | None = No
     }
     errors: list[dict[str, str]] = []
     if not unmapped and key:
+        if read_changes:
+            spec, refused = _changed_rows(settings, domain, spec)
+            if refused:
+                questions.append({"kind": "changed_rows", "line": None, "found": "",
+                                  "question": "The job read only new rows. PRISM builds all rows of this model in each run, "
+                                              f"because it cannot tell which rows a change touches. {refused}"})
+                spec["agent"]["requirements"] = [q["question"] for q in questions][:50]
         try:
             ModelSpec.model_validate(spec)
         except ValidationError as exc:
             errors = modelling.validation_errors(exc)
     return {"script_kind": kind, "statements": len(statements), "spec": spec, "source": source, "steps": steps, "output": output,
             "tables": list(tables.values()), "unmapped": unmapped, "replaced": replaced,
-            "questions": questions, "errors": errors, "load": load, "key": key,
+            "questions": questions, "errors": errors, "load": spec["load"], "key": key, "read_changes": bool(read_changes),
             "ready": not unmapped and bool(key) and not errors}
+
+
+def _written_flags(statements: list[dict[str, Any]]) -> set[str]:
+    """The flag columns that an UPDATE of the script sets to a fixed value: it marks the rows it has read."""
+    return {e.this.name.lower() for u in _nodes(statements) if isinstance(u, exp.Update) for e in u.expressions
+            if isinstance(e, exp.EQ) and isinstance(e.this, exp.Column) and FLAG_COLUMN.search(e.this.name)
+            and isinstance(e.expression, (exp.Literal, exp.Boolean))}
+
+
+def _flag_conditions(select: exp.Select) -> list[exp.Expression]:
+    """The conditions of each WHERE, split at AND, that use a flag column."""
+    found: list[exp.Expression] = []
+
+    def split(node: exp.Expression) -> None:
+        inside = node
+        while isinstance(inside, exp.Paren):
+            inside = inside.this
+        if isinstance(inside, exp.And):
+            split(inside.left)
+            split(inside.right)
+        elif any(FLAG_COLUMN.search(c.name) for c in inside.find_all(exp.Column)):
+            found.append(node)
+
+    for where in select.find_all(exp.Where):
+        split(where.this)
+    return found
+
+
+def _drop_condition(node: exp.Expression) -> None:
+    """Take one condition out of a WHERE where it is joined to the others with AND."""
+    while isinstance(node.parent, exp.Paren):
+        node = node.parent
+    above = node.parent
+    if isinstance(above, exp.And):
+        above.replace(above.right if above.left is node else above.left)
+    elif isinstance(above, exp.Where):
+        above.pop()
+
+
+def _changed_rows(settings: Settings, domain: str, spec: dict[str, Any]) -> tuple[dict[str, Any], str | None]:
+    """The job read only the rows it had not processed yet, so the model builds only its changed rows (D192)."""
+    if spec["load"]["pattern"] != "merge":
+        return spec, None
+    return modelling.with_changed_rows(settings, domain, spec)
 
 
 def _origin(source: dict[str, Any] | None) -> str | None:
@@ -918,8 +980,11 @@ def create_draft(settings: Settings, domain: str, script: str, model: str | None
     """Analyse with the person's table mapping and key, and save the result as the model's draft."""
     result = analyse(settings, domain, script, model, layer, mapping, source, arguments)
     spec = result["spec"]
-    if key:
-        spec["key"] = [_snake(k) for k in key]
+    if key and (keys := [_snake(k) for k in key]) != spec["key"]:  # what a change touches is told in key columns
+        load = {k: v for k, v in spec["load"].items() if k != "rebuild"}
+        spec |= {"key": keys, "load": load, "inputs": [{k: v for k, v in i.items() if k != "touches"} for i in spec["inputs"]]}
+        if result["read_changes"] and not result["unmapped"]:
+            spec = _changed_rows(settings, domain, spec)[0]
     if result["unmapped"]:
         raise ImportError_("map every table to an object or model first: " + ", ".join(result["unmapped"]))
     if not spec["key"]:

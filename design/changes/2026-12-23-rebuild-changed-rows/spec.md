@@ -22,7 +22,6 @@
 5. **Save the place.** It is saved in the same Iceberg save as the rows (snapshot property `prism.inputs`), with the
    parameter values, the spec versions and the time of the last full build. So rows and place move together, and a run
    that fails is simply done again. A run that finds nothing to write still saves the place, in a save without rows.
-   The central control tables get a copy, for people and other tools to see.
 
 Keys with a blank part are allowed (D18), so every match uses `key_hash` or a comparison that treats two blanks as
 equal. `when_no_rows` applies to full builds only: no touched rows is normal, and the run says "Nothing changed".
@@ -72,6 +71,9 @@ PRISM reads the model's SQL and decides. The model page shows the answer for eac
 | A rank or total across rows of different output keys | refuses `rebuild: changed`: one change touches every row |
 | The clock or a random value (`CURRENT_DATE`, `now()`, `random()`) | refuses it, and proposes `:business_date` |
 
+Two `touches` may not read each other's input. When both inputs change in one run, neither would find a key made from
+both old rows. PRISM then fills in one of them, and a change in the other input builds all rows.
+
 PRISM writes the filters and the `touches` SQL into the compiled block. LUMEN runs them and works out nothing itself
 (D155).
 
@@ -85,7 +87,7 @@ The run says which of these was the reason:
   model builds all rows once a day, and only the changed rows in the other runs of that day
 - an input without `touches` changed, or an input has no change list and its table changed
 - an input was read from its sample, or from the other engine's table
-- more than 20% of the rows are touched (`models.changed_rows_limit` in config; a first guess, to be timed in part 2)
+- more than 10% of the rows are touched (`models.changed_rows_limit` in config), and more than 1,000 rows
 - the last full build is older than `full_every`
 
 The change list is off by default. The designer names each input that has none and offers to turn it on.
@@ -131,7 +133,7 @@ master can follow a base table, and a mart a master. A full build writes the rea
   the touched rows, build all rows, wait for the next full build).
 - Runs: "500 of 1,00,00,000 rows built: 300 from customer, 100 from address, 100 from phone", or the reason for a full
   build. **Build all rows now** is a choice on Run.
-- API: the run record has these numbers; `POST /api/models/{domain}/{model}/check-changed` runs the check.
+- API: the run record has these numbers; `POST /api/domains/{domain}/models/{model}/check-changed` runs the check.
 - Publish: the job config names the capability `load_rebuild:changed`, and publish is refused until the job's LUMEN has
   it. Without the setting, the job config and the YAML have none of the new fields.
 - Local engine: the same rules and the same result. It still writes the whole table, which is small.

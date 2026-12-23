@@ -272,8 +272,8 @@ publish step, **Domain repository** panel), the same way as an object:
   config, D103). The workgroup and scratch database parameters (`AthenaWorkGroup`, `ScratchDatabase`, `ScratchUri`)
   are named but not yet in the shared stack parameters; the preview says so.
 - **Job config**: the spec by contract name (`prism-model-spec/v1`), path and digest, LUMEN release and runner, the target table and key, each input with
-  the table LUMEN reads (`datalake.<table>` for objects, `<layer>.<model>` for models) and how (`current`, `history`,
-  `changes`), the build mode and step types, the declared load (or `rebuild`), parameters, the capability ids the
+  the table LUMEN reads (`datalake.<table>` for objects, `<layer>.<model>` for models) and how (`current`, `history`),
+  the build mode and step types, the declared load (or `rebuild`), parameters, the capability ids the
   model needs (`requires`, for D90's gate), the column names in `settings` and resources. `settings` holds the
   audit column names and, as in an object job config, `landing_columns` and `scd2` (columns, flags and open end),
   so LUMEN reads an object input's current rows, batch and load time by the configured names (D181).
@@ -305,6 +305,8 @@ publish step, **Domain repository** panel), the same way as an object:
     views built from WITH queries and one reads the other.
   - `dialect`: `spark`; `digest`: `sha256:` and the SHA-256 of the block's canonical JSON (keys sorted, no spaces,
     UTF-8, `digest` left out). The pull request check `compiled_sql` (PRISM-MODEL-01) recomputes it.
+  - `changed_rows` (D192): only for a model that builds its changed rows, what the runner needs for it
+    (`docs/changed-rows.md`).
   - Steps marked `compute: athena` stay out of `sql`: the Spark query reads them by name, as the scratch tables the
     Athena phase writes. A model whose SQL cannot be converted is refused at this step, with the reason.
 - **Parameters**: each declared parameter with a default becomes a `--param_<name>` default argument on the Glue

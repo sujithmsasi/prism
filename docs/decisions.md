@@ -1343,6 +1343,23 @@ Changes "the table rewritten" in D115 for the Spark engine. A model with `patter
 Why: 450 changed rows in a table of 10 lakh rows took 61 seconds, and takes 14. Bringing the rows into Python also needs memory for all of them.
 Revisit if: the work table costs more than it saves on S3, or Iceberg skips files for longer lists.
 
+## D192. A model can build only the rows that changed inputs touch
+With `load.rebuild: changed` a run reads the change list of each input, works out the keys of the model that the changes touch, builds those rows from all inputs, and merges them. The full rules are in `docs/changed-rows.md`.
+- **Keys, not rows.** A total or a join needs all rows of a touched key, so the changed rows alone are never enough. That is why `read: changes` is refused at publish: it would write part totals over the right ones.
+- **`touches` on each input** says which keys a change reaches. PRISM reads the model's SQL and proposes it, a person can change it, and an input without it builds all rows. An input is filtered before the join only where its column always equals a key column; otherwise it is read in full.
+- **Old and new versions count.** The changed keys are looked up in all versions of the input, so a row that moves to another parent touches both.
+- **No circles.** A `touches` reads the other inputs as they are now. When a key column is made from two inputs and both change in one run, the old key needs both old rows, and neither query finds it. So PRISM proposes `touches` that do not read each other in a circle, and refuses a circle that a person writes. With no circle, one of the changed inputs always finds the old key.
+- **The place is saved with the rows**, as a property of the same save of the model's own table, not in a control table. The two can then never differ, and a run that failed is only done again.
+- **All rows when not sure.** A new version, a missing change list, a restored table, another parameter value, more than 10% of the rows touched (`models.changed_rows_limit`, and more than 1,000), or 7 days since the last full build (`load.full_every`). The run always says why.
+- **The setting works only after a check.** Check changed rows makes random changes in memory and compares both ways. The result holds for one exact text of the model and its inputs, and publish needs it.
+- **A full build looks for wrong rows.** It counts rows that differ and that no waiting change explains, because a wrong `touches` gives no error.
+- **One SQL.** All conditions are written once for DuckDB and turned into Spark SQL, for the engine, the check and `compiled.changed_rows` of the job config. Models without the setting keep the YAML, job config and digest they had.
+- **The job importer** takes a flag condition out only when the column says "processed" or the job itself sets it to a fixed value. Any other flag stays in the SQL, with a question, because it can be a rule of the business.
+- **Kept rows in Spark** are cut off from where they came from, because Spark forgets a persisted frame when the view it was read by is dropped. Up to 200,000 rows become part of the plan.
+Reverses: D94's `read: changes` and its positions in the control tables, the line in D187 that kept those positions, and D116's `read: changes` in imported drafts. Still no processed flags.
+Why: a refresh every 30 minutes should cost what changed, not the whole table. With 500 changes and 1 crore rows, a run took 22 to 24 seconds and a full build 62 to 65; with 10 lakh rows 7.5 and 14.1 (`design/changes/2026-12-23-rebuild-changed-rows/timings.md`).
+Revisit if: the full builds find wrong rows, or Iceberg can list changes after a MERGE.
+
 ## D193. Lineage follows every column from its source to the marts, is worked out on request, and is never guessed
 Builds the lineage part of D101 for objects and models.
 - The Lineage page shows the map of a domain, one table, and one column followed from its source to every table that gets it, with the SQL of each step. The same graph is exported as CSV and as JSON (`prism-lineage/v1`), from the page, the API and `python -m prism lineage`.
@@ -1400,8 +1417,9 @@ Revisit if: terms are approved in PRISM, one term is used in many domains, or th
 - Import existing job (D116): an agent pass that drafts steps written with DataFrame calls and names steps, the side-by-side comparison with the legacy table
 - Import sources (D118): Glue jobs whose script is a zip or wheel of several modules, scripts on another branch than the base branch, and whether Glue Studio visual jobs (no script) are imported from their graph
 - Workflows (D117): retries and timeouts applied by the orchestrator only, notification channels and how they map to the domain's alerting (an alert topic or a chat channel), `publish: at_end` with audit branches once model publish lands, workflow publish to Control-M (step 5)
-- Multi-step models (D115): when `read: changes` and checkpoints run locally, whether `table.partition_by` is checked against LUMEN's table options; model publish is built (D129), and LUMEN 0.3.0 is the planned model runner release (D155)
-- Master workflows (D94): the launcher's parameter file format and whether it waits for the AWS job, how domains deploy Control-M folders, consumer positions in the control tables (with the architect), retention of failed audit branches, where other-catalog inputs are mapped
+- Multi-step models (D115): when checkpoints run locally, whether `table.partition_by` is checked against LUMEN's table options; model publish is built (D129), and LUMEN 0.3.0 is the planned model runner release (D155)
+- Changed rows (D192): how LUMEN reports the rows built and the rows that were wrong, and whether 10% and 7 days are right on S3
+- Master workflows (D94): the launcher's parameter file format and whether it waits for the AWS job, how domains deploy Control-M folders, retention of failed audit branches, where other-catalog inputs are mapped
 - Control-M launcher (D95): job name template and prefixes, S3 access from scheduler hosts, the kill signal Control-M sends, when folders move to `exit_codes = v1`, upgrading `lumen-launch` on shared hosts
 - Lineage and test data (D101, D193): which data catalog receives lineage and in which format, when `prism-lineage/v1` goes into the publish pull request with its check `PRISM-LIN-01`, whether PRISM reads the lineage Glue 6.1 sends to the Glue Data Catalog by default (for imported jobs and a check that a job does what its spec says, D135), sensitive column tags across transform edges, the organisation's DMS endpoint settings and `AR_H_CHANGE_SEQ`, masked non-production data for legacy parity, who owns the reference model
 - Query panel (D102): whether staging keeps rows an ingestion filter excludes (proposed: yes), CDC `on_unmatch` default, whether saved queries move into the repository

@@ -47,6 +47,8 @@ freshness:                               # the standard of each speed (D183); a 
   near_real_time: {every: 5 minutes, allowed_delay: 5 minutes, slowest: 15 minutes}   # slowest: a longer refresh is flagged
   intraday: {every: 30 minutes, allowed_delay: 15 minutes, slowest: 1 hour}
   end_of_day: {every: 1 day, allowed_delay: 4 hours}   # weekly and monthly tables are end of day too, with their own refresh
+models:                                  # models that build only the changed rows (D192)
+  changed_rows_limit: 0.1                # build all rows when a run touches more than this share of the table
 llm:                                     # the Settings page saves changes to settings.local.yaml (gitignored), which wins over this file
   provider: anthropic                    # anthropic | bedrock
   model_id: claude-opus-5-5              # bedrock: anthropic.claude-opus-5-5
@@ -122,6 +124,7 @@ github:                                  # Publish to domain repo (D86); reposit
 #   adapter_since: {lambda_glue_split: "0.3.0"}  # only to overrule what the releases say (D186); older jobs skip the rule (D97)
 #   staging_only_since: "0.4.0"            # first LUMEN release that can keep a column in staging only (D182)
 #   change_list_since: "0.9.0"             # first LUMEN release that writes a change list (D187)
+#   rebuild_changed_since: "0.10.0"        # first LUMEN release that builds only the changed rows of a model (D192)
 #   split:                               # lambda_glue_split limits (D97); on_lambda_when defaults to size_classes.small
 #     datalake_on_lambda: {max_input_mb: 256, max_rows_in: 2000000, max_target_rows: 5000000}
 #     whole_run_on_glue_above_mb: 512    # a bigger file skips the Lambda: Glue loads both layers
