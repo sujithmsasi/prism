@@ -9,6 +9,8 @@ from __future__ import annotations
 import os
 import warnings
 from collections import defaultdict
+from collections.abc import Callable
+from contextlib import suppress
 from datetime import date, datetime, time, timezone
 from pathlib import Path
 from typing import Any
@@ -17,10 +19,11 @@ import pyarrow as pa
 from pyiceberg.catalog.sql import SqlCatalog
 from pyiceberg.exceptions import NamespaceAlreadyExistsError, NoSuchTableError
 from pyiceberg.expressions import And, EqualTo, In, IsNull, Or
+from pyiceberg.table.snapshots import Operation
 from pyiceberg.types import BooleanType
 
 from prism.connectors.file_csv.connector import OP_BEFORE_IMAGE
-from prism.core import standard_columns
+from prism.core import change_list, standard_columns
 from prism.core.config import Settings
 from prism.core.spec import ObjectSpec
 from prism.core.staging import effective_time, key_hash
@@ -144,12 +147,21 @@ class LocalTableCounts(TableSchemas):
                 self._where = {(ns, name): where for ns, name, where in rows if where}
         return self._where
 
-    def _table(self, spec: ObjectSpec, layer: str):
+    def find(self, layer: str, table: str):
+        """The table as it is stored, or None when it is not there."""
+        if (layer, table) not in self._locations():
+            return None
+        try:
+            return self._load(layer, table)
+        except NoSuchTableError:
+            return None
+
+    def _load(self, layer: str, table: str):
         if self._catalog is None:
             db = (self.settings.warehouse / "catalog.db").as_posix()
             self._catalog = SqlCatalog("prism", uri=f"sqlite:///{db}",
                                        warehouse=warehouse_location(self.settings.warehouse))
-        return self._catalog.load_table(f"{layer}.{spec.table_name}")
+        return self._catalog.load_table(f"{layer}.{table}")
 
     def _count(self, spec: ObjectSpec, layer: str, kind: str, scan) -> int:
         where = self._locations().get((layer, spec.table_name))
@@ -159,7 +171,7 @@ class LocalTableCounts(TableSchemas):
         if key in _COUNTS:
             return _COUNTS[key]
         try:
-            tbl = self._table(spec, layer)
+            tbl = self._load(layer, spec.table_name)
         except NoSuchTableError:
             return 0
         return _cached_count(tbl, kind, lambda: scan(tbl))
@@ -317,10 +329,54 @@ class LocalIcebergEngine(TableSchemas):
         return len(rows)
 
     def append_datalake(self, spec: ObjectSpec, rows: list[dict[str, Any]]) -> None:
+        if not rows:
+            return  # an empty save would have no change list
         tbl = self.table(spec, "datalake")
         ts_col = self.settings.col("load_timestamp")
         enriched = [{**r, "key_hash": key_hash(spec, r), "load_date": r[ts_col].date()} for r in rows]
-        tbl.append(self._arrow(spec, "datalake", enriched))
+        listed = {}
+        if spec.datalake.change_list:
+            after = {r["key_hash"]: r for r in enriched}
+            listed = self._list_changes(spec, tbl, change_list.Load.of(self.settings, rows[0]), rows[0][ts_col],
+                                        lambda: self._net_changes(spec, tbl, {}, after))
+        tbl.append(self._arrow(spec, "datalake", enriched), snapshot_properties=listed)
+
+    # Change list (D187) ----------------------------------------------------------------------
+    def _change_table(self, spec: ObjectSpec):
+        ident, wanted = f"datalake.{change_list.table_name(spec.table_name)}", change_list.schema(self.settings, spec)
+        try:
+            tbl = self.catalog.load_table(ident)
+        except NoSuchTableError:
+            tbl = self.catalog.create_table(ident, schema=wanted, properties=TABLE_PROPERTIES)
+            with tbl.update_spec() as update:
+                update.add_identity("load_date")
+            return tbl
+        return self.catalog.load_table(ident) if self._evolve(spec, "datalake", tbl, wanted) else tbl
+
+    def _list_changes(self, spec: ObjectSpec, lake, load: change_list.Load, now: datetime,
+                      changes: Callable[[], list[dict[str, Any]]]) -> dict[str, str]:
+        """Write the change list of the datalake save that comes next. Returns the properties that save must carry."""
+        if not spec.datalake.change_list:
+            return {}
+        everything = change_list.starts_over(self._last_save(lake), now)
+        rows = [{"change_type": change_list.ALL}] if everything else changes()
+        tbl = self._change_table(spec)
+        tbl.append(change_list.rows_of(self.settings, spec, load, rows))
+        return change_list.save_properties(tbl.current_snapshot().snapshot_id, everything, now)
+
+    @staticmethod
+    def _last_save(tbl) -> dict[str, str] | None:
+        """The summary of the latest save that changed rows; one that only rewrote files is passed over."""
+        snap = tbl.current_snapshot()
+        while snap is not None and snap.summary is not None and snap.summary.operation == Operation.REPLACE:
+            snap = tbl.snapshot_by_id(snap.parent_snapshot_id) if snap.parent_snapshot_id is not None else None
+        return dict(snap.summary.additional_properties) if snap is not None and snap.summary is not None else None
+
+    def _net_changes(self, spec: ObjectSpec, tbl, before: dict[str, dict[str, Any]],
+                     after: dict[str, dict[str, Any] | None]) -> list[dict[str, Any]]:
+        blank = change_list.left_out_columns(spec, [f.name for f in tbl.schema().fields],
+                                             self.schema(spec, "datalake").names)
+        return change_list.net_changes(spec, {c.name: arrow_type(c.type) for c in spec.columns}, before, after, blank)
 
     def effective_time(self, spec: ObjectSpec, row: dict[str, Any], now: datetime) -> datetime:
         return effective_time(self.settings, spec, row, now)
@@ -371,6 +427,7 @@ class LocalIcebergEngine(TableSchemas):
         closed: list[dict[str, Any]] = []
         versions: list[dict[str, Any]] = []
         replaced: set[str] = set()
+        after: dict[str, dict[str, Any] | None] = {}  # what the batch leaves of each key it touched
 
         def close(state: dict[str, Any], key: str, until: datetime) -> None:
             if state is current.get(key):  # the version in the table: rewrite it closed
@@ -398,7 +455,7 @@ class LocalIcebergEngine(TableSchemas):
                     versions.append({**r, "load_date": r[ts_col].date(), **self._version(eff, eff, False)})
                     updated += 1
                     deleted += 1
-                    state = None
+                    state = after[k] = None
                     continue
                 if state is not None and state[rh] == r[rh]:
                     skipped += 1
@@ -410,7 +467,7 @@ class LocalIcebergEngine(TableSchemas):
                 else:
                     inserted += 1
                 versions.append(new)
-                state = new
+                state = after[k] = new
 
         if full and rows:
             gone_at = self.effective_time(spec, rows[0], now) if spec.datalake.effective_date in (
@@ -418,16 +475,20 @@ class LocalIcebergEngine(TableSchemas):
             for k, old in current.items():
                 if k not in changes:
                     close(old, k, gone_at)
+                    after[k] = None
                     deleted += 1
 
         if versions or closed:
+            listed = self._list_changes(spec, tbl, change_list.Load.of(self.settings, rows[0]), now,
+                                        lambda: self._net_changes(spec, tbl, current, after))
             with tbl.transaction() as tx:
                 if replaced:
-                    tx.delete(And(In("key_hash", sorted(replaced)), self._current_filter()))
-                tx.append(self._arrow_kept(spec, "datalake", tbl, closed, versions))
+                    tx.delete(And(In("key_hash", sorted(replaced)), self._current_filter()), snapshot_properties=listed)
+                tx.append(self._arrow_kept(spec, "datalake", tbl, closed, versions), snapshot_properties=listed)
         return MergeResult(inserted=inserted, updated=updated, skipped=skipped, deleted=deleted)
 
-    def close_missing_keys(self, spec: ObjectSpec, keys: set[str], now: datetime, business_date=None) -> int:
+    def close_missing_keys(self, spec: ObjectSpec, keys: set[str], now: datetime, business_date=None,
+                           batch_id: str | None = None) -> int:
         """After the last part of a chunked full snapshot (D69): close the current datalake version of every key
         that was in none of the parts, like merge_datalake does for one full file. Returns the number closed."""
         s = self.settings.scd2
@@ -439,15 +500,19 @@ class LocalIcebergEngine(TableSchemas):
         at = datetime.combine(business_date, time(), timezone.utc) if (
             business_date and spec.datalake.effective_date == "business_date") else now
         closed = [{**r, s("effective_to"): at, s("is_current"): self._flag["expired"]} for r in gone]
+        listed = self._list_changes(spec, tbl, change_list.Load(batch_id, now, business_date), now,
+                                    lambda: change_list.gone(spec, gone))
         with tbl.transaction() as tx:
-            tx.delete(And(In("key_hash", sorted({r["key_hash"] for r in gone})), self._current_filter()))
-            tx.append(self._arrow_kept(spec, "datalake", tbl, closed, []))
+            tx.delete(And(In("key_hash", sorted({r["key_hash"] for r in gone})), self._current_filter()),
+                      snapshot_properties=listed)
+            tx.append(self._arrow_kept(spec, "datalake", tbl, closed, []), snapshot_properties=listed)
         return len(gone)
 
-    def close_rows(self, spec: ObjectSpec, column: str, values: dict[str, datetime], keep: set[str]) -> int:
+    def close_rows(self, spec: ObjectSpec, column: str, values: dict[str, datetime], keep: set[str],
+                   load: change_list.Load | None = None) -> int:
         """Close the current datalake versions whose `column` is in `values`, at the time given there, except the keys
-        in `keep` (D178): list items a JSON record no longer has, or every row of a record that is gone. Returns the
-        number closed."""
+        in `keep` (D178): list items a JSON record no longer has, or every row of a record that is gone. `load` is for
+        the change list. Returns the number closed."""
         if not values:
             return 0
         s = self.settings.scd2
@@ -459,9 +524,11 @@ class LocalIcebergEngine(TableSchemas):
             return 0  # mostly so: whole rows are read only when some of them close
         gone = tbl.scan(row_filter=And(In("key_hash", gone_keys), self._current_filter())).to_arrow().to_pylist()
         closed = [{**r, s("effective_to"): values[r[column]], s("is_current"): self._flag["expired"]} for r in gone]
+        load = load or change_list.Load(None, datetime.now(timezone.utc), None)
+        listed = self._list_changes(spec, tbl, load, load.at, lambda: change_list.gone(spec, gone))
         with tbl.transaction() as tx:
-            tx.delete(And(In("key_hash", gone_keys), self._current_filter()))
-            tx.append(self._arrow_kept(spec, "datalake", tbl, closed, []))
+            tx.delete(And(In("key_hash", gone_keys), self._current_filter()), snapshot_properties=listed)
+            tx.append(self._arrow_kept(spec, "datalake", tbl, closed, []), snapshot_properties=listed)
         return len(gone)
 
     def current_keys(self, spec: ObjectSpec) -> list[str]:
@@ -606,8 +673,12 @@ class LocalIcebergEngine(TableSchemas):
         return MergeResult(inserted=len(inserts), updated=len(versions), skipped=skipped)
 
     def rename_tables(self, old_table: str, new_table: str) -> list[str]:
-        """Rename the staging, datalake and base tables of an object. Data files stay where they are."""
+        """Rename the staging, datalake and base tables of an object, and its change list. Data files stay where they
+        are."""
         renamed = []
+        with suppress(NoSuchTableError):
+            self.catalog.rename_table(f"datalake.{change_list.table_name(old_table)}",
+                                      f"datalake.{change_list.table_name(new_table)}")
         for layer in LAYERS:
             try:
                 self.catalog.rename_table(f"{layer}.{old_table}", f"{layer}.{new_table}")

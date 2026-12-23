@@ -33,6 +33,7 @@ from prism.connectors.file_json.flatten import (FlattenError, TablePlan, Values,
 from prism.connectors.file_json.index import text_hash
 from prism.connectors.file_json.splitter import PART_BYTES, PART_RECORDS
 from prism.core import json_first_load, json_path
+from prism.core.change_list import Load
 from prism.core.checks import CheckResult
 from prism.core.config import Settings
 from prism.core.json_path import IN_ITEM
@@ -353,7 +354,8 @@ class TableLoad:
     def close(self, table: _Table, column: str, values: dict[str, datetime], keep: set[str]) -> int:
         if table.spec.datalake.history != "scd2":
             return 0
-        n = self.engine.close_rows(table.spec, column, values, keep)
+        n = self.engine.close_rows(table.spec, column, values, keep,
+                                   Load(self.batch_id, self.now, self.business_date))
         table.closed += n
         return n
 

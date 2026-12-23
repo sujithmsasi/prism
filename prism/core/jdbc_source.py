@@ -565,7 +565,7 @@ def run_extract(settings: Settings, spec: ObjectSpec, engine, *, full: bool = Fa
                     "and not loaded", "warn")
             break
     if ok and snapshot_parts and keys is not None and loaded_any:  # every part unchanged: nothing to close
-        closed = close_missing_keys(engine, spec, keys, now, business_date)
+        closed = close_missing_keys(engine, spec, keys, now, business_date, out[-1]["batch_id"])
         out[-1]["rows"]["datalake_deleted"] = out[-1]["rows"].get("datalake_deleted", 0) + closed
         Ledger(settings.warehouse).add_run_rows(out[-1]["batch_id"], datalake_deleted=closed)
         log(f"Datalake: {closed} current version(s) closed for keys missing from the full snapshot")
@@ -583,12 +583,14 @@ def part_keys(settings: Settings, spec: ObjectSpec, path: Path, now: datetime, b
     return {key_hash(spec, r) for r in type_rows(spec, read.rows).rows}
 
 
-def close_missing_keys(engine, spec: ObjectSpec, keys: set[str], now: datetime, business_date: date | None) -> int:
-    """Close the current datalake version of every key not in keys (the whole snapshot of a chunked full load)."""
+def close_missing_keys(engine, spec: ObjectSpec, keys: set[str], now: datetime, business_date: date | None,
+                       batch_id: str) -> int:
+    """Close the current datalake version of every key not in keys (the whole snapshot of a chunked full load).
+    `batch_id` is the run that closes them, for the change list (D187)."""
     close = getattr(engine, "close_missing_keys", None)
     if close is None or spec.datalake.history != "scd2":
         return 0
-    return close(spec, keys, now, business_date)
+    return close(spec, keys, now, business_date, batch_id)
 
 
 def sample_changes(settings: Settings, domain: str, system: str) -> dict[str, Any]:

@@ -263,6 +263,18 @@ def test_jdbc_and_staging_only_columns_follow_the_release_file(settings, github)
     assert job_bundle._standards_since(settings) == "0.4.1"
 
 
+def test_a_change_list_follows_the_release_file(settings, github):
+    from tests.test_change_list import terms
+
+    spec = terms(object="payment_term")
+    # 0.9.0 is only the plan: when it comes out without the change list, the job keeps waiting.
+    _known(settings, github, {"0.9.0": manifest("0.9.0")})
+    assert "from release 0.9.1" in job_bundle.change_list_reason(settings, [spec], "0.9.0")
+    _known(settings, github, {"0.6.0": manifest("0.6.0", added=["spec_field:change_list"])})
+    assert "from release 0.6.0" in job_bundle.change_list_reason(settings, [spec], "0.5.0")
+    assert job_bundle.change_list_reason(settings, [spec], "0.6.0") is None
+
+
 # Telling, not changing -------------------------------------------------------------------------------------------
 
 def test_a_new_release_is_shown_and_no_pin_moves(tmp_path, github):

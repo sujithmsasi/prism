@@ -826,7 +826,7 @@ def standards_refusals(settings: Settings, gh, repo: DomainRepo, tree: dict[str,
             except catalog.NotFound:
                 continue
         before = _read_json(gh, repo, tree, f.path)
-        out += [job_bundle.staging_only_reason(settings, found, (job.get("lumen") or {}).get("version") or "0"),
+        out += [*job_bundle.spec_reasons(settings, found, (job.get("lumen") or {}).get("version") or "0"),
                 job_bundle.renamed_reason(settings, job, before) if before else None]
     return list(dict.fromkeys(r for r in out if r and r not in bundle.warnings))
 

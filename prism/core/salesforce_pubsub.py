@@ -242,13 +242,14 @@ def apply(settings: Settings, spec: ObjectSpec, engine, session, heard, *, force
     if deletes:
         current = _current_keys(settings, engine, spec)
         doomed = {key_hash(spec, {idc: rid}) for rid in deletes} & current
-        closed = close_missing_keys(engine, spec, current - doomed, now, business_date) if doomed else 0
+        batch_id = out[-1]["batch_id"] if out else f"{spec.table_name}_{now.strftime('%Y%m%dT%H%M%S%fZ')}_deletes"
+        closed = close_missing_keys(engine, spec, current - doomed, now, business_date, batch_id) if doomed else 0
         log(f"Pub/Sub: {closed} deleted record(s) closed in the datalake")
         if out:
             out[-1]["rows"]["datalake_deleted"] = out[-1]["rows"].get("datalake_deleted", 0) + closed
             Ledger(settings.warehouse).add_run_rows(out[-1]["batch_id"], datalake_deleted=closed)
         else:
-            result = RunResult(batch_id=f"{spec.table_name}_{now.strftime('%Y%m%dT%H%M%S%fZ')}_deletes",
+            result = RunResult(batch_id=batch_id,
                                file=f"{src.channel} (deletes)", status=SUCCEEDED,
                                message=f"{closed} deleted record(s) closed", rows={"file": 0, "datalake_deleted": closed},
                                started=now.isoformat(), finished=datetime.now(timezone.utc).isoformat(),

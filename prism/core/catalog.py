@@ -11,15 +11,16 @@ import logging
 import re
 import shutil
 import threading
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager, nullcontext, suppress
 from datetime import date, datetime, timezone
 from decimal import Decimal
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Callable, Iterable, Iterator
 
 from pydantic import ValidationError
 
-from prism.core import domain_store, freshness, json_path, lifecycle, local_systems, onboard, standard_columns
+from prism.core import (change_list, domain_store, freshness, json_path, lifecycle, local_systems, onboard,
+                        standard_columns)
 from prism.core.config import Settings
 from prism.core.ledger import Ledger
 from prism.core.spec import DomainSpec, ObjectSpec
@@ -287,10 +288,24 @@ def _check_table_names(settings: Settings, domain: str, spec: ObjectSpec | None,
         if child.object in others:
             raise lifecycle.LifecycleError(f"{domain} already has an object named {child.object}. Give the child "
                                            "table another name")
+    if spec is not None:
+        _check_change_list_names(spec, others.values(), lambda t: change_list.has_table(settings, t))
     parent, child_name = _child_table(settings, domain, obj)
     if parent is not None and parent.object != obj:
         raise lifecycle.LifecycleError(f"{obj} is already the {child_name} table of {parent.object}. Pick another "
                                        "name")
+
+
+def _check_change_list_names(spec: ObjectSpec, others: Iterable[ObjectSpec], kept: Callable[[str], bool]) -> None:
+    """The change list of a table is named <table>_changes (D187), so no other table may have that name. `kept` says
+    whether a table has a change list from before: it stays when the list is turned off."""
+    tables = {t.table_name: t for s in (spec, *others) for t in (s, *s.child_specs())}
+    for table, t in tables.items():
+        other = tables.get(change_list.table_name(table))
+        if other is not None and (t.datalake.change_list or kept(table)):
+            raise lifecycle.LifecycleError(f"The change list of {t.object} and the table of {other.object} would have "
+                                           f"the same name, datalake.{other.table_name}. Give one of them another "
+                                           "name")
 
 
 def object_yaml(settings: Settings, domain: str, obj: str) -> str:
@@ -1156,6 +1171,8 @@ def classify_change(old: ObjectSpec, new: ObjectSpec) -> dict[str, Any]:
         breaking.append("key changed")
     if old.datalake.history != new.datalake.history:
         breaking.append(f"datalake history {old.datalake.history} -> {new.datalake.history}")
+    if old.datalake.change_list != new.datalake.change_list:
+        compatible.append("change list turned " + ("on" if new.datalake.change_list else "off"))
     if old.base.history != new.base.history and new.base.enabled:
         breaking.append(f"history {old.base.history} -> {new.base.history}")
     if old.base.enabled != new.base.enabled:
@@ -1380,6 +1397,8 @@ def delete_object(settings: Settings, domain: str, obj: str) -> dict[str, Any]:
             names = [spec.table_name, *(c.table_name for c in spec.child_specs())]
             with engine_session(settings, "local") as engine:
                 for name in names:
+                    with suppress(Exception):  # only an object with a change list has one (D187)
+                        engine.catalog.drop_table(f"datalake.{change_list.table_name(name)}")
                     for layer in LAYERS:
                         try:
                             engine.catalog.drop_table(f"{layer}.{name}")

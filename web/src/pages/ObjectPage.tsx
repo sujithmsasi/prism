@@ -38,6 +38,7 @@ import { MANY_TABLES, useFold } from "@/components/Fold";
 import { LongList } from "@/components/LongList";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { ChangeListCard } from "@/components/ChangeList";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import {
   DropdownMenu,
@@ -457,7 +458,8 @@ export function ObjectPage({ domain, object, tab }: { domain: string; object: st
         <TabsContent value="spec">
           <SpecTab spec={spec} yaml={yaml} versions={versions} />
         </TabsContent>
-        <TabsContent value="runs">
+        <TabsContent value="runs" className="space-y-6">
+          {runList.length > 0 && <ChangeListCard domain={domain} object={object} engine={runList[0].engine?.startsWith("spark") ? "spark" : "local"} runs={runList} />}
           <RunsTab
             domain={domain}
             objectName={object}
@@ -1146,6 +1148,7 @@ export function KeyAndBaseBadges({ spec }: { spec: ObjectSpec }) {
   return (
     <div className="flex flex-wrap gap-1.5" data-testid="key-base-badges">
       <Badge tone="outline">Datalake {(spec.datalake?.history ?? "scd2") === "scd2" ? "SCD2" : "append only"}</Badge>
+      {spec.datalake?.change_list && <Badge tone="outline">Change list</Badge>}
       {spec.base.enabled === true ? (
         <>
           <Badge tone="outline">Base {spec.base.history.toUpperCase()}</Badge>

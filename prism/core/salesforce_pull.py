@@ -372,7 +372,7 @@ def pull(settings: Settings, spec: ObjectSpec, engine, session, *, full: bool, f
                     "and not loaded", "warn")
             break
     if ok and snapshot_parts and keys is not None and loaded_any:
-        closed = close_missing_keys(engine, spec, keys, now, business_date)
+        closed = close_missing_keys(engine, spec, keys, now, business_date, out[-1]["batch_id"])
         out[-1]["rows"]["datalake_deleted"] = out[-1]["rows"].get("datalake_deleted", 0) + closed
         Ledger(settings.warehouse).add_run_rows(out[-1]["batch_id"], datalake_deleted=closed)
         log(f"Datalake: {closed} current version(s) closed for records missing from the full snapshot")

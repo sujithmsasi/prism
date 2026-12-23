@@ -107,6 +107,10 @@ ADAPTER_SINCE = {SPLIT_ADAPTER: "0.2.1", "appflow": "0.5.0", "salesforce_bulk": 
 # wins (D186), and runtime.staging_only_since wins over both.
 STAGING_ONLY_SINCE = "0.4.0"
 STAGING_ONLY = "spec_field:staging_only"
+# The first LUMEN release that writes a change list (D187), proposed. A release file that names the capability wins, and
+# when 0.9.0 comes out without it the job keeps waiting. runtime.change_list_since wins over both.
+CHANGE_LIST_SINCE = "0.9.0"
+CHANGE_LIST = "spec_field:change_list"
 # Adapters with no stand-in: a rule that names one is kept even when the job's LUMEN cannot run it yet, and the
 # preview says which release it needs (nothing else can load what an AppFlow flow writes).
 NO_FALLBACK = {"appflow", "salesforce_bulk", "salesforce_rest", "rest_pull", "json_split"}
@@ -283,6 +287,25 @@ def staging_only_reason(settings: Settings, specs: list[ObjectSpec], lumen_versi
         return None
     return (f"Some columns of {', '.join(names)} stay in staging only. LUMEN can do this from release {since}, and "
             f"this job uses {lumen_version}. So it cannot be published yet. It still runs in PRISM.")
+
+
+def change_list_reason(settings: Settings, specs: list[ObjectSpec], lumen_version: str) -> str | None:
+    """Why specs with a change list cannot be published on this LUMEN release (D187), else None: an older release
+    does not write the list, so a model that reads it would miss every change."""
+    names = [s.object for s in specs if s.datalake.change_list]
+    since = str((_config(settings).get("runtime") or {}).get("change_list_since")
+                or lumen_releases.since(settings, CHANGE_LIST, CHANGE_LIST_SINCE))
+    if not names or lumen_release(lumen_version) >= lumen_release(since):
+        return None
+    return (f"The change list is on for {', '.join(names)}. LUMEN can write it from release {since}, and this job uses "
+            f"{lumen_version}. So it cannot be published yet. It still runs in PRISM. To publish now, turn the change "
+            "list off.")
+
+
+def spec_reasons(settings: Settings, specs: list[ObjectSpec], lumen_version: str) -> list[str]:
+    """What these specs ask for that the LUMEN release cannot do."""
+    found = (staging_only_reason(settings, specs, lumen_version), change_list_reason(settings, specs, lumen_version))
+    return [r for r in found if r]
 
 
 def split_settings(settings: Settings) -> dict[str, Any]:
@@ -1040,8 +1063,7 @@ def render(settings: Settings, spec: ObjectSpec, repo: DomainRepo, *, adapter: s
         raise_split = (f"{ADAPTERS[chosen]['label']} cannot read a REST API. Only {ADAPTERS['rest_pull']['label']} "
                        "can.")
     else:
-        raise_split = appflow.blocked_reason(spec, repo, chosen) or staging_only_reason(
-            settings, [spec], lumen_version or repo.lumen_version)
+        raise_split = appflow.blocked_reason(spec, repo, chosen)
     spec_path = repo.path(repo.spec_path, spec.domain, system, spec.object)
     job_path = repo.path(repo.job_path, spec.domain, system, spec.object)
     infra_path = repo.path(repo.infra_path, spec.domain, system, spec.object)
@@ -1059,9 +1081,10 @@ def render(settings: Settings, spec: ObjectSpec, repo: DomainRepo, *, adapter: s
                     lumen_source="job" if lumen_version else "domain")
     bundle.files.append(BundleFile(spec_path, spec_text, "spec"))
     bundle.files.append(BundleFile(job_path, json.dumps(job, indent=2) + "\n", "job"))
-    if raise_split:
+    held = [raise_split] if raise_split else spec_reasons(settings, [spec], bundle.lumen_version)
+    if held:
         bundle.blocked = True
-        bundle.warnings.append(raise_split)
+        bundle.warnings += held
     elif ADAPTERS[chosen]["iac"]:
         bundle.files.append(BundleFile(infra_path, IAC_RENDERERS[repo.iac](job, repo, job_path), "infra"))
         since = lacks_adapter(settings, chosen, job["lumen"]["version"]) if chosen in HELD_BACK else None
@@ -1533,8 +1556,7 @@ def render_group(settings: Settings, group: Any, group_text: str, members: list[
     if json_members := [m.object for m in members if m.is_json]:
         bundle.warnings.append(f"The Glue job of a run group cannot open JSON files yet: {', '.join(json_members)}. "
                                "Take them out of the group to publish it.")
-    if held := staging_only_reason(settings, members, job["lumen"]["version"]):
-        bundle.warnings.append(held)
+    bundle.warnings += spec_reasons(settings, members, job["lumen"]["version"])
     bundle.files.append(BundleFile(spec_path, group_text, "group_spec"))
     bundle.files.append(BundleFile(job_path, json.dumps(job, indent=2) + "\n", "group_job"))
     bundle.files.append(BundleFile(infra_path, render_group_cloudformation(job, repo, job_path), "infra"))
