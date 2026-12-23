@@ -66,13 +66,33 @@ def trace(sql: str, relations: Mapping[str, Relation], name: str = "") -> Relati
     low = {n.lower(): r for n, r in relations.items()}
     try:
         schema = {n: {c.lower(): "TEXT" for c in r.columns} for n, r in low.items() if r.columns}
-        tree = qualify(sqlglot.parse_one(sql, read="duckdb"), schema=schema, dialect="duckdb", quote_identifiers=False,
+        tree = qualify(_whole_windows(sqlglot.parse_one(sql, read="duckdb")), schema=schema, dialect="duckdb", quote_identifiers=False,
                        validate_qualify_columns=False, allow_partial_qualification=True)
         return _query(tree, low, {}, name)
     except CannotFollow:
         raise
     except (SqlglotError, RecursionError) as exc:
         raise CannotFollow("PRISM cannot read this SQL, so it cannot show where its columns come from") from exc
+
+
+def _whole_windows(tree: exp.Expression) -> exp.Expression:
+    """Write each window that has a name (`OVER w ... WINDOW w AS (...)`) in full where it is used."""
+    for select in list(tree.find_all(exp.Select)):
+        named = {w.name.lower(): w for w in select.args.get("windows") or []}
+        used = [w for w in select.find_all(exp.Window) if w.parent_select is select and w not in named.values()]
+        for w in [*named.values(), *used]:  # a window can start from one that is written before it
+            if not w.alias:
+                continue
+            base = named.get(w.alias.lower())
+            if base is None or base is w:
+                raise CannotFollow(f"The SQL uses the window {w.alias}, but does not say what it is")
+            for part in ("partition_by", "order", "spec"):
+                if not w.args.get(part) and base.args.get(part):
+                    value = base.args[part]
+                    w.set(part, [v.copy() for v in value] if isinstance(value, list) else value.copy())
+            w.set("alias", None)
+        select.set("windows", None)
+    return tree
 
 
 def _query(node: exp.Expression, known: dict[str, Relation], outer: dict[str, Relation], name: str) -> Relation:
@@ -130,7 +150,9 @@ def _together(parts: Iterable[Traced], kind: str = "copy") -> Traced:
 
 def _parts(node: exp.Expression) -> Iterator[exp.Expression]:
     """The columns and inner queries of an expression, without going into the inner queries."""
-    if isinstance(node, exp.Column) or (isinstance(node, exp.Query) and not isinstance(node, exp.Subquery)):
+    if isinstance(node, exp.Columns):
+        raise CannotFollow("PRISM cannot see which columns COLUMNS(...) gives here. Name the columns")
+    if isinstance(node, (exp.Column, exp.TableColumn)) or (isinstance(node, exp.Query) and not isinstance(node, exp.Subquery)):
         yield node
         return
     for child in node.iter_expressions():
@@ -224,22 +246,36 @@ class _Select:
     def _inner(self, query: exp.Expression) -> Relation:
         return _query(query, self.known, {**self.outer, **self.sources}, self.name)
 
-    def _used(self, node: exp.Expression) -> list[Traced]:
-        """Everything an expression reads. The rows of a query inside it depend on that query's own conditions."""
+    def _used(self, node: exp.Expression, value: bool = False) -> list[Traced]:
+        """Everything an expression reads. The conditions of a query inside it decide the rows of this SELECT when the
+        expression is a condition too. When it makes a value, they only decide that value."""
         found = []
         for part in _parts(node):
-            if isinstance(part, exp.Column):
+            if isinstance(part, exp.TableColumn) or isinstance(part.this, exp.Star):
+                found += self._whole_row(part)
+            elif isinstance(part, exp.Column):
                 found.append(self._column(part))
             else:
                 rel = self._inner(part)
                 found += rel.columns.values()
-                for key, text in rel.rows.items():
-                    self.rows.setdefault(key, text)
+                if value:
+                    found.append(Traced({leaf: "transform" for leaf, _ in rel.rows}))
+                else:
+                    for key, text in rel.rows.items():
+                        self.rows.setdefault(key, text)
         return found
+
+    def _whole_row(self, part: exp.Expression) -> list[Traced]:
+        """Every column of a table that is used as one value, as in `to_json(t)`."""
+        name = part.name if isinstance(part, exp.TableColumn) else part.table
+        rel = self.sources.get(name) or self.outer.get(name)
+        if rel is None:
+            return [Traced(unknown=f"PRISM cannot see what {name} is")]
+        return [*rel.columns.values(), *([rel.other] if rel.other else [])]
 
     def _value(self, node: exp.Expression, at_least: str | None = None) -> Traced:
         kind = at_least or _value_kind(node)
-        used = self._used(node)
+        used = self._used(node, value=True)
         if kind == "copy":
             return used[0]
         got = _together(used, kind)
@@ -264,7 +300,9 @@ class _Select:
         for clause in ("where", "having", "qualify"):
             part = node.args.get(clause)
             self._decides(part.this if part else None, "filter")
-        plain = {p.alias_or_name: p.unalias() for p in node.expressions}
+        plain: dict[str, exp.Expression] = {}
+        for p in node.expressions:
+            plain.setdefault(p.alias_or_name, p.unalias())
         group = node.args.get("group")
         if group is not None:
             by = [p for p in plain.values() if not _has(p, exp.AggFunc)] if group.args.get("all") else [
@@ -282,5 +320,12 @@ class _Select:
         for i, p in enumerate(node.expressions):
             if p.is_star:
                 raise CannotFollow("PRISM cannot see which columns SELECT * gives here. Name the columns")
-            columns[p.alias_or_name or f"column_{i + 1}"] = self._value(p.unalias())
+            name, n = p.alias_or_name or f"column_{i + 1}", 1
+            if name not in columns:
+                columns[name] = self._value(p.unalias())
+                continue
+            while f"{name}_{n}" in columns:
+                n += 1
+            columns[f"{name}_{n}"] = Traced(
+                unknown=f"The SQL gives two columns the name {name}. Give one of them another name")
         return Relation(columns, self.rows)

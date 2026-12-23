@@ -150,6 +150,11 @@ def _object_part(spec_json: str, names: tuple[tuple[str, str], ...]) -> tuple[li
     for spec in (whole, *whole.child_specs()):
         child = children.get(spec.object)
         own = {c.name for c in child.columns} if child else set()
+
+        def path_of(c: Column, child=child, own=own) -> str:
+            """The column in the source. A child table's own columns are inside its list."""
+            return _item_source(child.path, c.source) if child and c.name in own else c.source
+
         kind = "child_table" if child else "object"
         given = standard("staging", child is not None)
         staging = add("staging", spec, kind, described(spec.columns)
@@ -158,13 +163,13 @@ def _object_part(spec_json: str, names: tuple[tuple[str, str], ...]) -> tuple[li
             if c.name == PARENT_KEY:
                 edges += [Edge((source_id, whole.column(k).source), (staging, c.name), "system") for k in whole.key]
                 continue
-            path = _item_source(child.path, c.source) if child and c.name in own else c.source
+            path = path_of(c)
             source_columns.setdefault(path, _column(path, None, c.description, classification=c.classification))
             how = "cast" if _sent_as_text(whole) and c.type != "string" else "copy" if path == c.name else "rename"
             edges.append(Edge((source_id, path), (staging, c.name), how))
             if c.time_zone_from:
                 zone = next(x for x in spec.columns if x.name == c.time_zone_from)
-                edges.append(Edge((source_id, zone.source), (staging, c.name), "transform"))
+                edges.append(Edge((source_id, path_of(zone)), (staging, c.name), "transform"))
         hashed = hashed_columns(spec)
         made = {"record_hash": [c.name for c in spec.columns if c.name in hashed],
                 "op_type": [x for x in (getattr(src, "op_column", None), deleted_column(spec)) if x]}
