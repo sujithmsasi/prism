@@ -47,7 +47,7 @@ from prism.core import (
     workflows,
 )
 from prism.core import access, asset_locks, change_requests, evals, object_card, people, request_agent, sensitive_data
-from prism.core import change_list, freshness, register, work_items
+from prism.core import change_list, freshness, lineage, register, work_items
 from prism.core import query as query_ops
 from prism.core import system_methods
 from prism.core import domains as domain_ops
@@ -769,6 +769,30 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
             raise _not_found(exc) from exc
         return Response(text, media_type="text/csv" if format == "csv" else "application/json",
                         headers={"Content-Disposition": f'attachment; filename="{domain}-register.{format}"'})
+
+    def _lineage(call: Any, *args: Any) -> Any:
+        try:
+            return call(settings, *args)
+        except catalog.NotFound as exc:
+            raise _not_found(exc) from exc
+
+    @app.get("/api/domains/{domain}/lineage")
+    def domain_lineage(domain: str) -> dict[str, Any]:
+        return _lineage(lineage.overview, domain)
+
+    @app.get("/api/domains/{domain}/lineage/table")
+    def table_lineage(domain: str, table: str) -> dict[str, Any]:
+        return _lineage(lineage.table_view, domain, table)
+
+    @app.get("/api/domains/{domain}/lineage/column")
+    def column_lineage(domain: str, table: str, column: str) -> dict[str, Any]:
+        return _lineage(lineage.column_view, domain, table, column)
+
+    @app.get("/api/domains/{domain}/lineage/export")
+    def lineage_export(domain: str, format: Literal["csv", "json"] = "csv") -> Response:
+        return Response(_lineage(lineage.export, domain, format),
+                        media_type="text/csv" if format == "csv" else "application/json",
+                        headers={"Content-Disposition": f'attachment; filename="{domain}-lineage.{format}"'})
 
     @app.get("/api/domains/{domain}/systems/{system}")
     def source_system(domain: str, system: str) -> dict[str, Any]:
