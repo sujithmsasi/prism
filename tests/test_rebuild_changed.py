@@ -345,6 +345,57 @@ def test_many_touched_rows_build_all_rows(make, monkeypatch):
     assert w.both()["mode"] == "changed"
 
 
+def test_a_key_from_two_inputs_when_both_change_in_one_run(make, monkeypatch):
+    """The old key needs the old card and the old transaction, and both have moved on."""
+    w = make()
+    for i, r in enumerate(w.rows[TXN]):
+        w.set(TXN, i, pan_id=w.rows[PAN][0 if i == 0 else 1]["pan_id"], currency_code="EUR")
+    w.set(PAN, 0, card_scheme="S1")
+    w.load()
+    data = {"domain": D, "model": "schemes", "layer": "master", "key": ["k"], "history": "scd1",
+            "inputs": [{"ref": TXN, "alias": "txn"}, {"ref": PAN, "alias": "pan"}],
+            "load": {"pattern": "merge", "delete_missing": True}, "build": {"mode": "sql", "sql": """
+                SELECT pan.card_scheme || '-' || txn.currency_code AS k, SUM(txn.amount) AS a, COUNT(*) AS n
+                FROM txn JOIN pan ON pan.pan_id = txn.pan_id GROUP BY 1"""}}
+    w.put({**data, "model": "schemes_twin"})
+    w.put(modelling.with_changed_rows(w.settings, D, data)[0])
+    monkeypatch.setattr(modelling, "changed_check_passed", lambda *a: True)
+    w.both("schemes")
+    w.set(PAN, 0, card_scheme="S2")
+    w.set(TXN, 0, currency_code="USD")
+    w.load(TXN, PAN)
+    w.both("schemes")
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+def test_a_row_written_again_with_the_same_values_was_not_wrong(make, engine):
+    w = make(engine)
+    w.load()
+    w.save(change_detection="none")
+    w.both()
+    out = w.run(all_rows=True)
+    assert out["built"]["corrected"] == 0 and "wrong" not in out["message"]
+
+
+@pytest.mark.spark
+def test_kept_rows_on_spark_are_worked_out_once(settings, spark_ok):  # noqa: F811
+    """Spark lets a persisted frame go when the name it was read by is dropped."""
+    from pyspark.sql import functions as F
+
+    with catalog.engine_session(settings, "spark") as eng:
+        seen = eng.spark.sparkContext.accumulator(0)
+
+        def look(x):
+            seen.add(1)
+            return x
+
+        rows = eng.spark.range(50).select(F.udf(look, "bigint")("id").alias("id"))
+        kept, n = eng.rows_as_they_are(eng.query_frame("SELECT * FROM r", {"r": rows}))
+        for _ in range(3):
+            assert eng.query_frame("SELECT * FROM r WHERE id >= 0", {"r": kept}).count() == n == 50
+        assert seen.value == 50
+
+
 def test_a_wrong_limit_in_the_config_is_not_used(settings):
     for value in (0, 20, "a", True, None):
         settings.models["changed_rows_limit"] = value

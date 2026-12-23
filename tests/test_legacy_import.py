@@ -144,3 +144,40 @@ def test_header_comments_and_audit_ddl_raise_no_questions(settings):
     assert len(commented) == 1 and "daily_processed_ind" in commented[0]["found"]
     assert not [q for q in out["questions"] if q["kind"] in ("unhandled", "unparsed")]
     assert [r for r in out["replaced"] if r["kind"] == "audit_table" and "CREATE" in r["found"]]
+
+
+def merge_job(where: str, more: str = "") -> str:
+    return f"""MERGE INTO base.card_transaction x USING (SELECT t.transaction_id, t.amount FROM lake.onetimetransaction t
+        WHERE {where}) s ON x.transaction_id = s.transaction_id WHEN MATCHED THEN UPDATE SET amount = s.amount
+        WHEN NOT MATCHED THEN INSERT *;
+        {more}"""
+
+
+@pytest.mark.parametrize("where", ["t.refund_flag = 'Y'", "t.amount > 1 AND t.card_present_ind = 'Y'"])
+def test_a_flag_of_the_business_stays_in_the_sql(settings, where):
+    """Only a column that says "processed", or that the job itself writes, marks the rows it has read."""
+    r = legacy_import.analyse(settings, D, merge_job(where))
+    assert where in " ".join(s["sql"] for s in r["steps"])
+    assert not r["read_changes"] and "processed_flag_read" not in {x["kind"] for x in r["replaced"]}
+    asked = next(q for q in r["questions"] if q["kind"] == "flag_condition")
+    assert "marks the rows" in asked["question"] and asked["line"]
+
+
+@pytest.mark.parametrize("where", ["t.is_processed = 'N'", "(t.is_processed = 'N')", "t.is_processed <> 'Y'",
+                                   "(t.is_processed = 'N' OR t.is_processed IS NULL)", "NOT t.is_processed = 'Y'",
+                                   "COALESCE(t.is_processed, 'N') = 'N'", "t.is_processed IS NULL"])
+def test_the_whole_processed_condition_goes(settings, where):
+    r = legacy_import.analyse(settings, D, merge_job(f"{where} AND t.amount > 1"))
+    sql = " ".join(s["sql"] for s in r["steps"])
+    assert "is_processed" not in sql and "t.amount > 1" in sql and r["read_changes"]
+
+
+def test_a_processed_flag_mixed_with_another_condition_is_asked_about(settings):
+    r = legacy_import.analyse(settings, D, merge_job("(t.is_processed = 'N' OR t.amount > 100)"))
+    assert "is_processed" in " ".join(s["sql"] for s in r["steps"])
+    assert any(q["kind"] == "flag_condition" for q in r["questions"])
+
+
+def test_a_flag_that_the_job_writes_is_a_processed_flag(settings):
+    r = legacy_import.analyse(settings, D, merge_job("t.sent_flag = 'N'", "UPDATE lake.onetimetransaction SET sent_flag = 'Y'"))
+    assert "sent_flag" not in " ".join(s["sql"] for s in r["steps"]) and r["read_changes"]

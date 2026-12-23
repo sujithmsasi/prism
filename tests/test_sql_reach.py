@@ -10,7 +10,7 @@ from dataclasses import replace
 
 import pytest
 
-from prism.core import changed_check, modelling
+from prism.core import changed_check, changed_rows, modelling
 from prism.core.model_spec import ModelSpec
 from tests.conftest import REPO
 
@@ -61,6 +61,18 @@ SHAPES = {
     "a key from two inputs": ([TXN, PAN], ["card_scheme", "currency_code"], """
         SELECT pan.card_scheme, txn.currency_code, COUNT(*) AS n, SUM(txn.amount) AS a
         FROM txn JOIN pan ON pan.pan_id = txn.pan_id GROUP BY 1, 2""", "txn pan"),
+    # The old key needs the old row of both inputs, so only one of them can say which rows a change touches
+    "one key column worked out from two inputs": ([TXN, PAN], ["k"], """
+        SELECT pan.card_scheme || '-' || txn.currency_code AS k, SUM(txn.amount) AS a, COUNT(*) AS n
+        FROM txn JOIN pan ON pan.pan_id = txn.pan_id GROUP BY 1""", "txn"),
+    "one key column worked out from three inputs": ([TXN, PAN, SD], ["k"], """
+        SELECT pan.card_scheme || sd.gross_currency || txn.currency_code AS k, COUNT(*) AS n
+        FROM txn JOIN pan ON pan.pan_id = txn.pan_id JOIN sd ON sd.psp_reference = txn.psp_reference GROUP BY 1""", "txn"),
+    "two key columns, each worked out from one input": ([TXN, PAN], ["scheme", "cur"], """
+        SELECT UPPER(pan.card_scheme) AS scheme, UPPER(txn.currency_code) AS cur, COUNT(*) AS n
+        FROM txn JOIN pan ON pan.pan_id = txn.pan_id GROUP BY 1, 2""", "txn pan"),
+    "the history columns": ([HISTORY], ["transaction_id"], """
+        SELECT transaction_id, COUNT(*) AS n, MAX(record_effective_date) AS since FROM txn GROUP BY 1""", "txn"),
     "a right join": ([TXN, PAN], ["pan_id"], """
         SELECT pan.pan_id, COUNT(txn.transaction_id) AS n FROM txn RIGHT JOIN pan ON pan.pan_id = txn.pan_id GROUP BY 1""",
                      "txn pan"),
@@ -86,6 +98,8 @@ REFUSED = {
         SELECT t.transaction_id, m.s FROM txn t JOIN (SELECT merchant_account, SUM(amount) AS s FROM txn GROUP BY 1) m
         ON m.merchant_account = t.merchant_account""", "GROUP BY has no key column"),
     "the clock": ([TXN], "SELECT transaction_id, CURRENT_DATE AS today FROM txn", "Use :business_date in its place"),
+    "the clock inside another function": ([TXN], "SELECT transaction_id, age(created_at) AS old FROM txn",
+                                          "Use :business_date in its place"),
     "a random value": ([TXN], "SELECT transaction_id, random() AS r FROM txn", "gives another value in each run"),
 }
 
@@ -130,6 +144,31 @@ def test_sql_that_needs_all_rows_is_refused_in_words(specs, name):
 def test_sql_that_cannot_be_followed_gets_no_proposal(specs):
     spec, why = model(specs, [TXN], "SELECT (SELECT MAX(x.transaction_id) FROM txn x) AS transaction_id", ["transaction_id"])
     assert why or not any(i.touches for i in spec.inputs)
+
+
+def test_the_age_between_two_times_is_not_the_clock(specs):
+    assert model(specs, [TXN], "SELECT transaction_id, age(updated_at, created_at) AS took FROM txn", ["transaction_id"])[1] is None
+
+
+def test_inputs_that_need_each_other_for_their_keys_are_refused(specs):
+    """Written by a person. When both change in one run, neither query finds the key made from both old rows."""
+    inputs, key, sql, _ = SHAPES["one key column worked out from two inputs"]
+    spec, _ = model(specs, inputs, sql, key)
+    both = "SELECT pan.card_scheme || '-' || txn.currency_code AS k FROM txn JOIN pan ON pan.pan_id = txn.pan_id"
+    for i in spec.inputs:
+        i.touches = both
+    with pytest.raises(changed_rows.CannotRebuild, match="txn and pan each read the other"):
+        modelling.changed_rows_plan(specs, spec)
+    spec.inputs[0].touches = None  # a change there builds all rows
+    modelling.changed_rows_plan(specs, spec)
+
+
+def test_a_model_without_a_load_removes_rows_that_are_gone(specs):
+    data = {"domain": D, "model": "shape", "layer": "master", "inputs": [TXN], "key": ["transaction_id"],
+            "build": {"mode": "sql", "sql": "SELECT transaction_id, status FROM txn"}}
+    assert modelling.with_changed_rows(specs, D, data)[0]["load"]["delete_missing"] is True
+    kept = modelling.with_changed_rows(specs, D, {**data, "load": {"pattern": "merge", "delete_missing": False}})[0]
+    assert kept["load"]["delete_missing"] is False
 
 
 def test_an_input_is_filtered_only_where_the_key_is_always_equal(specs):
