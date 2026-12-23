@@ -1186,6 +1186,56 @@ export interface ModelInput {
   kind: "object" | "model";
   read?: "current" | "history" | "changes";
   filter?: string | null;
+  /** The rows of the model that a change here touches (D192): key column -> column here, or a SELECT. */
+  touches?: Record<string, string> | string | null;
+  on_change?: "build" | "ignore";
+}
+
+/** What PRISM works out from a model's SQL for `rebuild: changed` (D192). */
+export interface ChangedRowsOption {
+  alias: string;
+  ref: string;
+  kind: "object" | "model";
+  touches: Record<string, string> | string | null;
+  /** Why each run reads the whole input, or null when it is filtered. */
+  read_in_full: string | null;
+  change_list: boolean;
+}
+
+export interface ChangedRowsOptions {
+  possible: boolean;
+  reason: string | null;
+  full_every: string;
+  limit: number;
+  inputs: ChangedRowsOption[];
+}
+
+/** The last result of Check changed rows. `current` is false once the model or an input was edited. */
+export interface ChangedCheck {
+  passed: boolean;
+  current?: boolean;
+  at: string;
+  rounds: number;
+  error: string | null;
+  inputs: {
+    alias: string | null;
+    ref: string;
+    status: "passed" | "failed" | "left_out";
+    message: string;
+    reached?: number;
+    rows: { key: Record<string, unknown>; problem: string }[];
+  }[];
+}
+
+/** Which rows a run built, and why (D192). */
+export interface BuiltRows {
+  mode: "all" | "changed";
+  rows: number;
+  of: number;
+  reason?: string;
+  inputs?: { ref: string; alias: string; rows: number }[];
+  corrected?: number;
+  ignored?: string[];
 }
 
 // Multi-step models (D94, D115) ------------------------------------------------------------------
@@ -1265,6 +1315,8 @@ export interface ModelLoad {
   when_no_rows: "skip" | "succeed_empty" | "fail";
   delete_missing: boolean;
   publish: "wap" | "direct";
+  rebuild?: "all" | "changed";
+  full_every?: string | null;
 }
 
 export interface StepPreview {
@@ -1524,6 +1576,7 @@ export interface ModelRun {
   spec_status: string;
   counts?: { inserted: number; updated: number; unchanged: number; deleted: number };
   audit?: { status: "passed" | "failed"; checks: number; failed: string[] };
+  built?: BuiltRows;
   steps?: { name: string; type: StepType; rows: number | null }[];
   params?: Record<string, unknown>;
   inputs: { alias: string; ref: string; rows: number; source: string; missing_columns?: string[] }[];
@@ -1552,6 +1605,7 @@ export interface ModelDetail {
   has_published: boolean;
   /** Set while a request is changing the model: it publishes through that request only. */
   publish_blocked?: string | null;
+  changed_check?: ChangedCheck | null;
   target_columns: OutputColumn[];
   build_error: string | null;
 }
@@ -2215,15 +2269,19 @@ export const api = {
   model: (domain: string, model: string) => request<ModelDetail>(`/api/domains/${domain}/models/${model}`),
   saveModel: (domain: string, model: string, spec: ModelSpec) =>
     request<ModelDetail>(`/api/domains/${domain}/models/${model}`, { method: "PUT", body: JSON.stringify({ spec }) }),
+  changedRows: (domain: string, spec: ModelSpec) =>
+    request<ChangedRowsOptions>(`/api/domains/${domain}/models/changed-rows`, { method: "POST", body: JSON.stringify({ spec }) }),
+  checkChangedRows: (domain: string, model: string) =>
+    request<ChangedCheck>(`/api/domains/${domain}/models/${model}/check-changed`, { method: "POST" }),
   publishModel: (domain: string, model: string) =>
     request<ModelDetail>(`/api/domains/${domain}/models/${model}/publish`, { method: "POST" }),
   deleteModel: (domain: string, model: string) =>
     request<{ model: string; deleted: boolean; hidden_in_workspace: boolean }>(`/api/domains/${domain}/models/${model}`, { method: "DELETE" }),
   discardModelDraft: (domain: string, model: string) =>
     request<{ detail: ModelDetail | null }>(`/api/domains/${domain}/models/${model}/draft`, { method: "DELETE" }),
-  runModel: (domain: string, model: string, engine?: string, logId?: string, businessDate?: string) =>
+  runModel: (domain: string, model: string, engine?: string, logId?: string, businessDate?: string, allRows?: boolean) =>
     request<ModelRun>(
-      `/api/domains/${domain}/models/${model}/run${query({ engine, log_id: logId, business_date: businessDate || undefined })}`,
+      `/api/domains/${domain}/models/${model}/run${query({ engine, log_id: logId, business_date: businessDate || undefined, all_rows: allRows ? "true" : undefined })}`,
       { method: "POST" },
     ),
   modelData: (domain: string, model: string, engine?: string) =>

@@ -222,6 +222,35 @@ export const splitList = (text: string) => text.split(",").map((s) => s.trim()).
 
 export const DEFAULT_LOAD: ModelLoad = { pattern: "merge", change_detection: "record_hash", when_no_rows: "skip", delete_missing: false, publish: "wap" };
 
+// Only the changed rows (D192) ---------------------------------------------------------------------
+
+export type ChangeWhen = "touched" | "all" | "ignore";
+
+export const setInput = (spec: ModelSpec, index: number, input: ModelInput): ModelSpec =>
+  ({ ...spec, inputs: spec.inputs.map((i, n) => (n === index ? input : i)) });
+
+/** The model without `rebuild: changed` and what only that setting uses. */
+export const buildAllRows = (spec: ModelSpec): ModelSpec => ({
+  ...spec,
+  load: spec.load && { ...spec.load, rebuild: "all", full_every: null },
+  inputs: spec.inputs.map((i) => ({ ...i, touches: null, on_change: "build" })),
+});
+
+/** What a run does when this input changes. An empty text still counts as "touched": the person is writing it. */
+export const changeWhen = (i: ModelInput): ChangeWhen =>
+  i.on_change === "ignore" ? "ignore" : i.touches != null ? "touched" : "all";
+
+export const setWhen = (i: ModelInput, when: ChangeWhen, proposed: ModelInput["touches"]): ModelInput =>
+  ({ ...i, on_change: when === "ignore" ? "ignore" : "build", touches: when === "touched" ? (i.touches ?? proposed ?? "") : null });
+
+export const touchesSql = (alias: string, touches: Record<string, string>): string =>
+  `SELECT DISTINCT ${Object.entries(touches).map(([key, column]) => (key === column ? column : `${column} AS ${key}`)).join(", ")} FROM ${alias}`;
+
+export function sameTouches(a: ModelInput["touches"], b: ModelInput["touches"]): boolean {
+  const text = (t: ModelInput["touches"]) => (typeof t === "string" ? t.replace(/\s+/g, " ").trim() : JSON.stringify(Object.entries(t ?? {}).sort()));
+  return text(a) === text(b);
+}
+
 /** How a step keeps its rows (D156); the older checkpoint flag reads as a work table. */
 export function stepKeep(step: ModelStep): StepKeep {
   return step.keep && step.keep !== "none" ? step.keep : step.checkpoint ? "table" : "none";

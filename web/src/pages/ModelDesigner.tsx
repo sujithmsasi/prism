@@ -35,6 +35,7 @@ import { href } from "@/router";
 import { MODEL_STATUS } from "./ModelsPage";
 import { EngineBadge } from "./ObjectPage";
 import { addInput, emptySpec, leftColumns, ownSettings, parseKey, removeInput, toSql, warningTitle } from "./modelEdit";
+import { BuiltBadge, ChangedRows } from "./ChangedRows";
 import { LoadForm, ParamsEditor, StepsBuilder } from "./ModelSteps";
 
 const TAB_OF: Record<ModelSpec["build"]["mode"], string> = { mapping: "visual", sql: "sql", steps: "steps" };
@@ -737,7 +738,7 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
     onError: (e) => setMessage({ tone: "bad", text: plainError(e) }),
   });
   const run = useMutation({
-    mutationFn: () => api.runModel(domain, model, chosenEngine, startLog("model"), testValues.business_date),
+    mutationFn: (allRows: boolean) => api.runModel(domain, model, chosenEngine, startLog("model"), testValues.business_date, allRows),
     onSuccess: (r) => {
       setMessage({ tone: r.status === "failed" ? "bad" : "good", text: r.message });
       refresh();
@@ -995,6 +996,7 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
             <Summary label="Key" value={<Mono className="text-sm">{spec.key.join(", ") || "none"}</Mono>} />
           </div>
           <LoadForm spec={spec} setSpec={setSpec} />
+          <ChangedRows domain={domain} spec={spec} setSpec={setSpec} saved={!isNew && !dirty} check={detail.data?.changed_check} onChecked={refresh} />
           <div className="space-y-2">
             <div className="flex items-center justify-between">
               <div className="text-sm font-medium">Target columns ({targets.length})</div>
@@ -1015,9 +1017,14 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
               <Rocket /> {publish.isPending ? "Publishing…" : "Publish"}
             </Button>
             <EngineSelect engines={engineList} value={chosenEngine} onChange={setEngine} disabled={run.isPending} />
-            <Button onClick={() => run.mutate()} disabled={isNew || dirty || run.isPending}>
+            <Button onClick={() => run.mutate(false)} disabled={isNew || dirty || run.isPending}>
               <Play /> {run.isPending ? (spark ? "Running on Spark…" : "Running…") : spark ? "Run on Spark" : "Run locally"}
             </Button>
+            {spec.load?.rebuild === "changed" && (
+              <Button variant="outline" onClick={() => run.mutate(true)} disabled={isNew || dirty || run.isPending} title="Builds the whole table again, and says how many rows were wrong">
+                Build all rows now
+              </Button>
+            )}
             <span className="text-xs text-muted-foreground">
               {detail.data?.publish_blocked ? detail.data.publish_blocked : isNew ? "Save the draft first." : dirty ? "Save your changes before publishing or running." : status === "draft" ? "Publish makes this the version that runs." : "Run builds the table from the saved spec."}
             </span>
@@ -1040,6 +1047,7 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
                   <li key={r.run_id} className="flex flex-wrap items-start gap-3 px-3 py-2">
                     <Badge tone={r.status === "passed" ? "good" : r.status === "skipped" ? "muted" : "bad"}>{r.status}</Badge>
                     {r.audit && <Badge tone={r.audit.status === "passed" ? "info" : "bad"} title="Write, audit, publish">{r.audit.status === "passed" ? "audited" : "audit failed"}</Badge>}
+                    {r.built && <BuiltBadge built={r.built} />}
                     <RunMessage message={r.message} />
                     <EngineBadge engine={r.engine ?? "local"} />
                     <span className="text-xs text-muted-foreground">{formatTime(r.finished)} · {r.spec_status}</span>
