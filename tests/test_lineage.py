@@ -9,7 +9,8 @@ from fastapi.testclient import TestClient
 
 from prism.api.app import create_app
 from prism.cli import main
-from prism.core import catalog, lineage, local_overrides, modelling
+from prism.core import catalog, lineage, local_overrides, modelling, standard_columns
+from prism.core.spec import ObjectSpec
 
 D = "finance_accounting"
 TXN = f"{D}.onetimetransaction@datalake"
@@ -79,6 +80,19 @@ def test_a_child_table_shows_the_path_from_the_top_of_the_record(settings):
     table, source = f"{D}.customer_address@staging", f"{D}.customer@source"
     assert comes_from(g, table, "city") == {(source, "$.attributes.Address[].value.City"): "rename"}
     assert comes_from(g, table, "customer_uri") == {(source, "$.uri"): "rename"}
+
+
+def test_a_time_zone_column_of_a_child_table_has_the_same_path(settings):
+    data = catalog.load_object(settings, D, "customer").model_dump(mode="json")
+    child = next(t for t in data["child_tables"] if t["name"] == "address")
+    child["columns"] += [{"name": "zone", "source": "$.value.Zone", "type": "string"},
+                         {"name": "moved_at", "source": "$.value.Moved", "type": "timestamp", "time_zone_from": "zone"}]
+    tables, edges = lineage._object_part(
+        ObjectSpec.model_validate(data).model_dump_json(),
+        tuple((c.id, standard_columns.name(settings, c)) for c in standard_columns.COLUMNS))
+    have = {c["name"] for c in next(t for t in tables if t["layer"] == "source")["columns"]}
+    used = {e.source[1] for e in edges if e.target[1] == "moved_at" and e.source[0].endswith("@source")}
+    assert used == {"$.attributes.Address[].value.Moved", "$.attributes.Address[].value.Zone"} and used <= have
 
 
 def test_the_columns_prism_adds_say_what_they_are_made_from(settings):
@@ -184,6 +198,15 @@ def test_removing_a_column_names_the_models_that_use_it(settings):
 def test_a_column_that_only_decides_rows_is_named_too(settings):
     (got,) = edit(settings, "onetimetransaction", _set("updated_at", staging_only=True))
     assert [(m["model"], m["columns"], m["rows"]) for m in got["models"]] == [("merchant_activity", [], ["order"])]
+
+
+def test_a_window_with_a_name_does_not_hide_a_model(settings):
+    save(settings, "newest_per_merchant", **reads("onetimetransaction", """
+        SELECT transaction_id, merchant_account FROM (
+            SELECT *, ROW_NUMBER() OVER w AS rn FROM src
+            WINDOW w AS (PARTITION BY merchant_account ORDER BY created_at DESC)) WHERE rn = 1""", "transaction_id"))
+    (got,) = edit(settings, "onetimetransaction", _drop("created_at"))
+    assert [(m["model"], m["rows"]) for m in got["models"]] == [("newest_per_merchant", ["order"])]
 
 
 def test_a_new_name_and_a_new_type_say_what_changed(settings):
