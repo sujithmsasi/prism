@@ -5,7 +5,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { GlossaryColumn, GlossaryOverview, GlossaryRule, GlossaryRules, GlossaryTable, GlossaryTerm } from "@/api";
 import { href, parseRoute } from "@/router";
-import { changesOf, GlossaryPage, origin } from "./GlossaryPage";
+import { changesOf, GlossaryPage, origin, textsOf } from "./GlossaryPage";
 
 afterEach(() => {
   cleanup();
@@ -102,6 +102,26 @@ describe("glossary page", () => {
     await waitFor(() => expect(calls.find((c) => c.path === "/column")?.body).toEqual({ table: MASTER, column: "shop", changes: { level: "Tier 2" } }));
   });
 
+  it("does not take away a draft that came in while the form was open", async () => {
+    const late = column("total", { description: rule("All payments.", "agent"), cde: rule<boolean>(true, "agent") }, { kind: "worked_out" });
+    const calls = show({ table: MASTER }, { "/draft": { ...VIEW, columns: [SHOP, late, DONE], drafted: { columns: ["total"], drafter: "ai", notice: null } } });
+    fireEvent.click(await screen.findByRole("button", { name: "Edit done" }));
+    fireEvent.click(screen.getByRole("button", { name: "Edit total" }));
+    fireEvent.change(within(screen.getByRole("form", { name: "Rules of total" })).getByLabelText("Calculation"), { target: { value: "The sum." } });
+    fireEvent.click(screen.getByRole("button", { name: /Draft with the agent/ }));
+    await screen.findByText(/Drafts are ready/);
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(calls.find((c) => c.path === "/column")?.body).toEqual({ table: MASTER, column: "total", changes: { calculation: "The sum." } }));
+  });
+
+  it("lets a person say that an old value is still right", async () => {
+    const old = column("total", { description: rule("All payments.", "person", { stale: true }) }, { kind: "worked_out" });
+    const calls = show({ table: MASTER }, { "/table": { ...VIEW, columns: [old, DONE] } });
+    fireEvent.click(await screen.findByRole("button", { name: "Edit total" }));
+    fireEvent.click(screen.getByRole("button", { name: "Still right" }));
+    await waitFor(() => expect(calls.find((c) => c.path === "/accept")?.body).toEqual({ table: MASTER, columns: ["total"], still_right: true }));
+  });
+
   it("says what the agent drafted, or why it could not", async () => {
     show({ table: MASTER }, { "/draft": { ...VIEW, drafted: { columns: [], drafter: "rules", notice: "The AI is not available: No API key. Nothing was drafted." } } });
     fireEvent.click(await screen.findByRole("button", { name: /Draft with the agent/ }));
@@ -125,6 +145,12 @@ describe("glossary page", () => {
     await waitFor(() => expect(calls.find((c) => c.path === "/term")?.body).toEqual({ term: TERM.id, values: { status: "draft" } }));
   });
 
+  it("brings a retired term back", async () => {
+    const calls = show({ terms: true, term: TERM.id }, { "/": { ...OVERVIEW, terms: [{ ...TERM, status: "retired" }] }, "/term": TERM });
+    fireEvent.click(await screen.findByRole("button", { name: "Bring it back" }));
+    await waitFor(() => expect(calls.find((c) => c.path === "/term")?.body).toMatchObject({ term: TERM.id, values: { status: "draft" } }));
+  });
+
   it("knows its own addresses", () => {
     expect(parseRoute(href.glossary("fin", MASTER))).toEqual({ page: "glossary", domain: "fin", table: MASTER, terms: false, term: null });
     expect(parseRoute(href.terms("fin", "fin/x"))).toEqual({ page: "glossary", domain: "fin", table: null, terms: true, term: "fin/x" });
@@ -140,6 +166,6 @@ describe("rules of a column", () => {
 
   it("turns a blank into going back to the suggested value", () => {
     const form = { description: "", classification: "internal", cde: "yes", level: "", term: "", calculation: "Copied." };
-    expect(changesOf(DONE, form)).toEqual({ description: null, cde: true });
+    expect(changesOf(textsOf(DONE), form)).toEqual({ description: null, cde: true });
   });
 });

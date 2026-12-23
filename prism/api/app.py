@@ -127,6 +127,7 @@ class GlossaryTermSave(BaseModel):
 class GlossaryTableAsk(BaseModel):
     table: str
     columns: list[str] | None = None  # blank: every column of the table
+    still_right: bool = False  # keep the values of a column that is made in a new way
 
 
 class GlossaryNameCheck(BaseModel):
@@ -854,7 +855,7 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
 
     @app.post("/api/domains/{domain}/glossary/accept")
     def glossary_accept(domain: str, req: GlossaryTableAsk) -> dict[str, Any]:
-        return _glossary(glossary.accept, domain, req.table, req.columns, _signed_in())
+        return _glossary(glossary.accept, domain, req.table, req.columns, _signed_in(), still_right=req.still_right)
 
     @app.post("/api/domains/{domain}/glossary/check-name")
     def glossary_check_name(domain: str, req: GlossaryNameCheck) -> dict[str, Any]:

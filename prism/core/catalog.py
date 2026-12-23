@@ -1450,9 +1450,11 @@ def delete_object(settings: Settings, domain: str, obj: str) -> dict[str, Any]:
     from prism.core.run_control import RunControl, object_key
 
     dropped: dict[str, list[str]] = {"local": [], "spark": []}
+    tables = [obj]
     with _run_lock:
         if exists:
             spec = load_object(settings, domain, obj)
+            tables += [c.object for c in spec.child_specs()]
             names = [spec.table_name, *(c.table_name for c in spec.child_specs())]
             with engine_session(settings, "local") as engine:
                 for name in names:
@@ -1492,6 +1494,9 @@ def delete_object(settings: Settings, domain: str, obj: str) -> dict[str, Any]:
         from prism.core import job_start
 
         job_start.forget(settings, domain, obj)
+        from prism.core import glossary
+
+        glossary.forget(settings, domain, tables)  # a new object with this name starts clean (D195)
         seeded = obj in baseline_paths(settings, domain)
         if seeded:  # the repo file stays; this workspace stops loading it (D76)
             from prism.core import local_overrides

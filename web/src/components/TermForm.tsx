@@ -93,6 +93,7 @@ export function TermForm({ domain, term, labels, start = "", onSaved, onCancel }
         {!locked && <Button type="submit" disabled={save.isPending || !form.name.trim()}>{save.isPending ? "Saving…" : "Save term"}</Button>}
         {!locked && term?.status === "checked" && <Button type="button" variant="outline" disabled={save.isPending} onClick={() => save.mutate("in_catalogue")}>It is in Collibra now</Button>}
         {locked && <Button type="button" variant="outline" disabled={save.isPending} onClick={() => save.mutate("draft")}>Set back to draft</Button>}
+        {term?.status === "retired" && <Button type="button" variant="outline" disabled={save.isPending} onClick={() => save.mutate("draft")}>Bring it back</Button>}
         {term && term.status !== "retired" && term.status !== "draft" && <Button type="button" variant="outline" disabled={save.isPending} onClick={() => save.mutate("retired")}>Retire</Button>}
         <Button type="button" variant="ghost" onClick={onCancel}>Close</Button>
       </div>

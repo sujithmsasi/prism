@@ -103,13 +103,17 @@ def _read(reply: str, ask: dict[str, list[str]], terms: dict[str, Any]) -> tuple
     good, wrong = [], []
     for item in items:
         name = item.get("column") if isinstance(item, dict) else None
-        if name not in ask:
+        if not isinstance(name, str) or name not in ask:
             wrong.append(f"{name!r} is not a column you were asked about")
             continue
-        draft = {k: item[k] for k in ("column", "reason") if item.get(k)}
-        for k in ("description", "calculation"):
-            if k in ask[name] and isinstance(item.get(k), str) and item[k].strip():
-                draft[k] = item[k]
+        draft = {"column": name}
+        for k in ("description", "calculation", "reason"):
+            if (k == "reason" or k in ask[name]) and item.get(k):
+                problem = _text_problem(k, item[k])
+                if problem:
+                    wrong.append(f"{name}: {problem}")
+                else:
+                    draft[k] = item[k]
         if "cde" in ask[name] and item.get("cde") is True:
             draft["cde"] = True
         term = item.get("term")
@@ -123,7 +127,19 @@ def _read(reply: str, ask: dict[str, list[str]], terms: dict[str, Any]) -> tuple
     return good, wrong
 
 
+def _text_problem(what: str, value: Any) -> str | None:
+    if not isinstance(value, str):
+        return f"the {what} must be text"
+    return f"the {what} is too long. Use at most {glossary.MAX_TEXT} letters" if len(value) > glossary.MAX_TEXT else None
+
+
 def _term_problem(term: dict[str, Any], terms: dict[str, Any]) -> str | None:
+    for k in ("use", "name", "definition", "example"):
+        if term.get(k) and (problem := _text_problem(k, term[k])):
+            return problem
+    synonyms = term.get("synonyms") or []
+    if not isinstance(synonyms, list) or any(_text_problem("synonym", s) for s in synonyms):
+        return "the synonyms must be a list of short texts"
     if term.get("use"):
         return None if term["use"] in terms else f"there is no term {term['use']!r}. Give a name and a definition"
     name, definition = str(term.get("name") or ""), str(term.get("definition") or "").strip()
@@ -142,14 +158,14 @@ def by_rules(g: Glossary, table: str, ask: dict[str, list[str]]) -> list[dict[st
             if "term" in what and not term_names.problems(term_names.from_column(name))]
 
 
-def draft(settings: Settings, domain: str, table: str) -> dict[str, Any]:
+def draft(settings: Settings, domain: str, table: str, llm: llm_mod.LLMSettings | None = None) -> dict[str, Any]:
     """Draft what the table still misses, and keep it as drafts. Returns the table as the page shows it, with `drafted`:
     the columns that got a draft, who wrote them (ai or rules) and a notice when something went wrong."""
     g = Glossary(settings, domain)
     ask = wanted(g, table)
     if not ask:
         return _result(settings, domain, table, [], None, "Every column has what it needs. There is nothing to draft.")
-    llm = llm_mod.load_llm_settings(settings)
+    llm = llm or llm_mod.load_llm_settings(settings)
     status = llm_mod.status(llm)
     if not status["available"]:
         return _rules_result(settings, domain, table, g, ask, f"The AI is not available: {status['reason']}")

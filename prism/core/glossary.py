@@ -42,6 +42,7 @@ LEVELS = ("Tier 1", "Tier 2", "Tier 3")
 RULES = ("description", "classification", "cde", "level", "term", "calculation")
 SAME = ("copy", "rename", "cast")  # the value is not changed
 LAYERS = ("datalake", "base_copy", "base", "master", "mart")
+OBJECT_LAYERS = ("datalake", "base_copy")  # the other layers hold models
 SHEET_LAYERS = ("master", "mart")
 STATUSES = ("draft", "checked", "in_catalogue", "retired")  # an approval state can be added here later
 OWNERS = ("data_owner", "technical_stewards", "business_stewards", "data_science_lead")
@@ -70,7 +71,7 @@ def _path(settings: Settings, domain: str) -> Path:
 def _load(settings: Settings, domain: str) -> dict[str, Any]:
     path = _path(settings, domain)
     data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
-    return {"version": 1, "columns": {}, "tables": {}, "terms": {}, **data}
+    return {"version": 1, "columns": {}, "tables": {}, "terms": {}, "was": {}, **data}
 
 
 def _save(settings: Settings, domain: str, data: dict[str, Any]) -> None:
@@ -86,21 +87,45 @@ def _entry(value: Any, by: str, who: str | None, made_from: str | None = None, r
             "made_from": made_from, "reason": reason}
 
 
+def _split(key: str) -> tuple[str, str]:
+    """The table name and the layer of a key: domain.name@layer, or domain.name@layer.column."""
+    table, _, rest = key.partition("@")
+    return table.split(".", 1)[1], rest.split(".")[0]
+
+
 def rename_object(settings: Settings, domain: str, old: str, new: str, children: list[str]) -> None:
-    """The rules follow an object, and its child tables, to a new name."""
+    """The rules follow an object, and its child tables, to a new name. They win over rules left under that name."""
     if not _path(settings, domain).exists():
         return
     names = {old: new, **{f"{old}_{c}": f"{new}_{c}" for c in children}}
-
-    def moved(key: str) -> str:
-        table, at, rest = key.partition("@")
-        name = table.removeprefix(f"{domain}.")
-        return f"{domain}.{names.get(name, name)}{at}{rest}"
-
     with _lock:
         data = _load(settings, domain)
         for part in ("columns", "tables"):
-            data[part] = {moved(k): v for k, v in data[part].items()}
+            kept, moved = {}, {}
+            for key, value in data[part].items():
+                name, layer = _split(key)
+                if layer in OBJECT_LAYERS and name in names:
+                    moved[key.replace(f"{domain}.{name}@", f"{domain}.{names[name]}@", 1)] = value
+                else:
+                    kept[key] = value
+            data[part] = {**kept, **moved}
+        for was, now in names.items():  # so `made_from` stays the same for the models that read it
+            data["was"][now] = data["was"].pop(was, was)
+        _save(settings, domain, data)
+
+
+def forget(settings: Settings, domain: str, names: list[str], *, model: bool = False) -> None:
+    """Take away the rules of a deleted object or model, so a new one with its name starts clean. Terms stay."""
+    if not _path(settings, domain).exists():
+        return
+    with _lock:
+        data = _load(settings, domain)
+        for part in ("columns", "tables"):
+            data[part] = {k: v for k, v in data[part].items()
+                          if _split(k)[0] not in names or (_split(k)[1] in OBJECT_LAYERS) == model}
+        if not model:
+            for name in names:
+                data["was"].pop(name, None)
         _save(settings, domain, data)
 
 
@@ -162,8 +187,28 @@ class Glossary:
 
     def made_from(self, node: Node) -> str:
         """A short print of how a column is made. It changes when its inputs or its SQL change."""
-        made = [sorted((*e.source, e.kind) for e in self._inputs(node)), self.columns[node]["made_by"]]
+        made = [sorted((self._first_name(e.source[0]), e.source[1], e.kind) for e in self._inputs(node)),
+                self.columns[node]["made_by"]]
         return hashlib.sha256(json.dumps(made).encode()).hexdigest()[:12]
+
+    def _first_name(self, table: str) -> str:
+        """The table as it was called before it was renamed: a new name alone does not change a value."""
+        name, layer = _split(table)
+        return table.replace(f".{name}@", f".{self.data['was'].get(name, name)}@") if layer in OBJECT_LAYERS else table
+
+    def _spec_text(self, node: Node) -> str | None:
+        """The description in the spec. In a model, only what its mapping says: PRISM copies the others from an input
+        column with the same name when the model is saved, so they are nobody's words about this column."""
+        text = self.columns[node]["description"]
+        spec = self.specs.get(node[0])
+        if not text or not isinstance(spec, ModelSpec):
+            return text
+        if spec.build.mapping and any(c.name == node[1] and c.description for c in spec.build.mapping.columns):
+            return text
+        read = {s[0] for s in [*(e.source for c in self.graph.tables[node[0]]["columns"]
+                                 for e in self.graph.into.get((node[0], c["name"]), [])),
+                               *(x.source for x in self.graph.decided_by.get(node[0], []))]}
+        return None if any((t, node[1]) in self.columns for t in read) else text
 
     def kind(self, node: Node) -> str:
         """same, worked_out or unknown; own for a column that starts here."""
@@ -174,7 +219,9 @@ class Glossary:
         inputs = self._inputs(node)
         if not inputs:
             return "worked_out" if self.graph.tables[node[0]]["kind"] == "model" else "own"
-        return "same" if len(inputs) == 1 and inputs[0].kind in SAME else "worked_out"
+        # SQL beside a copy, or beside one CAST, is another value that comes in, such as a fixed one through a UNION
+        parts = len(self.columns[node]["made_by"]) - (inputs[0].kind == "cast")
+        return "same" if len(inputs) == 1 and inputs[0].kind in SAME and parts <= 0 else "worked_out"
 
     def rules(self, node: Node) -> dict[str, Any]:
         """Every rule of one column. The lineage has no loops, and each column is worked out once."""
@@ -209,7 +256,7 @@ class Glossary:
         def first(*found: dict[str, Any] | None) -> dict[str, Any]:
             return next((r for r in found if r), EMPTY)
 
-        known = col["description"] or (self.standard.get(node[1]) if kind == "worked_out" else None)
+        known = self._spec_text(node) or (self.standard.get(node[1]) if kind == "worked_out" else None)
         spec_text = _rule(known, "spec", checked=True) if known else None
         out = {"description": first(stored("description", "person"), spec_text, inherited("description"),
                                     stored("description", "agent")),
@@ -238,6 +285,8 @@ class Glossary:
                 best = {**r, "by": "inherited", "who": None, "stale": False,
                         "source": r["source"] or {"table": e.source[0], "column": e.source[1]},
                         "reason": None if kind == "same" else "The highest classification of the columns it is made from."}
+        if kind == "same" and best and best["checked"]:
+            return best  # somebody looked at this value, so the name does not count
         named = self.scheme.label_from_name(node[1])
         if named and (best is None or self.scheme.rank(named) > self.scheme.rank(best["value"])):
             return _rule(named, "prism", reason="The column name looks sensitive.")
@@ -336,6 +385,8 @@ class Glossary:
         if term is None:
             if cde and in_sheet:
                 add("term", "A CDE needs a business term.")
+        elif term["status"] == "retired":
+            add("term", f"The term {term['name']} is retired. Choose another one.")
         elif term["status"] == "draft":
             add("term", f"Check the drafted term {term['name']}.")
         calc = rules["calculation"]
@@ -407,7 +458,7 @@ def _table_view(g: Glossary, table: str) -> dict[str, Any]:
     return {"table": {k: v for k, v in t.items() if k != "columns"}, "columns": columns, "details": details(g, table),
             "in_sheet": t["layer"] in SHEET_LAYERS, "labels": list(g.scheme.labels), "sensitive_labels": sensitive_labels(g), "levels": list(LEVELS),
             "terms": [{"id": i, "name": x["name"], "status": x["status"]} for i, x in sorted(g.data["terms"].items())
-                      if x["status"] != "retired"]}
+                      if x["status"] != "retired" or any(c["rules"]["term"]["value"] == i for c in columns)]}
 
 
 def details(g: Glossary, table: str) -> dict[str, Any]:
@@ -499,9 +550,11 @@ def save_table(settings: Settings, domain: str, table: str, values: dict[str, An
     return table_view(settings, domain, table)
 
 
-def accept(settings: Settings, domain: str, table: str, columns: list[str] | None = None, who: str | None = None
-           ) -> dict[str, Any]:
-    """The person agrees with what the agent or PRISM suggests for these columns (all of the table when none is named)."""
+def accept(settings: Settings, domain: str, table: str, columns: list[str] | None = None, who: str | None = None, *,
+           still_right: bool = False) -> dict[str, Any]:
+    """The person agrees with what the agent or PRISM suggests for these columns (all of the table when none is named).
+
+    With `still_right` the person has looked again at the values of a column that is made in a new way, and keeps them."""
     with _lock:
         g = Glossary(settings, domain)
         g.table(table)
@@ -512,9 +565,10 @@ def accept(settings: Settings, domain: str, table: str, columns: list[str] | Non
             entries = g.data["columns"].setdefault(f"{table}.{name}", {})
             for rule, r in rules.items():
                 suggested = r["by"] == "agent" or (r["by"] == "prism" and rule in ("cde", "level") and r["value"])
-                if suggested and not r["stale"]:
+                if r["stale"] if still_right else suggested and not r["stale"]:
                     entries[rule] = _entry(r["value"], "person", who, g.made_from(node), r["reason"])
-            term = g.data["terms"].get(rules["term"]["value"] or "")
+            accepted = entries.get("term") if rules["term"]["by"] == "agent" else None
+            term = g.data["terms"].get(rules["term"]["value"]) if accepted and accepted["by"] == "person" else None
             if term and term["status"] == "draft" and term.get("definition"):
                 term.update(status="checked", who=who)
         _drop_empty(g.data)
@@ -569,7 +623,9 @@ def _put_term(data: dict[str, Any], domain: str, values: dict[str, Any], term: s
         raise GlossaryError(f"The term {used} has this name already. Use that term again")
     tid = term or term_id(domain, name)
     if term is None and tid in data["terms"]:
-        raise GlossaryError(f"The id {tid} belongs to another term. Choose another name")
+        other = data["terms"][tid]
+        raise GlossaryError(f"The term {other['name']} is retired. Bring it back, or choose another name"
+                            if other["status"] == "retired" else f"The id {tid} belongs to another term. Choose another name")
     base = old or {**dict.fromkeys(TERM_FIELDS), "synonyms": [], "links": [], "status": "draft"}
     data["terms"][tid] = {**base, **values, "name": name, "by": by, "who": who, "reason": reason,
                           "at": datetime.now(UTC).isoformat(timespec="seconds")}
@@ -592,8 +648,7 @@ def save_term(settings: Settings, domain: str, values: dict[str, Any], term: str
         data = _load(settings, domain)
         old = data["terms"].get(term or "")
         given = _term_values(labels, values)
-        if old and old["status"] == "in_catalogue" and (status in (None, "in_catalogue")) \
-                and any(given[k] != old.get(k) for k in given):
+        if old and old["status"] == "in_catalogue" and any(given[k] != old.get(k) for k in given):
             raise GlossaryError(f"{old['name']} is in the data catalogue, so it is changed there first. Set it back to "
                                 "draft here to prepare a change")
         tid = _put_term(data, domain, given, term, "person", who)
@@ -601,6 +656,8 @@ def save_term(settings: Settings, domain: str, values: dict[str, Any], term: str
         saved["status"] = status or (old["status"] if old and old["status"] != "draft" else "checked" if saved["definition"] else "draft")
         if saved["status"] in ("checked", "in_catalogue") and not saved["definition"]:
             raise GlossaryError("Write a definition first")
+        if saved["status"] == "in_catalogue":
+            saved["was_in_catalogue"] = True
         _save(settings, domain, data)
     return {"id": tid, **data["terms"][tid]}
 
@@ -615,6 +672,8 @@ def delete_term(settings: Settings, domain: str, term: str) -> dict[str, Any]:
             raise catalog.NotFound(f"The glossary has no term {term}")
         if old["status"] != "draft":
             raise GlossaryError(f"{old['name']} is not a draft. Set its state to retired")
+        if old.get("was_in_catalogue"):
+            raise GlossaryError(f"{old['name']} was in the data catalogue, so its id must stay known. Set its state to retired")
         del data["terms"][term]
         for entries in data["columns"].values():
             if entries.get("term", {}).get("value") == term:

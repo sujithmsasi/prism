@@ -15,15 +15,18 @@
   4. the agent's draft
   5. what PRISM can work out: a label from the name, a CDE sign, the calculation from the lineage
 - Inheritance follows the lineage (D193) on every request, so a new model has the rules at once.
-  - Same value (copy, new name or new type): it gets all the rules of the column it comes from.
+  - Same value (copy, new name or new type): it gets all the rules of the column it comes from. A UNION with another value
+    is not a copy. A label that a person or the spec gave is stronger than a guess from the name.
+  - The glossary starts at the datalake. Nothing comes from the source system tables.
+  - A description that PRISM copied from an input into the model spec does not count as the model's own.
   - Worked out: it gets the highest classification of its inputs. It needs its own description, term and calculation.
-  - A value that a person wrote stays. When the column is made in a new way later, PRISM asks for a new look.
+  - A value that a person wrote stays. When the column is made in a new way later, PRISM asks for a new look. The person corrects it, or says that it is still right.
 - The classification of a datalake column is changed on its spec, because it also decides what the AI sees (D154).
 - CDE suggestion. Sensitive data is a CDE by the guide. Two other signs together also give a suggestion: it is a key, many
   tables use it, it is money that feeds a total, or a business test checks it. The level is `Tier 1` for restricted data, and
   is left open for the rest.
 - Terms. The id `<domain>/<name in snake_case>` never changes. States: draft, checked, in the catalogue, retired. A term that
-  is in the catalogue is read-only in PRISM. An approval state can be added later without a change to the file.
+  is in the catalogue is read-only in PRISM, and is never deleted. A retired term stays out of the sheet. An approval state can be added later without a change to the file.
 - Agent. It gets names, types, descriptions, SQL and the names of existing terms. It gets no table values. Core checks each
   name against the naming rules and sends the problems back, at most three tries. With no AI connection PRISM drafts the term
   names by itself.

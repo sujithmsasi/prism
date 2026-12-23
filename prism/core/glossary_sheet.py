@@ -67,6 +67,7 @@ def rows(g: Glossary, tables: list[str] | None = None) -> tuple[list[dict[str, A
             node = (t["id"], c["name"])
             r = g.rules(node)
             term = g.data["terms"].get(r["term"]["value"] or "")
+            term = None if term and term["status"] == "retired" else term
             cde = bool(r["cde"]["value"])
             missing = TO_CONFIRM if cde else None
             needed = g.calculation_needed(node, cde) and not c["system"]

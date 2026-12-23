@@ -516,7 +516,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("eval", help="score the AI features on the golden set (stand-in AI unless --live)")
     s.add_argument("--live", action="store_true", help="use the AI provider in Settings > LLM connection (costs money)")
-    s.add_argument("--feature", help="only one feature: object_draft, model_build, fix_with_agent or assistant")
+    s.add_argument("--feature", help="only one feature: object_draft, model_build, fix_with_agent, assistant or glossary")
     s.add_argument("--case", action="append", help="only this case id (repeat for more)")
     s.add_argument("--repeat", type=int, default=1, help="run each case this many times and average (live runs vary)")
     s.add_argument("--against", help="compare with this recorded run id (default: the last run of the same model)")

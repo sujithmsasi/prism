@@ -61,22 +61,26 @@ function useGlossarySave(domain: string, table: string) {
 
 // The rules of one column ----------------------------------------------------------------------------------------
 
-/** Only what the person changed is sent, so an inherited value that was not touched stays inherited. */
-export function changesOf(column: GlossaryColumn, form: Record<GlossaryRuleName, string>): GlossaryChanges {
+type RuleTexts = Record<GlossaryRuleName, string>;
+
+/** Only what the person changed since the form was opened is sent. So an inherited value stays inherited, and a draft that came in later is not taken away. */
+export function changesOf(start: RuleTexts, form: RuleTexts): GlossaryChanges {
   const out: GlossaryChanges = {};
   for (const rule of Object.keys(form) as GlossaryRuleName[]) {
-    const old = textOf(column, rule);
-    if (form[rule] === old) continue;
+    if (form[rule] === start[rule]) continue;
     out[rule] = form[rule].trim() === "" ? null : rule === "cde" ? form[rule] === "yes" : form[rule].trim();
   }
   return out;
 }
 
-const textOf = (c: GlossaryColumn, rule: GlossaryRuleName): string =>
-  rule === "cde" ? (c.rules.cde.value ? "yes" : "no") : c.rules[rule].value ?? "";
+export const textsOf = (c: GlossaryColumn): RuleTexts => ({
+  description: c.rules.description.value ?? "", classification: c.rules.classification.value ?? "", cde: c.rules.cde.value ? "yes" : "no",
+  level: c.rules.level.value ?? "", term: c.rules.term.value ?? "", calculation: c.rules.calculation.value ?? "",
+});
 
 function ColumnEditor({ domain, data, column, onClose }: { domain: string; data: GlossaryTable; column: GlossaryColumn; onClose: () => void }) {
-  const [form, setForm] = useState(() => Object.fromEntries((Object.keys(RULE_LABEL) as GlossaryRuleName[]).map((r) => [r, textOf(column, r)])) as Record<GlossaryRuleName, string>);
+  const [start] = useState(() => textsOf(column));
+  const [form, setForm] = useState(start);
   const done = useGlossarySave(domain, data.table.id);
   const save = useMutation({
     mutationFn: (changes: GlossaryChanges) => api.saveGlossaryColumn(domain, data.table.id, column.name, changes),
@@ -85,7 +89,12 @@ function ColumnEditor({ domain, data, column, onClose }: { domain: string; data:
   const set = (r: GlossaryRuleName) => (e: { target: { value: string } }) => setForm({ ...form, [r]: e.target.value });
   const model = data.table.kind === "model";
   const mine = (Object.keys(RULE_LABEL) as GlossaryRuleName[]).filter((r) => column.rules[r].by === "person");
-  const changes = changesOf(column, form);
+  const changes = changesOf(start, form);
+  const stale = Object.values(column.rules).some((r) => r.stale);
+  const right = useMutation({
+    mutationFn: () => api.acceptGlossary(domain, data.table.id, [column.name], true),
+    onSuccess: (saved) => { done(saved); onClose(); },
+  });
   const note = (r: GlossaryRuleName) => [origin(column.rules[r]), column.rules[r].reason].filter(Boolean).join(". ") || undefined;
   return (
     <form className="space-y-3 bg-muted/40 p-4" aria-label={`Rules of ${column.name}`} onSubmit={(e) => { e.preventDefault(); save.mutate(changes); }}>
@@ -109,13 +118,18 @@ function ColumnEditor({ domain, data, column, onClose }: { domain: string; data:
         <Field label={RULE_LABEL.term} note={<>{note("term")} <a href={href.terms(domain)}>See or add terms</a></>}>
           <NativeSelect value={form.term} onChange={set("term")}>
             <option value="">None</option>
-            {data.terms.map((t) => <option key={t.id} value={t.id}>{t.name}{t.status === "draft" ? " (draft)" : ""}</option>)}
+            {data.terms.filter((t) => t.status !== "retired" || t.id === start.term).map((t) => <option key={t.id} value={t.id}>{t.name}{t.status === "draft" ? " (draft)" : t.status === "retired" ? " (retired)" : ""}</option>)}
           </NativeSelect>
         </Field>
         {model && <Field label={RULE_LABEL.calculation} wide note={column.calculation_needed ? "Needed for this column. Write it in plain words." : note("calculation")}><Textarea value={form.calculation} onChange={set("calculation")} /></Field>}
       </div>
-      <ErrorState error={save.error} />
+      <ErrorState error={save.error ?? right.error} />
       <div className="flex flex-wrap items-center gap-2">
+        {stale && (
+          <Button type="button" size="sm" variant="outline" disabled={right.isPending || Object.keys(changes).length > 0} title="You looked at the marked values, and they are still right" onClick={() => right.mutate()}>
+            <Check /> Still right
+          </Button>
+        )}
         <Button type="submit" size="sm" disabled={save.isPending || Object.keys(changes).length === 0}>{save.isPending ? "Saving…" : "Save"}</Button>
         {mine.length > 0 && (
           <Button type="button" size="sm" variant="outline" disabled={save.isPending} title="Takes away what people wrote for this column" onClick={() => save.mutate(Object.fromEntries(mine.map((r) => [r, null])))}>
@@ -178,11 +192,12 @@ function ColumnRow({ domain, data, column: c, open, onOpen, onAccept, busy }: { 
 // One table ------------------------------------------------------------------------------------------------------
 
 function Details({ domain, data }: { domain: string; data: GlossaryTable }) {
-  const [form, setForm] = useState<GlossaryDetails>(data.details);
+  const [start, setStart] = useState<GlossaryDetails>(data.details);
+  const [form, setForm] = useState(start);
   const done = useGlossarySave(domain, data.table.id);
-  const save = useMutation({ mutationFn: () => api.saveGlossaryTable(domain, data.table.id, changed), onSuccess: (saved) => { done(saved); setForm(saved.details); } });
+  const save = useMutation({ mutationFn: () => api.saveGlossaryTable(domain, data.table.id, changed), onSuccess: (saved) => { done(saved); setStart(saved.details); setForm(saved.details); } });
   const keys = Object.keys(DETAIL_LABEL) as (keyof GlossaryDetails)[];
-  const changed = Object.fromEntries(keys.filter((k) => (form[k] ?? "") !== (data.details[k] ?? "")).map((k) => [k, form[k]]));
+  const changed = Object.fromEntries(keys.filter((k) => (form[k] ?? "") !== (start[k] ?? "")).map((k) => [k, form[k]]));
   return (
     <Card className="p-4">
       <form onSubmit={(e) => { e.preventDefault(); save.mutate(); }} className="space-y-3">
@@ -318,7 +333,7 @@ function Terms({ domain, data, start }: { domain: string; data: GlossaryOverview
         <TableCell className="max-w-72">{t.used_by.length === 0 ? <span className="text-xs text-muted-foreground">No column yet</span> : t.used_by.map((u) => <a key={`${u.table}.${u.column}`} href={href.glossary(domain, u.table)} className="block truncate font-mono text-xs">{u.name}.{u.column}</a>)}</TableCell>
         <TableCell className="text-right whitespace-nowrap">
           <Button size="sm" variant="ghost" onClick={() => setOpen(open === t.id ? null : t.id)} aria-label={`Edit ${t.name}`}><Pencil /></Button>
-          {t.status === "draft" && <Button size="sm" variant="ghost" disabled={remove.isPending} onClick={() => remove.mutate(t.id)} aria-label={`Delete ${t.name}`} title="Delete this draft"><Trash2 /></Button>}
+          {t.status === "draft" && !t.was_in_catalogue && <Button size="sm" variant="ghost" disabled={remove.isPending} onClick={() => remove.mutate(t.id)} aria-label={`Delete ${t.name}`} title="Delete this draft"><Trash2 /></Button>}
         </TableCell>
       </TableRow>
       {open === t.id && <TableRow className="hover:bg-transparent"><TableCell colSpan={5} className="bg-muted/40 p-0"><TermForm domain={domain} term={t} labels={data.labels} onSaved={saved} onCancel={() => setOpen(null)} /></TableCell></TableRow>}

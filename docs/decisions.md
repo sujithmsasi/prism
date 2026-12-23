@@ -1357,12 +1357,13 @@ Revisit if: the organisation's own levels replace the default scheme, or draftin
 - The sensitivity label of a datalake column stays in its spec (D154), because it decides what the AI sees. The glossary shows it and does not change it.
 - The data catalogue holds the approved terms. PRISM has no approval step. A term marked as in the catalogue is locked here. The states are one list, so an approval state and a role can be added.
 - The agent gets names, types, descriptions and SQL, and no table values. It cannot write an owner, a classification or a level, because core does not read those fields from its answer.
+- PRISM copies the description of an input column into a model when it is saved. The glossary does not take that copy as the model's own words, else a corrected description would not reach the model.
 - The Excel file is written with the standard library. It needs text, numbers, a heading row and widths, which is about 100 lines.
 Why: the facts for the catalogue sheet are already in the specs and the lineage. Rules set once at the datalake save the same typing for every model.
 Revisit if: terms are approved in PRISM, one term is used in many domains, or the sheet needs Excel functions that need a package.
 
 ## Open
-- Business glossary (D195): who approves a change to a Tier 2 CDE, the allowed values of Master Layer, if a column that is not a CDE needs a term, loading approved terms from the catalogue, shared terms of many domains, labels that reach the AI guard through the lineage (a renamed sensitive column in a model is found only by its new name)
+- Business glossary (D195): who approves a change to a Tier 2 CDE, the allowed values of Master Layer, if a column that is not a CDE needs a term, loading approved terms from the catalogue, shared terms of many domains, labels that reach the AI guard through the lineage (a renamed sensitive column in a model is found only by its new name), the name of the data catalogue as a setting (the page says Collibra), a first live eval run of the glossary drafts
 - Where Spark runs: locally in-process (D64); Glue or EMR Serverless for AWS (D47). CLAUDE.md's engine line still names SDP; D63 and D64 chose our own runner on MERGE
 - LLM provider: config chooses (D29); `anthropic` with an API key, `bedrock` where only Bedrock is reachable
 - Key for base: null-safe key chosen (D18); confirm on the first realistic sample

@@ -278,6 +278,7 @@ export interface GlossaryTerm {
   taxonomy: string | null;
   links: string[];
   status: TermStatus;
+  was_in_catalogue?: boolean;
   by: "person" | "agent";
   who: string | null;
   reason: string | null;
@@ -2629,8 +2630,8 @@ export const api = {
     request<GlossaryTable>(`/api/domains/${domain}/glossary/table`, { method: "PUT", body: JSON.stringify({ table, values }) }),
   draftGlossary: (domain: string, table: string) =>
     request<GlossaryTable>(`/api/domains/${domain}/glossary/draft`, { method: "POST", body: JSON.stringify({ table }) }),
-  acceptGlossary: (domain: string, table: string, columns?: string[]) =>
-    request<GlossaryTable>(`/api/domains/${domain}/glossary/accept`, { method: "POST", body: JSON.stringify({ table, columns }) }),
+  acceptGlossary: (domain: string, table: string, columns?: string[], still_right?: boolean) =>
+    request<GlossaryTable>(`/api/domains/${domain}/glossary/accept`, { method: "POST", body: JSON.stringify({ table, columns, still_right }) }),
   checkTermName: (domain: string, name: string, term?: string) =>
     request<NameCheck>(`/api/domains/${domain}/glossary/check-name`, { method: "POST", body: JSON.stringify({ name, term }) }),
   saveTerm: (domain: string, values: TermValues, term?: string) =>

@@ -1,0 +1,35 @@
+id: glossary-merchant-activity
+feature: glossary
+title: Draft the glossary of the merchant activity master
+input:
+  domain: finance_accounting
+  table: finance_accounting.merchant_activity@master
+  # A person marked these as critical data elements, so each one needs a business term.
+  cde: [merchant_account, total_signed_amount]
+expect:
+  # Any one word of each group must be in the calculation. They come from the SQL of the column.
+  calculation:
+    transactions: [[count, number of]]
+    total_signed_amount: [[sum, total, add], [refund, minus, subtract, less]]
+    open_transactions: [[count, number of], [open, status]]
+    last_transaction_ts: [[latest, last, highest, maximum, most recent]]
+  term_ends_with:
+    merchant_account: [Number, Description, Identifier]
+    total_signed_amount: [Amount]
+# Known good answer for offline runs.
+stub:
+  - columns:
+      - {column: merchant_account, description: The merchant account that took the payments., reason: The master has one row for each merchant account.,
+         term: {name: Merchant Account Number, definition: The number that says which merchant took a payment., example: SHOP_01}}
+      - {column: transactions, description: How many card payments and refunds the merchant had., calculation: The count of all transactions of the merchant., reason: The SQL counts rows.}
+      - {column: total_signed_amount, description: What the merchant took in after refunds., calculation: The sum of the transaction amounts. A refund counts as minus., reason: The SQL turns the sign of a refund.,
+         term: {name: Merchant Net Payment Amount, definition: The money a merchant took in after its refunds are taken away., example: Payments of 500 and a refund of 100 give 400.}}
+      - {column: open_transactions, description: How many payments are still open., calculation: The count of transactions with the open status., reason: The SQL counts one status only.}
+      - {column: card_schemes, description: The card brands that customers used at this merchant., calculation: 'The different card brands, in one list with commas.', reason: The SQL makes a list of the brands.}
+      - {column: last_transaction_ts, description: When the merchant had its latest transaction., calculation: The latest transaction time of the merchant., reason: The SQL takes the highest time.}
+      - {column: eur_amount, description: What the merchant took in after refunds in euro., calculation: The sum of the amounts in euro. A refund counts as minus., reason: The SQL sums one currency.}
+      - {column: usd_amount, description: What the merchant took in after refunds in US dollar., calculation: The sum of the amounts in US dollar. A refund counts as minus., reason: The SQL sums one currency.}
+      - {column: gbp_amount, description: What the merchant took in after refunds in British pound., calculation: The sum of the amounts in British pound. A refund counts as minus., reason: The SQL sums one currency.}
+      - {column: etl_business_date, calculation: The business date of the run., reason: The SQL takes it from the run.}
+# First live run: still to do, there was no AI connection where this case was written. 0.8 is a starting floor. Set it from that run (D174).
+min_score: 0.8
