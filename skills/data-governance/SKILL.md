@@ -151,7 +151,7 @@ Watching the jobs, sending alerts and passing a problem up sit across all four p
 6. When the answer depends on an open question below, say so.
 
 ## Still to be confirmed
-- **Q1.** If the numbers 01, 02 and 03 on the tier picture are also the tiers of a critical data element (CDE). Nothing in the pages says so. A sample glossary sheet has Tier 1 CDEs in a component master, but the tier page asks for CDE governance only for Gold
+- **Q1.** If CDEs in a Silver table need governance. The tier page asks for it only for Gold, but a sample glossary sheet has Tier 1 CDEs in a component master. The numbers 01, 02 and 03 are tiers of tables. The tiers of a critical data element (CDE) are another thing, see `skills/business-glossary`
 - **Q2.** If Bronze needs a sign-off. One page says no. The delivery flow asks for a data engineering sign-off. The general process asks for a sign-off before every production release
 - **Q3.** If Silver needs the business. The tier page says no business sign-off, but a component master needs a business stakeholder for its key columns
 - **Q4.** If Silver needs the glossary. The tier page says yes for all of Silver. The release page says yes for a component master and not for a transactions master. The quality page and the delivery flow list it only for Gold

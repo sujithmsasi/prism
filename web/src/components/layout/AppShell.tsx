@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import {
   BarChart3,
+  BookA,
   BookOpenCheck,
   Boxes,
   Check,
@@ -175,6 +176,7 @@ export const NAV_TIPS = {
   register: "Every table with its owner, how often it should be refreshed, and who uses it",
   query: "Read-only SQL over your local test tables",
   lineage: "Where every column comes from, and what uses it",
+  glossary: "What each column means, how sensitive it is, and the Excel sheet for Collibra",
   settings: "LLM connection, repositories, logging, Jira and Confluence",
 } as const;
 
@@ -488,6 +490,9 @@ function Sidebar({ route, activeSystem, onNavigate }: { route: Route; activeSyst
           </NavItem>
           <NavItem icon={<SquareTerminal />} href={forDomain((d) => href.query(d))} active={route.page === "query"} disabled={!domain} tip={NAV_TIPS.query}>
             Query data
+          </NavItem>
+          <NavItem icon={<BookA />} href={forDomain((d) => href.glossary(d))} active={route.page === "glossary"} disabled={!domain} tip={NAV_TIPS.glossary}>
+            Glossary
           </NavItem>
           <NavItem icon={<GitBranch />} href={forDomain((d) => href.lineage(d))} active={route.page === "lineage"} disabled={!domain} tip={NAV_TIPS.lineage}>
             Lineage

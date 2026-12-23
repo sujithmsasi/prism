@@ -287,7 +287,7 @@ def graph(settings: Settings, domain: str) -> Graph:
         g.edges += edges
         objects.update({s.object: s for s in (spec, *spec.child_specs())})
     g.links.update({(e.source[0], e.target[0]): None for e in g.edges if e.source[0] != e.target[0]})
-    models = _models(settings, domain)
+    models = published_or_draft(settings, domain)
     done: set[str] = set()
 
     def read(inp: ModelInput, on_way: tuple[str, ...]) -> _Input:
@@ -318,7 +318,8 @@ def graph(settings: Settings, domain: str) -> Graph:
     return g.index()
 
 
-def _models(settings: Settings, domain: str) -> dict[str, tuple[ModelSpec, str]]:
+def published_or_draft(settings: Settings, domain: str) -> dict[str, tuple[ModelSpec, str]]:
+    """Each model of the domain with its status: the published one, or the draft when it was never published."""
     out = {}
     for name in modelling.model_names(settings, domain):
         try:
@@ -338,7 +339,7 @@ def _brief(t: dict[str, Any]) -> dict[str, Any]:
             "column_count": sum(not c["system"] for c in t["columns"])}
 
 
-def _order(t: dict[str, Any]) -> tuple[int, str, str]:
+def table_order(t: dict[str, Any]) -> tuple[int, str, str]:
     return LAYERS.index(t["layer"]), t["system"] or "", t["name"]
 
 
@@ -356,7 +357,7 @@ def _reach(start: Iterable[Any], step: Callable[[Any], Iterable[Any]]) -> dict[A
 
 def _map(g: Graph, ids: Iterable[str]) -> dict[str, Any]:
     ids = set(ids)
-    return {"tables": [_brief(t) for t in sorted((g.tables[i] for i in ids), key=_order)],
+    return {"tables": [_brief(t) for t in sorted((g.tables[i] for i in ids), key=table_order)],
             "links": [{"source": a, "target": b} for a, b in g.links if a in ids and b in ids]}
 
 
@@ -412,7 +413,7 @@ def column_view(settings: Settings, domain: str, table: str, column: str) -> dic
     nodes = {**before, **after}
     ids = {n[0] for n in nodes}
     tables = [{**_brief(t), "columns": [c for c in t["columns"] if (t["id"], c["name"]) in nodes]}
-              for t in sorted((g.tables[i] for i in ids), key=_order)]
+              for t in sorted((g.tables[i] for i in ids), key=table_order)]
     edges = {e: None for side, by in ((before, g.into), (after, g.out)) for n in side for e in by.get(n, [])
              if e.source in side and e.target in side}
     return {"table": table, "column": column, "tables": tables,
@@ -467,7 +468,7 @@ def impact(settings: Settings, old: ObjectSpec, new: ObjectSpec) -> list[dict[st
                 rows.setdefault(r.table, []).append(r.kind)
         models = [{"model": g.tables[t]["name"], "layer": g.tables[t]["layer"], "status": g.tables[t]["status"],
                    "columns": made.get(t, []), "rows": list(dict.fromkeys(rows.get(t, [])))}
-                  for t in sorted({*made, *rows}, key=lambda t: _order(g.tables[t]))]
+                  for t in sorted({*made, *rows}, key=lambda t: table_order(g.tables[t]))]
         unclear = sorted(g.tables[b]["name"] for a, b in g.links if a == tid and g.tables[b]["problem"])
         if models or unclear:
             out.append({**ch, "models": models, "unclear": unclear})
@@ -483,7 +484,7 @@ def export(settings: Settings, domain: str, fmt: str) -> str:
     if fmt == "json":
         return json.dumps({"contract": CONTRACT, "domain": domain,
                            "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                           "tables": sorted(g.tables.values(), key=_order),
+                           "tables": sorted(g.tables.values(), key=table_order),
                            "columns": [{"source": _name(e.source), "target": _name(e.target), "kind": e.kind}
                                        for e in g.edges],
                            "rows": [{"source": _name(r.source), "target": r.table, "kind": r.kind,

@@ -1,6 +1,6 @@
 # PRISM repo map
 
-Checked against `feature/prism-demo` at `e3b290c` (2026-12-09); model stages added 2026-12-17 (D156); side menu 2026-12-17 (D157); sticky action bar 2026-12-18 (D159); JSON files 2026-12-22 (D178); standard columns 2026-12-22 (D182); table register 2026-12-22 (D183); change list 2026-12-22 (D187); lineage 2026-12-23 (D193). Refresh with the comprehend skill before each cycle.
+Checked against `feature/prism-demo` at `e3b290c` (2026-12-09); model stages added 2026-12-17 (D156); side menu 2026-12-17 (D157); sticky action bar 2026-12-18 (D159); JSON files 2026-12-22 (D178); standard columns 2026-12-22 (D182); table register 2026-12-22 (D183); change list 2026-12-22 (D187); lineage 2026-12-23 (D193); glossary 2026-12-23 (D195). Refresh with the comprehend skill before each cycle.
 
 PRISM is a pipeline studio: people onboard source objects and design models from a React UI; one YAML spec per
 object drives landing -> staging -> datalake (SCD2), model specs build base and master, and PRISM publishes specs
@@ -14,7 +14,7 @@ runs the jobs in AWS and IRIS gates releases; both are separate repositories.
 | `prism/engine/` | Engines behind one interface: local PyIceberg, Spark |
 | `prism/connectors/` | `file_csv` (land, read, hash, schema change), `file_json` (split a large JSON file, D178), `jdbc` (drivers, vendors, extract) and `salesforce` (OAuth sign-in, REST metadata, REST and Bulk API 2.0 queries, demo org) |
 | `prism/api/app.py` | FastAPI routes (thin, ~1,100 lines); serves `web/dist` |
-| `prism/cli.py` | `python -m prism ...`: validate, fmt, schema, generate, land, run, json-split, json-sample, show, demo, engines, runs, lineage, serve |
+| `prism/cli.py` | `python -m prism ...`: validate, fmt, schema, generate, land, run, json-split, json-sample, show, demo, engines, runs, lineage, glossary, serve |
 | `prism/mcp/`, `prism/agents/onboard/` | Placeholders for the MCP server and agent; empty today |
 | `web/src/` | React app: `pages/` (one file per screen), `editor/` (spec editor), `assistant/`, `components/`, `api.ts` |
 | `specs/finance_accounting/` | `_domain.yaml`, objects per system (`adyen`, `aps`, `bank_gateway`, `customer_mdm`, `fin`, `treasury`), `models/` |
@@ -129,6 +129,9 @@ Core (`prism/core/`):
 - Lineage (D193): `sql_lineage` (follows the columns of one query to its inputs), `lineage` (the graph of a domain from
   the published specs: map, table, column, impact of a spec change, CSV and JSON export). Worked out on request, not
   stored. Web: `LineagePage.tsx`, `LineageMap.tsx`, `ImpactList.tsx` (in the spec editor).
+- Glossary (D195): `glossary` (rules of each column, inherited through `lineage`, and the terms; one JSON file for each
+  domain), `term_names` (naming rules), `glossary_agent` (drafts, no table values), `glossary_sheet` and `xlsx` (the Excel
+  sheet). Web: `GlossaryPage.tsx`, `TermForm.tsx`. The rules people follow are in `skills/business-glossary`.
 - Workflows (D117): `workflow_spec`, `workflows`, `conditions`.
 - Requests (D134, D136, D143): `change_requests`, `request_agent` (with `request_templates/`), `request_delivery`, `request_fixes` (Fix with agent on failed Verify lines), `work_items`, `object_card` (check a name in a request, D160).
 - Publish: `domain_publish`, `job_bundle`, `github_client`, `domain_repos`, `repo_link`, `lumen_pins`, `lumen_releases` (which LUMEN releases exist, D186),

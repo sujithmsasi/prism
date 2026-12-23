@@ -227,6 +227,110 @@ export interface ColumnImpact {
   unclear: string[];
 }
 
+// Business glossary (D195) ------------------------------------------------------------------------
+
+export type GlossaryRuleName = "description" | "classification" | "cde" | "level" | "term" | "calculation";
+
+/** One rule of a column. `by` says where the value comes from; `checked`: a person or the spec stands behind it. */
+export interface GlossaryRule<T = string> {
+  value: T | null;
+  by: "person" | "spec" | "inherited" | "agent" | "prism" | null;
+  checked: boolean;
+  reason: string | null;
+  stale: boolean;
+  who: string | null;
+  source: { table: string; column: string } | null;
+}
+
+export type GlossaryRules = { [K in Exclude<GlossaryRuleName, "cde">]: GlossaryRule } & { cde: GlossaryRule<boolean> };
+
+export interface GlossaryTableRow {
+  id: string;
+  name: string;
+  layer: LineageLayer;
+  kind: string;
+  status: string;
+  description: string | null;
+  problem: string | null;
+  columns: number;
+  described: number;
+  cdes: number;
+  drafts: number;
+  to_check: number;
+}
+
+export type TermStatus = "draft" | "checked" | "in_catalogue" | "retired";
+
+export interface NameProblem {
+  rule: string;
+  message: string;
+}
+
+export interface GlossaryTerm {
+  id: string;
+  name: string;
+  definition: string | null;
+  example: string | null;
+  synonyms: string[];
+  owner: string | null;
+  steward: string | null;
+  classification: string | null;
+  taxonomy: string | null;
+  links: string[];
+  status: TermStatus;
+  was_in_catalogue?: boolean;
+  by: "person" | "agent";
+  who: string | null;
+  reason: string | null;
+  used_by: { table: string; name: string; layer: LineageLayer; column: string }[];
+  problems: NameProblem[];
+  highest: string | null;
+}
+
+export interface GlossaryOverview {
+  domain: string;
+  tables: GlossaryTableRow[];
+  terms: GlossaryTerm[];
+  labels: string[];
+  levels: string[];
+}
+
+export interface GlossaryColumn {
+  name: string;
+  type: string | null;
+  system: boolean;
+  kind: "same" | "worked_out" | "unknown" | "own" | "system";
+  unknown: string | null;
+  key: boolean;
+  inputs: { table: string; name: string; column: string; kind: ValueKind }[];
+  rules: GlossaryRules;
+  to_check: { rule: GlossaryRuleName; message: string }[];
+  calculation_needed: boolean;
+}
+
+export type GlossaryDetails = Record<"master_layer" | "data_owner" | "technical_stewards" | "business_stewards" | "data_science_lead", string | null>;
+
+export interface GlossaryTable {
+  table: LineageTable;
+  columns: GlossaryColumn[];
+  details: GlossaryDetails;
+  in_sheet: boolean;
+  labels: string[];
+  sensitive_labels: string[];
+  levels: string[];
+  terms: { id: string; name: string; status: TermStatus }[];
+  drafted?: { columns: string[]; drafter: "ai" | "rules" | null; notice: string | null };
+}
+
+export type GlossaryChanges = Partial<Record<GlossaryRuleName, string | boolean | null>>;
+export type TermValues = Partial<Pick<GlossaryTerm, "name" | "definition" | "example" | "synonyms" | "owner" | "steward" | "classification" | "taxonomy" | "links" | "status">>;
+
+export interface NameCheck {
+  name: string;
+  problems: NameProblem[];
+  better: string | null;
+}
+
 export interface Register {
   domain: string;
   domain_owner: string | null;
@@ -2517,6 +2621,25 @@ export const api = {
   lineageColumn: (domain: string, table: string, column: string) =>
     request<ColumnLineage>(`/api/domains/${domain}/lineage/column?${new URLSearchParams({ table, column })}`),
   lineageExportUrl: (domain: string, format: "csv" | "json") => `/api/domains/${domain}/lineage/export?format=${format}`,
+  glossary: (domain: string) => request<GlossaryOverview>(`/api/domains/${domain}/glossary`),
+  glossaryTable: (domain: string, table: string) =>
+    request<GlossaryTable>(`/api/domains/${domain}/glossary/table?${new URLSearchParams({ table })}`),
+  saveGlossaryColumn: (domain: string, table: string, column: string, changes: GlossaryChanges) =>
+    request<GlossaryTable>(`/api/domains/${domain}/glossary/column`, { method: "PUT", body: JSON.stringify({ table, column, changes }) }),
+  saveGlossaryTable: (domain: string, table: string, values: Partial<GlossaryDetails>) =>
+    request<GlossaryTable>(`/api/domains/${domain}/glossary/table`, { method: "PUT", body: JSON.stringify({ table, values }) }),
+  draftGlossary: (domain: string, table: string) =>
+    request<GlossaryTable>(`/api/domains/${domain}/glossary/draft`, { method: "POST", body: JSON.stringify({ table }) }),
+  acceptGlossary: (domain: string, table: string, columns?: string[], still_right?: boolean) =>
+    request<GlossaryTable>(`/api/domains/${domain}/glossary/accept`, { method: "POST", body: JSON.stringify({ table, columns, still_right }) }),
+  checkTermName: (domain: string, name: string, term?: string) =>
+    request<NameCheck>(`/api/domains/${domain}/glossary/check-name`, { method: "POST", body: JSON.stringify({ name, term }) }),
+  saveTerm: (domain: string, values: TermValues, term?: string) =>
+    request<GlossaryTerm>(`/api/domains/${domain}/glossary/term`, { method: "PUT", body: JSON.stringify({ term, values }) }),
+  deleteTerm: (domain: string, term: string) =>
+    request<{ deleted: boolean }>(`/api/domains/${domain}/glossary/term?${new URLSearchParams({ term })}`, { method: "DELETE" }),
+  glossaryExportUrl: (domain: string, table?: string) =>
+    `/api/domains/${domain}/glossary/export${table ? `?${new URLSearchParams({ table })}` : ""}`,
   register: (domain: string) => request<Register>(`/api/domains/${domain}/register`),
   registerExportUrl: (domain: string, format: "csv" | "json") => `/api/domains/${domain}/register/export?format=${format}`,
   sidebar: (domain: string) => request<SidebarData>(`/api/domains/${domain}/sidebar`),

@@ -2,7 +2,7 @@
 
 The rules for business terms, critical data elements (CDEs) and the sheet that goes to the data catalogue, such as Collibra. People follow them when they write a term, and so does an AI agent that drafts one. All names and values in the examples are made up.
 
-**Planned, not built yet:** PRISM has no glossary page, drafts no terms and writes no sheet today. Where this guide says what PRISM or its agent fills, it means the plan.
+PRISM has a Glossary page (D195). It holds the rules of each column and the terms, the agent drafts what is missing, and it writes the Excel sheet. It has no approval step. The data catalogue holds the approved terms, and a term in PRISM is a draft for it.
 
 ## Glossary and dictionary
 | | Business glossary | Data dictionary |
@@ -57,6 +57,48 @@ Calculation rules say the formula, the source columns, the filters, what is left
 | Amt | Amount | Settlement Amount |
 | Dt | Date | Settlement Date |
 
+## Critical data elements (CDEs)
+A CDE is the smallest piece of data that matters most to the business. Wrong values in it do real harm. The business units usually name the CDEs, with help from data and analytics. An **enterprise CDE** matters to more than one business unit.
+
+### The test
+A column used in an enterprise key report is a CDE. Any other column is a CDE when one of these is true:
+1. A wrong value in a report can bring a fine or another action by a regulator, or put operations at risk. The same holds for data needed for an ISO standard.
+2. Executive leaders decide from it, or measure performance with it.
+3. It has personal or sensitive information, such as a social security number or a driving licence number.
+4. Daily work needs it, and a wrong value may cause delays. People who know the subject judge this, and the business process owner approves it.
+
+Once a year the CDEs are looked at again: set the criteria, put the data elements in order of importance, and write down the order.
+
+PRISM can check point 3 by itself. It also sees signs for the others: keys, amounts in totals, how many models use a column, and business tests. A person decides.
+
+### The three tiers
+| Tier | Used by | Owner |
+|---|---|---|
+| Tier 1 | All business units, or it is sensitive data | The chief data officer (CDO) |
+| Tier 2 | More than one business unit, but not all | The group managers of those units. One CDE can have more than one owner |
+| Tier 3 | One business unit | The domain. The business steward usually decides |
+
+- These tiers are for data elements. Bronze, Silver and Gold are tiers of tables. They are not the same.
+- Made-up examples of Tier 1 that all units use: customer number, membership number, product code, region.
+- Tier 1 for sensitive data: bank account and card numbers, medical information, gender identity, biometric data (DNA, fingerprint, signature), passport number, passwords and PINs, and social security, tax, driving licence and national provider numbers.
+- PRISM suggests Tier 1 only for sensitive data. It cannot see which units use a column, so it leaves the other levels open.
+
+### Care of a CDE
+- These changes need approval first, as people use the data: name, definition, owner or steward, CDE mark, calculation rules and classification.
+- The CDO, or the people the CDO names, review a change to an enterprise CDE.
+- Each month the data governance manager reports the changed terms to domain owners, report owners and the people who prepare reports.
+- The data catalogue is the only source for approved terms, and the approval happens there.
+
+## Rules that a column passes on
+| The column in the model | What it gets |
+|---|---|
+| Has the same value, also with a new name or type | Everything: description, classification, CDE mark, level and term |
+| Is worked out from other columns | The highest classification of its inputs. It needs its own description, term and calculation |
+
+- Set the rules once, on the datalake column, when the data is first loaded.
+- The classification of a datalake column is the label in its spec. It also decides what the AI sees.
+- What a person writes is never replaced. PRISM asks for a new look when the column is made in a new way later.
+
 ## The catalogue sheet
 One row for each column of a master or mart table. The headings stay in this order. Their exact text is a setting, so it can match the sheet in use.
 
@@ -100,7 +142,7 @@ One row for each column of a master or mart table. The headings stay in this ord
 8. The domain owner watches the data quality and gets problems fixed.
 9. Both certify the table when its terms, owners and data quality are in order.
 
-PRISM helps with step 2, and its data tests can help with step 7. It never uploads to the catalogue and never certifies a table.
+PRISM helps with step 2 on its Glossary page, and its data tests can help with step 7. It never uploads to the catalogue and never certifies a table.
 
 ## Rules for the agent
 1. Check the name against all nine rules. Say which rule it breaks, in one short line.
@@ -191,7 +233,8 @@ Finance and Accounting > Merchant Settlement > Chargebacks
 
 ## Still to be confirmed
 - The needed parts. This guide uses the stricter list. A lighter list needs only a name and a definition
-- What Tier 1, Tier 2 and Tier 3 mean, and how to choose one. Bronze, Silver and Gold in the data governance guide (`skills/data-governance`) are tiers of tables. Do not take them as the same thing
+- Who approves a change to a Tier 2 CDE. The business units own it, but the CDO reviews every CDE that more than one unit uses
+- If more than one owner of a Tier 2 CDE must all agree
 - The allowed values of Master Layer
 - The full list of classification levels. The known ones are in the data classification guide (`skills/data-classification`)
 - If a column that is not a CDE should also get a business term
