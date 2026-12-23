@@ -1173,6 +1173,8 @@ export interface SpecPreview {
   errors: FieldError[];
   yaml: string | null;
   change: ChangeClass | null;
+  /** New columns whose header is in no file PRISM has (D190); left out when the spec is not valid. */
+  unseen?: { name: string; source: string }[];
 }
 
 
@@ -2401,10 +2403,10 @@ export const api = {
   getDraft: (id: string) => request<Draft>(`/api/drafts/${id}`),
   saveDraft: (id: string, spec: ObjectSpec) =>
     request<Draft>(`/api/drafts/${id}`, { method: "PUT", body: JSON.stringify({ spec }) }),
-  approveDraft: (id: string, confirmBreaking: boolean, checked?: string[]) =>
+  approveDraft: (id: string, confirmBreaking: boolean, checked?: string[], confirmUnseen = false) =>
     request<Draft>(`/api/drafts/${id}/approve`, {
       method: "POST",
-      body: JSON.stringify({ confirm_breaking: confirmBreaking, checked: checked ?? null }),
+      body: JSON.stringify({ confirm_breaking: confirmBreaking, checked: checked ?? null, ...(confirmUnseen ? { confirm_unseen: true } : {}) }),
     }),
   publishDraft: (id: string) => request<Draft>(`/api/drafts/${id}/publish`, { method: "POST" }),
   discardDraft: (id: string) => request<Draft>(`/api/drafts/${id}`, { method: "DELETE" }),

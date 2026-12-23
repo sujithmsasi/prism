@@ -3,6 +3,7 @@
 import csv
 import io
 import re
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -221,3 +222,10 @@ def test_decide_build_flags_helper_still_works_for_the_named_engineer(settings):
     req = cr.accept(settings, D, req["id"], ENG)
     with pytest.raises(cr.RequestError, match="The build is with Data engineer"):
         decide_build_flags(settings, D, req["id"], ENG2)
+
+
+def test_the_web_app_has_a_name_for_every_role(settings):
+    """A role with no name in the web app shows as a blank in the account menu and on the sign-in page."""
+    text = (Path(__file__).parents[1] / "web/src/workspace.ts").read_text(encoding="utf-8")
+    labels = text.split("export const ROLE_LABEL", 1)[1].split("};", 1)[0]
+    assert set(re.findall(r"^  (\w+): ", labels, re.M)) == set(auth.ROLES)

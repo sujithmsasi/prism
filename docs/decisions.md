@@ -1300,6 +1300,35 @@ Reverses: D94's incremental reads between snapshot ids for `read: changes`. Posi
 Why: a refresh every few minutes is only affordable when its cost follows the number of changes, not the size of the table, and a wrong or missing change must never pass in silence.
 Revisit if: Iceberg can list row changes of merge-on-read tables (row lineage in table format 3), the list grows large, or a reader needs the old values too.
 
+## D188. The lead may open a published asset for themselves when no engineer is available
+Changes one rule of D171: an area lead could open an ingestion object, run group or workflow only for a named engineer.
+- The lead picks an engineer, as before, or themselves. For themselves they write two reasons: why it must change, and why no engineer is available. Both stay on the asset's lock history. PRISM keeps the reason; it does not check it.
+- The lead then holds the lock like an engineer: they edit, approve and publish, or hand it to an engineer. The lock goes at publish or discard, so each change needs new reasons.
+- Models do not change here. A model changes only through a request.
+- Edit spec shows the lock card on an object the person may not change, with the button to open it. The message names what this person can do, so the lead is not told to ask the lead.
+Why: a small change, such as the speed settings of one table, waited for an engineer even when none was available. The release to production still goes through IRIS (D78), where someone else approves.
+Revisit if: leads often edit alone, a second person must approve such a change inside PRISM, or requests cover ingestion objects.
+
+## D189. The person whose change was published can correct it until it is sent to the domain repository
+Adds to D171: a published ingestion object, run group or workflow was read-only at once, also for the person who had just published it.
+- Publish inside PRISM only makes a version the live one on this PRISM. Nothing reaches AWS until a pull request to the domain repository is opened.
+- Until then, the person who held the lock at the last publish can press **Correct it**, write what must be corrected, and hold the lock again. The correction is a new version; the old one stays in the history. They need no lead for it.
+- It ends when a pull request with that version is opened (for the asset itself, or for a run group it is in), when someone else opens the asset, or when the person no longer has a builder or lead role. Then the lead opens it, as in D171 and D188.
+- It is not for a discarded draft or a released lock: that person gave the work up. It is not for models, which change only through a request.
+- The spec editor has **Edit again** after a publish. When a draft was left open and nobody holds the object, the editor shows the lock card, not a form that cannot be saved.
+Why: a mistake is often seen in the first run after Publish. The version had not left PRISM, but its author had to find the lead to correct it.
+Revisit if: people use it to make new changes without the lead, or a published version is used by others before it is sent.
+
+## D190. A new column that no file has needs a confirmation at Approve
+A column in an ingestion spec is copied from the file, by its header. Nothing works out a value. When a person adds a column by hand to a published CSV object, the files still match the older version, so they load with the new column blank (D106). It looked right at every step and stayed blank for ever.
+- PRISM looks for the header of each column that is new to the live spec in the newest 50 files in landing. The spec editor shows the columns it did not find as soon as they are typed, also when nothing has landed yet.
+- Approve is refused until the column is removed, or a person ticks "The source will send this column in its next files". The draft keeps who confirmed which columns. Publish needs an approved draft, so it needs no check of its own.
+- A value that must be worked out, such as a load date in another time zone, goes in a base model. The datalake keeps what the source sent, and the columns PRISM adds (D182).
+- D106 does not change: a file with an older layout still loads with blanks.
+- Only CSV objects are checked. A database refuses a column it does not have. JSON, REST API, Salesforce and change files (CDC) are not checked yet.
+Why: a column with no source and no rule is almost always a mistake, and the first sign of it was a blank column after the load.
+Revisit if: ingestion specs get columns with a rule, or the other source types need the same check.
+
 ## Open
 - Where Spark runs: locally in-process (D64); Glue or EMR Serverless for AWS (D47). CLAUDE.md's engine line still names SDP; D63 and D64 chose our own runner on MERGE
 - LLM provider: config chooses (D29); `anthropic` with an API key, `bedrock` where only Bedrock is reachable

@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { AlertTriangle, ArrowDown, ArrowUp, Check, CheckCircle2, FileCode2, GitCompare, Info, KeyRound, Pencil, Play, Plus, Rocket, Save, ShieldCheck, Sparkles, Trash2, XCircle } from "lucide-react";
+import { AlertTriangle, ArrowDown, ArrowLeft, ArrowUp, Check, CheckCircle2, FileCode2, GitCompare, Info, KeyRound, Pencil, Play, Plus, Rocket, Save, ShieldCheck, Sparkles, Trash2, XCircle } from "lucide-react";
 import { api, type AiDraftInfo, type SensitiveScheme, type AppFlowFilter, type AppFlowOptions, type Draft, type DraftStatus, type FieldError, type ObjectSpec, type RenameCheck, type SchemaEvent, type SpecPreview } from "@/api";
 import { ActionBar } from "@/components/ActionBar";
+import { AssetLock, lockKey, locksApi } from "@/components/AssetLock";
 import { SpeedFields } from "@/components/SpeedFields";
 import { Callout, ErrorState, Mono, PageHeader, PageSkeleton } from "@/components/page";
 import { ConfidenceBadge, ReviewChecklist, useTicks } from "@/components/AiReview";
@@ -56,12 +57,15 @@ export function SpecEditor({ domain, object, event }: Props) {
   const [actionError, setActionError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [confirmBreaking, setConfirmBreaking] = useState(false);
+  const [confirmUnseen, setConfirmUnseen] = useState("");
   const [side, setSide] = useState<"yaml" | "diff">("yaml");
   const [renameCheck, setRenameCheck] = useState<RenameCheck | undefined>(undefined);
   const [deleteCheck, setDeleteCheck] = useState<RenameCheck | undefined>(undefined);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [renaming, setRenaming] = useState(false);
   const [refused, setRefused] = useState<string | null>(null);
+  const [locked, setLocked] = useState(false);
+  const [attempt, setAttempt] = useState(0); // opened again: the lock came to this person, or Edit again
   const scheme = useSensitiveScheme().data;
 
   const adopt = (d: Draft) => {
@@ -80,6 +84,15 @@ export function SpecEditor({ domain, object, event }: Props) {
           throw e;
         });
         const d = await api.startDraft(domain, object, event);
+        // An open draft can be left behind when its lock was released: nobody can save it until someone opens the
+        // object again, so show that instead of a form that cannot be saved.
+        const lock = await locksApi.get(domain, "object", object).catch(() => null);
+        if (cancelled) return;
+        if (lock?.enforced && !lock.lock && !lock.can_edit) {
+          queryClient.setQueryData(lockKey(domain, "object", object), lock);
+          setLocked(true);
+          return;
+        }
         let ev: SchemaEvent | null = null;
         if (d.source_event) {
           ev = (await api.schemaEvents(domain, object)).find((e) => e.batch_id === d.source_event) ?? null;
@@ -97,6 +110,16 @@ export function SpecEditor({ domain, object, event }: Props) {
       } catch (e) {
         if (cancelled) return;
         const message = e instanceof Error ? e.message : String(e);
+        // Refused by the asset lock (D171): show the lock card, so the lead can open the object from here.
+        if (message.startsWith("409")) {
+          const lock = await locksApi.get(domain, "object", object).catch(() => null);
+          if (cancelled) return;
+          if (lock?.enforced && !lock.can_edit) {
+            queryClient.setQueryData(lockKey(domain, "object", object), lock);
+            setLocked(true);
+            return;
+          }
+        }
         // A flag with no new columns opens no draft (D106): say why and point to its choices, not a bare error.
         if (event && message.startsWith("409")) setRefused(message.replace(/^\d+: /, ""));
         else setError(message);
@@ -105,7 +128,7 @@ export function SpecEditor({ domain, object, event }: Props) {
     return () => {
       cancelled = true;
     };
-  }, [domain, object, event]);
+  }, [domain, object, event, attempt]);
 
   // Validate in core on every change (debounced); the form never keeps its own copy of the rules.
   useEffect(() => {
@@ -135,6 +158,13 @@ export function SpecEditor({ domain, object, event }: Props) {
   // An AI draft is approved only once every item of its check list is ticked (D153).
   const ticks = useTicks(record?.status === "draft" ? record.review : null);
 
+  if (locked) {
+    const again = () => {
+      setLocked(false);
+      setAttempt((n) => n + 1);
+    };
+    return <EditLocked domain={domain} object={object} onEditable={again} />;
+  }
   if (refused) return <EventRefused domain={domain} object={object} reason={refused} />;
   if (error) return <ErrorState error={error} />;
   if (!draft || !published || !record) return <PageSkeleton />;
@@ -153,6 +183,9 @@ export function SpecEditor({ domain, object, event }: Props) {
   const removed = diff.filter((d) => d.kind === "del").length;
   const dirty = JSON.stringify(draft) !== savedJson;
   const isNewObject = published.spec === null;
+  const unseen = preview?.unseen ?? [];
+  const unseenKey = unseen.map((u) => u.source).join(", "); // the tick holds only for the columns it was given for
+  const unseenOk = unseen.length === 0 || confirmUnseen === unseenKey;
   const changeKind: string = preview?.change?.kind ?? (isNewObject ? "new" : "none");
   const isPublished = record.status === "published";
   const nextVersion = published.spec ? published.spec.spec_version + 1 : 1;
@@ -173,8 +206,15 @@ export function SpecEditor({ domain, object, event }: Props) {
     }
   };
   const save = () => act("save", () => api.saveDraft(record.id, draft));
-  const approve = () => act("approve", () => api.approveDraft(record.id, confirmBreaking, record.review ? ticks.checkedIds : undefined));
+  const approve = () => act("approve", () => api.approveDraft(record.id, confirmBreaking, record.review ? ticks.checkedIds : undefined, unseen.length > 0 && unseenOk));
   const publish = () => act("publish", () => api.publishDraft(record.id));
+  // Start the next draft from the version just published. A flag's link starts from the flag, so it goes to the plain
+  // editor. When the lock is needed first, the lock card shows.
+  const editAgain = () => {
+    setConfirmBreaking(false);
+    if (event) window.location.hash = href.edit(domain, object);
+    else setAttempt((n) => n + 1);
+  };
   const discard = () => act("discard", () => api.discardDraft(record.id));
 
   let primary: ReactNode = null;
@@ -190,10 +230,12 @@ export function SpecEditor({ domain, object, event }: Props) {
     primary = (
       <Button
         onClick={approve}
-        disabled={busy !== null || !preview?.valid || changeKind === "none" || (changeKind === "breaking" && !confirmBreaking) || !ticks.allTicked}
+        disabled={busy !== null || !preview?.valid || changeKind === "none" || (changeKind === "breaking" && !confirmBreaking) || !unseenOk || !ticks.allTicked}
         title={
           changeKind === "none"
             ? "Nothing changed compared with the published spec"
+            : !unseenOk
+              ? "Remove the column that no file has, or tick that the source will send it"
             : !ticks.allTicked
               ? "Tick each item under Check these things first"
               : undefined
@@ -220,6 +262,7 @@ export function SpecEditor({ domain, object, event }: Props) {
     checked: preview !== null,
     changeKind,
     confirmBreaking,
+    unseenOk,
     allTicked: ticks.allTicked,
     nextVersion,
   });
@@ -304,11 +347,16 @@ export function SpecEditor({ domain, object, event }: Props) {
           icon={<Rocket />}
           title={`Version ${record.published_version} is live`}
           action={
-            <Button asChild>
-              <a href={href.object(domain, object, "runs")} className="hover:no-underline">
-                <Play /> Go to the object and run
-              </a>
-            </Button>
+            <div className="flex flex-wrap gap-2">
+              <Button variant="outline" onClick={editAgain}>
+                <Pencil /> Edit again
+              </Button>
+              <Button asChild>
+                <a href={href.object(domain, object, "runs")} className="hover:no-underline">
+                  <Play /> Go to the object and run
+                </a>
+              </Button>
+            </div>
           }
         >
           {fromEvent
@@ -356,6 +404,14 @@ export function SpecEditor({ domain, object, event }: Props) {
             I understand this changes data already in base, and the prototype does not rebuild it.
           </label>
         </Callout>
+      )}
+
+      {editing && unseen.length > 0 && (
+        <UnseenColumns
+          columns={unseen}
+          confirmed={unseenOk}
+          onConfirm={record.status === "draft" ? (on) => setConfirmUnseen(on ? unseenKey : "") : undefined}
+        />
       )}
 
       <div className="grid items-start gap-6 xl:grid-cols-[minmax(0,1fr)_420px]">
@@ -1397,6 +1453,7 @@ export function nextStepHint(s: {
   checked: boolean;
   changeKind: string;
   confirmBreaking: boolean;
+  unseenOk: boolean;
   allTicked: boolean;
   nextVersion: number;
 }): string {
@@ -1407,8 +1464,38 @@ export function nextStepHint(s: {
   if (s.problems > 0) return `Fix ${s.problems} problem${s.problems > 1 ? "s" : ""} in the form, then save again.`;
   if (s.changeKind === "none") return "Nothing changed from the live spec, so there is nothing to approve.";
   if (s.changeKind === "breaking" && !s.confirmBreaking) return "This is a breaking change. Tick the box under Breaking change to approve it.";
+  if (!s.unseenOk) return "No file has the new column. Remove it, or tick that the source will send it.";
   if (!s.allTicked) return "Tick each item under Check these things first, then approve.";
   return "Draft saved and checked. Approve it when it is right.";
+}
+
+/** New columns whose header is in no file PRISM has (D190): PRISM only copies what a file has, so they stay blank. */
+export function UnseenColumns({ columns, confirmed, onConfirm }: {
+  columns: { name: string; source: string }[];
+  confirmed: boolean;
+  onConfirm?: (on: boolean) => void;
+}) {
+  const many = columns.length > 1;
+  return (
+    <Callout
+      tone="warn"
+      icon={<AlertTriangle />}
+      title={`No file has ${many ? "these columns" : "this column"}: ${columns.map((c) => c.name).join(", ")}`}
+    >
+      <p>
+        PRISM looked for {columns.map((c) => `"${c.source}"`).join(", ")} in the files it has, and did not find{" "}
+        {many ? "them" : "it"}. PRISM only copies what a file has, so {many ? "these columns" : "this column"} will stay
+        blank. If the value must be worked out, such as a date from the load time, remove the column here and add it in a
+        base model.
+      </p>
+      {onConfirm && (
+        <label className="mt-1 inline-flex cursor-pointer items-center gap-2">
+          <Checkbox checked={confirmed} onChange={(e) => onConfirm(e.target.checked)} />
+          The source will send {many ? "these columns" : "this column"} in its next files.
+        </label>
+      )}
+    </Callout>
+  );
 }
 
 export function NoChangeNotice({
@@ -1444,6 +1531,26 @@ export function NoChangeNotice({
       This draft is the same as the live spec, so there is nothing to approve. Change a field to edit the spec, or
       discard the draft.
     </Callout>
+  );
+}
+
+/** The person may not change this object now (D171): say who can, with the actions they have. */
+function EditLocked({ domain, object, onEditable }: { domain: string; object: string; onEditable: () => void }) {
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        eyebrow={<>Spec editor</>}
+        title={<Mono className="text-2xl">{object}</Mono>}
+        actions={
+          <Button variant="outline" asChild>
+            <a href={href.object(domain, object)} className="hover:no-underline">
+              <ArrowLeft /> Back to the object
+            </a>
+          </Button>
+        }
+      />
+      <AssetLock domain={domain} kind="object" name={object} onEditable={onEditable} />
+    </div>
   );
 }
 

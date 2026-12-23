@@ -185,13 +185,14 @@ describe("Spec editor action bar", () => {
 });
 
 describe("nextStepHint", () => {
-  const base = { status: "draft" as const, dirty: false, problems: 0, checked: true, changeKind: "compatible", confirmBreaking: false, allTicked: true, nextVersion: 3 };
+  const base = { status: "draft" as const, dirty: false, problems: 0, checked: true, changeKind: "compatible", confirmBreaking: false, unseenOk: true, allTicked: true, nextVersion: 3 };
   it("says what stops the next step, in order", () => {
     expect(nextStepHint({ ...base, dirty: true })).toBe("You have changes that are not saved. Save the draft to keep them.");
     expect(nextStepHint({ ...base, checked: false })).toBe("PRISM is checking the draft.");
     expect(nextStepHint({ ...base, problems: 2 })).toBe("Fix 2 problems in the form, then save again.");
     expect(nextStepHint({ ...base, changeKind: "none" })).toBe("Nothing changed from the live spec, so there is nothing to approve.");
     expect(nextStepHint({ ...base, changeKind: "breaking" })).toContain("Tick the box under Breaking change");
+    expect(nextStepHint({ ...base, unseenOk: false })).toContain("No file has the new column.");
     expect(nextStepHint({ ...base, allTicked: false })).toBe("Tick each item under Check these things first, then approve.");
     expect(nextStepHint(base)).toBe("Draft saved and checked. Approve it when it is right.");
     expect(nextStepHint({ ...base, status: "approved" })).toBe("Approved. Publish to make version 3 the live spec.");
