@@ -17,7 +17,7 @@ deploy mode (D87): a CodeBuild buildspec and a CloudFormation parameter file for
 branch, or a GitHub Actions workflow with OIDC. And, when the link asks for them, pull request checks: a GitHub
 Actions workflow with no AWS access that runs PRISM's check script (kept current on every publish), cfn-lint and
 LUMEN's data tests, and writes the results as `iris-evidence/v1` check results.
-Rendering is pure: same spec version and registry entry, same bytes.
+Rendering is pure: same spec version, registry entry and LUMEN release list, same bytes.
 """
 
 from __future__ import annotations
@@ -30,7 +30,7 @@ from typing import Any, Callable
 
 import yaml
 
-from prism.core import appflow, lifecycle
+from prism.core import appflow, lifecycle, lumen_releases
 from prism.core.config import Settings
 from prism.core.domain_repos import _config
 from prism.core.repo_link import GLUE_LUMEN_SINCE, GRAVITON_SINCE, JDBC_SINCE, DomainRepo, glue_release, lumen_release
@@ -97,13 +97,20 @@ DEFAULT_ADAPTER = "glue_spark"
 # Salesforce APIs only one adapter can run: when config.yaml's own rules match none, these apply instead of the
 # default, because the default Glue job has no Salesforce extract (D114).
 ONLY_ADAPTER = {"appflow": "appflow", "bulk_api": "salesforce_bulk", "rest_api": "salesforce_rest"}
-# The first LUMEN release that runs an adapter. Until LUMEN publishes its capability manifest (D90) this is PRISM's
-# own table; config.yaml runtime.adapter_since overrides it. LUMEN shipped lambda_glue_split in 0.2.1; Salesforce
-# Bulk API, REST API and AppFlow are planned for 0.5.0 (D155), JSON files for 0.7.0 and rest_pull for 0.8.0 (D185).
+# The first LUMEN release that runs an adapter, as planned. Once a release comes out with the adapter, its own release
+# file says so and wins (lumen_releases, D186); config.yaml runtime.adapter_since wins over both. LUMEN shipped
+# lambda_glue_split in 0.2.1; Salesforce Bulk API, REST API and AppFlow are planned for 0.5.0 (D155), JSON files for
+# 0.7.0 and rest_pull for 0.8.0 (D185).
 ADAPTER_SINCE = {SPLIT_ADAPTER: "0.2.1", "appflow": "0.5.0", "salesforce_bulk": "0.5.0", "salesforce_rest": "0.5.0",
                  "json_split": "0.7.0", "rest_pull": "0.8.0"}
-# The first LUMEN release that keeps a column in staging only (D182), proposed; runtime.staging_only_since overrides it.
+# The first LUMEN release that keeps a column in staging only (D182), proposed. A release file that names the capability
+# wins (D186), and runtime.staging_only_since wins over both.
 STAGING_ONLY_SINCE = "0.4.0"
+STAGING_ONLY = "spec_field:staging_only"
+# The first LUMEN release that writes a change list (D187), proposed. A release file that names the capability wins, and
+# when 0.9.0 comes out without it the job keeps waiting. runtime.change_list_since wins over both.
+CHANGE_LIST_SINCE = "0.9.0"
+CHANGE_LIST = "spec_field:change_list"
 # Adapters with no stand-in: a rule that names one is kept even when the job's LUMEN cannot run it yet, and the
 # preview says which release it needs (nothing else can load what an AppFlow flow writes).
 NO_FALLBACK = {"appflow", "salesforce_bulk", "salesforce_rest", "rest_pull", "json_split"}
@@ -213,8 +220,9 @@ def _matches(rule: dict[str, Any], facts: dict[str, Any]) -> bool:
 
 
 def adapter_since(settings: Settings) -> dict[str, str]:
-    """The first LUMEN release that runs each adapter that needs one (D97), with config's overrides."""
-    out = dict(ADAPTER_SINCE)
+    """The first LUMEN release that runs each adapter that needs one (D97): config's own number, else what the
+    releases say, else the planned number (D186)."""
+    out = {name: lumen_releases.since(settings, f"runner:{name}", planned) for name, planned in ADAPTER_SINCE.items()}
     extra = (_config(settings).get("runtime") or {}).get("adapter_since")
     if isinstance(extra, dict):
         out.update({str(k): str(v) for k, v in extra.items() if k in ADAPTERS and v})
@@ -231,7 +239,8 @@ def lacks_adapter(settings: Settings, adapter: str, lumen_version: str | None) -
 
 def _standards_since(settings: Settings) -> str:
     """The first LUMEN release that knows staging-only columns and renamed standard columns (D182)."""
-    return str((_config(settings).get("runtime") or {}).get("staging_only_since") or STAGING_ONLY_SINCE)
+    return str((_config(settings).get("runtime") or {}).get("staging_only_since")
+               or lumen_releases.first_with(settings, STAGING_ONLY) or STAGING_ONLY_SINCE)
 
 
 def earlier_columns(settings: Settings, lumen_version: str) -> dict[str, Any]:
@@ -278,6 +287,25 @@ def staging_only_reason(settings: Settings, specs: list[ObjectSpec], lumen_versi
         return None
     return (f"Some columns of {', '.join(names)} stay in staging only. LUMEN can do this from release {since}, and "
             f"this job uses {lumen_version}. So it cannot be published yet. It still runs in PRISM.")
+
+
+def change_list_reason(settings: Settings, specs: list[ObjectSpec], lumen_version: str) -> str | None:
+    """Why specs with a change list cannot be published on this LUMEN release (D187), else None: an older release
+    does not write the list, so a model that reads it would miss every change."""
+    names = [s.object for s in specs if s.datalake.change_list]
+    since = str((_config(settings).get("runtime") or {}).get("change_list_since")
+                or lumen_releases.since(settings, CHANGE_LIST, CHANGE_LIST_SINCE))
+    if not names or lumen_release(lumen_version) >= lumen_release(since):
+        return None
+    return (f"The change list is on for {', '.join(names)}. LUMEN can write it from release {since}, and this job uses "
+            f"{lumen_version}. So it cannot be published yet. It still runs in PRISM. To publish now, turn the change "
+            "list off.")
+
+
+def spec_reasons(settings: Settings, specs: list[ObjectSpec], lumen_version: str) -> list[str]:
+    """What these specs ask for that the LUMEN release cannot do."""
+    found = (staging_only_reason(settings, specs, lumen_version), change_list_reason(settings, specs, lumen_version))
+    return [r for r in found if r]
 
 
 def split_settings(settings: Settings) -> dict[str, Any]:
@@ -432,8 +460,8 @@ def _glue_connections(names: list[str | None]) -> dict[str, Any] | None:
     return {"Connections": [_sub(n) if "${" in n else n for n in unique]}
 
 
-def connection_notes(repo: DomainRepo, adapter: str, jobs: list[dict[str, Any]], lumen_version: str | None = None
-                     ) -> list[str]:
+def connection_notes(settings: Settings, repo: DomainRepo, adapter: str, jobs: list[dict[str, Any]],
+                     lumen_version: str | None = None) -> list[str]:
     """What the publish preview says about the database jobs in this publish (D99): a missing Glue connection or
     secret name, and whether the pinned LUMEN runs JDBC yet. `jobs` are (member) job configs with a connection."""
     db = [j for j in jobs if j.get("connection")]
@@ -458,9 +486,10 @@ def connection_notes(repo: DomainRepo, adapter: str, jobs: list[dict[str, Any]],
         out.append(f"In AWS the job reads its database connection from the Secrets Manager secret "
                    f"{', '.join(refs)}; the job role needs secretsmanager:GetSecretValue on it.")
     version = lumen_version or repo.lumen_version
-    if not repo.runs_jdbc(version):
-        since = ".".join(str(n) for n in JDBC_SINCE)
-        out.append(f"LUMEN {version} does not run JDBC extracts yet (planned for {since}): the job for "
+    since = lumen_releases.since(settings, "source_type:jdbc", ".".join(str(n) for n in JDBC_SINCE))
+    if lumen_release(version) < lumen_release(since):
+        when = "from" if lumen_releases.first_with(settings, "source_type:jdbc") else "planned for"
+        out.append(f"LUMEN {version} does not run JDBC extracts yet ({when} {since}): the job for "
                    f"{', '.join(systems)} deploys, but a run fails until it runs on that release.")
     return out
 
@@ -1034,8 +1063,7 @@ def render(settings: Settings, spec: ObjectSpec, repo: DomainRepo, *, adapter: s
         raise_split = (f"{ADAPTERS[chosen]['label']} cannot read a REST API. Only {ADAPTERS['rest_pull']['label']} "
                        "can.")
     else:
-        raise_split = appflow.blocked_reason(spec, repo, chosen) or staging_only_reason(
-            settings, [spec], lumen_version or repo.lumen_version)
+        raise_split = appflow.blocked_reason(spec, repo, chosen)
     spec_path = repo.path(repo.spec_path, spec.domain, system, spec.object)
     job_path = repo.path(repo.job_path, spec.domain, system, spec.object)
     infra_path = repo.path(repo.infra_path, spec.domain, system, spec.object)
@@ -1053,9 +1081,10 @@ def render(settings: Settings, spec: ObjectSpec, repo: DomainRepo, *, adapter: s
                     lumen_source="job" if lumen_version else "domain")
     bundle.files.append(BundleFile(spec_path, spec_text, "spec"))
     bundle.files.append(BundleFile(job_path, json.dumps(job, indent=2) + "\n", "job"))
-    if raise_split:
+    held = [raise_split] if raise_split else spec_reasons(settings, [spec], bundle.lumen_version)
+    if held:
         bundle.blocked = True
-        bundle.warnings.append(raise_split)
+        bundle.warnings += held
     elif ADAPTERS[chosen]["iac"]:
         bundle.files.append(BundleFile(infra_path, IAC_RENDERERS[repo.iac](job, repo, job_path), "infra"))
         since = lacks_adapter(settings, chosen, job["lumen"]["version"]) if chosen in HELD_BACK else None
@@ -1070,7 +1099,7 @@ def render(settings: Settings, spec: ObjectSpec, repo: DomainRepo, *, adapter: s
         bundle.warnings.extend(appflow.notes(spec, repo))
     elif chosen == "rest_pull":
         bundle.warnings.append(f"{ADAPTERS[chosen]['label']} cannot be published yet. It needs LUMEN "
-                               f"{ADAPTER_SINCE['rest_pull']} or later. Until then, use Run now in PRISM.")
+                               f"{adapter_since(settings)['rest_pull']} or later. Until then, use Run now in PRISM.")
     else:
         bundle.warnings.append(f"{ADAPTERS[chosen]['label']} has no {repo.iac} template yet, so this object cannot be "
                                "published to the domain repository. Pick another engine or wait for that adapter.")
@@ -1527,8 +1556,7 @@ def render_group(settings: Settings, group: Any, group_text: str, members: list[
     if json_members := [m.object for m in members if m.is_json]:
         bundle.warnings.append(f"The Glue job of a run group cannot open JSON files yet: {', '.join(json_members)}. "
                                "Take them out of the group to publish it.")
-    if held := staging_only_reason(settings, members, job["lumen"]["version"]):
-        bundle.warnings.append(held)
+    bundle.warnings += spec_reasons(settings, members, job["lumen"]["version"])
     bundle.files.append(BundleFile(spec_path, group_text, "group_spec"))
     bundle.files.append(BundleFile(job_path, json.dumps(job, indent=2) + "\n", "group_job"))
     bundle.files.append(BundleFile(infra_path, render_group_cloudformation(job, repo, job_path), "infra"))
@@ -1603,7 +1631,7 @@ def model_runner_since(settings: Settings) -> str:
     """The first LUMEN release with the model runner (prism-model/v1): config.yaml runtime.model_runner_since, else
     the release LUMEN plans for it."""
     value = (_config(settings).get("runtime") or {}).get("model_runner_since")
-    return str(value) if value else MODEL_RUNNER_SINCE
+    return str(value) if value else lumen_releases.since(settings, "model_runner", MODEL_RUNNER_SINCE)
 
 
 def compiled_digest(block: dict[str, Any]) -> str:

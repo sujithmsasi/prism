@@ -597,7 +597,7 @@ def apply_keys(settings: Settings, spec: ObjectSpec, path: Path, engine, *, now:
         else:
             from prism.core.jdbc_source import close_missing_keys
 
-            closed = close_missing_keys(engine, spec, keys, now, business_date)
+            closed = close_missing_keys(engine, spec, keys, now, business_date, batch_id)
             result.status, result.message = SUCCEEDED, f"keys snapshot: {closed} record(s) deleted for good closed"
             result.rows = {"file": len(rows), "datalake": closed, "datalake_deleted": closed}
     result.finished = datetime.now(timezone.utc).isoformat()

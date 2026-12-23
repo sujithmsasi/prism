@@ -226,7 +226,7 @@ def preview(settings: Settings, domain: str, obj: str, adapter: str | None = Non
         "lumen_source": bundle.lumen_source, "lumen_default": repo.lumen_version,
         "files": files, "warnings": (bundle.warnings + refused + job_bundle.archive_notes(repo, bundle.adapter, bundle.lumen_version)
                                      + job_bundle.split_notes(repo, bundle.adapter, bundle.job)
-                                     + job_bundle.connection_notes(repo, bundle.adapter, [bundle.job],
+                                     + job_bundle.connection_notes(settings, repo, bundle.adapter, [bundle.job],
                                                                    bundle.lumen_version)
                                      + job_bundle.salesforce_notes([bundle.job])
                                      + job_bundle.glue_notes(repo, bundle.adapter, bundle.lumen_version)),
@@ -832,7 +832,7 @@ def standards_refusals(settings: Settings, gh, repo: DomainRepo, tree: dict[str,
             except catalog.NotFound:
                 continue
         before = _read_json(gh, repo, tree, f.path)
-        out += [job_bundle.staging_only_reason(settings, found, (job.get("lumen") or {}).get("version") or "0"),
+        out += [*job_bundle.spec_reasons(settings, found, (job.get("lumen") or {}).get("version") or "0"),
                 job_bundle.renamed_reason(settings, job, before) if before else None]
     return list(dict.fromkeys(r for r in out if r and r not in bundle.warnings))
 
@@ -883,7 +883,7 @@ def group_preview(settings: Settings, domain: str, group: str, repo_name: str | 
                                      + [f"{m.object}: {note}" for m in bundle.member_specs
                                         for note in job_bundle.speed_notes(m)]
                                      + job_bundle.archive_notes(repo, bundle.adapter, bundle.lumen_version)
-                                     + job_bundle.connection_notes(repo, bundle.adapter, bundle.job["members"],
+                                     + job_bundle.connection_notes(settings, repo, bundle.adapter, bundle.job["members"],
                                                                    bundle.lumen_version)
                                      + job_bundle.salesforce_notes(bundle.job["members"])
                                      + job_bundle.glue_notes(repo, bundle.adapter, bundle.lumen_version)),

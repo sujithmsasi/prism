@@ -22,7 +22,7 @@ DEPLOY_MODES = ("codepipeline", "github_actions")  # how the domain repository d
 # An s3:// location: a bucket name (3 to 63 characters) and an optional prefix, no spaces or wildcards.
 S3_URI = re.compile(r"^s3://[a-z0-9][a-z0-9.-]{1,61}[a-z0-9](/[A-Za-z0-9!_.*'()/=+-]*)?$")
 ARCHIVE_SINCE = (0, 1, 1)  # the first LUMEN release that archives landing files (D93)
-JDBC_SINCE = (0, 4, 0)  # the LUMEN release planned to run JDBC extracts on Glue (LUMEN roadmap; D99)
+JDBC_SINCE = (0, 4, 0)  # the LUMEN release planned to run JDBC extracts on Glue (D99); a release file wins (D186)
 # Glue 6.1 runs Spark 4.1.3, Python 3.14 and Iceberg 1.11.0, the lines PRISM's Spark engine runs (D135).
 DEFAULT_GLUE_VERSION = "6.1"
 GRAVITON_SINCE = (6, 0)  # Graviton (arm64) worker types need Glue 6.0 or later
@@ -193,10 +193,6 @@ class DomainRepo(BaseModel):
         """The WorkerType for a worker size such as G.1X on this link: G.1X.GRAVITON on Graviton, else G.1X."""
         base = size.removesuffix(".GRAVITON")
         return f"{base}.GRAVITON" if self.graviton() else base
-
-    def runs_jdbc(self, version: str | None = None) -> bool:
-        """True when the LUMEN release (the job's own, else the link's) runs JDBC extracts on Glue (D99)."""
-        return lumen_release(version or self.lumen_version) >= JDBC_SINCE
 
     def path(self, template: str, domain: str, system: str, obj: str) -> str:
         rel = template.format(domain=domain, system=system, object=obj)

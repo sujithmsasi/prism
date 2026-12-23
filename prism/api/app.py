@@ -32,6 +32,7 @@ from prism.core import (
     job_start,
     legacy_import,
     lumen_pins,
+    lumen_releases,
     model_agent,
     model_steps,
     modelling,
@@ -46,7 +47,7 @@ from prism.core import (
     workflows,
 )
 from prism.core import access, asset_locks, change_requests, evals, object_card, people, request_agent, sensitive_data
-from prism.core import freshness, register, work_items
+from prism.core import change_list, freshness, register, work_items
 from prism.core import query as query_ops
 from prism.core import system_methods
 from prism.core import domains as domain_ops
@@ -1112,6 +1113,19 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
     def test_domain_repo(request: Request, req: DomainRepoTest) -> dict[str, Any]:
         return settings_call(request, domain_repos.test_connection, req.values, write=False)
 
+    # LUMEN releases (D186)
+    @app.get("/api/settings/lumen-releases")
+    def lumen_release_list() -> dict[str, Any]:
+        return lumen_releases.view(settings)
+
+    @app.put("/api/settings/lumen-releases")
+    def save_lumen_location(request: Request, req: LLMSettingsSave) -> dict[str, Any]:
+        return settings_call(request, lumen_releases.save_location, req.values)
+
+    @app.post("/api/settings/lumen-releases/look")
+    def look_for_lumen_releases(request: Request) -> dict[str, Any]:
+        return settings_call(request, lumen_releases.look_now)
+
     def publish_call(fn, *args, **kwargs) -> dict[str, Any]:
         try:
             return fn(settings, *args, **kwargs)
@@ -1276,6 +1290,15 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
     def row_counts(domain: str, name: str, layer: str = "datalake", engine: str | None = None) -> dict[str, Any]:
         try:
             return {"rows": catalog.row_counts(settings, catalog.load_object(settings, domain, name), layer, engine)}
+        except catalog.NotFound as exc:
+            raise _not_found(exc) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.get("/api/objects/{domain}/{name}/changes")
+    def changes(domain: str, name: str, engine: str | None = None) -> dict[str, Any]:
+        try:
+            return change_list.recent(settings, catalog.load_object(settings, domain, name), engine)
         except catalog.NotFound as exc:
             raise _not_found(exc) from exc
         except ValueError as exc:

@@ -22,7 +22,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
 
-from prism.core import catalog, lifecycle
+from prism.core import catalog, lifecycle, lumen_releases
 from prism.core.config import Settings
 from prism.core.repo_link import VERSION, DomainRepo
 
@@ -102,8 +102,8 @@ def forget(settings: Settings, domain: str, kind: Kind, name: str) -> None:
 
 def describe(settings: Settings, domain: str, kind: Kind, name: str, system: str | None = None,
              repo: DomainRepo | None = None) -> dict[str, Any]:
-    """What the object page and the run group page show: the default, the job's own pin, the release it runs on,
-    and the releases already in use in this domain (to pick from until the LUMEN catalogue lists releases, D90)."""
+    """What the object page and the run group page show: the default, the job's own pin, the release it runs on, the
+    newest release, and the releases to pick from (LUMEN's own, and any already in use in this domain; D186)."""
     domain_spec = catalog.load_domain(settings, domain)
     if repo is None:
         repo = domain_spec.repository_for(system or "")
@@ -111,6 +111,7 @@ def describe(settings: Settings, domain: str, kind: Kind, name: str, system: str
     entry = data.get(kind, {}).get(name) or {}
     default = repo.lumen_version if repo else None
     known = {r.lumen_version for r in domain_spec.repositories}
+    known |= {r["version"] for r in lumen_releases.releases(settings)}
     known |= {e.get("version") for group in data.values() for e in group.values() if e.get("version")}
     return {
         "default": default,
@@ -121,6 +122,7 @@ def describe(settings: Settings, domain: str, kind: Kind, name: str, system: str
         "set_at": entry.get("at"),
         "repo": repo.repo if repo else None,
         "known": sorted(known, key=_release_key),
+        "latest": lumen_releases.latest(settings),
     }
 
 

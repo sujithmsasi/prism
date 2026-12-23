@@ -35,7 +35,7 @@ from typing import Any
 
 import pyarrow as pa
 
-from prism.core import catalog, modelling, standard_columns
+from prism.core import catalog, change_list, modelling, standard_columns
 from prism.core.config import Settings
 
 DEFAULT_LIMIT = 200
@@ -61,10 +61,14 @@ def _domain_targets(settings: Settings, domain: str) -> list[dict[str, Any]]:
     """Every table a domain's objects and models can have, whether it exists yet or not."""
     catalog.load_domain(settings, domain)
     out = []
-    for spec in catalog.live_tables(settings, domain):
-        for layer in OBJECT_LAYERS:
-            out.append({"layer": layer, "table": spec.table_name, "kind": "object", "ref": spec.object,
-                        "system": spec.source.system})
+    specs = catalog.live_tables(settings, domain)
+    own = {s.table_name for s in specs}
+    for spec in specs:
+        about = {"kind": "object", "ref": spec.object, "system": spec.source.system}
+        out += [{"layer": layer, "table": spec.table_name, **about} for layer in OBJECT_LAYERS]
+        if (changes := change_list.table_name(spec.table_name)) not in own:
+            out.append({"layer": "datalake", "table": changes, **about,
+                        "optional": not spec.datalake.change_list})  # it stays when the list is turned off (D187)
     for m in modelling.list_models(settings, domain):
         try:
             mspec, _ = modelling.load_model(settings, domain, m["model"])
@@ -143,10 +147,11 @@ def list_tables(settings: Settings, domain: str, engine: str | None = None) -> d
     tables = []
     with _Reader(settings, name) as reader:
         for t in targets:
+            optional = t.pop("optional", t["kind"] == "object" and t["layer"] == "base")
             tbl = reader.table(t["layer"], t["table"])
             if tbl is None:
-                if t["kind"] == "object" and t["layer"] == "base":
-                    continue  # base is optional for objects (D74): only list it once written
+                if optional:  # base is optional for objects (D74): only list it once written
+                    continue
                 tables.append({**t, "name": f"{t['layer']}.{t['table']}", "exists": False, "rows": None,
                                "columns": [], "snapshot_id": None, "updated": None})
                 continue
@@ -223,7 +228,8 @@ def _resolve(refs: list[tuple[str, str]] | None, existing: dict[tuple[str, str],
     the domain does not have or that no run has written yet."""
     if refs is None:
         return dict(existing), {}
-    by_ref = {t["ref"]: t["table"] for t in targets if t["kind"] == "object"}
+    # Reversed, so an object's name means its own table and not its change list, which comes after it
+    by_ref = {t["ref"]: t["table"] for t in reversed(targets) if t["kind"] == "object"}
     known = {(t["layer"], t["table"]) for t in targets}
     load: dict[tuple[str, str], Any] = {}
     alias: dict[tuple[str, str], tuple[str, str]] = {}

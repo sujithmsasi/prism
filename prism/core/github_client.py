@@ -147,6 +147,15 @@ class GitHubClient:
             return base64.b64decode(raw).decode("utf-8")
         return raw
 
+    def releases(self, repo: str) -> list[dict[str, Any]]:
+        """The newest 100 releases, with their tag, date and attached files."""
+        return self._request("GET", f"/repos/{repo}/releases", query={"per_page": 100}) or []
+
+    def file_bytes(self, repo: str, path: str, ref: str) -> bytes:
+        """A file as it is at a branch or tag."""
+        found = self._request("GET", f"/repos/{repo}/contents/{urllib.parse.quote(path)}", query={"ref": ref})
+        return base64.b64decode(found["content"])
+
     def find_pull(self, repo: str, head_branch: str, state: str = "open") -> dict[str, Any] | None:
         owner = repo.split("/")[0]
         pulls = self._request("GET", f"/repos/{repo}/pulls", query={"head": f"{owner}:{head_branch}", "state": state})

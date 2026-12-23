@@ -441,7 +441,7 @@ def _load_window(settings: Settings, spec: ObjectSpec, engine, session: RestSess
             out.append({**_record(settings, spec, engine, "stopped_tests_failed", refused, now, business_date,
                                   tag="compare"), "rest_api": info})
             return False, out
-        closed = close_missing_keys(engine, spec, keys, now, business_date)
+        closed = close_missing_keys(engine, spec, keys, now, business_date, out[-1]["batch_id"])
         out[-1]["rows"]["datalake_deleted"] = out[-1]["rows"].get("datalake_deleted", 0) + closed
         if closed:
             Ledger(settings.warehouse).add_run_rows(out[-1]["batch_id"], datalake_deleted=closed)

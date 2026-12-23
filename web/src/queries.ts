@@ -46,6 +46,8 @@ export const useData = (d: string, o: string, layer: string, engine = "local") =
   useQuery({ queryKey: k.data(d, o, layer, engine), queryFn: () => api.data(d, o, layer, engine) });
 export const useRowCounts = (d: string, o: string, layer: string, engine: string, enabled: boolean) =>
   useQuery({ queryKey: ["object", d, o, "row-counts", layer, engine], queryFn: () => api.rowCounts(d, o, layer, engine), enabled });
+export const useChanges = (d: string, o: string, engine: string) =>
+  useQuery({ queryKey: ["object", d, o, "changes", engine], queryFn: () => api.changes(d, o, engine) });
 export const useEngines = () => useQuery({ queryKey: ["engines"], queryFn: api.engines, staleTime: 60_000 });
 
 export const useDomainPage = (d: string) => useQuery({ queryKey: ["domain", d, "page"], queryFn: () => api.domainPage(d) });
@@ -59,6 +61,17 @@ export const useLlmSettings = () => useQuery({ queryKey: ["settings", "llm"], qu
 export const useLlmStatus = () =>
   useQuery({ queryKey: ["settings", "llm", "status"], queryFn: api.llmStatus, refetchInterval: 60_000 });
 export const useDomainRepos = () => useQuery({ queryKey: ["settings", "domain-repos"], queryFn: api.domainRepos });
+export const useLumenReleases = () =>
+  // The shared client is passed in, so the repository editor also works where no provider wraps it (tests).
+  useQuery(
+    {
+      queryKey: ["settings", "lumen-releases"],
+      queryFn: api.lumenReleases,
+      staleTime: 5 * 60_000,
+      refetchInterval: (q) => (q.state.data?.looking ? 2_000 : false), // a look is running in the background
+    },
+    queryClient,
+  );
 export const useDomainRepoStatus = (d: string, o: string) =>
   useQuery({
     queryKey: ["domain-repo-status", d, o],

@@ -29,6 +29,7 @@ import {
   type JobStartMode,
   type LumenPin,
 } from "@/api";
+import { NewerRelease } from "@/components/LumenRelease";
 import { Callout, ErrorState, Mono } from "@/components/page";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -722,6 +723,7 @@ export function LumenPinRow({ domain, object, group, model }: { domain: string; 
           <Mono className="text-xs">{p.effective ?? "not set"}</Mono>
           <Badge tone={p.source === "job" ? "info" : "muted"}>{p.source === "job" ? "Own pin" : "Domain default"}</Badge>
           <span className="text-xs text-muted-foreground">{lumenPinText(p, !!group)}</span>
+          <NewerRelease version={p.effective} latest={p.latest} />
         </div>
         {!editing && (
           <Button size="sm" variant="outline" onClick={start}>
@@ -733,9 +735,10 @@ export function LumenPinRow({ domain, object, group, model }: { domain: string; 
         <div className="flex flex-wrap items-end gap-2">
           <NativeSelect aria-label="LUMEN release for this job" className="w-72" value={choice} onChange={(e) => setChoice(e.target.value)} disabled={busy}>
             <option value="">Follow the domain's default ({p.default ?? "not set"})</option>
-            {(p.known ?? []).map((v) => (
+            {[...(p.known ?? [])].reverse().map((v) => (
               <option key={v} value={v}>
                 Pin to {v}
+                {v === p.latest ? " (latest)" : ""}
               </option>
             ))}
             <option value="other">Pin to another release…</option>
