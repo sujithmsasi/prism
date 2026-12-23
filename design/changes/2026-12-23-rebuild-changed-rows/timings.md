@@ -46,11 +46,14 @@ which part 2 avoids.
 
 `card_transaction` joins transactions and cards. Its twin is the same model and builds all rows. For each round,
 transactions and cards changed (four transactions to each card in a round of 500), and both models ran on the same
-inputs. After every round both tables had the same rows. Same machine and versions, Spark already started.
+inputs. After every round both tables had the same rows. Same machine and versions; Spark was already started, except
+where the table says so.
 
 | Rows in the table | Changes | Only the changed rows | All rows |
 |---|---|---|---|
 | 10 lakh | 500 | 7.5 s | 14.1 s |
+| 10 lakh | 50,000 (5% of the rows) | 14.9 s (just after Spark started) | 18.3 s |
+| 10 lakh | 1,25,000 (about 12%) | 23.5 s | 19.9 s |
 | 1 crore | 500 | 24.1 s | 61.6 s |
 | 1 crore | 500, another round | 21.9 s | 65.1 s |
 | 1 crore | 20,000 | 31.2 s | 75.9 s |
@@ -59,7 +62,9 @@ inputs. After every round both tables had the same rows. Same machine and versio
 - The larger the table, the more it saves. At 1 crore rows a run takes 34% to 41% of the time of a full build.
 - At 10 lakh rows it takes 53%, so the target of A15 (less than half) is just missed. About 5 s of each run are fixed: Spark
   starts many small jobs, whatever the size of the table.
-- The first run after Spark starts takes about 4 s more in both ways.
+- With 12% of the rows touched, a full build was quicker. So the limit (`models.changed_rows_limit`) is 10%, and not the
+  20% of the first plan.
+- The first run after Spark starts takes about 4 to 5 s more.
 - The model still reads all transactions once, to find the ones of a changed card.
 
 ## A model: all rows, or only the changed ones

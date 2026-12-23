@@ -87,7 +87,7 @@ The run says which of these was the reason:
   model builds all rows once a day, and only the changed rows in the other runs of that day
 - an input without `touches` changed, or an input has no change list and its table changed
 - an input was read from its sample, or from the other engine's table
-- more than 20% of the rows are touched (`models.changed_rows_limit` in config), and more than 1,000 rows
+- more than 10% of the rows are touched (`models.changed_rows_limit` in config), and more than 1,000 rows
 - the last full build is older than `full_every`
 
 The change list is off by default. The designer names each input that has none and offers to turn it on.

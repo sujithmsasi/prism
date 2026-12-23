@@ -25,7 +25,7 @@ from prism.core.model_spec import FULL_EVERY, ModelSpec
 
 _log = logging.getLogger("prism")
 
-LIMIT = 0.2  # of the table's rows: when more are touched, building all rows is as quick
+LIMIT = 0.1  # of the table's rows: when more are touched, building all rows is as quick
 FEW_ROWS = 1000  # a build of this few rows is always quick, whatever share of the table it is
 BUILT, OLD = "__prism_built", "__prism_old"
 

@@ -29,7 +29,7 @@ decision in `docs/decisions.md`.
 2. Spec fields, reading the SQL (section 3), and finding the touched keys (`prism/core/changed_rows.py`)
 3. Local engine, then Spark
 4. The check, and publish refusal (A12 to A14)
-5. Designer, Runs page and API (A16, A17); timings for A15 and for the 20% limit
+5. Designer, Runs page and API (A16, A17); timings for A15 and for the limit on touched rows
 6. The decision, `docs/changed-rows.md`, `docs/change-list.md`, `docs/master-workflows.md`, repo map
 7. `make verify`, test record, pull request
 

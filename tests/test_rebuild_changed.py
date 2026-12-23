@@ -336,7 +336,7 @@ def test_many_touched_rows_build_all_rows(make, monkeypatch):
         w.set(TXN, i, status="changed")
     w.load(TXN)
     built = w.both()
-    assert built["reason"] == f"6 of {built['of']} rows are touched. That is more than 20%, so building all rows is as quick"
+    assert built["reason"] == f"6 of {built['of']} rows are touched. That is more than 10%, so building all rows is as quick"
     assert built["corrected"] == 0
     w.settings.models["changed_rows_limit"] = 0.9
     for i in range(6):

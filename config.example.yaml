@@ -48,7 +48,7 @@ freshness:                               # the standard of each speed (D183); a 
   intraday: {every: 30 minutes, allowed_delay: 15 minutes, slowest: 1 hour}
   end_of_day: {every: 1 day, allowed_delay: 4 hours}   # weekly and monthly tables are end of day too, with their own refresh
 models:                                  # models that build only the changed rows (D192)
-  changed_rows_limit: 0.2                # build all rows when a run touches more than this share of the table
+  changed_rows_limit: 0.1                # build all rows when a run touches more than this share of the table
 llm:                                     # the Settings page saves changes to settings.local.yaml (gitignored), which wins over this file
   provider: anthropic                    # anthropic | bedrock
   model_id: claude-opus-5-5              # bedrock: anthropic.claude-opus-5-5

@@ -16,7 +16,7 @@ const MODEL: ModelSpec = {
   key: ["transaction_id"],
 };
 const OPTIONS: ChangedRowsOptions = {
-  possible: true, reason: null, full_every: "7 days", limit: 0.2,
+  possible: true, reason: null, full_every: "7 days", limit: 0.1,
   inputs: [
     { alias: "txn", ref: "onetimetransaction", kind: "object", touches: { transaction_id: "transaction_id" }, read_in_full: null, change_list: true },
     { alias: "pan", ref: "paninfo", kind: "object", touches: SQL, read_in_full: "None of its columns is always equal to a key column", change_list: false },

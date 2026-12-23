@@ -56,7 +56,7 @@ A run builds all rows, and says why, when:
 - an input changed that has no `touches` or no change list, or that was read from another engine or from sample rows
 - a change list says that everything may have changed, or does not go back to the last run
 - an input's table was made again or put back to an earlier time
-- more than `models.changed_rows_limit` (0.2) of the rows are touched, and more than 1,000: a full build is then as quick
+- more than `models.changed_rows_limit` (0.1) of the rows are touched, and more than 1,000: a full build is then as quick
 - the last full build is older than `full_every`
 - a person chose **Build all rows now**
 
