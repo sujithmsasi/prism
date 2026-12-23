@@ -658,7 +658,7 @@ function SpecTab({ spec, yaml, versions }: { spec: ObjectSpec; yaml: string; ver
   return (
     <div className="grid gap-6 2xl:grid-cols-5">
       <div className="space-y-6 2xl:col-span-3">
-        <Card>
+        <Card data-tour="spec">
           <CardHeader>
             <div>
               <CardTitle>Columns</CardTitle>

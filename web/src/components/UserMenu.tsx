@@ -1,4 +1,4 @@
-import { History, LogOut, ShieldCheck } from "lucide-react";
+import { Compass, History, LogOut, ShieldCheck } from "lucide-react";
 import { useCurrentUser } from "@/components/AuthGate";
 import {
   DropdownMenu,
@@ -38,6 +38,9 @@ export function UserMenu() {
           </span>
         </div>
         <DropdownMenuSeparator />
+        <DropdownMenuItem onSelect={() => (window.location.hash = href.tour())}>
+          <Compass /> Take a tour
+        </DropdownMenuItem>
         <DropdownMenuItem onSelect={() => (window.location.hash = href.activity())}>
           <History /> Activity log
         </DropdownMenuItem>

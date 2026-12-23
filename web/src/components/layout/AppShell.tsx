@@ -8,6 +8,7 @@ import {
   ChevronDown,
   ChevronRight,
   ClipboardList,
+  Compass,
   Database,
   FileInput,
   FolderTree,
@@ -55,6 +56,7 @@ import { usePersisted } from "@/lib/persist";
 import { PrismLogo } from "@/components/Logo";
 import { AssistantPanel } from "@/assistant/AssistantPanel";
 import { routeContext } from "@/assistant/context";
+import { Tour } from "@/tour/Tour";
 
 const ASSISTANT_OPEN_KEY = "prism.assistant.open";
 export const PAGE_WIDTH_KEY = "prism.layout.width";
@@ -83,6 +85,21 @@ function AskButton({ open, onToggle }: { open: boolean; onToggle: () => void }) 
       <span className={cn("hidden", !open && "sm:inline")}>Ask PRISM</span>
       <kbd className={cn("hidden rounded border px-1 text-[10px] font-normal text-muted-foreground", !open && "lg:inline")}>{mac ? "⌘" : "Ctrl"} I</kbd>
     </button>
+  );
+}
+
+/** Starts the guided tour (D198). On a phone it is in the account menu instead. */
+function TourLink() {
+  return (
+    <a
+      href={href.tour()}
+      title="A 3-minute walk through PRISM"
+      aria-label="Take a tour of PRISM"
+      className="hidden h-8 items-center gap-1.5 rounded-md border bg-card px-2.5 text-sm font-medium text-foreground shadow-xs transition-colors hover:bg-accent hover:no-underline sm:inline-flex"
+    >
+      <Compass className="size-4 text-primary" />
+      <span className="hidden xl:inline">Tour</span>
+    </a>
   );
 }
 
@@ -644,6 +661,7 @@ export function AppShell({
           </aside>
         </div>
       )}
+      <Tour route={route} domain={domain} ready={!!domains.data} />
       <CommandPalette open={palette} onClose={() => setPalette(false)} domain={domain} />
       <AssistantPanel open={assistant} onClose={() => setAssistant(false)} context={routeContext(route)} />
       <div className={cn("lg:pl-64 transition-[padding] duration-200", assistant && "xl:pr-[420px]")}>
@@ -669,7 +687,10 @@ export function AppShell({
           <Button variant="ghost" size="icon" className="md:hidden" onClick={() => setPalette(true)} aria-label="Search">
             <Search />
           </Button>
-          <AskButton open={assistant} onToggle={() => setAssistant((a) => !a)} />
+          <div data-tour="help" className="flex shrink-0 items-center gap-2">
+            <TourLink />
+            <AskButton open={assistant} onToggle={() => setAssistant((a) => !a)} />
+          </div>
           {!assistant && <AiStatusPill className="hidden md:inline-flex" />}
           <ThemeMenu width={width} onWidth={setWidth} />
           <UserMenu />
