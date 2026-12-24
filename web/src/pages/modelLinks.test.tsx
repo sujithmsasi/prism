@@ -102,6 +102,10 @@ describe("the input that PRISM adds for a version", () => {
     expect(withoutLinkInputs(read)).toBe(read);
     const own = { ...base(), inputs: [...spec.inputs, history] }; // no link asks for it
     expect(withoutLinkInputs(own)).toBe(own);
+    const second = { ...history, alias: "payment_card_history_2" }; // the name was taken
+    expect(withoutLinkInputs({ ...spec, inputs: [...spec.inputs, second] })).toEqual(spec);
+    const some = { ...spec, inputs: [...spec.inputs, { ...history, filter: "country = 'IN'" }] }; // PRISM adds none with a filter
+    expect(withoutLinkInputs(some)).toBe(some);
   });
 
   it("keeps the key and the links when the agent builds the SQL again", () => {

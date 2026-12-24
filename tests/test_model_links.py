@@ -492,6 +492,23 @@ def test_a_change_of_the_surrogate_key_starts_no_version(world):
     assert world.all()[0]["other_sk"] == hashlib.sha256(b"1").hexdigest() and VERSION not in world.all()[0]
 
 
+def test_history_and_the_key_in_one_save_start_no_version(world):
+    world.put((1, "IN"), (2, "SE"))
+    world.run(card(history="scd1"))
+    world.put((1, "IN"), (2, "FI"))
+    world.run(keyed())
+    assert sorted(world.versions()) == [(1, "IN", "Y"), (2, "FI", "Y"), (2, "SE", "N")]
+
+
+@pytest.mark.parametrize("load", [{"delete_missing": False}, {"pattern": "append"}])
+def test_a_column_of_the_sql_with_the_name_of_the_key_is_no_number(world, load):
+    world.put((1, "IN", 100), (2, "SE", 200))
+    world.run(card(history="scd1", load=load, sql=f"SELECT s.card_id, s.country, s.limit_amount AS {SK} FROM s"))
+    world.put((1, "IN", 100))
+    world.run(keyed(history="scd1", load=load, sql="SELECT s.card_id, s.country FROM s"))
+    assert {(r["card_id"], r[SK]) for r in world.latest()} == {(1, number(1)), (2, number(2))}
+
+
 @pytest.mark.parametrize("load", [{"delete_missing": False}, {"pattern": "append"}])
 def test_rows_that_the_run_does_not_build_get_their_number(world, load):
     """Also when the type of the key changes, as the message of a clash advises."""
@@ -502,6 +519,39 @@ def test_rows_that_the_run_does_not_build_get_their_number(world, load):
     assert {(r["card_id"], r[SK]) for r in world.latest()} == {(1, number(1)), (2, number(2))}
     world.run(keyed(history="scd1", load=load, surrogate_key_type="text"))
     assert {(r["card_id"], r[SK]) for r in world.latest()} == {(n, hashlib.sha256(str(n).encode()).hexdigest()) for n in (1, 2)}
+
+
+AS_DECIMAL = "SELECT CAST(s.card_id AS DECIMAL(10,2)) AS card_id, s.country FROM s"
+
+
+@pytest.mark.parametrize("over", [{"load": {"delete_missing": False}}, {"load": {"pattern": "append"}}, {"history": "scd2"}])
+def test_new_numbers_there_stop_a_run_that_keeps_old_links(world, over):
+    """The links are whole numbers before and after, so the types do not show it."""
+    world.put((1, "IN"), (2, "SE"))
+    world.run(keyed(history="scd1"))
+    world.payments((1, 1, DAY), (2, 2, DAY))
+    world.run(paid(**over))
+    world.run(keyed(history="scd1", sql=AS_DECIMAL))
+    world.payments((1, 1, DAY))
+    done = world.run(paid(**over), ok=False)
+    assert f"{SK} that do not fit the surrogate key of {CARD} now. Nothing is written" in done["message"]
+    assert world.links() == {1: (number(1),), 2: (number(2),)}
+
+
+def test_a_link_that_goes_and_comes_back(world):
+    """The old versions still have its numbers. They fit, or the run stops."""
+    world.put((1, "IN"), (2, "SE"))
+    world.run(keyed(history="scd1"))
+    world.payments((1, 1, DAY))
+    world.run(paid(history="scd2"))
+    world.payments((1, 2, DAY))
+    world.run(paid(history="scd2"))
+    world.run(paid(history="scd2", links=[]))
+    world.run(paid(history="scd2"))
+    assert {(r["card"], r[SK]) for r in world.all(PAID, "base")} == {(1, number(1)), (2, number(2))}
+    world.run(paid(history="scd2", links=[]))
+    world.run(keyed(history="scd1", surrogate_key_type="text"))
+    assert "Give the link another name" in world.run(paid(history="scd2"), ok=False)["message"]
 
 
 def test_a_new_type_of_the_other_key_stops_a_run_that_keeps_old_links(world):
@@ -515,16 +565,27 @@ def test_a_new_type_of_the_other_key_stops_a_run_that_keeps_old_links(world):
     assert world.links("card_sk") == {1: (hashlib.sha256(b"1").hexdigest(),)}
 
 
-def test_a_new_type_of_the_key_columns_there_corrects_the_links(local):
-    """All numbers there change. Here this is new logic, and no change of a payment."""
+def test_a_run_that_builds_all_rows_follows_the_other_key(world):
+    world.put((1, "IN"))
+    world.run(keyed(history="scd1"))
+    world.payments((1, 1, DAY))
+    world.run(paid())
+    world.run(keyed(history="scd1", sql=AS_DECIMAL))
+    world.run(paid())
+    assert world.links() == {1: (number("1.00"),)}
+
+
+def test_a_link_that_does_not_fit_any_more_can_be_corrected_on_its_page(local):
     local.put((1, "IN"))
     local.run(keyed(history="scd1"))
     local.payments((1, 1, DAY))
-    local.run(paid(history="scd2"))
-    local.run(keyed(history="scd1", sql="SELECT CAST(s.card_id AS DECIMAL(10,2)) AS card_id, s.country FROM s"))
-    local.run(paid(history="scd2"))
-    rows = local.all(PAID, "base")
-    assert [r[SK] for r in rows] == [number("1.00")]
+    data, _ = modelling.with_changed_rows(local.settings, D, paid())
+    modelling.save_model(local.settings, D, data)
+    assert changed_check.check(local.settings, D, PAID)["passed"]
+    modelling.save_model(local.settings, D, keyed(history="scd1", key=["card_id", "country"]))
+    assert not modelling.model_detail(local.settings, D, PAID)["changed_check"]["current"]
+    assert "must give a column for each key column" in modelling.run_model(local.settings, D, PAID)["message"]
+    assert not modelling.may_build_changed(local.settings, modelling.load_model(local.settings, D, PAID)[0])
 
 
 def test_only_the_changed_rows_builds_all_after_a_change_of_the_other_key(local):
@@ -542,7 +603,7 @@ def test_only_the_changed_rows_builds_all_after_a_change_of_the_other_key(local)
     assert changed_check.check(local.settings, D, PAID)["passed"]
     local.run(data)
     assert modelling.may_build_changed(local.settings, modelling.load_model(local.settings, D, PAID)[0])
-    local.run(keyed(history="scd1", sql="SELECT CAST(s.card_id AS DECIMAL(10,2)) AS card_id, s.country FROM s"))
+    local.run(keyed(history="scd1", sql=AS_DECIMAL))
     assert not modelling.may_build_changed(local.settings, modelling.load_model(local.settings, D, PAID)[0])
     local.run(data)
     assert local.links() == {10: (number("1.00"),), 11: (number("2.00"),)}
@@ -591,6 +652,16 @@ def test_a_model_that_others_link_to_keeps_its_key(local):
         modelling.save_model(local.settings, D, card())
 
 
+def test_an_older_draft_cannot_take_the_key_away(local):
+    local.put((1, "IN"))
+    local.run(keyed())
+    modelling.publish_model(local.settings, D, CARD)
+    modelling.save_model(local.settings, D, card())
+    modelling.save_model(local.settings, D, paid())
+    with pytest.raises(ModelError, match=f"{PAID} links to the surrogate key of {CARD}"):
+        modelling.publish_model(local.settings, D, CARD)
+
+
 def test_a_clash_with_a_key_that_is_gone_is_found(world, few_numbers):
     """Its old versions are still there, and a link to a version would find them."""
     a, b = [k for k in range(1, 30) if number(k) % 3 == 1][:2]
@@ -611,7 +682,7 @@ def test_an_expected_result_can_name_the_key(local):
 
 # Texts that engines read in their own way --------------------------------------------------------------------------
 
-ODD = ["1", "-1", "01", " 1", "1.0", "1.", "1_0", "1e3", "+1", "0x1", "-0", ".", "-", "1,000", "NaN", "9" * 30]
+ODD = ["1", "-1", "01", " 1", "1.0", "1.", "1_0", "1e3", "+1", "0x1", "-0", ".", "-", "1,000", "NaN", "9" * 30, "1\r", "1\n", "1\r\n", "\n1"]
 
 
 def test_both_engines_read_a_text_as_the_same_number(world):
@@ -625,7 +696,7 @@ def test_both_engines_read_a_text_as_the_same_number(world):
 
 
 def test_both_engines_read_a_text_as_the_same_date(world):
-    odd = ["2026-01-05", "2026-1-5", "2026", "2026-02-30", "2026-01-05 00:00:00", "2026-01-05T00:00:00Z", "2026-01-05 00:00:00+05:30", "today"]
+    odd = ["2026-01-05", "2026-1-5", "2026", "2026-02-30", "2026-01-05 00:00:00", "2026-01-05T00:00:00Z", "2026-01-05 00:00:00+05:30", "today", "2026-01-05\r", "2026-01-05\n"]
     world.put((1, "IN", 5, date(2026, 1, 5)))
     world.run(keyed(key=["changed_on"], history="scd1"))
     world.payments(*((n, v, DAY) for n, v in enumerate(odd)), card_type=pa.string())
