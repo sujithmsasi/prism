@@ -1,11 +1,11 @@
-# Test record: all 12 acceptance lines pass, with a stand-in AI
+# Test record: all 15 acceptance lines pass, with a stand-in AI
 
 - Spec: `./spec.md`
-- Commit: 57a6d27 on `feat/project-thread-akeo6f`, with D203 of `feature/prism-demo` merged in. After it, only this record
+- Commit: 325fa3e on `feat/project-thread-akeo6f`, with D203 of `feature/prism-demo` merged in. After it, only this record
   was changed
 - Where: Linux, Python 3.13.18, Node v22.24.0, local engine. PySpark was not installed
 - Recorded by: the author of the change, 2026-12-24. The reviewer agent ran once. Its findings on weak rewrites, hidden values,
-  removals and Undo are fixed and have tests. It did not read the fixes again. The verifier agent did not run
+  removals and Undo are fixed and have tests. It did not read the fixes again, nor A13 to A15. The verifier agent did not run
 
 Status per line: PASS (seen, with evidence), FAIL (seen failing, with evidence) or NOT OBSERVED (not run, with
 the reason). A line nobody saw run is NOT OBSERVED, never PASS.
@@ -13,13 +13,13 @@ the reason). A line nobody saw run is NOT OBSERVED, never PASS.
 ## make verify
 Run as `python scripts/verify.py`, with the Python tests on four workers.
 ```
-PRISM verify summary: commit 57a6d27, Linux 6.18.44-fc-v5705, Python 3.13.18, Node v22.24.0
+PRISM verify summary: commit 325fa3e, Linux 6.18.44-fc-v5705, Python 3.13.18, Node v22.24.0
 ========================================================================
-PASS          python tests                       2398 passed, 126 skipped, 4 warning [205s]
+PASS          python tests                       2398 passed, 126 skipped, 4 warning [162s]
 NOT OBSERVED  skipped python tests               126 skipped: 111 x Spark engine not available: PySpark is not installed; 6 x could not import 'anthropic'; 5 x cfn-lint is not installed; 3 x could not import 'boto3'; 1 x could not import 'grpc'
 PASS          AI evals (stand-in AI)             12 golden cases, score 1.00 [3s]
-PASS          web build (type check + bundle)     [20s]
-PASS          web tests                          536 passed [35s]
+PASS          web build (type check + bundle)     [17s]
+PASS          web tests                          540 passed [32s]
 PASS          line endings
 NOT OBSERVED  scrub: secrets                     gitleaks is not installed: https://github.com/gitleaks/gitleaks
 NOT OBSERVED  scrub: personal patterns           no .scrub-patterns file (or only blank lines): add your personal details, one per line
@@ -50,6 +50,9 @@ answers that were written by hand. "Tests" below are `tests/test_check_rewrite.p
 | A10 | PASS | In the app: only the one rewrite with nothing but a new name was ticked. Three others were not |
 | A11 | PASS | Tests |
 | A12 | PASS | Tests. In the app: one rewrite repeated another, and became a removal that names it |
+| A13 | PASS | In the app, at 325fa3e, with an AI that takes 5 seconds: only "View output data", "View SQL" and "Show all columns" stayed on. The rest came back with the answer. A failed call: `rewriteChecks.test.tsx` |
+| A14 | PASS | In the app: Next and Back, and the suggestions were still there. The ticks: `rewriteChecks.test.tsx` |
+| A15 | PASS | In the app: the lines stood above the table, with what the example tests |
 
 ## Not observed, and who checks it
 - Live AI: no AI connection here. How good real answers are is not known -> owner: press the button once, and run `make eval-live`
