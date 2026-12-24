@@ -282,6 +282,7 @@ def _to_datalake(run: _Run, rows: list[dict[str, Any]], now: datetime, *, last_p
     batch_id = result.batch_id
     # Datalake: SCD2 by standard (new versions for new and changed rows), or append-only
     log(f"Datalake: {spec.datalake.history} into datalake.{spec.table_name}")
+    before = engine.datalake_save(spec) if spec.base.enabled else None
     lake = engine.merge_datalake(spec, rows, now)
     log(f"Datalake: {lake.inserted} new, {lake.updated} changed, {lake.skipped} unchanged, {lake.deleted} closed")
     scd2 = spec.datalake.history == "scd2"
@@ -321,10 +322,10 @@ def _to_datalake(run: _Run, rows: list[dict[str, Any]], now: datetime, *, last_p
         merge = engine.merge_base(spec, rows, now)
         result.rows.update(base_inserted=merge.inserted, base_updated=merge.updated, base_skipped=merge.skipped)
         log(f"Base: {merge.inserted} inserted, {merge.updated} updated, {merge.skipped} skipped")
-        if last_part and keys_seen is None:  # else the caller closes missing keys at the end, and base follows then
-            behind = engine.match_base(spec, now)
-            if behind:
-                result.rows["base_caught_up"] = behind
+        # With keys_seen the caller closes missing keys at the end, and base follows then
+        copied = engine.match_base(spec, now, before, closes=spec.load_mode == "full_file", more=not last_part or keys_seen is not None)
+        if copied:
+            result.rows["base_caught_up"] = copied
         if controls:
             found = controls(spec, "base", batch_id)
             result.checks += found

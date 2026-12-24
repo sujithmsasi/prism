@@ -606,7 +606,7 @@ def run_json_file(settings: Settings, spec: ObjectSpec, engine, path: str | Path
         if gone:
             log(f"Datalake: {gone:,} records are no longer in the file, so they are closed")
         for table in load.tables:  # after the last part: base follows the datalake (D215)
-            engine.match_base(table.spec, now)
+            engine.match_base(table.spec, now, engine.datalake_save(table.spec))
         ledger.mark_loaded(ledger_table, file_hash, {"batch_id": batch_id, "file": path.name, "time": now.isoformat(),
                                                      "spec_version": spec.spec_version})
         note = _flag_new_attributes(ledger, load)

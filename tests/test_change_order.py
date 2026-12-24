@@ -336,13 +336,17 @@ def test_a_base_that_was_off_for_some_files_follows_the_datalake_again(loads, hi
                          (4, "initiated", "Y")]
 
 
-def test_a_base_that_was_always_on_has_nothing_to_catch_up(loads):
-    spec = loads.with_base(history="scd2")
+@pytest.mark.parametrize("history", ["scd1", "scd2"])
+def test_a_base_that_was_always_on_has_nothing_to_catch_up(loads, history):
+    """Then the two tables are compared only in the first load."""
+    spec, compare, compared = loads.with_base(history=history), loads.engine._compare_base, []
+    loads.engine._compare_base = lambda *a, **kw: compared.append(1) or compare(*a, **kw)
     for f in (*_two_files(loads), loads.file("c", (1, "D", 20, "settled"), (3, "U", 20, "settled"))):
         loads.load(f, spec)
         run = _last_run(loads)
         assert "base_caught_up" not in run["rows"] and run["message"] == "loaded and reconciled"
-    assert loads.engine.match_base(spec, T0 + timedelta(days=1)) == 0
+    assert len(compared) == 1
+    assert loads.engine.match_base(spec, T0 + timedelta(days=1)) == 0 and len(compared) == 2
 
 
 def test_a_base_turned_on_later_gets_the_rows_of_earlier_files(engine, settings, tmp_path):

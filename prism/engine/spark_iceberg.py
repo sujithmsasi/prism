@@ -45,7 +45,7 @@ from prism.core.run_log import log
 from prism.core.spec import ObjectSpec
 from prism.core.standard_columns import ROW_NUMBER  # staging only, so "last row per key wins" is exact
 from prism.engine import spark_versions
-from prism.engine.base import MergeResult
+from prism.engine.base import FOLLOWED, MergeResult
 from prism.engine.local_iceberg import OP_BEFORE_IMAGE, OP_DELETE, TableSchemas
 
 CATALOG = "prism"
@@ -1428,6 +1428,7 @@ class SparkIcebergEngine(TableSchemas):
         from pyspark.sql import functions as F
 
         ident = self.table(spec, "datalake")
+        before = self._current_snapshot(ident)
         cur_col, exp_col = self._cur, self.settings.scd2("effective_to")
         seen = self.frame_from_arrow(pa.table({"key_hash": pa.array(keys, pa.string())}))
         at = datetime.combine(business_date, datetime.min.time(), timezone.utc) if (
@@ -1449,7 +1450,7 @@ class SparkIcebergEngine(TableSchemas):
                 """)
             self.spark.catalog.dropTempView(view)
             log(f"Datalake: closed {n} current version(s) of keys missing from the chunked full snapshot")
-        self.match_base(spec, now)
+        self.match_base(spec, now, before, closes=True)
         gone.unpersist()
         return n
 
@@ -1462,6 +1463,7 @@ class SparkIcebergEngine(TableSchemas):
         from pyspark.sql import functions as F
 
         ident = self.table(spec, "datalake")
+        before = self._current_snapshot(ident)
         cur_col, exp_col = self._cur, self.settings.scd2("effective_to")
         gone_at = self.frame_from_arrow(pa.table({
             "_in": pa.array(values, pa.string()),
@@ -1485,16 +1487,38 @@ class SparkIcebergEngine(TableSchemas):
                     WHEN MATCHED THEN UPDATE SET t.{_q(exp_col)} = s._close_at, t.{_q(cur_col)} = '{self._flag['expired']}'
                 """)
             self.spark.catalog.dropTempView(view)
-        self.match_base(spec, load.at)
+        self.match_base(spec, load.at, before, closes=True)
         gone.unpersist()
         return n
 
-    def match_base(self, spec: ObjectSpec, now: datetime) -> int:
-        """The 1:1 base table follows the current rows of the datalake: it closes what is closed there (D214), and copies the
-        rows that it does not have, because it was off then (D215). Same result as the local engine. Returns the number of
-        rows that were copied."""
+    def datalake_save(self, spec: ObjectSpec) -> int | None:
+        return self._current_snapshot(self.table(spec, "datalake"))
+
+    def _followed(self, spec: ObjectSpec) -> str | None:
+        return self._iceberg_table(self.table(spec, "base")).properties().get(FOLLOWED)
+
+    def match_base(self, spec: ObjectSpec, now: datetime, before: int | None = None, *, closes: bool = False,
+                   more: bool = False) -> int:
+        """The 1:1 base table follows the current rows of the datalake. A row that the datalake closed ends in a base with
+        history (D214): change files have a delete row, but a full file or extract has none. A row that base does not have,
+        because it was off then, is copied (D215). Same result as the
+        local engine.
+        `before` is the save of the datalake before this load. Base remembers the save that it last followed. When the two are
+        the same, it has all rows, and the tables are not compared. `closes`: the load may have closed rows with no delete row.
+        `more`: other parts of the same load come after this one. Returns the number of rows that were copied."""
         if not spec.base.enabled or spec.datalake.history != "scd2":
             return 0
+        level = before is not None and self._followed(spec) == str(before)
+        if more and not level:
+            return 0
+        copied = 0
+        if not level or (closes and spec.base.history == "scd2"):
+            copied = self._compare_base(spec, now, copy=not level)
+        if (save := str(self.datalake_save(spec))) != self._followed(spec):
+            self.spark.sql(f"ALTER TABLE {self.table(spec, 'base')} SET TBLPROPERTIES ('{FOLLOWED}'='{save}')")
+        return copied
+
+    def _compare_base(self, spec: ObjectSpec, now: datetime, copy: bool) -> int:
         from pyspark.sql import functions as F
 
         rh, scd2 = self.settings.col("record_hash"), spec.base.history == "scd2"
@@ -1504,18 +1528,19 @@ class SparkIcebergEngine(TableSchemas):
         gone = base.join(lake.select("key_hash"), "key_hash", "left_anti").select("key_hash")
         if scd2:
             self._close_in_base(spec, gone, now)
+        if not copy:
+            return 0
         same = [lake["key_hash"] == base["key_hash"], F.coalesce(lake[rh], F.lit("")) == F.coalesce(base["_old_hash"], F.lit(""))]
-        incoming = lake.join(base, same, "left_anti").cache()
-        n = incoming.count()
-        deletes = 0
+        behind = lake.join(base, same, "left_anti").cache()
+        n, incoming = behind.count(), behind
         if spec.source.connector == "cdc" and not scd2:  # deleted while base was off
-            gone = gone.withColumn(self.settings.col("op_type"), F.lit(OP_DELETE)).cache()
-            deletes = gone.count()
-        if n or deletes:
-            self._write_base(spec, incoming.unionByName(gone, allowMissingColumns=True) if deletes else incoming, now)
-            log(f"Base: {n} rows that the datalake had already are copied")
+            incoming = behind.unionByName(gone.withColumn(self.settings.col("op_type"), F.lit(OP_DELETE)), allowMissingColumns=True)
+        incoming = incoming.cache()
+        if incoming.count():
+            self._write_base(spec, incoming, now)
+            log(f"Base: copied {n} rows that the datalake had already")
         incoming.unpersist()
-        gone.unpersist()
+        behind.unpersist()
         return n
 
     def _close_in_base(self, spec: ObjectSpec, gone, now: datetime) -> None:
