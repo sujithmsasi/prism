@@ -150,6 +150,7 @@ def check_bundle(ev: Evidence, repo: Path, job_path: Path, job: dict, lock: Lock
                actual={"digest": actual, "problems": problems},
                reason=f"{'; '.join(problems)}. {REPUBLISH}" if problems else None)
 
+    check_day_check(ev, subject, job)
     check_lumen_pin(ev, repo, subject, job, rel_job, lock)
 
     check_template(ev, repo, subject, job, rel_job)
@@ -271,6 +272,7 @@ def check_group(ev: Evidence, repo: Path, job_path: Path, job: dict, lock: Lock)
            "names", "failed" if problems else "passed",
            expected=len(job.get("members") or []), actual={"problems": problems},
            reason="; ".join(problems) or None)
+    check_day_check(ev, subject, job)
     check_lumen_pin(ev, repo, subject, job, rel_job, lock)
     check_template(ev, repo, subject, job, rel_job)
 
@@ -307,6 +309,7 @@ def check_model(ev: Evidence, repo: Path, job_path: Path, job: dict, lock: Lock)
                reason=f"{'; '.join(problems)}. {REPUBLISH}" if problems else None)
     check_compiled(ev, subject, job)
     check_column_settings(ev, subject, job)
+    check_day_check(ev, subject, job)
     check_lumen_pin(ev, repo, subject, job, rel_job, lock)
     if (job.get("deploy") or {}).get("template"):
         check_template(ev, repo, subject, job, rel_job)
@@ -337,6 +340,17 @@ def check_compiled(ev: Evidence, subject: dict, job: dict) -> None:
     ev.add(subject, "PRISM-MODEL-01", "compiled_sql", criterion, "passed" if ok else "failed",
            expected=block.get("digest"), actual=actual,
            reason=None if ok else f"The compiled Spark SQL was changed after PRISM wrote it. {REPUBLISH}")
+
+
+def check_day_check(ev: Evidence, subject: dict, job: dict) -> None:
+    """The SQL of the end of day check (D210) matches its digest. Most job configs have none, and get no line."""
+    blocks = [b for b in [job.get("day_check"), *((m or {}).get("day_check") for m in job.get("members") or [])] if b]
+    if not blocks:
+        return
+    changed = [b for b in blocks if not isinstance(b, dict) or compiled_digest(b) != b.get("digest")]
+    ev.add(subject, "PRISM-CHECK-01", "day_check_sql", "The SQL of the end of day check matches its digest",
+           "failed" if changed else "passed", expected=len(blocks), actual={"changed": len(changed)},
+           reason=f"The SQL of the end of day check was changed after PRISM wrote it. {REPUBLISH}" if changed else None)
 
 
 def _dig(value, *keys):

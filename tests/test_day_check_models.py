@@ -261,8 +261,10 @@ def test_a_wrong_column_of_the_table_is_never_same(ready, monkeypatch, over):
     assert result["word"] == "not_checked" and "has no column nope" in result["reason"]
 
 
-def test_one_line_that_cannot_run_does_not_hide_the_others(ready):
-    run(ready, wrong(ready, {**LINE, "name": "broken", "input_value": "SUM(nope)"}, LINE))
+@pytest.mark.parametrize("over", [{"input_value": "SUM(nope)"}, {"input_value": "SUM(amount) -- all"},
+                                  {"input_where": "transaction_type = :nope"}])
+def test_one_line_that_cannot_run_does_not_hide_the_others(ready, over):
+    run(ready, wrong(ready, {**LINE, "name": "broken", **over}, LINE))
     result = checked(ready)
     assert result["word"] == "different" and "broken" in result["reason"]
 

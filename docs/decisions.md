@@ -1545,6 +1545,18 @@ Why: every rule on a model looks at one row of its result, so a wrong value in t
 Extends: D204 (the check), D193 (lineage), D154 (sensitive values).
 Revisit if: people accept proposed lines without reading them, or a line needs two inputs.
 
+## D210. The end of day check goes to AWS as SQL in the job config, and LUMEN runs it
+- The job config of an object, a run group member or a model with `day_check` has a block of the same name, contract `prism-day-check-job/v1`. It has the SQL for both sides, which rows are compared, and its own digest. Without the setting nothing is written, so other job configs stay the same.
+- PRISM writes the SQL with the same rules as its own check. A sensitive total, or a line that PRISM would not compare, is left out of the block, and `notes` says why. A mistake in a line never stops a publish.
+- The block uses the published inputs of a model, so a draft of an input does not change it.
+- The SQL of a database source has names in double quotes. A MySQL session needs `ANSI_QUOTES` for it. The connection of a person's PRISM does not change the job config.
+- Landed files have no table, so the SQL reads a view, `landed_rows`. `rows` says which landed rows LUMEN puts in it.
+- Publish shows a note with the LUMEN release that can run the check: 0.12.0, a proposal. A release file that names `day_check:1` wins (D186), and `runtime.day_check_since` wins over both. Publish does not wait, because the loads are right without the check.
+- Pull request check `day_check_sql` (PRISM-CHECK-01) fails when a block was changed by hand.
+Why: LUMEN has no DuckDB and no copy of PRISM's rules. With the SQL ready, both check the same numbers.
+Extends: D155 (compiled SQL with a digest), D204, D209.
+Revisit if: LUMEN has to give the word Source moved, or needs one job for all tables of a domain, or a check of tables without the setting.
+
 ## Open
 - End of day check (D204): which hour it runs in AWS and who starts it, and whether JSON files, REST API and Salesforce objects need the source side too
 - Business glossary (D195): who approves a change to a Tier 2 CDE, the allowed values of Master Layer, if a column that is not a CDE needs a term, loading approved terms from the catalogue, shared terms of many domains, labels that reach the AI guard through the lineage (a renamed sensitive column in a model is found only by its new name), the name of the data catalogue as a setting (the page says Collibra), a first live eval run of the glossary drafts

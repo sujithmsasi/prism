@@ -907,6 +907,8 @@ def group_preview(settings: Settings, domain: str, group: str, repo_name: str | 
                                      + _member_pin_notes(settings, bundle)
                                      + [f"{m.object}: {note}" for m in bundle.member_specs
                                         for note in job_bundle.speed_notes(m)]
+                                     + job_bundle.day_check_notes(settings, bundle.member_specs, [
+                                         m.get("day_check") for m in bundle.job["members"]], bundle.lumen_version)
                                      + job_bundle.archive_notes(repo, bundle.adapter, bundle.lumen_version)
                                      + job_bundle.connection_notes(settings, repo, bundle.adapter, bundle.job["members"],
                                                                    bundle.lumen_version)

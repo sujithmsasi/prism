@@ -94,7 +94,7 @@ not load makes the table **Different**.
 - A1 to A7, A9, A13, A14: `tests/test_day_check.py`
 - A10 to A14 for models: `tests/test_day_check_models.py`, and `web/src/pages/dayCheck.test.tsx` for A11
 - A8: `web/src/pages/dayCheck.test.tsx`
-- A16: `tests/test_domain_publish.py` and `tests/test_model_publish.py`
+- A16: `tests/test_day_check_job.py`
 
 ## Standards check
 - data-standards: totals in decimals, times in UTC, one result for each business date

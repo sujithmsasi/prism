@@ -240,21 +240,24 @@ def _which(lines: list[dict[str, Any]]) -> str:
 
 class _Facts:
     """What the lineage and the labels say about the models of one check. Each model is looked at once, because an input
-    model without columns in its spec must be built to know them."""
+    model without columns in its spec must be built to know them. `published`: read the published inputs, not their drafts."""
 
-    def __init__(self, settings: Settings):
-        self.settings, self.scheme = settings, sensitive_data.load_scheme(settings)
-        self.names: dict[tuple[str, str], tuple[str, ...]] = {}
+    def __init__(self, settings: Settings, published: bool = False):
+        self.settings, self.scheme, self.published = settings, sensitive_data.load_scheme(settings), published
+        self.schemas: dict[tuple[str, str], pa.Schema] = {}
         self.known: dict[tuple[str, str], tuple[dict[str, str | None], str | None]] = {}
 
     def relation(self, spec: ModelSpec, formulas: bool = False) -> tuple[Any, str | None]:
-        given = []
-        for i in spec.inputs:
-            key = (i.ref, i.model_dump_json(include={"kind", "read"}))
-            if key not in self.names:
-                self.names[key] = tuple(modelling._input_schema(self.settings, spec.domain, i).names)  # noqa: SLF001
-            given.append((i.alias, self.names[key]))
-        return lineage.model_relation(spec.model_dump_json(include=lineage.BUILD), tuple(given), formulas)
+        given = tuple((i.alias, tuple(self.schema(spec.domain, i).names)) for i in spec.inputs)
+        return lineage.model_relation(spec.model_dump_json(include=lineage.BUILD), given, formulas)
+
+    def schema(self, domain: str, inp: ModelInput) -> pa.Schema:
+        key = (inp.ref, inp.model_dump_json(include={"kind", "read"}))
+        if key not in self.schemas:
+            own = self.spec_of(domain, inp)
+            self.schemas[key] = modelling._input_schema(self.settings, domain, inp,  # noqa: SLF001
+                                                        own if isinstance(own, ModelSpec) else None)
+        return self.schemas[key]
 
     def action(self, spec: ObjectSpec | ModelSpec, column: str) -> str:
         """keep, mask or hide: what people may see of a column's values (D154)."""
@@ -281,7 +284,7 @@ class _Facts:
         if key in self.known:
             return self.known[key]
         self.known[key] = ({}, None)  # models that read each other in a circle are refused on save
-        inputs = {i.alias: self._spec_of(spec.domain, i) for i in spec.inputs}
+        inputs = {i.alias: self.spec_of(spec.domain, i) for i in spec.inputs}
         worst = functools.reduce(stricter, (self._labels(i)[1] for i in inputs.values()), None)
         relation, _ = self.relation(spec)
         live = sensitive_data.domain_labels(self.settings, spec.domain)
@@ -293,9 +296,13 @@ class _Facts:
         self.known[key] = labels, functools.reduce(stricter, labels.values(), worst)
         return self.known[key]
 
-    def _spec_of(self, domain: str, inp: ModelInput) -> ObjectSpec | ModelSpec:
-        return catalog.load_table_spec(self.settings, domain, inp.ref) if inp.kind == "object" else \
-            modelling.load_model(self.settings, domain, inp.ref)[0]
+    def spec_of(self, domain: str, inp: ModelInput) -> ObjectSpec | ModelSpec:
+        if inp.kind == "object":
+            return catalog.load_table_spec(self.settings, domain, inp.ref)
+        try:
+            return modelling.load_model(self.settings, domain, inp.ref, prefer_draft=not self.published)[0]
+        except catalog.NotFound:  # only a draft so far
+            return modelling.load_model(self.settings, domain, inp.ref)[0]
 
 
 # Newer data -----------------------------------------------------------------------------------------------------------
@@ -549,7 +556,11 @@ class _Rows:
         if self.where:
             inner = f"SELECT * FROM ({inner}) WHERE ({self.where})"
         sql, bound = model_steps.bind(f"{select} FROM ({inner}) AS {modelling._q(self.alias)}{tail}", self.params)  # noqa: SLF001
-        modelling.check_select(sql)
+        try:
+            modelling.check_select(sql)
+        except modelling.ModelError as exc:  # a comment at the end of a line, for example
+            _log.warning("day check: a line could not be read on %s: %s", self.alias, exc)
+            raise CannotCheck(f"Its SQL does not run on {self.alias}. See App logs for the error.") from exc
         con = modelling._connect()  # noqa: SLF001 - one DuckDB set-up for every model query
         try:
             con.register("__rows", self._batches(columns))

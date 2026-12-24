@@ -30,7 +30,7 @@ from typing import Any, Callable
 
 import yaml
 
-from prism.core import appflow, lifecycle, lumen_releases, table_format
+from prism.core import appflow, day_check_job, lifecycle, lumen_releases, table_format
 from prism.core.config import Settings
 from prism.core.domain_repos import _config
 from prism.core.repo_link import GLUE_LUMEN_SINCE, GRAVITON_SINCE, JDBC_SINCE, DomainRepo, glue_release, lumen_release
@@ -342,6 +342,20 @@ def format_3_reasons(settings: Settings, spec: Any, repo: DomainRepo, adapter: s
     return out
 
 
+def day_check_block(block: dict[str, Any] | None) -> dict[str, Any]:
+    """The end of day check of a job config, with its own digest (D210). Nothing without the setting, so any other job config
+    stays as it is."""
+    return {"day_check": with_digest(block)} if block else {}
+
+
+def day_check_notes(settings: Settings, specs: list[Any], blocks: list[dict[str, Any] | None], lumen_version: str) -> list[str]:
+    """The block is written for every release. A release file that names the capability wins over the proposed release, and
+    runtime.day_check_since wins over both."""
+    since = str((_config(settings).get("runtime") or {}).get("day_check_since")
+                or lumen_releases.since(settings, day_check_job.CAPABILITY, day_check_job.SINCE))
+    return day_check_job.notes(settings, specs, blocks, since, lumen_release(lumen_version) < lumen_release(since), lumen_version)
+
+
 def spec_reasons(settings: Settings, specs: list[ObjectSpec], lumen_version: str) -> list[str]:
     """What these specs ask for that the LUMEN release cannot do."""
     found = (staging_only_reason(settings, specs, lumen_version), change_list_reason(settings, specs, lumen_version),
@@ -595,6 +609,7 @@ def job_config(settings: Settings, spec: ObjectSpec, repo: DomainRepo, *, spec_p
         "settings": {**column_settings(settings), **earlier_columns(settings, lumen_version or repo.lumen_version)},
         "resources": {k: dict(v) if isinstance(v, dict) else v for k, v in resources.items()},
         **extra,
+        **day_check_block(day_check_job.object_block(settings, spec)),
         "deploy": deploy,
         "schedule": {"orchestrator": "external", "freshness_tier": spec.freshness_tier},
         "published": {"spec_version": spec.spec_version, **_version_meta(settings, spec)},
@@ -1149,6 +1164,7 @@ def render(settings: Settings, spec: ObjectSpec, repo: DomainRepo, *, adapter: s
         bundle.warnings.append(f"{ADAPTERS[chosen]['label']} has no {repo.iac} template yet, so this object cannot be "
                                "published to the domain repository. Pick another engine or wait for that adapter.")
     bundle.warnings.extend(speed_notes(spec))
+    bundle.warnings.extend(day_check_notes(settings, [spec], [job.get("day_check")], bundle.lumen_version))
     bundle.files.extend(repo_files(repo, {job_path: lumen_version}))
     return bundle
 
@@ -1511,6 +1527,7 @@ def group_job_config(settings: Settings, group: Any, members: list[ObjectSpec], 
                      "path": repo.path(repo.spec_path, spec.domain, spec.source.system, spec.object),
                      "digest": spec_digest(text)},
             "freshness_tier": spec.freshness_tier,
+            **day_check_block(day_check_job.object_block(settings, spec)),
         })
     return {
         "contract": GROUP_CONTRACT,
@@ -1797,6 +1814,7 @@ def model_job_config(settings: Settings, spec: Any, repo: DomainRepo, *, spec_pa
         **({"phases": phases} if phases else {}),
         # The Spark SQL LUMEN runs, compiled by PRISM with its own digest (D155).
         "compiled": with_digest(compiled),
+        **day_check_block(day_check_job.model_block(settings, spec)),
         "load": spec.load.model_dump(mode="json") if spec.load is not None else {"pattern": "rebuild"},
         "params": [p.model_dump(mode="json", exclude_none=True) for p in spec.params],
         "requires": model_requires(spec, adapter),
@@ -1910,4 +1928,5 @@ def render_model(settings: Settings, spec: Any, spec_text: str, repo: DomainRepo
     bundle.files.extend(repo_files(repo, {job_path: lumen_version}))
     bundle.warnings.extend(model_notes(settings, bundle, repo))
     bundle.warnings.extend(speed_notes(spec, MODEL_FIELDS))
+    bundle.warnings.extend(day_check_notes(settings, [spec], [job.get("day_check")], bundle.lumen_version))
     return bundle

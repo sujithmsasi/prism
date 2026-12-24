@@ -395,6 +395,7 @@ With `include_checks` on (the default, in either deploy mode), PRISM adds `.gith
 | `lumen_pin` | `PRISM-BUNDLE-02` | The job config's LUMEN release is the one `prism.lock` gives it (its own pin under `jobs`, else the default), and its template deploys that release (D96) |
 | `template_matches_job` | `PRISM-BUNDLE-03` | The template exists and was rendered for this job config and spec digest |
 | `compiled_sql` | `PRISM-MODEL-01` | Model job configs only: the `compiled` block is there and matches its digest (D155); a model published by an older PRISM fails until it is published again |
+| `day_check_sql` | `PRISM-CHECK-01` | Only with a `day_check` block, also in a run group: each block matches its digest (D210) |
 | `column_settings` | `PRISM-MODEL-02` | Model job configs that read an object: `settings` names `landing_columns` and `scd2` (D181); a model published by an older PRISM fails until it is published again |
 | `cfn_lint` | `PRISM-IAC-01` | cfn-lint reports no errors (warnings do not fail) |
 | `data_tests.<test>` | `PRISM-DATA-01` | LUMEN's `lumen.check`, at the pinned release, passes the spec's data tests on `prism/fixtures/<system>/<object>/` |
