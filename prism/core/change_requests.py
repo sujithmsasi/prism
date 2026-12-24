@@ -27,8 +27,8 @@ from typing import Any
 
 import yaml
 
-from prism.core import (access, activity, ai_log, ai_review, asset_locks, catalog, domain_publish, llm as llm_mod, modelling, people,
-                        request_agent, request_delivery, request_fixes, work_items)
+from prism.core import (access, activity, ai_log, ai_review, asked_changes, asset_locks, catalog, domain_publish,
+                        llm as llm_mod, modelling, people, request_agent, request_delivery, request_fixes, work_items)
 from prism.core.config import Settings
 
 STAGES = ("capture", "intent_review", "spec", "plan", "build", "verify", "review", "live")
@@ -139,7 +139,8 @@ def _read_file(settings: Settings, req: dict[str, Any], name: str, version: int 
     meta = versions[-1] if version is None else next((v for v in versions if v["version"] == version), None)
     if meta is None:
         raise catalog.NotFound(f"{name}.md version {version} not found")
-    return (_dir(settings, req["domain"], req["id"]) / f"{name}.v{meta['version']}.md").read_text(encoding="utf-8")
+    text = (_dir(settings, req["domain"], req["id"]) / f"{name}.v{meta['version']}.md").read_text(encoding="utf-8")
+    return asked_changes.build_file(text) if name == "build" else text
 
 
 def _write_file(settings: Settings, req: dict[str, Any], name: str, content: str, actor: str, kind: str,
@@ -594,14 +595,17 @@ def _build_turn(settings: Settings, req: dict[str, Any], llm: llm_mod.LLMSetting
     persons = bool((_saved_model(settings, req) or {}).get("edited")) or (not last and before is not None)
     with _ai_scope(req):
         build = request_delivery.build_model(settings, _llm(settings, llm), req, note, checks)
-        missed = [c["change"] for c in build.get("changes") or [] if c.get("done") == "no"]
+        undone = [c for c in build.get("changes") or [] if c.get("done") == "no"]
+        missed = [c["change"] for c in undone]
         if build["ok"] and note and missed and build.get("drafter") == "ai":
             # The agent checks its own work once: a change it did not make gets one more try, then it says so (D168).
-            again = request_delivery.build_model(settings, _llm(settings, llm), req, f"{note} These asked changes are "
-                                                 f"still not in the model: {' '.join(missed)}", checks)
-            if again["ok"]:
+            still = "\n".join(asked_changes.point(c["id"], None, c["change"]) if c.get("id") else c["change"]
+                              for c in undone)
+            again = request_delivery.build_model(settings, _llm(settings, llm), req,
+                                                 f"{note}\n{asked_changes.STILL_MISSING}\n{still}", checks)
+            if again["ok"] and again.get("drafter") == "ai":
                 build = {**again, "retried": missed}
-            else:  # the second try did not build: keep the first one, which build_model had already replaced
+            else:  # the second try did not build, or the AI gave no answer: keep the first one, with its own results
                 modelling.save_model(settings, req["domain"], yaml.safe_load(build["yaml"]))
     build.update(_keep_replaced(settings, req, before, build["model"], persons, last))
     if not req.get("model"):
@@ -728,7 +732,8 @@ def _later_round(findings: list[dict[str, Any]], last_flags: list[dict[str, Any]
         hit = next((fid for fid, wanted in asked if wanted & names), None)
         if hit:
             wanted = dict(asked)[hit]
-            done = next((c for c in changes if _names(c.get("change") or "") & wanted), None)
+            done = next((c for c in changes if c.get("id") == hit), None) \
+                or next((c for c in changes if not c.get("id") and _names(c.get("change") or "") & wanted), None)
             f = {**f, "asked_before": hit}
             if done:
                 f["asked_result"] = (f"{request_delivery.CHANGE_RESULT.get(done['done'], done['done'])}: "
@@ -923,7 +928,22 @@ def get_request(settings: Settings, domain: str, req_id: str) -> dict[str, Any]:
     req["saved_model"] = _saved_model(settings, req)
     queued, direct = _queued(req, req["stage"])
     req["queued_build"] = len(queued) > len(direct) or bool(req["stage"] == "verify" and req.get("queued_fixes"))
+    _read_old_build(req)
     return req
+
+
+def _read_old_build(req: dict[str, Any]) -> None:
+    """Show a build made before D208 like a new one: one row per asked change, and the true reason when the AI gave
+    no answer PRISM could use. Only what is shown changes, not the saved request."""
+    build = req.get("build") or {}
+    if build.get("ai_down"):
+        build.setdefault("sql_kept", asked_changes.kept_sql(build.get("notice") or ""))
+        build.setdefault("ai_answered", llm_mod.answered(build["ai_down"]))
+    if build.get("changes"):
+        build["changes"] = asked_changes.rows(build["changes"], bool(build.get("sql_kept")))
+    for m in req["messages"]:
+        if m.get("kind") == "review_note":
+            m["text"] = asked_changes.lines(m["text"])
 
 
 AUTHOR_WAITS = ("You wrote this request or built it, so another person reviews and approves it. Review is "
@@ -2104,7 +2124,7 @@ def send_back(settings: Settings, domain: str, req_id: str, note: str, actor: st
             raise RequestError(why)
         stage = req["stage"]
         queued, direct = _queued(req, stage)
-        changes = " ".join(f"{f['id']} ({f['text']}): {f['change']}." for f in queued if f not in direct)
+        changes = "\n".join(asked_changes.point(f["id"], f["text"], f["change"]) for f in queued if f not in direct)
         if direct and not changes and not (note or "").strip() and stage in FIX_STAGES:
             _use(settings, req, direct, who)  # only setting changes: PRISM makes them, nothing is rebuilt (D168)
             _save(settings, req)
@@ -2117,14 +2137,15 @@ def send_back(settings: Settings, domain: str, req_id: str, note: str, actor: st
                 "flags": [dict(f) for f in _stage_flags(req, "review")]})
         fixes = (req.pop("queued_fixes", None) or {}) if stage == "verify" else {}
         if fixes:
-            changes = " ".join([changes] + [f"{line}: {q['note']}" for line, q in sorted(fixes.items())]).strip()
+            changes = "\n".join([changes] + [asked_changes.point(line, None, q["note"])
+                                             for line, q in sorted(fixes.items())]).strip()
         if not changes and not (note or "").strip():
             raise RequestError("There is nothing to send. No change waits in the queue and the note is empty. If you "
                                "just sent the queued changes, they are already done: the page now shows the latest "
                                "state. To ask for something else, write a note.")
         if (note or "").strip() or not changes:
             note = _clean_text(note, 4000, "The note")
-            note = f"{note} {changes}".strip() if changes else note
+            note = f"{note}\n{changes}" if changes else note
         else:
             note = changes
         req["messages"].append({"id": len(req["messages"]) + 1, "role": "person", "author": who, "time": _now(),
@@ -2145,7 +2166,7 @@ def send_back(settings: Settings, domain: str, req_id: str, note: str, actor: st
                 failed = [f"{r['id']} ({r['message']})" for r in (req.get("verify") or {}).get("results", [])
                           if r["status"] == "failed"]
                 if failed:
-                    note = f"{note} Failing lines: {'; '.join(failed)}."
+                    note = f"{note}\n{asked_changes.FAILING}{'; '.join(failed)}."
             _event(req, who, "person", "sent_back" if stage != "build" else "redraft", note)
             if stage != "build":
                 _stage(req, "build", who, "person")

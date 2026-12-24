@@ -48,14 +48,19 @@ BEDROCK_APIS = ("mantle", "invoke")
 # every call blocks other calls. Each feature asks for what its longest good answer needs; llm.output_limits in
 # config.yaml changes one. A reply cut at its limit is marked in the AI use log (stop reason max_tokens).
 OUTPUT_LIMITS: dict[str, int] = {
-    "object_draft": 12000, "model_draft": 8000, "intent": 6000, "spec": 8000, "plan": 6000, "examples": 8000,
+    "object_draft": 12000, "model_draft": 16000, "intent": 6000, "spec": 8000, "plan": 6000, "examples": 8000,
     "suggest_check": 1500, "review": 4000, "glossary": 8000, "rewrite_checks": 8000,
     "connection_test": 1024,
-    # The assistant keeps the old 16,000: its thinking and its tool calls share the limit, and a cut turn can lose
-    # a tool call. It answers one person at a time, so its hold does not stack up.
+    # A model build writes the whole SQL again, with its checks and its answer to every asked change. On a table of
+    # some 60 columns that is 6,000 to 8,000 tokens, and a cut answer loses the whole build (D208). The
+    # assistant has the same limit: its thinking and its tool calls share it, and a cut turn can lose a tool call. It
+    # answers one person at a time, so its hold does not stack up.
     "assistant": 16000,
 }
 DEFAULT_OUTPUT_LIMIT = 4000
+# The time setting (llm.timeout_seconds) is enough for an answer of this size; a call that may write more waits longer
+# in the same measure (D208). An answer arrives whole, so a call that stops early loses all of it.
+TIMED_FOR_TOKENS = 8000
 
 
 @dataclass
@@ -512,7 +517,8 @@ def _send(llm: LLMSettings, model: str | None = None, **params: Any):
         return stub(model, {**extra, **params})
     for _ in range(3):  # at most two parts dropped: the cache marks and the effort setting
         try:
-            out = _client(llm).messages.create(model=model, **extra, **params)
+            out = _client(llm).messages.create(
+                model=model, timeout=call_timeout(llm, params.get("max_tokens")), **extra, **params)
             break
         except Exception as exc:  # noqa: BLE001 - mapped to a plain LLMUnavailable below
             dropped = _without_refused_part(exc, params, extra)
@@ -602,6 +608,20 @@ def _plain_error(llm: LLMSettings, exc: Exception) -> LLMUnavailable:
     return LLMUnavailable(aws or f"The AI call failed: {type(exc).__name__}.")
 
 
+# The model answered, but PRISM could not use it: the connection works, so nobody should go and repair it (D208).
+_CUT, _DECLINED, _NO_TEXT = "The AI's answer for ", "The model declined this request.", "The model returned no text."
+
+
+def answered(reason: str | None) -> bool:
+    """Whether this reason (an LLMUnavailable message) is about an answer that came but could not be used."""
+    return (reason or "").startswith((_CUT, _DECLINED, _NO_TEXT))
+
+
+def call_timeout(llm: LLMSettings, max_tokens: int | None) -> float:
+    """How long one call may take, in seconds: the setting, and more for a call that may write a long answer."""
+    return llm.timeout_seconds * max(1.0, (max_tokens or 0) / TIMED_FOR_TOKENS)
+
+
 def output_limit(llm: LLMSettings, feature: str | None = None) -> int:
     """The most output tokens a call of this feature asks for (D163): llm.output_limits, else OUTPUT_LIMITS."""
     feature = feature or ai_log.current_scope().get("feature")
@@ -621,17 +641,17 @@ def complete(llm: LLMSettings, system: str, messages: list[dict[str, Any]], max_
     limit = max_tokens or output_limit(llm)
     response = _create(llm, max_tokens=limit, system=system, messages=messages)
     if response.stop_reason == "refusal":
-        raise LLMUnavailable("The model declined this request.")
+        raise LLMUnavailable(_DECLINED)
     if response.stop_reason == "max_tokens":  # a cut answer is not used half-read (D163)
         feature = ai_log.current_scope().get("feature")
         step = STEPS.get(feature or "", "this step")
         fix = (f" To allow more, set llm.output_limits.{feature} in config.yaml, then try again." if feature
                else " Try again with a smaller ask.")
-        raise LLMUnavailable(f"The AI's answer for {step} was longer than the {limit:,} tokens allowed, so it was "
+        raise LLMUnavailable(f"{_CUT}{step} was longer than the {limit:,} tokens allowed, so it was "
                              f"cut and not used.{fix}")
     text = "".join(b.text for b in response.content if getattr(b, "type", None) == "text")
     if not text.strip():
-        raise LLMUnavailable("The model returned no text.")
+        raise LLMUnavailable(_NO_TEXT)
     return text
 
 
