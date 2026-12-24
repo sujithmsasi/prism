@@ -32,6 +32,7 @@ import { Input, Label, NativeSelect, Textarea } from "@/components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { SpeedFields } from "@/components/SpeedFields";
 import { KeysAndLinks } from "@/components/KeysAndLinks";
+import { FillHistory } from "@/components/FillHistory";
 import { ConfirmHistory, KeepHistory, MasterTypeField, ModelRows } from "@/components/KeepHistory";
 import { fieldErrors, formatTime, plainError, speedLabel } from "@/format";
 import { cn } from "@/lib/utils";
@@ -1172,6 +1173,10 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
               {detail.data?.publish_blocked ? detail.data.publish_blocked : isNew ? "Save the draft first." : dirty ? "Save your changes before publishing or running." : status === "draft" ? "Publish makes this the version that runs." : "Run builds the table from the saved spec."}
             </span>
           </div>
+          {!isNew && detail.data?.has_published && keepsHistory(spec) && !dirty && (
+            <FillHistory domain={domain} model={model} engine={chosenEngine} oldVersions={dataEngine === chosenEngine ? data.data?.old_versions ?? 0 : 0}
+              blocked={run.isPending ? "Wait until the run has ended." : undefined} onDone={refresh} />
+          )}
           {!isNew && runs.length > 0 && (
             <div className="space-y-2">
               <div className="flex items-center justify-between">

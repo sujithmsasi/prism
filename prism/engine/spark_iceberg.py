@@ -1765,6 +1765,7 @@ class SparkIcebergEngine(TableSchemas):
         if layer == "datalake":  # not loaded since a standard column got a new name: read it under that name
             for old, new in standard_columns.earlier_names(self.settings, df.columns).items():
                 df = df.withColumnRenamed(old, new)
+            df = spark_versions.lake_at(self.settings, df, self.as_of) if self.as_of is not None else df
         elif versions or self.table_says(layer, name) is not None:
             df = self._model_rows(ident, df, versions)
         return df if self._has_rows(ident) else None
@@ -1934,6 +1935,24 @@ class SparkIcebergEngine(TableSchemas):
         """Rebuild a model's output table in full, from rows in Python. `says`: what the table says about its keys (D216)."""
         self._replace(layer, name, self.frame_from_arrow(data), one_row_per_key=False, says=says)
         log(f"Wrote {data.num_rows} rows to {self.cat}.{layer}.{name}")
+
+    def keys_only_in(self, layer: str, name: str, other: str) -> int:
+        """How many keys of a table another one does not have."""
+        a, b = (self.spark.table(f"{self.cat}.{layer}.{n}") if self._exists(f"{self.cat}.{layer}.{n}") else None for n in (name, other))
+        if a is None or "key_hash" not in a.columns:
+            return 0
+        keys = a.select("key_hash").distinct()
+        return keys.count() if b is None else keys.join(b.select("key_hash"), "key_hash", "left_anti").count()
+
+    def take_place_of(self, layer: str, name: str, other: str, wanted: int = table_format.DEFAULT) -> None:
+        """The table gets all rows of another one that keeps history, and what it says about them, in one save (D217)."""
+        ident = f"{self.cat}.{layer}.{other}"
+        self._replace(layer, name, self.spark.table(ident), one_row_per_key=False, hashed_key=self._property(ident, HASHED_KEY) or "",
+                      wanted=wanted, split_by=model_history.names(self.settings)[2],
+                      says={k: self._property(ident, k) or "" for k in model_history.SAYS})
+
+    def drop_table(self, layer: str, name: str) -> None:
+        self.spark.sql(f"DROP TABLE IF EXISTS {self.cat}.{layer}.{name} PURGE")
 
     def _replace(self, layer: str, name: str, df, one_row_per_key: bool, hashed_key: str = "",
                  wanted: int = table_format.DEFAULT, split_by: str | None = None, says: dict[str, str] | None = None) -> None:

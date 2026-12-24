@@ -49,7 +49,7 @@ from prism.core import (
     workflows,
 )
 from prism.core import access, asset_locks, change_requests, evals, object_card, people, request_agent, sensitive_data
-from prism.core import change_list, changed_check, day_check, day_check_models, freshness, glossary, glossary_agent, glossary_sheet, lineage, live_model, register, table_format, work_items
+from prism.core import change_list, changed_check, day_check, day_check_models, fill_history, freshness, glossary, glossary_agent, glossary_sheet, lineage, live_model, register, table_format, work_items
 from prism.core import query as query_ops
 from prism.core import system_methods
 from prism.core import domains as domain_ops
@@ -426,6 +426,14 @@ class ProposalDraft(BaseModel):
     object: str
     spec_yaml: str
     checked: list[str] | None = None  # ids of the check list items the person ticked (D153)
+
+
+class FillHistory(BaseModel):
+    """Fill the past of a model that keeps history (D217)."""
+
+    first: date | None = None  # the first day; none: the first day of the datalake
+    every: fill_history.Every = "day"
+    engine: str | None = None
 
 
 class QueryRun(BaseModel):
@@ -2108,6 +2116,24 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
     @app.get("/api/domains/{domain}/models/{model}/versions-of-row")
     def model_versions_of_row(domain: str, model: str, key_hash: str, engine: str | None = None) -> dict[str, Any]:
         return model_call(modelling.versions_of_row, settings, domain, model, key_hash, engine)
+
+    @app.get("/api/domains/{domain}/models/{model}/fill-history")
+    def model_fill_plan(domain: str, model: str, engine: str | None = None, first: date | None = None,
+                        every: fill_history.Every = "day") -> dict[str, Any]:
+        """What Fill history will do. It reads the days of every version in the datalake, so ask for it only when it is shown."""
+        return model_call(fill_history.plan, settings, domain, model, engine, first, every)
+
+    @app.get("/api/domains/{domain}/models/{model}/fill-history/progress")
+    def model_fill_progress(domain: str, model: str) -> dict[str, Any]:
+        return {"running": model_call(fill_history.progress, settings, domain, model)}
+
+    @app.post("/api/domains/{domain}/models/{model}/fill-history", status_code=202)
+    def model_fill_start(domain: str, model: str, req: FillHistory) -> dict[str, Any]:
+        return {"running": model_call(fill_history.start, settings, domain, model, req.engine, req.first, req.every)}
+
+    @app.delete("/api/domains/{domain}/models/{model}/fill-history")
+    def model_fill_stop(domain: str, model: str) -> dict[str, Any]:
+        return {"running": model_call(fill_history.stop, settings, domain, model)}
 
     @app.get("/api/domains/{domain}/models/{model}/data")
     def model_data(domain: str, model: str, engine: str | None = None) -> dict[str, Any]:

@@ -1666,6 +1666,21 @@ Alternatives: a running number from a sequence. It needs one place that gives th
 Extends: D51 (key hash), D94, D192 (changed rows), D211 (live marts) and D214.
 Revisit if: a tool cannot read whole numbers of 19 digits, or many tables have more than 10 crore rows.
 
+## D217. The past of a table with history is filled from the datalake, one day at a time
+- **Fill history** builds the model for each past day, or for the last day of each month, and writes the versions as a run on that day does. It starts on the first day on which the datalake has rows of all inputs.
+- The datalake gives its rows of a past time: a version that started later is not there, and one that ended later is still the latest. Only this reading is new. The build, the checks and the writing are the code of a normal run, on both engines.
+- A day on which no object changed is left out, because it gives the same rows. When a value of the run goes into the rows, such as the business date, each day is built.
+- A model behind this one is worked out from its own inputs for each day, because its table has only the rows of now. A link with `as_of` still reads the versions of the other table, as its next run will.
+- The versions go into `<model>__fill`. That table takes the place of the real one in one save at the end, so a fill that stops or fails changes nothing. Before that, PRISM looks again: the models are the same, no run wrote an old version, and no key is lost.
+- It is refused when a past day cannot be built rightly: old versions are there already, an object without history, the clock in the SQL, or a model behind that keeps rows of earlier runs.
+- A past day that does not pass its checks is left out and named. The rows of now must pass.
+- It runs in the background, and the engine is free between two builds. The page shows the number of builds and the time first.
+- It is not in AWS yet. That needs a job of its own.
+Why: a report that asks for the value on a past day needs the days before the first run too, and the datalake has them.
+Alternatives: one SQL over all versions at once. It is quicker, but each join, filter and total of a model would have to be written again with times, and a mistake there does not show. Writing into the real table day by day. A stop in the middle would leave a table with a part of the past.
+Extends: D51, D94, D214 and D216.
+Revisit if: a fill takes more than a night, or a table in AWS needs its past.
+
 ## Open
 - History in base and master tables (D214): which tables keep it first, how long old versions are kept, and which LUMEN release writes them
 - Live marts (D211): which numbers need it, how old they may be, and whether a dashboard may show numbers that are not final

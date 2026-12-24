@@ -62,6 +62,7 @@ class TableSchemas:
     """Table layouts shared by every engine: business, landing and SCD2 columns, names from config (D58)."""
 
     settings: Settings
+    as_of: datetime | None = None  # reads of the datalake give the rows of this time in the past (D217)
 
     # Schemas ---------------------------------------------------------------------------------
     @property
@@ -962,10 +963,16 @@ class LocalIcebergEngine(TableSchemas):
         if tbl is None:
             return None
         data = standard_columns.arrange(self.settings, layer, tbl.scan(snapshot_id=save).to_arrow())
+        if layer == "datalake" and self.as_of is not None:
+            return model_history.lake_at(self.settings, data, self.as_of)
         if not model_history.keeps(tbl.properties):
             return data
         return model_history.every_version(self.settings, data) if versions else \
             model_history.latest(self.settings, data, tbl.properties)
+
+    def stored(self, layer: str, name: str) -> Any:
+        """The Iceberg table, or None when it does not exist."""
+        return self._found(layer, name)
 
     def table_says(self, layer: str, name: str, what: str = model_history.PROPERTY) -> str | None:
         """A property of model_history that a model's table has: the print of the logic behind its latest versions, or another
@@ -976,6 +983,22 @@ class LocalIcebergEngine(TableSchemas):
     def count_versions(self, layer: str, name: str) -> tuple[int, int | None] | None:
         tbl = self._found(layer, name)
         return model_history.count(self.settings, tbl) if tbl is not None else None
+
+    def keys_only_in(self, layer: str, name: str, other: str) -> int:
+        """How many keys of a table another one does not have."""
+        a, b = (set(t["key_hash"].to_pylist()) if (t := self.load_arrow(layer, n, versions=True)) is not None else set()
+                for n in (name, other))
+        return len(a - b)
+
+    def take_place_of(self, layer: str, name: str, other: str, wanted: int = table_format.DEFAULT) -> None:
+        """The table gets all rows of another one that keeps history, and what it says about them, in one save (D217)."""
+        tbl = self._found(layer, other)
+        self.replace_table(layer, name, tbl.scan().to_arrow(), says={k: tbl.properties.get(k, "") for k in model_history.SAYS})
+
+    def drop_table(self, layer: str, name: str) -> None:
+        for n in (name, f"{name}__new"):
+            with suppress(NoSuchTableError):
+                self.catalog.drop_table(f"{layer}.{n}")
 
     def versions_of(self, layer: str, name: str, key_hash: str) -> pa.Table | None:
         tbl = self._found(layer, name)

@@ -894,7 +894,8 @@ def _raw_input(settings: Settings, engine, con, domain: str, inp: ModelInput,
     mspec, _ = load_model(settings, domain, inp.ref)
     if depth >= MAX_DEPTH:
         raise ModelError(f"models nest more than {MAX_DEPTH} deep (is there a cycle through {inp.ref}?)")
-    built = engine.load_arrow(mspec.layer, mspec.model, save, versions=True)
+    # The rows of a past day are worked out again. A link reads all versions, and looks for the one of its time (D217)
+    built = engine.load_arrow(mspec.layer, mspec.model, save, versions=True) if engine.as_of is None or inp.read == "history" else None
     if built is not None and built.num_rows:  # with history all its rows can be old versions, and it is still the table to read
         if inp.read != "history":
             return engine.load_arrow(mspec.layer, mspec.model, save), f"{mspec.layer} table", []
@@ -1581,7 +1582,7 @@ def _spark_inputs(settings: Settings, engine, spec: ModelSpec, depth: int, param
                 raise ModelError(f"models nest more than {MAX_DEPTH} deep (is there a cycle through {inp.ref}?)")
             history = inp.read == "history"
             df = engine.table_frame(mspec.layer, mspec.model, rebuild.reads(inp.alias) if rebuild is not None else None,
-                                    versions=history)
+                                    versions=history) if engine.as_of is None or history else None  # see _raw_input
             source = f"spark {mspec.layer} table" + (", every version" if history else "")
             if df is None:
                 inner = _build(settings, engine, mspec, depth + 1)
@@ -1638,11 +1639,11 @@ def _spark_filter(engine, inp: ModelInput, df, params: dict[str, Any], types: di
         raise ModelError(f"input {inp.alias}: filter does not run in Spark SQL: {_clean(exc).splitlines()[0]}") from exc
 
 
-def _start_build(spec: ModelSpec, params: dict[str, Any] | None) -> tuple[dict[str, Any], str]:
+def _start_build(spec: ModelSpec, params: dict[str, Any] | None, business_date: date | None = None) -> tuple[dict[str, Any], str]:
     """The parameter values, and the model's SQL after its checks ("" for a model in steps, compiled later)."""
     try:
-        if params is None:
-            params = model_steps.resolve_params(spec)
+        if params is None:  # a model behind another one
+            params = model_steps.resolve_params(spec, business_date=business_date)
         if spec.build.mode == "steps":
             return params, ""
         sql = model_sql(spec)
@@ -1748,7 +1749,7 @@ def _build(settings: Settings, engine, spec: ModelSpec, depth: int = 0, params: 
     _check_keys(settings, spec)
     written, (spec, live, repeats) = spec, live_model.expand(settings, spec)
     steps_mode = spec.build.mode == "steps"
-    params, sql = _start_build(spec, params)
+    params, sql = _start_build(spec, params, engine.as_of.date() if engine.as_of is not None else None)
     con = _connect()
     plan: dict[str, Any] | None = None
     try:
@@ -2526,31 +2527,10 @@ def _run_model(settings: Settings, domain: str, model: str, name: str,
             ops = run.enter_context(_LocalOps(settings, engine, spec)) if rebuild is not None and not in_spark else None
             built = run.enter_context(_build_in_spark(settings, engine, spec, params, rebuild)) if in_spark else \
                 _build(settings, engine, spec, params=params, rebuild=rebuild, ops=ops)
-            failed = [t["name"] for t in built["tests"] if t["status"] in ("failed", "error")]
-            record.update(inputs=[{k: i[k] for k in ("alias", "ref", "rows", "source", "missing_columns")
-                                   if i.get(k) is not None} for i in built["inputs"]],
-                          tests=[{k: t[k] for k in ("name", "status", "message")} for t in built["tests"]],
-                          rows_out=built["rows"])
-            if built["steps"]:
-                record["steps"] = [{k: st.get(k) for k in ("name", "type", "rows")} for st in built["steps"]
-                                   if not st.get("unused")]
+            record.update(about_build(built))
             wap = load is not None and load.publish == "wap"
-            few = rebuild is not None and not rebuild.all_rows
-            if load is not None and built["rows"] == 0 and load.when_no_rows != "succeed_empty" and not few:
-                if load.when_no_rows == "skip":
-                    record.update(status="skipped", message="The model produced no rows; nothing written "
-                                                            "(when_no_rows: skip).")
-                else:
-                    record.update(status="failed", message="The model produced no rows (when_no_rows: fail).")
-            elif failed:
-                prefix = "Audit failed, nothing published" if wap else "Stopped before writing"
-                # A test of a model behind a live mart says itself what to correct (D211).
-                behind = [t["message"] for t in built["tests"] if t["name"] in failed and t.get("follows")]
-                named = [t["name"] for t in built["tests"] if t["name"] in failed and not t.get("follows")]
-                why = [*([f"{', '.join(named)} failed"] if named else []), *behind]
-                record.update(status="failed", message=f"{prefix}: {'. '.join(why)}.")
-                if wap:
-                    record["audit"] = {"status": "failed", "checks": len(built["tests"]), "failed": failed}
+            if why := why_not_written(spec, built, few=rebuild is not None and not rebuild.all_rows):
+                record.update(why)
             elif load is None:
                 record.update(_write_full_rebuild(engine, spec, built["output"], started))
             else:
@@ -2572,6 +2552,45 @@ def _run_model(settings: Settings, domain: str, model: str, name: str,
         logging.getLogger("prism").exception("run of %s.%s, started by a %s", domain, model, started_by)
         record.update(status="failed", message="PRISM could not finish this run. See App logs for the error.", tests=[],
                       inputs=[], rows_out=0)
+    finish_record(settings, domain, model, record)
+    return record
+
+
+def about_build(built: dict[str, Any]) -> dict[str, Any]:
+    """What a run records of its build."""
+    out = {"inputs": [{k: i[k] for k in ("alias", "ref", "rows", "source", "missing_columns") if i.get(k) is not None}
+                      for i in built["inputs"]],
+           "tests": [{k: t[k] for k in ("name", "status", "message")} for t in built["tests"]], "rows_out": built["rows"]}
+    if built["steps"]:
+        out["steps"] = [{k: st.get(k) for k in ("name", "type", "rows")} for st in built["steps"] if not st.get("unused")]
+    return out
+
+
+def why_not_written(spec: ModelSpec, built: dict[str, Any], few: bool = False) -> dict[str, Any] | None:
+    """What a run says when the rows that it built are not written: there are none, or a check failed. `few`: it built only the
+    changed rows, and these can be none."""
+    load = spec.load
+    if load is not None and built["rows"] == 0 and load.when_no_rows != "succeed_empty" and not few:
+        if load.when_no_rows == "skip":
+            return {"status": "skipped", "message": "The model produced no rows; nothing written (when_no_rows: skip)."}
+        return {"status": "failed", "message": "The model produced no rows (when_no_rows: fail)."}
+    failed = [t["name"] for t in built["tests"] if t["status"] in ("failed", "error")]
+    if not failed:
+        return None
+    wap = load is not None and load.publish == "wap"
+    prefix = "Audit failed, nothing published" if wap else "Stopped before writing"
+    # A test of a model behind a live mart says itself what to correct (D211).
+    behind = [t["message"] for t in built["tests"] if t["name"] in failed and t.get("follows")]
+    named = [t["name"] for t in built["tests"] if t["name"] in failed and not t.get("follows")]
+    why = [*([f"{', '.join(named)} failed"] if named else []), *behind]
+    return {"status": "failed", "message": f"{prefix}: {'. '.join(why)}.",
+            **({"audit": {"status": "failed", "checks": len(built["tests"]), "failed": failed}} if wap else {})}
+
+
+def finish_record(settings: Settings, domain: str, model: str, record: dict[str, Any]) -> None:
+    """The last lines of a run, and its place beside the earlier runs of the model."""
+    from prism.core import run_log
+
     log(record["message"], "info" if record["status"] in ("passed", "skipped") else "error")
     record["log"] = run_log.lines_since(0)
     record["finished"] = datetime.now(timezone.utc).isoformat()
@@ -2579,7 +2598,6 @@ def _run_model(settings: Settings, domain: str, model: str, name: str,
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a", encoding="utf-8") as fh:
         fh.write(json.dumps(record) + "\n")
-    return record
 
 
 def rows_print(settings: Settings, spec: ModelSpec) -> str:

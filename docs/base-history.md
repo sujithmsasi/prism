@@ -144,13 +144,46 @@ JOIN master.payment_card c ON c.payment_card_sk_version = p.payment_card_sk_vers
 - **With "Only the changed rows"** a new version in the other table does not build old rows again. The next build of all rows does.
 - In AWS, publish waits for the same LUMEN release as history.
 
+## Fill the past
+A table that starts to keep history has only the rows of now. The datalake keeps every version of an object, so PRISM can build
+the days before it.
+1. Publish the model. On its page, step Review, choose **Fill history**.
+2. Choose the first day. PRISM proposes the first day on which the datalake has rows of all inputs.
+3. Choose each day, or only the last day of each month.
+4. PRISM shows the number of builds, and about how long they take. Press **Start**.
+
+For each day PRISM reads the objects as they were at the end of that day, and writes the versions as a run on that day does. A day
+without a change in the datalake is left out. When the model uses `:business_date`, every day is built.
+
+You can leave the page, and other runs go on. The versions go into a second table first, `<model>__fill`. It takes the place of the
+real table at the end, in one step. So a fill that stops or fails changes nothing.
+
+Good to know:
+- **It works only once**, in a table without old versions.
+- PRISM uses the logic and the settings of today for all days.
+- A day that did not pass its checks is left out, and the run names it. If the rows of now do not pass, nothing is written.
+- A model behind this one is worked out from its own inputs for each day. Its own table is not read or changed. On Spark this
+  is done in the memory of the computer, so a very large model behind needs much memory.
+- If the table of a model behind keeps keys that are gone in the source, the past does not have them. PRISM says so first.
+- The versions get new numbers. If other models link to a version of this table (`as_of`), build all rows there again. PRISM
+  names them.
+
+PRISM refuses, and says why, when:
+- an object keeps no history in the datalake, or is not loaded on this engine
+- the SQL uses the clock, such as `now()`. Use `:business_date` there
+- the model reads every version of another model, or waiting rows
+- a model behind adds rows on each run, or keeps the rows of earlier runs
+- the table has a key that the datalake does not give, and the model removes no keys.
+
+It works on your computer only. In AWS a table starts with its first run.
+
 ## What cannot be undone
 Turning history off is refused, because the old versions would be lost. For the same reason, a master with old versions
 cannot become a gold master.
 
 ## Limits
 - An imported job keeps only the latest rows, as it did before. Turn on history in the model if you want it.
-- History starts with the first run after you turn it on. The days before it are not filled.
+- History starts with the first run after you turn it on. To get the days before it, see "Fill the past" above.
 - If a row changes twice between two runs, the table gets only the last values. The datalake still has both.
 - It needs the load pattern `merge`.
 - Old versions are never removed.
