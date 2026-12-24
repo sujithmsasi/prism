@@ -167,9 +167,8 @@ be Same.
 A1 and A16 pass, and `make verify` passes. The walk found two mistakes, and both are corrected in e6fed23, see below. LUMEN
 does not run the check yet, so nothing here ran in AWS.
 
-`make verify` and the walk were not repeated at e6fed23. The tests of the changed parts were: 187 and 207 passed, none
-skipped. They cover the check, the job configs, run groups and publishing. The full checks run again when this part is joined
-with `feature/prism-demo`.
+`make verify` ran again after the corrections, on f850516, and passed. That is the second block below. The walk was not
+repeated. The tests of the two corrections open the pull request of a run group, and check a wrong line.
 
 ## make verify, part 3
 Run as `python scripts/verify.py` on d77c65e. The Python tests ran in parallel workers.
@@ -181,6 +180,26 @@ NOT OBSERVED  skipped python tests               15 skipped: 6 x could not impor
 PASS          AI evals (stand-in AI)             13 golden cases, score 1.00 [2s]
 PASS          web build (type check + bundle)     [13s]
 PASS          web tests                          565 passed [26s]
+PASS          line endings
+NOT OBSERVED  scrub: secrets                     gitleaks is not installed: https://github.com/gitleaks/gitleaks
+NOT OBSERVED  scrub: personal patterns           no .scrub-patterns file (or only blank lines): add your personal details, one per line
+PASS          scrub: home-folder paths
+PASS          scrub: files that must not travel
+PASS          scrub: notebooks with outputs
+PASS          scrub: licence and copyright
+------------------------------------------------------------------------
+RESULT: PASS (3 not observed)
+```
+
+After the corrections, on f850516:
+```
+PRISM verify summary: commit f850516, Linux 6.18.44-fc-v5705, Python 3.13.18, Node v22.24.0
+========================================================================
+PASS          python tests                       2707 passed, 15 skipped, 5 warning [784s]
+NOT OBSERVED  skipped python tests               15 skipped: 6 x could not import 'anthropic'; 5 x cfn-lint is not installed; 3 x could not import 'boto3'; 1 x could not import 'grpc'
+PASS          AI evals (stand-in AI)             13 golden cases, score 1.00 [3s]
+PASS          web build (type check + bundle)     [13s]
+PASS          web tests                          565 passed [27s]
 PASS          line endings
 NOT OBSERVED  scrub: secrets                     gitleaks is not installed: https://github.com/gitleaks/gitleaks
 NOT OBSERVED  scrub: personal patterns           no .scrub-patterns file (or only blank lines): add your personal details, one per line
