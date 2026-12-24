@@ -278,10 +278,10 @@ def test_a_key_that_base_did_not_close_is_closed_by_the_next_file(engine, settin
     old = catalog.load_object(settings, D, "eft_batch_summary")
     spec = old.model_copy(update={"base": old.base.model_copy(update={"history": "scd2"})})
 
-    def load(n, *refs, spec=spec):
+    def load(n, *refs, spec=spec, at=0):
         path = tmp_path / f"batch_summary_{n}.csv"
         path.write_text("Batch Reference,Currency,Total Amount,Instruction Count\n" + "".join(f"{r},USD,5.00,1\n" for r in refs))
-        return run_file(settings, spec, path, engine, now=T0 + timedelta(hours=n), force=True).status
+        return run_file(settings, spec, path, engine, now=T0 + timedelta(hours=n, minutes=at), force=True).status
 
     def base():
         return {r["batch_ref"]: r["latest_row_indicator"] for r in engine.read_table(spec, "base") if r["latest_row_indicator"]}
@@ -297,5 +297,5 @@ def test_a_key_that_base_did_not_close_is_closed_by_the_next_file(engine, settin
     with monkeypatch.context() as m:
         m.setattr(engine, "merge_base", broken)
         assert load(4, "A", "C", "D") == "failed"
-    assert load(4, "A", "C", "D") == "succeeded"
+    assert load(4, "A", "C", "D", at=5) == "succeeded"
     assert base()["E"] == "N"
