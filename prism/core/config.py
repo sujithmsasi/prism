@@ -50,6 +50,7 @@ class Settings:
     sensitive_data: dict[str, Any] = field(default_factory=dict)  # the sensitive_data: block: labels for the AI guard (D154)
     earlier_columns: dict[str, list[str]] = field(default_factory=dict)  # names a standard column had before (D182)
     freshness: dict[str, Any] = field(default_factory=dict)  # the freshness: block: the standard of each speed (D183)
+    day_check: dict[str, Any] = field(default_factory=dict)  # the day_check: block: skip_sources (D202)
     models: dict[str, Any] = field(default_factory=dict)  # the models: block: changed_rows_limit (D192)
     glossary: dict[str, Any] = field(default_factory=dict)  # the glossary: block: folder, source and headings (D195)
 
@@ -120,6 +121,7 @@ def load_settings(root: str | Path | None = None, config_file: str | Path | None
         sensitive_data=dict(raw.get("sensitive_data") or {}),
         earlier_columns=earlier,
         freshness=dict(raw.get("freshness") or {}),
+        day_check=dict(raw.get("day_check") or {}),
         models=dict(raw.get("models") or {}),
         glossary=dict(raw.get("glossary") or {}),
     )

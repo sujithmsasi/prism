@@ -47,6 +47,49 @@ class Connection:
         except Exception:  # noqa: BLE001 - the count is informational; import goes on without it
             return None
 
+    def numbers(self, schema: str, table: str, totals: list[str], *, whole: list[str] | None = None,
+                by: str | None = None, upto: tuple[str, Any] | None = None, limit: int = 1) -> list[tuple]:
+        """One row for each value of `by` (or one row): the value, the row count and the total of each column. `whole`
+        are integer columns, added as decimals because some databases overflow. `upto` (column, value) leaves out
+        the rows after that value. At most `limit` rows are read (D202)."""
+        q = self.driver.quote
+        sums = [f"SUM(CAST({q(c)} AS DECIMAL(38, 0)))" if c in (whole or []) else f"SUM({q(c)})" for c in totals]
+        sql = f"SELECT {', '.join([q(by) if by else 'NULL', 'COUNT(*)', *sums])} FROM {self.qualified(schema, table)}"
+        where, params = self._where(None, upto)
+        cur = self.conn.cursor()
+        cur.execute(sql + where + (f" GROUP BY {q(by)}" if by else ""), *([params] if params else []))
+        rows = [tuple(r) for r in cur.fetchmany(limit if by else 1)]
+        try:
+            cur.close()
+        except Exception:  # noqa: BLE001 - as in sample: the rows are read already
+            pass
+        return rows
+
+    def keys(self, schema: str, table: str, columns: list[str], *, after: tuple[str, Any] | None = None,
+             upto: tuple[str, Any] | None = None) -> Iterator[tuple]:
+        """The key columns of every row, or of the rows after or up to a value of one column, read in batches."""
+        cols = ", ".join(self.driver.quote(c) for c in columns)
+        where, params = self._where(after, upto)
+        cur = stream_cursor(self.driver, self.conn)
+        try:
+            cur.execute(f"SELECT {cols} FROM {self.qualified(schema, table)}{where}", *([params] if params else []))
+            while batch := cur.fetchmany(FETCH_BATCH):
+                yield from (tuple(r) for r in batch)
+        finally:
+            try:
+                cur.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _where(self, after: tuple[str, Any] | None, upto: tuple[str, Any] | None) -> tuple[str, tuple]:
+        """After a value, as an incremental extract reads; or the rest, with the rows where the column is blank."""
+        q, mark = self.driver.quote, self.driver.placeholder()
+        if after:
+            return f" WHERE {q(after[0])} > {mark}", (after[1],)
+        if upto:
+            return f" WHERE ({q(upto[0])} <= {mark} OR {q(upto[0])} IS NULL)", (upto[1],)
+        return "", ()
+
     def sample(self, schema: str, table: str, columns: list[str], limit: int) -> list[tuple]:
         """The first rows only: the database limits the query, so a preview of a big table stays small (D69)."""
         cols = ", ".join(self.driver.quote(c) for c in columns)

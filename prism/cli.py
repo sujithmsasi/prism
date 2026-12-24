@@ -360,6 +360,26 @@ def cmd_register(args, settings: Settings) -> int:
     return _export(args, settings, register.export)
 
 
+def cmd_day_check(args, settings: Settings) -> int:
+    """The end of day check (D202). Ends with 1 when a table is Different, so a scheduler can see it, and with 2 when
+    the check could not start."""
+    from prism.core import catalog, day_check
+
+    try:
+        found = day_check.check(settings, args.domain, args.date, args.table, args.engine)
+        text = day_check.export(settings, args.domain, args.format, date.fromisoformat(found["business_date"])) \
+            if args.format != "text" else day_check.report_text(found, args.table)
+    except (catalog.NotFound, ValueError) as exc:
+        print(exc, file=sys.stderr)
+        return 2
+    if args.out:
+        Path(args.out).write_text(text, encoding="utf-8")
+        print(f"Wrote {args.out}")
+    else:
+        sys.stdout.write(text)
+    return 1 if day_check.has_difference(found, args.table) else 0
+
+
 def cmd_glossary(args, settings: Settings) -> int:
     from prism.core import catalog, glossary, glossary_sheet
 
@@ -500,6 +520,16 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--format", choices=["csv", "json"], default="csv")
     s.add_argument("--out", help="write to this file instead of the screen")
     s.set_defaults(func=cmd_register)
+
+    s = sub.add_parser("day-check", help="check that the source and the datalake have the same numbers; ends with 1 when "
+                                         "a table is different")
+    s.add_argument("domain")
+    s.add_argument("--date", type=date.fromisoformat, help="the business date, such as 2026-12-23 (default: today, UTC)")
+    s.add_argument("--table", action="append", help="only this object (repeat for more)")
+    s.add_argument("--engine", choices=["local", "spark"], help="default: the engine of each table's last load")
+    s.add_argument("--format", choices=["text", "csv", "json"], default="text")
+    s.add_argument("--out", help="write to this file instead of the screen")
+    s.set_defaults(func=cmd_day_check)
 
     s = sub.add_parser("lineage", help="print where every column of a domain comes from")
     s.add_argument("domain")
