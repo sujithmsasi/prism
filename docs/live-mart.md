@@ -72,22 +72,22 @@ The draft has one line for each value. It compares the live table with the saved
 | Both have the newest rows, and the values agree | Same |
 | The followed model did not run since the last load | Behind: run that model, then check |
 | It ran for another business date, and a value differs | Behind: run it for the date that the check names |
-| Its last run failed or wrote nothing | Behind: see the runs of that model |
+| Its last run failed or wrote nothing, and a value differs or newer rows came | Behind: see the runs of that model |
 | It ran from a draft | Behind: publish the draft or discard it, and run it again |
 | Both have the newest rows, and a value differs | Different |
 
 ## What is refused, and why
 
-Only a mart can read live, so no table with history is built from numbers that can still change. PRISM names the model and the
-reason
-when the followed model:
+Only a mart can read live, so no table with history is built from numbers that can still change. PRISM names the model and
+the reason when the followed model:
 
 - adds rows on each run, or keeps the rows of earlier runs. Its SQL gives only the rows of one run
 - has a parameter with no default value
 - reads the history or the changes of an input
 - has a step that runs in Athena
 
-The mart itself is one SQL text, without steps. Its load is **Merge** with **Delete rows that are gone**, or a full load.
+The mart itself is one SQL text, without steps. Its load is **Merge** with **Remove keys the model no longer produces**, or a full
+load.
 
 A followed model can use a merge that keeps rows which its SQL no longer gives. The live mart does not have these
 rows. The end of day check then shows the difference.
@@ -102,6 +102,9 @@ rows. The end of day check then shows the difference.
 - The numbers can still change during the day. The followed model stays the final one.
 - A run checks its own tests, and that no model behind it repeats a key. It does not run the other tests and rules of those
   models.
+- A followed model can build only its changed rows, and leave out changes of one input. The live mart has those changes at
+  once, so the check says Different until the next full build.
+- Verify shows the numbers for today. A run is for the newest date that was loaded.
 - When the SQL of a followed model gives no rows, that model can keep its old rows. The live mart then has none.
 - Publish to a domain repository is refused for now. PRISM does not write the job of a live mart for AWS yet.
 - The live mart works out every step behind its columns in each run. Follow a simpler model when that takes too long.

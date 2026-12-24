@@ -866,4 +866,4 @@ def test_both_engines_give_the_same_rows(spark_ok, ready, sample):  # noqa: F811
     publish(ready, small("twice", TWICE, layer="master", tests={"generated": []}, load={"pattern": "merge", "delete_missing": True}))
     publish(ready, live_model.make(ready, D, "twice", values=["amount"], key=["currency_code"])["spec"])
     done = modelling.run_model(ready, D, "twice_live", engine="spark")
-    assert done["status"] == "failed" and "twice_key_unique" in done["message"], done
+    assert done["status"] == "failed" and "twice gives 40 keys more than once" in done["message"], done

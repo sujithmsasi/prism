@@ -76,7 +76,7 @@ class _Now:
     inputs: dict[str, _Input]
     loaded_for: str | None  # the newest business date that any object behind the model was loaded for
     behind: list[str]  # why a live mart, or the model that it follows, is older than the loaded rows (D211)
-    other_day: list[str]  # why the two can differ though both are new: they ran for different business dates
+    unlike: list[str]  # why the two can differ though no newer rows came: another business date, or a run that wrote nothing
 
 
 def _now(settings: Settings, spec: ModelSpec, engine: str | None) -> _Now:
@@ -100,13 +100,13 @@ def _now(settings: Settings, spec: ModelSpec, engine: str | None) -> _Now:
 
 def _live_behind(settings: Settings, spec: ModelSpec, engine: str, run: dict[str, Any]) -> tuple[list[str], list[str]]:
     """A live mart reads the objects and is compared with the saved table of the model it follows. So each of the two can be
-    the older one, also when the model is behind because of another model in between. The second list names the models whose
-    last run was for another business date."""
+    the older one, also when the model is behind because of another model in between. The second list has the reasons that count
+    only when a number differs."""
     newer = [ref for ref in live_model.sources(settings, spec, own=False)
              if _object_changed(settings, spec.domain, ref, engine, datetime.fromisoformat(run["started"]))]
     out = [_newer_data(newer)] if newer else []
     seen: set[str] = set()
-    other_day: list[str] = []
+    unlike: list[str] = []
     day = (run.get("params") or {}).get("business_date")
 
     def look(ref: str) -> None:
@@ -120,19 +120,11 @@ def _live_behind(settings: Settings, spec: ModelSpec, engine: str, run: dict[str
             out.append(f"{ref} has not run yet. Run {ref}, then check.")
             return
         started = datetime.fromisoformat(built["started"])
-        if built.get("built_from") not in (None, _print_of(settings, model)):
-            saved, _ = modelling.load_model(settings, spec.domain, ref)
-            out.append(f"{ref} was changed after its last run. Run {ref}, then check."
-                       if _print_of(settings, saved) == _print_of(settings, model) else
-                       f"The last run of {ref} used its draft, and a live mart follows the published one. Publish the draft or "
-                       f"discard it. Then run {ref}, and check.")
-        if runs[0]["status"] in ("skipped", "failed"):
-            out.append(f"The last run of {ref} {'failed' if runs[0]['status'] == 'failed' else 'wrote nothing'}, so its table is "
-                       f"from an earlier run. See the runs of {ref}.")
-            return
         ran_for = (built.get("params") or {}).get("business_date")
-        if day and ran_for and ran_for != day and "business_date" in live_model._params_used(model):  # noqa: SLF001
-            other_day.append(f"{ref} ran for {ran_for}, and this live mart for {day}. Run {ref} for {day}, then check.")
+        by_date = {"business_date", "is_month_end"} & live_model._params_used(model)  # noqa: SLF001
+        if by_date and day and ran_for and ran_for != day:
+            unlike.append(f"{ref} ran for {ran_for}, and this live mart for {day}. Run {ref} for {day}, then check.")
+        changed = _changed_since(settings, model, built)
         late = []
         for i in model.inputs:
             if i.kind == "object" or i.read == "live":
@@ -143,13 +135,32 @@ def _live_behind(settings: Settings, spec: ModelSpec, engine: str, run: dict[str
                 inner = live_model.followed(settings, spec.domain, i.ref)
                 table = _table(settings, engine, inner.layer, inner.table_name)
                 late += [f"{i.ref} ran"] if table is not None and _changed_after(table, started) else []
-        if late:
+        if runs[0]["status"] in ("skipped", "failed"):  # a new run may do the same, so its runs are the place to look
+            (out if late or changed else unlike).append(
+                f"The last run of {ref} {'failed' if runs[0]['status'] == 'failed' else 'wrote nothing'}, so its table is from "
+                f"an earlier run. See the runs of {ref}.")
+        elif changed:
+            out.append(changed)
+        elif late:
             out.append(f"{ref} has not run since {' and '.join(dict.fromkeys(late))}. Run {ref}, then check.")
 
     for i in spec.inputs:
         if i.read == "live":
             look(i.ref)
-    return out, other_day
+    return out, unlike
+
+
+def _changed_since(settings: Settings, model: ModelSpec, built: dict[str, Any]) -> str | None:
+    """What to do when the last good run of a followed model did not build its published version."""
+    ref, built_from = model.model, built.get("built_from")
+    if built_from in (None, _print_of(settings, model)):
+        return None
+    saved = _print_of(settings, modelling.load_model(settings, model.domain, ref)[0])
+    if saved == _print_of(settings, model):
+        return f"{ref} was changed after its last run. Run {ref}, then check."
+    why = f"The last run of {ref} used its draft, and a live mart follows the published one" if built_from == saved else \
+        f"{ref} was changed after its last run, and it has a draft, which a run uses"
+    return f"{why}. Publish the draft or discard it. Then run {ref}, and check."
 
 
 def _object_changed(settings: Settings, domain: str, ref: str, engine: str, moment: datetime) -> bool:
@@ -173,7 +184,8 @@ def _as_built(settings: Settings, spec: ModelSpec, run: dict[str, Any]) -> Model
     except catalog.NotFound:
         published = None
     if published is None or run["built_from"] != _print_of(settings, published) or spec.day_check and not published.day_check:
-        raise CannotCheck("This model was changed after the run that built its table. Run it, then check.")
+        raise CannotCheck(f"This model{', or a model that it follows,' if reads_live(spec) else ''} was changed after the run "
+                          "that built its table. Run it, then check.")
     return published
 
 
@@ -213,14 +225,18 @@ def _inputs(settings: Settings, spec: ModelSpec, engine: str) -> dict[str, _Inpu
     return out
 
 
-def _loaded_for(settings: Settings, spec: ModelSpec, seen: tuple[str, ...] = ()) -> str | None:
+def _loaded_for(settings: Settings, spec: ModelSpec, seen: tuple[str, ...] = (), published: bool = False) -> str | None:
+    """The newest business date of the objects behind a model. Behind a live input, and with `published`, only the published
+    models count, as in a run."""
     days: list[str] = []
     for inp in spec.inputs:
         try:
             if inp.kind == "model":
                 if inp.ref not in seen:
-                    inner, _ = modelling.load_model(settings, spec.domain, inp.ref)
-                    days.append(_loaded_for(settings, inner, (*seen, spec.model)) or "")
+                    behind = published or inp.read == "live"
+                    inner = live_model.followed(settings, spec.domain, inp.ref) if behind else \
+                        modelling.load_model(settings, spec.domain, inp.ref)[0]
+                    days.append(_loaded_for(settings, inner, (*seen, spec.model), behind) or "")
                 continue
             owner = catalog.load_object(settings, spec.domain, catalog.table_owner(settings, spec.domain, inp.ref))
         except catalog.NotFound:
@@ -264,7 +280,10 @@ def _checked(settings: Settings, spec: ModelSpec, day: date, now: _Now) -> dict[
 
     found = _compare(settings, facts, spec, now, lines)
     word = _word(found)
-    if newer and not now.behind and word == DIFFERENT:
+    if now.unlike and not now.behind and word == DIFFERENT:
+        reasons = [*now.unlike, *reasons]
+        behind = True
+    elif newer and not now.behind and word == DIFFERENT:
         # The numbers of the last run can show a mistake that a new run does not correct.
         before = {a: _save_before(i.table, started, finished) for a, i in newer.items()}
         if None not in before.values():
@@ -272,9 +291,6 @@ def _checked(settings: Settings, spec: ModelSpec, day: date, now: _Now) -> dict[
             if _word(then) == DIFFERENT:
                 reasons.insert(0, "The numbers already differed at the last run. The lines show the numbers of that time.")
                 return _result(DIFFERENT, then.lines, [*reasons, *then.notes])
-    if word == DIFFERENT and not behind and now.other_day:
-        reasons = [*now.other_day, *reasons]
-        behind = True
     if behind:
         word = BEHIND
     elif word == DIFFERENT:

@@ -620,6 +620,8 @@ def run_group(settings: Settings, domain: str, name: str, *, engine: str | None 
     if ran:
         record["live_marts"] = ran
         with _lock:
+            if not path.exists():  # the group was deleted in the meantime
+                return record
             lines = path.read_text(encoding="utf-8")
             new = path.with_suffix(".new")
             new.write_text(lines.replace(line, json.dumps(record, default=str) + "\n"), encoding="utf-8")

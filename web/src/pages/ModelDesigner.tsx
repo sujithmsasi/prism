@@ -884,7 +884,7 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
         }
       />
       {!isNew && <AssetLock domain={domain} kind="model" name={model} />}
-      {!isNew && detail.data?.live && <LiveBanner domain={domain} live={detail.data.live} failed={runs[0]?.status === "failed" ? runs[0].message : undefined} />}
+      {!isNew && detail.data?.live && <LiveBanner domain={domain} live={detail.data.live} draft={!detail.data.has_published} failed={runs[0]?.status === "failed" ? runs[0].message : undefined} />}
       {!isNew && <OpenRequestBanner domain={domain} model={spec.model} unsaved={dirty || busy || save.isPending} />}
       <Stepper current={step} reachable={(i) => !busy && reachable(i)} onGo={setStep} />
       {isNew && startPrompt && step < 2 && (

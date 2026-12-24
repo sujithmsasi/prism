@@ -108,8 +108,8 @@ def _inside(settings: Settings, domain: str, ref: str, prefix: str, inputs: list
     # Its table has one row for each key, or no new rows at all when its own test finds a repeated key.
     if spec.load is not None or "key_unique" in spec.tests.generated:
         before = "WITH " + ",\n".join(parts) + "\n" if parts else ""
-        # A blank key and an empty text are the same key (row_hash.key_hash).
-        key = ", ".join(f"COALESCE(CAST({_quoted(k)} AS VARCHAR), '')" for k in spec.key)
+        # With a load block, a blank key and an empty text are the same key (row_hash.key_hash).
+        key = ", ".join(_quoted(k) if spec.load is None else f"COALESCE(CAST({_quoted(k)} AS VARCHAR), '')" for k in spec.key)
         repeats[ref] = (f"{before}SELECT COUNT(*) AS n FROM (\nSELECT 1 AS one FROM (\n{sql}\n) AS __live\nGROUP BY {key}\n"
                         "HAVING COUNT(*) > 1\n) AS __keys")
     return sql
@@ -124,8 +124,8 @@ def key_tests(repeats: dict[str, str], params: dict[str, tuple[str, Any]], count
     out = []
     for ref, sql in repeats.items():
         n = count(model_steps.with_values(sql, params))
-        out.append({"name": f"{ref}_key_unique", "kind": "generated", "status": "failed" if n else "passed", "failed_rows": n,
-                    "samples": [], "message": f"{ref} gives {n} keys more than once, and its table can have only one row for "
+        out.append({"name": f"{ref}_key_unique", "follows": ref, "kind": "generated", "status": "failed" if n else "passed", "failed_rows": n,
+                    "samples": [], "message": f"{ref} gives {n} {'key' if n == 1 else 'keys'} more than once, and its table can have only one row for "
                     f"each key. Correct {ref}" if n else f"{ref} gives each key only once"})
     return out
 
@@ -213,7 +213,7 @@ def business_date(settings: Settings, spec: ModelSpec) -> str | None:
     load after midnight, or of an old day, gives the numbers of the newest day."""
     from prism.core import day_check_models
 
-    return day_check_models._loaded_for(settings, spec)  # noqa: SLF001
+    return day_check_models._loaded_for(settings, spec, published=True)  # noqa: SLF001
 
 
 # What the page says ---------------------------------------------------------------------------------------------------

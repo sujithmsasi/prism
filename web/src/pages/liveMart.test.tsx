@@ -85,6 +85,11 @@ it("says up to when the numbers go, and which model they follow", () => {
   expect(screen.getByText("paninfo").closest("li")!.textContent).toContain("no load yet");
 });
 
+it("says that a mart that was never published does not run after a load yet", () => {
+  render(<LiveBanner domain="fin" draft live={{ follows: [{ model: "merchant_activity", layer: "master" }], after_load: true, data_up_to: null, sources: [], slow: null }} />);
+  expect(screen.getByText(/Once published, it runs after each load/)).toBeTruthy();
+});
+
 it("shows the day when the data is not from today", () => {
   render(<LiveBanner domain="d" live={LIVE} now={new Date("2026-12-26T11:00:00+00:00")} />);
   expect(screen.getByText(/^Live\. Data up to/).textContent).toContain(new Date(LIVE.data_up_to!).toLocaleDateString());

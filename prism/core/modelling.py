@@ -2244,7 +2244,11 @@ def _run_model(settings: Settings, domain: str, model: str, name: str,
                     record.update(status="failed", message="The model produced no rows (when_no_rows: fail).")
             elif failed:
                 prefix = "Audit failed, nothing published" if wap else "Stopped before writing"
-                record.update(status="failed", message=f"{prefix}: {', '.join(failed)} failed.")
+                # A test of a model behind a live mart says itself what to correct (D211).
+                behind = [t["message"] for t in built["tests"] if t["name"] in failed and t.get("follows")]
+                named = [t["name"] for t in built["tests"] if t["name"] in failed and not t.get("follows")]
+                why = [*([f"{', '.join(named)} failed"] if named else []), *behind]
+                record.update(status="failed", message=f"{prefix}: {'. '.join(why)}.")
                 if wap:
                     record["audit"] = {"status": "failed", "checks": len(built["tests"]), "failed": failed}
             elif load is None:

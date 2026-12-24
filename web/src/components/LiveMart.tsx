@@ -114,7 +114,7 @@ function Ticks({ label, names, ticked, onTick }: { label: string; names: string[
 }
 
 /** The top of a live mart's page: how new its numbers are, and which model they follow. */
-export function LiveBanner({ domain, live, failed, now }: { domain: string; live: LiveAbout; failed?: string; now?: Date }) {
+export function LiveBanner({ domain, live, failed, draft, now }: { domain: string; live: LiveAbout; failed?: string; draft?: boolean; now?: Date }) {
   return (
     <Callout tone={failed ? "bad" : live.slow ? "warn" : "info"} icon={<Radio />}
       title={live.data_up_to ? `Live. Data up to ${clockTime(live.data_up_to, now)}` : "Live. It has not run yet"}>
@@ -123,7 +123,7 @@ export function LiveBanner({ domain, live, failed, now }: { domain: string; live
         {live.slow && <p>{live.slow}</p>}
         <p>
           It follows {live.follows.map((f, n) => <span key={f.model}>{n > 0 && " and "}<a href={href.model(domain, f.model)}>{f.model}</a></span>)},
-          and works these numbers out again from the loaded rows. {live.after_load ? "It runs after each load." : "It runs when a person or a workflow starts it."}
+          and works these numbers out again from the loaded rows. {live.after_load ? (draft ? "Once published, it runs after each load." : "It runs after each load.") : "It runs when a person or a workflow starts it."}
         </p>
         {live.sources.length > 0 && (
           <ul className="flex flex-wrap gap-x-4 text-xs text-muted-foreground">

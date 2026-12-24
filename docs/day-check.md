@@ -70,7 +70,7 @@ count. A model with no lines can be Behind too. If the numbers already differed 
 because a new run does not correct that.
 
 A live mart (D211) is compared with the saved table of the model that it follows. There, Behind means that the followed model
-has not run since the last load.
+has not run since the last load, or that a value differs and its last run explains it. The reasons are in `docs/live-mart.md`.
 
 A model table shows its numbers of now. So it is checked for the day its inputs were last loaded for. The check reads the
 model that the last good run built: the saved draft, or the published one. When both were changed after that run, the word is
