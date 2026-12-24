@@ -556,7 +556,11 @@ class _Rows:
         if self.where:
             inner = f"SELECT * FROM ({inner}) WHERE ({self.where})"
         sql, bound = model_steps.bind(f"{select} FROM ({inner}) AS {modelling._q(self.alias)}{tail}", self.params)  # noqa: SLF001
-        modelling.check_select(sql)
+        try:
+            modelling.check_select(sql)
+        except modelling.ModelError as exc:  # a comment at the end of a line, for example
+            _log.warning("day check: a line could not be read on %s: %s", self.alias, exc)
+            raise CannotCheck(f"Its SQL does not run on {self.alias}. See App logs for the error.") from exc
         con = modelling._connect()  # noqa: SLF001 - one DuckDB set-up for every model query
         try:
             con.register("__rows", self._batches(columns))

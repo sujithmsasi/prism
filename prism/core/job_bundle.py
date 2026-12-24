@@ -1622,8 +1622,7 @@ def render_group(settings: Settings, group: Any, group_text: str, members: list[
         bundle.warnings.append(f"The Glue job of a run group cannot open JSON files yet: {', '.join(json_members)}. "
                                "Take them out of the group to publish it.")
     bundle.warnings += [*spec_reasons(settings, members, job["lumen"]["version"]),
-                        *(r for m in members for r in format_3_reasons(settings, m, repo, GROUP_ADAPTER)),
-                        *day_check_notes(settings, members, [m.get("day_check") for m in job["members"]], job["lumen"]["version"])]
+                        *(r for m in members for r in format_3_reasons(settings, m, repo, GROUP_ADAPTER))]
     bundle.files.append(BundleFile(spec_path, group_text, "group_spec"))
     bundle.files.append(BundleFile(job_path, json.dumps(job, indent=2) + "\n", "group_job"))
     bundle.files.append(BundleFile(infra_path, render_group_cloudformation(job, repo, job_path), "infra"))
