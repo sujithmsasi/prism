@@ -495,18 +495,20 @@ def _mark_edited(settings: Settings, req: dict[str, Any]) -> bool:
     taken, now = _taken_yaml(req), _draft_yaml(settings, req)
     if not taken or not now or taken == now:
         return False
-    req["build"] = {**(req.get("build") or {}), "edited": True}
+    # What the page says about the last agent build's AI answer and kept copy is about a model that is not there now.
+    old = {k: v for k, v in (req.get("build") or {}).items() if k not in ("ai_down", "sql_kept", "kept_earlier")}
+    req["build"] = {**old, "edited": True}
     return True
 
 
 def _saved_model(settings: Settings, req: dict[str, Any]) -> dict[str, bool] | None:
     """changed: the saved model has edits this request has not taken in yet. edited: a person changed the model
-    after the last agent build (D206)."""
+    after the last agent build, or that build left the person's SQL as it was (D206)."""
     if req.get("stage") not in ("build", "verify", "review") or not req.get("build"):
         return None
     taken, now = _taken_yaml(req), _draft_yaml(settings, req)
     changed = bool(taken and now and taken != now)
-    return {"changed": changed, "edited": changed or bool(req["build"].get("edited"))}
+    return {"changed": changed, "edited": changed or bool(req["build"].get("edited") or req["build"].get("own_sql"))}
 
 
 def _queued(req: dict[str, Any], stage: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
@@ -553,6 +555,7 @@ def _build_turn(settings: Settings, req: dict[str, Any], llm: llm_mod.LLMSetting
         req.pop("built_model")
     checks = _plan_checks(settings, req)
     before = request_delivery._earlier_draft(settings, req["domain"], _model_of(req) or "")
+    persons = bool((_saved_model(settings, req) or {}).get("edited"))
     with _ai_scope(req):
         build = request_delivery.build_model(settings, _llm(settings, llm), req, note, checks)
         missed = [c["change"] for c in build.get("changes") or [] if c.get("done") == "no"]
@@ -566,6 +569,8 @@ def _build_turn(settings: Settings, req: dict[str, Any], llm: llm_mod.LLMSetting
                 modelling.save_model(settings, req["domain"], yaml.safe_load(build["yaml"]))
     if _keep_replaced(settings, req, before, build["model"]):
         build["kept_earlier"] = True
+    elif persons and before is not None and before.model == build["model"]:
+        build["own_sql"] = True  # still the person's own SQL: the next agent build asks first, too
     if not req.get("model"):
         req["built_model"] = build["model"]
     made = _apply_fixes(settings, req, build["model"], fixes or [], who) if build["ok"] and fixes else []

@@ -244,6 +244,7 @@ def test_a_build_that_leaves_the_sql_alone_does_not_replace_an_older_copy(settin
     _agent(settings, monkeypatch, [None])
     req = cr.send_back(settings, D, req["id"], "Add x", "owner")
     assert modelling.model_detail(settings, D, MODEL)["earlier"] is None and not req["build"].get("kept_earlier")
+    assert req["saved_model"] == {"changed": False, "edited": True}  # still a person's SQL: ask again next time
 
 
 def test_when_the_ai_answer_was_not_used_the_page_says_nothing_was_changed(settings, monkeypatch):
@@ -263,6 +264,10 @@ def test_when_the_ai_answer_was_not_used_the_page_says_nothing_was_changed(setti
     assert "was not changed" in how and "not working" not in how
     said = req["messages"][-1]["text"]
     assert "did not change the SQL" in said and "I changed model" not in said
+    assert req["saved_model"] == {"changed": False, "edited": True}
+    _edit(settings, "second_flag")
+    req = cr.refresh_report(settings, D, req["id"], "owner")
+    assert not req["build"].get("ai_down") and not req["build"].get("sql_kept")  # that was about the last agent build
 
 
 def test_only_the_named_engineer_refreshes(settings, monkeypatch):

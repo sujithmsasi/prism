@@ -1528,7 +1528,7 @@ function AgentBuildDialog({ req, onBuild, onKeep }: { req: ChangeRequest; onBuil
   }, [onKeep]);
   const title = "Let the agent change your saved model?";
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-label={title}>
+    <div className="fixed inset-0 z-50 m-0! flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-label={title}>
       <div className="absolute inset-0 bg-black/50" onClick={onKeep} />
       <div className="relative w-full max-w-lg space-y-4 rounded-xl border bg-background p-5 text-sm shadow-2xl">
         <div className="text-base font-semibold">{title}</div>
@@ -1636,7 +1636,7 @@ function BuildCard({ req, run, busy }: { req: ChangeRequest; run: Run; busy: boo
             To use it again, <a href={href.model(req.domain, b.model)}>open the model page</a>, go to its Build step and press Bring it back.
           </Callout>
         )}
-        <BuildChanges changes={b.changes} edited={req.saved_model?.edited} />
+        <BuildChanges changes={b.changes} edited={b.edited} />
         {b.ai_down && b.sql_kept ? (
           <Callout tone="warn" icon={<Flag />} title="The AI gave no answer that PRISM could use, so the SQL was not changed">
             {b.ai_down} You can also change the model yourself on the model page.

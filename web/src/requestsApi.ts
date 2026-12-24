@@ -339,6 +339,8 @@ export interface BuildRecord {
   sql_kept?: boolean;
   /** The agent changed how the model is built; the model before it can be brought back on the model page (D206). */
   kept_earlier?: boolean;
+  /** A person changed the model on the model page after this agent build (D206). */
+  edited?: boolean;
   /** What the agent did with each change it was asked for in this build. */
   changes?: BuildChange[];
   error: string | null;

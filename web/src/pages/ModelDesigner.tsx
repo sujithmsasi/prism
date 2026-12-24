@@ -1307,7 +1307,7 @@ function OpenRequestBanner({ domain, model, unsaved }: { domain: string; model: 
     <>
     {use.isPending && (
       // The page stays closed for changes until the request has taken in the saved model.
-      <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" role="dialog" aria-modal="true" aria-label={`Using this model in ${r.id}`}>
+      <div className="fixed inset-0 z-50 m-0! flex items-center justify-center bg-black/50 p-4" role="dialog" aria-modal="true" aria-label={`Using this model in ${r.id}`}>
         <div className="w-full max-w-lg space-y-2 rounded-xl border bg-background p-5 text-sm shadow-2xl" role="status">
           <div className="text-base font-semibold">Using this model in {r.id}…</div>
           <p>PRISM runs the request's tests on the saved model. No agent build runs, so the SQL stays as it is. This can take a minute. Then {r.id} opens.</p>
