@@ -10,7 +10,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/input";
 import { href } from "@/router";
-import { applyRewrites, type CheckUndo, goneColumns, stillOld } from "./modelEdit";
+import { applyRewrites, type CheckChange, goneColumns, stillOld } from "./modelEdit";
 
 const RESULT: Record<string, { tone: "good" | "warn" | "bad"; said: string }> = {
   passed: { tone: "good", said: "passes on the test data" },
@@ -21,7 +21,7 @@ const id = (i: { kind: string; name: string }) => `${i.kind} ${i.name}`;
 
 export function OutOfDateChecks({ domain, spec, checks, params, requestHref, onRemove, onChange }: {
   domain: string; spec: ModelSpec; checks: ModelTestResult[]; params: Record<string, string>; requestHref: string | null;
-  onRemove: (tests: ModelTestResult[]) => void; onChange: (spec: ModelSpec, undo: CheckUndo) => void;
+  onRemove: (tests: ModelTestResult[]) => void; onChange: (spec: ModelSpec, change: CheckChange) => void;
 }) {
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const ask = useMutation({
@@ -118,6 +118,9 @@ function Suggestion({ item, ticked, onTick }: { item: CheckRewrite; ticked: bool
             {item.after && <><dt className="text-muted-foreground">After</dt><dd><Mono className="break-words text-xs">{item.after.rule}</Mono></dd></>}
           </dl>
         ) : item.after && <p className="text-xs text-muted-foreground">Only the column names change. Every value stays the same.</p>}
+        {item.after?.description && item.after.description !== item.before.description && (
+          <p className="text-xs text-muted-foreground">New description: {item.after.description}{item.before.description && <> (before: {item.before.description})</>}</p>
+        )}
         {item.after && (
           <ul className="flex max-h-40 flex-wrap gap-x-4 gap-y-1 overflow-auto text-xs" aria-label={`Columns of ${item.name}`}>
             {Object.entries(item.columns).map(([old, now]) => (

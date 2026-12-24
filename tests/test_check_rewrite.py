@@ -144,7 +144,7 @@ def test_a_rewrite_that_repeats_another_check_only_removes_the_old_one(settings,
                _answer("old3", "status IS NOT NULL", {"ref3": "status"})])
     items = {i["name"]: i for i in check_rewrite.rewrite(settings, D, data)["items"]}
     assert items["old1"]["after"] is None and items["old1"]["how"] == "The rule have already checks this for the new columns."
-    assert items["old2"]["after"] and items["old3"]["after"] is None and "old2" in items["old3"]["how"]
+    assert items["old2"]["after"] and items["old3"]["after"] is None and "The new check old2 checks the same." in items["old3"]["how"]
     assert not items["old3"]["pick"]
 
 
@@ -234,3 +234,62 @@ def test_the_api_returns_the_rewrites_and_refuses_a_model_that_does_not_build(se
     data["build"] = {"mode": "sql", "sql": "SELECT nope FROM txn"}
     refused = client.post(url, json={"spec": data})
     assert refused.status_code == 409 and "must build before" in refused.json()["detail"]
+
+
+def test_a_rewrite_that_checks_nothing_is_never_ticked(settings, agent):
+    data = _model(settings, [_rule("order", "net <= gross"), _rule("either", "kind = 'a' OR kind2 <> 'a'"),
+                             _rule("two", "net > -100000 AND gross > -100000")])
+    agent.say(*[[_answer("order", "signed_amount <= signed_amount", {"net": "signed_amount", "gross": "signed_amount"}),
+                 _answer("either", "status = 'a' OR (status <> 'a')", {"kind": "status", "kind2": "status"}),
+                 _answer("two", "signed_amount > -100000 AND signed_amount > -100000",
+                         {"net": "signed_amount", "gross": "signed_amount"})]] * 3)
+    out = check_rewrite.rewrite(settings, D, data)
+    assert "order: the rule gives the same answer for every row" in agent.asked[1]
+    assert "either: the rule gives the same answer for every row" in agent.asked[1]
+    [two] = out["items"]
+    assert (two["confidence"]["level"], two["pick"]) == ("medium", False)
+    assert "The columns gross, net are now one column, signed_amount." in two["confidence"]["reasons"][0]
+
+
+def test_a_removal_says_what_is_lost_and_a_warning_never_replaces_a_stopping_check(settings, agent):
+    data = _model(settings, [_rule("have", "signed_amount > -100000", "to_confirm"),
+                             _rule("stops", "batch = 9 AND net > -100000"), _rule("warns", "batch = 9 AND net > -100000", "to_confirm"),
+                             _rule("known1", "ref1 IS NOT NULL", "to_confirm"), _rule("known2", "ref2 IS NOT NULL")])
+    lost = {"batch": None, "net": "signed_amount"}
+    agent.say([_answer("stops", "signed_amount > -100000", lost), _answer("warns", "signed_amount > -100000", lost),
+               _answer("known1", "status IS NOT NULL", {"ref1": "status"}), _answer("known2", "status IS NOT NULL", {"ref2": "status"})])
+    items = {i["name"]: i for i in check_rewrite.rewrite(settings, D, data)["items"]}
+    assert items["stops"]["after"]["status"] == "active"  # the check that is there only warns
+    warns = items["warns"]
+    assert warns["after"] is None and warns["confidence"]["level"] == "low"
+    assert "No column takes the place of batch. This part is no longer checked." in warns["confidence"]["reasons"]
+    assert items["known2"]["after"] and items["known1"]["after"] is None  # the one that stops the run stays
+    assert items["known1"]["how"] == "The new check known2 checks the same. Remove this one only if you use known2."
+
+
+def test_table_values_are_hidden_in_everything_the_ai_gets(settings, agent):
+    data = _model(settings, [_rule("who", "customer_name = 'Asha Rao' OR passport LIKE 'K1234567%'"), _rule("kind", "kind = 'refund'"),
+                             _rule("cast", "old_name IS NOT NULL")])
+    data["build"]["sql"] = data["build"]["sql"].replace(
+        "txn.status,", "txn.status, 'Vikram Das' AS customer_name, 'Meera Iyer' AS note_text,")
+    bad = [_answer("cast", "CAST(note_text AS INT) > 0", {"old_name": "note_text"})]
+    agent.say(bad, bad, bad)
+    out = check_rewrite.rewrite(settings, D, data)
+    first = json.loads(agent.asked[0])
+    assert not [v for v in ("Asha Rao", "K1234567", "Vikram Das") if any(v in a for a in agent.asked)]
+    assert [r["rule"] for r in first["rules"]][1] == "kind = 'refund'"  # a value that is not personal stays
+    assert "Meera Iyer" in agent.asked[0] and "cast: rule does not run" in agent.asked[1]
+    assert {x["name"] for x in out["left"]} == {"who", "kind", "cast"}
+
+
+def test_an_engine_message_does_not_carry_a_value_the_ai_has_not_seen():
+    seen = 'columns: note_text; you wrote CAST(note_text AS INT) = 77777'
+    said = check_rewrite._for_ai("Can't convert string 'Meera Iyer' to INT32 from \"note_text\": 77777, 1234567", seen)
+    assert said == "Can't convert string '[hidden]' to INT32 from \"note_text\": 77777, [hidden]"
+
+
+def test_a_hidden_value_inside_a_longer_one_is_refused(settings, agent):
+    data = _model(settings, [_rule("mail", "buyer NOT LIKE '%asha@example.com%'")])
+    agent.say(*[[_answer("mail", "status NOT LIKE '%[hidden]%'", {"buyer": "status"})]] * 3)
+    out = check_rewrite.rewrite(settings, D, data)
+    assert out["items"] == [] and "Change this check by hand" in out["left"][0]["why"]

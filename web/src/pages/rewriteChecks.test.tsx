@@ -5,7 +5,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { AiConfidence, CheckRewrite, CheckRewrites, ModelRule, ModelSpec, ModelTestResult } from "../api";
 import { ModelDesigner } from "./ModelDesigner";
-import { applyRewrites, emptySpec, stillOld, undoChecks } from "./modelEdit";
+import { applyRewrites, emptySpec, removeChecks, stillOld, undoChecks, undoTitle } from "./modelEdit";
 
 afterEach(() => {
   cleanup();
@@ -21,7 +21,7 @@ const SPEC: ModelSpec = {
   tests: { generated: [], business: [rule("good", "id > 0"), rule("net", "net > 0"), rule("fees", "fees > 0"), rule("batch", "batch = 9 AND net > 1")], examples: [OLD_EXAMPLE] },
 };
 const ITEMS: CheckRewrite[] = [
-  { kind: "business", name: "net", before: SPEC.tests.business[1], after: rule("net", "amount > 0"), columns: { net: ["amount"] }, how: "The amount is now in amount.", confidence: sure("high", "It runs."), pick: true, result: { status: "passed", message: "every row meets the rule" } },
+  { kind: "business", name: "net", before: SPEC.tests.business[1], after: { ...rule("net", "amount > 0"), description: "The amount is above zero." }, columns: { net: ["amount"] }, how: "The amount is now in amount.", confidence: sure("high", "It runs."), pick: true, result: { status: "passed", message: "every row meets the rule" } },
   { kind: "business", name: "fees", before: SPEC.tests.business[2], after: null, columns: { fees: [] }, how: "The table has no fees.", confidence: sure("low", "There is no new check."), pick: false },
   { kind: "business", name: "batch", before: SPEC.tests.business[3], after: rule("batch", "amount > 1"), columns: { batch: [], net: ["amount"] }, how: "The batch is gone.", confidence: sure("low", "No column takes the place of batch."), pick: false, result: { status: "failed", message: "2 rows break the rule" } },
   { kind: "example", name: "sale", before: OLD_EXAMPLE, after: { name: "sale", expect: [{ amount: 5 }] }, columns: { net: ["amount"] }, how: "New name.", confidence: sure("high", "It runs."), pick: true, result: { status: "passed", message: "ok" } },
@@ -65,9 +65,26 @@ describe("old checks the agent rewrites", () => {
     expect(spec.tests.examples).toEqual([{ name: "sale", expect: [{ amount: 5 }] }]);
     expect(stillOld(spec, ITEMS)).toEqual([]); // nothing is offered twice
     const edited = { ...spec, tests: { ...spec.tests, business: spec.tests.business.map((r) => (r.name === "net" ? { ...r, rule: "amount > 7" } : r)) } };
-    const back = undoChecks(edited, undo);
+    const back = undoChecks(edited, [undo]);
     expect(rules(back)).toEqual(["good: id > 0", "net: amount > 7", "batch: batch = 9 AND net > 1", "fees: fees > 0"]);
     expect(back.tests.examples).toEqual([OLD_EXAMPLE]);
+  });
+
+  it("does not offer a check again once it is used or changed by hand", () => {
+    const inputOnly: CheckRewrite = { ...ITEMS[3], kind: "example", before: { ...OLD_EXAMPLE, inputs: { a: [{ old_kind: 1 }] } }, after: { ...OLD_EXAMPLE, inputs: { a: [{ kind: 1 }] } } };
+    const spec: ModelSpec = { ...SPEC, tests: { ...SPEC.tests, examples: [inputOnly.before] } };
+    expect(stillOld(spec, [inputOnly])).toHaveLength(1);
+    expect(stillOld(applyRewrites(spec, [inputOnly]).spec, [inputOnly])).toEqual([]);
+    const softer = { ...SPEC, tests: { ...SPEC.tests, business: SPEC.tests.business.map((r) => ({ ...r, status: "to_confirm" as const })) } };
+    expect(stillOld(softer, ITEMS).map((i) => i.name)).toEqual(["sale"]);
+  });
+
+  it("takes back changes on top of changes, the last one first", () => {
+    const first = applyRewrites(SPEC, ITEMS);
+    const less = removeChecks(first.spec, [{ kind: "business", name: "net" }]);
+    const back = undoChecks(less.spec, [first.undo, { removed: less.removed, rewritten: [] }]);
+    expect(rules(back).sort()).toEqual(rules(SPEC).sort());
+    expect(undoTitle([first.undo, { removed: less.removed, rewritten: [] }])).toBe("3 checks rewritten, 2 checks removed");
   });
 
   it("shows old and new side by side, ticks only the safe ones, uses them and takes them back", async () => {
@@ -76,6 +93,7 @@ describe("old checks the agent rewrites", () => {
     expect(screen.getByText("a.old_kind")).toBeTruthy(); // an example whose input column is gone is an old check too
     expect(box.getByText("net > 0")).toBeTruthy();
     expect(box.getByText("amount > 0")).toBeTruthy();
+    expect(box.getByText("New description: The amount is above zero.")).toBeTruthy();
     expect(box.getByText("fails on the test data")).toBeTruthy();
     expect(within(box.getByLabelText("Columns of batch")).getByText("no column")).toBeTruthy();
     const ticked = (name: string) => (box.getByLabelText(name) as HTMLInputElement).checked;

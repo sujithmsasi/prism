@@ -14,10 +14,11 @@ Two limits keep a rewrite honest:
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
+from functools import partial
 from typing import Any
 
 import sqlglot
-from pydantic import ValidationError
 from sqlglot import exp
 from sqlglot.optimizer.simplify import simplify
 
@@ -29,6 +30,7 @@ from prism.core.model_spec import ModelSpec
 MAX_TRIES = 3
 MAX_CHECKS = 25  # in one ask, so that the answer fits its limit (D163)
 MAX_EARLIER_SQL = 8000
+LONG_NUMBER = 5  # digits. A shorter number in a check is a limit, not a number that points to a person
 ROWS_FOR_MODEL = 5
 
 SYSTEM_PROMPT = """You help a data engineer in PRISM, a declarative data platform. The columns of a table were changed. \
@@ -81,42 +83,85 @@ def _old_checks(spec: ModelSpec, tests: list[dict[str, Any]], output: list[str])
 def _earlier_sql(settings: Settings, spec: ModelSpec, missing: set[str]) -> str | None:
     """The SQL of a kept, published or older version that has the most of the missing columns."""
     paths = modelling._paths(settings, spec.domain, spec.model)
-    found: list[ModelSpec] = []
-    try:
-        if kept := modelling._earlier(paths):
-            found.append(ModelSpec.model_validate(kept))
-        if paths["published"].exists() or paths["baseline"].exists():
-            found.append(modelling.load_model(settings, spec.domain, spec.model, prefer_draft=False)[0])
-        for v in reversed(modelling.model_versions(settings, spec.domain, spec.model)):
-            if old := modelling.model_version_spec(settings, spec.domain, spec.model, v["version"]):
-                found.append(old)
-    except (ValidationError, ValueError, KeyError, OSError):  # an old copy that cannot be read is no reason to stop
-        pass
+    copies: list[Callable[[], ModelSpec | None]] = [
+        lambda: ModelSpec.model_validate(kept) if (kept := modelling._earlier(paths)) else None]
+    if paths["published"].exists() or paths["baseline"].exists():
+        copies.append(lambda: modelling.load_model(settings, spec.domain, spec.model, prefer_draft=False)[0])
+    copies += [partial(modelling.model_version_spec, settings, spec.domain, spec.model, v["version"])
+               for v in reversed(modelling.model_versions(settings, spec.domain, spec.model))]
     best, most = None, 0
-    for old in found:
+    for read in copies:
         try:
-            sql = modelling.planned_sql(settings, old) or ""
-        except Exception:  # noqa: BLE001 - an old version may read inputs that are gone
+            old = read()
+            sql = modelling.planned_sql(settings, old) if old else None
+        except Exception:  # noqa: BLE001 - an old copy that cannot be read, or reads inputs that are gone, is skipped
+            continue
+        if not sql:
             continue
         words = {w.lower() for w in re.findall(r"\w+", sql)}
         if (n := sum(m.lower() in words for m in missing)) > most:
             best, most = sql, n
-    return best[:MAX_EARLIER_SQL] if best else None
+    return best
 
 
-def _facts(settings: Settings, spec: ModelSpec, built: dict[str, Any], old: list[dict[str, Any]]) -> str:
-    guard = sensitive_data.Guard.for_settings(settings, sensitive_data.domain_labels(settings, spec.domain))
+# What the AI gets -------------------------------------------------------------------------------------------------
+
+def _hide(guard: sensitive_data.Guard, sql: str | None, condition: bool = False) -> str | None:
+    """SQL with the values of personal columns hidden: a text (or a long number) that is compared with such a column, or
+    that is given its name."""
+    if not sql:
+        return sql
+    try:
+        tree = _condition(sql) if condition else sqlglot.parse_one(sql, read="duckdb")
+    except (ValueError, sqlglot.errors.SqlglotError):
+        return guard.text(sql)
+    for value in list(tree.find_all(exp.Literal)):
+        if value.is_string or len(value.this) >= LONG_NUMBER:
+            if column := next((c for c in _columns_of(value) if guard.action(c) != "keep"), None):
+                value.replace(exp.Literal.string(str(guard.value(column, value.this))))
+    return guard.text(tree.sql("duckdb", pretty=not condition))
+
+
+def _columns_of(value: exp.Expression) -> list[str]:
+    """The columns that a value in SQL belongs to."""
+    node = value.parent
+    while node is not None and not isinstance(node, exp.Select):
+        if isinstance(node, exp.Alias):
+            return [node.alias]
+        if isinstance(node, (exp.Predicate, exp.Func)) and not isinstance(node, (exp.Case, exp.If, exp.Connector)):
+            if columns := [c.name for c in node.find_all(exp.Column)]:
+                return columns
+        node = node.parent
+    return []
+
+
+def _for_ai(message: str, seen: str) -> str:
+    """A message of the engine can quote a value of the table. Only what the AI has seen already goes to it."""
+    def quoted(m: re.Match[str]) -> str:
+        return m.group(0) if m.group(2) in seen else f"{m.group(1)}{sensitive_data.HIDDEN}{m.group(1)}"
+
+    text = re.sub(r"(?<!\w)(['\"])(.*?)\1(?!\w)", quoted, message)
+    return re.sub(rf"\d{{{LONG_NUMBER},}}", lambda m: m.group(0) if m.group(0) in seen else sensitive_data.HIDDEN, text)
+
+
+def _facts(settings: Settings, spec: ModelSpec, built: dict[str, Any], old: list[dict[str, Any]],
+           guard: sensitive_data.Guard) -> str:
+    # The rows and the SQL come first: from them the guard learns the values to hide in the other texts.
     rows = context_budget.sample_rows({"output": guard.rows(built["rows"][:ROWS_FOR_MODEL])}, max_rows=ROWS_FOR_MODEL)
     missing = {m for c in old for m in c["missing"]}
+    expected = {c["name"]: guard.rows(c["before"]["expect"]) for c in old if c["kind"] == "example"}
+    rules = {c["name"]: _hide(guard, c["before"]["rule"], condition=True) for c in old if c["kind"] == "business"}
+    sql_now = _hide(guard, modelling.planned_sql(settings, spec))
+    earlier = _hide(guard, _earlier_sql(settings, spec, missing))
+    about = {(c["kind"], c["name"]): guard.text(c["before"].get("description") or "") or None for c in old}
     facts: dict[str, Any] = {
-        "table": {"name": spec.model, "about": spec.description, "key": spec.key},
+        "table": {"name": spec.model, "about": guard.text(spec.description or ""), "key": spec.key},
         "output_columns": [f"{c['name']} {c['type']}" for c in built["columns"]],
-        "sample_rows": rows["output"], "sql_now": modelling.planned_sql(settings, spec),
-        "earlier_sql": _earlier_sql(settings, spec, missing),
-        "rules": [{"name": c["name"], "rule": guard.text(c["before"]["rule"]), "about": c["before"].get("description"),
+        "sample_rows": rows["output"], "sql_now": sql_now,
+        "earlier_sql": earlier and earlier[:MAX_EARLIER_SQL],
+        "rules": [{"name": c["name"], "rule": rules[c["name"]], "about": about["business", c["name"]],
                    "missing_columns": c["missing"]} for c in old if c["kind"] == "business"],
-        "examples": [{"name": c["name"], "about": c["before"].get("description"),
-                      "expected_rows": guard.rows(c["before"]["expect"]),
+        "examples": [{"name": c["name"], "about": about["example", c["name"]], "expected_rows": expected[c["name"]],
                       "missing_output_columns": c["missing"], "missing_input_columns": c["missing_inputs"]}
                      for c in old if c["kind"] == "example"],
     }
@@ -154,7 +199,7 @@ def _matches(what: Any, asked: list[str], known: list[str], single: bool) -> dic
 
 
 _TWIN = "The rule {} already checks this for the new columns."
-_IS_THERE = ("high", "The same check is already there.")
+_NEW_TWIN = "The new check {0} checks the same. Remove this one only if you use {0}."
 
 
 def _condition(rule: str) -> exp.Expression:
@@ -171,25 +216,47 @@ def _literals(tree: exp.Expression) -> list[str]:
     return list(dict.fromkeys(v.this for v in tree.find_all(exp.Literal) if v.is_string or v.this not in ("0", "1")))
 
 
-def _only_names(old: exp.Expression, new: exp.Expression, places: dict[str, list[str]]) -> bool:
-    """The new condition is the old one, with one new name for each missing column and nothing else changed."""
-    to = {m.lower(): names[0] for m, names in places.items() if len(names) == 1}
-    renamed = old.copy()
-    for col in list(renamed.find_all(exp.Column)):
-        if name := to.get(col.name.lower()):
-            col.set("this", exp.to_identifier(name))
-    return renamed.sql("duckdb", normalize=True) == new.sql("duckdb", normalize=True)
+def _plain(tree: exp.Expression, to: dict[str, str] | None = None) -> exp.Expression:
+    """The condition without brackets, with small letters in every name, and with new names for the columns in `to`.
+    The order of AND, OR and NOT is in the tree itself, so two conditions are the same when their trees are."""
+    def plain(node: exp.Expression) -> exp.Expression:
+        while isinstance(node, exp.Paren):
+            node = node.this
+        if isinstance(node, exp.Column):
+            return exp.column((to or {}).get(node.name.lower(), node.name).lower())
+        return node
+
+    return tree.copy().transform(plain)
+
+
+def _checks_nothing(tree: exp.Expression) -> bool:
+    """The same answer for every row: a fixed value, one side compared with itself, or a part and its opposite."""
+    tree = _plain(tree)
+    if not tree.find(exp.Column) or isinstance(simplify(tree.copy()), exp.Boolean):
+        return True
+    if any(isinstance(n, exp.Predicate) and n.this == n.expression for n in tree.find_all(exp.Binary)):
+        return True
+    for either in tree.find_all(exp.Or):
+        parts = [simplify(p.copy()) for p in either.flatten()]
+        if any(simplify(exp.Not(this=p.copy())) in parts for p in parts):
+            return True
+    return False
 
 
 def _same_rule(a: str, b: str) -> bool:
     try:
-        return _condition(a).sql("duckdb", normalize=True) == _condition(b).sql("duckdb", normalize=True)
+        return _plain(_condition(a)) == _plain(_condition(b))
     except ValueError:
         return False
 
 
+def _as_strict(rule: dict[str, Any], as_rule: dict[str, Any]) -> bool:
+    """A check that only warns does not take the place of one that stops the run."""
+    return rule["status"] == "active" or as_rule["status"] != "active"
+
+
 def _new_rule(check: dict[str, Any], answer: dict[str, Any], spec: ModelSpec, output: list[str]) -> dict[str, Any]:
-    rule = str(answer.get("rule") or "").strip().rstrip(";").strip()
+    rule = _text(answer.get("rule")).rstrip(";").strip()
     if not rule:
         return {"after": None, "columns": {m: [] for m in check["missing"]}}
     places = _matches(answer.get("columns"), check["missing"], output, single=False)
@@ -197,22 +264,26 @@ def _new_rule(check: dict[str, Any], answer: dict[str, Any], spec: ModelSpec, ou
     if gone := grounding.missing_columns(rule, output):
         raise ValueError(f"the table has no column {', '.join(gone)}")
     used = {c.name.lower() for c in tree.find_all(exp.Column)}
-    if not used or isinstance(simplify(tree.copy()), exp.Boolean):
+    if _checks_nothing(tree):
         raise ValueError("the rule gives the same answer for every row, so it checks nothing")
     if unused := [n for names in places.values() for n in names if n.lower() not in used]:
         raise ValueError(f"\"columns\" names {', '.join(unused)}, but the rule does not use it")
-    old_ones = {c["name"] for c in check["all"]}
-    twin = next((r.name for r in spec.tests.business if r.name not in old_ones and _same_rule(r.rule, rule)), None)
-    if twin:
-        return {"after": None, "columns": places, "how": _TWIN.format(twin), "facts": [_IS_THERE]}
     facts = []
     old = _condition(check["before"]["rule"])
     was, now = _literals(old), _literals(tree)
-    if any(v == sensitive_data.HIDDEN or v in {sensitive_data.shape(w) for w in was if sensitive_data.shape(w) != w}
+    if any(sensitive_data.HIDDEN in v or v in {sensitive_data.shape(w) for w in was if sensitive_data.shape(w) != w}
            for v in now if v not in was):
         raise ValueError("the rule has a value that PRISM hides from the AI. Change this check by hand")
-    if not _only_names(old, tree, places):
+    to = {m.lower(): names[0] for m, names in places.items() if len(names) == 1}
+    if _plain(old, to) != _plain(tree):
         facts.append(("medium", "The agent changed more than the column names. Compare the old and the new check."))
+    became: dict[str, set[str]] = {}
+    for name in {c.name.lower() for c in old.find_all(exp.Column)}:
+        became.setdefault(to.get(name, name).lower(), set()).add(name)
+    for now_one, were in became.items():
+        if len(were) > 1:
+            facts.append(("medium", f"The columns {', '.join(sorted(were))} are now one column, {now_one}. "
+                                    "The new check can say less than the old one."))
     known = {c.name.lower() for c in old.find_all(exp.Column)} | {n.lower() for names in places.values() for n in names}
     if more := sorted(used - known):
         facts.append(("medium", f"The new check also looks at {', '.join(more)}, which the old one did not."))
@@ -220,6 +291,10 @@ def _new_rule(check: dict[str, Any], answer: dict[str, Any], spec: ModelSpec, ou
         facts.append(("medium", f"The new check no longer has these values: {', '.join(lost)}."))
     if added := [v for v in now if v not in was]:
         facts.append(("medium", f"The agent wrote values that were not in the old check: {', '.join(added)}."))
+    old_ones = {c["name"] for c in check["all"]}
+    if twin := next((r.name for r in spec.tests.business if r.name not in old_ones and _same_rule(r.rule, rule)
+                     and _as_strict(r.model_dump(), check["before"])), None):
+        return {"after": None, "twin": True, "columns": places, "how": _TWIN.format(twin), "facts": facts}
     after = {**check["before"], "rule": rule}
     return {"after": _described(after, answer), "columns": places, "facts": facts}
 
@@ -254,9 +329,13 @@ def _renamed(row: dict[str, Any], places: dict[str, list[str]]) -> dict[str, Any
     return out
 
 
+def _text(value: Any) -> str:
+    return value.strip() if isinstance(value, str) else ""
+
+
 def _described(after: dict[str, Any], answer: dict[str, Any]) -> dict[str, Any]:
-    text = str(answer.get("description") or "").strip()
-    return {**after, "description": text} if text else after
+    text = _text(answer.get("description"))
+    return {**after, "description": text} if text and sensitive_data.HIDDEN not in text else after
 
 
 # Asking -----------------------------------------------------------------------------------------------------------
@@ -284,7 +363,9 @@ def rewrite(settings: Settings, domain: str, data: dict[str, Any], params: dict[
     for c in old:
         c["all"] = every
     inputs = _input_columns(settings, spec)
-    messages: list[dict[str, Any]] = [{"role": "user", "content": [llm_mod.cached(_facts(settings, spec, built, old))]}]
+    guard = sensitive_data.Guard.for_settings(settings, sensitive_data.domain_labels(settings, spec.domain))
+    facts = _facts(settings, spec, built, old, guard)
+    messages: list[dict[str, Any]] = [{"role": "user", "content": [llm_mod.cached(facts)]}]
     waiting, done, notice = {(c["kind"], c["name"]): c for c in old}, [], None
     wrong: dict[tuple[str, str], str] = {}
     with ai_log.scope(feature="rewrite_checks"):
@@ -299,11 +380,12 @@ def rewrite(settings: Settings, domain: str, data: dict[str, Any], params: dict[
             wrong |= failed
             for item in found:
                 waiting.pop((item["kind"], item["name"]))
-                done.append(_judged(item, attempt))
+                done.append({**item, "attempt": attempt})
             if not wrong:
                 ai_log.result("used")
                 break
-            problems = "; ".join(f"{name}: {why}" for (_, name), why in wrong.items())
+            seen = "\n".join([SYSTEM_PROMPT, facts, reply])
+            problems = guard.text("; ".join(f"{name}: {_for_ai(why, seen)}" for (_, name), why in wrong.items()))
             ai_log.result("retried" if attempt < MAX_TRIES else "used" if done else "dropped", problems)
             messages += [{"role": "assistant", "content": reply},
                          {"role": "user", "content": "PRISM keeps the other checks. Correct only these, and send the "
@@ -311,9 +393,11 @@ def rewrite(settings: Settings, domain: str, data: dict[str, Any], params: dict[
     order = [(c["kind"], c["name"]) for c in old]
     done.sort(key=lambda i: order.index((i["kind"], i["name"])))
     _drop_twins(done)
+    done = [_judged(i) for i in done]
     left = {k: wrong.get(k, "the agent gave no answer") for k in waiting} if not notice or done else {}
     if len(every) > len(old) and not notice:
-        notice = f"The agent takes {MAX_CHECKS} checks at a time. Ask again for the other {len(every) - len(old)}."
+        notice = (f"The agent takes {MAX_CHECKS} checks at a time. Use or remove these, then ask again for the other "
+                  f"{len(every) - len(old)}.")
     return _result(done, left, llm, notice)
 
 
@@ -340,7 +424,7 @@ def _read(reply: str, waiting: dict[tuple[str, str], dict[str, Any]], spec: Mode
         a = answers[key]
         try:
             new = _new_rule(check, a, spec, output) if key[0] == "business" else _new_example(check, a, output, inputs)
-            how = str(new.pop("how", None) or a.get("how") or "").strip()
+            how = new.pop("how", None) or _text(a.get("how"))
             if not how:
                 raise ValueError("say in \"how\" what changed")
         except ValueError as exc:
@@ -377,28 +461,26 @@ def _tried(settings: Settings, domain: str, spec: ModelSpec, params: dict[str, A
 
 
 def _drop_twins(items: list[dict[str, Any]]) -> None:
-    """Two old checks can become the same new one. The first stays, the others can go."""
-    seen: list[dict[str, Any]] = []
-    for i in items:
-        if i["kind"] != "business" or not i["after"]:
-            continue
-        twin = next((s for s in seen if _same_rule(s["after"]["rule"], i["after"]["rule"])), None)
-        if twin is None:
-            seen.append(i)
-            continue
-        i.pop("result")
-        i.update(after=None, how=_TWIN.format(twin["name"]), pick=False,
-                 confidence=ai_review.combine([ai_review.signal(*_IS_THERE)]))
+    """Two old checks can become the same new one. One stays, and the others can go. One that stops the run stays first."""
+    stay: list[dict[str, Any]] = []
+    for i in sorted((i for i in items if i["kind"] == "business" and i["after"]), key=lambda i: i["after"]["status"] != "active"):
+        if twin := next((s for s in stay if _same_rule(s["after"]["rule"], i["after"]["rule"])), None):
+            i.pop("result")
+            i.update(after=None, twin=True, how=_NEW_TWIN.format(twin["name"]))
+        else:
+            stay.append(i)
 
 
-def _judged(item: dict[str, Any], attempt: int) -> dict[str, Any]:
+def _judged(item: dict[str, Any]) -> dict[str, Any]:
     """How sure PRISM is, from what it can see itself (D153)."""
-    facts = item.pop("facts")
-    if item["after"] is None:
+    facts, attempt, twin = item.pop("facts"), item.pop("attempt"), item.pop("twin", False)
+    if (item["after"] or twin) and (lost := [m for m, new in item["columns"].items() if not new]):
+        facts.append(("low", f"No column takes the place of {', '.join(lost)}. This part is no longer checked."))
+    if twin:
+        facts = facts or [("high", "Only the column names differ.")]
+    elif item["after"] is None:
         facts = facts or [("low", "There is no new check. If you remove it, nothing checks this any more.")]
     else:
-        if lost := [m for m, new in item["columns"].items() if not new]:
-            facts.append(("low", f"No column takes the place of {', '.join(lost)}. This part is no longer checked."))
         if item["result"]["status"] in ("failed", "warned"):
             facts.append(("medium", "The new check runs, but it does not pass on the test data. Look at the result."))
         if attempt > 1:

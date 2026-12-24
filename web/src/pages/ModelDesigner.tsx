@@ -34,7 +34,7 @@ import { AssetLock } from "@/components/AssetLock";
 import { href } from "@/router";
 import { MODEL_STATUS } from "./ModelsPage";
 import { EngineBadge } from "./ObjectPage";
-import { BUILD_NAME, NOTHING_TO_UNDO, addInput, addUndo, bringBack, compileMapping, emptySpec, hasBuild, type CheckUndo, leftColumns, outOfDate, ownSettings, parseKey, removeChecks, removeInput, sameBuild, toSql, undoChecks, undoTitle, warningTitle, withSuggestion } from "./modelEdit";
+import { BUILD_NAME, addInput, bringBack, compileMapping, emptySpec, hasBuild, type CheckChange, leftColumns, outOfDate, ownSettings, parseKey, removeChecks, removeInput, sameBuild, toSql, undoChecks, undoTitle, warningTitle, withSuggestion } from "./modelEdit";
 import { BuiltBadge, ChangedRows } from "./ChangedRows";
 import { OutOfDateChecks } from "./OutOfDateChecks";
 import { LoadForm, ParamsEditor, StepsBuilder } from "./ModelSteps";
@@ -663,7 +663,7 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
   const [notes, setNotes] = useState<string[]>([]);
   const [earlier, setEarlier] = useState<ModelSpec | null>(null); // what a suggestion, the agent or a switch replaced (D197)
   const [modal, setModal] = useState<"data" | "sql" | "table" | null>(null);
-  const [undo, setUndo] = useState(NOTHING_TO_UNDO); // removed and rewritten checks, until the next save
+  const [undo, setUndo] = useState<CheckChange[]>([]); // removed and rewritten checks, until the next save
   const [message, setMessage] = useState<{ tone: "good" | "bad"; text: string } | null>(null);
   const [testValues, setTestValues] = useState<Record<string, string>>({});
 
@@ -745,7 +745,7 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
       if (latest.current === sent) { // what was typed while it was saving stays, as an unsaved change
         setDirty(false);
         show(d.spec);
-        setUndo(NOTHING_TO_UNDO);
+        setUndo([]);
       }
       if (earlier && !d.earlier) setMessage({ tone: "bad", text: "Draft saved. The earlier version is not complete, so it is kept only while this page is open." });
       else setMessage(d.build_error ? { tone: "bad", text: `Draft saved, but it does not build yet: ${d.build_error}` } : { tone: "good", text: "Draft saved." });
@@ -794,8 +794,8 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
   const tests = preview?.tests ?? [];
   const has = (t: ModelTestResult) => (t.kind === "example" ? (spec.tests.examples ?? []) : spec.tests.business).some((c) => c.name === t.name);
   const oldChecks = outOfDate(tests).filter(has);
-  const change = (next: ModelSpec, more: CheckUndo) => {
-    setUndo(addUndo(undo, more));
+  const change = (next: ModelSpec, more: CheckChange) => {
+    setUndo([...undo, more]);
     setSpec(next);
   };
   const remove = (checks: ModelTestResult[]) => {
@@ -805,7 +805,7 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
   const undoable = undoTitle(undo);
   const undoBox = undoable && (
     <Callout tone="info" icon={<History />} title={undoable} action={
-      <Button size="sm" variant="outline" onClick={() => { setSpec(undoChecks(spec, undo)); setUndo(NOTHING_TO_UNDO); }}><Undo2 /> Undo</Button>
+      <Button size="sm" variant="outline" onClick={() => { setSpec(undoChecks(spec, undo)); setUndo([]); }}><Undo2 /> Undo</Button>
     }>
       Press Save draft to keep this change.
     </Callout>
@@ -942,7 +942,7 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
               <Button size="sm" variant="outline" onClick={() => {
                 const back = bringBack(spec, earlier);
                 replaceBuild(back, "back");
-                setUndo(NOTHING_TO_UNDO); // the earlier model comes with its own checks
+                setUndo([]); // the earlier model comes with its own checks
                 setTab(TAB_OF[back.build.mode]);
               }}>
                 <Undo2 /> Bring it back

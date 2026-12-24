@@ -1908,7 +1908,7 @@ export interface ModelTestResult {
   missing_inputs?: string[];
 }
 
-export type ModelExample = { name: string; expect?: Record<string, unknown>[] };
+export type ModelExample = { name: string; description?: string | null; inputs?: Record<string, Record<string, unknown>[]>; expect?: Record<string, unknown>[] };
 
 /** An old check and what the agent makes of it. `after` is null when it can only be removed (D202). */
 export type CheckRewrite = {

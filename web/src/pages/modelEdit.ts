@@ -351,11 +351,12 @@ export function putBackChecks(spec: ModelSpec, removed: RemovedChecks): ModelSpe
   };
 }
 
-/** What Undo needs: the checks that were removed, and the ones the agent rewrote (D202). */
-export type CheckUndo = { removed: RemovedChecks; rewritten: CheckRewrite[] };
-export const NOTHING_TO_UNDO: CheckUndo = { removed: { business: [], examples: [] }, rewritten: [] };
+/** One change of the checks, for Undo: the checks that were removed, and the ones the agent rewrote (D202). */
+export type CheckChange = { removed: RemovedChecks; rewritten: CheckRewrite[] };
 
-const content = (c: ModelRule | ModelExample) => ("rule" in c ? c.rule : JSON.stringify(c.expect));
+/** What a person can change in a check by hand. */
+const content = (c: ModelRule | ModelExample) =>
+  JSON.stringify("rule" in c ? [c.rule, c.status, c.description ?? ""] : [c.expect, c.inputs, c.description ?? ""]);
 const isCheck = (item: CheckRewrite, side: "before" | "after") => {
   const check = item[side];
   return (c: ModelRule | ModelExample) => !!check && c.name === check.name && content(c) === content(check);
@@ -373,22 +374,19 @@ function swap(spec: ModelSpec, items: CheckRewrite[], from: "before" | "after", 
 }
 
 /** Put the picked rewrites in the model. One without a new check is removed. */
-export function applyRewrites(spec: ModelSpec, picked: CheckRewrite[]): { spec: ModelSpec; undo: CheckUndo } {
+export function applyRewrites(spec: ModelSpec, picked: CheckRewrite[]): { spec: ModelSpec; undo: CheckChange } {
   const rewritten = picked.filter((i) => i.after);
   const less = removeChecks(swap(spec, rewritten, "before", "after"), picked.filter((i) => !i.after));
   return { spec: less.spec, undo: { removed: less.removed, rewritten } };
 }
 
-export const addUndo = (a: CheckUndo, b: CheckUndo): CheckUndo => ({
-  removed: { business: [...a.removed.business, ...b.removed.business], examples: [...a.removed.examples, ...b.removed.examples] },
-  rewritten: [...a.rewritten, ...b.rewritten],
-});
-
-/** Take it all back. A rewritten check that a person changed since then stays. */
-export const undoChecks = (spec: ModelSpec, undo: CheckUndo) => putBackChecks(swap(spec, undo.rewritten, "after", "before"), undo.removed);
+/** Take the changes back, the last one first. A rewritten check that a person changed since then stays. */
+export const undoChecks = (spec: ModelSpec, changes: CheckChange[]) =>
+  changes.reduceRight((now, c) => swap(putBackChecks(now, c.removed), c.rewritten, "after", "before"), spec);
 
 /** "3 checks rewritten, 1 check removed", or null when there is nothing to undo. */
-export function undoTitle({ removed, rewritten }: CheckUndo): string | null {
+export function undoTitle(changes: CheckChange[]): string | null {
+  const count = (of: (c: CheckChange) => number) => changes.reduce((n, c) => n + of(c), 0);
   const said = (n: number, what: string) => (n ? [`${n} ${n === 1 ? "check" : "checks"} ${what}`] : []);
-  return [...said(rewritten.length, "rewritten"), ...said(removed.business.length + removed.examples.length, "removed")].join(", ") || null;
+  return [...said(count((c) => c.rewritten.length), "rewritten"), ...said(count((c) => c.removed.business.length + c.removed.examples.length), "removed")].join(", ") || null;
 }

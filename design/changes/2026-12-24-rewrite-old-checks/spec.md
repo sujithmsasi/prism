@@ -10,7 +10,7 @@
   worked examples whose expected columns or input columns are gone. Only these go to the agent. A check that runs and
   fails is never sent, because the check can be right and the table wrong.
 - The agent sees the columns the table has, the SQL now, an earlier SQL that had the missing columns (when PRISM kept one), a few
-  masked rows, and the checks.
+  masked rows, and the checks. Personal values in the rules, the SQL and the engine messages are hidden too.
 - For a rule, the agent writes the new rule and says which new column takes the place of each missing one. For a worked example it
   only says which column takes the place of which. PRISM puts the names in. So the agent never writes an expected value.
 - PRISM checks each answer: the names exist, each missing column has an answer, the rule is not always true, and it runs. What is
@@ -37,12 +37,14 @@
 | A5 | test | a worked example | the agent rewrites it | only column names change. No value changes |
 | A6 | test, ui | a rewrite that loses a part of the check | it is shown | it says which part is lost, is marked low, and is not ticked at the start |
 | A10 | test, ui | a rewrite that changes more than the names | it is shown | it says so, names each new column, and is not ticked at the start |
+| A11 | test | a rule or an engine message with a personal value | it goes to the agent | the value is hidden, and is not written into a check |
+| A12 | test | a rewrite that repeats another check | it is shown | it is a removal that lists the lost parts. A "Warn only" check never takes the place of a "Stop the run" one |
 | A7 | test, ui | picked rewrites | the person uses them | the draft has the new checks, the tests run again, and Undo brings the old ones back |
 | A8 | test, ui | no AI connection | the person asks the agent | a plain message says why, and the checks stay as they are |
 | A9 | test, ui | a worked example whose input column is gone | Verify opens | it is in the box with the other old checks |
 
 ## Tests to write first
-- A1 to A6, A8 to A10: `tests/test_check_rewrite.py`
+- A1 to A6, A8 to A12: `tests/test_check_rewrite.py`
 - A1, A6 to A10: `web/src/pages/rewriteChecks.test.tsx`
 
 ## Standards check
