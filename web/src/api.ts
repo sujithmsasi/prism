@@ -1589,7 +1589,7 @@ export interface ModelSpec {
   params?: ModelParam[];
   load?: ModelLoad | null;
   table?: { partition_by: string[]; options: Record<string, string> } | null;
-  tests: { generated: string[]; business: ModelRule[] };
+  tests: { generated: string[]; business: ModelRule[]; examples?: { name: string }[] };
   columns?: OutputColumn[];
   agent?: { skill?: string | null; prompt?: string | null; requirements: string[]; rationale: string[] } | null;
 }
@@ -1896,12 +1896,14 @@ export interface PickableInput {
 
 export interface ModelTestResult {
   name: string;
-  kind: "generated" | "business";
+  kind: "generated" | "business" | "example";
   status: "passed" | "failed" | "warned" | "error";
   failed_rows: number;
   message: string;
   rule?: string;
   samples: Record<string, unknown>[];
+  /** Columns the check uses and the table does not have (D201). */
+  missing_columns?: string[];
 }
 
 export interface ModelFieldError {

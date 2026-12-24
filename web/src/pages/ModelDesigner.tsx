@@ -34,7 +34,7 @@ import { AssetLock } from "@/components/AssetLock";
 import { href } from "@/router";
 import { MODEL_STATUS } from "./ModelsPage";
 import { EngineBadge } from "./ObjectPage";
-import { BUILD_NAME, addInput, bringBack, compileMapping, emptySpec, hasBuild, leftColumns, ownSettings, parseKey, removeInput, sameBuild, toSql, warningTitle, withSuggestion } from "./modelEdit";
+import { BUILD_NAME, addInput, type RemovedChecks, bringBack, compileMapping, emptySpec, hasBuild, leftColumns, outOfDate, ownSettings, parseKey, putBackChecks, removeChecks, removeInput, sameBuild, toSql, warningTitle, withSuggestion } from "./modelEdit";
 import { BuiltBadge, ChangedRows } from "./ChangedRows";
 import { LoadForm, ParamsEditor, StepsBuilder } from "./ModelSteps";
 import { ModelFlow, SqlVisual } from "./SqlVisual";
@@ -470,23 +470,49 @@ function AgentPanel({ domain, spec, onApply }: { domain: string; spec: ModelSpec
 
 const TEST_TONE: Record<string, "good" | "bad" | "warn" | "muted"> = { passed: "good", failed: "bad", warned: "warn", error: "bad" };
 
-function TestsList({ tests }: { tests: ModelTestResult[] }) {
+function TestsList({ tests, onRemove }: { tests: ModelTestResult[]; onRemove: (tests: ModelTestResult[]) => void }) {
   return (
     <ul className="divide-y rounded-lg border">
-      {tests.map((t) => (
-        <li key={t.name} className={cn("px-3 py-2 text-sm", t.status === "failed" || t.status === "error" ? "bg-danger-soft/40" : t.status === "warned" && "bg-warning-soft/40")}>
-          <div className="flex items-center gap-2">
-            <Badge tone={TEST_TONE[t.status] ?? "muted"}>{t.status}</Badge>
-            <Mono>{t.name}</Mono>
-            {t.rule && <Mono className="truncate text-xs text-muted-foreground">{t.rule}</Mono>}
-          </div>
-          <div className="mt-0.5 text-xs text-muted-foreground">{t.message}</div>
-          {t.samples.length > 0 && t.status !== "passed" && (
-            <pre className="mt-1 max-h-32 overflow-auto rounded bg-card p-2 font-mono text-[11px]">{t.samples.map((s) => JSON.stringify(s)).join("\n")}</pre>
-          )}
-        </li>
-      ))}
+      {tests.map((t) => {
+        const broken = t.status === "failed" || t.status === "error";
+        return (
+          <li key={`${t.kind} ${t.name}`} className={cn("px-3 py-2 text-sm", broken ? "bg-danger-soft/40" : t.status === "warned" && "bg-warning-soft/40")}>
+            <div className="flex items-center gap-2">
+              <Badge tone={TEST_TONE[t.status] ?? "muted"}>{t.status}</Badge>
+              <Mono>{t.name}</Mono>
+              {t.rule && <Mono className="truncate text-xs text-muted-foreground">{t.rule}</Mono>}
+              {t.kind !== "generated" && t.status !== "passed" && (
+                <Button size="icon" variant="ghost" className="ml-auto shrink-0" onClick={() => onRemove([t])} aria-label={`Remove check ${t.name}`} title="Remove this check"><Trash2 /></Button>
+              )}
+            </div>
+            <div className="mt-0.5 text-xs text-muted-foreground">{t.message}</div>
+            {t.samples.length > 0 && t.status !== "passed" && (
+              <pre className="mt-1 max-h-32 overflow-auto rounded bg-card p-2 font-mono text-[11px]">{t.samples.map((s) => JSON.stringify(s)).join("\n")}</pre>
+            )}
+          </li>
+        );
+      })}
     </ul>
+  );
+}
+
+const NONE_REMOVED: RemovedChecks = { business: [], examples: [] };
+
+/** Checks written for an earlier build, whose columns the table no longer has (D201). The person decides. */
+function OutOfDateChecks({ checks, requestHref, onRemove }: { checks: ModelTestResult[]; requestHref: string | null; onRemove: (tests: ModelTestResult[]) => void }) {
+  const one = checks.length === 1;
+  return (
+    <Callout tone="warn" icon={<AlertTriangle />} title={`${checks.length} ${one ? "check uses" : "checks use"} columns that this table does not have`} action={
+      <Button size="sm" variant="outline" onClick={() => onRemove(checks)}><Trash2 /> {one ? "Remove this check" : `Remove these ${checks.length} checks`}</Button>
+    }>
+      <p>They were most likely written for an earlier build. A run stops until they are removed or the columns are back.</p>
+      <ul className="my-1.5 max-h-60 list-disc space-y-0.5 overflow-auto pl-4">
+        {checks.map((t) => (
+          <li key={`${t.kind} ${t.name}`}><Mono className="text-xs">{t.name}</Mono> needs <Mono className="text-xs">{t.missing_columns!.slice(0, 6).join(", ")}</Mono>{t.missing_columns!.length > 6 && ` and ${t.missing_columns!.length - 6} more`}</li>
+        ))}
+      </ul>
+      <p>Do you still need these columns? Then keep the checks and {requestHref ? <a href={requestHref} className="underline">start a request</a> : "add them in Build"}{requestHref && ", so that the agent adds the columns to your SQL"}.</p>
+    </Callout>
   );
 }
 
@@ -656,6 +682,7 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
   const [notes, setNotes] = useState<string[]>([]);
   const [earlier, setEarlier] = useState<ModelSpec | null>(null); // what a suggestion, the agent or a switch replaced (D197)
   const [modal, setModal] = useState<"data" | "sql" | "table" | null>(null);
+  const [removed, setRemoved] = useState<RemovedChecks>(NONE_REMOVED); // for Undo, until the next save
   const [message, setMessage] = useState<{ tone: "good" | "bad"; text: string } | null>(null);
   const [testValues, setTestValues] = useState<Record<string, string>>({});
 
@@ -737,6 +764,7 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
       if (latest.current === sent) { // what was typed while it was saving stays, as an unsaved change
         setDirty(false);
         show(d.spec);
+        setRemoved(NONE_REMOVED);
       }
       if (earlier && !d.earlier) setMessage({ tone: "bad", text: "Draft saved. The earlier version is not complete, so it is kept only while this page is open." });
       else setMessage(d.build_error ? { tone: "bad", text: `Draft saved, but it does not build yet: ${d.build_error}` } : { tone: "good", text: "Draft saved." });
@@ -783,6 +811,14 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
   const ready = [validName, spec.inputs.length > 0, true, true, true];
   const reachable = (i: number) => ready.slice(0, i).every(Boolean);
   const tests = preview?.tests ?? [];
+  const has = (t: ModelTestResult) => (t.kind === "example" ? (spec.tests.examples ?? []) : spec.tests.business).some((c) => c.name === t.name);
+  const oldChecks = outOfDate(tests).filter(has);
+  const remove = (checks: ModelTestResult[]) => {
+    const less = removeChecks(spec, checks);
+    setRemoved({ business: [...removed.business, ...less.removed.business], examples: [...removed.examples, ...less.removed.examples] });
+    setSpec(less.spec);
+  };
+  const removedCount = removed.business.length + removed.examples.length;
   const failing = tests.filter((t) => t.status === "failed" || t.status === "error").length;
   const warned = tests.filter((t) => t.status === "warned").length;
   const targets = (dirty ? preview?.target_columns : undefined) ?? (spec.columns?.length ? spec.columns : undefined)
@@ -1034,7 +1070,17 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
                   {w.message}
                 </Callout>
               ))}
-              <TestsList tests={tests} />
+              {oldChecks.length > 0 && (
+                <OutOfDateChecks checks={oldChecks} requestHref={isNew ? null : href.requests(domain, { model: spec.model })} onRemove={remove} />
+              )}
+              {removedCount > 0 && (
+                <Callout tone="info" icon={<Trash2 />} title={`${removedCount} ${removedCount === 1 ? "check" : "checks"} removed`} action={
+                  <Button size="sm" variant="outline" onClick={() => { setSpec(putBackChecks(spec, removed)); setRemoved(NONE_REMOVED); }}><Undo2 /> Undo</Button>
+                }>
+                  Press Save draft to keep this change.
+                </Callout>
+              )}
+              <TestsList tests={tests} onRemove={remove} />
             </div>
           )}
         </Step>
