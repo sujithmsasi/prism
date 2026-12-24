@@ -987,35 +987,15 @@ class LocalIcebergEngine(TableSchemas):
         tbl = self._found(layer, name)
         return model_history.count(self.settings, tbl) if tbl is not None else None
 
-    def bring_rows(self, layer: str, name: str, other: str, before: datetime | None = None, by: str = "", number: Any = None) -> None:
-        """The rows of another table without old versions, whose keys this table does not have. With `before` only the ones whose
-        time in the column `by` is earlier. `number` gives them their version numbers again (D217)."""
-        rows, tbl = self.load_arrow(layer, other, versions=True), self._found(layer, name)
-        if rows is None or "key_hash" not in rows.column_names:
-            return
-        start = by if by in rows.column_names else "updated_ts"
-        if before is not None:
-            rows = rows.filter(pc.less(rows[start], pa.scalar(before, pa.timestamp("us", tz="UTC"))))
-        if tbl is None:
-            says = {k: v for k, v in self._found(layer, other).properties.items() if k in model_history.SAYS}
-            return self.replace_table(layer, name, rows, says=says) if rows.num_rows else None
-        there = tbl.scan().to_arrow()
-        rows = rows.filter(pc.invert(pc.is_in(rows["key_hash"], there["key_hash"].combine_chunks())))
-        if rows.num_rows:
-            rows = model_history.fit(number(model_history.as_versions(self.settings, rows)), there.schema)
-            self.replace_table(layer, name, pa.concat_tables([there, rows]))
-
-    def take_place_of(self, layer: str, name: str, other: str, wanted: int = table_format.DEFAULT) -> None:
-        """The table gets all rows of another one that keeps history, and what it says about them, in one save (D217). The time
-        when a key was first written stays."""
+    def take_place_of(self, layer: str, name: str, other: str, wanted: int, join: Any) -> None:
+        """The table gets the rows of another one that keeps history, and what it says about them, in one save (D217). `join` (past_join)
+        adds what only the table knows."""
         tbl, old = self._found(layer, other), self.load_arrow(layer, name, versions=True)
-        rows = tbl.scan().to_arrow()
-        if old is not None and {"key_hash", "created_ts"} <= set(old.column_names):
-            first = dict(zip(old["key_hash"].to_pylist(), old["created_ts"].to_pylist()))
-            made = [min(c, first.get(k) or c) for k, c in zip(rows["key_hash"].to_pylist(), rows["created_ts"].to_pylist())]
-            n = rows.column_names.index("created_ts")
-            rows = rows.set_column(n, rows.schema.field(n), pa.array(made, rows.schema.field(n).type))
-        self.replace_table(layer, name, rows, says={k: tbl.properties.get(k, "") for k in model_history.SAYS})
+        rows, says = tbl.scan().to_arrow(), {k: tbl.properties.get(k, "") for k in model_history.SAYS}
+        if old is not None and old.num_rows and "key_hash" in old.column_names:
+            rows, extra = join.local(rows, old)
+            says[model_history.LEFT_COLUMNS] = ",".join(extra)
+        self.replace_table(layer, name, rows, says=says)
 
     def drop_table(self, layer: str, name: str) -> None:
         """The table and its files."""

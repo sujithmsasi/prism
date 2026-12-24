@@ -22,11 +22,12 @@ from typing import Any, Literal
 
 import pyarrow.compute as pc
 
-from prism.core import (catalog, day_check_models, live_model, model_history, model_steps, modelling, run_log, sql_reach,
-                        standard_columns, surrogate_keys)
+from prism.core import (catalog, day_check_models, live_model, model_history, model_steps, modelling, past_join, run_log,
+                        sql_reach, standard_columns, surrogate_keys)
 from prism.core.config import Settings
 from prism.core.model_spec import BUILTIN_PARAMS, ModelSpec
 from prism.core.modelling import ModelError
+from prism.core.row_hash import MODEL_COLUMNS
 
 Every = Literal["day", "month"]
 SIDE = "__fill"  # the table that a fill writes, beside the real one
@@ -52,6 +53,7 @@ class _Behind:
     objects: set[str] = field(default_factory=set)
     of_run: bool = False  # a value of the run goes into the rows, such as the business date
     specs: dict[str, dict[str, Any]] = field(default_factory=dict)  # each model and object, as it is published now
+    linked: dict[str, str] = field(default_factory=dict)  # models whose versions are looked up, and the model with that link
     keep: list[str] = field(default_factory=list)  # models whose table keeps keys that their inputs do not give any more
 
 
@@ -77,6 +79,7 @@ def _behind(settings: Settings, spec: ModelSpec, found: _Behind | None = None, o
             found.objects.add(i.ref)
             found.specs[f"object {i.ref}"] = catalog.load_table_spec(settings, spec.domain, i.ref).model_dump(mode="json", exclude=_WORDS)
         elif i.kind == "model" and i.read == "history" and i.alias in for_links and not any(re.search(rf"\b{i.alias}\b", t) for t in texts):
+            found.linked[i.ref] = name
             continue  # the link itself looks for the version of the time
         elif i.kind == "model" and i.read in ("current", "changes"):
             _behind(settings, surrogate_keys.published_first(settings, spec.domain, i.ref), found, (*on_way, name))
@@ -151,11 +154,6 @@ def _refused(settings: Settings, spec: ModelSpec, status: str, engine: str) -> N
         raise ModelError("Publish the draft first. The past is built with the published model")
     if spec.model + SIDE in modelling.model_names(settings, spec.domain):
         raise ModelError(f"PRISM needs the name {spec.model + SIDE} for the fill. Give that model another name first")
-    for link in (k for k in spec.links if k.as_of):
-        other = surrogate_keys.published_first(settings, spec.domain, link.model)
-        if _count(settings, engine, other) is None:
-            raise ModelError(f"The link {link.column} looks for the version at {link.as_of}, and {other.layer}.{other.model} has no table "
-                             f"yet. Run {other.model} first, or fill its past first")
     if old := (_count(settings, engine, spec) or (0, 0))[1]:
         raise ModelError(f"{table} has {old} old {'version' if old == 1 else 'versions'} already. The past can be filled only in a table "
                          "without old versions")
@@ -196,6 +194,10 @@ def plan(settings: Settings, domain: str, model: str, engine: str | None = None,
 def _known(settings: Settings, spec: ModelSpec, engine: str) -> tuple[_Behind, set[date], date]:
     """What stands behind the model, the days with a change, and the first day on which each object has rows."""
     behind = _behind(settings, spec)
+    for ref, by in behind.linked.items():
+        other = surrogate_keys.published_first(settings, spec.domain, ref)
+        if _count(settings, engine, other) is None:
+            raise ModelError(f"{by} links to a version in {other.layer}.{ref}, which has no table yet. Run {ref} first, or fill its past first")
     if not behind.objects:
         raise ModelError(f"No object stands behind {spec.model}, so the datalake has no past of it")
     by_object = [_days_of(settings, engine, catalog.load_table_spec(settings, spec.domain, o)) for o in sorted(behind.objects)]
@@ -303,6 +305,7 @@ def _build_all(settings: Settings, engine: str, spec: ModelSpec, steps: list[dat
     side, behind = spec.model_copy(update={"model": spec.model + SIDE}), _behind(settings, spec)
     links = _links_to(settings, spec)
     left_out: list[str] = []
+    first_built: datetime | None = None
     waiting: list[date | None] = [*steps, None]
     built_from, today = modelling.rows_print(settings, spec), _today()
     with catalog.engine_session(settings, engine) as eng:
@@ -320,24 +323,26 @@ def _build_all(settings: Settings, engine: str, spec: ModelSpec, steps: list[dat
                 _still_the_same(settings, spec, behind)
                 if now["done"] == 0:
                     modelling._check_tables(settings, eng, spec)  # noqa: SLF001
-                    _bring_rows(eng, spec, side, _end_of(day))
-                if day is None:
-                    _bring_rows(eng, spec, side)
+                    said_there = eng.table_says(spec.layer, spec.model, model_history.KEYS)
+                    modelling._check_links(settings, spec, eng.table_columns(spec.layer, spec.model) or [], said_there)  # noqa: SLF001
                 done = _one(settings, eng, spec, side, day, run_id)
                 if day is None:  # in the same session as the last build, so no other run writes in between
                     if done["status"] != "passed":
                         raise ModelError(done["message"])
                     if (_count(settings, engine, spec) or (0, 0))[1]:
                         raise ModelError("A run wrote old versions in the meantime")
-                    counts = eng.count_versions(side.layer, side.model) if engine != "spark" else _count(settings, engine, side)
-                    eng.take_place_of(spec.layer, spec.model, side.model, spec.load.table_format)
-            if done["status"] != "passed":  # a run on that day would have written nothing either
+                    eng.take_place_of(spec.layer, spec.model, side.model, spec.load.table_format, _join(eng, spec, side, first_built, done["at"]))
+            if done["status"] == "passed":
+                first_built = first_built or done["at"]
+            else:  # a run on that day would have written nothing either
                 left_out.append(day.isoformat())
             now["done"] += 1
             run_log.log(f"{day or 'Now'} ({now['done']} of {now['builds']}): {done['message']}", "info" if done["status"] == "passed" else "warn")
     finally:
         _drop(settings, engine, side)
-    rows, old = counts[0], counts[1] or 0
+    rows = old = 0
+    with suppress(Exception):  # the table has the past now, whatever happens here
+        rows, old = _count(settings, engine, spec) or (0, 0)
     said["left_out"] = left_out
     words = f" {len(left_out)} {'day is' if len(left_out) == 1 else 'days are'} left out, because the run of that day would have stopped: " \
             f"{', '.join(left_out[:5])}{' and others' if len(left_out) > 5 else ''}." if left_out else ""
@@ -363,13 +368,17 @@ def _still_the_same(settings: Settings, spec: ModelSpec, behind: _Behind) -> Non
         raise ModelError("The model, or something behind it, was changed in the meantime. Fill the past again")
 
 
-def _bring_rows(eng: Any, spec: ModelSpec, side: ModelSpec, before: datetime | None = None) -> None:
-    """The fill starts with the rows that the real table has from before its first day, and ends with the ones whose keys it did not
-    find. So no row and no start is lost, and the next build closes a row that is gone in the source, as a run does."""
-    from_run = spec.versions is None or (spec.versions.starts or "run") == "run"  # a date of the model says nothing about the other values
-    fill = surrogate_keys.filled_in_spark if eng.name == "spark_iceberg" else surrogate_keys.filled
-    eng.bring_rows(spec.layer, side.model, spec.model, before, model_history.names(eng.settings)[0] if from_run else "updated_ts",
-                   lambda rows: fill(eng.settings, spec, rows))
+def _join(eng: Any, spec: ModelSpec, side: ModelSpec, first: datetime | None, now: datetime) -> past_join.PastJoin:
+    """What the filled rows and the rows of the table are joined with at the end."""
+    before, print_now = (eng.table_says(spec.layer, m, model_history.PROPERTY) for m in (spec.model, side.model))
+    numbers = eng.table_says(spec.layer, spec.model, model_history.VERSION_NUMBER)
+    own = {*model_history.names(eng.settings), *MODEL_COLUMNS, *(spec.versions.not_for if spec.versions else [])}
+    if spec.surrogate_key:
+        own |= {spec.surrogate_key, surrogate_keys.version_column(spec.surrogate_key)}
+    other_logic = before is not None and before != print_now
+    corrects = spec.versions is None or spec.versions.new_logic == "correct"
+    return past_join.PastJoin(eng.settings, spec, first or now, now, tuple(c for c in eng.table_columns(side.layer, side.model) if c not in own),
+                              other_logic and corrects, other_logic and not corrects, numbers or None)
 
 
 def _end_of(day: date) -> datetime:
@@ -378,7 +387,7 @@ def _end_of(day: date) -> datetime:
 
 def _one(settings: Settings, eng: Any, spec: ModelSpec, side: ModelSpec, day: date | None, run_id: str) -> dict[str, Any]:
     """One build, as a run at the end of this day, or now."""
-    at = _end_of(day) if day else datetime.now(UTC)
+    at = _end_of(day) if day else modelling._ms(datetime.now(UTC))  # noqa: SLF001
     params = model_steps.resolve_params(spec, {"business_date": at.date()}, run_id=run_id)
     in_spark = eng.name == "spark_iceberg"
     eng.as_of, eng.from_inputs = at if day else None, True
@@ -389,7 +398,7 @@ def _one(settings: Settings, eng: Any, spec: ModelSpec, side: ModelSpec, day: da
             about = {**modelling.about_build(built), "params": {k: catalog._json_value(v) for k, v in params.items()}}  # noqa: SLF001
             if why := modelling.why_not_written(spec, built):
                 return {**about, **why}
-            return {**about, **(modelling._write_in_spark(eng, side, spec.load, built, at) if in_spark else  # noqa: SLF001
+            return {**about, "at": at, **(modelling._write_in_spark(eng, side, spec.load, built, at) if in_spark else  # noqa: SLF001
                                 modelling._write_declared(eng, side, spec.load, built["output"], at))}  # noqa: SLF001
     except modelling.BehindFailed as exc:
         return {"status": "failed", "message": str(exc)}

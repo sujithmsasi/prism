@@ -61,10 +61,12 @@ class World(changed.World):
         at = datetime(day.year, day.month, day.day, 23, 59, 59, 999000, tzinfo=UTC) if day else datetime.now(UTC)
         params = model_steps.resolve_params(spec, {"business_date": at.date()}, run_id="r")
         with catalog.engine_session(self.settings, self.engine) as eng:
-            if self.engine == "spark":
+            if self.engine == "spark" and spec.load is not None:
                 with modelling._build_in_spark(self.settings, eng, spec, params) as built:
                     return modelling._write_in_spark(eng, spec, spec.load, built, at)["status"]
             built = modelling._build(self.settings, eng, spec, params=params)
+            if spec.load is None:
+                return modelling._write_full_rebuild(eng, spec, built["output"], at)["status"]
             return modelling._write_declared(eng, spec, spec.load, built["output"], at)["status"]
 
     def versions(self, model: str = "card_payment", layer: str = "master") -> list[tuple]:
@@ -131,7 +133,8 @@ def three_days(w: World) -> None:
 
 # A16 --------------------------------------------------------------------------------------------------------------
 
-def random_history(w: World, seed: int, days: int, sql: str = SQL, **over) -> None:
+def random_history(w: World, seed: int, days: int, sql: str = SQL, runs=lambda n: True, also=("", 0), **over) -> None:
+    """`runs`: the days on which by_day runs. `also`: another model that runs on one day."""
     rng = random.Random(seed)
     w.put(paid(sql=sql, **over))
     w.put(paid("by_day", sql=sql, **over))
@@ -150,7 +153,10 @@ def random_history(w: World, seed: int, days: int, sql: str = SQL, **over) -> No
             w.load(*names)
         else:
             w.skip(1)
-        w.run_at("by_day", day(w.day))
+        if runs(w.day):
+            w.run_at("by_day", day(w.day))
+        if also[1] == w.day:
+            w.run_at(also[0], day(w.day))
     w.run_at("by_day", None)
 
 
@@ -424,6 +430,85 @@ def test_a_key_that_only_the_table_has_is_kept(world, missing):
     assert world.fill(first=day(2))["versions"] == {"latest": 5 + (not missing), "old": int(missing)}
 
 
+@pytest.mark.parametrize("seed, engine", [*((n, "local") for n in range(20)), pytest.param(6, "spark", marks=pytest.mark.spark)])
+def test_a_table_that_ran_once_before_the_first_day(make, seed, engine):
+    """The same versions as in a table that ran on that day too, and then on each day of the fill."""
+    w, rng = make(engine), random.Random(100 + seed)
+    ran, first = sorted(rng.sample(range(1, 6), 2))
+    load = {**paid()["load"], "delete_missing": seed % 3 != 0}
+    random_history(w, seed, days=5, load=load, runs=lambda n: n == ran or n >= first, also=("card_payment", ran))
+    w.fill(first=day(first))
+    assert w.versions() == w.versions("by_day")
+
+
+def today_table(w: World, before: dict, after: dict) -> None:
+    """A payment came today, and the table ran today with the model `before`. Then the model `after` is published."""
+    w.put(before)
+    late = {**w.rows[TXN][0], "transaction_id": 990001}
+    w.load(TXN, PAN)
+    w.rows[TXN].append(late)
+    w.day = (TODAY - changed.T0.date()).days - 1
+    w.load(TXN, PAN)
+    assert w.run_at("card_payment", None) == "passed"
+    modelling.save_model(w.settings, D, after, keep_versions=True)
+    modelling.publish_model(w.settings, D, "card_payment")
+
+
+@pytest.mark.parametrize("before", [
+    paid(history="scd1", surrogate_key=None), paid(sql=SQL.replace("t.amount", "t.amount * 2 AS amount")),
+    paid(history="scd1", surrogate_key=None, load=None), paid(surrogate_key=None)], ids=["no history", "old logic", "no load", "no key"])
+def test_a_key_of_today_gets_no_version_that_never_was(world, before):
+    today_table(world, before, paid())
+    out = world.fill()
+    assert out["versions"] == {"latest": 7, "old": 0}, world.versions()
+
+
+def test_a_value_that_only_the_table_has_is_kept(world):
+    """The column fee is gone in the new logic, and so is the payment of today."""
+    after = paid(sql=f"{SQL} WHERE t.transaction_id <> 990001")
+    today_table(world, paid(sql=SQL.replace("t.amount", "t.amount, 7 AS fee")), after)
+    assert world.fill()["versions"] == {"latest": 6, "old": 1}
+    with catalog.engine_session(world.settings, world.engine) as eng:
+        rows = eng.load_arrow("master", "card_payment", versions=True).to_pylist()
+    assert [(r["transaction_id"], r["fee"], r[LATEST]) for r in rows if r["fee"] is not None] == [(990001, 7, "N")]
+    assert world.run("card_payment")["versions"]["old"] == 1  # the next normal run goes on
+
+
+def test_a_start_that_the_table_knows_better_is_used(local):
+    """By month a change on 5 December is seen on 24 December. The table ran on that day, so it knows."""
+    local.put(paid())
+    local.load(TXN, PAN)
+    local.day = 33
+    local.set(TXN, 0, status="changed")
+    local.load(TXN, PAN)
+    assert local.run_at("card_payment", date(2026, 12, 5)) == "passed"
+    local.fill(every="month")
+    row = [v for v in local.versions() if "changed" in v]
+    assert [v[-2] for v in row] == ["2026-12-05"]
+
+
+def test_a_start_stays_when_a_left_out_column_changed_later(local):
+    data = paid(sql=SQL.replace("t.amount", "t.amount, CAST(:business_date AS VARCHAR) AS on_day, CAST(NULL AS DATE) AS own"),
+                versions={"starts": "own", "not_for": ["on_day"]})
+    local.put(data)
+    local.load(TXN, PAN)
+    for n in (1, 11):
+        assert local.run_at("card_payment", day(n)) == "passed"
+    local.fill(first=day(4))
+    assert {v[-2] for v in local.versions()} == {str(day(1))}
+
+
+def test_a_link_of_a_model_behind_to_a_table_that_is_not_there_is_refused(local):
+    local.put({**BEHIND, "layer": "master", "master_type": "component", "history": "scd2", "surrogate_key": "card_sk"})
+    three_days(local)
+    local.put(paid("behind", sql=SQL.replace("t.amount", "t.amount, t.pan_id, t.transaction_ts"),
+                   links=[{"model": "card_now", "column": "card_sk", "on": {"pan_id": "pan_id"}, "as_of": "transaction_ts"}]))
+    data = paid(sql="SELECT b.transaction_id, b.card_sk_version FROM b")
+    data["inputs"] = [{"kind": "model", "ref": "behind", "alias": "b"}]
+    local.put(data)
+    refused(local, "behind links to a version in master.card_now, which has no table yet. Run card_now first")
+
+
 def test_the_time_when_a_key_was_first_written_stays(world):
     """The table is older than the datalake, and history is turned on later."""
     first = date(2026, 7, 24)
@@ -462,7 +547,7 @@ def test_a_link_to_a_table_that_is_not_there_is_refused(local):
     three_days(local)
     local.put(paid(sql=SQL.replace("t.amount", "t.amount, t.pan_id, t.transaction_ts"),
                    links=[{"model": "card_now", "column": "card_sk", "on": {"pan_id": "pan_id"}, "as_of": "transaction_ts"}]))
-    refused(local, "master.card_now has no table yet. Run card_now first")
+    refused(local, "card_payment links to a version in master.card_now, which has no table yet. Run card_now first")
 
 
 def test_the_name_of_the_second_table_is_not_taken(local):
