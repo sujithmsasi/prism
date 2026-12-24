@@ -508,7 +508,7 @@ def delete_model(settings: Settings, domain: str, model: str, actor: str | None 
     workspace only, as seeded objects are (D76); removing it from a domain repo is a publish pull request. A model
     that another model or a workflow reads is refused, with the readers named. The output table is left as it is.
     """
-    load_model(settings, domain, model)  # NotFound for an unknown model
+    spec, _ = load_model(settings, domain, model)  # NotFound for an unknown model
     from prism.core import change_requests  # it imports this module
 
     open_req = change_requests.open_request_for(settings, domain, model)
@@ -528,6 +528,10 @@ def delete_model(settings: Settings, domain: str, model: str, actor: str | None 
     from prism.core import glossary  # it imports this module
 
     glossary.forget(settings, domain, [model], model=True)  # what people wrote about its columns (D195)
+    from prism.core.run_control import RunControl
+
+    with catalog._run_lock:  # noqa: SLF001 - a check that ends now does not keep its result (D209)
+        RunControl(settings.warehouse).forget_day_checks(domain, model, spec.layer)
     verb = "Hid repo model" if hidden else "Deleted model"
     activity.record(settings, "model_deleted", actor, f"{verb} {domain}.{model}", domain=domain, model=model)
     asset_locks.done(settings, "model", domain, model, "deleted")
@@ -2163,7 +2167,8 @@ def _run_model(settings: Settings, domain: str, model: str, name: str,
     started = datetime.now(timezone.utc)
     run_id = uuid.uuid4().hex[:12]
     record: dict[str, Any] = {"run_id": run_id, "started": started.isoformat(), "spec_status": status,
-                              "table": f"{spec.layer}.{spec.model}", "engine": name, "mode": spec.build.mode}
+                              "table": f"{spec.layer}.{spec.model}", "engine": name, "mode": spec.build.mode,
+                              "built_from": changed_rows.model_print(spec)}
     load = spec.load
     if load is not None:
         record["load"] = load.model_dump()

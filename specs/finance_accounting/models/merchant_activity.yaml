@@ -33,7 +33,7 @@ build:
     from: latest_txn
     columns:
     - name: signed_amount
-      expr: CASE WHEN transaction_type = 'R' THEN -amount ELSE amount END
+      expr: CASE WHEN transaction_type = 'refund' THEN -amount ELSE amount END
     - name: currency_code
       expr: upper(currency_code)
   - name: txn_card

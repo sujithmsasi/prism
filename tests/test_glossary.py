@@ -114,7 +114,7 @@ def test_a_value_asks_for_a_new_look_when_the_column_is_made_in_a_new_way(settin
 def test_a_model_that_cannot_be_followed_inherits_nothing(settings, monkeypatch):
     table = save(settings, "shops", "SELECT merchant_account AS shop, transaction_id FROM src", "transaction_id")
     glossary.save_column(settings, D, TXN, "merchant_account", {"cde": True})
-    monkeypatch.setattr(lineage, "_model_relation", lambda *a: (None, "PRISM cannot read this SQL"))
+    monkeypatch.setattr(lineage, "model_relation", lambda *a: (None, "PRISM cannot read this SQL"))
     got = column(settings, table, "shop")
     assert got["kind"] == "unknown" and got["rules"]["cde"]["value"] is False
     assert got["rules"]["classification"]["value"] is None

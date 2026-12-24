@@ -1,6 +1,7 @@
-"""The end of day check (D204): the numbers of the source against the numbers of the datalake, table by table.
+"""The end of day check (D204): the numbers of the source against the numbers of the datalake, table by table. The tables
+of models are checked in day_check_models (D209), and kept and shown here with the others.
 
-Each table gets a row count, and a total for every column its spec names under `day_check`. The answer is one of five
+Each datalake table gets a row count, and a total for every column its spec names under `day_check`. The answer is one of five
 words, and a table that cannot be checked says why. The check only reads: it never changes a table or stops a load.
 
 - A database is asked now, and compared with the current rows of the datalake table.
@@ -42,7 +43,8 @@ MAX_KEYS_KEPT = 20
 HISTORY_DAYS = 14
 BLANK = "(blank)"
 EXPORT_COLUMNS = ("domain", "business_date", "layer", "name", "table", "system", "line", "group", "source", "target",
-                  "difference", "word", "table_word", "reason", "engine", "checked_at")
+                  "difference", "word", "table_word", "reason", "engine", "checked_at", "input")
+LINE = ("line", "group", "source", "target", "difference", "word", "input")
 
 
 class CannotCheck(Exception):
@@ -692,23 +694,39 @@ def _specs(settings: Settings, domain: str) -> list[ObjectSpec]:
     return sorted(catalog.live_specs(settings, domain), key=lambda s: (s.source.system, s.object))
 
 
+def _head(spec: Any) -> dict[str, Any]:
+    """What names a table on the page."""
+    if isinstance(spec, ObjectSpec):
+        return {"kind": "object", "layer": "datalake", "name": spec.object, "table": spec.table_name,
+                "system": spec.source.system}
+    return {"kind": "model", "layer": spec.layer, "name": spec.model, "table": spec.table_name, "system": None}
+
+
+def _is(head: dict[str, Any], only: list[str] | None) -> bool:
+    """Whether a table is one of the named ones, each `name` or `layer.name`."""
+    return not only or head["name"] in only or f"{head['layer']}.{head['name']}" in only
+
+
 def check(settings: Settings, domain: str, business_date: date | None = None, only: list[str] | None = None,
           engine: str | None = None) -> dict[str, Any]:
     """Check every table of a domain, or the named ones, keep the results and return the page of that day."""
-    specs = _specs(settings, domain)
-    unknown = sorted(set(only or []) - {s.object for s in specs})
+    from prism.core import day_check_models as models  # it imports this module
+
+    specs = [*_specs(settings, domain), *models.models(settings, domain)]
+    unknown = sorted(n for n in set(only or []) if not any(_is(_head(s), [n]) for s in specs))
     if unknown:
         raise catalog.NotFound(f"There is no table named {', '.join(unknown)} in {domain}.")
     day = business_date or datetime.now(timezone.utc).date()
     engine = catalog.resolve_engine(settings, engine) if engine else None
     control = RunControl(settings.warehouse)
     for spec in specs:
-        if only and spec.object not in only:
+        if not _is(_head(spec), only):
             continue
-        result = check_object(settings, spec, day, engine)
+        one, live = (check_object, _is_live) if isinstance(spec, ObjectSpec) else (models.check_model, models.is_live)
+        result = one(settings, spec, day, engine)
         result["checked_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
         with catalog._run_lock:  # noqa: SLF001 - a rename or a delete takes it too
-            if _is_live(settings, spec):
+            if live(settings, spec):
                 control.save_day_check(domain, result)
     return view(settings, domain, day)
 
@@ -730,21 +748,24 @@ def suggested_date(settings: Settings, specs: list[ObjectSpec]) -> date:
 
 
 def view(settings: Settings, domain: str, business_date: date | None = None) -> dict[str, Any]:
-    """The kept results of one day, one row for each table, with the word of each of the last 14 days."""
+    """The kept results of one day, one row for each table, with the word of each of the last 14 days. The tables are in the
+    order of the data: the datalake, then the models of base, master and mart."""
+    from prism.core.day_check_models import models  # it imports this module
+
     specs = _specs(settings, domain)
     suggested = suggested_date(settings, specs)
     day = business_date or suggested
     first = day - timedelta(days=HISTORY_DAYS - 1)
-    kept = {(r["name"], r["business_date"]): r
+    kept = {(r["layer"], r["name"], r["business_date"]): r
             for r in RunControl(settings.warehouse).day_checks(domain, first.isoformat(), day.isoformat())}
     days = [(first + timedelta(days=i)).isoformat() for i in range(HISTORY_DAYS)]
     tables = []
-    for s in specs:
-        blank = {"kind": "object", "layer": "datalake", "name": s.object, "table": s.table_name, "system": s.source.system,
-                 "word": None, "reason": "", "moved": 0, "keys": None, "lines": [], "engine": None, "checked_at": None}
-        row = kept.get((s.object, day.isoformat()), {})
-        tables.append({**blank, **{k: v for k, v in row.items() if k in blank},
-                       "history": [{"date": d, "word": kept.get((s.object, d), {}).get("word")} for d in days]})
+    for s in [*specs, *models(settings, domain)]:
+        head = _head(s)
+        blank = {**head, "word": None, "reason": "", "moved": 0, "keys": None, "lines": [], "engine": None, "checked_at": None}
+        words = [kept.get((head["layer"], head["name"], d), {}) for d in days]
+        tables.append({**blank, **{k: v for k, v in words[-1].items() if k in blank},
+                       "history": [{"date": d, "word": w.get("word")} for d, w in zip(days, words)]})
     summary = {w: sum(1 for t in tables if t["word"] == w) for w in WORDS}
     return {"domain": domain, "business_date": day.isoformat(), "suggested_date": suggested.isoformat(), "tables": tables,
             "summary": {**summary, "no_check": sum(1 for t in tables if t["word"] is None)},
@@ -760,7 +781,7 @@ def last_words(settings: Settings, domain: str) -> dict[tuple[str, str], dict[st
 
 
 def _shown(data: dict[str, Any], only: list[str] | None) -> list[dict[str, Any]]:
-    return [t for t in data["tables"] if not only or t["name"] in only]
+    return [t for t in data["tables"] if _is(t, only)]
 
 
 def has_difference(data: dict[str, Any], only: list[str] | None = None) -> bool:
@@ -772,14 +793,16 @@ def report_text(data: dict[str, Any], only: list[str] | None = None) -> str:
     out = [f"End of day check of {data['domain']} for {data['business_date']}"]
     for t in _shown(data, only):
         rows = next((ln for ln in t["lines"] if ln["line"] == "rows"), None)
-        numbers = f"  source {rows['source']}, datalake {rows['target']}" if rows else ""
-        out.append(f"{WORDS.get(t['word'], 'No check yet'):13} {t['system']}.{t['name']}{numbers}")
+        sides = ("source", "datalake") if t["kind"] == "object" else ("input", "table")
+        numbers = f"  {sides[0]} {rows['source']}, {sides[1]} {rows['target']}" if rows else ""
+        out.append(f"{WORDS.get(t['word'], 'No check yet'):13} {t['system'] or t['layer']}.{t['name']}{numbers}")
         if t["word"] not in (SAME, None) or t["reason"]:
             out.append(f"{'':14}{t['reason']}")
         for ln in t["lines"]:
             if ln["word"] != SAME:
-                name = "rows" if ln["line"] == "rows" else f"total of {ln['line']}" + (f" for {ln['group']}" if ln["group"] else "")
-                out.append(f"{'':14}{name}: source {ln['source']}, datalake {ln['target']}, difference {ln['difference']}")
+                name = ln["line"] if ln["line"] == "rows" or t["kind"] == "model" else f"total of {ln['line']}"
+                name += f" for {ln['group']}" if ln["group"] else ""
+                out.append(f"{'':14}{name}: {sides[0]} {ln['source']}, {sides[1]} {ln['target']}, difference {ln['difference']}")
     return "\n".join(out) + "\n"
 
 
@@ -794,8 +817,7 @@ def export(settings: Settings, domain: str, fmt: str, business_date: date | None
             continue
         head = {"domain": domain, "business_date": data["business_date"], **{k: t[k] for k in ("layer", "name", "table", "system")}}
         tail = {"table_word": t["word"], "reason": t["reason"], "engine": t["engine"], "checked_at": t["checked_at"]}
-        none = [{"line": None, "group": None, "source": None, "target": None, "difference": None, "word": t["word"]}]
-        rows += [{**head, **ln, **tail} for ln in t["lines"] or none]
+        rows += [{**head, **{k: ln.get(k) for k in LINE}, **tail} for ln in t["lines"] or [{"word": t["word"]}]]
     if fmt == "json":
         return json.dumps({"contract": CONTRACT, "domain": domain, "business_date": data["business_date"],
                            "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "lines": rows},

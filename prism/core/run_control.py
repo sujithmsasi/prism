@@ -268,9 +268,9 @@ class RunControl:
             db.execute("UPDATE day_check SET name = ?, table_name = ? WHERE domain = ? AND layer = 'datalake' AND name = ?",
                        (new, table_name, domain, old))
 
-    def forget_day_checks(self, domain: str, name: str) -> None:
+    def forget_day_checks(self, domain: str, name: str, layer: str = "datalake") -> None:
         with self._db() as db:
-            db.execute("DELETE FROM day_check WHERE domain = ? AND layer = 'datalake' AND name = ?", (domain, name))
+            db.execute("DELETE FROM day_check WHERE domain = ? AND layer = ? AND name = ?", (domain, layer, name))
 
     def table(self, name: str, run_id: str | None = None) -> list[dict[str, Any]]:
         if name not in ("table_audit", "control_result", "load_state", "object_registry", "staging_rejected", "day_check"):

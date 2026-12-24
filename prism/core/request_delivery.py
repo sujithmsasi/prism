@@ -437,7 +437,7 @@ def build_model(settings: Settings, llm: llm_mod.LLMSettings, req: dict[str, Any
                 ("build", "key", "tests", "description", "agent")}}
     elif earlier is not None:  # a rebuild of a new model keeps what an engineer set on the first draft
         mine = earlier.model_dump(exclude_none=True)
-        spec = {**spec, **{k: mine[k] for k in ("owner", "freshness_tier", "refresh") if k in mine}}
+        spec = {**spec, **{k: mine[k] for k in ("owner", "freshness_tier", "refresh", "day_check") if k in mine}}
     spec["description"] = spec.get("description") or req["title"]
     spec = _keep_rules(current or earlier, spec)
     spec = _keep_examples(settings, domain, name, spec)

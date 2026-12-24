@@ -1087,10 +1087,13 @@ def _beyond_minor(settings: Settings, req: dict[str, Any]) -> str | None:
         return "it switches off a basic check."
     if {r["name"] for r in tests_old.get("business") or []} - {r["name"] for r in tests_new.get("business") or []}:
         return "it removes a check."
-    # Only wording, owner, speed (it starts no run, D183) and checks may change in a Minor fix; anything else (how it loads, its table, its
-    # parameters, its layer) is a real change.
+    checked = [{ln["name"]: ln for ln in (x.get("day_check") or {}).get("lines") or []} for x in (old, new)]
+    if any(checked[1].get(name) != ln for name, ln in checked[0].items()):
+        return "it changes or removes a line of the end of day check."
+    # Only wording, owner, speed (it starts no run, D183) and more checks may change in a Minor fix; anything else (how it
+    # loads, its table, its parameters, its layer) is a real change.
     light = {"build", "key", "inputs", "columns", "tests", "description", "owner", "agent", "spec_version",
-             "freshness_tier", "refresh"}
+             "freshness_tier", "refresh", "day_check"}
     if {k: v for k, v in new.items() if k not in light} != {k: v for k, v in old.items() if k not in light}:
         return "it changes how the model loads or where it is kept."
     return None

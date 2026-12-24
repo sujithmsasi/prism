@@ -48,7 +48,7 @@ from prism.core import (
     workflows,
 )
 from prism.core import access, asset_locks, change_requests, evals, object_card, people, request_agent, sensitive_data
-from prism.core import change_list, changed_check, day_check, freshness, glossary, glossary_agent, glossary_sheet, lineage, register, table_format, work_items
+from prism.core import change_list, changed_check, day_check, day_check_models, freshness, glossary, glossary_agent, glossary_sheet, lineage, register, table_format, work_items
 from prism.core import query as query_ops
 from prism.core import system_methods
 from prism.core import domains as domain_ops
@@ -1715,6 +1715,11 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
     @app.post("/api/domains/{domain}/models/changed-rows")
     def model_changed_rows(domain: str, req: ModelBody) -> dict[str, Any]:
         return model_call(modelling.changed_rows_options, settings, domain, req.spec)
+
+    @app.post("/api/domains/{domain}/models/day-check-lines")
+    def model_day_check_lines(domain: str, req: ModelBody) -> dict[str, Any]:
+        """The lines PRISM proposes for the end of day check of this model (D209). Saves nothing."""
+        return model_call(day_check_models.propose, settings, {**req.spec, "domain": domain})
 
     @app.post("/api/domains/{domain}/models/{model}/check-changed")
     def model_check_changed(domain: str, model: str) -> dict[str, Any]:

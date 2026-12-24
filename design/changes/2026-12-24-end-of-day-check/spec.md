@@ -20,7 +20,7 @@ The result of each line is one of five words:
 |---|---|
 | **Same** | Count and totals agree |
 | **Different** | They do not agree. The page shows by how much |
-| **Behind** | An input has newer data than the last run of this table. Run it, then check again |
+| **Behind** | An input has newer data than the last run of this table. Run it, then check again. If the numbers of that run differed already, the word is Different |
 | **Source moved** | The source has rows that changed after the last load, and they can explain the difference. Load, then check |
 | **Not checked** | With the reason: no connection, no load yet, nothing named, or a source that cannot be asked |
 
@@ -48,7 +48,8 @@ not load makes the table **Different**.
 - **PRISM proposes, a person accepts.** From the SQL of the model (the lineage of D193): a row count when the model has one
   row for each input row, and a total for each amount column that comes from one input. A model line does not copy the logic
   of the model without a look: in the seeded case, copying `'R'` would hide the mistake. So the proposal shows the values
-  that the code column really has, and says when a value in the SQL is not one of them.
+  that the code column really has, and says when a value in the SQL is not one of them. When only one real value can be
+  meant, the line gets that one, and the page says so.
 - **Amounts are decimals.** A source total is rounded to the scale of the column before it is compared, because some databases
   add decimals as floating point numbers. In the sample database, 63,646.09 comes back as 63,646.090000000004.
 - **Core:** new module `prism/core/day_check.py`. `check(settings, domain, business_date, only)` builds the lines, reads
@@ -90,8 +91,8 @@ not load makes the table **Different**.
 | A16 | test | a published object and model with `day_check` | the job configs are made | they have the block with SQL for both sides, inside the digest |
 
 ## Tests to write first
-- A1 to A7, A9, A12 to A14: `tests/test_day_check.py`
-- A10, A11: the same file and `web/src/pages/dayCheck.test.tsx`
+- A1 to A7, A9, A13, A14: `tests/test_day_check.py`
+- A10 to A14 for models: `tests/test_day_check_models.py`, and `web/src/pages/dayCheck.test.tsx` for A11
 - A8: `web/src/pages/dayCheck.test.tsx`
 - A16: `tests/test_domain_publish.py` and `tests/test_model_publish.py`
 

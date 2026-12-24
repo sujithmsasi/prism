@@ -37,6 +37,8 @@ WRITTEN = {"key_hash": "One value made from the key columns.",
            "created_ts": "When this key was first written, in UTC.",
            "updated_ts": "When this row was last written, in UTC."}
 
+BUILD = {"domain", "model", "inputs", "build", "key"}  # the parts of a model spec that decide its lineage
+
 Node = tuple[str, str]  # table id, column
 
 
@@ -212,14 +214,16 @@ class _Input:
 
 
 @lru_cache(maxsize=2048)
-def _model_relation(build_json: str, inputs: tuple[tuple[str, tuple[str, ...]], ...]) -> tuple[Relation | None, str | None]:
-    """A model's output over its inputs' columns, or why it cannot be followed."""
+def model_relation(build_json: str, inputs: tuple[tuple[str, tuple[str, ...]], ...], formulas: bool = False
+                   ) -> tuple[Relation | None, str | None]:
+    """A model's output over its inputs' columns, or why it cannot be followed. `build_json` has the BUILD parts of its
+    spec."""
     spec = ModelSpec.model_validate_json(build_json)
     given = dict(inputs)
     known: dict[str, Relation] = {}
     try:
         for inp in spec.inputs:
-            rel = sql_lineage.table(inp.alias, given[inp.alias]) if given[inp.alias] else sql_lineage.not_known(
+            rel = sql_lineage.table(inp.alias, given[inp.alias], formulas) if given[inp.alias] else sql_lineage.not_known(
                 f"PRISM does not know the columns of {inp.ref}")
             if inp.filter and inp.filter.strip():
                 rel = sql_lineage.trace(f"SELECT * FROM {inp.alias} WHERE ({inp.filter})", {inp.alias: rel})
@@ -241,8 +245,8 @@ def _model_relation(build_json: str, inputs: tuple[tuple[str, tuple[str, ...]], 
 
 def _add_model(g: Graph, spec: ModelSpec, status: str, read: dict[str, _Input]) -> None:
     tid = table_id(g.domain, spec.model, spec.layer)
-    build = spec.model_dump_json(include={"domain", "model", "inputs", "build", "key"})
-    rel, problem = _model_relation(build, tuple((a, i.columns) for a, i in read.items()))
+    build = spec.model_dump_json(include=BUILD)
+    rel, problem = model_relation(build, tuple((a, i.columns) for a, i in read.items()))
     types = {c.name: c for c in spec.columns}
     mapped = {c.name: c.description for c in spec.build.mapping.columns} if spec.build.mapping else {}
     columns = []

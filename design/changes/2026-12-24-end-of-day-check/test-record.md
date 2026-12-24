@@ -68,9 +68,91 @@ same code, with synthetic data, and was walked in a browser. Screenshots are kep
 - No page error in the browser. The one 401 came before the sign-in.
 
 ## Not observed, and who checks it
-- A10 to A12 -> verifier agent, with part 2
+- A10 to A12 -> walked in part 2 below
 - A16 -> verifier agent, with part 3
 - 15 skipped tests: 5 need cfn-lint and 10 need packages for live AI, AWS or streaming -> owner, on a machine that has them
 - The scans for secrets and personal patterns: the scanner and the pattern file are not here -> owner, before the code is
   copied
 - A real database server as the source. Only the sample database was used -> owner, when a test database is there
+
+# Part 2: the check of models
+
+- Spec: `./spec.md`. Part 2 covers A10 to A12, and again A1, A8, A13 and A14
+- Commit: the walk was at b3b0fc5, and the full checks at 4635546, on `feature/prism-day-check-models`. The tree was clean
+- Where: Linux, Python 3.13.18, Node v22.24.0. Local engine, and Spark for A13
+- Recorded by: verifier agent, 2026-12-24
+
+All 7 acceptance lines that were walked pass. The walk was not repeated at 4635546. After b3b0fc5, only the check of
+column names in a line changed in the code, and the tests cover it.
+
+## make verify, part 2
+Run as `python scripts/verify.py` on 4635546. The Python tests ran in 3 parallel workers.
+```
+PRISM verify summary: commit 4635546, Linux 6.18.44-fc-v5705, Python 3.13.18, Node v22.24.0
+========================================================================
+PASS          python tests                       2682 passed, 15 skipped, 3 warning [732s]
+NOT OBSERVED  skipped python tests               15 skipped: 6 x could not import 'anthropic'; 5 x cfn-lint is not installed; 3 x could not import 'boto3'; 1 x could not import 'grpc'
+PASS          AI evals (stand-in AI)             13 golden cases, score 1.00 [2s]
+PASS          web build (type check + bundle)     [13s]
+PASS          web tests                          565 passed [25s]
+PASS          line endings
+NOT OBSERVED  scrub: secrets                     gitleaks is not installed: https://github.com/gitleaks/gitleaks
+NOT OBSERVED  scrub: personal patterns           no .scrub-patterns file (or only blank lines): add your personal details, one per line
+PASS          scrub: home-folder paths
+PASS          scrub: files that must not travel
+PASS          scrub: notebooks with outputs
+PASS          scrub: licence and copyright
+------------------------------------------------------------------------
+RESULT: PASS (3 not observed)
+```
+
+A first run, on b3b0fc5, ended with RESULT: FAIL: 2 failed in `tests/test_sqlglot_pin.py`, 2678 passed. Commit 7a3dbe7
+corrected the SQL of `merchant_activity`. The two saved copies of that SQL in `tests/golden/sqlglot/` were still old. They
+were made again in 4635546: only `'R'` to `'refund'`, the digest and four text positions changed. D209 explains it.
+
+## Acceptance lines, part 2
+The tests of `tests/test_day_check_models.py` and `tests/test_day_check.py` ran by name, with Spark: 146 passed, none
+skipped. The app ran as a copy of the same commit, with synthetic data, and was walked in a browser. For A10, the draft of
+`merchant_activity` had its old SQL, with `'R'`. Screenshots are kept outside the repo.
+
+| # | Status | Evidence |
+|---|---|---|
+| A1 | PASS | `test_a_model_without_the_setting_stays_as_it_is` and `test_specs_without_the_setting_stay_as_they_are`. The old code (7fb9afe) and the new code gave the same digests for the same specs: 14 objects and 3 models. The seeded `merchant_activity` has a new digest, because its SQL was corrected |
+| A8 | PASS | **Check now** gave 17 tables: the objects by source system, then the base models, then the master model. Each had its word. The opened row showed both numbers and both SQL texts. "Need a look" showed 3 of 17 tables. `web/src/pages/dayCheck.test.tsx`: 12 tests passed |
+| A10 | PASS | The proposed line was added and saved on the model page. The page then said Different: input 290,911.84, table 418,204.02, difference +127,292.18. `test_a_mistake_in_a_model_is_found_with_the_proposed_total` |
+| A11 | PASS | **Propose lines** said "R is not a value of transaction_type". It added "The data has refund and sale. PRISM wrote refund in this line." |
+| A12 | PASS | One amount changed at the source, and `onetimetransaction` was loaded again. The word was Behind, with "onetimetransaction has newer data than the last run of this model". The difference was -5.00. After a run, it was Same. `test_an_input_with_newer_data_is_behind` |
+| A13 | PASS | `test_both_engines_give_the_same_answer` in both files, for objects and for models, on real Spark. They ran and were not skipped |
+| A14 | PASS | `test_the_check_changes_no_table` in both files. In the app's data too: 97 table files were the same before and after a check of all tables |
+| A16 | NOT OBSERVED | Part 3, not built yet |
+
+## Mistake found, and corrected in 4635546
+A line can name a column that the model's own table does not have. The page then gives a wrong reason, and the word can
+be Same.
+- To see it: on `card_transaction`, keep the two proposed lines. Add a line with `SUM(amount)` on both sides. The table has
+  `signed_amount`, and no `amount`. Save, then check.
+- Seen: Same, with "it uses a column that can have sensitive values, so its numbers are not shown".
+- Expected: Not checked, with the name of the missing column. `docs/day-check.md` says that a table with a line that does
+  not run is never Same.
+- `merchant_activity` does the same with `SUM(nope)` on the table side.
+- A missing column on the input side was right: Not checked, with the columns that are there.
+- Now both sides give that answer. `test_a_wrong_column_of_the_table_is_never_same` failed before the correction.
+
+## Also seen in part 2
+- After an edit of the SQL, the word was Not checked: "This model was changed after the run that built its table."
+- After a run of the corrected model, the word was Same. A load with nothing new kept it Same.
+- When the numbers of the last run already differed, new input data did not hide it. The word stayed Different.
+- The proposed lines of `card_transaction` were saved and checked: Same, 40 and 40 rows.
+- For `settlement_entry`, PRISM proposed a row count and three totals. They were not checked in the app, because its input had
+  no load.
+- A line split by currency gave one result for each of 4 currencies. A tolerance of 0.05 allowed 0.05, and not 0.06.
+- Two lines with one name were refused, with a clear message. An empty name was refused too.
+- `prism day-check` printed the line of the model that differed, and ended with 1.
+- A model with no lines also gets the word Behind when its input is newer. The reason says that it names no numbers.
+- No page error in the browser. The one 401 came before the sign-in. Two 422 answers were for wrong names, on purpose.
+  One more 422 was a mistake in the walk script, and not in the app.
+
+## Not observed in part 2, and who checks it
+- A16 -> verifier agent, with part 3
+- The note about `day_check` at publish, in the app. No repository was linked. Its test passed -> verifier agent, with part 3
+- 15 skipped tests, and the scans for secrets and personal patterns -> owner, as in part 1

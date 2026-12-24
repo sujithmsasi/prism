@@ -137,6 +137,8 @@ Core (`prism/core/`):
 - End of day check (D204): `day_check` (source numbers against datalake numbers, five words, CSV and JSON export). The
   source side of a database is `Connection.numbers` and `keys` in `prism/connectors/jdbc/extract.py`. Results are in the
   run control database. It must stay read only (`tests/test_day_check.py`). Web: `DayCheckPage.tsx`, `DayCheck.tsx`.
+  Models (D209): `day_check_models` (a line over an input against a line over the table, the word Behind, and the proposal
+  from the formulas of `sql_lineage`). Tests: `tests/test_day_check_models.py`. Web: `ModelDayCheck.tsx`.
 - Lineage (D193): `sql_lineage` (follows the columns of one query to its inputs), `lineage` (the graph of a domain from
   the published specs: map, table, column, impact of a spec change, CSV and JSON export). Worked out on request, not
   stored. Web: `LineagePage.tsx`, `LineageMap.tsx`, `ImpactList.tsx` (in the spec editor).

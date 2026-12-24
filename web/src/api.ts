@@ -336,16 +336,21 @@ export type DayWord = "same" | "different" | "behind" | "source_moved" | "not_ch
 
 /** One number of the end of day check (D204), as text so that a long decimal stays exact. */
 export interface DayCheckLine {
-  line: string; // "rows", or the column of a total
+  line: string; // "rows", the column of a total, or the name of a model's line
   group: string | null;
   source: string;
   target: string;
   difference: string;
   word: DayWord;
+  // Of a model only (D209): the input that is compared, and the SQL of both sides
+  input?: string;
+  source_sql?: string;
+  target_sql?: string;
+  tolerance?: number;
 }
 
 export interface DayCheckTable {
-  kind: string;
+  kind: "object" | "model";
   layer: string;
   name: string;
   table: string;
@@ -1618,6 +1623,29 @@ export interface OutputColumn {
   description?: string | null;
 }
 
+/** Two numbers of a model that must be the same at the end of the day (D209). */
+export interface CheckLine {
+  name: string;
+  input: string; // alias
+  input_value: string;
+  table_value: string;
+  input_where?: string | null;
+  by?: { input: string; table: string } | null;
+  tolerance?: number;
+}
+
+export interface ProposedLine {
+  line: CheckLine;
+  /** Values in the SQL that the data does not have. `used`: the value PRISM wrote in the line instead. */
+  codes: { column: string; value: string; found: string[]; used: string | null }[];
+  notes: string[];
+}
+
+export interface CheckProposal {
+  lines: ProposedLine[];
+  left_out: { column: string; reason: string }[];
+}
+
 export interface ModelSpec {
   spec_version?: number;
   domain: string;
@@ -1641,6 +1669,7 @@ export interface ModelSpec {
   load?: ModelLoad | null;
   table?: { partition_by: string[]; options: Record<string, string> } | null;
   tests: { generated: string[]; business: ModelRule[]; examples?: ModelExample[] };
+  day_check?: { lines: CheckLine[] } | null;
   columns?: OutputColumn[];
   agent?: { skill?: string | null; prompt?: string | null; requirements: string[]; rationale: string[] } | null;
 }
@@ -2622,6 +2651,8 @@ export const api = {
     request<SqlParts>(`/api/domains/${domain}/models/sql-parts`, { method: "POST", body: JSON.stringify({ spec, edit: edit ?? null }) }),
   changedRows: (domain: string, spec: ModelSpec) =>
     request<ChangedRowsOptions>(`/api/domains/${domain}/models/changed-rows`, { method: "POST", body: JSON.stringify({ spec }) }),
+  dayCheckLines: (domain: string, spec: ModelSpec) =>
+    request<CheckProposal>(`/api/domains/${domain}/models/day-check-lines`, { method: "POST", body: JSON.stringify({ spec }) }),
   checkChangedRows: (domain: string, model: string) =>
     request<ChangedCheck>(`/api/domains/${domain}/models/${model}/check-changed`, { method: "POST" }),
   publishModel: (domain: string, model: string) =>
