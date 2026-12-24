@@ -1765,7 +1765,7 @@ class SparkIcebergEngine(TableSchemas):
         if layer == "datalake":  # not loaded since a standard column got a new name: read it under that name
             for old, new in standard_columns.earlier_names(self.settings, df.columns).items():
                 df = df.withColumnRenamed(old, new)
-        elif versions or self.kept_versions(layer, name) is not None:
+        elif versions or self.table_says(layer, name) is not None:
             df = self._model_rows(ident, df, versions)
         return df if self._has_rows(ident) else None
 
@@ -1776,9 +1776,9 @@ class SparkIcebergEngine(TableSchemas):
         says = {name: self._property(ident, name) or "" for name in (model_history.LEFT_COLUMNS, model_history.VERSION_NUMBER)}
         return df.where(spark_versions.is_latest(self.settings)).drop(*model_history.hidden(self.settings, df.columns, says))
 
-    def kept_versions(self, layer: str, name: str, what: str = model_history.PROPERTY) -> str | None:
-        """What a table that keeps history says about its versions: the print of the logic behind the latest ones, or another
-        property of model_history. None for any other table."""
+    def table_says(self, layer: str, name: str, what: str = model_history.PROPERTY) -> str | None:
+        """A property of model_history that a model's table has: the print of the logic behind its latest versions, or another
+        one. None when it does not have it."""
         ident = f"{self.cat}.{layer}.{name}"
         return self._property(ident, what) if self._exists(ident) else None
 
@@ -1925,14 +1925,14 @@ class SparkIcebergEngine(TableSchemas):
         ident = f"{self.cat}.{layer}.{name}"
         if not self._exists(ident):
             return None
-        if self.kept_versions(layer, name) is not None:
+        if self.table_says(layer, name) is not None:
             df = self.spark.table(ident) if save is None else self.spark.read.option("versionAsOf", save).table(ident)
             return self._model_rows(ident, df, versions).toArrow()
         return standard_columns.arrange(self.settings, layer, self.spark.table(ident).toArrow())
 
-    def replace_table(self, layer: str, name: str, data: pa.Table) -> None:
-        """Rebuild a model's output table in full, from rows in Python."""
-        self._replace(layer, name, self.frame_from_arrow(data), one_row_per_key=False)
+    def replace_table(self, layer: str, name: str, data: pa.Table, says: dict[str, str] | None = None) -> None:
+        """Rebuild a model's output table in full, from rows in Python. `says`: what the table says about its keys (D216)."""
+        self._replace(layer, name, self.frame_from_arrow(data), one_row_per_key=False, says=says)
         log(f"Wrote {data.num_rows} rows to {self.cat}.{layer}.{name}")
 
     def _replace(self, layer: str, name: str, df, one_row_per_key: bool, hashed_key: str = "",
@@ -2065,7 +2065,7 @@ class SparkIcebergEngine(TableSchemas):
     def write_model(self, layer: str, name: str, rows, key: list[str], now: datetime, *, pattern: str = "merge",
                     detect: bool = True, delete_missing: bool = False, rebuild: Any = None, ops: Any = None,
                     wanted: int = table_format.DEFAULT, keep: model_history.Keep | None = None,
-                    with_numbers: Callable[[Any], Any] = lambda old: old
+                    says: dict[str, str] | None = None, with_numbers: Callable[[Any], Any] = lambda old: old
                     ) -> tuple[dict[str, int], int, model_history.Counts | None]:
         """Write a model's rows (from `with_hashes` and `staged`) and return the counts and the rows in the table.
         merge: one MERGE with only the new, changed and gone rows; append: the rows are added. The table is written
@@ -2073,8 +2073,8 @@ class SparkIcebergEngine(TableSchemas):
 
         With `rebuild` (changed_rows.Rebuild) the save also carries the place in the inputs. When it built only the
         touched rows, they are compared with the old rows of the touched keys (`rebuild.old`), and only those can go.
-        With `keep` the old versions of the rows stay in the table (D214). `with_numbers` gives rows that the run does not
-        build their surrogate key (D216)."""
+        With `keep` the old versions of the rows stay in the table (D214). `says` is what the table says about its keys, and
+        `with_numbers` gives the rows that the run does not build their surrogate key (D216)."""
         from pyspark.sql import functions as F
 
         ident = f"{self.cat}.{layer}.{name}"
@@ -2090,7 +2090,8 @@ class SparkIcebergEngine(TableSchemas):
         old = self.spark.table(ident) if self._exists(ident) else None
         if old is not None and "key_hash" not in old.columns:
             old = None
-        same_columns = old is not None and _types(old) == _types(new)
+        same_columns = old is not None and _types(old) == _types(new) and all(
+            (self._property(ident, k) or "") == v for k, v in (says or {}).items())
         if old is not None and "record_hash" not in old.columns:  # written before the model had a load block
             old = self._with_record_hash(old, new, key)
         old = with_numbers(old) if old is not None and not same_columns else old
@@ -2102,7 +2103,7 @@ class SparkIcebergEngine(TableSchemas):
                 new.writeTo(ident).append()
             else:
                 parts = [new] if old is None else [self._fit_rows(old, new), new]
-                self._replace(layer, name, _union(parts), one_row_per_key=False, wanted=wanted)
+                self._replace(layer, name, _union(parts), one_row_per_key=False, wanted=wanted, says=says)
             return {"inserted": total, "updated": 0, "unchanged": 0, "deleted": 0}, self.spark.table(ident).count(), None
 
         def carry(rows_after: int, n: int = 0, listed: Callable[[], Any] = lambda: None) -> dict[str, str]:
@@ -2113,7 +2114,7 @@ class SparkIcebergEngine(TableSchemas):
 
         if old is None:
             with self._carrying(carry(total)):
-                self._replace(layer, name, new, one_row_per_key=True, hashed_key=",".join(key), wanted=wanted)
+                self._replace(layer, name, new, one_row_per_key=True, hashed_key=",".join(key), wanted=wanted, says=says)
             return {"inserted": total, "updated": 0, "unchanged": 0, "deleted": 0}, total, None
         few = rebuild is not None and not rebuild.all_rows
 
@@ -2151,7 +2152,7 @@ class SparkIcebergEngine(TableSchemas):
                 log(f"The columns or keys of {ident} are not as before, so the whole table is written again")
                 with self._carrying(carry(after, n, listed)):
                     self._replace(layer, name, self._all_rows(old, new, touched), one_row_per_key=True,
-                                  hashed_key=",".join(key) if delete_missing else "", wanted=wanted)
+                                  hashed_key=",".join(key) if delete_missing else "", wanted=wanted, says=says)
             elif n:
                 with self._carrying(carry(after, n, listed)):
                     self._merge_model(ident, name, changes, key, n)

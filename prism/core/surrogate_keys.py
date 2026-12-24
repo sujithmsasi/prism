@@ -89,21 +89,52 @@ def version_column(name: str) -> str:
     return f"{name}_version"
 
 
-# A table before its first run with this surrogate key -----------------------------------------------------------------
+# What a table says about its keys ------------------------------------------------------------------------------------
+#
+# A run can leave rows in the table that it does not build. Their columns alone do not say who made the numbers in them, so
+# the table says it for each column of a key or a link: `name=print,name=print`.
 
-def _not_there(spec: ModelSpec, types: Mapping[str, str], versions: bool) -> list[str]:
-    """The columns of the surrogate key that the table does not have yet, or has as the other type."""
+def says(settings: Settings, spec: ModelSpec, before: str | None = None) -> str:
+    """The text for the property of the table. `before`: the text it has now. A table with old versions keeps the word of the
+    links that the model no longer has, because the old versions still have their columns."""
+    now = {link.column: _of_link(target(settings, spec.domain, link)) for link in spec.links}
+    if spec.surrogate_key:
+        now[spec.surrogate_key] = _of_key(spec)
+    old = {c: p for c, p in _said(before).items() if p.startswith("link-")} if spec.keeps_history else {}
+    return ",".join(f"{c}={p}" for c, p in (old | now).items())
+
+
+def _said(text: str | None) -> dict[str, str]:
+    return dict(part.split("=") for part in (text or "").split(",") if part)
+
+
+def _of_key(spec: ModelSpec) -> str:
+    return f"key-{spec.surrogate_key_type or 'number'}"
+
+
+def _of_link(to: Target) -> str:
+    """What decides the number that a link looks for: the other model, and the text of its key."""
+    kinds = [(k, "whole" if t in WHOLE else "text" if t in ("string", "varchar") else f"places {size[2]}" if (size := _DECIMAL.match(t))
+              else t) for k, t in to.key]
+    return "link-" + hashlib.sha256(repr((to.spec.model, kinds, to.as_text)).encode()).hexdigest()[:16]
+
+
+def _not_there(spec: ModelSpec, types: Mapping[str, str], versions: bool, said: str | None) -> list[str]:
+    """The columns of the surrogate key that the table does not have yet, or that hold something else."""
     if not spec.surrogate_key:
         return []
+    if _said(said).get(spec.surrogate_key) != _of_key(spec):
+        return [spec.surrogate_key, *([version_column(spec.surrogate_key)] if versions else [])]
     kinds = {spec.surrogate_key: ("string",) if spec.surrogate_key_type == "text" else ("bigint", "int64")}
     if versions:
         kinds[version_column(spec.surrogate_key)] = ("bigint", "int64")
     return [c for c, kind in kinds.items() if types.get(c) not in kind]
 
 
-def filled(settings: Settings, spec: ModelSpec, rows: pa.Table, versions: bool = True) -> pa.Table:
-    """The rows of a model's table, with the numbers that its next run gives them. `versions`: they are every version."""
-    for column in _not_there(spec, {f.name: str(f.type) for f in rows.schema}, versions):
+def filled(settings: Settings, spec: ModelSpec, rows: pa.Table, said: str | None = None, versions: bool = True) -> pa.Table:
+    """The rows of a model's table, with the numbers that its next run gives them. `said`: what the table says about its keys.
+    Without it all numbers are made again. `versions`: the rows are every version."""
+    for column in _not_there(spec, {f.name: str(f.type) for f in rows.schema}, versions, said):
         hashes = rows["key_hash"].to_pylist() if "key_hash" in rows.column_names else \
             [key_hash(r, spec.key) for r in rows.select(spec.key).to_pylist()]
         if column in rows.column_names:
@@ -118,11 +149,11 @@ def filled(settings: Settings, spec: ModelSpec, rows: pa.Table, versions: bool =
     return rows
 
 
-def filled_in_spark(settings: Settings, spec: ModelSpec, rows: Any, versions: bool = True) -> Any:
+def filled_in_spark(settings: Settings, spec: ModelSpec, rows: Any, said: str | None = None, versions: bool = True) -> Any:
     """The same for a table of Spark, which always has its key_hash."""
     from pyspark.sql import functions as F
 
-    for column in _not_there(spec, dict(rows.dtypes), versions):
+    for column in _not_there(spec, dict(rows.dtypes), versions, said):
         rows = rows.withColumn(column, F.expr(
             spark_version_number("key_hash", _q(settings.scd2("effective_from"))) if column != spec.surrogate_key else
             "key_hash" if spec.surrogate_key_type == "text" else spark_of_hash("key_hash")))
@@ -212,16 +243,17 @@ def _hashed(texts: list[str], as_text: bool) -> str:
 
 def _text_there(column: str, wanted: str) -> str:
     """The text that a value of this model has as a key of the other type. Blank when it is no such value: 1001.50 is no whole
-    number, and a time in the day is no date. The pattern lets through only what each engine reads in the same way."""
+    number, and a time in the day is no date. The pattern lets through only what each engine reads in the same way. It has a mark
+    at the end, because on Spark `$` also stands before a last line break."""
     text = f"CAST({column} AS VARCHAR)"
     if wanted in ("string", "varchar"):
         return f"NULLIF({text}, '')"
     if wanted == "date":
-        at_midnight = "^[0-9]{4}-[0-9]{2}-[0-9]{2}([ T]00:00:00([.]0+)?(Z|[+]00(:00)?)?)?$"
-        return f"CASE WHEN regexp_matches({text}, '{at_midnight}') THEN CAST(TRY_CAST(LEFT({text}, 10) AS DATE) AS VARCHAR) END"
+        at_midnight = "^[0-9]{4}-[0-9]{2}-[0-9]{2}([ T]00:00:00([.]0+)?(Z|[+]00(:00)?)?)?[|]$"
+        return f"CASE WHEN regexp_matches({text} || '|', '{at_midnight}') THEN CAST(TRY_CAST(LEFT({text}, 10) AS DATE) AS VARCHAR) END"
     digits, places = (38, 0) if wanted in WHOLE else map(int, _DECIMAL.match(wanted).groups())
-    exact = f"^-?[0-9]*([.][0-9]{{0,{places}}}0*)?$"
-    return f"CASE WHEN regexp_matches({text}, '{exact}') THEN CAST(TRY_CAST({text} AS DECIMAL({digits}, {places})) AS VARCHAR) END"
+    exact = f"^-?[0-9]*([.][0-9]{{0,{places}}}0*)?[|]$"
+    return f"CASE WHEN regexp_matches({text} || '|', '{exact}') THEN CAST(TRY_CAST({text} AS DECIMAL({digits}, {places})) AS VARCHAR) END"
 
 
 def with_keys(settings: Settings, spec: ModelSpec) -> ModelSpec:
@@ -308,15 +340,17 @@ def check_columns(settings: Settings, spec: ModelSpec, types: Mapping[str, str])
                             "this model")
 
 
-def check_link_types(spec: ModelSpec, stored: Mapping[str, str], now: Mapping[str, str]) -> None:
-    """Rows that a run does not build keep their links. When the key of the other model got another type, these would be wrong."""
+def check_links(settings: Settings, spec: ModelSpec, columns: Iterable[str], said: str | None) -> None:
+    """Rows that a run does not build keep their links. These must point to the numbers that the other model has now.
+    `columns`: of the table, also the ones that only old versions have. `said`: what it says about its keys."""
     load = spec.load
     if load is None or load.pattern == "full" or (load.pattern == "merge" and load.delete_missing and not spec.keeps_history):
         return
+    before, now, stored = _said(said), _said(says(settings, spec)), set(columns)
     for link in spec.links:
-        if stored.get(link.column, now[link.column]) != now[link.column]:
-            raise LinkError(f"The surrogate key of {link.model} has another type now. Rows that stay in {spec.layer}.{spec.model} would "
-                            f"keep the old value in {link.column}. Nothing is written. Give the link another name")
+        if link.column in stored and before.get(link.column) != now[link.column]:
+            raise LinkError(f"Rows that stay in {spec.layer}.{spec.model} have values in {link.column} that do not fit the surrogate key "
+                            f"of {link.model} now. Nothing is written. Give the link another name")
 
 
 OWN, OTHER = "__keys_own", "__keys_other_"  # the names under which a run gives the tables to the checks

@@ -1657,6 +1657,7 @@ Revisit if: a source with an `append` datalake needs its base table turned on la
 - A surrogate key starts no version. A model that gets one corrects its latest versions, and the old versions get their numbers in the same run.
 - Keys can be whole numbers, decimals with up to 6 places, texts and dates. The text of other types is not the same on each engine, so they are refused. For the same reason a text that points to a number or a date must be written plainly.
 - Rows that a run does not build get their number from their `key_hash`. The key of the published model decides the links to it, and a draft changes none. When the type of that key changes, the logic of the linking model is new, so "Only the changed rows" builds all rows once.
+- The table says who made the numbers in it, in its property `prism.keys`, because a column does not show it. So a run finds rows that would keep a link to a number that is gone, and writes nothing.
 - **Two keys with the same number stop the run**, and nothing is written. Each run looks for this among its own rows and against the table. For 1 crore keys the chance is about 1 in 2 lakh, and for 100 crore keys about 1 in 20. `surrogate_key_type: text` keeps the whole hash instead.
 - A row without a match gets the number anyway, and a warning that counts such rows. When the other row comes later, the link is right without a new run. `no_match: fail` stops the run.
 - Publish waits for `spec_field:model_history`, as in D214.

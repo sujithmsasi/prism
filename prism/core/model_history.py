@@ -9,7 +9,7 @@ The SQL of a model gives one row for each key, as always. A run compares these r
 A table that keeps versions says so in its property `prism.versions`, so every reader knows it without the spec: a plain read
 gives the latest rows, with the columns that a table without versions has. The value is a print of the logic that built the
 latest versions. `prism.left-columns` names the columns that only old versions still have a value in, and `prism.version-number`
-the column with the number of each version (surrogate_keys.py).
+the column with the number of each version. `prism.keys` says who made the numbers of its keys and links (surrogate_keys.py).
 
 This module holds what does not depend on an engine, and the rows of the local engine. `spark_versions.py` writes the same rows
 with a MERGE.
@@ -36,6 +36,7 @@ from prism.core.row_hash import MODEL_COLUMNS, record_hash
 PROPERTY = "prism.versions"
 LEFT_COLUMNS = "prism.left-columns"
 VERSION_NUMBER = "prism.version-number"
+KEYS = "prism.keys"  # also of a table without history
 IDS = ("effective_from", "effective_to", "is_current")
 SINCE = "0.14.0"  # the first LUMEN release that keeps versions, proposed
 CAPABILITY = "spec_field:model_history"
@@ -164,16 +165,17 @@ class Keep:
     corrects_logic: bool
     key: str | None = None  # the surrogate key, which the key of the row decides
     key_is_text: bool = False
+    keys: str = ""  # what the table says about its keys (surrogate_keys.says)
 
     @classmethod
-    def of(cls, settings: Settings, spec: ModelSpec, now: datetime, columns: Mapping[str, str]) -> Keep | None:
+    def of(cls, settings: Settings, spec: ModelSpec, now: datetime, columns: Mapping[str, str], keys: str = "") -> Keep | None:
         """`columns`: the model's columns with their types."""
         if not spec.keeps_history:
             return None
         v = spec.versions
         return cls(settings, now, logic_print(surrogate_keys.with_keys(settings, spec), columns), v.starts if v and v.starts != "run" else None,
                    tuple(v.not_for) if v else (), not v or v.new_logic == "correct", spec.surrogate_key,
-                   spec.surrogate_key_type == "text")
+                   spec.surrogate_key_type == "text", keys)
 
     def new_logic(self, before: str | None) -> bool:
         """Whether the latest versions were built by other logic. A table that kept no versions before is not asked."""
@@ -188,8 +190,9 @@ class Keep:
 
     def looks_closer(self, before: str | None, number: str | None) -> bool:
         """Whether a row can change with no change in the columns that start a version. A model that gets or loses its
-        surrogate key changes every row so. `number`: the column with the version numbers in the table."""
-        return bool(self.not_for) or (bool(self.key or number) and self.new_logic(before))
+        surrogate key changes every row so, also in its first run with history. `number`: the column with the version numbers in
+        the table."""
+        return before is None or bool(self.not_for) or (bool(self.key or number) and self.new_logic(before))
 
     @property
     def number(self) -> str | None:
@@ -198,7 +201,7 @@ class Keep:
 
     def says(self, extra: Iterable[str]) -> dict[str, str]:
         """What the table says about its versions, beside its rows. `extra`: columns that the model no longer gives."""
-        return {PROPERTY: self.print, LEFT_COLUMNS: ",".join(extra), VERSION_NUMBER: self.number or ""}
+        return {PROPERTY: self.print, LEFT_COLUMNS: ",".join(extra), VERSION_NUMBER: self.number or "", KEYS: self.keys}
 
     # One row of the local engine ------------------------------------------------------------------------------------
     def begin(self, row: Mapping[str, Any], before: datetime | None, ended: datetime | None) -> datetime:
