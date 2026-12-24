@@ -29,7 +29,7 @@ from pydantic import ValidationError
 
 from prism.core import activity, asset_locks, catalog, lifecycle, local_overrides
 from prism.core.config import Settings
-from prism.core import (change_list, changed_rows, grounding, live_job, live_model, model_steps, sql_reach, sql_view, table_format,
+from prism.core import (change_list, changed_rows, grounding, live_job, live_model, model_history, model_steps, sql_reach, sql_view, table_format,
                         waiting)
 from prism.core.ledger import Ledger
 from prism.core.model_spec import (
@@ -310,7 +310,7 @@ def _earlier(p: dict[str, Path]) -> dict[str, Any] | None:
 
 
 def save_model_from_client(settings: Settings, domain: str, data: dict[str, Any],
-                           earlier: dict[str, Any] | None = None) -> dict[str, Any]:
+                           earlier: dict[str, Any] | None = None, keep_versions: bool = False) -> dict[str, Any]:
     """A save from the Models page or any other client (D162). Who wrote and who read a worked example is set only
     by core: an example with the same name and rows as in the stored model keeps its marks, any other example
     loses them (it then counts as not recorded until a person reads it on a request).
@@ -336,7 +336,7 @@ def save_model_from_client(settings: Settings, domain: str, data: dict[str, Any]
         examples.append(clean)
     if examples:
         data = {**data, "tests": {**tests, "examples": examples}}
-    saved = save_model(settings, domain, data)
+    saved = save_model(settings, domain, data, keep_versions=keep_versions)
     if earlier:
         try:
             # SQL can be replaced before it has a key, and must be kept all the same.
@@ -356,11 +356,12 @@ def keep_earlier(settings: Settings, domain: str, before: ModelSpec) -> dict[str
     return _earlier(p)
 
 
-def save_model(settings: Settings, domain: str, data: dict[str, Any]) -> dict[str, Any]:
+def save_model(settings: Settings, domain: str, data: dict[str, Any], keep_versions: bool = False) -> dict[str, Any]:
     """Validate and save as the draft, with its target columns worked out from the build.
 
     A draft that does not build yet is still saved (without target columns); the detail says why.
-    Returns the detail, or raises ValidationError or ModelError.
+    Returns the detail, or raises ValidationError or ModelError. `keep_versions`: the person has seen who reads the table
+    that starts to keep its old versions (D214).
     """
     catalog.load_domain(settings, domain)
     spec = ModelSpec.model_validate({**data, "domain": domain})
@@ -370,7 +371,11 @@ def save_model(settings: Settings, domain: str, data: dict[str, Any]) -> dict[st
             raise ModelError(f"input {inp.ref!r} is not an object in {domain}")
         if inp.kind == "model" and inp.ref not in model_names(settings, domain):
             raise ModelError(f"input {inp.ref!r} is not a model in {domain}")
+        if inp.kind == "model" and inp.read == "history" and not load_model(settings, domain, inp.ref)[0].keeps_history:
+            raise ModelError(f"{inp.ref} keeps no history, so it has no old versions to read. Read its latest rows, or turn on "
+                             "Keep history in that model")
     _check_change_list_names(settings, domain, spec)
+    _check_history_change(settings, spec, keep_versions)
     live_model.expanded(settings, spec)  # a model that cannot be read live is refused here, with the reason
     _guard(settings, domain, spec.model, "save", spec.layer)  # after the checks: a refused save locks nothing
     try:
@@ -381,6 +386,72 @@ def save_model(settings: Settings, domain: str, data: dict[str, Any]) -> dict[st
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(dump_model(spec), encoding="utf-8")
     return model_detail(settings, domain, spec.model)
+
+
+def _check_history_change(settings: Settings, spec: ModelSpec, confirmed: bool) -> None:
+    """Before a save turns history on or off for a table that has rows (D214)."""
+    try:
+        before, _ = load_model(settings, spec.domain, spec.model)
+    except (catalog.NotFound, ModelError, ValidationError):
+        return
+    if before.keeps_history == spec.keeps_history or (confirmed and spec.keeps_history):
+        return
+    about = history_of(settings, before)
+    table = f"{before.layer}.{before.model}"
+    if about["keeps"] and not spec.keeps_history:
+        raise ModelError(f"{table} keeps {about['old']} old {'version' if about['old'] == 1 else 'versions'}. Without Keep "
+                         "history the old versions would be lost, so it cannot be turned off. Make a new model instead")
+    if spec.keeps_history and about["rows"] and not about["keeps"]:
+        readers = f" In PRISM it is read by {', '.join(about['readers'])}: they get only the latest rows, as before." \
+            if about["readers"] else ""
+        raise ModelError(f"{table} has {about['rows']} {'row' if about['rows'] == 1 else 'rows'} now, and will also hold old "
+                         f"versions.{readers} Reports and queries outside PRISM will see the old versions too, until they read "
+                         f"only the rows with {settings.scd2('is_current')} = '{settings.scd2_flags['current']}'. Confirm this to save")
+
+
+def history_of(settings: Settings, spec: ModelSpec) -> dict[str, Any]:
+    """The table of a model now: who reads it, its latest rows and old versions, and whether it keeps versions. A table can be
+    on both engines: the larger numbers are given."""
+    from prism.engine.spark_iceberg import static_table
+
+    found = []
+    with catalog.engine_session(settings) as engine:
+        found.append(engine.count_versions(spec.layer, spec.model))
+    if (tbl := static_table(settings, spec.layer, spec.model)) is not None and tbl.current_snapshot() is not None:
+        found.append(model_history.count(settings, tbl))
+    tables = [f for f in found if f is not None]
+    return {"readers": [u.removeprefix("model ") for u in model_users(settings, spec.domain, spec.model) if u.startswith("model ")],
+            "keeps": any(old is not None for _, old in tables), "rows": max((n for n, _ in tables), default=0),
+            "old": max((old or 0 for _, old in tables), default=0)}
+
+
+def history(settings: Settings, domain: str, model: str) -> dict[str, Any]:
+    return history_options(settings, domain, load_model(settings, domain, model)[0].model_dump(mode="json"))
+
+
+def history_options(settings: Settings, domain: str, data: dict[str, Any]) -> dict[str, Any]:
+    """What the Models page shows beside Keep history: the table now, and the columns PRISM proposes to leave out."""
+    try:
+        about = history_of(settings, load_model(settings, domain, str(data.get("model") or ""))[0])
+    except (catalog.NotFound, ModelError, ValidationError):  # not saved yet
+        about = {"readers": [], "keeps": False, "rows": 0, "old": 0}
+    return {**about, **model_history.proposed(settings, domain, data)}
+
+
+def versions_of_row(settings: Settings, domain: str, model: str, key_hash: str, engine: str | None = None) -> dict[str, Any]:
+    """Every version of one row of a model's table, the latest first."""
+    spec, _ = load_model(settings, domain, model)
+    if catalog.resolve_engine(settings, engine) == "spark":  # read without a JVM (D66)
+        from prism.engine.spark_iceberg import static_table
+
+        tbl = static_table(settings, spec.layer, spec.model)
+        table = model_history.versions_of(settings, tbl, key_hash) if tbl is not None else None
+    else:
+        with catalog.engine_session(settings) as eng:
+            table = eng.versions_of(spec.layer, spec.model, key_hash)
+    if table is None:
+        return {"columns": [], "rows": []}
+    return {"columns": table.column_names, "rows": _rows(table)}
 
 
 def _check_change_list_names(settings: Settings, domain: str, spec: ModelSpec) -> None:
@@ -407,6 +478,9 @@ def _check_tables(engine, spec: ModelSpec) -> None:
     if own is not None and change_list.is_list(own):
         raise ModelError(f"The table {spec.layer}.{spec.model} is the change list of "
                          f"{spec.model.removesuffix(change_list.SUFFIX)}. Give this model another name")
+    if not spec.keeps_history and engine.kept_versions(spec.layer, spec.model) is not None:
+        raise ModelError(f"The table {spec.layer}.{spec.model} keeps old versions, and this model keeps no history. A run would "
+                         "remove them, so nothing is written. Turn on Keep history, or give this model another name")
     name = change_list.table_name(spec.model)
     listed = engine.table_columns(spec.layer, name) if keeps_change_list(spec) else None
     if listed is not None and not change_list.is_list(listed):
@@ -767,11 +841,14 @@ def _raw_input(settings: Settings, engine, con, domain: str, inp: ModelInput,
     mspec, _ = load_model(settings, domain, inp.ref)
     if depth >= MAX_DEPTH:
         raise ModelError(f"models nest more than {MAX_DEPTH} deep (is there a cycle through {inp.ref}?)")
-    built = engine.load_arrow(mspec.layer, mspec.model, save)
-    if built is not None and built.num_rows:
-        return built, f"{mspec.layer} table", []
+    built = engine.load_arrow(mspec.layer, mspec.model, save, versions=True)
+    if built is not None and built.num_rows:  # with history all its rows can be old versions, and it is still the table to read
+        if inp.read != "history":
+            return engine.load_arrow(mspec.layer, mspec.model, save), f"{mspec.layer} table", []
+        return model_history.as_versions(settings, built), f"{mspec.layer} table, every version", []
     inner = _build(settings, engine, mspec, depth + 1)
-    return inner["output"], _computed_source(inner["inputs"]), []
+    rows = model_history.as_versions(settings, inner["output"]) if inp.read == "history" else inner["output"]
+    return rows, _computed_source(inner["inputs"]), []
 
 
 def _input_schema(settings: Settings, domain: str, inp: ModelInput, spec: ModelSpec | None = None) -> pa.Schema:
@@ -788,7 +865,13 @@ def _input_schema(settings: Settings, domain: str, inp: ModelInput, spec: ModelS
                             pa.field(settings.col("load_timestamp"), ts)])
     live = inp.read == "live"  # it has no save, so it has no columns that a run writes
     mspec = spec or (live_model.followed(settings, domain, inp.ref) if live else load_model(settings, domain, inp.ref)[0])
-    written = (lambda s, _: s) if live else _with_written_columns
+
+    def written(schema: pa.Schema, of: ModelSpec) -> pa.Schema:
+        if live:
+            return schema
+        history = model_history.fields(settings) if inp.read == "history" else []
+        return pa.schema([*_with_written_columns(schema, of), *history])
+
     if mspec.columns:
         fields = []
         for c in mspec.columns:
@@ -1384,11 +1467,14 @@ def _spark_inputs(settings: Settings, engine, spec: ModelSpec, depth: int, param
             mspec, _ = load_model(settings, spec.domain, inp.ref)
             if depth >= MAX_DEPTH:
                 raise ModelError(f"models nest more than {MAX_DEPTH} deep (is there a cycle through {inp.ref}?)")
-            df = engine.table_frame(mspec.layer, mspec.model, rebuild.reads(inp.alias) if rebuild is not None else None)
-            source = f"spark {mspec.layer} table"
+            history = inp.read == "history"
+            df = engine.table_frame(mspec.layer, mspec.model, rebuild.reads(inp.alias) if rebuild is not None else None,
+                                    versions=history)
+            source = f"spark {mspec.layer} table" + (", every version" if history else "")
             if df is None:
                 inner = _build(settings, engine, mspec, depth + 1)
-                df, source = engine.frame_from_arrow(inner["output"]), _computed_source(inner["inputs"])
+                rows_ = model_history.as_versions(settings, inner["output"]) if history else inner["output"]
+                df, source = engine.frame_from_arrow(rows_), _computed_source(inner["inputs"])
         if inp.filter and inp.filter.strip():
             df, rows = _spark_filter(engine, inp, df, params or {}, model_steps.param_types(spec), count)
         else:
@@ -1506,7 +1592,8 @@ def _spark_errors() -> Iterator[None]:
         raise ModelError(f"Spark SQL failed: {_clean(exc).splitlines()[0]}") from exc
 
 
-def _check_columns(spec: ModelSpec, columns: list[str]) -> None:
+def _check_columns(settings: Settings, spec: ModelSpec, types: dict[str, str]) -> None:
+    columns = list(types)
     missing = [k for k in spec.key if k not in columns]
     if missing:
         raise ModelError(f"key columns {missing} are not in the output (columns: {columns})")
@@ -1514,6 +1601,10 @@ def _check_columns(spec: ModelSpec, columns: list[str]) -> None:
     if taken:
         raise ModelError(f"PRISM adds the column{'s' if len(taken) > 1 else ''} {', '.join(taken)} to every model table. "
                          "Give this output column another name, or leave it out")
+    try:
+        model_history.check_columns(settings, spec, types)
+    except model_history.HistoryError as exc:
+        raise ModelError(str(exc)) from exc
 
 
 def _blank_columns(info: list[dict[str, Any]], engine: str) -> list[dict[str, Any]]:
@@ -1580,7 +1671,7 @@ def _build(settings: Settings, engine, spec: ModelSpec, depth: int = 0, params: 
                 raise ModelError(f"SQL failed: {_clean(exc)}") from exc
             if rebuild is not None:
                 output = rebuild.pick(output, ops)
-        _check_columns(spec, output.schema.names)
+        _check_columns(settings, spec, dict(_types_of(output)))
         warnings = _blank_columns(info, "spark" if is_spark(engine) else "local")
         warnings += _join_warnings(con, written, live, params) if written.build.mode == "mapping" else []
         steps = []
@@ -1656,7 +1747,7 @@ def _build_in_spark(settings: Settings, engine, spec: ModelSpec, params: dict[st
                     i["rows"] = ops.count(views[i["alias"]])
                     log(f"Input {i['alias']} ({i['ref']}): {i['rows']} rows from the {i['source']}")
         df, _, _ = after.enter_context(_spark_result(engine, spec, views, params, sql, steps))
-        _check_columns(spec, df.columns)
+        _check_columns(settings, spec, dict(df.dtypes))
         if rebuild is not None:
             df = rebuild.pick(df, ops)
         _blank_columns(info, "spark")
@@ -2022,10 +2113,15 @@ class _LocalOps:
 
         whole = _input_spec(self.settings, self.spec, alias)
         if isinstance(whole, ModelSpec):
-            tables = [self.engine.load_arrow(whole.layer, whole.model, save) for save in saves]
+            tables = [self._model_rows(alias, whole, save) for save in saves]
             return _utc(pa.concat_tables([listed(t).select(columns) for t in tables]))
         rows = listed(self.engine.load_arrow("datalake", whole.table_name))
         return _utc(_with_spec_columns(rows, whole.in_datalake())[0]).select(columns)
+
+    def _model_rows(self, alias: str, whole: ModelSpec, save: int) -> pa.Table:
+        every = _reads_history(self.spec, alias)
+        rows = self.engine.load_arrow(whole.layer, whole.model, save, versions=every)
+        return model_history.as_versions(self.settings, rows) if every else rows
 
     def written(self) -> pa.Table | None:
         return self.engine.load_arrow(self.spec.layer, self.spec.model)
@@ -2052,8 +2148,8 @@ class _SparkOps:
     def versions(self, alias: str, keys: Any, columns: list[str], saves: tuple[int, int]) -> Any:
         whole = _input_spec(self.settings, self.spec, alias)
         if isinstance(whole, ModelSpec):
-            was, now = (self.engine.table_frame(whole.layer, whole.model, save).join(keys, "key_hash", "left_semi")
-                        .select(*columns) for save in saves)
+            was, now = (self.engine.table_frame(whole.layer, whole.model, save, versions=_reads_history(self.spec, alias))
+                        .join(keys, "key_hash", "left_semi").select(*columns) for save in saves)
             return was.unionByName(now)
         ospec = whole.in_datalake()
         df = self.engine.history_frame(ospec).join(keys, "key_hash", "left_semi")
@@ -2071,6 +2167,10 @@ def _input_spec(settings: Settings, spec: ModelSpec, alias: str) -> ObjectSpec |
     i = next(i for i in spec.inputs if i.alias == alias)
     return catalog.load_table_spec(settings, spec.domain, i.ref) if i.kind == "object" else \
         load_model(settings, spec.domain, i.ref)[0]
+
+
+def _reads_history(spec: ModelSpec, alias: str) -> bool:
+    return any(i.alias == alias and i.read == "history" for i in spec.inputs)
 
 
 def input_specs(settings: Settings, spec: ModelSpec) -> dict[str, Any]:
@@ -2297,7 +2397,7 @@ def _run_model(settings: Settings, domain: str, model: str, name: str,
                                          f"published. " + record["message"])
     except model_steps.StepError as exc:
         record.update(status="failed", message=str(exc), tests=[], inputs=[], rows_out=0)
-    except (ModelError, catalog.NotFound, catalog.EngineUnavailable) as exc:
+    except (ModelError, model_history.HistoryError, catalog.NotFound, catalog.EngineUnavailable) as exc:
         record.update(status="failed", message=str(exc), tests=[], inputs=[], rows_out=0)
     except Exception:
         if started_by is None:
@@ -2355,8 +2455,12 @@ def _write_declared(engine, spec: ModelSpec, load: Any, output: pa.Table, starte
         log(table_format.local_only(f"{spec.layer}.{spec.model}"))
     business = [c for c in output.schema.names]
     ts = pa.timestamp("us", tz="UTC")
-    old = engine.load_arrow(spec.layer, spec.model)
-    old_rows = old.to_pylist() if old is not None and "key_hash" in old.schema.names else []
+    keep = model_history.Keep.of(engine.settings, spec, now, dict(_types_of(output)))
+    old = engine.load_arrow(spec.layer, spec.model, versions=keep is not None)
+    if old is not None and "key_hash" not in old.schema.names:
+        old = None
+    versions = model_history.Local(keep, old, engine.kept_versions(spec.layer, spec.model), business) if keep else None
+    old_rows = versions.rows if versions else old.to_pylist() if old is not None else []
     if old_rows and "record_hash" not in old.schema.names:
         for r in old_rows:
             r["record_hash"] = record_hash(r, business)
@@ -2383,16 +2487,22 @@ def _write_declared(engine, spec: ModelSpec, load: Any, output: pa.Table, starte
             prev = by_key.get(kh)
             if prev is None:
                 produced[kh] = {**r, "key_hash": kh, "record_hash": rh, "created_ts": now, "updated_ts": now}
+                if versions:
+                    produced[kh] = versions.first(produced[kh])
                 counts["inserted"] += 1
                 changes.append({"key_hash": kh, "change_type": change_list.NEW})
             elif detect and prev.get("record_hash") == rh:
                 kept = {c: prev[c] for c, v in r.items() if v in (None, "") and prev.get(c) in (None, "") and c in prev}
                 produced[kh] = {**r, **kept, "key_hash": kh, "record_hash": rh, "created_ts": prev["created_ts"],
                                 "updated_ts": prev["updated_ts"]}
+                if versions:
+                    produced[kh] = versions.same(prev, produced[kh])
                 counts["unchanged"] += 1
             else:
                 produced[kh] = {**r, "key_hash": kh, "record_hash": rh, "created_ts": prev["created_ts"],
                                 "updated_ts": now}
+                if versions:
+                    produced[kh] = versions.changed(prev, produced[kh])
                 counts["updated"] += 1
                 changes.append({"key_hash": kh, "change_type": change_list.CHANGED})
         drop_missing = load.pattern == "full" or load.delete_missing
@@ -2406,27 +2516,32 @@ def _write_declared(engine, spec: ModelSpec, load: Any, output: pa.Table, starte
                 counts["deleted"] += 1
                 changes.append({"key_hash": kh, "change_type": change_list.GONE})
                 gone.append(prev)
+                if versions:
+                    versions.gone(prev)
             else:
                 rows.append(prev)
         rows += list(produced.values())
     fields = list(output.schema) + [pa.field("key_hash", pa.string()), pa.field("record_hash", pa.string()),
                                     pa.field("created_ts", ts), pa.field("updated_ts", ts)]
     schema = pa.schema(fields)
-    table = pa.Table.from_pylist([{f.name: r.get(f.name) for f in fields} for r in rows], schema=schema)
+    table = versions.table(output.schema, rows) if versions else \
+        pa.Table.from_pylist([{f.name: r.get(f.name) for f in fields} for r in rows], schema=schema)
+    says = {"versions": versions.properties(table)} if versions else {}
     if rebuild is None:
-        alike = old is not None and len(old_rows) == table.num_rows and not (
-            counts["inserted"] or counts["updated"] or counts["deleted"]) and _types_of(old) == _types_of(table)
+        alike = old is not None and len(old_rows) == len(rows) and not (
+            counts["inserted"] or counts["updated"] or counts["deleted"]) and _types_of(old) == _types_of(table) and (
+            not versions or versions.before == keep.print)
         if not alike:  # a run that changes no row makes no save, as on Spark
-            engine.replace_table(spec.layer, spec.model, table)
+            engine.replace_table(spec.layer, spec.model, table, **says)
     else:
         # With `change_detection: none` a row with the same values is written again, and was not wrong
         written = [r for kh, r in produced.items()
                    if kh not in by_key or by_key[kh].get("record_hash") != r["record_hash"]] + gone
         rebuild.compared(pa.Table.from_pylist([{k: r[k] for k in spec.key} for r in written],
                                               schema=pa.schema([output.schema.field(k) for k in spec.key])), ops)
-        engine.replace_table(spec.layer, spec.model, table, place=rebuild.place(table.num_rows), load=rebuild.load,
-                             changes=changes)
-    return _written(spec, load, counts, table.num_rows, rebuild, output.num_rows)
+        engine.replace_table(spec.layer, spec.model, table, place=rebuild.place(len(rows)), load=rebuild.load,
+                             changes=changes, **says)
+    return _written(spec, load, counts, len(rows), rebuild, output.num_rows, versions.counts if versions else None)
 
 
 def _types_of(table: pa.Table) -> list[tuple[str, str]]:
@@ -2456,34 +2571,43 @@ def _write_in_spark(engine, spec: ModelSpec, load: Any, built: dict[str, Any], s
 
 
 def _written(spec: ModelSpec, load: Any, counts: dict[str, int], rows: int,
-             rebuild: changed_rows.Rebuild | None = None, built: int = 0) -> dict[str, Any]:
+             rebuild: changed_rows.Rebuild | None = None, built: int = 0,
+             versions: model_history.Counts | None = None) -> dict[str, Any]:
+    in_table = versions.said() if versions else f"{rows} {'row' if rows == 1 else 'rows'} in the table."
+    kept = {"versions": versions.record()} if versions else {}
     msg = (f"{load.pattern.capitalize()} into {spec.layer}.{spec.model}: {counts['inserted']} inserted, "
            f"{counts['updated']} updated, {counts['unchanged']} unchanged, {counts['deleted']} removed; "
-           f"{rows} {'row' if rows == 1 else 'rows'} in the table.")
+           f"{in_table}")
     if rebuild is None:
-        return {"status": "passed", "message": msg, "counts": counts}
+        return {"status": "passed", "message": msg, "counts": counts, **kept}
     record = rebuild.record(built, rows)
     text = changed_rows.said(record)
     log(text, "warn" if record.get("corrected") else "info")
-    return {"status": "passed", "message": f"{text} {msg}", "counts": counts, "built": record}
+    return {"status": "passed", "message": f"{text} {msg}", "counts": counts, "built": record, **kept}
 
 
 def model_data(settings: Settings, domain: str, model: str, limit: int = PREVIEW_ROWS,
                engine: str | None = None) -> dict[str, Any]:
+    """The latest rows of a model's table, and how many old versions it keeps (None: it keeps none, D214)."""
     spec, _ = load_model(settings, domain, model)
-    if catalog.resolve_engine(settings, engine) == "spark":  # read without a JVM (D66)
-        from prism.engine.spark_iceberg import read_spark_layer
+    on_spark = catalog.resolve_engine(settings, engine) == "spark"
+    out = {"table": f"{spec.layer}.{spec.model}", **({"engine": "spark"} if on_spark else {})}
+    counted = None
+    if on_spark:  # read without a JVM (D66)
+        from prism.engine.spark_iceberg import read_spark_layer, static_table
 
         found = read_spark_layer(settings, spec.layer, spec.model, limit)
         columns, rows, total = found if found else ([], [], 0)
-        return {"table": f"{spec.layer}.{spec.model}", "engine": "spark", "columns": columns,
-                "rows": [{k: catalog._json_value(v) for k, v in r.items()} for r in rows], "total": total}
-    with catalog.engine_session(settings) as engine:
-        table = engine.load_arrow(spec.layer, spec.model)
-    if table is None:
-        return {"table": f"{spec.layer}.{spec.model}", "columns": [], "rows": [], "total": 0}
-    return {"table": f"{spec.layer}.{spec.model}", "columns": table.schema.names,
-            "rows": _rows(table.slice(0, limit)), "total": table.num_rows}
+        if found:
+            counted = model_history.count(settings, static_table(settings, spec.layer, spec.model))
+    else:
+        with catalog.engine_session(settings) as eng:
+            table = eng.load_arrow(spec.layer, spec.model)
+            counted = eng.count_versions(spec.layer, spec.model)
+        columns, rows, total = (table.schema.names, table.slice(0, limit).to_pylist(), table.num_rows) if table is not None \
+            else ([], [], 0)
+    return {**out, "columns": columns, "rows": [{k: catalog._json_value(v) for k, v in r.items()} for r in rows], "total": total,
+            "old_versions": counted[1] if counted else None}
 
 
 # Rule-based suggestion ---------------------------------------------------------------------------

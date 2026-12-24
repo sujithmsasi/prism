@@ -35,7 +35,7 @@ from typing import Any
 
 import pyarrow as pa
 
-from prism.core import catalog, change_list, modelling, standard_columns
+from prism.core import catalog, change_list, model_history, modelling, standard_columns
 from prism.core.config import Settings
 
 DEFAULT_LIMIT = 200
@@ -379,7 +379,11 @@ def starter(settings: Settings, domain: str, *, object: str | None = None,  # no
         spec, _ = modelling.load_model(settings, domain, model)
         table = f"{spec.layer}.{spec.model}"
         key = ", ".join(spec.key)
-        sql = f"SELECT *\nFROM {table}\n" + (f"ORDER BY {key}\n" if key else "")
+        with _Reader(settings, "local") as reader:
+            tbl = reader.table(spec.layer, spec.model)
+        where = f"WHERE {model_history.latest_only(settings, tbl)}  -- latest rows only; without this line you also see old versions\n" \
+            if tbl is not None and model_history.keeps(tbl.properties) else ""
+        sql = f"SELECT *\nFROM {table}\n{where}" + (f"ORDER BY {key}\n" if key else "")
         return {"sql": sql, "table": table, "scope": {"kind": "model", "ref": spec.model}}
     if object:
         spec = catalog.load_table_spec(settings, domain, object)

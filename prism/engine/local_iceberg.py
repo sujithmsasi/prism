@@ -25,7 +25,7 @@ from pyiceberg.table.snapshots import Operation
 from pyiceberg.types import BooleanType
 
 from prism.connectors.file_csv.connector import OP_BEFORE_IMAGE
-from prism.core import change_list, standard_columns, table_format, waiting
+from prism.core import change_list, model_history, standard_columns, table_format, waiting
 from prism.core.config import Settings
 from prism.core.run_log import log
 from prism.core.spec import ObjectSpec
@@ -859,19 +859,37 @@ class LocalIcebergEngine(TableSchemas):
         return tbl.schema().column_names if tbl is not None else None
 
     # Model tables (D51) -------------------------------------------------------------------------
-    def load_arrow(self, layer: str, name: str, save: int | None = None) -> pa.Table | None:
-        """The whole table as Arrow, now or as of one of its saves; None when it does not exist yet (never creates it)."""
-        try:
-            data = self.catalog.load_table(f"{layer}.{name}").scan(snapshot_id=save).to_arrow()
-        except NoSuchTableError:
+    def load_arrow(self, layer: str, name: str, save: int | None = None, versions: bool = False) -> pa.Table | None:
+        """The whole table as Arrow, now or as of one of its saves; None when it does not exist yet (never creates it).
+        Of a model that keeps history only the latest rows, unless `versions` asks for all (D214)."""
+        tbl = self._found(layer, name)
+        if tbl is None:
             return None
-        return standard_columns.arrange(self.settings, layer, data)
+        data = standard_columns.arrange(self.settings, layer, tbl.scan(snapshot_id=save).to_arrow())
+        if not model_history.keeps(tbl.properties):
+            return data
+        return model_history.every_version(self.settings, data) if versions else \
+            model_history.latest(self.settings, data, tbl.properties)
+
+    def kept_versions(self, layer: str, name: str) -> str | None:
+        """The print of the logic behind the latest versions of a model that keeps history; None for any other table."""
+        tbl = self._found(layer, name)
+        return tbl.properties.get(model_history.PROPERTY) if tbl is not None else None
+
+    def count_versions(self, layer: str, name: str) -> tuple[int, int | None] | None:
+        tbl = self._found(layer, name)
+        return model_history.count(self.settings, tbl) if tbl is not None else None
+
+    def versions_of(self, layer: str, name: str, key_hash: str) -> pa.Table | None:
+        tbl = self._found(layer, name)
+        return model_history.versions_of(self.settings, tbl, key_hash) if tbl is not None else None
 
     def replace_table(self, layer: str, name: str, data: pa.Table, place: str | None = None,
-                      load: change_list.Load | None = None, changes: Iterable[dict[str, Any]] = ()) -> None:
+                      load: change_list.Load | None = None, changes: Iterable[dict[str, Any]] = (),
+                      versions: dict[str, str] | None = None) -> None:
         """Rebuild a model's output in full. A changed schema recreates the table (models are rebuilt, not merged).
         A model that builds only its changed rows gives the `place` its save carries (D192), and the run and its
-        `changes` for its change list."""
+        `changes` for its change list. `versions`: what a table that keeps history says about it (D214)."""
         try:
             self.catalog.create_namespace(layer)
         except NamespaceAlreadyExistsError:
@@ -880,19 +898,23 @@ class LocalIcebergEngine(TableSchemas):
         if place and load:
             carry = {change_list.READ_UP_TO: place,
                      **self._list_model_changes(layer, name, data.schema.names, load, list(changes))}
-        ident = f"{layer}.{name}"
-        try:
-            tbl = self.catalog.load_table(ident)
-            if [f.name for f in tbl.schema().fields] != data.schema.names:
-                self.catalog.drop_table(ident)
-                tbl = None
-        except NoSuchTableError:
-            tbl = None
-        if tbl is not None:
+        ident, tbl = f"{layer}.{name}", self._found(layer, name)
+        if tbl is not None and [f.name for f in tbl.schema().fields] == data.schema.names:
             try:
-                tbl.overwrite(data, snapshot_properties=carry)
+                with tbl.transaction() as tx:
+                    if versions:
+                        tx.set_properties(versions)
+                    tx.overwrite(data, snapshot_properties=carry)
                 return
-            except (ValueError, TypeError):  # a column changed type: recreate
-                self.catalog.drop_table(ident)
-        tbl = self.catalog.create_table(ident, schema=data.schema, properties=TABLE_PROPERTIES)
-        tbl.overwrite(data, snapshot_properties=carry)
+            except (ValueError, TypeError):  # a column changed type
+                pass
+        # The new table is complete before the old one goes: it can have old versions that nothing can build again
+        made = f"{ident}__new" if tbl is not None else ident
+        if tbl is not None:
+            with suppress(NoSuchTableError):
+                self.catalog.drop_table(made)
+        self.catalog.create_table(made, schema=data.schema, location=tbl.location() if tbl is not None else None,
+                                  properties=TABLE_PROPERTIES | (versions or {})).overwrite(data, snapshot_properties=carry)
+        if tbl is not None:
+            self.catalog.drop_table(ident)
+            self.catalog.rename_table(made, ident)

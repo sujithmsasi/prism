@@ -32,7 +32,7 @@ def source_model(name=SRC) -> dict:
     """A base model whose table each test writes itself, so that a test says exactly which rows a run sees."""
     return {"domain": D, "model": name, "layer": "base", "key": ["card_id"], "inputs": [{"ref": "paninfo", "alias": "p"}],
             "build": {"mode": "sql", "sql": "SELECT p.pan_id AS card_id, p.issuer_country AS country, 1::BIGINT AS limit_amount, "
-                                            "DATE '2026-01-01' AS changed_on FROM p"}}
+                                            "DATE '2026-01-01' AS changed_on FROM p WHERE FALSE"}}
 
 
 def card(sql=SQL, **over) -> dict:
@@ -440,7 +440,8 @@ def test_the_latest_rows_when_every_key_is_gone(world):
     assert done["rows_out"] == 0
 
 
-def test_a_live_mart_and_the_day_check_use_the_latest_rows(world):
+def test_a_live_mart_and_the_day_check_use_the_latest_rows(world, monkeypatch):
+    monkeypatch.setattr(day_check_models, "_loaded_for", lambda *a, **k: date.today().isoformat())
     two_versions(world)
     line = {"name": "limit", "input": "s", "input_value": "SUM(limit_amount)", "table_value": "SUM(limit_amount)"}
     world.run(card(day_check={"lines": [line]}))

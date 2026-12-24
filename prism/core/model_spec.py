@@ -566,11 +566,35 @@ class ModelDayCheck(_Model):
         return v
 
 
-class ModelSpec(_Model):
+class Versions(_Quiet):
+    """How a table with `history: scd2` makes its versions (D214)."""
+
+    starts: str = Field("run", description="When a version starts: run, the time of the run; or a date or time column of "
+                                           "the model")
+    not_for: list[str] = Field([], description="Columns whose change starts no new version. Their new value goes into the "
+                                               "latest version")
+    new_logic: Literal["correct", "new_version"] = Field(
+        "correct", description="When the logic of the model changed. correct: the latest versions get the new values. "
+                               "new_version: each row that differs gets a new version")
+
+    @classmethod
+    def _quiet(cls) -> tuple[str, ...]:
+        return "starts", "not_for", "new_logic"
+
+    @field_validator("not_for")
+    @classmethod
+    def _once(cls, v: list[str]) -> list[str]:
+        return list(dict.fromkeys(v))
+
+
+class ModelSpec(_Quiet):
     spec_version: int = 1
     domain: str
     model: str
     layer: Literal["base", "master", "mart"] = "base"
+    master_type: Literal["gold", "transaction", "component"] | None = Field(
+        None, description="Only for a master, and it decides about history (D214). gold: never; transaction: always; "
+                          "component: a choice. Blank: not chosen yet, so no history")
     description: str | None = None
     owner: str = "domain owner"
     freshness_tier: Tier | None = Field(None, description="Latency; blank: not chosen yet (D183)")
@@ -579,7 +603,9 @@ class ModelSpec(_Model):
     inputs: list[ModelInput] = Field(min_length=1)
     build: Build
     key: list[str] = Field(min_length=1)
-    history: Literal["scd1"] = "scd1"
+    history: Literal["scd1", "scd2"] = Field("scd1", description="scd1: only the latest row of each key; scd2: the old "
+                                                                 "versions stay in the table too (D214)")
+    versions: Versions | None = Field(None, description="Only with history: scd2. How versions are made")
     params: list[ModelParam] = Field(default_factory=list)
     load: Load | None = None
     table: TableOptions | None = None
@@ -587,6 +613,15 @@ class ModelSpec(_Model):
     day_check: ModelDayCheck | None = Field(None, description="Numbers the end of day check compares (D209)")
     columns: list[OutputColumn] = Field(default_factory=list, description="Target columns, filled from the build")
     agent: AgentNote | None = None
+
+    @classmethod
+    def _quiet(cls) -> tuple[str, ...]:
+        return "master_type", "versions"
+
+    @field_validator("versions")
+    @classmethod
+    def _versions(cls, v: Versions | None) -> Versions | None:
+        return None if v == Versions() else v
 
     @field_validator("domain", "model")
     @classmethod
@@ -619,7 +654,7 @@ class ModelSpec(_Model):
             raise ValueError("input aliases must be unique")
         if any(i.kind == "model" and i.ref == self.model for i in self.inputs):
             raise ValueError("a model cannot read itself")
-        if why := _why_not_live(self):
+        if why := _why_not_live(self) or _why_not_this_history(self):
             raise ValueError(why)
         for ln in self.day_check.lines if self.day_check else []:
             if ln.input not in aliases:
@@ -670,6 +705,33 @@ class ModelSpec(_Model):
     @property
     def table_name(self) -> str:
         return self.model
+
+    @property
+    def keeps_history(self) -> bool:
+        return self.history == "scd2"
+
+
+def _why_not_this_history(spec: ModelSpec) -> str | None:
+    """Why this table cannot keep, or leave out, its old versions (D214)."""
+    if spec.master_type and spec.layer != "master":
+        return f"Only a master has a type, and this is a {spec.layer} table. Leave the type out"
+    if not spec.keeps_history:
+        if spec.master_type == "transaction":
+            return "A transaction master always keeps history. Turn on Keep history, or choose another type"
+        return "versions is set, but this table keeps no history. Turn on Keep history, or leave versions out" if spec.versions else None
+    if spec.layer == "mart":
+        return "A mart keeps no history. Keep it in the master or the base table that the mart reads"
+    if spec.master_type == "gold":
+        return "A gold master keeps only the latest row of each key. Turn off Keep history, or choose another type"
+    if spec.layer == "master" and spec.master_type is None:
+        return "Choose the type of this master first: gold, transaction or component. Only the last two can keep history"
+    if spec.load is None or spec.load.pattern != "merge":
+        return "A table that keeps history needs a load with pattern: merge, so that a run finds the version it replaces"
+    if spec.load.change_detection != "record_hash":
+        return "A table that keeps history needs change_detection: record_hash. Else each run would start a version of every row"
+    if spec.versions and (key := [c for c in spec.versions.not_for if c in spec.key]):
+        return f"{', '.join(key)} is a key column. Another key is another row, so it cannot be left out of the versions"
+    return None
 
 
 def reads_live(spec: ModelSpec) -> bool:

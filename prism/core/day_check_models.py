@@ -21,8 +21,8 @@ import pyarrow as pa
 import sqlglot
 from sqlglot import exp
 
-from prism.core import (catalog, day_check, lineage, live_model, model_steps, modelling, pipeline, sensitive_data, standard_columns,
-                        waiting)
+from prism.core import (catalog, day_check, lineage, live_model, model_history, model_steps, modelling, pipeline, sensitive_data,
+                        standard_columns, waiting)
 from prism.core.config import Settings
 from prism.core.day_check import BEHIND, BLANK, DIFFERENT, NOT_CHECKED, SAME, CannotCheck
 from prism.core.model_spec import CheckLine, ModelInput, ModelSpec, model_sql, reads_live
@@ -583,7 +583,14 @@ class _Rows:
         self.stored = {new: old for old, new in
                        standard_columns.arranged(settings, layer, [f.name for f in table.schema().fields])}
         self.blank: dict[str, pa.DataType] = {}  # columns of the spec that no load has brought yet (D158)
+        self.versions = model_history.keeps(table.properties)
+        if self.versions:  # a model that keeps history (D214)
+            new = model_history.renamed(settings, self.stored)
+            self.stored = {new.get(n, n): old for n, old in self.stored.items()}
         self.names = list(self.stored)
+        if self.versions and not history:
+            hidden = model_history.hidden(settings, self.names, table.properties)
+            self.names = [n for n in self.names if n not in hidden]
         if spec is not None:
             self.blank = {c.name: arrow_type(c.type) for c in spec.in_datalake().columns if c.name not in self.stored}
             left_out = {c.name for c in spec.columns if c.staging_only}
@@ -604,7 +611,7 @@ class _Rows:
 
         where: Any = AlwaysTrue()
         current = self.settings.scd2("is_current")
-        if self.spec is not None and not self.history and current in self.stored:
+        if (self.spec is not None or self.versions) and not self.history and current in self.stored:
             flag = self.stored[current]
             where = Or(EqualTo(flag, self.settings.scd2_flags["current"]), IsNull(flag))
         if self.written_since is not None and "created_ts" in self.stored:
