@@ -27,7 +27,7 @@ from prism.core.config import Settings
 from prism.core.day_check import BEHIND, BLANK, DIFFERENT, NOT_CHECKED, SAME, CannotCheck
 from prism.core.model_spec import CheckLine, ModelInput, ModelSpec, model_sql, reads_live
 from prism.core.spec import ObjectSpec
-from prism.core.sql_lineage import _text as sql_text
+from prism.core.sql_lineage import CLOCK, _text as sql_text
 from prism.core.types import arrow_type
 
 _log = logging.getLogger("prism")
@@ -317,7 +317,7 @@ def _keeps_other_rows(facts: _Facts, spec: ModelSpec) -> bool:
         return True
     relation, _ = facts.relation(spec)
     if relation is not None:
-        return bool(relation.params)
+        return bool(relation.params - {CLOCK})
     return any(model_steps.params_used(text) for text in _texts(spec.build.model_dump(exclude_none=True)))
 
 

@@ -191,13 +191,19 @@ def _value_kind(node: exp.Expression) -> str:
 
 
 CLOCK = "now()"  # stands beside the parameters for a value that comes from the clock
-_CLOCK_NAMES = {"now", "get_current_timestamp", "transaction_timestamp", "get_current_time"}
+_CLOCK_NAMES = {"now", "get_current_timestamp", "transaction_timestamp", "get_current_time", "current_localtime"}
+
+
+def _is_clock(call: exp.Expression) -> bool:
+    if not isinstance(call, exp.Anonymous):
+        return True
+    return call.name.lower() in _CLOCK_NAMES or (call.name.lower() == "age" and len(call.expressions) == 1)  # up to today
 
 
 def _params(node: exp.Expression) -> frozenset[str]:
     names = {p.name for p in node.find_all(exp.Placeholder, exp.Parameter)}
     clocks = node.find_all(exp.CurrentDate, exp.CurrentTimestamp, exp.CurrentTime, exp.Localtimestamp, exp.Localtime, exp.Anonymous)
-    if any(not isinstance(f, exp.Anonymous) or f.name.lower() in _CLOCK_NAMES for f in clocks):
+    if any(_is_clock(f) for f in clocks):
         names.add(CLOCK)
     return frozenset(names)
 

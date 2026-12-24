@@ -723,8 +723,13 @@ def _q(name: str) -> str:
     return f"`{name}`"
 
 
-def _is_number(sql_type: str) -> bool:
-    return sql_type.startswith("decimal") or sql_type in ("tinyint", "smallint", "int", "bigint", "float", "double")
+def _wide(old: str, new: str) -> str:
+    """The type in which an old value and its value in the new type are compared: `5` and `5.00` are the same number."""
+    if old != "string":
+        return old
+    if new.startswith("decimal") or new in ("tinyint", "smallint", "int", "bigint"):
+        return "decimal(38,18)"
+    return "timestamp" if new in ("date", "timestamp") else new
 
 
 def _types(df) -> dict[str, str]:
@@ -1444,7 +1449,7 @@ class SparkIcebergEngine(TableSchemas):
                 """)
             self.spark.catalog.dropTempView(view)
             log(f"Datalake: closed {n} current version(s) of keys missing from the chunked full snapshot")
-            self.close_base(spec, now)
+        self.close_base(spec, now)
         gone.unpersist()
         return n
 
@@ -1480,7 +1485,7 @@ class SparkIcebergEngine(TableSchemas):
                     WHEN MATCHED THEN UPDATE SET t.{_q(exp_col)} = s._close_at, t.{_q(cur_col)} = '{self._flag['expired']}'
                 """)
             self.spark.catalog.dropTempView(view)
-            self.close_base(spec, load.at)
+        self.close_base(spec, load.at)
         gone.unpersist()
         return n
 
@@ -1499,12 +1504,14 @@ class SparkIcebergEngine(TableSchemas):
         if n:
             gone.createOrReplaceTempView(view)
             at = f"TIMESTAMP '{now.astimezone(timezone.utc).strftime('%Y-%m-%d %H:%M:%S.%f')}'"
-            cur, end = _q(self._cur), _q(self.settings.scd2("effective_to"))
+            cur, start, end = _q(self._cur), _q(self.settings.scd2("effective_from")), _q(self.settings.scd2("effective_to"))
             self.spark.sql(f"""
                 MERGE INTO {ident} t USING {view} s
                 ON t.key_hash = s._merge_key AND (t.{cur} = '{self._flag['current']}' OR t.{cur} IS NULL)
-                WHEN MATCHED THEN UPDATE SET t.{end} = {at}, t.{cur} = '{self._flag['expired']}', t.updated_ts = {at}
+                WHEN MATCHED THEN UPDATE SET t.{start} = coalesce(t.{start}, t.created_ts), t.{end} = {at},
+                    t.{cur} = '{self._flag['expired']}', t.updated_ts = {at}
             """)
+            self._snapshots["base"] = self._current_snapshot(ident)
             self.spark.catalog.dropTempView(view)
             log(f"Base: closed {n} rows that the datalake closed")
         gone.unpersist()
@@ -1619,8 +1626,8 @@ class SparkIcebergEngine(TableSchemas):
             self.spark.sql(f"""
                 MERGE INTO {ident} t USING {view} s
                 ON t.key_hash = s._merge_key AND (t.{_q(cur_col)} = '{self._flag['current']}' OR t.{_q(cur_col)} IS NULL)
-                WHEN MATCHED THEN UPDATE SET t.{_q(exp_col)} = {now_sql}, t.{_q(cur_col)} = '{self._flag['expired']}',
-                    t.updated_ts = {now_sql}
+                WHEN MATCHED THEN UPDATE SET t.{_q(eff_col)} = coalesce(t.{_q(eff_col)}, t.created_ts), t.{_q(exp_col)} = {now_sql},
+                    t.{_q(cur_col)} = '{self._flag['expired']}', t.updated_ts = {now_sql}
                 WHEN NOT MATCHED AND s._merge_key IS NULL THEN INSERT ({', '.join(_q(x) for x in cols)})
                     VALUES ({', '.join('s.' + _q(x) for x in cols)})
             """)
@@ -2197,7 +2204,7 @@ class SparkIcebergEngine(TableSchemas):
     def _fit_rows(self, old, new, remedy: str = "Give the column a new name, or turn on delete_missing to remove these rows",
                   exact: bool = False):
         """Old rows with the columns the model has now: a new column is blank, one that is gone is dropped. Refused
-        when a value does not fit the new type of its column. `exact`: also when a number would be rounded."""
+        when a value does not fit the new type of its column. `exact`: also when the value would be rounded or cut."""
         from pyspark.errors import AnalysisException
         from pyspark.sql import functions as F
 
@@ -2210,8 +2217,8 @@ class SparkIcebergEngine(TableSchemas):
                 filled = old.where(value.isNotNull())
                 try:
                     fits = value.try_cast(t).isNotNull()
-                    if exact and _is_number(have[c]) and _is_number(t):
-                        fits &= value.try_cast(t).try_cast(have[c]).eqNullSafe(value)
+                    if exact:
+                        fits &= value.try_cast(t).try_cast(_wide(have[c], t)).eqNullSafe(value.try_cast(_wide(have[c], t)))
                     lost = filled.where(~fits).count()
                     value = value.try_cast(t)
                 except AnalysisException:  # Spark has no such cast at all

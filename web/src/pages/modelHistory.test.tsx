@@ -151,6 +151,14 @@ describe("what starts a version", () => {
     expect(now.versions).toBeNull();
   });
 
+  it("asks about a column that the day of the run has a part in", async () => {
+    server({ "/keep-history": { ...ABOUT, not_for: [], maybe: ["country"] } });
+    wrap(<Page start={setHistory(base({ layer: "base" }), true)} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Start no version for it" }));
+    expect(now.versions).toEqual({ not_for: ["country"] });
+    expect(screen.queryByRole("button", { name: "Start no version for it" })).toBeNull();
+  });
+
   it("writes only what differs from the defaults", () => {
     const spec = setHistory(base({ layer: "base" }), true);
     expect(spec.versions ?? null).toBeNull();

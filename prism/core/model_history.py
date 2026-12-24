@@ -347,7 +347,10 @@ def _fit(old: pa.Table, schema: pa.Schema) -> pa.Table:
             try:
                 if pa.types.is_decimal(f.type) and pa.types.is_integer(values.type):
                     values = values.cast(pa.decimal128(38, f.type.scale))  # Arrow asks for more digits than the values have
-                values = values.cast(f.type)
+                fitted = values.cast(f.type)
+                if not pa.types.is_string(values.type) and not fitted.cast(values.type, safe=False).equals(values):
+                    raise pa.ArrowInvalid("the value would be rounded or cut")
+                values = fitted
             except pa.ArrowException as exc:
                 raise HistoryError(f"Column {f.name} is now {f.type}, but was {values.type}. The old versions have a value that "
                                    "does not fit. Nothing is written. Give the column a new name") from exc
@@ -402,32 +405,36 @@ def answered(settings: Settings, domain: str, data: dict[str, Any], answer: str 
         return out
     load = {"delete_missing": True, **(data.get("load") or {}), "pattern": "merge", "change_detection": "record_hash"}
     out |= {"history": "scd2", "load": load}
-    return out | {"versions": proposed(settings, domain, out)}
+    return out | {"versions": {"not_for": proposed(settings, domain, out)["not_for"]}}
 
 
 # What PRISM proposes ------------------------------------------------------------------------------------------------
 
 def proposed(settings: Settings, domain: str, data: dict[str, Any]) -> dict[str, Any]:
-    """The columns that should start no version: those that get another value on each day without a change in the source, such as
-    the business date. Every row would get a new version on each day."""
+    """`not_for`: the columns that should start no version, because they are only the day of the run, such as the business date.
+    Every row would get a new version on each day. `maybe`: those that the day has a part in, such as the age of a payment. A
+    change there can also come from the source, so a person decides."""
     try:
         spec = ModelSpec.model_validate({**data, "domain": domain})
     except ValueError:  # half typed: nothing to propose yet
-        return {"not_for": []}
-    return {"not_for": [c for c in _each_run(settings, spec, (spec.model,)) if c not in spec.key]}
+        return {"not_for": [], "maybe": []}
+    found = {c: only for c, only in _of_the_day(settings, spec, (spec.model,)).items() if c not in spec.key}
+    return {"not_for": [c for c, only in found.items() if only], "maybe": [c for c, only in found.items() if not only]}
 
 
-def _each_run(settings: Settings, spec: ModelSpec, behind: tuple[str, ...]) -> list[str]:
-    """The columns of a model that a parameter of the run or the clock goes into, here or in a model that it reads."""
+def _of_the_day(settings: Settings, spec: ModelSpec, behind: tuple[str, ...]) -> dict[str, bool]:
+    """The columns of a model that a parameter of the run or the clock goes into, here or in a model that it reads -> whether
+    nothing else does."""
     from prism.core import catalog, lineage, modelling, sql_lineage  # they import this module
 
     try:
         given = tuple((i.alias, tuple(modelling._input_schema(settings, spec.domain, i).names)) for i in spec.inputs)  # noqa: SLF001
-        daily = {(i.alias, c) for i in spec.inputs if i.kind == "model" and i.ref not in behind
-                 for c in _each_run(settings, modelling.load_model(settings, spec.domain, i.ref)[0], (*behind, i.ref))}
+        day = {(i.alias, c): only for i in spec.inputs if i.kind == "model" and i.ref not in behind for c, only in
+               _of_the_day(settings, modelling.load_model(settings, spec.domain, i.ref)[0], (*behind, i.ref)).items()}
     except (ValueError, catalog.NotFound):
-        return []
+        return {}
     relation, _ = lineage.model_relation(spec.model_dump_json(include=lineage.BUILD), given)
     # A parameter that the model declares has the same value each day
     moves = {*BUILTIN_PARAMS, sql_lineage.CLOCK} - {p.name for p in spec.params}
-    return [c for c, made in relation.columns.items() if made.params & moves or daily & made.sources.keys()] if relation else []
+    return {c: all(day.get(leaf) for leaf in made.sources) for c, made in relation.columns.items()
+            if made.params & moves or day.keys() & made.sources.keys()} if relation else {}

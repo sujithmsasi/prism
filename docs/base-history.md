@@ -22,8 +22,9 @@ No table that you have today changes by itself. A master without a type keeps on
 1. Open the model and choose **Edit**. For a master, choose the **Type of master** in the step **Target**.
 2. In the step **Review and publish**, tick **Keep history**. For a transaction master it is on, and you cannot turn
    it off. For a new base table it is on, and you can turn it off.
-3. Some columns change on each run, such as the business date. In a new table PRISM leaves them out by itself. In an older table,
-   choose **Leave them out**.
+3. Some columns change on each run, such as the business date. In a new table PRISM leaves them out by itself. In an older
+   table, choose **Leave them out**. PRISM also names columns that the date only has a part in, such as the age of a payment.
+   There you decide.
 4. Save. If the table has rows already, PRISM shows who reads it. Choose **Keep history and save**.
 
 ```yaml
@@ -55,8 +56,8 @@ load: {pattern: merge, delete_missing: true}
 - `created_ts` stays the time when the key was first written.
 - **The start of a version** is the time of the run, or your date column. PRISM uses the time of the run when that date is
   blank, in the future, or not after the start of the version before it. So versions of a key never overlap.
-- **After each run** PRISM checks that a key has one latest version, and that no version ends before it starts. If this is wrong,
-  nothing is written.
+- **In each run** PRISM checks that a key has one latest version, and that no version ends before it starts. If this is wrong,
+  nothing is written. On Spark it checks the keys that the run writes.
 
 ## When the logic of the model changes
 

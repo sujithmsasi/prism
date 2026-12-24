@@ -319,7 +319,7 @@ def _to_datalake(run: _Run, rows: list[dict[str, Any]], now: datetime, *, last_p
     if with_base:
         log(f"Base: {spec.base.history} MERGE into base.{spec.table_name}")
         merge = engine.merge_base(spec, rows, now)
-        if lake.deleted and spec.source.connector != "cdc":  # keys that a full file no longer has (D214)
+        if spec.load_mode == "full_file" and keys_seen is None:  # keys that it no longer has, also ones an earlier run missed (D214)
             engine.close_base(spec, now)
         result.rows.update(base_inserted=merge.inserted, base_updated=merge.updated, base_skipped=merge.skipped)
         log(f"Base: {merge.inserted} inserted, {merge.updated} updated, {merge.skipped} skipped")

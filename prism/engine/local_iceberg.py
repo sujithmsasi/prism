@@ -561,6 +561,7 @@ class LocalIcebergEngine(TableSchemas):
         current = tbl.scan(row_filter=self._current_filter()).to_arrow().to_pylist()
         gone = [r for r in current if r["key_hash"] not in keys]
         if not gone:
+            self.close_base(spec, now)
             return 0
         at = datetime.combine(business_date, time(), timezone.utc) if (
             business_date and spec.datalake.effective_date == "business_date") else now
@@ -587,6 +588,7 @@ class LocalIcebergEngine(TableSchemas):
                         selected_fields=("key_hash",)).to_arrow()["key_hash"].to_pylist()
         gone_keys = sorted(set(keys) - keep)
         if not gone_keys:
+            self.close_base(spec, load.at if load else datetime.now(timezone.utc))
             return 0  # mostly so: whole rows are read only when some of them close
         gone = tbl.scan(row_filter=And(In("key_hash", gone_keys), self._current_filter())).to_arrow().to_pylist()
         closed = [{**r, s("effective_to"): values[r[column]], s("is_current"): self._flag["expired"]} for r in gone]

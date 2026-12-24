@@ -52,6 +52,7 @@ export function KeepHistory({ domain, spec, setSpec, columns, leftOut }: {
   const versions = spec.versions ?? {};
   const left = versions.not_for ?? [];
   const daily = (about.data?.not_for ?? []).filter((c) => !left.includes(c));
+  const maybe = (about.data?.maybe ?? []).filter((c) => !left.includes(c));
   useEffect(() => {
     const now = leftOut ? daily.filter((c) => !leftOut.current.has(c)) : []; // once, so a person can put it back
     if (hidden || !on || !now.length) return;
@@ -83,6 +84,12 @@ export function KeepHistory({ domain, spec, setSpec, columns, leftOut }: {
               action={<Button size="sm" variant="outline" onClick={() => setSpec(setVersions(spec, { not_for: [...left, ...daily] }))}>Leave {daily.length === 1 ? "it" : "them"} out</Button>}>
               Every row would then get a new version on each day, and the table would grow by all its rows. Leave {daily.length === 1 ? "it" : "them"} out, so that a change there starts no version.
             </Callout>
+          )}
+          {maybe.length > 0 && (
+            <p className="text-xs text-muted-foreground">
+              The day of the run has a part in {maybe.join(", ")}, so a row can get a new version without a change in the source.{" "}
+              <button type="button" className="cursor-pointer font-medium text-primary hover:underline" onClick={() => setSpec(setVersions(spec, { not_for: [...left, ...maybe] }))}>Start no version for {maybe.length === 1 ? "it" : "them"}</button>
+            </p>
           )}
           <div className="grid gap-3 md:grid-cols-2">
             <div>

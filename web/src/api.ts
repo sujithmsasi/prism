@@ -1720,6 +1720,8 @@ export interface HistoryAbout {
   rows: number;
   old: number;
   not_for: string[];
+  /** Columns that the day of the run has a part in: a person decides. */
+  maybe?: string[];
 }
 
 // Workflows (D94, D117) ---------------------------------------------------------------------------
