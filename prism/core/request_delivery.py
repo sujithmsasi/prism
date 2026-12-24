@@ -84,6 +84,11 @@ that changed (- old, + new). Only report a problem in a changed line, or a chang
 model does not make yet. Never raise a point listed under "Already decided". If nothing that changed has a \
 problem, reply with no findings."""
 
+OPEN_POINTS = """"Open points" are points you raised before that nobody has decided yet. For each one, read the model \
+as it is now and say if the problem is gone. Add this to the JSON object: "points": [{"id": "<id>", "fixed": true or \
+false, "why": "<one sentence: what in the model shows it>"}]. Say true only when a changed line solves the problem. If \
+you are not sure, say false. Do not raise an open point again under "findings"."""
+
 _IDENT = re.compile(r"[a-z_][a-z0-9_]*")
 
 
@@ -402,10 +407,13 @@ def build_model(settings: Settings, llm: llm_mod.LLMSettings, req: dict[str, Any
     spec = out["spec"]
     notice = out["notice"]
     ai_down = ai_down_reason(out)
+    sql_kept = out["drafter"] != "ai" and (current is not None or (earlier is not None and bool(note)))
     changes = out.get("changes") or []
     if note and out["drafter"] != "ai":
+        kept_sql = current is not None or earlier is not None
         changes = [{"change": note.strip(), "done": "no",
-                    "how": "The AI is not working, so this was not made. Simple rules cannot follow a note."}]
+                    "how": "This was not made, because the AI gave no answer that PRISM could use."
+                           + (" The SQL was not changed." if kept_sql else "")}]
     elif note and not changes:
         changes = [{"change": note.strip(), "done": "unknown",
                     "how": "The agent did not say what it did. Check the SQL changes below."}]
@@ -413,7 +421,7 @@ def build_model(settings: Settings, llm: llm_mod.LLMSettings, req: dict[str, Any
         # A rebuild with a note needs the AI agent. The rules can only write a fresh model from the inputs, which
         # would quietly drop the note and earlier work, so keep the draft and say the change was not made.
         spec = earlier.model_dump(exclude_none=True)
-        notice = (f"The AI is not working, so this change was not made: {note.strip()} The model is kept as it "
+        notice = (f"The AI gave no answer that PRISM could use, so this change was not made: {note.strip()} The model is kept as it "
                   f"was. {ai_down or ''}").strip()
     elif current is not None and out["drafter"] != "ai":
         # The rule-based drafter writes a model from the inputs; it cannot edit existing SQL. Keep the model as it
@@ -421,7 +429,7 @@ def build_model(settings: Settings, llm: llm_mod.LLMSettings, req: dict[str, Any
         spec = current.model_dump(exclude_none=True)
         notice = ((notice + " ") if notice else "") + (
             "Without the AI agent the model's SQL is kept as it is and only the request's tests are added; make "
-            "the change on the Models page, then Refresh.")
+            f"the change on the Models page and save it, then press Use this model in {req['id']} there.")
     elif current is not None:  # keep what the agent does not draft (owner, load, params, schedule ...)
         spec = {**current.model_dump(exclude_none=True), **{k: v for k, v in spec.items() if k in
                 ("build", "key", "tests", "description", "agent")}}
@@ -445,7 +453,7 @@ def build_model(settings: Settings, llm: llm_mod.LLMSettings, req: dict[str, Any
     notice = " ".join(x for x in (notice, _rule_names_notice(req, spec, preview),
                                   _old_checks_notice(req, spec, preview) if drafted else None) if x) or None
     return {"ok": bool(preview.get("ok")), "model": name, "drafter": out["drafter"], "notice": notice, "ai_down": ai_down,
-            "changes": changes,
+            "changes": changes, "sql_kept": sql_kept,
             "time": _now(), "error": None if preview.get("ok") else (preview.get("error") or "the draft does not build"),
             "yaml": modelling.dump_model(modelling.load_model(settings, domain, name)[0])}
 
@@ -1499,17 +1507,18 @@ def try_check(settings: Settings, req: dict[str, Any], sql: str) -> dict[str, An
 # Review -----------------------------------------------------------------------------------------------
 
 def review_findings(settings: Settings, llm: llm_mod.LLMSettings, req: dict[str, Any], before: str | None = None,
-                    decided: list[str] | None = None) -> dict[str, Any]:
+                    decided: list[str] | None = None, waiting: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     """The agent's review of the model draft: rule findings every time, and the AI's. With before (the model as it
     was last reviewed) the AI looks only at what changed, and drops points not about a changed line (D168);
-    decided lists points people already decided, which it does not raise again."""
+    decided lists points people already decided, which it does not raise again. waiting lists its own open points:
+    fixed says which of them the change solved, by id with the reason (D206)."""
     model = (req.get("build") or {}).get("model") or req.get("model") or req.get("model_name")
     findings: list[dict[str, str]] = []
     try:
         spec, _ = modelling.load_model(settings, req["domain"], model)
     except Exception as exc:  # noqa: BLE001
         return {"drafter": "rules", "notice": None, "summary": "", "model": model,
-                "findings": [{"severity": "high", "text": f"The model draft is missing: {exc}"}]}
+                "findings": [{"severity": "high", "text": f"The model draft is missing: {exc}"}], "fixed": {}}
     columns = [c.name for c in spec.columns] or (req.get("verify") or {}).get("columns") or []
     sensitive = [c for c in columns if request_agent.sensitive_name(c)]
     if sensitive:
@@ -1545,6 +1554,7 @@ def review_findings(settings: Settings, llm: llm_mod.LLMSettings, req: dict[str,
         findings.append({"severity": "low", "text": "A person said these lines hold, PRISM did not check them: "
                                                     + ", ".join(f"{r['id']} ({r['by']})" for r in person) + "."})
     summary, notice, drafter = "", None, "rules"
+    fixed: dict[str, str] = {}
     yaml_now = modelling.dump_model(spec)
     changed = review_diff(before, yaml_now) if before is not None else None
     status = llm_mod.status(llm)
@@ -1560,10 +1570,14 @@ def review_findings(settings: Settings, llm: llm_mod.LLMSettings, req: dict[str,
             if changed is not None:
                 user += "\n\nChanged since the last review:\n" + "\n".join(changed[:200])
                 system = f"{REVIEW_SYSTEM}\n{CHANGE_REVIEW}"
+            if waiting:
+                user += "\n\nOpen points:\n" + "\n".join(f"- {f['id']}: {f['text']}" for f in waiting)
+                system += f"\n{OPEN_POINTS}"
             with ai_log.scope(feature="review"):
                 reply = extract_json(llm_mod.complete(llm, system, [{"role": "user", "content": user}]))
                 ai_log.result("used")
             touched = {w for line in changed or [] for w in _IDENT.findall(line[1:].lower())}
+            fixed = _fixed_points(reply.get("points"), waiting or [], touched, spec.inputs)
             # A change someone asked for that the build did not make touches no line; keep points about it too.
             touched |= {w for c in (req.get("build") or {}).get("changes") or [] if c.get("done") != "yes"
                         for w in _names(str(c.get("change") or ""))}
@@ -1582,7 +1596,19 @@ def review_findings(settings: Settings, llm: llm_mod.LLMSettings, req: dict[str,
     else:
         notice = f"AI reviewer unavailable: {status['reason']} The rule-based review ran alone."
     return {"drafter": drafter, "notice": notice, "summary": summary, "findings": findings, "model": model,
-            "yaml": yaml_now, "changed_only": changed is not None}
+            "yaml": yaml_now, "changed_only": changed is not None, "fixed": fixed}
+
+
+def _fixed_points(answers: Any, waiting: list[dict[str, Any]], touched: set[str], inputs: list[Any]) -> dict[str, str]:
+    """The open points the agent says are fixed, and why. PRISM takes its word only when a changed line has a name
+    the point is about: a change somewhere else cannot have fixed it (D206)."""
+    out: dict[str, str] = {}
+    points = {f["id"]: f for f in waiting}
+    for a in answers if isinstance(answers, list) else []:
+        f = points.get(str(a.get("id"))) if isinstance(a, dict) and a.get("fixed") is True else None
+        if f and _names(f["text"]) & touched:
+            out[f["id"]] = name_tables(str(a.get("why") or "").strip(), inputs)
+    return out
 
 
 def review_diff(before: str, after: str) -> list[str]:

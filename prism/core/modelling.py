@@ -341,10 +341,16 @@ def save_model_from_client(settings: Settings, domain: str, data: dict[str, Any]
                                              "key": earlier.get("key") or saved["spec"]["key"]})
         except ValidationError:  # it was half typed: the open page still has it, and says so
             return saved
-        p = _paths(settings, domain, kept.model)
-        p["earlier"].write_text(dump_model(kept), encoding="utf-8")
-        saved["earlier"] = _earlier(p)
+        saved["earlier"] = keep_earlier(settings, domain, kept)
     return saved
+
+
+def keep_earlier(settings: Settings, domain: str, before: ModelSpec) -> dict[str, Any] | None:
+    """Keep the model that a new build replaces, so a person can bring it back (D197, D206)."""
+    p = _paths(settings, domain, before.model)
+    p["earlier"].parent.mkdir(parents=True, exist_ok=True)
+    p["earlier"].write_text(dump_model(before), encoding="utf-8")
+    return _earlier(p)
 
 
 def save_model(settings: Settings, domain: str, data: dict[str, Any]) -> dict[str, Any]:
