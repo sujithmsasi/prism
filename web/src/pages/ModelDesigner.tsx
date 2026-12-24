@@ -4,6 +4,7 @@ import { AlertTriangle, AlignLeft, ArrowLeft, ArrowRight, BookA, Bot, Check, Che
 import {
   api,
   type EngineOption,
+  type HistoryAbout,
   type LogLine,
   type ModelAgentResult,
   type ModelPreview,
@@ -30,6 +31,7 @@ import { Card, CardDescription, CardHeader, CardTitle } from "@/components/ui/ca
 import { Input, Label, NativeSelect, Textarea } from "@/components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { SpeedFields } from "@/components/SpeedFields";
+import { ConfirmHistory, KeepHistory, MasterTypeField, ModelRows } from "@/components/KeepHistory";
 import { fieldErrors, formatTime, plainError, speedLabel } from "@/format";
 import { cn } from "@/lib/utils";
 import { useEngines, useLlmStatus, useModel, useModelData, useModelInputs, useModelSkills } from "@/queries";
@@ -37,7 +39,7 @@ import { AssetLock } from "@/components/AssetLock";
 import { href } from "@/router";
 import { MODEL_STATUS } from "./ModelsPage";
 import { EngineBadge } from "./ObjectPage";
-import { BUILD_NAME, addInput, bringBack, compileMapping, emptySpec, hasBuild, type CheckChange, leftColumns, outOfDate, ownSettings, parseKey, removeChecks, removeInput, renameInput, sameBuild, toSql, undoChecks, undoTitle, warningTitle, withSuggestion } from "./modelEdit";
+import { BUILD_NAME, addInput, bringBack, compileMapping, emptySpec, hasBuild, keepsHistory, type CheckChange, leftColumns, outOfDate, ownSettings, parseKey, removeChecks, removeInput, renameInput, sameBuild, setLayer, toSql, undoChecks, undoTitle, warningTitle, withSuggestion } from "./modelEdit";
 import { BuiltBadge, ChangedRows } from "./ChangedRows";
 import { ModelDayCheck } from "./ModelDayCheck";
 import { OutOfDateChecks, useCheckRewrites } from "./OutOfDateChecks";
@@ -54,6 +56,8 @@ const SOURCE_LABEL: Record<string, { label: string; tone: "good" | "warn" | "inf
   base: { label: "base table", tone: "good" },
   "base table": { label: "base table", tone: "good" },
   "master table": { label: "master table", tone: "good" },
+  "base table, every version": { label: "base table, every version", tone: "good" },
+  "master table, every version": { label: "master table, every version", tone: "good" },
 };
 
 function SourceBadge({ source }: { source: string }) {
@@ -155,7 +159,7 @@ function InputTray({
                 alias
                 <Input value={inp.alias} onChange={(e) => onAlias(i, e.target.value)} className="h-7 w-24 font-mono text-xs" aria-label={`Alias of ${inp.ref}`} />
               </label>
-              <ReadChoice spec={spec} index={i} setSpec={setSpec} />
+              <ReadChoice spec={spec} index={i} setSpec={setSpec} hasVersions={pick?.keeps_history} />
               <span>{pick?.columns.length ?? "?"} columns</span>
               <span>key {pick?.key.join(", ")}</span>
               {seen && <span>{seen.rows} rows in preview</span>}
@@ -672,7 +676,8 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
   const [keyText, setKeyText] = useState("");
   const [notes, setNotes] = useState<string[]>([]);
   const [earlier, setEarlier] = useState<ModelSpec | null>(null); // what a suggestion, the agent or a switch replaced (D197)
-  const [modal, setModal] = useState<"data" | "sql" | "table" | null>(null);
+  const [modal, setModal] = useState<"data" | "sql" | "table" | "history" | null>(null);
+  const [readers, setReaders] = useState<HistoryAbout | null>(null); // of a table that would start to keep old versions (D214)
   const [undo, setUndo] = useState<CheckChange[]>([]); // removed and rewritten checks, until the next save
   const rewrites = useCheckRewrites(domain);
   const busy = rewrites.ask.isPending; // the agent rewrites checks: nothing may change the model until it is done
@@ -756,8 +761,8 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
     },
   });
   const save = useMutation({
-    mutationFn: (s: ModelSpec) => api.saveModel(domain, s.model, s, earlier),
-    onSuccess: (d, sent) => {
+    mutationFn: ({ spec: s, keepVersions }: { spec: ModelSpec; keepVersions?: boolean }) => api.saveModel(domain, s.model, s, earlier, keepVersions),
+    onSuccess: (d, { spec: sent }) => {
       if (latest.current === sent) { // what was typed while it was saving stays, as an unsaved change
         setDirty(false);
         show(d.spec);
@@ -771,7 +776,19 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
     onError: (e) => setMessage({ tone: "bad", text: plainError(e) }),
   });
   /** Save what is there after an edit that is still on its way. */
-  const saveNow = () => void edits.current.then(() => latest.current && save.mutate(latest.current));
+  const saveNow = () => void edits.current.then(async () => {
+    const s = latest.current;
+    if (!s) return;
+    if (!isNew && keepsHistory(s) && detail.data && !keepsHistory(detail.data.spec)) {
+      const about = await api.keepHistory(domain, s).catch(() => null); // the save itself says what is wrong
+      if (about && about.rows > 0 && !about.keeps) {
+        setReaders(about);
+        setModal("history");
+        return;
+      }
+    }
+    save.mutate({ spec: s });
+  });
   const publish = useMutation({
     mutationFn: () => api.publishModel(domain, model),
     onSuccess: (d) => {
@@ -909,7 +926,7 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <Label>Layer</Label>
-                <NativeSelect value={spec.layer} onChange={(e) => setSpec({ ...spec, layer: e.target.value as ModelSpec["layer"] })} className="mt-1" aria-label="Layer">
+                <NativeSelect value={spec.layer} onChange={(e) => setSpec(setLayer(spec, e.target.value as ModelSpec["layer"]))} className="mt-1" aria-label="Layer">
                   <option value="base">base</option>
                   <option value="master">master</option>
                   <option value="mart">mart</option>
@@ -921,6 +938,7 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
               </div>
             </div>
           </div>
+          <MasterTypeField spec={spec} setSpec={setSpec} />
           <SpeedFields allowUnset value={spec} errors={fieldErrors(save.error)} onChange={(v) => setSpec({ ...spec, ...v })} />
           <div>
             <Label>Description</Label>
@@ -1102,6 +1120,7 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
             <Summary label="Key" value={<Mono className="text-sm">{spec.key.join(", ") || "none"}</Mono>} />
           </div>
           <LoadForm spec={spec} setSpec={setSpec} />
+          <KeepHistory domain={domain} spec={spec} setSpec={setSpec} columns={targets} />
           {!spec.inputs.some((i) => i.read === "live") && <ChangedRows domain={domain} spec={spec} setSpec={setSpec} saved={!isNew && !dirty} check={detail.data?.changed_check} onChecked={refresh} />}
           {spec.load?.pattern === "merge" && (
             <div className="rounded-lg border p-4">
@@ -1146,7 +1165,7 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
             <div className="space-y-2">
               <div className="flex items-center justify-between">
                 <div className="text-sm font-medium">Runs</div>
-                {data.data && data.data.total > 0 && (
+                {data.data && data.data.total + (data.data.old_versions ?? 0) > 0 && (
                   <div className="flex gap-2">
                     <Button size="sm" variant="outline" onClick={() => setModal("table")}><Database /> View {data.data.table} ({data.data.total} rows)</Button>
                     <Button size="sm" variant="outline" asChild>
@@ -1207,7 +1226,15 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
       )}
       {modal === "table" && data.data && (
         <Modal title={`${data.data.table}: ${data.data.total} rows`} onClose={() => setModal(null)}>
-          <DataTable columns={data.data.columns} rows={data.data.rows} systemColumns={["key_hash", "record_hash", "created_ts", "updated_ts"]} />
+          <ModelRows domain={domain} spec={spec} data={data.data} engine={dataEngine} />
+        </Modal>
+      )}
+      {modal === "history" && readers && (
+        <Modal title="Keep the old versions of this table?" onClose={() => setModal(null)}>
+          <ConfirmHistory table={`${spec.layer}.${spec.model}`} about={readers} onClose={() => setModal(null)} onSave={() => {
+            setModal(null);
+            if (latest.current) save.mutate({ spec: latest.current, keepVersions: true });
+          }} />
         </Modal>
       )}
       {liveLog?.open && (

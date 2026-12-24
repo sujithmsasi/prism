@@ -46,6 +46,7 @@ import {
   toSteps,
   updateStep,
   warningTitle,
+  keepsHistory,
 } from "./modelEdit";
 
 const STEP_ICON: Record<StepType, ReactNode> = {
@@ -582,6 +583,7 @@ const LOAD_TEXT = {
 
 export function LoadForm({ spec, setSpec }: { spec: ModelSpec; setSpec: (s: ModelSpec) => void }) {
   const load = spec.load;
+  const fixed = keepsHistory(spec);
   const set = (patch: Partial<ModelLoad>) => {
     const from = patch.pattern && patch.pattern !== "merge" ? withoutMerge(spec) : spec;
     setSpec({ ...from, load: { ...(from.load ?? DEFAULT_LOAD), ...patch } });
@@ -594,21 +596,22 @@ export function LoadForm({ spec, setSpec }: { spec: ModelSpec; setSpec: (s: Mode
           <p className="text-xs text-muted-foreground">
             {load ? "How each run writes the table. LUMEN runs it as an Iceberg MERGE on an audit branch; locally the same outcome is computed in memory."
               : "Rebuilt in full on every run (keeping created_ts per key). Declare a load to merge on the key, detect changes and audit before publishing."}
+            {fixed && " This table keeps history, so it merges on the key."}
           </p>
         </div>
-        <Button size="sm" variant="outline" className="ml-auto" onClick={() => setSpec({ ...withoutMerge(spec), load: load ? null : DEFAULT_LOAD })}>
+        <Button size="sm" variant="outline" className="ml-auto" disabled={fixed} onClick={() => setSpec({ ...withoutMerge(spec), load: load ? null : DEFAULT_LOAD })}>
           {load ? "Use full rebuild" : "Declare the load"}
         </Button>
       </div>
       {load && (
         <div className="grid gap-3 md:grid-cols-4">
           <Field label="Pattern">
-            <NativeSelect value={load.pattern} onChange={(e) => set({ pattern: e.target.value as ModelLoad["pattern"] })} aria-label="Load pattern">
+            <NativeSelect value={load.pattern} disabled={fixed} onChange={(e) => set({ pattern: e.target.value as ModelLoad["pattern"] })} aria-label="Load pattern">
               {Object.entries(LOAD_TEXT.pattern).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
             </NativeSelect>
           </Field>
           <Field label="Change detection" hint="Record hash: unchanged rows keep updated_ts.">
-            <NativeSelect value={load.change_detection} onChange={(e) => set({ change_detection: e.target.value as ModelLoad["change_detection"] })} aria-label="Change detection">
+            <NativeSelect value={load.change_detection} disabled={fixed} onChange={(e) => set({ change_detection: e.target.value as ModelLoad["change_detection"] })} aria-label="Change detection">
               <option value="record_hash">Record hash</option>
               <option value="none">None (every row updated)</option>
             </NativeSelect>
