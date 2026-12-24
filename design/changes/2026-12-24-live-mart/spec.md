@@ -1,7 +1,7 @@
 # Spec: a few important numbers in a mart are only minutes old, and they agree with the full mart at the end of the day
 
 - Intent: `./intent.md`
-- Status: draft
+- Status: approved 2026-12-24
 - Decisions: one new decision for each part, with the next free number when it merges. Relies on D61, D64, D94, D97, D113,
   D158, D183, D196, D204, D205, D209
 

@@ -1,6 +1,6 @@
 # Plan: a few important numbers in a mart are only minutes old, and they agree with the full mart at the end of the day
 
-- Spec: `./spec.md`
+- Spec: `./spec.md` (approved 2026-12-24)
 - Branch: one `feature/prism-live-...` branch for each part, off `feature/prism-demo`
 - Each part is one pull request
 
