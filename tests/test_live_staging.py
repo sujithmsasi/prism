@@ -692,7 +692,9 @@ def test_spark_full_loads_new_names_and_a_second_try(spark_ok, settings, tmp_pat
     monkeypatch.setattr(SparkIcebergEngine, "merge_base", full)
     assert [r["status"] for r in load(feed)] == ["failed"] and feed.live() == feed.source()
     monkeypatch.undo()
-    assert [r["message"] for r in load(feed)] == ["loaded and reconciled"] * 2
+    # The first load that failed had saved the datalake, so base takes these rows now and says so (D215)
+    assert [r["message"] for r in load(feed)] == [
+        "loaded and reconciled. The 1:1 base table also got 3 rows that the datalake had already", "loaded and reconciled"]
     assert feed.live() == feed.source()
     with catalog.engine_session(settings, "spark") as engine:
         assert sorted((r["transfer_id"], r["transfer_status"]) for r in engine.read_table(feed.spec, "base")) == [
