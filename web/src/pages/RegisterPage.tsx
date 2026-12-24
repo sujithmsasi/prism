@@ -4,6 +4,7 @@ import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { BookOpenCheck, CircleAlert, Download, Gauge, Search, Table2, UserRoundX } from "lucide-react";
 import { api, type RegisterTable } from "@/api";
+import { DayWordBadge } from "@/components/DayCheck";
 import { Callout, EmptyState, ErrorState, Mono, PageHeader, PageSkeleton, StatCard } from "@/components/page";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -93,11 +94,19 @@ function TableRows({ domain, t }: { domain: string; t: RegisterTable }) {
         <TableCell className={CELL}><Badge tone={t.speed && t.speed !== "end_of_day" ? "info" : "muted"}>{speedLabel(t.speed)}</Badge></TableCell>
         <TableCell className={CELL}><Interval value={t.every} from={t.every_from} /></TableCell>
         <TableCell className={CELL}><Interval value={t.allowed_delay} from={t.allowed_delay_from} /></TableCell>
+        <TableCell className={CELL}>
+          {t.day_check ? (
+            <a href={href.dayCheck(domain)} className="hover:no-underline">
+              <DayWordBadge word={t.day_check.word} />
+              <div className="mt-1 whitespace-nowrap text-xs text-muted-foreground">{t.day_check.date}</div>
+            </a>
+          ) : <span className="whitespace-nowrap text-xs text-muted-foreground">No check yet</span>}
+        </TableCell>
         <TableCell className={cn(CELL, "min-w-40")}><Users domain={domain} table={t} /></TableCell>
       </TableRow>
       {t.flags.length > 0 && (
         <TableRow className="border-0 hover:bg-transparent">
-          <TableCell colSpan={7} className="px-2.5 pb-4 pt-0 2xl:px-4">
+          <TableCell colSpan={8} className="px-2.5 pb-4 pt-0 2xl:px-4">
             <ul aria-label={`To check: ${t.name}`} className="space-y-1.5 text-xs">
               {t.flags.map((f) => (
                 <li key={f.code} className={cn("flex items-start gap-1.5", f.kind === "speed" ? "text-warning" : "text-muted-foreground")}>
@@ -182,7 +191,7 @@ export function RegisterPage({ domain }: { domain: string }) {
           <Table>
             <TableHeader>
               <TableRow className="hover:bg-transparent">
-                {["Table", "Layer", "Owner", "Latency", "Refresh every", "Allowed delay", "Used by"].map((h) => <TableHead key={h} className="h-10 px-2.5 2xl:px-4">{h}</TableHead>)}
+                {["Table", "Layer", "Owner", "Latency", "Refresh every", "Allowed delay", "End of day check", "Used by"].map((h) => <TableHead key={h} className="h-10 px-2.5 2xl:px-4">{h}</TableHead>)}
               </TableRow>
             </TableHeader>
             {shown.map((t) => <TableRows key={`${t.kind}-${t.name}`} domain={domain} t={t} />)}

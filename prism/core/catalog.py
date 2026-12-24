@@ -1239,10 +1239,12 @@ def classify_change(old: ObjectSpec, new: ObjectSpec) -> dict[str, Any]:
         compatible.append("1:1 base table turned " + ("on" if new.base.enabled else "off"))
     if old.tests != new.tests:
         compatible.append("tests changed")
+    if old.day_check != new.day_check:
+        compatible.append("end of day check changed")
     if new.is_json and any(getattr(old.source, f, None) != getattr(new.source, f)
                              for f in ("records_path", "keep", "values")):
         breaking.append("which records or values are read from the file changed")
-    rest = {"columns", "key", "datalake", "base", "tests", "child_tables"}
+    rest = {"columns", "key", "datalake", "base", "tests", "child_tables", "day_check"}
     if old.model_dump(exclude=rest) != new.model_dump(exclude=rest) or old.base.dedupe != new.base.dedupe \
             or old.base.description != new.base.description:
         compatible.append("basics, source or base settings changed")
@@ -1398,6 +1400,9 @@ def rename_object(settings: Settings, domain: str, old: str, new: str) -> dict[s
             for a, b in zip(spec.child_specs(), renamed.child_specs()):
                 ledger.rename_table(a.table_name, b.table_name)
             ledger.rename_object(old, new, spec.table_name, renamed.table_name)
+            from prism.core.run_control import RunControl
+
+            RunControl(settings.warehouse).rename_day_checks(domain, old, new, renamed.table_name)
             if spec.has_lists:
                 from prism.core import json_source
 
@@ -1483,6 +1488,7 @@ def delete_object(settings: Settings, domain: str, obj: str) -> dict[str, Any]:
             Ledger(settings.warehouse).forget_object(obj, spec.table_name)
             for s in (spec, *spec.child_specs()):
                 RunControl(settings.warehouse).forget_object(object_key(s))
+            RunControl(settings.warehouse).forget_day_checks(domain, obj)
             if spec.has_lists:
                 from prism.core import json_source
 

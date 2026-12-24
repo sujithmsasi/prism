@@ -14,7 +14,7 @@ import logging
 from datetime import datetime, timezone
 from typing import Any
 
-from prism.core import catalog, freshness, modelling
+from prism.core import catalog, day_check, freshness, modelling
 from prism.core.config import Settings
 from prism.core.model_spec import ModelSpec
 from prism.core.spec import ObjectSpec
@@ -39,6 +39,7 @@ def register(settings: Settings, domain: str) -> dict[str, Any]:
     models, drafts = _published_models(settings, domain)
     standards = freshness.standards(settings)
     readers = _readers(models)
+    words = day_check.last_words(settings, domain)
 
     def row(kind: str, name: str, table: str, layer: str, spec: ObjectSpec | ModelSpec, **more: Any) -> dict[str, Any]:
         own = real_owner(spec.owner)
@@ -46,7 +47,7 @@ def register(settings: Settings, domain: str) -> dict[str, Any]:
                 "owner": spec.owner if own else dom.owner if real_owner(dom.owner) else None,
                 "owner_from": "spec" if own else "domain" if real_owner(dom.owner) else None,
                 **freshness.effective(settings, spec.freshness_tier, spec.refresh, standards),
-                "system": None, "used_by": [], "feeds": [], "flags": [], **more}
+                "system": None, "used_by": [], "feeds": [], "flags": [], "day_check": words.get((layer, name)), **more}
 
     rows: list[dict[str, Any]] = []
     for spec in specs:

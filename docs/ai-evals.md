@@ -59,6 +59,7 @@ run, and are left out of the AI use totals, so the page still shows how people u
 | Fix with agent | `fix-*` | the same, plus the broken SQL and the failed line | as above, plus the failed line's check returns no rows, and the agent says what it changed |
 | Ask PRISM | `ask-*` | facts, tools and (for a change) the expected proposal | looked it up, facts in the answer, no wrong claims, the proposal changes only the asked column, plain English |
 | Glossary drafts | `glossary-*` | words of the SQL and the last word of a term, written in the case | every description, calculation and term, the calculation says what the SQL does, no draft refused, plain English |
+| Old checks | `rewrite-*` | the column that takes each place, and the checks that can only be removed, written in the case | the right columns, no made up check, the new checks pass, plain English |
 
 Model answers are compared by running both SQLs on the same synthetic sample rows and comparing the rows. Scores come
 from rules, never from another model, so the same answer always gets the same score.
@@ -69,7 +70,7 @@ One YAML file in `evals/golden/`, named after its `id`. Copy the closest case an
 
 ```yaml
 id: draft-demo-payouts          # same as the file name
-feature: object_draft           # object_draft | model_build | fix_with_agent | assistant | glossary
+feature: object_draft           # object_draft | model_build | fix_with_agent | assistant | glossary | rewrite_checks
 title: Draft the spec for the demo payouts file
 input: {...}                    # what a person gives; see the cases of the same feature
 expect: {...}                   # what a good answer must have

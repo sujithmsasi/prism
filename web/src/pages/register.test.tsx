@@ -35,7 +35,7 @@ function table(over: Partial<RegisterTable>): RegisterTable {
   return {
     kind: "object", name: "payment", table: "fin_payment", layer: "datalake", system: "fin", owner: null, owner_from: null,
     speed: "end_of_day", every: "1 day", every_from: "standard", allowed_delay: "4 hours", allowed_delay_from: "standard",
-    used_by: [], feeds: [], flags: [], ...over,
+    used_by: [], feeds: [], flags: [], day_check: null, ...over,
   };
 }
 
@@ -87,6 +87,13 @@ describe("table register", () => {
     const flag = (await screen.findByText(UNUSED)).closest("td") as HTMLTableCellElement;
     expect(flag.colSpan).toBe(screen.getAllByRole("columnheader").length);
     expect(within(flag.closest("tbody") as HTMLElement).getByRole("link", { name: "transit" })).toBeTruthy();
+  });
+
+  it("shows the last end of day check of each table (D204)", async () => {
+    const checked = table({ name: "rates", day_check: { word: "same", date: "2026-12-23" } });
+    wrap(<RegisterPage domain="fin" />, { "/api/domains/fin/register": { ...REGISTER, tables: [checked, ...TABLES] } });
+    expect((await screen.findByText("2026-12-23")).closest("a")?.getAttribute("href")).toContain("fin");
+    expect(screen.getAllByText("No check yet")).toHaveLength(TABLES.length);
   });
 
   it("marks only a time the table sets itself, and says where a child table comes from (D206)", async () => {

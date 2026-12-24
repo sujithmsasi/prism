@@ -25,6 +25,7 @@ export const FEATURE_LABEL: Record<string, string> = {
   object_draft: "Object draft",
   assistant: "Ask PRISM",
   glossary: "Glossary draft",
+  rewrite_checks: "Old checks",
   connection_test: "Test connection",
   other: "Other",
 };

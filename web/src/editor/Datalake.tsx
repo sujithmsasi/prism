@@ -10,6 +10,7 @@ export function neededInDatalake(spec: ObjectSpec): Map<string, string> {
   const add = (name: string | null | undefined, why: string) => name && !out.has(name) && out.set(name, why);
   if (spec.datalake?.effective_date === "column") add(spec.datalake.effective_date_column, "Dates each version of a row");
   add(spec.source.sequence_column, "Puts the changes in order");
+  for (const name of [...(spec.day_check?.totals ?? []), spec.day_check?.by]) add(name, "Read by the end of day check");
   return out;
 }
 

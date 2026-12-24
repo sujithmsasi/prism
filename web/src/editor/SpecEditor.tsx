@@ -14,6 +14,7 @@ import { RestSourceFields } from "@/components/RestSourceFields";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { DayCheckField } from "@/components/DayCheck";
 import { ChangeListField } from "@/components/ChangeList";
 import { TableFormatField } from "@/components/TableFormat";
 import { DatalakeCheckbox, FoundToDatalake, neededInDatalake, stagingOnlyNote } from "./Datalake";
@@ -868,6 +869,7 @@ export function SpecEditor({ domain, object, event }: Props) {
                 )}
               </div>
               <ChangeListField spec={draft} onChange={set} />
+              <DayCheckField spec={draft} onChange={set} />
               {draft.datalake?.history !== "append" && (
                 <div className="mt-4">
                   <TableFormatField domain={draft.domain} kind="object" name={draft.object} value={draft.datalake?.table_format ?? 2}

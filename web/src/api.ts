@@ -133,6 +133,7 @@ export interface RegisterTable extends EffectiveRefresh {
   owner_from: "spec" | "domain" | null;
   used_by: RegisterUser[];
   feeds: RegisterUser[];
+  day_check: { word: DayWord; date: string } | null;
   flags: { code: string; kind: "speed" | "details"; message: string }[];
 }
 
@@ -329,6 +330,43 @@ export interface NameCheck {
   name: string;
   problems: NameProblem[];
   better: string | null;
+}
+
+export type DayWord = "same" | "different" | "behind" | "source_moved" | "not_checked";
+
+/** One number of the end of day check (D204), as text so that a long decimal stays exact. */
+export interface DayCheckLine {
+  line: string; // "rows", or the column of a total
+  group: string | null;
+  source: string;
+  target: string;
+  difference: string;
+  word: DayWord;
+}
+
+export interface DayCheckTable {
+  kind: string;
+  layer: string;
+  name: string;
+  table: string;
+  system: string | null;
+  word: DayWord | null; // null: no check for this day yet
+  reason: string;
+  moved: number;
+  keys: { only_source: string[]; only_target: string[]; more_source: number; more_target: number } | null;
+  lines: DayCheckLine[];
+  engine: string | null;
+  checked_at: string | null;
+  history: { date: string; word: DayWord | null }[];
+}
+
+export interface DayCheck {
+  domain: string;
+  business_date: string;
+  suggested_date: string;
+  tables: DayCheckTable[];
+  summary: Record<DayWord | "no_check", number>;
+  checked_at: string | null;
 }
 
 export interface Register {
@@ -677,6 +715,7 @@ export interface ObjectSpec {
   key: string[];
   key_description: string | null;
   child_tables?: ChildTable[];
+  day_check?: { totals: string[]; by?: string | null } | null;
   datalake?: {
     history: string;
     effective_date?: string | null;
@@ -1601,7 +1640,7 @@ export interface ModelSpec {
   params?: ModelParam[];
   load?: ModelLoad | null;
   table?: { partition_by: string[]; options: Record<string, string> } | null;
-  tests: { generated: string[]; business: ModelRule[]; examples?: { name: string }[] };
+  tests: { generated: string[]; business: ModelRule[]; examples?: ModelExample[] };
   columns?: OutputColumn[];
   agent?: { skill?: string | null; prompt?: string | null; requirements: string[]; rationale: string[] } | null;
 }
@@ -1913,9 +1952,13 @@ export interface ModelTestResult {
   failed_rows: number;
   message: string;
   rule?: string;
+  /** What a worked example tests, in words. */
+  description?: string | null;
   samples: Record<string, unknown>[];
   /** Columns the check uses and the table does not have (D201). */
   missing_columns?: string[];
+  /** Columns a worked example gives and its inputs do not have, as alias.column (D202). */
+  missing_inputs?: string[];
   /** A failed worked example: its wrong, missing and extra rows (D173, D203). */
   compare?: ExampleCompare[];
   /** The columns the worked example tests. */
@@ -1932,6 +1975,28 @@ export interface ExampleCompare {
   closest: Record<string, unknown> | null;
   differs: { column: string; expected: unknown; actual: unknown }[];
   same: number;
+}
+
+export type ModelExample = { name: string; description?: string | null; inputs?: Record<string, Record<string, unknown>[]>; expect?: Record<string, unknown>[] };
+
+/** An old check and what the agent makes of it. `after` is null when it can only be removed (D202). */
+export type CheckRewrite = {
+  name: string;
+  /** What takes the place of each missing column. Empty: nothing does. */
+  columns: Record<string, string[]>;
+  how: string;
+  confidence: AiConfidence;
+  /** Ticked when the page first shows it. */
+  pick: boolean;
+  result?: { status: ModelTestResult["status"]; message: string };
+} & ({ kind: "business"; before: ModelRule; after: ModelRule | null } | { kind: "example"; before: ModelExample; after: ModelExample | null });
+
+export interface CheckRewrites {
+  items: CheckRewrite[];
+  /** Checks with no usable answer. */
+  left: { kind: "business" | "example"; name: string; why: string }[];
+  notice: string | null;
+  model: string | null;
 }
 
 export interface ModelFieldError {
@@ -2581,6 +2646,8 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ spec, engine: engine ?? null, log_id: logId ?? null, params: params ?? null }),
     }),
+  rewriteChecks: (domain: string, spec: ModelSpec, params?: Record<string, string>) =>
+    request<CheckRewrites>(`/api/domains/${domain}/models/rewrite-checks`, { method: "POST", body: JSON.stringify({ spec, params: params ?? null }) }),
   workflows: (domain: string) => request<WorkflowListItem[]>(`/api/domains/${domain}/workflows`),
   workflow: (domain: string, name: string) => request<WorkflowDetail>(`/api/domains/${domain}/workflows/${name}`),
   previewWorkflow: (domain: string, spec: WorkflowSpec) =>
@@ -2791,6 +2858,11 @@ export const api = {
     `/api/domains/${domain}/glossary/export${table ? `?${new URLSearchParams({ table })}` : ""}`,
   register: (domain: string) => request<Register>(`/api/domains/${domain}/register`),
   registerExportUrl: (domain: string, format: "csv" | "json") => `/api/domains/${domain}/register/export?format=${format}`,
+  dayCheck: (domain: string, date: string | null) => request<DayCheck>(`/api/domains/${domain}/day-check${date ? `?date=${date}` : ""}`),
+  runDayCheck: (domain: string, date: string, tables?: string[]) =>
+    request<DayCheck>(`/api/domains/${domain}/day-check`, { method: "POST", body: JSON.stringify({ business_date: date || null, tables: tables ?? null }) }),
+  dayCheckExportUrl: (domain: string, format: "csv" | "json", date: string) =>
+    `/api/domains/${domain}/day-check/export?${new URLSearchParams({ format, ...(date ? { date } : {}) })}`,
   sidebar: (domain: string) => request<SidebarData>(`/api/domains/${domain}/sidebar`),
   sourceSystem: (domain: string, system: string) => request<SourceSystemPage>(`/api/domains/${domain}/systems/${system}`),
   search: (q: string) => request<SearchHit[]>(`/api/search?q=${encodeURIComponent(q)}`),

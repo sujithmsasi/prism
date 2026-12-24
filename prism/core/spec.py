@@ -811,6 +811,14 @@ def checked_refresh(refresh: Refresh | None, data: dict[str, Any]) -> Refresh | 
     return refresh
 
 
+class DayCheck(_Model):
+    """What the end of day check compares besides the row count (D204)."""
+
+    totals: list[str] = Field(default_factory=list, description="Number columns whose total must be the same")
+    by: str | None = Field(default=None, description="A column that gives one total for each of its values, for example "
+                                                     "the currency")
+
+
 class ObjectSpec(_Model):
     spec_version: int = 1
     domain: str
@@ -834,6 +842,12 @@ class ObjectSpec(_Model):
     base: BaseLayer = Field(default_factory=BaseLayer)
     schema_change: Literal["stop_and_flag", "allow_new_columns"] = "stop_and_flag"
     tests: Tests = Field(default_factory=Tests)
+    day_check: DayCheck | None = Field(default=None, description="Totals the end of day check compares (D204)")
+
+    @field_validator("day_check")
+    @classmethod
+    def _day_check(cls, v: DayCheck | None) -> DayCheck | None:
+        return None if v is None or (not v.totals and v.by is None) else v
 
     @field_validator("domain", "object")
     @classmethod
@@ -876,6 +890,7 @@ class ObjectSpec(_Model):
                 raise ValueError(f"datalake.effective_date_column must be a date or timestamp column: {name}")
         self._check_json()
         self._check_staging_only()
+        self._check_day_check(names)
         for field in ("watermark_column", "op_column", "sequence_column", "timestamp_column", "updated_column"):
             ref = getattr(self.source, field, None)
             if ref is not None and ref not in names:
@@ -976,6 +991,25 @@ class ObjectSpec(_Model):
                 raise ValueError(f"column {', '.join(used)} must go to the datalake, because the test {test.name} "
                                  "reads it from the base table")
 
+    def _check_day_check(self, names: list[str]) -> None:
+        if self.day_check is None:
+            return
+        totals, by = self.day_check.totals, self.day_check.by
+        if not totals:
+            raise ValueError("day_check needs at least one total")
+        if len(set(totals)) != len(totals):
+            raise ValueError("day_check.totals lists a column more than once")
+        for name in [*totals, *([by] if by else [])]:
+            if name not in names:
+                raise ValueError(f"day_check names an unknown column: {name}")
+            if self.column(name).staging_only:
+                raise ValueError(f"column {name} must go to the datalake, because the end of day check reads it")
+        if by and parse_type(self.column(by).type)[0] == "timestamp":
+            raise ValueError(f"day_check.by cannot be a time: {by} has a new value on almost every row")
+        for name in totals:
+            if parse_type(self.column(name).type)[0] not in ("decimal", "int", "bigint"):
+                raise ValueError(f"day_check.totals: {name} must be a number column")
+
     def in_datalake(self) -> "ObjectSpec":
         """The spec with only the columns that go to the datalake: what models, samples and queries see (D182)."""
         if not any(c.staging_only for c in self.columns):
@@ -998,7 +1032,7 @@ class ObjectSpec(_Model):
                       description=f"Key of the {self.object} record this row came from")
         return self.model_copy(update={
             "object": f"{self.object}_{t.name}", "description": t.description, "columns": [*parent, link, *t.columns],
-            "key": [*self.key, *t.key], "key_description": None, "child_tables": [],
+            "key": [*self.key, *t.key], "key_description": None, "child_tables": [], "day_check": None,
             "load_mode": "incremental_file", "base": BaseLayer(),
             "tests": Tests(generated=self.tests.generated)}, deep=True)
 
