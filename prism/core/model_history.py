@@ -269,7 +269,7 @@ class Counts:
         rows = f"{self.latest} latest {_rows(self.latest)} and {self.old} old {'version' if self.old == 1 else 'versions'} in the table."
         if self.new_logic and self.corrected:
             return (f"The logic of the model changed, so {self.corrected} latest {_rows(self.corrected)} got the new values and "
-                    f"no new version. A real change of this run is among them. {rows}")
+                    f"no new version. If a row really changed, it is counted here too. {rows}")
         if self.corrected:
             return f"{self.corrected} corrected in place, because only columns that start no version changed. {rows}"
         return rows

@@ -40,7 +40,7 @@ import { AssetLock } from "@/components/AssetLock";
 import { href } from "@/router";
 import { MODEL_STATUS } from "./ModelsPage";
 import { EngineBadge } from "./ObjectPage";
-import { BUILD_NAME, addInput, bringBack, compileMapping, emptySpec, hasBuild, keepsHistory, type CheckChange, leftColumns, outOfDate, ownSettings, parseKey, removeChecks, removeInput, renameInput, sameBuild, setLayer, toSql, undoChecks, undoTitle, warningTitle, withoutLinkInputs, withSuggestion } from "./modelEdit";
+import { BUILD_NAME, addInput, bringBack, compileMapping, emptySpec, hasBuild, keepsHistory, type CheckChange, leftColumns, outOfDate, ownSettings, parseKey, removeChecks, removeInput, renameInput, sameBuild, setLayer, toSql, undoChecks, undoTitle, warningTitle, withoutLinkInputs, withoutOpenLinks, withSuggestion } from "./modelEdit";
 import { BuiltBadge, ChangedRows } from "./ChangedRows";
 import { ModelDayCheck } from "./ModelDayCheck";
 import { OutOfDateChecks, useCheckRewrites } from "./OutOfDateChecks";
@@ -652,8 +652,10 @@ function newSpec(domain: string, layer?: string | null, prompt?: string | null):
   return { ...setLayer(spec, chosen, true), agent: prompt ? { prompt, requirements: [], rationale: [] } : spec.agent };
 }
 
-/** What a preview depends on: all of the model but the end of day check, which reads tables and not the preview (D209). */
-const previewed = (spec: ModelSpec) => JSON.stringify({ ...spec, day_check: null });
+/** What a preview depends on: all of the model but the end of day check, which reads tables and not the preview (D209), and the
+ *  links that are not complete. */
+const forPreview = (spec: ModelSpec) => ({ ...withoutOpenLinks(spec), day_check: null });
+const previewed = (spec: ModelSpec) => JSON.stringify(forPreview(spec));
 
 export function ModelDesigner({ domain, model, startLayer = null, startPrompt = null }: {
   domain: string;
@@ -685,6 +687,11 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
   const busy = rewrites.ask.isPending; // the agent rewrites checks: nothing may change the model until it is done
   const [message, setMessage] = useState<{ tone: "good" | "bad"; text: string } | null>(null);
   const [testValues, setTestValues] = useState<Record<string, string>>({});
+
+  const said = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (message?.tone === "bad") said.current?.scrollIntoView?.({ block: "center" }); // the buttons are also far below it
+  }, [message]);
 
   const show = (s: ModelSpec) => {
     latest.current = withoutLinkInputs(s);
@@ -746,7 +753,7 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
   };
 
   const runPreview = useMutation({
-    mutationFn: (s: ModelSpec) => api.previewModel(domain, { ...s, day_check: null }, chosenEngine, startLog("preview"), testValues),
+    mutationFn: (s: ModelSpec) => api.previewModel(domain, forPreview(s), chosenEngine, startLog("preview"), testValues),
     onSuccess: (r, s) => {
       setPreview(r);
       setPreviewOf(previewed(s));
@@ -912,8 +919,10 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
         </Callout>
       )}
       {message && (
-        <Callout tone={message.tone} icon={message.tone === "good" ? <CheckCircle2 /> : <XCircle />} title={message.text}
-          action={<Button size="icon" variant="ghost" onClick={() => setMessage(null)} aria-label="Dismiss"><X /></Button>} />
+        <div ref={said} className="scroll-mt-20">
+          <Callout tone={message.tone} icon={message.tone === "good" ? <CheckCircle2 /> : <XCircle />} title={message.text}
+            action={<Button size="icon" variant="ghost" onClick={() => setMessage(null)} aria-label="Dismiss"><X /></Button>} />
+        </div>
       )}
 
       {current.id === "target" && (
@@ -1272,7 +1281,7 @@ function EngineSelect({
       disabled={disabled}
       aria-label="Engine"
       title={current?.available ? current.detail || current.label : current?.reason}
-      className="w-36"
+      className="w-40"
     >
       {engines.map((e) => (
         <option key={e.value} value={e.value} disabled={!e.available} title={e.available ? e.label : e.reason}>

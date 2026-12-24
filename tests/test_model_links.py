@@ -266,6 +266,7 @@ def test_a_link_finds_its_row_from_another_type(world, kind, values):
         assert links[3] == (number(9),)
     said = world.check(done, f"{SK}_match")
     assert said["status"] == "warned" and said["message"].startswith("2 rows have no match") and "1 row has no value" in said["message"]
+    assert done["message"].endswith(f"1 check gives a warning: {SK}_match.")
 
 
 def test_a_link_from_a_text_to_a_date(world):
@@ -275,6 +276,17 @@ def test_a_link_from_a_text_to_a_date(world):
     world.payments((1, "2026-01-05", DAY), (2, "2026-01-05 10:00:00", DAY), (3, "5 Jan", DAY), card_type=pa.string())
     world.run(paid({"on": {"changed_on": "card"}}))
     assert world.links() == {1: (number("2026-01-05"),), 2: (None,), 3: (None,)}
+
+
+@pytest.mark.parametrize("sql_type, found", [("DATE", (number("2026-01-05"),)), ("TIMESTAMP", (None,))])
+def test_a_link_from_a_date_or_a_time_to_a_date(world, sql_type, found):
+    """A14. A time in the middle of a day is no date."""
+    world.put((1, "IN", 5, date(2026, 1, 5)))
+    world.run(keyed(key=["changed_on"], history="scd1"))
+    world.payments((1, 1, datetime(2026, 1, 5, 10, tzinfo=UTC)))
+    sql = f"SELECT p.payment_id, p.card, p.paid_at, CAST(p.paid_at AS {sql_type}) AS paid_on FROM p"
+    world.run(paid({"on": {"changed_on": "paid_on"}}, sql=sql))
+    assert world.links() == {1: found}
 
 
 def test_a_link_does_not_need_the_other_table(world):

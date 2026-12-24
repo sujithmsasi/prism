@@ -333,6 +333,12 @@ export function setLayer(spec: ModelSpec, layer: ModelSpec["layer"], isNew = fal
 
 // Surrogate keys and links (D216) -------------------------------------------------------------------
 
+/** A model without the links that have no column yet. They build nothing, and a preview must still give the columns to choose from. */
+export function withoutOpenLinks(spec: ModelSpec): ModelSpec {
+  const open = (k: ModelLink) => !k.column || Object.values(k.on).some((c) => !c);
+  return spec.links?.some(open) ? { ...spec, links: spec.links.filter((k) => !open(k)) } : spec;
+}
+
 /** A model without the inputs that PRISM adds by itself for a link to a version. The form does not show them, and a save adds
  *  them again. An input that the SQL reads stays. */
 export function withoutLinkInputs(spec: ModelSpec): ModelSpec {

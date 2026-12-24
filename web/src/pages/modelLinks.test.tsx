@@ -6,7 +6,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useState } from "react";
 import type { LinkOptions, ModelSpec } from "@/api";
 import { KeysAndLinks } from "@/components/KeysAndLinks";
-import { emptySpec, ownSettings, withoutLinkInputs } from "./modelEdit";
+import { emptySpec, ownSettings, withoutLinkInputs, withoutOpenLinks } from "./modelEdit";
 
 afterEach(() => {
   cleanup();
@@ -88,6 +88,15 @@ describe("a link", () => {
     page(base({ links: [{ model: "merchant", column: "merchant_sk", on: { merchant_id: "card" } }] }));
     expect(await screen.findByText("merchant has no surrogate key")).toBeTruthy();
     expect(screen.queryByLabelText("Which version")).toBeNull(); // it keeps no history
+  });
+});
+
+describe("a link without a column", () => {
+  it("is not in the preview, which gives the columns to choose from", () => {
+    const [done, open] = ["card", ""].map((c) => ({ model: "payment_card", column: `${c}_sk`, on: { card_id: c } }));
+    expect(withoutOpenLinks(base({ links: [done, open] })).links).toEqual([done]);
+    const spec = base({ links: [done] });
+    expect(withoutOpenLinks(spec)).toBe(spec);
   });
 });
 

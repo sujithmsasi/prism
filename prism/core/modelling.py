@@ -2560,6 +2560,8 @@ def _run_model(settings: Settings, domain: str, model: str, name: str,
                     record["audit"] = {"status": "passed", "checks": len(built["tests"]), "failed": []}
                     record["message"] = (f"Audited {len(built['tests'])} checks on the staged result, then "
                                          f"published. " + record["message"])
+                if warned := [t["name"] for t in built["tests"] if t["status"] == "warned"]:
+                    record["message"] += f" {len(warned)} {'check gives' if len(warned) == 1 else 'checks give'} a warning: {', '.join(warned)}."
     except model_steps.StepError as exc:
         record.update(status="failed", message=str(exc), tests=[], inputs=[], rows_out=0)
     except (ModelError, model_history.HistoryError, catalog.NotFound, catalog.EngineUnavailable) as exc:
