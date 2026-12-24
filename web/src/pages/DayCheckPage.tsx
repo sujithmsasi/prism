@@ -1,4 +1,4 @@
-// End of day check (D202): for each table, the numbers of the source and of the datalake, and whether they agree.
+// End of day check (D203): for each table, the numbers of the source and of the datalake, and whether they agree.
 // Core compares and keeps the results; this page runs the check, filters and shows them.
 import { Fragment, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";

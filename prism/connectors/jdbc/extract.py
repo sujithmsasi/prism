@@ -51,7 +51,7 @@ class Connection:
                 by: str | None = None, upto: tuple[str, Any] | None = None, limit: int = 1) -> list[tuple]:
         """One row for each value of `by` (or one row): the value, the row count and the total of each column. `whole`
         are integer columns, added as decimals because some databases overflow. `upto` (column, value) leaves out
-        the rows after that value. At most `limit` rows are read (D202)."""
+        the rows after that value. At most `limit` rows are read (D203)."""
         q = self.driver.quote
         sums = [f"SUM(CAST({q(c)} AS DECIMAL(38, 0)))" if c in (whole or []) else f"SUM({q(c)})" for c in totals]
         sql = f"SELECT {', '.join([q(by) if by else 'NULL', 'COUNT(*)', *sums])} FROM {self.qualified(schema, table)}"

@@ -812,7 +812,7 @@ def checked_refresh(refresh: Refresh | None, data: dict[str, Any]) -> Refresh | 
 
 
 class DayCheck(_Model):
-    """What the end of day check compares besides the row count (D202)."""
+    """What the end of day check compares besides the row count (D203)."""
 
     totals: list[str] = Field(default_factory=list, description="Number columns whose total must be the same")
     by: str | None = Field(default=None, description="A column that gives one total for each of its values, for example "
@@ -842,7 +842,7 @@ class ObjectSpec(_Model):
     base: BaseLayer = Field(default_factory=BaseLayer)
     schema_change: Literal["stop_and_flag", "allow_new_columns"] = "stop_and_flag"
     tests: Tests = Field(default_factory=Tests)
-    day_check: DayCheck | None = Field(default=None, description="Totals the end of day check compares (D202)")
+    day_check: DayCheck | None = Field(default=None, description="Totals the end of day check compares (D203)")
 
     @field_validator("day_check")
     @classmethod

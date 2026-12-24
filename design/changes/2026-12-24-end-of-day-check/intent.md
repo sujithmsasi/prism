@@ -2,7 +2,7 @@
 
 - Date: 2026-12-24
 - Owner: data steward of a domain
-- Status: draft
+- Status: approved 2026-12-24
 - Ticket: none
 
 ## Problem

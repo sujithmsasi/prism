@@ -1,4 +1,4 @@
-"""The end of day check (D202): the numbers of the source against the numbers of the datalake, table by table.
+"""The end of day check (D203): the numbers of the source against the numbers of the datalake, table by table.
 
 Each table gets a row count, and a total for every column its spec names under `day_check`. The answer is one of five
 words, and a table that cannot be checked says why. The check only reads: it never changes a table or stops a load.

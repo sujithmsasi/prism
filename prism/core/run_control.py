@@ -8,7 +8,7 @@ library only). In AWS the same tables go to the metadata database; the columns a
 - load_state: one row per object, hop and engine (last Iceberg snapshot id processed, last business date).
 - table_audit: rows in, inserted, updated, deleted, unchanged, totals and snapshot id per layer and run.
 - control_result: one row per check or control per run, with its severity and status.
-- day_check: the last end of day check of each table and business date (D202), its lines as JSON.
+- day_check: the last end of day check of each table and business date (D203), its lines as JSON.
 - staging_rejected: staging snapshots of batches that stopped at staging, so the datalake never reads them.
 """
 
@@ -246,7 +246,7 @@ class RunControl:
             q = "SELECT * FROM run_control" + (" WHERE object_id = ?" if object_id else "") + " ORDER BY started_at"
             return [dict(r) for r in db.execute(q, (object_id,) if object_id else ())]
 
-    # End of day check (D202) ---------------------------------------------------------------------
+    # End of day check (D203) ---------------------------------------------------------------------
     def save_day_check(self, domain: str, result: dict[str, Any]) -> None:
         """Keep one table's result. A second check of the same business date replaces the first."""
         detail = {k: result.get(k) for k in ("reason", "moved", "keys", "lines")}

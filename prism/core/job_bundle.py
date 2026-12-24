@@ -1154,7 +1154,7 @@ def render(settings: Settings, spec: ObjectSpec, repo: DomainRepo, *, adapter: s
 
 
 def speed_notes(spec: Any, new_fields: tuple[str, ...] = ("refresh", "day_check")) -> list[str]:
-    """The spec fields added by D183 and D202 that this spec uses. A LUMEN release that does not know them refuses the spec."""
+    """The spec fields added by D183 and D203 that this spec uses. A LUMEN release that does not know them refuses the spec."""
     used = [f"`{name}`" for name in new_fields if getattr(spec, name) is not None]
     if not used:
         return []

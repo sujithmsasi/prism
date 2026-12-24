@@ -334,7 +334,7 @@ export interface NameCheck {
 
 export type DayWord = "same" | "different" | "behind" | "source_moved" | "not_checked";
 
-/** One number of the end of day check (D202), as text so that a long decimal stays exact. */
+/** One number of the end of day check (D203), as text so that a long decimal stays exact. */
 export interface DayCheckLine {
   line: string; // "rows", or the column of a total
   group: string | null;

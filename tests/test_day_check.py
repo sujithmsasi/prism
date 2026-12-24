@@ -1,4 +1,4 @@
-"""The end of day check (D202), part 1: the numbers of the source against the numbers of the datalake."""
+"""The end of day check (D203), part 1: the numbers of the source against the numbers of the datalake."""
 
 from __future__ import annotations
 
