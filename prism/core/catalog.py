@@ -405,11 +405,23 @@ def load_with_blanks(settings: Settings, domain: str, obj: str, batch_id: str) -
     path = [f for f in landed_files(settings, spec) if f.name == event["file"]][-1]
     with run_log.capture(None), _run_lock:
         run_log.log(f"Load with blanks: {spec.domain}.{spec.object} {path.name}")
-        with engine_session(settings, event.get("engine") or None) as eng:
+        engine = event.get("engine") or None
+        with engine_session(settings, engine) as eng:
             # force: the flag means the file never loaded with the live spec, even when the same content loaded
             # before with an older one (a reprocess raised the flag); skipping it as already loaded would leave
             # the flag open with no way to act on it (D108).
-            return run_file(settings, spec, path, eng, accept_missing=True, force=True).to_dict()
+            results = [run_file(settings, spec, path, eng, accept_missing=True, force=True).to_dict()]
+    return _with_live_marts(settings, spec, results, engine)[0]
+
+
+def _with_live_marts(settings: Settings, spec: ObjectSpec, results: list[dict[str, Any]], engine: str | None
+                     ) -> list[dict[str, Any]]:
+    """After a load, with the engine closed and the lock free: run the live marts behind it (D211). The last result names
+    them."""
+    from prism.core import live_model
+
+    ran = live_model.after_loads(settings, spec.domain, {spec.object: results}, engine)
+    return [*results[:-1], {**results[-1], "live_marts": ran}] if ran else results
 
 
 def dismiss_schema_event(settings: Settings, domain: str, obj: str, batch_id: str) -> dict[str, Any]:
@@ -1035,7 +1047,8 @@ def run_object(settings: Settings, spec: ObjectSpec, *, sample: str | None = Non
         with engine_session(settings, engine) as eng:
             monitor = getattr(eng, "monitor", None)
             with (monitor() if monitor else nullcontext()):
-                return _run_with(settings, spec, eng, sample=sample, force=force, business_date=business_date)
+                results = _run_with(settings, spec, eng, sample=sample, force=force, business_date=business_date)
+    return _with_live_marts(settings, spec, results, engine)
 
 
 def _run_with(settings: Settings, spec: ObjectSpec, eng, *, sample: str | None, force: bool,

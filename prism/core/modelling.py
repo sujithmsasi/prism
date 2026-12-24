@@ -29,7 +29,7 @@ from pydantic import ValidationError
 
 from prism.core import activity, asset_locks, catalog, lifecycle, local_overrides
 from prism.core.config import Settings
-from prism.core import change_list, changed_rows, grounding, model_steps, sql_reach, sql_view, table_format
+from prism.core import change_list, changed_rows, grounding, live_model, model_steps, sql_reach, sql_view, table_format
 from prism.core.ledger import Ledger
 from prism.core.model_spec import (
     FULL_EVERY,
@@ -41,6 +41,7 @@ from prism.core.model_spec import (
     compile_mapping,
     format_sql,
     model_sql,
+    reads_live,
 )
 from prism.core.row_hash import MODEL_COLUMNS, key_hash, record_hash, repeated_keys
 from prism.core.run_log import log
@@ -245,6 +246,7 @@ def model_detail(settings: Settings, domain: str, model: str) -> dict[str, Any]:
             "sql": _display_sql(planned_sql(settings, spec)), "runs": _runs(settings, domain, model),
             "target_columns": columns, "build_error": build_error,
             "has_published": p["published"].exists() or p["baseline"].exists(), "earlier": _earlier(p),
+            **({"live": live_model.about(settings, spec, _runs(settings, domain, model))} if reads_live(spec) else {}),
             **({"changed_check": changed_check_state(settings, spec)} if spec.load and spec.load.rebuild == "changed" else {})}
 
 
@@ -368,6 +370,7 @@ def save_model(settings: Settings, domain: str, data: dict[str, Any]) -> dict[st
         if inp.kind == "model" and inp.ref not in model_names(settings, domain):
             raise ModelError(f"input {inp.ref!r} is not a model in {domain}")
     _check_change_list_names(settings, domain, spec)
+    live_model.expanded(settings, spec)  # a model that cannot be read live is refused here, with the reason
     _guard(settings, domain, spec.model, "save", spec.layer)  # after the checks: a refused save locks nothing
     try:
         spec = spec.model_copy(update={"columns": target_columns(settings, spec)})
@@ -485,12 +488,14 @@ def model_users(settings: Settings, domain: str, model: str) -> list[str]:
     for name in model_names(settings, domain):
         if name == model:
             continue
-        try:
-            spec, _ = load_model(settings, domain, name)
-        except Exception:  # noqa: BLE001 - an unreadable model uses nothing we can tell
-            continue
-        if any(i.kind == "model" and i.ref == model for i in spec.inputs):
-            out.append(f"model {name}")
+        for draft in (True, False):  # a run after a load reads the published one (D211)
+            try:
+                spec, _ = load_model(settings, domain, name, prefer_draft=draft)
+            except Exception:  # noqa: BLE001 - an unreadable model uses nothing we can tell
+                continue
+            if any(i.kind == "model" and i.ref == model for i in spec.inputs):
+                out.append(f"model {name}")
+                break
     for name in workflows.workflow_names(settings, domain):
         try:
             wf, _ = workflows.load_workflow(settings, domain, name)
@@ -758,7 +763,9 @@ def _input_schema(settings: Settings, domain: str, inp: ModelInput, spec: ModelS
         return pa.schema([pa.field(c.name, arrow_type(c.type)) for c in spec.columns]
                          + [pa.field(settings.col("batch_id"), pa.string()),
                             pa.field(settings.col("load_timestamp"), ts)])
-    mspec = spec or load_model(settings, domain, inp.ref)[0]
+    live = inp.read == "live"  # it has no save, so it has no columns that a run writes
+    mspec = spec or (live_model.followed(settings, domain, inp.ref) if live else load_model(settings, domain, inp.ref)[0])
+    written = (lambda s, _: s) if live else _with_written_columns
     if mspec.columns:
         fields = []
         for c in mspec.columns:
@@ -766,9 +773,9 @@ def _input_schema(settings: Settings, domain: str, inp: ModelInput, spec: ModelS
                 fields.append(pa.field(c.name, arrow_type(c.type)))
             except Exception:  # noqa: BLE001 - an unusual type plans as text
                 fields.append(pa.field(c.name, pa.string()))
-        return _with_written_columns(pa.schema(fields), mspec)
+        return written(pa.schema(fields), mspec)
     with catalog.engine_session(settings) as engine:
-        return _with_written_columns(_build(settings, engine, mspec)["output"].schema, mspec)
+        return written(_build(settings, engine, mspec)["output"].schema, mspec)
 
 
 def _with_written_columns(schema: pa.Schema, spec: ModelSpec) -> pa.Schema:
@@ -826,7 +833,7 @@ def sql_parts(settings: Settings, domain: str, data: dict[str, Any], edit: dict[
             return {**out, "sql": build.get("sql") or ""}
         # Only what the SQL needs: a key or a test that is not filled in yet must not hide the picture.
         spec = ModelSpec.model_validate({
-            "domain": domain, "model": "sql_parts", "key": ["any"], "build": build, "params": data.get("params") or [],
+            "domain": domain, "model": "sql_parts", "layer": "mart", "key": ["any"], "build": build, "params": data.get("params") or [],
             "inputs": [{k: i[k] for k in ("ref", "alias", "kind", "read") if i.get(k)} for i in raw]})
     except ValidationError as exc:
         problem = validation_errors(exc)[0]["message"]
@@ -851,13 +858,15 @@ def sql_parts(settings: Settings, domain: str, data: dict[str, Any], edit: dict[
     return out
 
 
-def _planned(settings: Settings, spec: ModelSpec) -> tuple[str, str | None]:
-    """The model's SQL and what is wrong with it, tried over empty inputs with the right columns."""
+def _planned(settings: Settings, spec: ModelSpec, live: bool = False) -> tuple[str, str | None]:
+    """The model's SQL and what is wrong with it, tried over empty inputs with the right columns. `live`: its inputs that are
+    models are worked out in the same run, so they have no columns that a run writes (D211)."""
     sql = "" if spec.build.mode == "steps" else model_sql(spec)
     con = _connect()
     try:
         for inp in spec.inputs:
-            con.register(inp.alias, _input_schema(settings, spec.domain, inp).empty_table())
+            read = inp.model_copy(update={"read": "live"}) if live and inp.kind == "model" else inp
+            con.register(inp.alias, _input_schema(settings, spec.domain, read).empty_table())
         _lock(con)
         params = model_steps.resolve_params(spec)
         if spec.build.mode == "steps":
@@ -881,7 +890,8 @@ def spark_compiled(settings: Settings, spec: ModelSpec) -> dict[str, Any]:
     input's filter and each active business rule as Spark SQL conditions, and the step names in order. Parameters
     stay `:name`, for Spark's named arguments. Steps marked `compute: athena` are left out of the query: the
     Spark phase reads them by name, as the scratch tables the Athena phase writes (D103). Raises ModelError when
-    any part does not compile."""
+    any part does not compile. A live input (D211) is already SQL here, so the job reads only objects and saved tables."""
+    spec = live_model.expanded(settings, spec)
     try:
         params = model_steps.resolve_params(spec)
     except model_steps.StepError as exc:
@@ -1492,6 +1502,7 @@ def _build(settings: Settings, engine, spec: ModelSpec, depth: int = 0, params: 
     A multi-step model compiles its steps over the inputs first (D115); step_limit adds a preview per step.
     `rebuild` (local engine) keeps only the rows this run builds (D192)."""
     duckdb = _duckdb()
+    written, (spec, live, repeats) = spec, live_model.expand(settings, spec)
     steps_mode = spec.build.mode == "steps"
     params, sql = _start_build(spec, params)
     con = _connect()
@@ -1536,7 +1547,7 @@ def _build(settings: Settings, engine, spec: ModelSpec, depth: int = 0, params: 
                 output = rebuild.pick(output, ops)
         _check_columns(spec, output.schema.names)
         warnings = _blank_columns(info, "spark" if is_spark(engine) else "local")
-        warnings += _join_warnings(con, spec) if spec.build.mode == "mapping" else []
+        warnings += _join_warnings(con, written, live, params) if written.build.mode == "mapping" else []
         steps = []
         if plan is not None:
             steps = _step_stats(con, spec, plan, params, step_limit if step_limit is not None else 0)
@@ -1549,10 +1560,11 @@ def _build(settings: Settings, engine, spec: ModelSpec, depth: int = 0, params: 
         else:
             con.register("__out", output)
             tests = _tests(con, spec, output.num_rows, info, rebuild)
+        tests += live_model.key_tests(repeats, _typed(spec, params), lambda text: con.execute(text).fetchall()[0][0])
     finally:
         con.close()
     if depth == 0:
-        tests += [run_example(settings, spec, ex) for ex in spec.tests.examples]
+        tests += [run_example(settings, written, ex) for ex in spec.tests.examples]
     _log_tests(tests)
     return {"sql": sql, "engine_sql": engine_sql, "output": output, "inputs": info, "warnings": warnings,
             "input_tables": inputs, "tests": tests, "steps": steps, "rows": output.num_rows,
@@ -1579,6 +1591,16 @@ class _SparkQueries:
         return [tuple(r.values()) for r in self.table.to_pylist()]
 
 
+def _typed(spec: ModelSpec, params: dict[str, Any]) -> dict[str, tuple[str, Any]]:
+    types = model_steps.param_types(spec)
+    return {name: (types[name], value) for name, value in params.items() if name in types}
+
+
+def _count_in_spark(engine, text: str, views: dict[str, Any]) -> int:
+    with _spark_errors(), engine.sql_frame(spark_sql(text), views) as df:
+        return df.first()[0]
+
+
 @contextmanager
 def _build_in_spark(settings: Settings, engine, spec: ModelSpec, params: dict[str, Any],
                     rebuild: changed_rows.Rebuild | None = None) -> Iterator[dict[str, Any]]:
@@ -1586,6 +1608,7 @@ def _build_in_spark(settings: Settings, engine, spec: ModelSpec, params: dict[st
     inputs, steps and tests. No input and no result is brought into Python, so a large table does not have to fit
     there. Join warnings and step samples are for Verify, and are not worked out here. `rebuild` keeps only the rows
     this run builds (D192)."""
+    written, (spec, _, repeats) = spec, live_model.expand(settings, spec)
     params, sql = _start_build(spec, params)
     views, info = _spark_inputs(settings, engine, spec, 0, params, rebuild)
     steps: list[dict[str, Any]] = []
@@ -1608,26 +1631,32 @@ def _build_in_spark(settings: Settings, engine, spec: ModelSpec, params: dict[st
             frame.drop("key_hash", "record_hash").createOrReplaceTempView("__out")
             try:
                 tests = _tests(_SparkQueries(engine), spec, rows, info, rebuild)
+                tests += live_model.key_tests(repeats, _typed(spec, params), lambda text: _count_in_spark(engine, text, views))
             finally:
                 engine.spark.catalog.dropTempView("__out")
-            tests += [run_example(settings, spec, ex) for ex in spec.tests.examples]
+            tests += [run_example(settings, written, ex) for ex in spec.tests.examples]
             _log_tests(tests)
             yield {"frame": frame, "rows": rows, "inputs": info, "tests": tests, "steps": steps, "ops": ops}
 
 
-def _join_warnings(con, spec: ModelSpec) -> list[dict[str, Any]]:
+def _join_warnings(con, spec: ModelSpec, live: str = "", params: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    """Rows without a match, and rows that a join multiplies. `live`: the WITH part that gives the live inputs (D211)."""
     m = spec.build.mapping
     assert m is not None
     out = []
     frm = f"FROM {m.primary}"
-    before = con.execute(f"SELECT count(*) {frm}").fetchall()[0][0]
+
+    def count(sql: str) -> int:
+        duck, bound = model_steps.bind(f"{live}\n{sql}", params or {})
+        return con.execute(duck, bound or None).fetchall()[0][0]
+
+    before = count(f"SELECT count(*) {frm}")
     for j in m.joins:
         cond = " AND ".join(f"{k.left} = {j.input}.{k.right}" for k in j.on)
-        unmatched = con.execute(
-            f"SELECT count(*) {frm} LEFT JOIN (SELECT *, 1 AS __m FROM {j.input}) AS {j.input} ON {cond} "
-            f"WHERE {j.input}.__m IS NULL").fetchall()[0][0]
+        unmatched = count(f"SELECT count(*) {frm} LEFT JOIN (SELECT *, 1 AS __m FROM {j.input}) AS {j.input} ON {cond} "
+                          f"WHERE {j.input}.__m IS NULL")
         frm += f" {'LEFT JOIN' if j.how == 'left' else 'JOIN'} {j.input} ON {cond}"
-        after = con.execute(f"SELECT count(*) {frm}").fetchall()[0][0]
+        after = count(f"SELECT count(*) {frm}")
         if unmatched:
             what = "kept with empty columns" if j.how == "left" else "dropped"
             out.append({"kind": "unmatched", "input": j.input,
@@ -2078,6 +2107,9 @@ def changed_rows_options(settings: Settings, domain: str, data: dict[str, Any]) 
     except ValidationError as exc:
         raise ModelError("; ".join(e["message"] for e in validation_errors(exc))) from exc
     inputs = input_specs(settings, spec)
+    if reads_live(spec):
+        return {"possible": False, "reason": "A mart that reads a model live builds all its rows in each run.",
+                "full_every": FULL_EVERY, "limit": changed_rows.limit(settings), "inputs": []}
     with _planning(settings, spec, inputs) as (_, reach, _):
         uses = {i.alias: reach.uses.get(i.alias) or sql_reach.Use() for i in spec.inputs}  # none when it is refused
         return {"possible": reach.refused is None, "reason": reach.refused,
@@ -2149,34 +2181,43 @@ def _read_check(settings: Settings, spec: ModelSpec) -> dict[str, Any] | None:
 # Run ---------------------------------------------------------------------------------------------
 
 def run_model(settings: Settings, domain: str, model: str, engine: str | None = None,
-              log_id: str | None = None, params: dict[str, Any] | None = None, all_rows: bool = False) -> dict[str, Any]:
+              log_id: str | None = None, params: dict[str, Any] | None = None, all_rows: bool = False,
+              published: bool = False, started_by: str | None = None) -> dict[str, Any]:
     """Build the saved model and write <layer>.<model>; failing active tests stop the write. On the Spark
     engine the table is written to the Spark catalog (D66). A model with a load block merges, appends or
     rebuilds as declared, and audits before it publishes (D94, D115). `all_rows`: build all rows now, also when the
-    model builds only the changed ones (D192)."""
+    model builds only the changed ones (D192). `published`: not the draft. `started_by`: what started a run that no person
+    asked for, whose record then also has an error that PRISM does not expect (D211)."""
     from prism.core import run_log
 
     with run_log.capture(log_id or f"model-{uuid.uuid4().hex[:12]}"):  # always captured: the run keeps its log
-        return _run_model(settings, domain, model, catalog.resolve_engine(settings, engine), params, all_rows)
+        return _run_model(settings, domain, model, catalog.resolve_engine(settings, engine), params, all_rows, published,
+                          started_by)
 
 
 def _run_model(settings: Settings, domain: str, model: str, name: str,
-               values: dict[str, Any] | None = None, all_rows: bool = False) -> dict[str, Any]:
+               values: dict[str, Any] | None = None, all_rows: bool = False, published: bool = False,
+               started_by: str | None = None) -> dict[str, Any]:
     from prism.core import run_log
 
-    spec, status = load_model(settings, domain, model)
+    spec, status = load_model(settings, domain, model, prefer_draft=not published)
     started = datetime.now(timezone.utc)
     run_id = uuid.uuid4().hex[:12]
     record: dict[str, Any] = {"run_id": run_id, "started": started.isoformat(), "spec_status": status,
                               "table": f"{spec.layer}.{spec.model}", "engine": name, "mode": spec.build.mode,
-                              "built_from": changed_rows.model_print(spec)}
+                              **({"started_by": started_by} if started_by else {})}
     load = spec.load
     if load is not None:
         record["load"] = load.model_dump()
     log(f"Run {spec.layer}.{spec.model} on the {name} engine")
     try:
+        record["built_from"] = rows_print(settings, spec)
+        if reads_live(spec) and not (values or {}).get("business_date") and (day := live_model.business_date(settings, spec)):
+            values = {**(values or {}), "business_date": day}
         params = model_steps.resolve_params(spec, values, run_id=run_id)
         record["params"] = {k: catalog._json_value(v) for k, v in params.items()}
+        if reads_live(spec):
+            record["live"] = live_model.read_up_to(settings, spec, name)
         with _model_session(settings, name) as engine, ExitStack() as run:
             _check_tables(engine, spec)
             in_spark = is_spark(engine) and load is not None and load.pattern in ("merge", "append")
@@ -2203,7 +2244,11 @@ def _run_model(settings: Settings, domain: str, model: str, name: str,
                     record.update(status="failed", message="The model produced no rows (when_no_rows: fail).")
             elif failed:
                 prefix = "Audit failed, nothing published" if wap else "Stopped before writing"
-                record.update(status="failed", message=f"{prefix}: {', '.join(failed)} failed.")
+                # A test of a model behind a live mart says itself what to correct (D211).
+                behind = [t["message"] for t in built["tests"] if t["name"] in failed and t.get("follows")]
+                named = [t["name"] for t in built["tests"] if t["name"] in failed and not t.get("follows")]
+                why = [*([f"{', '.join(named)} failed"] if named else []), *behind]
+                record.update(status="failed", message=f"{prefix}: {'. '.join(why)}.")
                 if wap:
                     record["audit"] = {"status": "failed", "checks": len(built["tests"]), "failed": failed}
             elif load is None:
@@ -2219,6 +2264,12 @@ def _run_model(settings: Settings, domain: str, model: str, name: str,
         record.update(status="failed", message=str(exc), tests=[], inputs=[], rows_out=0)
     except (ModelError, catalog.NotFound, catalog.EngineUnavailable) as exc:
         record.update(status="failed", message=str(exc), tests=[], inputs=[], rows_out=0)
+    except Exception:
+        if started_by is None:
+            raise
+        logging.getLogger("prism").exception("run of %s.%s, started by a %s", domain, model, started_by)
+        record.update(status="failed", message="PRISM could not finish this run. See App logs for the error.", tests=[],
+                      inputs=[], rows_out=0)
     log(record["message"], "info" if record["status"] in ("passed", "skipped") else "error")
     record["log"] = run_log.lines_since(0)
     record["finished"] = datetime.now(timezone.utc).isoformat()
@@ -2227,6 +2278,11 @@ def _run_model(settings: Settings, domain: str, model: str, name: str,
     with path.open("a", encoding="utf-8") as fh:
         fh.write(json.dumps(record) + "\n")
     return record
+
+
+def rows_print(settings: Settings, spec: ModelSpec) -> str:
+    """Of what decides the rows of a model: its own text, and for a live mart also the SQL of the models it follows."""
+    return changed_rows.model_print(live_model.expanded(settings, spec))
 
 
 def _ms(ts: datetime) -> datetime:
@@ -2323,7 +2379,10 @@ def _write_declared(engine, spec: ModelSpec, load: Any, output: pa.Table, starte
     schema = pa.schema(fields)
     table = pa.Table.from_pylist([{f.name: r.get(f.name) for f in fields} for r in rows], schema=schema)
     if rebuild is None:
-        engine.replace_table(spec.layer, spec.model, table)
+        alike = old is not None and len(old_rows) == table.num_rows and not (
+            counts["inserted"] or counts["updated"] or counts["deleted"]) and _types_of(old) == _types_of(table)
+        if not alike:  # a run that changes no row makes no save, as on Spark
+            engine.replace_table(spec.layer, spec.model, table)
     else:
         # With `change_detection: none` a row with the same values is written again, and was not wrong
         written = [r for kh, r in produced.items()
@@ -2333,6 +2392,10 @@ def _write_declared(engine, spec: ModelSpec, load: Any, output: pa.Table, starte
         engine.replace_table(spec.layer, spec.model, table, place=rebuild.place(table.num_rows), load=rebuild.load,
                              changes=changes)
     return _written(spec, load, counts, table.num_rows, rebuild, output.num_rows)
+
+
+def _types_of(table: pa.Table) -> list[tuple[str, str]]:
+    return [(f.name, spec_type(f.type)) for f in table.schema]
 
 
 def _write_in_spark(engine, spec: ModelSpec, load: Any, built: dict[str, Any], started: datetime,

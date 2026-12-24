@@ -1,6 +1,6 @@
 # PRISM repo map
 
-Checked against `feature/prism-demo` at `e3b290c` (2026-12-09); model stages added 2026-12-17 (D156); side menu 2026-12-17 (D157); sticky action bar 2026-12-18 (D159); JSON files 2026-12-22 (D178); standard columns 2026-12-22 (D182); table register 2026-12-22 (D183); change list 2026-12-22 (D187); changed rows 2026-12-23 (D192, D196); table format 2026-12-23 (D198); end of day check 2026-12-24 (D204); lineage 2026-12-23 (D193); glossary 2026-12-23 (D195); guided tour 2026-12-23 (D200). Refresh with the comprehend skill before each cycle.
+Checked against `feature/prism-demo` at `e3b290c` (2026-12-09); model stages added 2026-12-17 (D156); side menu 2026-12-17 (D157); sticky action bar 2026-12-18 (D159); JSON files 2026-12-22 (D178); standard columns 2026-12-22 (D182); table register 2026-12-22 (D183); change list 2026-12-22 (D187); changed rows 2026-12-23 (D192, D196); table format 2026-12-23 (D198); end of day check 2026-12-24 (D204); lineage 2026-12-23 (D193); glossary 2026-12-23 (D195); guided tour 2026-12-23 (D200); live marts 2026-12-24 (D211). Refresh with the comprehend skill before each cycle.
 
 PRISM is a pipeline studio: people onboard source objects and design models from a React UI; one YAML spec per
 object drives landing -> staging -> datalake (SCD2), model specs build base and master, and PRISM publishes specs
@@ -140,6 +140,9 @@ Core (`prism/core/`):
   Models (D209): `day_check_models` (a line over an input against a line over the table, the word Behind, and the proposal
   from the formulas of `sql_lineage`). Tests: `tests/test_day_check_models.py`. Web: `ModelDayCheck.tsx`.
   AWS (D210): `day_check_job` writes the SQL of both sides into the job configs. Tests: `tests/test_day_check_job.py`.
+- Live marts (D211): `live_model` (the SQL of the followed models inside the SQL of the mart, runs after a load, the draft of
+  Make a live mart). `modelling` builds from `live_model.expanded`; the spec on disk stays short. Web: `LiveMart.tsx`. Risky: a
+  model whose table is not equal to the rows of its SQL must be refused in `_why_not`. Tests: `tests/test_live_mart.py`.
 - Lineage (D193): `sql_lineage` (follows the columns of one query to its inputs), `lineage` (the graph of a domain from
   the published specs: map, table, column, impact of a spec change, CSV and JSON export). Worked out on request, not
   stored. Web: `LineagePage.tsx`, `LineageMap.tsx`, `ImpactList.tsx` (in the spec editor).

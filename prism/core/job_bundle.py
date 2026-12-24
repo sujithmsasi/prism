@@ -33,6 +33,7 @@ import yaml
 from prism.core import appflow, day_check_job, lifecycle, lumen_releases, table_format
 from prism.core.config import Settings
 from prism.core.domain_repos import _config
+from prism.core.model_spec import reads_live
 from prism.core.repo_link import GLUE_LUMEN_SINCE, GRAVITON_SINCE, JDBC_SINCE, DomainRepo, glue_release, lumen_release
 from prism.core.spec import ObjectSpec
 from prism.core.spec_io import dump_object_spec
@@ -1755,6 +1756,9 @@ def model_reasons(settings: Settings, spec: Any, lumen_version: str, repo: Domai
         out.append(f"Input {', '.join(changes)} reads only its changed rows (read: changes). A total over only those rows "
                    "would replace the right total. So the model cannot be published this way. Set the input to read its "
                    "current rows, and set Rebuild to \"Only the changed rows\" in the model's load settings.")
+    if reads_live(spec):
+        out.append("This mart reads a model live, and PRISM does not write its job for AWS yet. It runs in PRISM. To publish now, "
+                   "set the input to read the saved table.")
     since = str((_config(settings).get("runtime") or {}).get("rebuild_changed_since")
                 or lumen_releases.since(settings, REBUILD_CHANGED, REBUILD_CHANGED_SINCE))
     if spec.load is not None and spec.load.rebuild == "changed" and lumen_release(lumen_version) < lumen_release(since):

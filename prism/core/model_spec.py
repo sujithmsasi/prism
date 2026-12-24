@@ -41,9 +41,10 @@ class ModelInput(_Quiet):
     ref: str = Field(description="Object or model name in this domain")
     alias: str = Field(description="Table name of this input in the model's SQL")
     kind: Literal["object", "model"] = "object"
-    read: Literal["current", "history", "changes"] = Field(
-        "current", description="current: latest row per key; history: every version; changes: of older specs, read "
-                               "as current, and not published any more. Use rebuild: changed (D192)")
+    read: Literal["current", "history", "changes", "live"] = Field(
+        "current", description="current: latest row per key; history: every version; live: a mart works this model out "
+                               "again from the newest rows (D211); changes: of older specs, read as current, and not "
+                               "published any more. Use rebuild: changed (D192)")
     filter: str | None = Field(None, description="Optional SQL condition applied when the input is read")
     touches: dict[str, str] | str | None = Field(
         None, description="rebuild: changed: the output rows that a change here touches. Key column of the model -> "
@@ -393,10 +394,12 @@ class Load(_Quiet):
                                                      f"Blank: {FULL_EVERY}")
     table_format: Literal[2, 3] = Field(2, description="Iceberg format of the model's table. A table never goes back from "
                                                        "3 to 2 (D198)")
+    run_after_load: bool = Field(False, description="A mart that reads a model live runs after each load of an object "
+                                                    "behind it (D211)")
 
     @classmethod
     def _quiet(cls) -> tuple[str, ...]:
-        return "rebuild", "full_every", "table_format"
+        return "rebuild", "full_every", "table_format", "run_after_load"
 
     @field_validator("full_every")
     @classmethod
@@ -615,6 +618,8 @@ class ModelSpec(_Model):
             raise ValueError("input aliases must be unique")
         if any(i.kind == "model" and i.ref == self.model for i in self.inputs):
             raise ValueError("a model cannot read itself")
+        if why := _why_not_live(self):
+            raise ValueError(why)
         for ln in self.day_check.lines if self.day_check else []:
             if ln.input not in aliases:
                 raise ValueError(f"day_check line {ln.name} names {ln.input}, which is not an input of this model")
@@ -664,6 +669,34 @@ class ModelSpec(_Model):
     @property
     def table_name(self) -> str:
         return self.model
+
+
+def reads_live(spec: ModelSpec) -> bool:
+    return any(i.read == "live" for i in spec.inputs)
+
+
+def _why_not_live(spec: ModelSpec) -> str | None:
+    """Why this model cannot be a live mart as it is written (D211)."""
+    load = spec.load
+    if not reads_live(spec):
+        return ("Only a mart that reads a model live can run after each load. Read a model live, or turn this off"
+                if load is not None and load.run_after_load else None)
+    objects = [i.alias for i in spec.inputs if i.read == "live" and i.kind == "object"]
+    if objects:
+        return (f"input {', '.join(objects)}: an object is always read from the datalake. Only a model can have read: live")
+    if spec.layer != "mart":
+        return f"only a mart can read a model live, and this is a {spec.layer} table. Read the saved table, or make a mart"
+    if spec.build.mode == "steps":
+        return "a mart that reads a model live cannot be built in steps. Write it as one SQL, or put the steps in the model"
+    if load is None or load.pattern == "full":
+        return None
+    if load.pattern == "append":
+        return "a mart that reads a model live builds all its rows in each run, and pattern: append adds rows. Choose merge"
+    if load.rebuild == "changed":
+        return "a mart that reads a model live builds all its rows in each run. Set rebuild to all"
+    if not load.delete_missing:
+        return "a mart that reads a model live removes the rows that its SQL no longer gives. Turn on delete_missing"
+    return None
 
 
 def compile_mapping(m: Mapping) -> str:

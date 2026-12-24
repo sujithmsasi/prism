@@ -640,6 +640,8 @@ export interface Run extends RunBrief {
   json?: JsonRun;
   /** REST API objects with tables for lists: what changed in each table (D179). */
   rest_api?: { window: string; pages: number; records: number; tables?: JsonRun["tables"] };
+  /** On the last result of Run now: the live marts that ran after it (D211). */
+  live_marts?: LiveMartRun[];
 }
 
 export interface Column {
@@ -1427,7 +1429,8 @@ export interface ModelInput {
   ref: string;
   alias: string;
   kind: "object" | "model";
-  read?: "current" | "history" | "changes";
+  /** live: a mart works this model out again from the newest rows (D211). */
+  read?: "current" | "history" | "changes" | "live";
   filter?: string | null;
   /** The rows of the model that a change here touches (D192): key column -> column here, or a SELECT. */
   touches?: Record<string, string> | string | null;
@@ -1562,6 +1565,24 @@ export interface ModelLoad {
   full_every?: string | null;
   /** Iceberg format of the model's table; left out: 2 (D198). */
   table_format?: 2 | 3;
+  /** A mart that reads a model live runs after each load of an object behind it (D211). */
+  run_after_load?: boolean;
+}
+
+/** How new the numbers of a live mart are, and what it follows (D211). `loaded`: the end of the last load that its run read. */
+export interface LiveAbout {
+  follows: { model: string; layer: string | null }[];
+  after_load: boolean;
+  data_up_to: string | null;
+  sources: { ref: string; loaded: string | null }[];
+  slow: string | null;
+}
+
+/** A live mart that ran after a load. */
+export interface LiveMartRun {
+  model: string;
+  status: "passed" | "failed" | "skipped";
+  message: string;
 }
 
 /** What a person needs before choosing Iceberg format 3 (D198). `now`: the newest format its tables have on Spark. */
@@ -1887,6 +1908,8 @@ export interface ModelDetail {
   build_error: string | null;
   /** The model before its SQL or mapping was replaced, kept so it can be brought back (D197). */
   earlier?: ModelSpec | null;
+  /** Only for a live mart (D211). */
+  live?: LiveAbout;
 }
 
 // The SQL of a model as parts, for the Visual tab and its flow diagram (D197) ------------------------
@@ -2580,6 +2603,7 @@ export interface GroupRun {
   job_result: "succeeded" | "failed";
   counts: { total: number; ok: number; failed: number } & Record<string, number>;
   members: GroupRunMember[];
+  live_marts?: LiveMartRun[];
 }
 
 export interface RunGroupSummary {
@@ -2653,6 +2677,8 @@ export const api = {
     request<ChangedRowsOptions>(`/api/domains/${domain}/models/changed-rows`, { method: "POST", body: JSON.stringify({ spec }) }),
   dayCheckLines: (domain: string, spec: ModelSpec) =>
     request<CheckProposal>(`/api/domains/${domain}/models/day-check-lines`, { method: "POST", body: JSON.stringify({ spec }) }),
+  makeLiveMart: (domain: string, model: string, ask: { name: string; key: string[]; values: string[]; where: string | null }) =>
+    request<ModelDetail>(`/api/domains/${domain}/models/${model}/live`, { method: "POST", body: JSON.stringify(ask) }),
   checkChangedRows: (domain: string, model: string) =>
     request<ChangedCheck>(`/api/domains/${domain}/models/${model}/check-changed`, { method: "POST" }),
   publishModel: (domain: string, model: string) =>

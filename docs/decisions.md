@@ -1557,7 +1557,27 @@ Why: LUMEN has no DuckDB and no copy of PRISM's rules. With the SQL ready, both 
 Extends: D155 (compiled SQL with a digest), D204, D209.
 Revisit if: LUMEN has to give the word Source moved, or needs one job for all tables of a domain, or a check of tables without the setting.
 
+## D211. A live mart puts the SQL of the model that it follows inside its own SQL
+- An input of a mart can have `read: live`. It names a model. PRISM puts the SQL of that model, and of the models behind it, into the SQL of the mart. A run then reads only objects, so it waits for no other model.
+- The published version of each model is used. A model that was never published is read from its draft.
+- Only a mart can read live. A base or master table with history would keep numbers that were not final.
+- All rows are built in each run. No list of changed rows is used, because a few values over 1 crore rows took less than a second in DuckDB.
+- Refused, with the name of the model and the reason: a followed model whose table has the rows of many runs, a parameter without a default value, an input with history or changes, and an Athena step.
+- A followed model may merge without `delete_missing`. Its table can then keep rows that the live mart does not have, and the end of day check shows it.
+- A run fails when a model behind it gives a key more than once. The table of that model has one row for each key, so its SQL would give other totals.
+- Without a date, a run is for the newest business date that an object behind it was loaded for. A load of an old day does not take the mart back.
+- `load.run_after_load` runs the published live mart after each good load of an object behind it, and once after a run group. The load is finished before that, so a live mart that fails never fails a load.
+- **Make a live mart** writes the draft for a few values of a published master or mart, with a line of the end of day check for each value. A person publishes it.
+- The check compares the live table with the saved table of the followed model. Behind means here that the followed model is the older one, or that it ran for another business date.
+- A merge or full load that changes no row makes no save on the local engine, as on Spark. This is true for every model with a `load` block. Else a run every few minutes makes hundreds of saves a day.
+- Publish to a domain repository is refused until PRISM writes the job for AWS.
+Details in `docs/live-mart.md`.
+Why: a second copy of the logic for quick numbers sooner or later gives other numbers. With one text, a new version of the model changes both. Building all rows needs no repair after a late or deleted row.
+Extends: D94 (marts), D183 (latency), D204 and D209 (the check). Differs from D192, which builds only changed rows.
+Revisit if: a run takes longer than the time between two loads, or a person needs live numbers with history.
+
 ## Open
+- Live marts (D211): which numbers need it, how old they may be, and whether a dashboard may show numbers that are not final
 - End of day check (D204): which hour it runs in AWS and who starts it, and whether JSON files, REST API and Salesforce objects need the source side too
 - Business glossary (D195): who approves a change to a Tier 2 CDE, the allowed values of Master Layer, if a column that is not a CDE needs a term, loading approved terms from the catalogue, shared terms of many domains, labels that reach the AI guard through the lineage (a renamed sensitive column in a model is found only by its new name), the name of the data catalogue as a setting (the page says Collibra), a first live eval run of the glossary drafts
 - Old checks (D202): a first live eval run of the rewrites

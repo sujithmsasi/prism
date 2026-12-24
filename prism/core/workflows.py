@@ -20,7 +20,7 @@ from typing import Any
 import yaml
 from pydantic import ValidationError
 
-from prism.core import asset_locks, catalog, conditions, model_steps, modelling, run_groups
+from prism.core import asset_locks, catalog, conditions, live_model, model_steps, modelling, run_groups
 from prism.core.config import Settings
 from prism.core.run_log import log
 from prism.core.spec_io import safe_load
@@ -124,9 +124,13 @@ def _reads(settings: Settings, domain: str, node: WorkflowNode) -> set[tuple[str
             spec, _ = modelling.load_model(settings, domain, node.model)
         except catalog.NotFound:
             return set()
+        reads = [(i.kind, i.ref) for i in spec.inputs if i.read != "live"]
+        try:  # a live mart waits for the loads, and not for the model that it follows (D211)
+            reads += [("object", ref) for ref in live_model.sources(settings, spec)]
+        except catalog.NotFound:
+            pass
         # A child table of a JSON object is loaded by the object's own node (D178).
-        return {(i.kind, catalog.table_owner(settings, domain, i.ref) if i.kind == "object" else i.ref)
-                for i in spec.inputs}
+        return {(kind, catalog.table_owner(settings, domain, ref) if kind == "object" else ref) for kind, ref in reads}
     if node.wait:
         return {("object", catalog.table_owner(settings, domain, node.wait.object))} if node.wait.object else {("model", node.wait.model or "")}
     return set()

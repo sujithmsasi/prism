@@ -21,10 +21,10 @@ import pyarrow as pa
 import sqlglot
 from sqlglot import exp
 
-from prism.core import catalog, changed_rows, day_check, lineage, model_steps, modelling, pipeline, sensitive_data, standard_columns
+from prism.core import catalog, day_check, lineage, live_model, model_steps, modelling, pipeline, sensitive_data, standard_columns
 from prism.core.config import Settings
 from prism.core.day_check import BEHIND, BLANK, DIFFERENT, NOT_CHECKED, SAME, CannotCheck
-from prism.core.model_spec import CheckLine, ModelInput, ModelSpec, model_sql
+from prism.core.model_spec import CheckLine, ModelInput, ModelSpec, model_sql, reads_live
 from prism.core.spec import ObjectSpec
 from prism.core.sql_lineage import _text as sql_text
 from prism.core.types import arrow_type
@@ -75,6 +75,8 @@ class _Now:
     table: Any
     inputs: dict[str, _Input]
     loaded_for: str | None  # the newest business date that any object behind the model was loaded for
+    behind: list[str]  # why a live mart, or the model that it follows, is older than the loaded rows (D211)
+    unlike: list[str]  # why the two can differ though no newer rows came: another business date, or a run that wrote nothing
 
 
 def _now(settings: Settings, spec: ModelSpec, engine: str | None) -> _Now:
@@ -92,21 +94,106 @@ def _now(settings: Settings, spec: ModelSpec, engine: str | None) -> _Now:
             raise CannotCheck("This model has no table yet. Run it, then check.")
         if _changed_after(table, datetime.fromisoformat(run["finished"])):  # a run does not take the lock of the loads
             raise CannotCheck("A run is still writing this table, or it stopped before its end. Check after the next run.")
-        return _Now(spec, engine, run, later, table, _inputs(settings, spec, engine), _loaded_for(settings, spec))
+        return _Now(spec, engine, run, later, table, _inputs(settings, spec, engine), _loaded_for(settings, spec),
+                    *(_live_behind(settings, spec, engine, run) if reads_live(spec) else ([], [])))
+
+
+def _live_behind(settings: Settings, spec: ModelSpec, engine: str, run: dict[str, Any]) -> tuple[list[str], list[str]]:
+    """A live mart reads the objects and is compared with the saved table of the model it follows. So each of the two can be
+    the older one, also when the model is behind because of another model in between. The second list has the reasons that count
+    only when a number differs."""
+    newer = [ref for ref in live_model.sources(settings, spec, own=False)
+             if _object_changed(settings, spec.domain, ref, engine, datetime.fromisoformat(run["started"]))]
+    out = [_newer_data(newer)] if newer else []
+    seen: set[str] = set()
+    unlike: list[str] = []
+    day = (run.get("params") or {}).get("business_date")
+
+    def look(ref: str) -> None:
+        if ref in seen:
+            return
+        seen.add(ref)
+        model = live_model.followed(settings, spec.domain, ref)
+        runs = [r for r in modelling._runs(settings, spec.domain, ref) if r.get("engine") == engine]  # noqa: SLF001
+        built = next((r for r in runs if r.get("status") == "passed"), None)
+        if built is None:
+            out.append(f"{ref} has not run yet. Run {ref}, then check.")
+            return
+        started = datetime.fromisoformat(built["started"])
+        ran_for = (built.get("params") or {}).get("business_date")
+        by_date = {"business_date", "is_month_end"} & live_model._params_used(model)  # noqa: SLF001
+        if by_date and day and ran_for and ran_for != day:
+            unlike.append(f"{ref} ran for {ran_for}, and this live mart for {day}. Run {ref} for {day}, then check.")
+        changed = _changed_since(settings, model, built)
+        late = []
+        for i in model.inputs:
+            if i.kind == "object" or i.read == "live":
+                refs = [i.ref] if i.kind == "object" else live_model.sources(settings, model)
+                late += [f"{r} was loaded" for r in refs if _object_changed(settings, spec.domain, r, engine, started)]
+            else:
+                look(i.ref)
+                inner = live_model.followed(settings, spec.domain, i.ref)
+                table = _table(settings, engine, inner.layer, inner.table_name)
+                late += [f"{i.ref} ran"] if table is not None and _changed_after(table, started) else []
+        if runs[0]["status"] in ("skipped", "failed"):  # a new run may do the same, so its runs are the place to look
+            (out if late or changed else unlike).append(
+                f"The last run of {ref} {'failed' if runs[0]['status'] == 'failed' else 'wrote nothing'}, so its table is from "
+                f"an earlier run. See the runs of {ref}.")
+        elif changed:
+            out.append(changed)
+        elif late:
+            out.append(f"{ref} has not run since {' and '.join(dict.fromkeys(late))}. Run {ref}, then check.")
+
+    for i in spec.inputs:
+        if i.read == "live":
+            look(i.ref)
+    return out, unlike
+
+
+def _changed_since(settings: Settings, model: ModelSpec, built: dict[str, Any]) -> str | None:
+    """What to do when the last good run of a followed model did not build its published version."""
+    ref, built_from = model.model, built.get("built_from")
+    if built_from in (None, _print_of(settings, model)):
+        return None
+    saved = _print_of(settings, modelling.load_model(settings, model.domain, ref)[0])
+    if saved == _print_of(settings, model):
+        return f"{ref} was changed after its last run. Run {ref}, then check."
+    why = f"The last run of {ref} used its draft, and a live mart follows the published one" if built_from == saved else \
+        f"{ref} was changed after its last run, and it has a draft, which a run uses"
+    return f"{why}. Publish the draft or discard it. Then run {ref}, and check."
+
+
+def _object_changed(settings: Settings, domain: str, ref: str, engine: str, moment: datetime) -> bool:
+    table = _object_table(settings, engine, catalog.load_table_spec(settings, domain, ref))
+    return table is not None and _changed_after(table, moment)
+
+
+def _newer_data(refs: Iterable[str]) -> str:
+    names = list(dict.fromkeys(refs))
+    return (f"{' and '.join(names)} {'has' if len(names) == 1 else 'have'} newer data than the last run of this model. "
+            "Run it, then check.")
 
 
 def _as_built(settings: Settings, spec: ModelSpec, run: dict[str, Any]) -> ModelSpec:
     """The model that the run built: the saved one, or the published one when a draft was changed after the run. A run from
     before D209 does not say what it built."""
-    if run.get("built_from") in (None, changed_rows.model_print(spec)):
+    if run.get("built_from") in (None, _print_of(settings, spec)):
         return spec
     try:
         published, _ = modelling.load_model(settings, spec.domain, spec.model, prefer_draft=False)
     except catalog.NotFound:
         published = None
-    if published is None or run["built_from"] != changed_rows.model_print(published) or spec.day_check and not published.day_check:
-        raise CannotCheck("This model was changed after the run that built its table. Run it, then check.")
+    if published is None or run["built_from"] != _print_of(settings, published) or spec.day_check and not published.day_check:
+        raise CannotCheck(f"This model{', or a model that it follows,' if reads_live(spec) else ''} was changed after the run "
+                          "that built its table. Run it, then check.")
     return published
+
+
+def _print_of(settings: Settings, spec: ModelSpec) -> str:
+    try:
+        return modelling.rows_print(settings, spec)
+    except modelling.ModelError as exc:  # a live mart whose model cannot be read live any more; no row is read for this
+        raise CannotCheck(str(exc)) from exc
 
 
 def _table(settings: Settings, engine: str, layer: str, name: str) -> Any:
@@ -118,29 +205,38 @@ def _table(settings: Settings, engine: str, layer: str, name: str) -> Any:
     return tbl if tbl is not None and tbl.current_snapshot() is not None else None
 
 
+def _object_table(settings: Settings, engine: str, spec: ObjectSpec) -> Any:
+    """The datalake table of an object. One that only the other engine loaded is read there, as a run does."""
+    places = (engine, "local" if engine == "spark" else "spark")
+    return next((t for e in places if (t := _table(settings, e, "datalake", spec.table_name)) is not None), None)
+
+
 def _inputs(settings: Settings, spec: ModelSpec, engine: str) -> dict[str, _Input]:
-    """Each input from the engine of the model. An object that only the other engine loaded is read there, as a run does."""
+    """Each input from the engine of the model. For a live input that is the saved table of the model it follows (D211)."""
     out = {}
     for inp in spec.inputs:
         if inp.kind == "object":
-            own: Any = catalog.load_table_spec(settings, spec.domain, inp.ref)
-            places = [(e, "datalake") for e in (engine, "local" if engine == "spark" else "spark")]
+            whole = catalog.load_table_spec(settings, spec.domain, inp.ref)
+            out[inp.alias] = _Input(inp, whole, _object_table(settings, engine, whole), "datalake")
         else:
-            own, _ = modelling.load_model(settings, spec.domain, inp.ref)
-            places = [(engine, own.layer)]
-        found = ((_table(settings, e, layer, own.table_name), layer) for e, layer in places)
-        out[inp.alias] = _Input(inp, own, *next((f for f in found if f[0] is not None), (None, places[0][1])))
+            own = live_model.followed(settings, spec.domain, inp.ref) if inp.read == "live" else \
+                modelling.load_model(settings, spec.domain, inp.ref)[0]
+            out[inp.alias] = _Input(inp, own, _table(settings, engine, own.layer, own.table_name), own.layer)
     return out
 
 
-def _loaded_for(settings: Settings, spec: ModelSpec, seen: tuple[str, ...] = ()) -> str | None:
+def _loaded_for(settings: Settings, spec: ModelSpec, seen: tuple[str, ...] = (), published: bool = False) -> str | None:
+    """The newest business date of the objects behind a model. Behind a live input, and with `published`, only the published
+    models count, as in a run."""
     days: list[str] = []
     for inp in spec.inputs:
         try:
             if inp.kind == "model":
                 if inp.ref not in seen:
-                    inner, _ = modelling.load_model(settings, spec.domain, inp.ref)
-                    days.append(_loaded_for(settings, inner, (*seen, spec.model)) or "")
+                    behind = published or inp.read == "live"
+                    inner = live_model.followed(settings, spec.domain, inp.ref) if behind else \
+                        modelling.load_model(settings, spec.domain, inp.ref)[0]
+                    days.append(_loaded_for(settings, inner, (*seen, spec.model), behind) or "")
                 continue
             owner = catalog.load_object(settings, spec.domain, catalog.table_owner(settings, spec.domain, inp.ref))
         except catalog.NotFound:
@@ -163,12 +259,11 @@ def _checked(settings: Settings, spec: ModelSpec, day: date, now: _Now) -> dict[
     started, finished = (datetime.fromisoformat(now.run[k]) for k in ("started", "finished"))
     used = {ln.input for ln in lines}
     newer = {a: i for a, i in now.inputs.items() if i.table is not None and (i.inp.on_change == "build" or a in used)
-             and _changed_after(i.table, started)}
-    reasons = []
+             and i.inp.read != "live" and _changed_after(i.table, started)}
+    reasons = list(now.behind)
     if newer:
-        names = " and ".join(dict.fromkeys(i.inp.ref for i in newer.values()))
-        reasons.append(f"{names} {'has' if len(newer) == 1 else 'have'} newer data than the last run of this model. "
-                       "Run it, then check.")
+        reasons.append(_newer_data(i.inp.ref for i in newer.values()))
+    behind = bool(newer or now.behind)
     if now.later:
         reasons.append(f"The last run {'failed' if now.later == 'failed' else 'wrote nothing'}, so the table is from an "
                        "earlier run. See the runs of this model.")
@@ -177,15 +272,18 @@ def _checked(settings: Settings, spec: ModelSpec, day: date, now: _Now) -> dict[
         reasons.append(f"The last run used sample rows for {', '.join(sample)}, because it had no load yet.")
     if not lines:
         reasons.append("This model names no numbers to compare. Open it and add lines for the end of day check.")
-        return _result(BEHIND if newer else NOT_CHECKED, [], reasons)
+        return _result(BEHIND if behind else NOT_CHECKED, [], reasons)
     facts = _Facts(settings)
     if _keeps_other_rows(facts, spec):
         reasons.append(OTHER_ROWS)
-        return _result(BEHIND if newer else NOT_CHECKED, [], reasons)
+        return _result(BEHIND if behind else NOT_CHECKED, [], reasons)
 
     found = _compare(settings, facts, spec, now, lines)
     word = _word(found)
-    if newer and word == DIFFERENT:
+    if now.unlike and not now.behind and word == DIFFERENT:
+        reasons = [*now.unlike, *reasons]
+        behind = True
+    elif newer and not now.behind and word == DIFFERENT:
         # The numbers of the last run can show a mistake that a new run does not correct.
         before = {a: _save_before(i.table, started, finished) for a, i in newer.items()}
         if None not in before.values():
@@ -193,7 +291,7 @@ def _checked(settings: Settings, spec: ModelSpec, day: date, now: _Now) -> dict[
             if _word(then) == DIFFERENT:
                 reasons.insert(0, "The numbers already differed at the last run. The lines show the numbers of that time.")
                 return _result(DIFFERENT, then.lines, [*reasons, *then.notes])
-    if newer:
+    if behind:
         word = BEHIND
     elif word == DIFFERENT:
         reasons.insert(0, _which(found.lines))
@@ -299,6 +397,8 @@ class _Facts:
     def spec_of(self, domain: str, inp: ModelInput) -> ObjectSpec | ModelSpec:
         if inp.kind == "object":
             return catalog.load_table_spec(self.settings, domain, inp.ref)
+        if inp.read == "live":
+            return live_model.followed(self.settings, domain, inp.ref)
         try:
             return modelling.load_model(self.settings, domain, inp.ref, prefer_draft=not self.published)[0]
         except catalog.NotFound:  # only a draft so far

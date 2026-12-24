@@ -110,6 +110,7 @@ def cmd_run(args, settings: Settings) -> int:
             return 1
         for r in results:
             print(f"{r['status']:24} {r['file']}  {r['message']}")
+        _print_live_marts(results[-1].get("live_marts") if results else None)
         return 0 if all(r["status"] in ("succeeded", "skipped_already_loaded") for r in results) else 2
     if spec.source.connector not in ("file_csv", "file_json", "cdc"):
         print(f"run is not available yet for {spec.source.connector} objects")
@@ -131,11 +132,24 @@ def cmd_run(args, settings: Settings) -> int:
         runs = json_source.run(settings, spec, engine, files, force=args.force, business_date=business_date)
         for r in runs:
             print_json_run(r)
+        _run_live_marts(settings, spec, runs, args.engine)
         return 0 if all(r["status"] in ("succeeded", "skipped_already_loaded") for r in runs) else 2
     results = [run_file(settings, spec, f, engine, force=args.force, business_date=business_date) for f in files]
     for r in results:
         print_result(r)
+    _run_live_marts(settings, spec, [r.to_dict() for r in results], args.engine)
     return 0 if all(r.ok for r in results) else 2
+
+
+def _run_live_marts(settings: Settings, spec, results: list[dict], engine: str | None) -> None:
+    from prism.core import live_model
+
+    _print_live_marts(live_model.after_loads(settings, spec.domain, {spec.object: results}, engine))
+
+
+def _print_live_marts(runs: list[dict] | None) -> None:
+    for ran in runs or []:
+        print(f"\nlive mart {ran['model']}: {ran['status']}. {ran['message']}")
 
 
 def print_json_run(run: dict) -> None:

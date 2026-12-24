@@ -22,6 +22,7 @@ import {
 } from "lucide-react";
 import type { ColumnExpr, ModelLoad, ModelParam, ModelPreview, ModelSpec, ModelStep, StepKeep, StepMeasure, StepType } from "@/api";
 import { DataTable } from "@/components/DataTable";
+import { RunAfterLoad } from "@/components/LiveMart";
 import { Callout, Mono } from "@/components/page";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -629,6 +630,7 @@ export function LoadForm({ spec, setSpec }: { spec: ModelSpec; setSpec: (s: Mode
               Remove keys the model no longer produces
             </label>
           )}
+          <RunAfterLoad spec={spec} setSpec={setSpec} />
         </div>
       )}
     </div>
