@@ -11,7 +11,7 @@ export function updateColumn(spec: ObjectSpec, index: number, patch: Partial<Col
   if (patch.name !== undefined && patch.name !== old.name) {
     key = key.map((k) => (k === old.name ? patch.name! : k));
   }
-  return { ...spec, columns, key };
+  return { ...spec, columns, key, ...dayCheckWith(spec, (n) => (n === old.name && patch.name !== undefined ? patch.name : n)) };
 }
 
 export function addColumn(spec: ObjectSpec): ObjectSpec {
@@ -31,7 +31,14 @@ export function addColumn(spec: ObjectSpec): ObjectSpec {
 
 export function removeColumn(spec: ObjectSpec, index: number): ObjectSpec {
   const name = spec.columns[index].name;
-  return { ...spec, columns: spec.columns.filter((_, i) => i !== index), key: spec.key.filter((k) => k !== name) };
+  return { ...spec, columns: spec.columns.filter((_, i) => i !== index), key: spec.key.filter((k) => k !== name), ...dayCheckWith(spec, (n) => (n === name ? null : n)) };
+}
+
+/** The end of day check (D202) follows a renamed column and forgets a removed one. */
+function dayCheckWith(spec: ObjectSpec, change: (name: string) => string | null): Pick<ObjectSpec, "day_check"> {
+  if (!spec.day_check) return {};
+  const totals = spec.day_check.totals.map(change).filter((n): n is string => n !== null);
+  return { day_check: totals.length ? { totals, by: spec.day_check.by ? change(spec.day_check.by) : null } : null };
 }
 
 export function toggleKey(spec: ObjectSpec, name: string): ObjectSpec {

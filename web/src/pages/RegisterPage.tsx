@@ -4,6 +4,7 @@ import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { BookOpenCheck, Download, Gauge, Search, Table2, UserRoundX } from "lucide-react";
 import { api, type RegisterTable } from "@/api";
+import { DayWordBadge } from "@/components/DayCheck";
 import { Callout, EmptyState, ErrorState, Mono, PageHeader, PageSkeleton, StatCard } from "@/components/page";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -146,6 +147,7 @@ export function RegisterPage({ domain }: { domain: string }) {
                 <TableHead>Speed</TableHead>
                 <TableHead>Refresh every</TableHead>
                 <TableHead>Allowed delay</TableHead>
+                <TableHead>End of day check</TableHead>
                 <TableHead>Used by</TableHead>
                 <TableHead>To check</TableHead>
               </TableRow>
@@ -165,6 +167,14 @@ export function RegisterPage({ domain }: { domain: string }) {
                   <TableCell><Badge tone={t.speed && t.speed !== "end_of_day" ? "info" : "muted"}>{speedLabel(t.speed)}</Badge></TableCell>
                   <TableCell><Interval value={t.every} from={t.every_from} /></TableCell>
                   <TableCell><Interval value={t.allowed_delay} from={t.allowed_delay_from} /></TableCell>
+                  <TableCell>
+                    {t.day_check ? (
+                      <a href={href.dayCheck(domain)} className="hover:no-underline">
+                        <DayWordBadge word={t.day_check.word} />
+                        <div className="mt-0.5 whitespace-nowrap text-xs text-muted-foreground">{t.day_check.date}</div>
+                      </a>
+                    ) : <span className="text-xs text-muted-foreground">No check yet</span>}
+                  </TableCell>
                   <TableCell className="max-w-72"><Users domain={domain} table={t} /></TableCell>
                   <TableCell className="min-w-72 max-w-96">
                     <ul className="space-y-1 text-xs">

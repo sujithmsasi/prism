@@ -133,6 +133,7 @@ export interface RegisterTable extends EffectiveRefresh {
   owner_from: "spec" | "domain" | null;
   used_by: RegisterUser[];
   feeds: RegisterUser[];
+  day_check: { word: DayWord; date: string } | null;
   flags: { code: string; kind: "speed" | "details"; message: string }[];
 }
 
@@ -329,6 +330,43 @@ export interface NameCheck {
   name: string;
   problems: NameProblem[];
   better: string | null;
+}
+
+export type DayWord = "same" | "different" | "behind" | "source_moved" | "not_checked";
+
+/** One number of the end of day check (D202), as text so that a long decimal stays exact. */
+export interface DayCheckLine {
+  line: string; // "rows", or the column of a total
+  group: string | null;
+  source: string;
+  target: string;
+  difference: string;
+  word: DayWord;
+}
+
+export interface DayCheckTable {
+  kind: string;
+  layer: string;
+  name: string;
+  table: string;
+  system: string | null;
+  word: DayWord | null; // null: no check for this day yet
+  reason: string;
+  moved: number;
+  keys: { only_source: string[]; only_target: string[]; more_source: number; more_target: number } | null;
+  lines: DayCheckLine[];
+  engine: string | null;
+  checked_at: string | null;
+  history: { date: string; word: DayWord | null }[];
+}
+
+export interface DayCheck {
+  domain: string;
+  business_date: string;
+  suggested_date: string;
+  tables: DayCheckTable[];
+  summary: Record<DayWord | "no_check", number>;
+  checked_at: string | null;
 }
 
 export interface Register {
@@ -677,6 +715,7 @@ export interface ObjectSpec {
   key: string[];
   key_description: string | null;
   child_tables?: ChildTable[];
+  day_check?: { totals: string[]; by?: string | null } | null;
   datalake?: {
     history: string;
     effective_date?: string | null;
@@ -2775,6 +2814,11 @@ export const api = {
     `/api/domains/${domain}/glossary/export${table ? `?${new URLSearchParams({ table })}` : ""}`,
   register: (domain: string) => request<Register>(`/api/domains/${domain}/register`),
   registerExportUrl: (domain: string, format: "csv" | "json") => `/api/domains/${domain}/register/export?format=${format}`,
+  dayCheck: (domain: string, date: string | null) => request<DayCheck>(`/api/domains/${domain}/day-check${date ? `?date=${date}` : ""}`),
+  runDayCheck: (domain: string, date: string, tables?: string[]) =>
+    request<DayCheck>(`/api/domains/${domain}/day-check`, { method: "POST", body: JSON.stringify({ business_date: date || null, tables: tables ?? null }) }),
+  dayCheckExportUrl: (domain: string, format: "csv" | "json", date: string) =>
+    `/api/domains/${domain}/day-check/export?${new URLSearchParams({ format, ...(date ? { date } : {}) })}`,
   sidebar: (domain: string) => request<SidebarData>(`/api/domains/${domain}/sidebar`),
   sourceSystem: (domain: string, system: string) => request<SourceSystemPage>(`/api/domains/${domain}/systems/${system}`),
   search: (q: string) => request<SearchHit[]>(`/api/search?q=${encodeURIComponent(q)}`),
