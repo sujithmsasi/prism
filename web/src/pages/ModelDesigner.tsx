@@ -36,8 +36,9 @@ import { AssetLock } from "@/components/AssetLock";
 import { href } from "@/router";
 import { MODEL_STATUS } from "./ModelsPage";
 import { EngineBadge } from "./ObjectPage";
-import { BUILD_NAME, addInput, bringBack, compileMapping, emptySpec, hasBuild, type CheckChange, leftColumns, outOfDate, ownSettings, parseKey, removeChecks, removeInput, sameBuild, toSql, undoChecks, undoTitle, warningTitle, withSuggestion } from "./modelEdit";
+import { BUILD_NAME, addInput, bringBack, compileMapping, emptySpec, hasBuild, type CheckChange, leftColumns, outOfDate, ownSettings, parseKey, removeChecks, removeInput, renameInput, sameBuild, toSql, undoChecks, undoTitle, warningTitle, withSuggestion } from "./modelEdit";
 import { BuiltBadge, ChangedRows } from "./ChangedRows";
+import { ModelDayCheck } from "./ModelDayCheck";
 import { OutOfDateChecks, useCheckRewrites } from "./OutOfDateChecks";
 import { LoadForm, ParamsEditor, StepsBuilder } from "./ModelSteps";
 import { ModelFlow, SqlVisual } from "./SqlVisual";
@@ -642,6 +643,9 @@ function newSpec(domain: string, layer?: string | null, prompt?: string | null):
   return { ...spec, layer: chosen, agent: prompt ? { prompt, requirements: [], rationale: [] } : spec.agent };
 }
 
+/** What a preview depends on: all of the model but the end of day check, which reads tables and not the preview (D208). */
+const previewed = (spec: ModelSpec) => JSON.stringify({ ...spec, day_check: null });
+
 export function ModelDesigner({ domain, model, startLayer = null, startPrompt = null }: {
   domain: string;
   model: string;
@@ -732,10 +736,10 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
   };
 
   const runPreview = useMutation({
-    mutationFn: (s: ModelSpec) => api.previewModel(domain, s, chosenEngine, startLog("preview"), testValues),
+    mutationFn: (s: ModelSpec) => api.previewModel(domain, { ...s, day_check: null }, chosenEngine, startLog("preview"), testValues),
     onSuccess: (r, s) => {
       setPreview(r);
-      setPreviewOf(JSON.stringify(s));
+      setPreviewOf(previewed(s));
     },
   });
   const suggest = useMutation({
@@ -791,7 +795,7 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
   // Entering Verify or Review runs the preview for the current spec, once per change.
   useEffect(() => {
     if (!spec || step < 3 || !spec.inputs.length || runPreview.isPending) return;
-    if (previewOf !== JSON.stringify(spec)) runPreview.mutate(spec);
+    if (previewOf !== previewed(spec)) runPreview.mutate(spec);
   }, [step, spec, previewOf]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!spec) return detail.error ? <ErrorState error={detail.error} /> : <PageSkeleton />;
@@ -927,7 +931,7 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
                 pickOf={pickOf}
                 preview={preview}
                 onRemove={(alias) => setSpec(removeInput(spec, alias))}
-                onAlias={(i, alias) => setSpec({ ...spec, inputs: spec.inputs.map((x, j) => (j === i ? { ...x, alias } : x)) })}
+                onAlias={(i, alias) => setSpec(renameInput(spec, i, alias))}
               />
             </div>
             <div className="space-y-2">
@@ -989,10 +993,10 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
                 domain={domain}
                 spec={spec}
                 onApply={(r) => {
-                  const next = { ...r.spec, model: spec.model, ...ownSettings(spec) };
+                  const next = { ...r.spec, model: spec.model, ...ownSettings(spec, r.spec.inputs) };
                   replaceBuild(next);
                   setPreview(r.preview);
-                  setPreviewOf(JSON.stringify(next));
+                  setPreviewOf(previewed(next));
                   setTab(TAB_OF[next.build.mode]);
                 }}
               />
@@ -1096,6 +1100,7 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
                 onChange={(table_format) => setSpec({ ...spec, load: { ...spec.load!, table_format } })} />
             </div>
           )}
+          <ModelDayCheck domain={domain} spec={spec} setSpec={setSpec} columnsOf={columnsOf} tableColumns={targets.map((c) => c.name)} />
           <div className="space-y-2">
             <div className="flex items-center justify-between">
               <div className="text-sm font-medium">Target columns ({targets.length})</div>

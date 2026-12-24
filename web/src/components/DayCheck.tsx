@@ -1,4 +1,4 @@
-// The end of day check of one object (D204): the totals its spec names, and the words the check gives.
+// The words of the end of day check (D204), and the totals that the spec of an object names.
 import { X } from "lucide-react";
 import type { DayWord, ObjectSpec } from "@/api";
 import { Badge } from "@/components/ui/badge";

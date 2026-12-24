@@ -28,9 +28,27 @@ export function emptySpec(domain: string): ModelSpec {
   };
 }
 
-/** What a person sets on a model and no suggestion or agent draft may change (D183). */
-export function ownSettings(spec: ModelSpec): Pick<ModelSpec, "owner" | "freshness_tier" | "refresh"> {
-  return { owner: spec.owner, freshness_tier: spec.freshness_tier, refresh: spec.refresh };
+/** What a person sets on a model and no suggestion or agent draft may change (D183). `inputs`: the ones of the new draft. */
+export function ownSettings(spec: ModelSpec, inputs: ModelInput[] = spec.inputs): Pick<ModelSpec, "owner" | "freshness_tier" | "refresh" | "day_check"> {
+  return { owner: spec.owner, freshness_tier: spec.freshness_tier, refresh: spec.refresh, day_check: checksOf(spec, inputs) };
+}
+
+/** The lines of the end of day check whose input is still there (D208). */
+function checksOf(spec: ModelSpec, inputs: ModelInput[]): ModelSpec["day_check"] {
+  const lines = spec.day_check?.lines.filter((ln) => inputs.some((i) => i.alias === ln.input)) ?? [];
+  return lines.length ? { lines } : null;
+}
+
+/** Another name for an input, also in the lines of the end of day check that read it. */
+export function renameInput(spec: ModelSpec, index: number, alias: string): ModelSpec {
+  const old = spec.inputs[index].alias;
+  const inputs = spec.inputs.map((x, i) => (i === index ? { ...x, alias } : x));
+  if (!spec.day_check) return { ...spec, inputs };
+  const sql = (text: string) => text.replace(new RegExp(`\\b${old}\\.`, "g"), `${alias}.`);
+  const lines = spec.day_check.lines.map((ln) => (ln.input !== old ? ln : {
+    ...ln, input: alias, input_value: sql(ln.input_value), ...(ln.input_where ? { input_where: sql(ln.input_where) } : {}),
+  }));
+  return { ...spec, inputs, day_check: { lines } };
 }
 
 export function addInput(spec: ModelSpec, pick: Pick<PickableInput, "ref" | "kind">): ModelSpec {
@@ -45,6 +63,7 @@ export function addInput(spec: ModelSpec, pick: Pick<PickableInput, "ref" | "kin
 
 export function removeInput(spec: ModelSpec, alias: string): ModelSpec {
   const inputs = spec.inputs.filter((i) => i.alias !== alias);
+  if (spec.day_check) spec = { ...spec, day_check: checksOf(spec, inputs) };
   const m = spec.build.mapping;
   if (spec.build.mode !== "mapping" || !m) return { ...spec, inputs };
   const uses = (expr: string) => new RegExp(`\\b${alias}\\.`).test(expr);
@@ -101,9 +120,11 @@ export function withSuggestion(spec: ModelSpec, suggested: ModelSpec): ModelSpec
 /** The earlier build again, with the key, tests and inputs it was written for. Inputs added since then stay. */
 export function bringBack(spec: ModelSpec, earlier: ModelSpec): ModelSpec {
   const added = spec.inputs.filter((i) => !earlier.inputs.some((e) => e.ref === i.ref || e.alias === i.alias));
+  const inputs = [...earlier.inputs, ...added];
   return {
     ...spec,
-    inputs: [...earlier.inputs, ...added],
+    inputs,
+    day_check: checksOf(spec, inputs),
     build: earlier.build,
     key: earlier.key,
     tests: earlier.tests,
