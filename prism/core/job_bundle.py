@@ -1958,6 +1958,6 @@ def render_model(settings: Settings, spec: Any, spec_text: str, repo: DomainRepo
     bundle.files.extend(repo_files(repo, {job_path: lumen_version}))
     bundle.warnings.extend(model_notes(settings, bundle, repo))
     bundle.warnings.extend(speed_notes(spec, MODEL_FIELDS))
-    bundle.warnings.extend(live_job.notes(spec))
+    bundle.warnings.extend(live_job.notes(spec, late=lumen_release(bundle.lumen_version) < lumen_release(live_since(settings))))
     bundle.warnings.extend(day_check_notes(settings, [spec], [job.get("day_check")], bundle.lumen_version))
     return bundle

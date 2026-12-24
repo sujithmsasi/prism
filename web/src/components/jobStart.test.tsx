@@ -79,6 +79,8 @@ describe("Lambda start per object (D113)", () => {
     fireEvent.click(screen.getByRole("button", { name: /Save/ }));
     expect(await screen.findByRole("button", { name: "Change start" })).toBeTruthy();
     expect(screen.getByText("Every 30 minutes")).toBeTruthy();
+    expect(screen.getByText("Own setting")).toBeTruthy(); // of the datalake step: the start is still the default
+    expect(screen.getAllByText("Default")).toHaveLength(1);
     expect(puts).toEqual([{ start: "orchestrator", datalake_every: 30 }]);
   });
 

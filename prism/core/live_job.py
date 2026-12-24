@@ -68,14 +68,14 @@ def reason(settings: Settings, spec: ModelSpec, since: str, late: bool, lumen_ve
         return None
     return (f"This mart also reads rows that wait in staging, because the datalake step of {', '.join(found)} has its own clock. "
             f"LUMEN can read these rows from release {since}, and this job uses {lumen_version}. So it cannot be published yet. "
-            "It still runs in PRISM. To publish now, let the datalake step run right after staging. You find this on the page of "
-            "the object, under Domain repository.")
+            "It still runs in PRISM. To publish now, choose Change start on the page of that object, and let the datalake step "
+            "run right after staging.")
 
 
 def object_reason(name: str, every: int, since: str, lumen_version: str) -> str:
     return (f"The datalake step of {name} runs every {every} minutes, with its own clock. LUMEN can do this from release "
-            f"{since}, and this job uses {lumen_version}. So it cannot be published yet. To publish now, let the datalake "
-            "step run right after staging.")
+            f"{since}, and this job uses {lumen_version}. So it cannot be published yet. To publish now, choose "
+            "Change start on the page of the object, and let the datalake step run right after staging.")
 
 
 def no_clock_note(name: str, every: int) -> str:
@@ -83,13 +83,14 @@ def no_clock_note(name: str, every: int) -> str:
             "run, so the setting does nothing. Live marts still ask for a newer LUMEN because of it. Set it to Right after staging.")
 
 
-def notes(spec: ModelSpec) -> list[str]:
-    """What the publish preview says about a live mart."""
+def notes(spec: ModelSpec, late: bool) -> list[str]:
+    """What the publish preview says about a live mart. `late`: its LUMEN release is older than the first one that reads waiting
+    rows, so it can also be one that does not know the new fields."""
     if not reads_live(spec):
         return []
     after = spec.load is not None and spec.load.run_after_load
     out = [f"The spec of this mart has `read: live`{' and `run_after_load`' if after else ''}. Older LUMEN releases do not know "
-           f"{'these' if after else 'this'} and can refuse the spec. Check your LUMEN release before you merge."]
+           f"{'these' if after else 'this'} and can refuse the spec. Check your LUMEN release before you merge."] if late else []
     if after:
         out.append("LUMEN does not start this mart after a load yet. Until then, let the scheduler start its job, for example "
                    "every 5 minutes.")

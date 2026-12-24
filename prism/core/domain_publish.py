@@ -1121,7 +1121,8 @@ def _published_model(settings: Settings, domain: str, ref: str):
     try:
         return modelling.load_model(settings, domain, ref, prefer_draft=False)[0]
     except catalog.NotFound as exc:
-        raise PublishError(f"input model {ref} is not published in {domain}: publish it first") from exc
+        raise PublishError(f"Model {ref} has no published version in {domain}. This model reads it, so publish it "
+                           "first.") from exc
 
 
 def _live_mart_notes(settings: Settings, domain: str, model: str) -> list[str]:
@@ -1268,6 +1269,7 @@ def model_preview(settings: Settings, domain: str, model: str, adapter: str | No
         "inputs": [{k: i[k] for k in ("alias", "ref", "kind", "read", "table")} for i in bundle.job["inputs"]],
         "phases": bundle.job.get("phases"),
         "files": files,
+        "refusal": next(iter(held), None),
         "warnings": (held + bundle.warnings + _model_warnings(files, tree, bundle, repo)
                      + _live_mart_notes(settings, domain, model)
                      + job_bundle.glue_notes(repo, bundle.adapter, bundle.lumen_version)),

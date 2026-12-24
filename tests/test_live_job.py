@@ -170,11 +170,14 @@ def test_waiting_rows_are_in_the_job_only_when_an_object_can_have_them(feed):
     assert CDC in why and "0.13.0" in why and "0.3.1" in why
 
 
-def test_a_release_that_names_it_can_run_the_mart(feed, monkeypatch):
+def test_a_release_that_names_it_can_run_the_mart(feed, fake):
     publish(feed.settings, mart())
     job_start.save(feed.settings, D, CDC, {"datalake_every": 30})
+    assert "0.13.0" in domain_publish.model_preview(feed.settings, D, "transit_live")["refusal"]
     link(feed.settings, NEW)
-    assert held(feed.settings, "transit_live") == []
+    found = domain_publish.model_preview(feed.settings, D, "transit_live")
+    assert held(feed.settings, "transit_live") == [] and found["refusal"] is None
+    assert not any("`read: live`" in w for w in found["warnings"])
     link(feed.settings, REPO)
     (feed.settings.root / "config.yaml").write_text(yaml.safe_dump({"runtime": {"live_since": "0.3.0"}}))
     assert held(feed.settings, "transit_live") == []
@@ -330,7 +333,7 @@ def test_a_mart_that_follows_a_draft_is_not_published(feed):
     publish(feed.settings, small("closed", "SELECT s.transit_status, s.amount FROM s", ("transit_status",), layer="master",
                                  inputs=[{"ref": "by_status", "alias": "s", "kind": "model"}]))
     publish(feed.settings, live("closed_live", "SELECT m.transit_status, m.amount FROM m", "closed", key=("transit_status",)))
-    with pytest.raises(PublishError, match="by_status is not published"):
+    with pytest.raises(PublishError, match="by_status has no published version"):
         bundle(feed.settings, "closed_live")
     modelling.publish_model(feed.settings, D, "by_status")
     assert bundle(feed.settings, "closed_live").job["inputs"][0]["ref"] == CDC

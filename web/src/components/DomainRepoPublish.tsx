@@ -632,10 +632,11 @@ export function JobStartRow({ domain, object }: { domain: string; object: string
           <span>{label(s.start)}</span>
           <Badge tone={s.start === s.default ? "muted" : "info"}>{s.start === s.default ? "Default" : "Own setting"}</Badge>
           {!s.datalake_waits && (
-            <>
+            <div className="flex flex-wrap items-center gap-2 sm:border-l sm:pl-2">
               <span className="font-medium">Datalake step</span>
               <span>{datalakeStepText(s.datalake_every)}</span>
-            </>
+              <Badge tone={s.datalake_every === null ? "muted" : "info"}>{s.datalake_every === null ? "Default" : "Own setting"}</Badge>
+            </div>
           )}
         </div>
         {!editing && (
