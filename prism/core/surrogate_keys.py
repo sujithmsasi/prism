@@ -26,12 +26,12 @@ from prism.core.config import Settings
 from prism.core.model_spec import Build, Link, ModelSpec, SqlStep, model_sql
 from prism.core.row_hash import SEPARATOR, key_hash
 
-DECIDE = {"surrogate_key", "surrogate_key_type", "links"}  # the fields of a model that decide these columns
 RANGE = 2**63  # how many numbers there are
 FUNCTION = "prism_number"
 WHOLE = ("tinyint", "smallint", "int", "integer", "bigint", "long")
 STEP = "with_keys"  # the last step of a model in steps
 FIRST_DAY = "CAST('0001-01-01 00:00:00' AS TIMESTAMPTZ)"
+_DECIMAL = re.compile(r"decimal\((\d+),\s*(\d+)\)")
 _NAME = re.compile(r"[a-z_][a-z0-9_]*\Z")
 
 
@@ -89,20 +89,21 @@ def version_column(name: str) -> str:
     return f"{name}_version"
 
 
-# A table with every version, before its first run with a surrogate key --------------------------------------------------
+# A table before its first run with this surrogate key -----------------------------------------------------------------
 
-def _not_there(spec: ModelSpec, types: Mapping[str, str]) -> list[str]:
+def _not_there(spec: ModelSpec, types: Mapping[str, str], versions: bool) -> list[str]:
     """The columns of the surrogate key that the table does not have yet, or has as the other type."""
     if not spec.surrogate_key:
         return []
-    kinds = {spec.surrogate_key: ("string",) if spec.surrogate_key_type == "text" else ("bigint", "int64"),
-             version_column(spec.surrogate_key): ("bigint", "int64")}
+    kinds = {spec.surrogate_key: ("string",) if spec.surrogate_key_type == "text" else ("bigint", "int64")}
+    if versions:
+        kinds[version_column(spec.surrogate_key)] = ("bigint", "int64")
     return [c for c, kind in kinds.items() if types.get(c) not in kind]
 
 
-def filled(settings: Settings, spec: ModelSpec, rows: pa.Table) -> pa.Table:
-    """Every version of a model's table, with the numbers that its next run gives them."""
-    for column in _not_there(spec, {f.name: str(f.type) for f in rows.schema}):
+def filled(settings: Settings, spec: ModelSpec, rows: pa.Table, versions: bool = True) -> pa.Table:
+    """The rows of a model's table, with the numbers that its next run gives them. `versions`: they are every version."""
+    for column in _not_there(spec, {f.name: str(f.type) for f in rows.schema}, versions):
         hashes = rows["key_hash"].to_pylist() if "key_hash" in rows.column_names else \
             [key_hash(r, spec.key) for r in rows.select(spec.key).to_pylist()]
         if column in rows.column_names:
@@ -117,11 +118,11 @@ def filled(settings: Settings, spec: ModelSpec, rows: pa.Table) -> pa.Table:
     return rows
 
 
-def filled_in_spark(settings: Settings, spec: ModelSpec, rows: Any) -> Any:
+def filled_in_spark(settings: Settings, spec: ModelSpec, rows: Any, versions: bool = True) -> Any:
     """The same for a table of Spark, which always has its key_hash."""
     from pyspark.sql import functions as F
 
-    for column in _not_there(spec, dict(rows.dtypes)):
+    for column in _not_there(spec, dict(rows.dtypes), versions):
         rows = rows.withColumn(column, F.expr(
             spark_version_number("key_hash", _q(settings.scd2("effective_from"))) if column != spec.surrogate_key else
             "key_hash" if spec.surrogate_key_type == "text" else spark_of_hash("key_hash")))
@@ -189,11 +190,12 @@ def _no_text(types: Mapping[str, str], key: Iterable[str]) -> str | None:
         t = types.get(k, "string")
         if t in (*WHOLE, "string", "varchar", "date"):
             continue
-        scale = re.match(r"decimal\(\d+,\s*(\d+)\)", t)
-        if scale and int(scale[1]) <= 6:
+        size = _DECIMAL.match(t)
+        if size and int(size[2]) <= 6 and int(size[2]) < int(size[1]):
             continue
-        return (f"The key column {k} is {t}. A surrogate key needs whole numbers, decimals with up to 6 places, texts or "
-                "dates, because the others can be written in more than one way. Change the type of this column in the SQL")
+        return (f"The key column {k} is {t}. A surrogate key needs whole numbers, decimals, texts or dates. A decimal can have up "
+                "to 6 places, and needs a digit before them. Other types can be written in more than one way. Change the type of "
+                "this column in the SQL")
     return None
 
 
@@ -210,15 +212,16 @@ def _hashed(texts: list[str], as_text: bool) -> str:
 
 def _text_there(column: str, wanted: str) -> str:
     """The text that a value of this model has as a key of the other type. Blank when it is no such value: 1001.50 is no whole
-    number, and a time in the day is no date. Spark also takes 2026 for a date, so the text must look like one."""
+    number, and a time in the day is no date. The pattern lets through only what each engine reads in the same way."""
+    text = f"CAST({column} AS VARCHAR)"
     if wanted in ("string", "varchar"):
-        return f"NULLIF(CAST({column} AS VARCHAR), '')"
+        return f"NULLIF({text}, '')"
     if wanted == "date":
-        at = f"TRY_CAST({column} AS TIMESTAMP)"
-        return f"CASE WHEN CAST({column} AS VARCHAR) LIKE '____-__-__%' AND CAST(CAST({at} AS DATE) AS TIMESTAMP) = {at} THEN CAST(CAST({at} AS DATE) AS VARCHAR) END"
-    exact = f"TRY_CAST({column} AS DECIMAL(38, 12))"
-    there = f"TRY_CAST({exact} AS {'BIGINT' if wanted in WHOLE else wanted.upper()})"
-    return f"CASE WHEN {there} = {exact} THEN CAST({there} AS VARCHAR) END"
+        at_midnight = "^[0-9]{4}-[0-9]{2}-[0-9]{2}([ T]00:00:00([.]0+)?(Z|[+]00(:00)?)?)?$"
+        return f"CASE WHEN regexp_matches({text}, '{at_midnight}') THEN CAST(TRY_CAST(LEFT({text}, 10) AS DATE) AS VARCHAR) END"
+    digits, places = (38, 0) if wanted in WHOLE else map(int, _DECIMAL.match(wanted).groups())
+    exact = f"^-?[0-9]*([.][0-9]{{0,{places}}}0*)?$"
+    return f"CASE WHEN regexp_matches({text}, '{exact}') THEN CAST(TRY_CAST({text} AS DECIMAL({digits}, {places})) AS VARCHAR) END"
 
 
 def with_keys(settings: Settings, spec: ModelSpec) -> ModelSpec:
@@ -262,13 +265,9 @@ def _with_versions(settings: Settings, spec: ModelSpec, sql: str, links: list[tu
         columns.append(f"{v}.{version_column(key)} AS {version_column(link.column)}")
         joins.append(f"LEFT JOIN (\n  SELECT {key}, {version_column(key)}, {end} AS until,\n"
                      f"    CASE WHEN ROW_NUMBER() OVER (PARTITION BY {key} ORDER BY {start}) = 1 THEN {FIRST_DAY} ELSE {start} END AS since\n"
-                     f"  FROM {history_input(spec, link)}\n) AS {v} ON {v}.{key} = k.{link.column}\n"
+                     f"  FROM {spec.versions_for(link)}\n) AS {v} ON {v}.{key} = k.{link.column}\n"
                      f"  AND CAST(k.{_q(link.as_of)} AS TIMESTAMPTZ) >= {v}.since AND CAST(k.{_q(link.as_of)} AS TIMESTAMPTZ) < {v}.until")
     return "SELECT k.*,\n  " + ",\n  ".join(columns) + f"\nFROM (\n{sql}\n) AS k\n" + "\n".join(joins)
-
-
-def history_input(spec: ModelSpec, link: Link) -> str:
-    return next(i.alias for i in spec.inputs if i.kind == "model" and i.ref == link.model and i.read == "history")
 
 
 # Checks -------------------------------------------------------------------------------------------------------------
@@ -278,7 +277,9 @@ _FITS = {"date": ("date", "timestamp", "string", "varchar"), "string": (*WHOLE, 
 
 def fits(here: str, there: str) -> bool:
     """Whether a column of this type can hold a key of that type."""
-    wanted = "string" if there == "varchar" else there
+    wanted, size = "string" if there == "varchar" else there, _DECIMAL.match(here)
+    if wanted == "string" and size and size[1] == size[2]:  # .50 on one engine and 0.50 on the other
+        return False
     return here.split("(")[0] in _FITS.get(wanted, (*WHOLE, "decimal", "string", "varchar"))
 
 
@@ -303,8 +304,19 @@ def check_columns(settings: Settings, spec: ModelSpec, types: Mapping[str, str])
                 raise LinkError(f"The link {link.column} looks for {k} of {link.model}, which is {there[k]}, with the column {c}, "
                                 f"which is {types[c]}. These do not fit. Change the type of {c} in the SQL")
         if link.as_of and types.get(link.as_of) not in ("date", "timestamp"):
-            raise LinkError(f"The link {link.column} looks for the version at {link.as_of}, and that is not a date or a time column "
-                            "of this model")
+            raise LinkError(f"The link {link.column} looks for the version at {link.as_of}. That is not a date or a time column of "
+                            "this model")
+
+
+def check_link_types(spec: ModelSpec, stored: Mapping[str, str], now: Mapping[str, str]) -> None:
+    """Rows that a run does not build keep their links. When the key of the other model got another type, these would be wrong."""
+    load = spec.load
+    if load is None or load.pattern == "full" or (load.pattern == "merge" and load.delete_missing and not spec.keeps_history):
+        return
+    for link in spec.links:
+        if stored.get(link.column, now[link.column]) != now[link.column]:
+            raise LinkError(f"The surrogate key of {link.model} has another type now. Rows that stay in {spec.layer}.{spec.model} would "
+                            f"keep the old value in {link.column}. Nothing is written. Give the link another name")
 
 
 OWN, OTHER = "__keys_own", "__keys_other_"  # the names under which a run gives the tables to the checks
@@ -341,20 +353,21 @@ def _clash(spec: ModelSpec, own: Mapping[str, str], ask: Callable[[str], list[tu
     if found:
         a, b = (", ".join(p or "blank" for p in str(k).split(SEPARATOR)) for k in found[0])
         return _result(name, "failed", 1, f"The keys {a} and {b} have the same number in {sk}. A link to one of them would also find the "
-                                          "other. Set the type of the surrogate key to text, in this model and then in the links to it")
+                                          "other. Set the type of the surrogate key to text. Then run the models that link to it again")
     return _result(name, "passed", 0, f"each key has its own {'text' if as_text else 'number'} in {sk}")
 
 
 def _match(settings: Settings, spec: ModelSpec, link: Link, n: int, there: Mapping[str, str], ask: Callable[[str], list[tuple]]
            ) -> dict[str, Any]:
     to, name, here = target(settings, spec.domain, link), f"{link.column}_match", _q(link.column)
+    if not ask("SELECT COUNT(*) AS n FROM __out")[0][0]:
+        return _result(name, "passed", 0, "this run built no row")
     empty = " OR ".join(f"{_q(c)} IS NULL OR CAST({_q(c)} AS VARCHAR) = ''" for c in link.on.values())
     blank = ask(f"SELECT COUNT(*) AS n FROM __out WHERE {empty}")[0][0]
     said = [f"{_rows(blank, 'has', 'have')} no value to look for"] if blank else []
     key = to.spec.surrogate_key
-    if there.get(key) != ("string" if to.as_text else "bigint"):
-        why = f"{to.table} has no {key} yet" if there else f"{to.table} has no table yet"
-        return _result(name, "passed", 0, ". ".join([f"{why}, so PRISM did not look for rows without a match", *said]))
+    if not there:
+        return _result(name, "passed", 0, ". ".join([f"{to.table} has no table yet, so PRISM did not look for rows without a match", *said]))
     start = settings.scd2("effective_from")
     keys = f"SELECT {key} AS n{f', MIN({start}) AS since' if link.as_of else ''} FROM {OTHER}{n} GROUP BY {key}"
     missing = ask(f"SELECT COUNT(*) AS n FROM __out AS o LEFT JOIN ({keys}) AS t ON o.{here} = t.n WHERE t.n IS NULL AND NOT ({empty})")[0][0]

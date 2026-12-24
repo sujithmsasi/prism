@@ -47,7 +47,7 @@ def compare(settings: Settings, spec: ModelSpec, rounds: int = ROUNDS, seed: int
         raise modelling.ModelError("This model builds all rows, so there is nothing to check. Set Rebuild to only the "
                                    "changed rows first")
     specs = modelling.input_specs(settings, spec)
-    result: dict[str, Any] = {"fingerprint": changed_rows.fingerprint(spec, specs), "passed": False, "rounds": rounds,
+    result: dict[str, Any] = {"fingerprint": changed_rows.fingerprint(modelling.with_keys(settings, spec), specs), "passed": False, "rounds": rounds,
                               "at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "inputs": [], "error": None}
     try:
         plan = modelling.changed_rows_plan(settings, spec, specs)

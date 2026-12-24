@@ -967,10 +967,11 @@ class LocalIcebergEngine(TableSchemas):
         return model_history.every_version(self.settings, data) if versions else \
             model_history.latest(self.settings, data, tbl.properties)
 
-    def kept_versions(self, layer: str, name: str) -> str | None:
-        """The print of the logic behind the latest versions of a model that keeps history; None for any other table."""
+    def kept_versions(self, layer: str, name: str, what: str = model_history.PROPERTY) -> str | None:
+        """What a table that keeps history says about its versions: the print of the logic behind the latest ones, or another
+        property of model_history. None for any other table."""
         tbl = self._found(layer, name)
-        return tbl.properties.get(model_history.PROPERTY) if tbl is not None else None
+        return tbl.properties.get(what) if tbl is not None else None
 
     def count_versions(self, layer: str, name: str) -> tuple[int, int | None] | None:
         tbl = self._found(layer, name)

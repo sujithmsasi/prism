@@ -22,7 +22,6 @@ from typing import Any, Protocol
 from prism.core import change_list, freshness, model_steps, sql_reach
 from prism.core.config import Settings
 from prism.core.model_spec import FULL_EVERY, ModelSpec
-from prism.core.surrogate_keys import DECIDE
 
 _log = logging.getLogger("prism")
 
@@ -227,7 +226,7 @@ class Place:
 
 
 def _own(spec: ModelSpec) -> dict[str, Any]:
-    own = spec.model_dump(mode="json", include=DECIDE | {"inputs", "build", "key", "params", "load"}, exclude_none=True)
+    own = spec.model_dump(mode="json", include={"inputs", "build", "key", "params", "load"}, exclude_none=True)
     if own.get("load"):
         own["load"].pop("table_format", None)  # it decides how the rows are kept, not which rows (D198)
     return own
@@ -246,7 +245,8 @@ def model_print(spec: ModelSpec) -> str:
 
 def fingerprint(spec: ModelSpec, inputs: Mapping[str, Any]) -> str:
     """Of what decides the rows: the model's inputs, SQL, key, parameters and load, and each input's columns and key. The
-    check and the saved place hold for this text only."""
+    check and the saved place hold for this text only. `spec` is the model as it runs (modelling.with_keys), because the
+    type of a key in another model decides the numbers of a link to it."""
     own = _own(spec)
     read = {}
     for alias, s in inputs.items():

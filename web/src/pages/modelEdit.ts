@@ -336,7 +336,7 @@ export function setLayer(spec: ModelSpec, layer: ModelSpec["layer"], isNew = fal
 /** A model without the inputs that PRISM adds by itself for a link to a version. The form does not show them, and a save adds
  *  them again. An input that the SQL reads stays. */
 export function withoutLinkInputs(spec: ModelSpec): ModelSpec {
-  const own = (i: ModelInput) => i.read !== "history" || i.alias !== `${i.ref}_history` || !spec.links?.some((k) => k.model === i.ref)
+  const own = (i: ModelInput) => i.read !== "history" || !!i.filter?.trim() || !new RegExp(`^${i.ref}_history(_\\d+)?$`).test(i.alias) || !spec.links?.some((k) => k.model === i.ref)
     || new RegExp(`\\b${i.alias}\\b`).test(JSON.stringify(spec.build));
   return spec.inputs.every(own) ? spec : { ...spec, inputs: spec.inputs.filter(own) };
 }

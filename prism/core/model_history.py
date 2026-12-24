@@ -140,8 +140,9 @@ def versions_of(settings: Settings, table: Any, key_hash: str) -> pa.Table:
 
 def logic_print(spec: ModelSpec, columns: Mapping[str, str]) -> str:
     """Of what decides the values: the inputs, the SQL, the key and the parameters, and the columns that come out of it (an
-    input can get a new one). Not how the table is written, nor a description: a change there is no new logic."""
-    own = spec.model_dump(mode="json", include=surrogate_keys.DECIDE | {"inputs", "build", "key", "params"}, exclude_none=True)
+    input can get a new one). Not how the table is written, nor a description: a change there is no new logic. `spec` is the model
+    as it runs, with the SQL of its surrogate key and its links."""
+    own = spec.model_dump(mode="json", include={"inputs", "build", "key", "params"}, exclude_none=True)
 
     def values_only(part: Any) -> Any:
         if isinstance(part, dict):
@@ -170,7 +171,7 @@ class Keep:
         if not spec.keeps_history:
             return None
         v = spec.versions
-        return cls(settings, now, logic_print(spec, columns), v.starts if v and v.starts != "run" else None,
+        return cls(settings, now, logic_print(surrogate_keys.with_keys(settings, spec), columns), v.starts if v and v.starts != "run" else None,
                    tuple(v.not_for) if v else (), not v or v.new_logic == "correct", spec.surrogate_key,
                    spec.surrogate_key_type == "text")
 
@@ -185,10 +186,10 @@ class Keep:
         """The columns whose change starts a version."""
         return [c for c in business if c not in self.not_for and c != self.key]
 
-    def looks_closer(self, before: str | None) -> bool:
-        """Whether a row can change with no change in the columns that start a version. A model that just got its surrogate
-        key changes every row so."""
-        return bool(self.not_for) or (self.key is not None and self.new_logic(before))
+    def looks_closer(self, before: str | None, number: str | None) -> bool:
+        """Whether a row can change with no change in the columns that start a version. A model that gets or loses its
+        surrogate key changes every row so. `number`: the column with the version numbers in the table."""
+        return bool(self.not_for) or (bool(self.key or number) and self.new_logic(before))
 
     @property
     def number(self) -> str | None:
@@ -285,12 +286,13 @@ class Local:
     old: pa.Table | None  # every version, or the rows of a table that kept none before
     before: str | None  # the print in the table's property
     business: list[str]
+    number: str | None = None  # the column with the version numbers in the table
     counts: Counts = field(default_factory=Counts)
 
     def __post_init__(self) -> None:
         start, end, flag = names(self.keep.settings)
-        if self.old is not None and self.keep.number in self.old.column_names:
-            self.old = self.old.drop_columns([self.keep.number])  # worked out again from the start of each version
+        if self.old is not None:  # they are worked out again from the start of each version
+            self.old = self.old.drop_columns([c for c in {self.number, self.keep.number} if c in self.old.column_names])
         self.closed: list[int] = []  # places in `old`
         self.rows: list[dict[str, Any]] = []  # the latest versions
         self.place: dict[str, int] = {}  # key hash of a latest version -> its place in `old`
@@ -322,7 +324,7 @@ class Local:
 
     def changed(self, prev: dict[str, Any], row: dict[str, Any]) -> dict[str, Any]:
         tracked = self.keep.tracked(self.business)
-        if self.counts.new_logic or (self.keep.looks_closer(self.before) and record_hash(prev, tracked) == record_hash(row, tracked)):
+        if self.counts.new_logic or (self.keep.looks_closer(self.before, self.number) and record_hash(prev, tracked) == record_hash(row, tracked)):
             self.corrected += 1
             return self.same(prev, row)
         at = self.keep.begin(row, prev[names(self.keep.settings)[0]], None)

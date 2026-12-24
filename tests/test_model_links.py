@@ -12,7 +12,7 @@ import pytest
 import yaml
 from pydantic import ValidationError
 
-from prism.core import catalog, job_bundle, lineage, live_model, model_history, modelling, surrogate_keys
+from prism.core import catalog, changed_check, job_bundle, lineage, live_model, modelling, surrogate_keys
 from prism.core.model_spec import ModelSpec
 from prism.core.modelling import ModelError
 from prism.core.repo_link import DomainRepo
@@ -160,6 +160,7 @@ def test_the_key_as_text(world):
     ("CAST(s.card_id AS DOUBLE)", "card_id is double"),
     ("CAST(s.card_id AS DECIMAL(18,8))", r"decimal\(18,8\)"),
     ("CAST(s.changed_on AS TIMESTAMP)", "timestamp"),
+    ("CAST(0.5 AS DECIMAL(2,2))", r"decimal\(2,2\)"),
 ])
 def test_a_key_with_no_single_text_is_refused(local, expr, message):
     local.put((1, "IN"))
@@ -458,9 +459,188 @@ def test_spark_sql_has_no_function_of_prism(local):
         assert "prism_number" not in text.lower() and "conv(" in text.lower()
 
 
-def test_new_logic_of_a_link_is_new_logic(local):
-    a, b = (ModelSpec.model_validate(paid({"on": {"card_id": c}})) for c in ("card", "payment_id"))
-    assert model_history.logic_print(a, {}) != model_history.logic_print(b, {})
+# Changes over time -------------------------------------------------------------------------------------------------
+
+NEW_VERSION = {"new_logic": "new_version"}
+
+
+def test_a_key_that_goes_and_comes_back_numbers_every_version(world):
+    """The changes in between had no number."""
+    world.put((1, "IN"))
+    world.run(keyed())
+    world.run(card())
+    assert VERSION not in world.all()[0]
+    for country in ("US", "SE"):
+        world.put((1, country))
+        world.run()
+    world.run(keyed())
+    rows = sorted(world.all(), key=lambda r: r[FROM])
+    assert [r["country"] for r in rows] == ["IN", "US", "SE"] and {r[SK] for r in rows} == {number(1)}
+    assert [r[VERSION] for r in rows] == [surrogate_keys.version_number(r["key_hash"], r[FROM]) for r in rows]
+    world.payments((1, 1, rows[0][FROM]), (2, 1, rows[1][FROM]))
+    world.run(paid({"as_of": "paid_at"}))
+    assert _country_then(world) == {1: "IN", 2: "US"}
+
+
+def test_a_change_of_the_surrogate_key_starts_no_version(world):
+    world.put((1, "IN"))
+    world.run(keyed(versions=NEW_VERSION))
+    for data in (card(versions=NEW_VERSION), keyed(versions=NEW_VERSION), keyed(versions=NEW_VERSION, surrogate_key="other_sk"),
+                 keyed(versions=NEW_VERSION, surrogate_key="other_sk", surrogate_key_type="text")):
+        world.run(data)
+        assert world.versions() == [(1, "IN", "Y")]
+    assert world.all()[0]["other_sk"] == hashlib.sha256(b"1").hexdigest() and VERSION not in world.all()[0]
+
+
+@pytest.mark.parametrize("load", [{"delete_missing": False}, {"pattern": "append"}])
+def test_rows_that_the_run_does_not_build_get_their_number(world, load):
+    """Also when the type of the key changes, as the message of a clash advises."""
+    world.put((1, "IN"), (2, "SE"))
+    world.run(card(history="scd1", load=load))
+    world.put((1, "IN"))
+    world.run(keyed(history="scd1", load=load))
+    assert {(r["card_id"], r[SK]) for r in world.latest()} == {(1, number(1)), (2, number(2))}
+    world.run(keyed(history="scd1", load=load, surrogate_key_type="text"))
+    assert {(r["card_id"], r[SK]) for r in world.latest()} == {(n, hashlib.sha256(str(n).encode()).hexdigest()) for n in (1, 2)}
+
+
+def test_a_new_type_of_the_other_key_stops_a_run_that_keeps_old_links(world):
+    world.put((1, "IN"))
+    world.run(keyed(history="scd1"))
+    world.payments((1, 1, DAY))
+    world.run(paid(history="scd2"))
+    world.run(keyed(history="scd1", surrogate_key_type="text"))
+    assert "Give the link another name" in world.run(paid(history="scd2"), ok=False)["message"]
+    world.run(paid({"column": "card_sk"}, history="scd2"))
+    assert world.links("card_sk") == {1: (hashlib.sha256(b"1").hexdigest(),)}
+
+
+def test_a_new_type_of_the_key_columns_there_corrects_the_links(local):
+    """All numbers there change. Here this is new logic, and no change of a payment."""
+    local.put((1, "IN"))
+    local.run(keyed(history="scd1"))
+    local.payments((1, 1, DAY))
+    local.run(paid(history="scd2"))
+    local.run(keyed(history="scd1", sql="SELECT CAST(s.card_id AS DECIMAL(10,2)) AS card_id, s.country FROM s"))
+    local.run(paid(history="scd2"))
+    rows = local.all(PAID, "base")
+    assert [r[SK] for r in rows] == [number("1.00")]
+
+
+def test_only_the_changed_rows_builds_all_after_a_change_of_the_other_key(local):
+    """Else one card would have two numbers in one table."""
+    local.put((1, "IN"), (2, "SE"))
+    local.run(keyed(history="scd1"))
+    modelling.save_model(local.settings, D, source_model("raw_payment"))
+    local.put((10, "1"), (11, "2"), name="raw_payment")
+    sql = "SELECT r.card_id AS payment_id, CAST(r.country AS BIGINT) AS card, r.changed_on AS paid_at FROM r"
+    local.run({**pay_source(), "inputs": [{"ref": "raw_payment", "alias": "r", "kind": "model"}], "build": {"mode": "sql", "sql": sql},
+               "load": {"pattern": "merge", "delete_missing": True, "rebuild": "changed"}})
+    data, why = modelling.with_changed_rows(local.settings, D, paid())
+    assert why is None
+    modelling.save_model(local.settings, D, data)
+    assert changed_check.check(local.settings, D, PAID)["passed"]
+    local.run(data)
+    assert modelling.may_build_changed(local.settings, modelling.load_model(local.settings, D, PAID)[0])
+    local.run(keyed(history="scd1", sql="SELECT CAST(s.card_id AS DECIMAL(10,2)) AS card_id, s.country FROM s"))
+    assert not modelling.may_build_changed(local.settings, modelling.load_model(local.settings, D, PAID)[0])
+    local.run(data)
+    assert local.links() == {10: (number("1.00"),), 11: (number("2.00"),)}
+
+
+def test_a_draft_of_the_other_model_changes_no_link(local):
+    _two_versions(local)
+    modelling.publish_model(local.settings, D, CARD)
+    local.payments((1, 1, DAY))
+    local.run(paid({"as_of": "paid_at"}))
+    before = local.links(SK, VERSION)
+    for change in ({"surrogate_key_type": "text"}, {"surrogate_key": "c_sk"}):
+        modelling.save_model(local.settings, D, keyed(versions={"starts": "changed_on"}, **change), keep_versions=True)
+        local.run(paid({"as_of": "paid_at"}))
+        assert local.links(SK, VERSION) == before
+
+
+def test_history_that_is_turned_on_but_has_not_run(world):
+    """The first run with history gives the same numbers."""
+    world.put((1, "IN"))
+    world.run(keyed(history="scd1"))
+    modelling.save_model(world.settings, D, keyed(), keep_versions=True)
+    world.payments((1, 1, DAY))
+    world.run(paid({"as_of": "paid_at"}))
+    world.run(keyed())
+    assert world.links(VERSION) == {1: (world.all()[0][VERSION],)}
+
+
+def test_a_link_does_not_use_an_input_with_a_filter(world):
+    _two_versions(world)
+    world.payments((1, 1, datetime(2026, 3, 1, tzinfo=UTC)))
+    data = paid({"as_of": "paid_at"})
+    data["inputs"].append({"ref": CARD, "alias": f"{CARD}_history", "kind": "model", "read": "history", "filter": "country = 'US'"})
+    world.run(data)
+    assert _country_then(world) == {1: "IN"}
+
+
+def test_a_model_that_others_link_to_keeps_its_key(local):
+    local.put((1, "IN"))
+    local.run(keyed())
+    modelling.save_model(local.settings, D, paid())
+    assert modelling.model_users(local.settings, D, CARD) == [f"model {PAID}"]
+    with pytest.raises(ModelError, match=f"still used by model {PAID}"):
+        modelling.delete_model(local.settings, D, CARD)
+    with pytest.raises(ModelError, match=f"{PAID} links to the surrogate key of {CARD}"):
+        modelling.save_model(local.settings, D, card())
+
+
+def test_a_clash_with_a_key_that_is_gone_is_found(world, few_numbers):
+    """Its old versions are still there, and a link to a version would find them."""
+    a, b = [k for k in range(1, 30) if number(k) % 3 == 1][:2]
+    world.put((a, "IN"))
+    world.run(keyed())
+    world.put()
+    world.run()
+    world.put((b, "SE"))
+    assert f"{SK}_no_clash" in world.run(ok=False)["message"]
+
+
+def test_an_expected_result_can_name_the_key(local):
+    local.put((1, "IN"))
+    example = {"name": "one", "inputs": {"s": [{"card_id": 1, "country": "IN"}]}, "expect": [{"card_id": 1, SK: number(1)}]}
+    done = local.run(keyed(tests={"generated": ["key_unique"], "examples": [example]}))
+    assert local.check(done, "one")["status"] == "passed"
+
+
+# Texts that engines read in their own way --------------------------------------------------------------------------
+
+ODD = ["1", "-1", "01", " 1", "1.0", "1.", "1_0", "1e3", "+1", "0x1", "-0", ".", "-", "1,000", "NaN", "9" * 30]
+
+
+def test_both_engines_read_a_text_as_the_same_number(world):
+    world.put((1, "IN"))
+    world.run(keyed())
+    world.payments(*((n, v, DAY) for n, v in enumerate(ODD)), card_type=pa.string())
+    world.run(paid())
+    found = {ODD[k]: v[0] for k, v in world.links().items() if v[0] is not None}
+    assert found == {"1": number(1), "01": number(1), "1.0": number(1), "1.": number(1), "-1": number(-1), "-0": number(0),
+                     "9" * 30: number("9" * 30)}
+
+
+def test_both_engines_read_a_text_as_the_same_date(world):
+    odd = ["2026-01-05", "2026-1-5", "2026", "2026-02-30", "2026-01-05 00:00:00", "2026-01-05T00:00:00Z", "2026-01-05 00:00:00+05:30", "today"]
+    world.put((1, "IN", 5, date(2026, 1, 5)))
+    world.run(keyed(key=["changed_on"], history="scd1"))
+    world.payments(*((n, v, DAY) for n, v in enumerate(odd)), card_type=pa.string())
+    world.run(paid({"on": {"changed_on": "card"}}))
+    assert {odd[k] for k, v in world.links().items() if v[0] is not None} == {odd[0], odd[4], odd[5]}
+    assert {v[0] for v in world.links().values()} == {None, number("2026-01-05")}
+
+
+def test_a_long_decimal_key(world):
+    long = Decimal("123456789012345678901234567890.12")
+    world.put((1, "IN"))
+    world.run(keyed(sql=f"SELECT CAST('{long}' AS DECIMAL(38,2)) AS card_id, s.country FROM s", history="scd1"))
+    world.payments((1, long, DAY), card_type=pa.decimal128(38, 2))
+    world.run(paid())
+    assert world.links() == {1: (number(long),)} and world.latest()[0][SK] == number(long)
 
 
 def test_publish_to_aws_waits_for_lumen(settings):

@@ -11,7 +11,7 @@ from collections.abc import Callable
 from typing import Any
 
 from prism.core import change_list, surrogate_keys
-from prism.core.model_history import NOT_IN_ORDER, PROPERTY, Counts, HistoryError, Keep, names, renamed
+from prism.core.model_history import NOT_IN_ORDER, PROPERTY, VERSION_NUMBER, Counts, HistoryError, Keep, names, renamed
 from prism.core.row_hash import MODEL_COLUMNS
 from prism.core.run_log import log
 
@@ -56,18 +56,21 @@ class Write:
         self.ident = f"{engine.cat}.{layer}.{name}"
         self.start, self.end, self.flag = names(self.settings)
         self.business = [c for c in new.columns if c not in MODEL_COLUMNS]
-        self.before, self.table, self.extra, self.same_columns = None, None, [], False
+        self.before, self.number, self.table, self.extra, self.same_columns = None, None, None, [], False
         stored = engine.spark.table(self.ident) if engine._exists(self.ident) else None
         if stored is None or "key_hash" not in stored.columns:
             return
         self.before = engine._property(self.ident, PROPERTY)
+        self.number = engine._property(self.ident, VERSION_NUMBER) or None
+        if self.number and self.number != keep.number:
+            stored = stored.drop(self.number)
         if self.before is None:  # its rows become the latest versions, from when they were last written
             stored = self._first_versions(stored)
         self.table = every_version(self.settings, stored)
         have = _types(self.table)
         self.extra = [c for c in have if c not in (*new.columns, *names(self.settings), self.keep.number)]
-        self.same_columns = self.before is not None and self.table.columns == stored.columns and all(
-            have.get(c) == t for c, t in _types(new).items()) and (not keep.number or keep.number in have)
+        self.same_columns = self.before is not None and self.number == keep.number and self.table.columns == stored.columns and all(
+            have.get(c) == t for c, t in _types(new).items())
 
     def _first_versions(self, stored: Any) -> Any:
         from pyspark.sql import functions as F
@@ -155,7 +158,7 @@ class Write:
             .when(F.col(OLD_HASH).eqNullSafe(F.col(NEW_HASH)), "S").otherwise("C" if self.keep.correct_all(self.before) else "U")
         touched = self.new.select("key_hash", F.col("record_hash").alias(NEW_HASH)) \
             .join(found, "key_hash", "full" if delete_missing else "left").select("key_hash", op.alias(OP)).where(f"{OP} <> 'S'")
-        if self.keep.correct_all(self.before) or not self.keep.looks_closer(self.before):
+        if self.keep.correct_all(self.before) or not self.keep.looks_closer(self.before, self.number):
             return touched
         changed = touched.where(f"{OP} = 'U'").select("key_hash").persist()
         sides = [self._tracked(rows.join(changed, "key_hash", "left_semi"), name)

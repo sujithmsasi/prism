@@ -690,9 +690,11 @@ class ModelSpec(_Quiet):
         if why := _why_not_these_keys(self):
             raise ValueError(why)
         for link in self.links:  # a link to a version reads the versions; a new one there builds nothing here again
-            if link.as_of and not any(i.kind == "model" and i.ref == link.model and i.read == "history" for i in self.inputs):
-                self.inputs.append(ModelInput(ref=link.model, alias=f"{link.model}_history", kind="model", read="history",
-                                              on_change="ignore"))
+            if link.as_of and self.versions_for(link) is None:
+                alias, n, taken = f"{link.model}_history", 2, {i.alias for i in self.inputs}
+                while alias in taken:
+                    alias, n = f"{link.model}_history_{n}", n + 1
+                self.inputs.append(ModelInput(ref=link.model, alias=alias, kind="model", read="history", on_change="ignore"))
         aliases = [i.alias for i in self.inputs]
         if len(set(aliases)) != len(aliases):
             raise ValueError("input aliases must be unique")
@@ -749,6 +751,11 @@ class ModelSpec(_Quiet):
     @property
     def table_name(self) -> str:
         return self.model
+
+    def versions_for(self, link: Link) -> str | None:
+        """The input with every version of the model of a link. One with a filter does not have them all."""
+        return next((i.alias for i in self.inputs if i.kind == "model" and i.ref == link.model and i.read == "history"
+                     and not (i.filter or "").strip()), None)
 
     @property
     def keeps_history(self) -> bool:
