@@ -613,35 +613,29 @@ class LocalIcebergEngine(TableSchemas):
         found.sort(key=lambda r: (r[ts], r[seq] is not None, r[seq]))
         return {r["key_hash"]: r[seq] for r in found}
 
-    def _drop_older(self, spec: ObjectSpec, incoming: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
-        """Base follows the datalake, which has this batch already (D205). It leaves out a change older than the
-        current version there, and takes only a delete when the key has no current version."""
-        if spec.source.connector != "cdc" or not incoming:
-            return incoming
-        seq, op = spec.source.sequence_column, self.settings.col("op_type")
-        wanted = In("key_hash", list(incoming))
-        if spec.datalake.history == "scd2":
-            wanted = And(wanted, self._current_filter())
-        found = self.table(spec, "datalake").scan(row_filter=wanted, selected_fields=("key_hash", seq)).to_arrow()
-        last: dict[str, Any] = {}
-        for k, value in zip(found["key_hash"].to_pylist(), found[seq].to_pylist()):
-            if last.get(k) is None or (value is not None and value > last[k]):
-                last[k] = value
+    def _base_incoming(self, spec: ObjectSpec, rows: list[dict[str, Any]]) -> tuple[dict[str, dict[str, Any]], int]:
+        """The row of each key that base takes, and the rows already counted as skipped. For change files base follows
+        the datalake, which has this batch already (D205): the row that is current there, or the delete when the key
+        has no current version. A key with neither in this batch stays as it is."""
+        if spec.source.connector != "cdc":
+            return self._incoming(spec, rows)
+        rh, op = self.settings.col("record_hash"), self.settings.col("op_type")
+        changes = {k: [r for r in items if r.get(op) != OP_BEFORE_IMAGE]
+                   for k, items in self._changes(spec, rows)[0].items()}
+        if spec.datalake.history == "append":  # it has no current version: the last change of the file counts
+            return {k: items[-1] for k, items in changes.items() if items}, 0
+        current: dict[str, Any] = {}
+        if changes:
+            found = self.table(spec, "datalake").scan(row_filter=And(In("key_hash", list(changes)), self._current_filter()),
+                                                      selected_fields=("key_hash", rh)).to_arrow()
+            current = dict(zip(found["key_hash"].to_pylist(), found[rh].to_pylist()))
 
         def follows(k: str, r: dict[str, Any]) -> bool:
-            if k not in last:
-                return r.get(op) == OP_DELETE
-            return last[k] is None or r.get(seq) is None or r[seq] >= last[k]
+            gone = r.get(op) == OP_DELETE
+            return not gone and r[rh] == current[k] if k in current else gone
 
-        return {k: r for k, r in incoming.items() if follows(k, r)}
-
-    def _base_rows(self, spec: ObjectSpec, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """CDC rows in sequence order without before-images, so the last change per key wins in base."""
-        if spec.source.connector != "cdc":
-            return rows
-        seq, op = spec.source.sequence_column, self.settings.col("op_type")
-        kept = [r for r in rows if r.get(op) != OP_BEFORE_IMAGE]
-        return sorted(kept, key=lambda r: (r.get(seq) is None, r.get(seq)))
+        taken = {k: [r for r in items if follows(k, r)] for k, items in changes.items()}
+        return {k: items[-1] for k, items in taken.items() if items}, 0
 
     @staticmethod
     def _superseded(spec: ObjectSpec, rows: list[dict[str, Any]], accounted: int) -> int:
@@ -658,8 +652,7 @@ class LocalIcebergEngine(TableSchemas):
             raise NotImplementedError(f"base history {spec.base.history!r} is not supported by the local engine")
         rh, op = self.settings.col("record_hash"), self.settings.col("op_type")
         tbl = self.table(spec, "base")
-        incoming, skipped = self._incoming(spec, self._base_rows(spec, rows))
-        incoming = self._drop_older(spec, incoming)
+        incoming, skipped = self._base_incoming(spec, rows)
 
         existing: dict[str, dict[str, Any]] = {}
         if incoming:
@@ -704,8 +697,7 @@ class LocalIcebergEngine(TableSchemas):
         rh = self.settings.col("record_hash")
         s = self.settings.scd2
         tbl = self.table(spec, "base")
-        incoming, skipped = self._incoming(spec, self._base_rows(spec, rows))
-        incoming = self._drop_older(spec, incoming)
+        incoming, skipped = self._base_incoming(spec, rows)
         current: dict[str, dict[str, Any]] = {}
         if incoming:
             found = tbl.scan(row_filter=In("key_hash", list(incoming))).to_arrow().to_pylist()
