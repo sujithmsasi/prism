@@ -1,6 +1,6 @@
 # End of day check
 
-Decisions: D204, D208. Code: `prism/core/day_check.py`, `prism/core/day_check_models.py`,
+Decisions: D204, D208, D209. Code: `prism/core/day_check.py`, `prism/core/day_check_models.py`, `prism/core/day_check_job.py`,
 `prism/connectors/jdbc/extract.py`, `web/src/pages/DayCheckPage.tsx`, `web/src/components/DayCheck.tsx`,
 `web/src/pages/ModelDayCheck.tsx`.
 
@@ -115,6 +115,42 @@ sensitive key column is masked or hidden, as set in `sensitive_data`.
 - Landed files with more than 10 lakh rows in total are not read again. Keys are compared one by one up to the same number.
 - The SQL of a line runs in PRISM with DuckDB, also for tables that Spark wrote. A line that does not run is named, and the
   table is then never Same.
-- LUMEN does not run the check yet. A spec with `day_check` can be published, with a note: an older LUMEN release can
-  refuse a field it does not know.
-- `python -m prism` checks the local tables. The check of tables in AWS is a later step.
+- The page and `python -m prism` check the tables of this PRISM. Tables in AWS are checked by LUMEN, see below.
+- A spec with `day_check` can be published, with a note: an older LUMEN release can refuse a field it does not know.
+
+## In AWS: what LUMEN needs
+
+LUMEN does not run the check yet. Release 0.12.0 is proposed. The job config of an object or a model with `day_check` already
+has a `day_check` block (contract `prism-day-check-job/v1`). In a run group, each member has its own. A table without the
+setting has no block.
+
+An object has one SQL text for each side:
+
+| Part | Meaning |
+|---|---|
+| `source.kind` | `database`: run `source.sql` on the source. `landed_files`: run it on Spark, over the view `landed_rows` |
+| `source.rows` | Which landed rows are in the view, see below |
+| `target` | `target.table` is the table, and `target.sql` reads it as the view `table_rows` |
+| `lines` | The name of each number, its column in the result (`value`), and its decimals. Round both sides to these |
+| `split`, `max_groups` | The column behind `group_value`. With more values than `max_groups` on a side, add them to one total |
+
+Rows of `landed_rows`, with the types and the `key_hash` that a load gives them:
+- `last_full_file`: the last full file of the business date.
+- `last_row_of_each_key`: the keys in the files of the business date. For each, the last row, also from a later file.
+- `last_change_of_each_key`: the same for change files. A delete stays in the view. A change that is older than the last one
+  in the table is left out.
+- `all_rows`: all rows of the files of the business date.
+
+A model has two SQL texts for each line. `source_sql` reads the input by its alias, with the same view as `compiled` and the
+input's filter in it. `table_sql` reads the view `table_rows`, which is the table in `table`. With `table_rows: last_run`, only
+the rows that the last run wrote are in the view. A difference up to `tolerance` is still the same.
+
+Both kinds:
+- Each result row has `group_value`. It is blank when there is one total for all rows. With `split`, blank is the group of
+  the rows that have no value.
+- Before two values are matched, capital letters and accents are taken away.
+- A group that is only on one side counts as 0 on the other.
+- `params` has the type of each parameter. The `..._params` lists say where each one is in its text, as in `compiled`. A model
+  gets the values of its last run.
+- `digest` is made like the one of `compiled`. `notes` says what is left out, and why.
+- The words are the same: Same, Different, Behind, Source moved and Not checked.

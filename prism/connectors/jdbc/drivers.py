@@ -53,7 +53,7 @@ class Driver(Protocol):
     def describe_target(self, target: str) -> str: ...
 
 
-def _ansi_quote(name: str) -> str:
+def ansi_quote(name: str) -> str:
     return '"' + name.replace('"', '""') + '"'
 
 
@@ -112,7 +112,7 @@ class SqliteDriver:
             for sibling in sorted(path.parent.glob(f"{path.stem}.*{path.suffix}")):
                 schema = sibling.name[len(path.stem) + 1 : -len(path.suffix) or None]
                 if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", schema) and schema not in ("main", "temp"):
-                    conn.execute("ATTACH DATABASE ? AS " + _ansi_quote(schema), (f"file:{sibling.as_posix()}?mode=ro",))
+                    conn.execute("ATTACH DATABASE ? AS " + ansi_quote(schema), (f"file:{sibling.as_posix()}?mode=ro",))
             conn.execute("SELECT 1").fetchone()
         except sqlite3.Error as exc:
             raise DbConnectionError(f"cannot open {path.name}: {exc}") from exc
@@ -124,20 +124,20 @@ class SqliteDriver:
             if schema == "temp":
                 continue
             rows = conn.execute(
-                f"SELECT name, type FROM {_ansi_quote(schema)}.sqlite_master "
+                f"SELECT name, type FROM {ansi_quote(schema)}.sqlite_master "
                 "WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%' ORDER BY name").fetchall()
             out += [TableInfo(schema, name, kind) for name, kind in rows]
         return out
 
     def describe(self, conn: sqlite3.Connection, schema: str, table: str) -> list[ColumnInfo]:
-        rows = conn.execute(f"PRAGMA {_ansi_quote(schema)}.table_info({_ansi_quote(table)})").fetchall()
+        rows = conn.execute(f"PRAGMA {ansi_quote(schema)}.table_info({ansi_quote(table)})").fetchall()
         if not rows:
             raise DbConnectionError(f"table {schema}.{table} not found")
         return [ColumnInfo(name=r[1], db_type=r[2] or "", nullable=not r[3] and not r[5], pk_position=r[5] or None)
                 for r in rows]
 
     def quote(self, name: str) -> str:
-        return _ansi_quote(name)
+        return ansi_quote(name)
 
     def placeholder(self) -> str:
         return "?"
@@ -190,7 +190,7 @@ class OdbcDriver:
         return out
 
     def quote(self, name: str) -> str:
-        return _ansi_quote(name)
+        return ansi_quote(name)
 
     def placeholder(self) -> str:
         return "?"

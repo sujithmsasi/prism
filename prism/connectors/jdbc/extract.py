@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, time, timezone
 from decimal import Decimal
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 
 from prism.connectors.jdbc.drivers import (ColumnInfo, DbConnectionError, Driver, TableInfo, exact_cursor, limit_sql,
                                           split_url, stream_cursor)
@@ -49,13 +49,10 @@ class Connection:
 
     def numbers(self, schema: str, table: str, totals: dict[str, int], *,
                 by: str | None = None, upto: tuple[str, Any] | None = None, limit: int = 1) -> list[tuple]:
-        """One row for each value of `by` (or one row): the value, the row count and the total of each column.
-        `totals` gives the decimals of each column: every value is made such a decimal before it is added, because
-        floating point columns add up to 250.0000003 and whole numbers can overflow. `upto` (column, value) leaves
-        out the rows after that value. At most `limit` rows are read (D204)."""
+        """The rows of `numbers_sql`. `upto` (column, value) leaves out the rows after that value. At most `limit` rows
+        are read (D204)."""
         q = self.driver.quote
-        sums = [f"SUM(CAST({q(c)} AS DECIMAL(38, {scale})))" for c, scale in totals.items()]
-        sql = f"SELECT {', '.join([q(by) if by else 'NULL', 'COUNT(*)', *sums])} FROM {self.qualified(schema, table)}"
+        sql = numbers_sql(q, self.qualified(schema, table), totals, by)
         where, params = self._where(None, upto)
         cur = exact_cursor(self.driver, self.conn)
         cur.execute(sql + where + (f" GROUP BY {q(by)}" if by else ""), *([params] if params else []))
@@ -102,6 +99,14 @@ class Connection:
         except Exception:  # noqa: BLE001 - some drivers drain the result on close; the rows are read already
             pass
         return rows
+
+
+def numbers_sql(quote: Callable[[str], str], table: str, totals: dict[str, int], by: str | None) -> str:
+    """One row for each value of `by` (or one row): the value, the row count and the total of each column, still without
+    the GROUP BY. `totals` gives the decimals of each column: every value is made such a decimal before it is added,
+    because floating point columns add up to 250.0000003 and whole numbers can overflow."""
+    sums = [f"SUM(CAST({quote(c)} AS DECIMAL(38, {scale})))" for c, scale in totals.items()]
+    return f"SELECT {', '.join([quote(by) if by else 'NULL', 'COUNT(*)', *sums])} FROM {table}"
 
 
 @contextmanager

@@ -30,7 +30,7 @@ from typing import Any
 from urllib.parse import parse_qsl, quote, unquote, urlencode, urlsplit
 
 from prism.connectors.jdbc.drivers import (DRIVERS, ColumnInfo, DbConnectionError, OdbcDriver, TableInfo,
-                                           _ansi_quote)
+                                           ansi_quote)
 
 
 @dataclass(frozen=True)
@@ -267,7 +267,7 @@ class _CatalogDriver:
                            pk.get(str(n).strip())) for n, t, prec, sc, nul in cols]
 
     def quote(self, name: str) -> str:
-        return _ansi_quote(name)
+        return ansi_quote(name)
 
     def placeholder(self) -> str:
         return self.paramstyle
