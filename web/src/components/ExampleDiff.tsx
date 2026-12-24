@@ -6,10 +6,10 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
 const MOST = 8;
-const said = (v: unknown) => (v === null || v === undefined || v === "" ? "blank" : typeof v === "object" ? JSON.stringify(v) : String(v));
+const said = (v: unknown) => (v === null || v === undefined ? "blank" : v === "" ? "empty text" : typeof v === "object" ? JSON.stringify(v) : String(v));
 const names = (rows: (Record<string, unknown> | null)[]) => [...new Set(rows.flatMap((r) => Object.keys(r ?? {})))];
 
-export function ExampleDiff({ name, compare, tested = names(compare.map((c) => c.expected)) }: { name: string; compare: ExampleCompare[]; tested?: string[] }) {
+export function ExampleDiff({ name, compare, tested = names(compare.map((c) => c.expected)), total = compare.length }: { name: string; compare: ExampleCompare[]; tested?: string[]; total?: number }) {
   const [all, setAll] = useState(false);
   const every = [...new Set([...tested, ...names(compare.map((c) => c.closest))])];
   const wrong = tested.filter((c) => compare.some((x) => x.differs.some((d) => d.column === c)));
@@ -34,6 +34,7 @@ export function ExampleDiff({ name, compare, tested = names(compare.map((c) => c
         </table>
       </div>
       <div className="flex flex-wrap items-center gap-2 text-muted-foreground">
+        {total > compare.length && <span>{compare.length} of the {total} rows with a problem are shown.</span>}
         {!all && few.length < tested.length && <span>{few.length} of the {tested.length} tested columns are shown, the wrong ones first.</span>}
         {every.length > few.length && <Button size="sm" variant="ghost" onClick={() => setAll(!all)}>{all ? "Show only the tested columns" : `Show all ${every.length} columns`}</Button>}
       </div>
@@ -47,7 +48,7 @@ function Line({ label, row, columns, bad, wrong = [] }: { label: string; row: Re
       <th scope="row" className={cn("whitespace-nowrap px-3 py-1.5 text-left font-medium", bad ? "text-danger" : "text-muted-foreground")}>{label}</th>
       {columns.map((c) => {
         const off = wrong.includes(c);
-        const quiet = !(c in row) || said(row[c]) === "blank";
+        const quiet = row[c] === null || row[c] === undefined || row[c] === "";
         return (
           <td key={c} className={cn("whitespace-nowrap px-3 py-1.5 font-mono", off ? "bg-danger-soft font-semibold text-danger" : quiet && "text-muted-foreground")}>
             {c in row ? said(row[c]) : "not tested"}{off && " (wrong)"}

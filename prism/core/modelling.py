@@ -1700,19 +1700,26 @@ def _same(expected: Any, actual: Any) -> bool:
     return str(expected) == str(actual)
 
 
-def _beside(expect: list[dict[str, Any]], actual: list[dict[str, Any]]
+def _beside(expect: list[dict[str, Any]], actual: list[dict[str, Any]], key: list[str]
             ) -> tuple[list[tuple[dict[str, Any], dict[str, Any] | None]], list[dict[str, Any]]]:
     """Each expected row with the output row that belongs to it, or None when no row is like it, and the output rows
-    that are left (D203). The most equal pair goes first, and an output row is used once, so that two expected rows
-    never point to the same one."""
-    equal = {(e, a): sum(_same(v, row.get(k)) for k, v in want.items())
-             for e, want in enumerate(expect) for a, row in enumerate(actual)}
+    that are left (D203). A full match goes first, then equal key columns, then the most equal columns. When the
+    expected row has the whole key, only a row with that key belongs to it. An output row is used once, so that two
+    expected rows never point to the same one."""
+    ranked = []
+    for e, want in enumerate(expect):
+        for a, row in enumerate(actual):
+            equal = {k for k, v in want.items() if _same(v, row.get(k))}
+            if equal and (equal.issuperset(key) or not set(want).issuperset(key)):
+                ranked.append((len(equal) < len(want), -len(equal & set(key)), -len(equal), e, a))
     pair: dict[int, int] = {}
-    for e, a in sorted(equal, key=lambda ea: (equal[ea] < len(expect[ea[0]]), -equal[ea], ea)):
-        if equal[e, a] and e not in pair and a not in pair.values():
+    used: set[int] = set()
+    for *_, e, a in sorted(ranked):
+        if e not in pair and a not in used:
             pair[e] = a
+            used.add(a)
     e_left = [e for e in range(len(expect)) if e not in pair]
-    a_left = [a for a in range(len(actual)) if a not in pair.values()]
+    a_left = [a for a in range(len(actual)) if a not in used]
     if len(e_left) == len(a_left) == 1:  # one on each side: they belong together, though no value is equal
         pair[e_left[0]] = a_left.pop()
     return [(want, actual[pair[e]] if e in pair else None) for e, want in enumerate(expect)], [actual[a] for a in a_left]
@@ -1732,7 +1739,7 @@ def _rows_said(n: int, what: str, verb: str = "") -> str:
 
 
 def _said(value: Any) -> str:
-    return "blank" if value is None or value == "" else str(value)
+    return "blank" if value is None else "empty text" if value == "" else str(value)
 
 
 def _plain_example_error(text: str) -> str:
@@ -1798,11 +1805,15 @@ def run_example(settings: Settings, spec: ModelSpec, example: Any) -> dict[str, 
     extra = example.match == "exact" and len(actual) != len(example.expect)
     if unmatched or extra:
         n = len(example.expect)
-        pairs, others = _beside(example.expect, actual)
+        exact = example.match == "exact"
+        # Not "exactly these rows": an expected row that is met is done, and so is the output row that meets it.
+        rows = actual if exact else [a for a in actual if not any(all(_same(v, a.get(k)) for k, v in e.items())
+                                                                  for e in example.expect)]
+        pairs, others = _beside(example.expect if exact else unmatched, rows, spec.key)
         beside = [_compared(e, a) for e, a in pairs]
-        missing = [c for c in beside if c["closest"] is None and (example.match == "exact" or c["expected"] in unmatched)]
+        missing = [c for c in beside if c["closest"] is None]
         wrong = [c for c in beside if c["differs"]]
-        too_many = [_compared(None, a) for a in others] if example.match == "exact" else []
+        too_many = [_compared(None, a) for a in others] if exact else []
         why = []
         if wrong:
             shown_cols = [f"{d['column']} (expected {_said(d['expected'])}, got {_said(d['actual'])})"
@@ -1811,7 +1822,9 @@ def run_example(settings: Settings, spec: ModelSpec, example: Any) -> dict[str, 
             why.append(f"{_rows_said(len(wrong), 'expected ', 'has' if len(wrong) == 1 else 'have')} wrong values: "
                        f"{', '.join(shown_cols[:3])}{more}")
         if missing:
-            why.append(f"{_rows_said(len(missing), 'expected ')} missing")
+            first = missing[0]["expected"]
+            named = ", ".join(f"{k} {_said(v)}" for k, v in list(first.items())[:3])
+            why.append(f"{_rows_said(len(missing), 'expected ')} missing{': ' if len(missing) == 1 else ', such as '}{named}")
         if too_many:
             why.append(f"{_rows_said(len(too_many), '')} extra")
         if not actual:
@@ -1820,6 +1833,7 @@ def run_example(settings: Settings, spec: ModelSpec, example: Any) -> dict[str, 
             why.append(f"the example expects exactly {n} row{'s' if n != 1 else ''}, and the model gave {len(actual)}")
         return {**base, "status": "failed", "failed_rows": len(wrong) + len(missing),
                 "compare": [c for part in (wrong, missing, too_many) for c in part[:FAIL_SAMPLES]],
+                "compare_rows": len(wrong) + len(missing) + len(too_many),
                 "tested_columns": list(dict.fromkeys(k for e in example.expect for k in e)),
                 "samples": [{"expected": e} for e in unmatched[:3]] + [{"actual": a} for a in shown[:3]],
                 "message": "; ".join(why)}

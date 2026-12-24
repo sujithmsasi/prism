@@ -1920,6 +1920,8 @@ export interface ModelTestResult {
   compare?: ExampleCompare[];
   /** The columns the worked example tests. */
   tested_columns?: string[];
+  /** How many rows are wrong, missing or extra. `compare` holds the first ones. */
+  compare_rows?: number;
 }
 
 /** An expected row of a worked example beside the row the model gave. */

@@ -198,6 +198,8 @@ export interface CheckResult {
   compare?: ExampleCompare[];
   /** The columns the worked example tests (D203). */
   tested_columns?: string[];
+  /** How many rows are wrong, missing or extra. `compare` holds the first ones. */
+  compare_rows?: number;
   /** It passes, but only on example rows the agent wrote and no person has read yet (D162). */
   agent_only?: string[];
   /** The rows of those examples, so a person can read them in place. */

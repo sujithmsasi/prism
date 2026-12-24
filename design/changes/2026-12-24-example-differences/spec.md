@@ -6,11 +6,11 @@
 
 ## Design
 - Spec fields: none.
-- Core. `modelling.run_example` puts each expected row beside one output row. A full match comes first, then the row with the
-  most equal columns. An output row is used once, so two expected rows never point to the same one. An expected row with no
+- Core. `modelling.run_example` puts each expected row beside one output row. A full match comes first, then equal key
+  columns, then the most equal columns. When the example tests the whole key, only a row with that key belongs to it. An output row is used once, so two expected rows never point to the same one. An expected row with no
   equal column anywhere is missing, unless one expected and one output row are all that is left. With "exactly these rows",
   output rows that are left are extra. `compare` holds the wrong, missing and extra rows, and `tested_columns` the columns
-  the example tests. The message counts them.
+  the example tests. The message counts them, and names the first missing row and the first wrong values.
 - API and CLI: no new route. The results have the new field.
 - UI. `web/src/components/ExampleDiff.tsx` shows the rows on the model page and in a request. Only the tested columns show.
   With more than 8, the wrong ones come first, and 8 show. "Show all columns" opens the full rows. The raw text is gone from
@@ -40,7 +40,8 @@
 - decisions-log: D203.
 
 ## Risks and rollback
-- The message of a failed example has new words. Nothing in the code reads them.
+- The message of a failed example has new words. Fix with agent and Send back pass it to the agent, so it names the wrong
+  values and the missing row.
 - Rollback: revert the merge. No stored data changes.
 
 ## Not in this spec

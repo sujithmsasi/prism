@@ -851,7 +851,7 @@ function CheckRow({ req, r, run, busy }: { req: ChangeRequest; r: CheckResult; r
       {r.agent_examples && r.agent_examples.length > 0 && !r.by && (
         <AgentExamples req={req} r={r} run={run} busy={busy} />
       )}
-      {r.compare && r.compare.length > 0 && <ExampleDiff name={r.id} compare={r.compare} tested={r.tested_columns} />}
+      {r.compare && r.compare.length > 0 && <ExampleDiff name={r.id} compare={r.compare} tested={r.tested_columns} total={r.compare_rows} />}
       {r.samples && r.samples.length > 0 && (
         <details className="text-xs">
           <summary className="cursor-pointer text-muted-foreground">

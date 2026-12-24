@@ -1455,10 +1455,11 @@ Revisit if: the agent can rewrite an old check for the new columns.
 
 ## D203. A failed worked example shows only the columns it tests, with the wrong value marked, on the model page too
 - The model page and a request show the same table (`web/src/components/ExampleDiff.tsx`): "Expected" and "Model gave" one below the other, and the wrong value marked. "Show all columns" opens the full rows. The raw text of the rows is gone from the model page for these examples. This replaces the small table of D173.
-- An output row stands beside one expected row only. A full match goes first, then the row with the most equal columns. An expected row that is like no output row is a **missing row**. With "exactly these rows", output rows that are left are **extra rows**.
-- The message counts wrong, missing and extra rows, and names the first three wrong values.
-- When an example tests more than 8 columns, the wrong ones come first and 8 show.
+- An output row stands beside one expected row only. A full match goes first, then equal key columns, then the most equal columns. When the example tests the whole key, only a row with that key belongs to it. If one expected and one output row are left, they stand together. An expected row that is like no output row is a **missing row**. With "exactly these rows", output rows that are left are **extra rows**.
+- The message counts wrong, missing and extra rows, and names the first wrong values and the first missing row. The agent gets this message in a fix.
+- When an example tests more than 8 columns, the wrong ones come first. All wrong columns show, and others up to 8 in all.
 Why: an expected row has a few columns and an output row has all of them, so the raw text could not be compared by eye. D173 put every expected row beside its nearest output row, so two expected rows could point to the same one, and a missing row looked like a row with wrong values.
+Reverses: D173 (only how a failing example is shown).
 Revisit if: the rows under a failed rule need the same (only the columns the rule uses).
 
 ## Open
