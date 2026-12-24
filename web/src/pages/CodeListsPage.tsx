@@ -174,10 +174,10 @@ function Editor({ domain, name, data }: { domain: string; name: string; data: Co
             <TableBody>
               {match.slice(0, shown).map(({ row, i }) => (
                 <TableRow key={i}>
-                  <TableCell><Input value={row.value} onChange={(e) => set(i, { value: e.target.value })} className="font-mono" placeholder="refund" aria-label={`Standard value ${i + 1}`} /></TableCell>
-                  <TableCell><Input value={row.meaning} onChange={(e) => set(i, { meaning: e.target.value })} placeholder="Money goes back to the customer" aria-label={`Meaning ${i + 1}`} /></TableCell>
+                  <TableCell><Input value={row.value} onChange={(e) => set(i, { value: e.target.value })} className="font-mono" placeholder={i ? "" : "refund"} aria-label={`Standard value ${i + 1}`} /></TableCell>
+                  <TableCell><Input value={row.meaning} onChange={(e) => set(i, { meaning: e.target.value })} placeholder={i ? "" : "Money goes back to the customer"} aria-label={`Meaning ${i + 1}`} /></TableCell>
                   {systems.map((s) => (
-                    <TableCell key={s}><Input value={row.codes[s] ?? ""} onChange={(e) => set(i, { codes: { ...row.codes, [s]: e.target.value } })} className="font-mono" placeholder="R, RF" aria-label={`Codes of ${s} ${i + 1}`} /></TableCell>
+                    <TableCell key={s}><Input value={row.codes[s] ?? ""} onChange={(e) => set(i, { codes: { ...row.codes, [s]: e.target.value } })} className="font-mono" placeholder={i ? "" : "R, RF"} aria-label={`Codes of ${s} ${i + 1}`} /></TableCell>
                   ))}
                   <TableCell><Button size="icon" variant="ghost" onClick={() => setRows(rows.filter((_, n) => n !== i))} aria-label={`Remove row ${i + 1}`}><Trash2 /></Button></TableCell>
                 </TableRow>

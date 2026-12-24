@@ -160,6 +160,9 @@ Core (`prism/core/`):
   and what only the table knows, as one SQL for both engines). An engine with `as_of` gives the
   datalake rows of that time, and the build code stays the same. The rows go to `<model>__fill`, which takes the place of the
   table at the end. Web: `FillHistory.tsx`. Risky: a new way to read an input must know `as_of`. Tests: `tests/test_fill_history.py`.
+- Code lists (D218): `code_lists` (the spec, its files and page, the Excel file, the join, the warning), called by
+  `surrogate_keys.with_keys`. `xlsx.read_first_sheet` reads the file. Web: `CodeListsPage.tsx`, `CodeColumns.tsx`. Risky: a place
+  that reads `spec.build` without `modelling.with_keys` does not see these columns. Tests: `tests/test_code_lists.py`.
 - Lineage (D193): `sql_lineage` (follows the columns of one query to its inputs), `lineage` (the graph of a domain from
   the published specs: map, table, column, impact of a spec change, CSV and JSON export). Worked out on request, not
   stored. Web: `LineagePage.tsx`, `LineageMap.tsx`, `ImpactList.tsx` (in the spec editor).

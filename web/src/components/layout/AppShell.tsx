@@ -486,6 +486,9 @@ function Sidebar({ route, activeSystem, onNavigate }: { route: Route; activeSyst
             Models
           </NavItem>
           {domain && <ModelLayerItems domain={domain} route={route} counts={side.data?.models} />}
+          <NavItem icon={<ListChecks />} href={forDomain((d) => href.codeLists(d))} active={route.page === "code-lists"} disabled={!domain} tip={NAV_TIPS.codeLists}>
+            Code lists
+          </NavItem>
         </NavGroup>
         <NavGroup label="Run and check">
           <NavItem
@@ -517,9 +520,6 @@ function Sidebar({ route, activeSystem, onNavigate }: { route: Route; activeSyst
           </NavItem>
           <NavItem icon={<BookA />} href={forDomain((d) => href.glossary(d))} active={route.page === "glossary"} disabled={!domain} tip={NAV_TIPS.glossary}>
             Glossary
-          </NavItem>
-          <NavItem icon={<ListChecks />} href={forDomain((d) => href.codeLists(d))} active={route.page === "code-lists"} disabled={!domain} tip={NAV_TIPS.codeLists}>
-            Code lists
           </NavItem>
           <NavItem icon={<GitBranch />} href={forDomain((d) => href.lineage(d))} active={route.page === "lineage"} disabled={!domain} tip={NAV_TIPS.lineage}>
             Lineage
