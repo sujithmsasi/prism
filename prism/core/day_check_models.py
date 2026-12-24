@@ -116,7 +116,7 @@ def _live_behind(settings: Settings, spec: ModelSpec, engine: str, run: dict[str
             out.append(f"{ref} has not run yet. Run {ref}, then check.")
             return
         started = datetime.fromisoformat(built["started"])
-        if built.get("built_from") not in (None, modelling.rows_print(settings, model)):
+        if built.get("built_from") not in (None, _print_of(settings, model)):
             out.append(f"{ref} was changed after its last run. Run {ref}, then check.")
         late = []
         for i in model.inputs:
@@ -151,15 +151,22 @@ def _newer_data(refs: Iterable[str]) -> str:
 def _as_built(settings: Settings, spec: ModelSpec, run: dict[str, Any]) -> ModelSpec:
     """The model that the run built: the saved one, or the published one when a draft was changed after the run. A run from
     before D209 does not say what it built."""
-    if run.get("built_from") in (None, modelling.rows_print(settings, spec)):
+    if run.get("built_from") in (None, _print_of(settings, spec)):
         return spec
     try:
         published, _ = modelling.load_model(settings, spec.domain, spec.model, prefer_draft=False)
     except catalog.NotFound:
         published = None
-    if published is None or run["built_from"] != modelling.rows_print(settings, published) or spec.day_check and not published.day_check:
+    if published is None or run["built_from"] != _print_of(settings, published) or spec.day_check and not published.day_check:
         raise CannotCheck("This model was changed after the run that built its table. Run it, then check.")
     return published
+
+
+def _print_of(settings: Settings, spec: ModelSpec) -> str:
+    try:
+        return modelling.rows_print(settings, spec)
+    except modelling.ModelError as exc:  # a live mart whose model cannot be read live any more; no row is read for this
+        raise CannotCheck(str(exc)) from exc
 
 
 def _table(settings: Settings, engine: str, layer: str, name: str) -> Any:

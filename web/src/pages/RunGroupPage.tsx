@@ -23,6 +23,7 @@ import {
 import { api, type GroupMemberOptions, type GroupRun, type RunGroupDetail } from "@/api";
 import { GroupDomainRepoPanel } from "@/components/DomainRepoPublish";
 import { ConnectorIcon } from "@/components/health";
+import { LiveMartRuns } from "@/components/LiveMart";
 import { Callout, EmptyState, ErrorState, Meta, Mono, PageHeader, PageSkeleton, StatCard } from "@/components/page";
 import { LiveRunLog } from "@/components/RunLog";
 import { GROUP_SPEC_STATUS, GroupRunBadge, MemberStatusBadge, POLICY, SizeBadge, minutes, triggerText } from "@/components/RunGroupBits";
@@ -438,6 +439,7 @@ function GroupRunView({ domain, run, onRerun }: { domain: string; run: GroupRun;
             </TableBody>
           </Table>
         </div>
+        {!!run.live_marts?.length && <LiveMartRuns domain={domain} runs={run.live_marts} />}
         <p className="text-xs text-muted-foreground">
           Each member's run is its own run in the ledger, with its counts, checks and saved log on the object page. Locally members ran one at a
           time; in LUMEN up to {run.max_parallel} run at once.

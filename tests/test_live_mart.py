@@ -374,6 +374,13 @@ def test_a_live_mart_that_fails_never_fails_the_load(ready, sample, monkeypatch,
     assert rows(ready, LIVE, ("merchant_account", "amount")) == before
 
 
+def test_a_model_that_a_live_mart_follows_is_not_deleted(ready):
+    publish(ready, small("shop", "SELECT txn.merchant_account, SUM(txn.amount) AS amount FROM txn GROUP BY 1", ("merchant_account",)))
+    publish(ready, live(sql_text="SELECT m.merchant_account, m.amount FROM m", ref="shop"))
+    with pytest.raises(ModelError, match=LIVE):
+        modelling.delete_model(ready, D, "shop")
+
+
 def test_a_run_group_runs_the_live_mart_once_at_the_end(ready, sample):  # noqa: F811
     publish(ready, live(load={"run_after_load": True}))
     run_groups.save_draft(ready, D, "cards", group(members=[TXN, CARD]))
@@ -429,6 +436,15 @@ def test_new_logic_in_the_master_is_behind_until_both_ran(ready):
     assert result["word"] == "behind" and f"{MASTER} was changed after its last run" in result["reason"], result
     run(ready, MASTER)
     assert checked(ready, LIVE)["word"] == "same"
+
+
+def test_a_model_that_cannot_be_read_live_any_more_says_so(ready):
+    publish(ready, small(sql_text="SELECT transaction_id, amount FROM txn", layer="master"))
+    publish(ready, live_model.make(ready, D, "daily", values=["amount"])["spec"])
+    run(ready, "daily_live")
+    publish(ready, small(sql_text="SELECT transaction_id, amount FROM txn", layer="master", load={"pattern": "append"}))
+    result = checked(ready, "daily_live")
+    assert result["word"] == "not_checked" and "adds rows" in result["reason"], result
 
 
 def test_a_master_that_never_ran(ready):

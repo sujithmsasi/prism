@@ -57,7 +57,7 @@ it("says that the values are added up when a key column is left out", () => {
   tick("card_schemes", "One row for each");
   expect(screen.queryByText(/added up/)).toBeNull();
   tick("merchant_account", "One row for each");
-  expect(screen.getByText(/added up/)).toBeTruthy();
+  expect(screen.getByText("The values are added up")).toBeTruthy();
 });
 
 it("warns about more than ten values, and shows why PRISM refuses", async () => {
@@ -82,7 +82,7 @@ it("says up to when the numbers go, and which model they follow", () => {
   expect(screen.getByText(`Live. Data up to ${at(LIVE.data_up_to!)}`)).toBeTruthy();
   expect(screen.getByRole("link", { name: "merchant_activity" }).getAttribute("href")).toBe("#/models/d/merchant_activity");
   expect(screen.getByText(/runs after each load/)).toBeTruthy();
-  expect(screen.getByText(/paninfo/).textContent).toContain("no load yet");
+  expect(screen.getByText("paninfo").closest("li")!.textContent).toContain("no load yet");
 });
 
 it("shows the day when the data is not from today", () => {
@@ -113,6 +113,8 @@ it("changes how a mart reads a model, and sets the load that a live mart needs",
   expect(spec.inputs[0].read).toBe("live");
   expect(spec.load).toMatchObject({ pattern: "merge", delete_missing: true, run_after_load: true });
   expect((screen.getByLabelText(/Run after each load/) as HTMLInputElement).checked).toBe(true);
+  fireEvent.change(screen.getByLabelText("Only rows of merchant_activity where"), { target: { value: "transactions > 0" } });
+  expect(spec.inputs[0].filter).toBe("transactions > 0");
   fireEvent.change(screen.getByLabelText("How to read merchant_activity"), { target: { value: "current" } });
   expect(spec.inputs[0].read).toBe("current");
   expect(spec.load?.run_after_load).toBeFalsy();

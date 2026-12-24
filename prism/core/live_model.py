@@ -242,7 +242,7 @@ def _waits_for(settings: Settings, domain: str, name: str) -> set[str]:
         if spec.load is None or not spec.load.run_after_load:
             return set()
         return {catalog.table_owner(settings, domain, ref) for ref in sources(settings, spec)}
-    except catalog.NotFound:
+    except catalog.NotFound:  # only a draft
         return set()
     except Exception as exc:  # noqa: BLE001 - one model that cannot be read must not stop the others
         _log.warning("model %s.%s does not run after a load: %s", domain, name, exc)

@@ -22,6 +22,7 @@ import { LiveRunLog, LogLines } from "@/components/RunLog";
 import { ConnectorIcon } from "@/components/health";
 import { TableFormatField } from "@/components/TableFormat";
 import { ModelDomainRepoPanel } from "@/components/DomainRepoPublish";
+import { LiveBanner, MakeLiveMart, ReadChoice } from "@/components/LiveMart";
 import { Callout, ErrorState, Mono, PageHeader, PageSkeleton } from "@/components/page";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -121,12 +122,14 @@ function InputTray({
   preview,
   onRemove,
   onAlias,
+  setSpec,
 }: {
   spec: ModelSpec;
   pickOf: (ref: string) => PickableInput | undefined;
   preview: ModelPreview | null;
   onRemove: (alias: string) => void;
   onAlias: (index: number, alias: string) => void;
+  setSpec: (s: ModelSpec) => void;
 }) {
   if (spec.inputs.length === 0) {
     return <div className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">Add the objects this model reads.</div>;
@@ -152,6 +155,7 @@ function InputTray({
                 alias
                 <Input value={inp.alias} onChange={(e) => onAlias(i, e.target.value)} className="h-7 w-24 font-mono text-xs" aria-label={`Alias of ${inp.ref}`} />
               </label>
+              <ReadChoice spec={spec} index={i} setSpec={setSpec} />
               <span>{pick?.columns.length ?? "?"} columns</span>
               <span>key {pick?.key.join(", ")}</span>
               {seen && <span>{seen.rows} rows in preview</span>}
@@ -870,6 +874,9 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
                 </a>
               </Button>
             )}
+            {!isNew && detail.data?.has_published && ["master", "mart"].includes(spec.layer) && !detail.data.live && targets.length > 0 && (
+              <MakeLiveMart domain={domain} model={spec.model} keyColumns={spec.key} columns={targets} />
+            )}
             <Button variant="outline" onClick={saveNow} disabled={busy || save.isPending || !validName || !spec.inputs.length}>
               <Save /> {save.isPending ? "Saving…" : "Save draft"}
             </Button>
@@ -877,6 +884,7 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
         }
       />
       {!isNew && <AssetLock domain={domain} kind="model" name={model} />}
+      {!isNew && detail.data?.live && <LiveBanner domain={domain} live={detail.data.live} failed={runs[0]?.status === "failed" ? runs[0].message : undefined} />}
       {!isNew && <OpenRequestBanner domain={domain} model={spec.model} unsaved={dirty || busy || save.isPending} />}
       <Stepper current={step} reachable={(i) => !busy && reachable(i)} onGo={setStep} />
       {isNew && startPrompt && step < 2 && (
@@ -932,6 +940,7 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
                 preview={preview}
                 onRemove={(alias) => setSpec(removeInput(spec, alias))}
                 onAlias={(i, alias) => setSpec(renameInput(spec, i, alias))}
+                setSpec={setSpec}
               />
             </div>
             <div className="space-y-2">
@@ -1093,7 +1102,7 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
             <Summary label="Key" value={<Mono className="text-sm">{spec.key.join(", ") || "none"}</Mono>} />
           </div>
           <LoadForm spec={spec} setSpec={setSpec} />
-          <ChangedRows domain={domain} spec={spec} setSpec={setSpec} saved={!isNew && !dirty} check={detail.data?.changed_check} onChecked={refresh} />
+          {!spec.inputs.some((i) => i.read === "live") && <ChangedRows domain={domain} spec={spec} setSpec={setSpec} saved={!isNew && !dirty} check={detail.data?.changed_check} onChecked={refresh} />}
           {spec.load?.pattern === "merge" && (
             <div className="rounded-lg border p-4">
               <TableFormatField domain={domain} kind="model" name={spec.model} value={spec.load.table_format ?? 2}

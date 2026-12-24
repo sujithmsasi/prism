@@ -281,6 +281,17 @@ export const splitList = (text: string) => text.split(",").map((s) => s.trim()).
 
 export const DEFAULT_LOAD: ModelLoad = { pattern: "merge", change_detection: "record_hash", when_no_rows: "skip", delete_missing: false, publish: "wap" };
 
+/** Read a model live, or its saved table (D211). A live mart builds all its rows, removes the ones that are gone, and by
+ * default runs after each load. */
+export function setRead(spec: ModelSpec, index: number, read: "current" | "live"): ModelSpec {
+  const inputs = spec.inputs.map((i, n) => (n === index ? { ...i, read } : i));
+  if (inputs.some((i) => i.read === "live")) {
+    const load: ModelLoad = { ...DEFAULT_LOAD, ...spec.load, pattern: "merge", delete_missing: true, rebuild: "all", full_every: null };
+    return { ...spec, inputs, load: { ...load, run_after_load: spec.load?.run_after_load ?? true, when_no_rows: "succeed_empty" } };
+  }
+  return { ...spec, inputs, load: spec.load ? { ...spec.load, run_after_load: false } : spec.load };
+}
+
 // Only the changed rows (D192) ---------------------------------------------------------------------
 
 export type ChangeWhen = "touched" | "all" | "ignore";

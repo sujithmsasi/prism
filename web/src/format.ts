@@ -60,6 +60,13 @@ export function formatTime(iso: string | null | undefined, now: Date = new Date(
   return t.toLocaleString();
 }
 
+/** The time of day, with the day in front when it is not today. */
+export function clockTime(iso: string, now: Date = new Date()): string {
+  const t = new Date(iso);
+  const time = t.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  return t.toDateString() === now.toDateString() ? time : `${t.toLocaleDateString()} ${time}`;
+}
+
 export function formatCell(value: unknown): string {
   if (value === null || value === undefined) return "";
   if (typeof value === "object") return JSON.stringify(value);

@@ -34,6 +34,7 @@ import { DomainRepoPanel } from "@/components/DomainRepoPublish";
 import { PipelineStrip } from "@/components/PipelineStrip";
 import { RenameObject } from "@/components/RenameObject";
 import { LiveRunLog, SavedRunLog } from "@/components/RunLog";
+import { LiveMartRuns } from "@/components/LiveMart";
 import { Callout, EmptyState, ErrorState, Meta, Mono, PageHeader, PageSkeleton } from "@/components/page";
 import { RunStatusBadge } from "@/components/status";
 import { MANY_TABLES, useFold } from "@/components/Fold";
@@ -405,7 +406,7 @@ export function ObjectPage({ domain, object, tab }: { domain: string; object: st
         <LiveRunLog logId={liveLog.id} engine={liveLog.engine} onClose={() => setLiveLog({ ...liveLog, open: false })} />
       )}
       {savedLog && <SavedRunLog domain={domain} object={object} batchId={savedLog} onClose={() => setSavedLog(null)} />}
-      {results && <RunResults results={results} onReprocess={summary.connector === "rest_api" ? undefined : reprocess} busy={runNow.isPending} />}
+      {results && <RunResults domain={domain} results={results} onReprocess={summary.connector === "rest_api" ? undefined : reprocess} busy={runNow.isPending} />}
 
       {openDraft && (
         <Callout
@@ -523,10 +524,12 @@ function describeEvent(e: SchemaEvent): string {
 }
 
 export function RunResults({
+  domain,
   results,
   onReprocess,
   busy = false,
 }: {
+  domain?: string;
   results: Run[];
   onReprocess?: () => void;
   busy?: boolean;
@@ -538,6 +541,7 @@ export function RunResults({
       </Callout>
     );
   }
+  const liveMarts = results.flatMap((r) => r.live_marts ?? []);
   const worst = results.map((r) => runStatus(r.status).tone);
   const tone = worst.includes("bad") ? "bad" : worst.includes("warn") ? "warn" : "good";
   const skipped = results.filter((r) => r.status === "skipped_already_loaded").length;
@@ -563,6 +567,7 @@ export function RunResults({
             {r.rest_api?.tables && <TableChanges tables={r.rest_api.tables} />}
           </div>
         ))}
+        {domain && liveMarts.length > 0 && <LiveMartRuns domain={domain} runs={liveMarts} />}
       </div>
     </Callout>
   );
