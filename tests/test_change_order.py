@@ -8,6 +8,7 @@ import pytest
 
 from data.synthetic import qlik_cdc
 from prism.core import catalog, query
+from prism.core.ledger import Ledger
 from prism.core.pipeline import run_file
 from prism.engine.spark_iceberg import spark_status
 
@@ -299,3 +300,57 @@ def test_a_key_that_base_did_not_close_is_closed_by_the_next_file(engine, settin
         assert load(4, "A", "C", "D") == "failed"
     assert load(4, "A", "C", "D", at=5) == "succeeded"
     assert base()["E"] == "N"
+
+
+# A base table that is turned on later, or was off for some time (D215) --------------------------------------------------
+
+def _last_run(loads):
+    return [r for r in Ledger(loads.settings.warehouse).runs() if r["object"] == loads.spec.object][-1]
+
+
+@pytest.mark.parametrize("history", ["scd1", "scd2"])
+def test_a_base_turned_on_later_gets_all_the_current_rows(loads, history):
+    off, on = loads.with_base(enabled=False), loads.with_base(history=history)
+    a, b = _two_files(loads)
+    loads.load(a, off)
+    loads.load(b, off)
+    loads.load(loads.file("c", (4, "I", 20, "initiated")), on)
+    assert loads.same(on) == {1: "settled", 3: "in_transit", 4: "initiated"}
+    run = _last_run(loads)
+    assert run["rows"]["base_inserted"] == 1 and run["rows"]["base_total"] == 3 and run["rows"]["base_caught_up"] == 2
+    assert "2 rows that the datalake had already" in run["message"]
+
+
+@pytest.mark.parametrize("history", ["scd1", "scd2"])
+def test_a_base_that_was_off_for_some_files_follows_the_datalake_again(loads, history):
+    """One key changed, one was deleted and one is new while base was off. The next file has none of them."""
+    off, on = loads.with_base(enabled=False), loads.with_base(history=history)
+    a, b = _two_files(loads)
+    loads.load(a, on)
+    loads.load(b, off)
+    loads.load(loads.file("c", (4, "I", 20, "initiated")), on)
+    assert loads.same(on) == {1: "settled", 3: "in_transit", 4: "initiated"}
+    if history == "scd2":
+        flags = sorted((r["payment_id"], r["transit_status"], r["latest_row_indicator"]) for r in loads.engine.read_table(on, "base"))
+        assert flags == [(1, "initiated", "N"), (1, "settled", "Y"), (2, "initiated", "N"), (3, "in_transit", "Y"),
+                         (4, "initiated", "Y")]
+
+
+def test_a_base_that_was_always_on_has_nothing_to_catch_up(loads):
+    spec = loads.with_base(history="scd2")
+    for f in (*_two_files(loads), loads.file("c", (1, "D", 20, "settled"), (3, "U", 20, "settled"))):
+        loads.load(f, spec)
+        run = _last_run(loads)
+        assert "base_caught_up" not in run["rows"] and run["message"] == "loaded and reconciled"
+    assert loads.engine.match_base(spec, T0 + timedelta(days=1)) == 0
+
+
+def test_a_base_turned_on_later_gets_the_rows_of_earlier_files(engine, settings, tmp_path):
+    """The same for a source with no change files, where the next file has only new keys."""
+    on = catalog.load_object(settings, D, "eft_batch_summary").model_copy(update={"load_mode": "incremental_file"})
+    off = on.model_copy(update={"base": on.base.model_copy(update={"enabled": False})})
+    for n, (spec, refs) in enumerate(((off, "AB"), (on, "C"))):
+        path = tmp_path / f"batch_summary_{n}.csv"
+        path.write_text("Batch Reference,Currency,Total Amount,Instruction Count\n" + "".join(f"{r},USD,5.00,1\n" for r in refs))
+        assert run_file(settings, spec, path, engine, now=T0 + timedelta(hours=n)).status == "succeeded"
+    assert sorted(r["batch_ref"] for r in engine.read_table(on, "base")) == ["A", "B", "C"]
