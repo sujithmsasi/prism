@@ -40,15 +40,19 @@ In a mart that you write yourself, choose **Live, from the loaded rows** on an i
   too. So the run reads only objects.
 - It uses the **published** version of each model behind it. A draft changes no live number. A model that was never published is
   read from its draft.
-- The parameters of a followed model get their default values. `:business_date` is the date of the mart's own run.
+- The parameters of a followed model get their default values.
+- `:business_date` is the newest date that an object behind the mart was loaded for. So a load after midnight, or a second load
+  of an old day, still gives the numbers of the newest day. A run can also get a date of its own.
+- **A repeated key stops the run.** A table has one row for each key. If a model behind the mart gives a key twice, its SQL
+  gives other totals than its table. The run then fails with the name of that model, and the old rows stay.
 - **All rows are built again.** Nothing is added to an old total. So a late, changed or deleted row is right in the next run.
 - When no row changed, no save is made in the table.
 
 ## After each load
 
-With **Run after each load of an object behind it** on, PRISM runs the published live mart after each good load of an object behind it. In a run group
-it runs once, after all members. The load is finished first. If the live mart fails, the load stays good, the old rows stay, and
-the page of the mart shows the error.
+With **Run after each load of an object behind it** on, PRISM runs the published live mart after each good load of an object
+behind it. In a run group it runs once, after all members. The load is finished first. If the live mart fails, the load stays
+good, the old rows stay, and the page of the mart shows the error.
 
 A load that uses the Spark engine runs the live mart on Spark too.
 
@@ -67,11 +71,15 @@ The draft has one line for each value. It compares the live table with the saved
 |---|---|
 | Both have the newest rows, and the values agree | Same |
 | The followed model did not run since the last load | Behind: run that model, then check |
+| It ran for another business date, and a value differs | Behind: run it for the date that the check names |
+| Its last run failed or wrote nothing | Behind: see the runs of that model |
+| It ran from a draft | Behind: publish the draft or discard it, and run it again |
 | Both have the newest rows, and a value differs | Different |
 
 ## What is refused, and why
 
-Only a mart can read live, so no table with history is built from numbers that can still change. PRISM names the model and the reason
+Only a mart can read live, so no table with history is built from numbers that can still change. PRISM names the model and the
+reason
 when the followed model:
 
 - adds rows on each run, or keeps the rows of earlier runs. Its SQL gives only the rows of one run
@@ -92,5 +100,8 @@ rows. The end of day check then shows the difference.
 
 - The numbers are as new as the datalake. Rows that wait in staging are not read yet.
 - The numbers can still change during the day. The followed model stays the final one.
+- A run checks its own tests, and that no model behind it repeats a key. It does not run the other tests and rules of those
+  models.
+- When the SQL of a followed model gives no rows, that model can keep its old rows. The live mart then has none.
 - Publish to a domain repository is refused for now. PRISM does not write the job of a live mart for AWS yet.
 - The live mart works out every step behind its columns in each run. Follow a simpler model when that takes too long.

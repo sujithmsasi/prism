@@ -110,6 +110,7 @@ def cmd_run(args, settings: Settings) -> int:
             return 1
         for r in results:
             print(f"{r['status']:24} {r['file']}  {r['message']}")
+        _print_live_marts(results[-1].get("live_marts") if results else None)
         return 0 if all(r["status"] in ("succeeded", "skipped_already_loaded") for r in results) else 2
     if spec.source.connector not in ("file_csv", "file_json", "cdc"):
         print(f"run is not available yet for {spec.source.connector} objects")
@@ -143,7 +144,11 @@ def cmd_run(args, settings: Settings) -> int:
 def _run_live_marts(settings: Settings, spec, results: list[dict], engine: str | None) -> None:
     from prism.core import live_model
 
-    for ran in live_model.after_loads(settings, spec.domain, {spec.object: results}, engine):
+    _print_live_marts(live_model.after_loads(settings, spec.domain, {spec.object: results}, engine))
+
+
+def _print_live_marts(runs: list[dict] | None) -> None:
+    for ran in runs or []:
         print(f"\nlive mart {ran['model']}: {ran['status']}. {ran['message']}")
 
 

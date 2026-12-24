@@ -488,12 +488,14 @@ def model_users(settings: Settings, domain: str, model: str) -> list[str]:
     for name in model_names(settings, domain):
         if name == model:
             continue
-        try:
-            spec, _ = load_model(settings, domain, name)
-        except Exception:  # noqa: BLE001 - an unreadable model uses nothing we can tell
-            continue
-        if any(i.kind == "model" and i.ref == model for i in spec.inputs):
-            out.append(f"model {name}")
+        for draft in (True, False):  # a run after a load reads the published one (D211)
+            try:
+                spec, _ = load_model(settings, domain, name, prefer_draft=draft)
+            except Exception:  # noqa: BLE001 - an unreadable model uses nothing we can tell
+                continue
+            if any(i.kind == "model" and i.ref == model for i in spec.inputs):
+                out.append(f"model {name}")
+                break
     for name in workflows.workflow_names(settings, domain):
         try:
             wf, _ = workflows.load_workflow(settings, domain, name)
@@ -856,13 +858,15 @@ def sql_parts(settings: Settings, domain: str, data: dict[str, Any], edit: dict[
     return out
 
 
-def _planned(settings: Settings, spec: ModelSpec) -> tuple[str, str | None]:
-    """The model's SQL and what is wrong with it, tried over empty inputs with the right columns."""
+def _planned(settings: Settings, spec: ModelSpec, live: bool = False) -> tuple[str, str | None]:
+    """The model's SQL and what is wrong with it, tried over empty inputs with the right columns. `live`: its inputs that are
+    models are worked out in the same run, so they have no columns that a run writes (D211)."""
     sql = "" if spec.build.mode == "steps" else model_sql(spec)
     con = _connect()
     try:
         for inp in spec.inputs:
-            con.register(inp.alias, _input_schema(settings, spec.domain, inp).empty_table())
+            read = inp.model_copy(update={"read": "live"}) if live and inp.kind == "model" else inp
+            con.register(inp.alias, _input_schema(settings, spec.domain, read).empty_table())
         _lock(con)
         params = model_steps.resolve_params(spec)
         if spec.build.mode == "steps":
@@ -1498,7 +1502,7 @@ def _build(settings: Settings, engine, spec: ModelSpec, depth: int = 0, params: 
     A multi-step model compiles its steps over the inputs first (D115); step_limit adds a preview per step.
     `rebuild` (local engine) keeps only the rows this run builds (D192)."""
     duckdb = _duckdb()
-    written, (spec, live) = spec, live_model.expand(settings, spec)
+    written, (spec, live, repeats) = spec, live_model.expand(settings, spec)
     steps_mode = spec.build.mode == "steps"
     params, sql = _start_build(spec, params)
     con = _connect()
@@ -1556,6 +1560,7 @@ def _build(settings: Settings, engine, spec: ModelSpec, depth: int = 0, params: 
         else:
             con.register("__out", output)
             tests = _tests(con, spec, output.num_rows, info, rebuild)
+        tests += live_model.key_tests(repeats, _typed(spec, params), lambda text: con.execute(text).fetchall()[0][0])
     finally:
         con.close()
     if depth == 0:
@@ -1586,6 +1591,16 @@ class _SparkQueries:
         return [tuple(r.values()) for r in self.table.to_pylist()]
 
 
+def _typed(spec: ModelSpec, params: dict[str, Any]) -> dict[str, tuple[str, Any]]:
+    types = model_steps.param_types(spec)
+    return {name: (types[name], value) for name, value in params.items() if name in types}
+
+
+def _count_in_spark(engine, text: str, views: dict[str, Any]) -> int:
+    with _spark_errors(), engine.sql_frame(spark_sql(text), views) as df:
+        return df.first()[0]
+
+
 @contextmanager
 def _build_in_spark(settings: Settings, engine, spec: ModelSpec, params: dict[str, Any],
                     rebuild: changed_rows.Rebuild | None = None) -> Iterator[dict[str, Any]]:
@@ -1593,7 +1608,7 @@ def _build_in_spark(settings: Settings, engine, spec: ModelSpec, params: dict[st
     inputs, steps and tests. No input and no result is brought into Python, so a large table does not have to fit
     there. Join warnings and step samples are for Verify, and are not worked out here. `rebuild` keeps only the rows
     this run builds (D192)."""
-    written, spec = spec, live_model.expanded(settings, spec)
+    written, (spec, _, repeats) = spec, live_model.expand(settings, spec)
     params, sql = _start_build(spec, params)
     views, info = _spark_inputs(settings, engine, spec, 0, params, rebuild)
     steps: list[dict[str, Any]] = []
@@ -1616,6 +1631,7 @@ def _build_in_spark(settings: Settings, engine, spec: ModelSpec, params: dict[st
             frame.drop("key_hash", "record_hash").createOrReplaceTempView("__out")
             try:
                 tests = _tests(_SparkQueries(engine), spec, rows, info, rebuild)
+                tests += live_model.key_tests(repeats, _typed(spec, params), lambda text: _count_in_spark(engine, text, views))
             finally:
                 engine.spark.catalog.dropTempView("__out")
             tests += [run_example(settings, written, ex) for ex in spec.tests.examples]
@@ -2196,6 +2212,8 @@ def _run_model(settings: Settings, domain: str, model: str, name: str,
     log(f"Run {spec.layer}.{spec.model} on the {name} engine")
     try:
         record["built_from"] = rows_print(settings, spec)
+        if reads_live(spec) and not (values or {}).get("business_date") and (day := live_model.business_date(settings, spec)):
+            values = {**(values or {}), "business_date": day}
         params = model_steps.resolve_params(spec, values, run_id=run_id)
         record["params"] = {k: catalog._json_value(v) for k, v in params.items()}
         if reads_live(spec):

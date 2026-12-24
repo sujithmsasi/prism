@@ -76,6 +76,7 @@ class _Now:
     inputs: dict[str, _Input]
     loaded_for: str | None  # the newest business date that any object behind the model was loaded for
     behind: list[str]  # why a live mart, or the model that it follows, is older than the loaded rows (D211)
+    other_day: list[str]  # why the two can differ though both are new: they ran for different business dates
 
 
 def _now(settings: Settings, spec: ModelSpec, engine: str | None) -> _Now:
@@ -94,30 +95,44 @@ def _now(settings: Settings, spec: ModelSpec, engine: str | None) -> _Now:
         if _changed_after(table, datetime.fromisoformat(run["finished"])):  # a run does not take the lock of the loads
             raise CannotCheck("A run is still writing this table, or it stopped before its end. Check after the next run.")
         return _Now(spec, engine, run, later, table, _inputs(settings, spec, engine), _loaded_for(settings, spec),
-                    _live_behind(settings, spec, engine, run) if reads_live(spec) else [])
+                    *(_live_behind(settings, spec, engine, run) if reads_live(spec) else ([], [])))
 
 
-def _live_behind(settings: Settings, spec: ModelSpec, engine: str, run: dict[str, Any]) -> list[str]:
+def _live_behind(settings: Settings, spec: ModelSpec, engine: str, run: dict[str, Any]) -> tuple[list[str], list[str]]:
     """A live mart reads the objects and is compared with the saved table of the model it follows. So each of the two can be
-    the older one, also when the model is behind because of another model in between."""
-    newer = [ref for ref in live_model.sources(settings, spec)
+    the older one, also when the model is behind because of another model in between. The second list names the models whose
+    last run was for another business date."""
+    newer = [ref for ref in live_model.sources(settings, spec, own=False)
              if _object_changed(settings, spec.domain, ref, engine, datetime.fromisoformat(run["started"]))]
     out = [_newer_data(newer)] if newer else []
     seen: set[str] = set()
+    other_day: list[str] = []
+    day = (run.get("params") or {}).get("business_date")
 
     def look(ref: str) -> None:
         if ref in seen:
             return
         seen.add(ref)
         model = live_model.followed(settings, spec.domain, ref)
-        built = next((r for r in modelling._runs(settings, spec.domain, ref)  # noqa: SLF001
-                      if r.get("status") == "passed" and r.get("engine") == engine), None)
+        runs = [r for r in modelling._runs(settings, spec.domain, ref) if r.get("engine") == engine]  # noqa: SLF001
+        built = next((r for r in runs if r.get("status") == "passed"), None)
         if built is None:
             out.append(f"{ref} has not run yet. Run {ref}, then check.")
             return
         started = datetime.fromisoformat(built["started"])
         if built.get("built_from") not in (None, _print_of(settings, model)):
-            out.append(f"{ref} was changed after its last run. Run {ref}, then check.")
+            saved, _ = modelling.load_model(settings, spec.domain, ref)
+            out.append(f"{ref} was changed after its last run. Run {ref}, then check."
+                       if _print_of(settings, saved) == _print_of(settings, model) else
+                       f"The last run of {ref} used its draft, and a live mart follows the published one. Publish the draft or "
+                       f"discard it. Then run {ref}, and check.")
+        if runs[0]["status"] in ("skipped", "failed"):
+            out.append(f"The last run of {ref} {'failed' if runs[0]['status'] == 'failed' else 'wrote nothing'}, so its table is "
+                       f"from an earlier run. See the runs of {ref}.")
+            return
+        ran_for = (built.get("params") or {}).get("business_date")
+        if day and ran_for and ran_for != day and "business_date" in live_model._params_used(model):  # noqa: SLF001
+            other_day.append(f"{ref} ran for {ran_for}, and this live mart for {day}. Run {ref} for {day}, then check.")
         late = []
         for i in model.inputs:
             if i.kind == "object" or i.read == "live":
@@ -134,7 +149,7 @@ def _live_behind(settings: Settings, spec: ModelSpec, engine: str, run: dict[str
     for i in spec.inputs:
         if i.read == "live":
             look(i.ref)
-    return out
+    return out, other_day
 
 
 def _object_changed(settings: Settings, domain: str, ref: str, engine: str, moment: datetime) -> bool:
@@ -257,6 +272,9 @@ def _checked(settings: Settings, spec: ModelSpec, day: date, now: _Now) -> dict[
             if _word(then) == DIFFERENT:
                 reasons.insert(0, "The numbers already differed at the last run. The lines show the numbers of that time.")
                 return _result(DIFFERENT, then.lines, [*reasons, *then.notes])
+    if word == DIFFERENT and not behind and now.other_day:
+        reasons = [*now.other_day, *reasons]
+        behind = True
     if behind:
         word = BEHIND
     elif word == DIFFERENT:

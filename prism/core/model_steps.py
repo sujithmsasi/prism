@@ -196,6 +196,8 @@ def _duckdb_literal(kind: str, value: Any) -> str:
         return "TRUE" if value else "FALSE"
     if kind in ("integer", "decimal"):
         text = format(value, "f") if kind == "decimal" else str(value)
+        if kind == "decimal" and "." not in text:  # else DuckDB and Spark take it for a whole number
+            return f"CAST({text} AS DECIMAL({len(text.lstrip('-'))}, 0))"
         return f"({text})" if value < 0 else text  # "- -1" and not a comment
     return _sql_literal(value)
 

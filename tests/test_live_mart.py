@@ -356,7 +356,7 @@ def test_a_base_behind_it_that_gives_a_key_twice_stops_the_run(ready):
 
 
 def test_an_empty_and_a_blank_key_are_the_same_key(ready):
-    text = "SELECT CASE WHEN n = 1 THEN '' WHEN n > 2 THEN transaction_id END AS transaction_id, amount FROM (SELECT *, row_number() OVER (ORDER BY transaction_id) AS n FROM txn)"
+    text = "SELECT CASE WHEN n = 1 THEN '' WHEN n > 2 THEN CAST(transaction_id AS VARCHAR) END AS transaction_id, amount FROM (SELECT *, row_number() OVER (ORDER BY transaction_id) AS n FROM txn)"
     publish(ready, small("blank", text, layer="master", tests={"generated": []}, load={"pattern": "full"}))
     publish(ready, live(sql_text="SELECT m.transaction_id, m.amount FROM m", ref="blank", key=("transaction_id",)))
     assert modelling.run_model(ready, D, LIVE)["status"] == "failed"
@@ -364,9 +364,10 @@ def test_an_empty_and_a_blank_key_are_the_same_key(ready):
 
 def test_a_model_built_in_steps_over_a_model(ready):
     publish(ready, small("daily", "SELECT txn.transaction_id, txn.merchant_account, txn.amount, txn.updated_at FROM txn"))
-    steps = [{"name": "last", "type": "latest_per_key", "from": "d", "partition_by": ["merchant_account"], "order_by": ["updated_at desc", "transaction_id"]}]
+    steps = [{"name": "last", "type": "latest_per_key", "from": "d", "partition_by": ["merchant_account"], "order_by": ["updated_at desc", "transaction_id"]},
+             {"name": "out", "type": "sql", "sql": "SELECT merchant_account, amount FROM last"}]
     data = small("newest", key=("merchant_account",), layer="master", inputs=[{"ref": "daily", "alias": "d", "kind": "model"}])
-    publish(ready, {**data, "build": {"mode": "steps", "steps": steps, "output": "last"}})
+    publish(ready, {**data, "build": {"mode": "steps", "steps": steps, "output": "out"}})
     run(ready, "daily")
     run(ready, "newest")
     publish(ready, live(sql_text="SELECT m.merchant_account, m.amount FROM m", ref="newest"))
@@ -376,6 +377,7 @@ def test_a_model_built_in_steps_over_a_model(ready):
 
 def test_a_column_that_only_a_saved_table_has_is_named(ready):
     publish(ready, small("daily", "SELECT txn.transaction_id, txn.amount FROM txn"))
+    run(ready, "daily")
     publish(ready, small("newest", "SELECT d.transaction_id, d.updated_ts AS seen FROM d", layer="master",
                          inputs=[{"ref": "daily", "alias": "d", "kind": "model"}]))
     message = refused(ready, live(sql_text="SELECT m.transaction_id, m.seen FROM m", ref="newest", key=("transaction_id",)))
@@ -547,7 +549,7 @@ def test_the_end_of_day_check_compares_with_the_saved_master(ready, sample):  # 
 
 
 def test_the_check_finds_a_live_mart_that_is_wrong(ready):
-    run(ready, MASTER)
+    modelling.run_model(ready, D, MASTER, params={"business_date": DAY})
     data = live_model.make(ready, D, MASTER, values=["total_signed_amount"])["spec"]
     text = json.dumps(data).replace("m.total_signed_amount", "m.total_signed_amount + 1 AS total_signed_amount", 1)
     publish(ready, json.loads(text))
@@ -789,3 +791,7 @@ def test_both_engines_give_the_same_rows(spark_ok, ready, sample):  # noqa: F811
     assert rows(ready, LIVE, columns) == here != rows(ready, LIVE, columns, engine="spark")
     load(ready)
     assert rows(ready, LIVE, columns) == rows(ready, LIVE, columns, engine="spark")
+    publish(ready, small("twice", TWICE, layer="master", tests={"generated": []}, load={"pattern": "merge", "delete_missing": True}))
+    publish(ready, live_model.make(ready, D, "twice", values=["amount"], key=["currency_code"])["spec"])
+    done = modelling.run_model(ready, D, "twice_live", engine="spark")
+    assert done["status"] == "failed" and "twice_key_unique" in done["message"], done

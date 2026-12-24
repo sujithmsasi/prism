@@ -1564,9 +1564,11 @@ Revisit if: LUMEN has to give the word Source moved, or needs one job for all ta
 - All rows are built in each run. No list of changed rows is used, because a few values over 1 crore rows took less than a second in DuckDB.
 - Refused, with the name of the model and the reason: a followed model whose table has the rows of many runs, a parameter without a default value, an input with history or changes, and an Athena step.
 - A followed model may merge without `delete_missing`. Its table can then keep rows that the live mart does not have, and the end of day check shows it.
+- A run fails when a model behind it gives a key more than once. The table of that model has one row for each key, so its SQL would give other totals.
+- Without a date, a run is for the newest business date that an object behind it was loaded for. A load of an old day does not take the mart back.
 - `load.run_after_load` runs the published live mart after each good load of an object behind it, and once after a run group. The load is finished before that, so a live mart that fails never fails a load.
 - **Make a live mart** writes the draft for a few values of a published master or mart, with a line of the end of day check for each value. A person publishes it.
-- The check compares the live table with the saved table of the followed model. Behind means here that the followed model is the older one.
+- The check compares the live table with the saved table of the followed model. Behind means here that the followed model is the older one, or that it ran for another business date.
 - A merge or full load that changes no row makes no save on the local engine, as on Spark. This is true for every model with a `load` block. Else a run every few minutes makes hundreds of saves a day.
 - Publish to a domain repository is refused until PRISM writes the job for AWS.
 Details in `docs/live-mart.md`.

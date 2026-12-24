@@ -609,15 +609,21 @@ def run_group(settings: Settings, domain: str, name: str, *, engine: str | None 
         run_log.log(f"Run group {name}: {record['status']} ({record['counts']['ok']} of {len(order)} succeeded, "
                     f"{record['counts']['failed']} failed)", "info" if record["status"] in ("succeeded", "no_input")
                     else "warn")
-    # Once for the whole group, so a live mart does not run after each member (D211)
-    ran = live_model.after_loads(settings, domain, {n: m.get("results") or [] for n, m in by_member.items()}, engine)
-    if ran:
-        record["live_marts"] = ran
     path = _paths(settings, domain, name)["runs"]
+    line = json.dumps(record, default=str) + "\n"
     with _lock:
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("a", encoding="utf-8") as fh:
-            fh.write(json.dumps(record, default=str) + "\n")
+            fh.write(line)
+    # The group run is finished and on record. Once for the whole group, so a live mart does not run after each member (D211)
+    ran = live_model.after_loads(settings, domain, {n: m.get("results") or [] for n, m in by_member.items()}, engine)
+    if ran:
+        record["live_marts"] = ran
+        with _lock:
+            lines = path.read_text(encoding="utf-8")
+            new = path.with_suffix(".new")
+            new.write_text(lines.replace(line, json.dumps(record, default=str) + "\n"), encoding="utf-8")
+            new.replace(path)
     return record
 
 

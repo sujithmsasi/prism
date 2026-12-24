@@ -10,9 +10,9 @@ from __future__ import annotations
 import logging
 import re
 import threading
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from datetime import datetime
-from typing import Any
+from typing import Any, NamedTuple
 
 import sqlglot
 from sqlglot import exp
@@ -43,27 +43,33 @@ def followed(settings: Settings, domain: str, ref: str) -> ModelSpec:
         return modelling.load_model(settings, domain, ref)[0]
 
 
+class Expanded(NamedTuple):
+    spec: ModelSpec  # the mart as it runs
+    given: str  # the WITH part that gives its live inputs ("" when it has none)
+    repeats: dict[str, str]  # a model behind it -> the SQL that counts the keys which it gives more than once
+
+
 def expanded(settings: Settings, spec: ModelSpec) -> ModelSpec:
     """The mart as it runs: one SQL, in which each live input is the SQL of its model. The model itself when it has none."""
-    return expand(settings, spec)[0]
+    return expand(settings, spec).spec
 
 
-def expand(settings: Settings, spec: ModelSpec) -> tuple[ModelSpec, str]:
-    """The mart as it runs, and the WITH part that gives its live inputs ("" when it has none)."""
+def expand(settings: Settings, spec: ModelSpec) -> Expanded:
+    repeats: dict[str, str] = {}
     if not reads_live(spec):
-        return spec, ""
+        return Expanded(spec, "", repeats)
     names = {i.alias for i in spec.inputs}
     inputs: list[ModelInput] = []
     parts: list[str] = []
     for inp in spec.inputs:
         if inp.read == "live":
-            sql = _inside(settings, spec.domain, inp.ref, inp.alias, inputs, parts, names, (spec.model,))
+            sql = _inside(settings, spec.domain, inp.ref, inp.alias, inputs, parts, names, (spec.model,), repeats)
             parts.append(_part(inp.alias, sql, inp.filter))
         else:
             inputs.append(inp)
     given = "WITH " + ",\n".join(parts)
     sql = f"{given}\nSELECT * FROM (\n{model_sql(spec)}\n) AS __mart"
-    return spec.model_copy(update={"inputs": inputs, "build": Build(mode="sql", sql=sql)}), given
+    return Expanded(spec.model_copy(update={"inputs": inputs, "build": Build(mode="sql", sql=sql)}), given, repeats)
 
 
 def _part(name: str, sql: str, where: str | None) -> str:
@@ -72,7 +78,7 @@ def _part(name: str, sql: str, where: str | None) -> str:
 
 
 def _inside(settings: Settings, domain: str, ref: str, prefix: str, inputs: list[ModelInput], parts: list[str], names: set[str],
-            on_way: tuple[str, ...]) -> str:
+            on_way: tuple[str, ...], repeats: dict[str, str]) -> str:
     """The SQL of one model, with a name of its own for each input. Objects are added to `inputs`, and the models that it
     reads to `parts`."""
     from prism.core import modelling
@@ -83,7 +89,10 @@ def _inside(settings: Settings, domain: str, ref: str, prefix: str, inputs: list
     spec = followed(settings, domain, ref)
     if why := _why_not(settings, spec):
         raise modelling.ModelError(f"PRISM cannot read {ref} live. {why}")
-    text, problem = modelling._planned(settings, spec)  # noqa: SLF001
+    text, problem = modelling._planned(settings, spec, live=True)  # noqa: SLF001
+    if problem and modelling._planned(settings, spec)[1] is None:  # noqa: SLF001
+        raise modelling.ModelError(f"PRISM cannot read {ref} live. It uses a column that only the saved table of its input "
+                                   f"has: {problem}")
     if problem:
         raise modelling.ModelError(f"PRISM cannot read {ref} live. It does not build: {problem}")
     renamed = {}
@@ -93,9 +102,32 @@ def _inside(settings: Settings, domain: str, ref: str, prefix: str, inputs: list
         if i.kind == "object":
             inputs.append(ModelInput(ref=i.ref, alias=name, filter=where))
         else:
-            sql = _inside(settings, domain, i.ref, name, inputs, parts, names, (*on_way, ref))
+            sql = _inside(settings, domain, i.ref, name, inputs, parts, names, (*on_way, ref), repeats)
             parts.append(_part(name, sql, where))
-    return _with_values(spec, _with_names(ref, text, renamed))
+    sql = _with_values(spec, _with_names(ref, text, renamed))
+    # Its table has one row for each key, or no new rows at all when its own test finds a repeated key.
+    if spec.load is not None or "key_unique" in spec.tests.generated:
+        before = "WITH " + ",\n".join(parts) + "\n" if parts else ""
+        # A blank key and an empty text are the same key (row_hash.key_hash).
+        key = ", ".join(f"COALESCE(CAST({_quoted(k)} AS VARCHAR), '')" for k in spec.key)
+        repeats[ref] = (f"{before}SELECT COUNT(*) AS n FROM (\nSELECT 1 AS one FROM (\n{sql}\n) AS __live\nGROUP BY {key}\n"
+                        "HAVING COUNT(*) > 1\n) AS __keys")
+    return sql
+
+
+def _quoted(name: str) -> str:
+    return '"' + name.replace('"', '""') + '"'
+
+
+def key_tests(repeats: dict[str, str], params: dict[str, tuple[str, Any]], count: Callable[[str], int]) -> list[dict[str, Any]]:
+    """Each model behind a live mart gives a key only once. `params`: the type and value of each one, `count`: runs the SQL."""
+    out = []
+    for ref, sql in repeats.items():
+        n = count(model_steps.with_values(sql, params))
+        out.append({"name": f"{ref}_key_unique", "kind": "generated", "status": "failed" if n else "passed", "failed_rows": n,
+                    "samples": [], "message": f"{ref} gives {n} keys more than once, and its table can have only one row for "
+                    f"each key. Correct {ref}" if n else f"{ref} gives each key only once"})
+    return out
 
 
 def _why_not(settings: Settings, spec: ModelSpec) -> str | None:
@@ -111,14 +143,19 @@ def _why_not(settings: Settings, spec: ModelSpec) -> str | None:
             return f"It reads every version of {i.ref}, which takes too long for a live mart."
         if i.read == "changes":
             return f"It reads only changed rows of {i.ref}, and a live mart builds all its rows."
-    used = {*model_steps.params_used(" ".join(day_check_models._texts(spec.build.model_dump(exclude_none=True)))),  # noqa: SLF001
-            *(p for i in spec.inputs for p in model_steps.params_used(i.filter or ""))}
-    empty = [p.name for p in spec.params if p.default is None and p.name in used]
+    empty = [p.name for p in spec.params if p.default is None and p.name in _params_used(spec)]
     if empty:
         return f"Its parameter {', '.join(empty)} has no default value, and a live mart cannot ask for one."
     if day_check_models._keeps_other_rows(day_check_models._Facts(settings, published=True), spec):  # noqa: SLF001
         return "Its table keeps the rows of earlier runs, and its SQL gives only the rows of one run."
     return None
+
+
+def _params_used(spec: ModelSpec) -> set[str]:
+    from prism.core import day_check_models
+
+    texts = day_check_models._texts(spec.build.model_dump(exclude_none=True))  # noqa: SLF001
+    return {*model_steps.params_used(" ".join(texts)), *(p for i in spec.inputs for p in model_steps.params_used(i.filter or ""))}
 
 
 def _new_name(wanted: str, names: set[str], text: str) -> str:
@@ -154,8 +191,9 @@ def _with_values(spec: ModelSpec, text: str) -> str:
     return model_steps.with_values(text, {p.name: (p.type, p.default) for p in spec.params})
 
 
-def sources(settings: Settings, spec: ModelSpec) -> list[str]:
-    """The objects that the live inputs of a mart come from, through every model in between."""
+def sources(settings: Settings, spec: ModelSpec, own: bool = True) -> list[str]:
+    """The objects that a run of a live mart reads: behind its live inputs, through every model in between, and with `own`
+    also the ones that it names itself."""
     out: list[str] = []
 
     def read(model: ModelSpec, inputs: Iterable[ModelInput], on_way: tuple[str, ...]) -> None:
@@ -166,8 +204,16 @@ def sources(settings: Settings, spec: ModelSpec) -> list[str]:
                 inner = followed(settings, model.domain, i.ref)
                 read(inner, inner.inputs, (*on_way, i.ref))
 
-    read(spec, [i for i in spec.inputs if i.read == "live"], (spec.model,))
+    read(spec, [i for i in spec.inputs if i.read == "live" or own and i.kind == "object"], (spec.model,))
     return list(dict.fromkeys(out))
+
+
+def business_date(settings: Settings, spec: ModelSpec) -> str | None:
+    """The date that a run is for when nobody gives one: the newest one that an object behind the mart was loaded for. So a
+    load after midnight, or of an old day, gives the numbers of the newest day."""
+    from prism.core import day_check_models
+
+    return day_check_models._loaded_for(settings, spec)  # noqa: SLF001
 
 
 # What the page says ---------------------------------------------------------------------------------------------------
@@ -217,20 +263,33 @@ def after_loads(settings: Settings, domain: str, loads: dict[str, list[dict[str,
     loaded = {name for name, results in loads.items() if any(r.get("status") == SUCCEEDED for r in results)}
     if not loaded:
         return []
-    out = []
-    try:
-        from prism.core import modelling
+    from prism.core import modelling
 
-        for name in modelling.model_names(settings, domain):
-            behind = _waits_for(settings, domain, name)
-            if first := next((n for n in loads if n in loaded and n in behind), None):
-                with _one_run:
-                    done = modelling.run_model(settings, domain, name, engine=engine, published=True,
-                                               started_by=f"load of {first}")
-                out.append({"model": name, "status": done["status"], "message": done["message"]})
-    except Exception:  # noqa: BLE001 - see above
-        _log.exception("live marts of %s after a load of %s", domain, ", ".join(sorted(loaded)))
+    out = []
+    for name in _names(settings, domain):
+        behind = _waits_for(settings, domain, name)
+        first = next((n for n in loads if n in loaded and n in behind), None)
+        if first is None:
+            continue
+        try:
+            with _one_run:
+                done = modelling.run_model(settings, domain, name, engine=engine, published=True,
+                                           started_by=f"load of {first}")
+        except Exception:  # noqa: BLE001 - see above
+            _log.exception("live mart %s.%s after a load of %s", domain, name, first)
+            done = {"status": "failed", "message": "PRISM could not start this run. See App logs for the error."}
+        out.append({"model": name, "status": done["status"], "message": done["message"]})
     return out
+
+
+def _names(settings: Settings, domain: str) -> list[str]:
+    from prism.core import modelling
+
+    try:
+        return modelling.model_names(settings, domain)
+    except Exception:  # noqa: BLE001 - a load never fails here
+        _log.exception("the models of %s after a load", domain)
+        return []
 
 
 def _waits_for(settings: Settings, domain: str, name: str) -> set[str]:
@@ -238,12 +297,13 @@ def _waits_for(settings: Settings, domain: str, name: str) -> set[str]:
     from prism.core import modelling
 
     try:
-        spec, _ = modelling.load_model(settings, domain, name, prefer_draft=False)
+        try:
+            spec, _ = modelling.load_model(settings, domain, name, prefer_draft=False)
+        except catalog.NotFound:  # only a draft
+            return set()
         if spec.load is None or not spec.load.run_after_load:
             return set()
         return {catalog.table_owner(settings, domain, ref) for ref in sources(settings, spec)}
-    except catalog.NotFound:  # only a draft
-        return set()
     except Exception as exc:  # noqa: BLE001 - one model that cannot be read must not stop the others
         _log.warning("model %s.%s does not run after a load: %s", domain, name, exc)
         return set()
