@@ -16,6 +16,7 @@ import { RunGroupEditor } from "@/pages/RunGroupEditor";
 import { ObjectPage } from "@/pages/ObjectPage";
 import { QueryPage } from "@/pages/QueryPage";
 import { LineagePage } from "@/pages/LineagePage";
+import { DayCheckPage } from "@/pages/DayCheckPage";
 import { RegisterPage } from "@/pages/RegisterPage";
 import { GlossaryPage } from "@/pages/GlossaryPage";
 import { RequestPage } from "@/pages/RequestPage";
@@ -68,6 +69,7 @@ export function crumbsFor(route: Route, objectSystem: string | null): Crumb[] {
   }
   if (route.page === "run-groups") return [domain, { label: "Run groups" }];
   if (route.page === "query") return [domain, { label: "Query data" }];
+  if (route.page === "day-check") return [domain, { label: "End of day check" }];
   if (route.page === "register") return [domain, { label: "Table register" }];
   if (route.page === "lineage") return [domain, { label: "Lineage" }];
   if (route.page === "glossary") return [domain, { label: "Glossary" }];
@@ -155,6 +157,7 @@ export function App() {
       )}
       {route.page === "lineage" && <LineagePage domain={route.domain} table={route.table} column={route.column} />}
       {route.page === "glossary" && <GlossaryPage key={route.domain} domain={route.domain} table={route.table} terms={route.terms} term={route.term} />}
+      {route.page === "day-check" && <DayCheckPage key={route.domain} domain={route.domain} />}
       {route.page === "register" && <RegisterPage key={route.domain} domain={route.domain} />}
       {route.page === "query" && (
         <QueryPage key={`${route.domain}/${JSON.stringify(route.params)}`} domain={route.domain} params={route.params} />

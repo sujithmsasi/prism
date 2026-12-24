@@ -35,7 +35,7 @@ function table(over: Partial<RegisterTable>): RegisterTable {
   return {
     kind: "object", name: "payment", table: "fin_payment", layer: "datalake", system: "fin", owner: null, owner_from: null,
     speed: "end_of_day", every: "1 day", every_from: "standard", allowed_delay: "4 hours", allowed_delay_from: "standard",
-    used_by: [], feeds: [], flags: [], ...over,
+    used_by: [], feeds: [], flags: [], day_check: null, ...over,
   };
 }
 

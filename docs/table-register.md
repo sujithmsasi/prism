@@ -36,6 +36,10 @@ refresh:                      # optional; a blank value uses the standard of the
 
 Changing `intraday.every` to 15 minutes changes every intraday table that has no refresh of its own.
 
+## The end of day check
+
+The register also shows the last word of the end of day check for each datalake table (`docs/day-check.md`).
+
 ## What the register shows
 
 One row for each published object, child table, 1:1 base table and published model. Staging tables are working space and
