@@ -12,12 +12,14 @@ from fastapi.testclient import TestClient
 
 from prism.api.app import create_app
 from prism.core import catalog, domain_publish, job_bundle, job_start, live_job, live_model, modelling, standard_columns, waiting
+from prism.core.domain_publish import PublishError
 from tests.test_day_check import sample  # noqa: F401 (a fixture)
 from tests.test_day_check_job import ask
 from tests.test_day_check_models import DAY, D, load_inputs, small
 from tests.test_domain_publish import REPO, FakeGitHub, _run_checks, _write_repo, link, repo_of
 from tests.test_live_mart import MASTER, VALUES, live, publish
 from tests.test_live_staging import CDC, COLUMNS, Feed, mart
+from tests.test_run_groups import _new_version, _published_group
 from tests.test_spark_engine import spark_ok  # noqa: F401 (a fixture)
 
 NEW = {**REPO, "lumen_version": "0.13.0"}
@@ -308,3 +310,59 @@ def test_the_pull_request_checks_the_live_sql(feed, tmp_path):
     changed["compiled"]["live"][0]["sql"] += " LIMIT 1"
     path.write_text(json.dumps(changed, indent=2) + "\n")
     assert _run_checks(root, tmp_path)[1]["compiled_sql"]["check"]["state"] == "failed"
+
+
+# What must not leave PRISM, and what the person is told ------------------------------------------------------------
+
+def by_status(settings, sql="SELECT p.transit_status, SUM(p.amount) AS amount FROM p GROUP BY 1", **over) -> dict:
+    return small("by_status", sql, ("transit_status",), layer="master", inputs=[{"ref": CDC, "alias": "p"}], **over)
+
+
+def test_a_mart_that_follows_a_draft_is_not_published(feed):
+    """PRISM can read a model that was never published from its draft. A pull request cannot have such SQL."""
+    modelling.save_model(feed.settings, D, by_status(feed.settings))
+    publish(feed.settings, small("closed", "SELECT s.transit_status, s.amount FROM s", ("transit_status",), layer="master",
+                                 inputs=[{"ref": "by_status", "alias": "s", "kind": "model"}]))
+    publish(feed.settings, live("closed_live", "SELECT m.transit_status, m.amount FROM m", "closed", key=("transit_status",)))
+    with pytest.raises(PublishError, match="by_status is not published"):
+        bundle(feed.settings, "closed_live")
+    modelling.publish_model(feed.settings, D, "by_status")
+    assert bundle(feed.settings, "closed_live").job["inputs"][0]["ref"] == CDC
+
+
+def test_a_run_group_does_not_take_an_object_past_its_release(settings, fake):
+    link(settings, REPO)
+    domain_publish.open_pull_request(settings, D, CDC)
+    fake.merge(1)
+    job_start.save(settings, D, CDC, {"datalake_every": 30})
+    _new_version(settings, CDC)
+    assert not domain_publish.preview(settings, D, CDC)["publishable"]
+    _published_group(settings, members=("paninfo", CDC))
+    found = domain_publish.group_preview(settings, D, "daily_small")
+    assert not found["publishable"] and any(CDC in w and "0.13.0" in w for w in found["warnings"])
+    with pytest.raises(PublishError, match="0.13.0"):
+        domain_publish.open_group_pull_request(settings, D, "daily_small")
+
+
+def test_a_clock_on_an_engine_without_a_datalake_step_is_named(settings):
+    link(settings, REPO)
+    job_start.save(settings, D, CDC, {"datalake_every": 30})
+    assert any("one run" in w and "Right after staging" in w for w in object_bundle(settings, adapter="glue_spark").warnings)
+    job_start.save(settings, D, CDC, {"datalake_every": None})
+    assert not any("one run" in w for w in object_bundle(settings, adapter="glue_spark").warnings)
+
+
+def test_the_preview_of_a_followed_model_names_its_live_marts(feed, fake):
+    publish(feed.settings, by_status(feed.settings))
+    said = domain_publish.model_preview(feed.settings, D, "by_status")["warnings"]
+    assert not any("live mart" in w for w in said)
+    publish(feed.settings, live_model.make(feed.settings, D, "by_status", values=["amount"])["spec"])
+    said = domain_publish.model_preview(feed.settings, D, "by_status")["warnings"]
+    assert any("by_status_live" in w and "again" in w for w in said)
+
+
+def test_a_model_that_cannot_be_read_does_not_stop_the_page(feed):
+    publish(feed.settings, mart())
+    path, = (feed.settings.warehouse / "_prism" / "models" / D / "transit_live").glob("published.yaml")
+    path.write_text(path.read_text().replace("read: live", "read: lively"))
+    assert job_start.describe(feed.settings, D, CDC)["live_marts"] == []
