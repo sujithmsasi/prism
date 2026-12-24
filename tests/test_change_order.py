@@ -245,3 +245,27 @@ def test_a_key_made_again_after_a_delete_gets_a_new_version_in_base(loads):
     found = sorted((r for r in loads.engine.read_table(spec, "base")), key=lambda r: r["record_effective_date"])
     assert [(r["transit_status"], r["latest_row_indicator"]) for r in found] == [("initiated", "N"), ("again", "Y")]
     assert found[0]["record_expiration_date"] <= found[1]["record_effective_date"]
+
+
+def test_a_base_with_history_closes_a_key_that_a_full_file_no_longer_has(engine, settings, tmp_path):
+    """D214: a full file has no delete row. The datalake closes the key, and base does the same."""
+    spec = catalog.load_object(settings, D, "eft_batch_summary")
+    spec = spec.model_copy(update={"base": spec.base.model_copy(update={"history": "scd2"})})
+
+    def load(n, *refs, keys_seen=None, **kw):
+        path = tmp_path / f"batch_summary_{n}.csv"
+        path.write_text("Batch Reference,Currency,Total Amount,Instruction Count\n" + "".join(f"{r},USD,5.00,1\n" for r in refs))
+        got = run_file(settings, spec, path, engine, now=T0 + timedelta(hours=n), **kw)
+        assert got.status == "succeeded", got.message
+
+    def flags(layer):
+        return sorted((r["batch_ref"], r["latest_row_indicator"]) for r in engine.read_table(spec, layer))
+
+    load(1, "A", "B", "C")
+    load(2, "A", "C")
+    assert flags("base") == flags("datalake") == [("A", "Y"), ("B", "N"), ("C", "Y")]
+    keep = {r["key_hash"] for r in engine.read_table(spec, "datalake") if r["batch_ref"] == "A"}
+    assert engine.close_missing_keys(spec, keep, T0 + timedelta(hours=3)) == 1  # after the last part of a large extract
+    assert flags("base") == flags("datalake") == [("A", "Y"), ("B", "N"), ("C", "N")]
+    load(4, "A", "B")
+    assert flags("base") == [("A", "Y"), ("B", "N"), ("B", "Y"), ("C", "N")]

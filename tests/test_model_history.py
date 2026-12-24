@@ -311,6 +311,30 @@ def test_columns_that_come_and_go(world):
     world.in_order()
 
 
+def test_a_corrected_row_keeps_its_start_when_the_table_is_written_again(world):
+    """A new column makes PRISM write the whole table again. That starts no version."""
+    world.put((1, "IN"), (2, "IN"))
+    world.run(card())
+    world.put((1, "US"), (2, "IN"))
+    world.run()
+    starts = {(r["card_id"], r["country"]): (r[FROM], r["created_ts"]) for r in world.all()}
+    world.run(card("SELECT s.card_id, s.country, s.limit_amount, s.changed_on, 'x' AS note FROM s"))
+    assert {(r["card_id"], r["country"]): (r[FROM], r["created_ts"]) for r in world.all()} == starts
+
+
+def test_a_column_that_goes_and_comes_back_is_read_only_while_the_model_has_it(world):
+    world.put((1, "IN", 5), (2, "IN", 5))
+    world.run(card())
+    world.put((1, "US", 5), (2, "IN", 5))
+    world.run()
+    without = "SELECT s.card_id, s.country, s.changed_on FROM s"
+    for sql, there in ((without, False), (SQL, True), (without.replace(" FROM", ", 'x' AS note FROM"), False), (SQL, True)):
+        world.run(card(sql))
+        for r in world.latest():
+            assert ("limit_amount" in r) is there and r.get("limit_amount", 5) == 5, (sql, r)
+        assert world.versions("country", "limit_amount")[0] == (1, "IN", 5, "N")
+
+
 def test_a_type_that_old_versions_do_not_fit_is_refused(world):
     world.put((1, "IN"))
     world.run(card())
@@ -332,6 +356,16 @@ def test_a_type_that_old_versions_fit_is_changed(world):
     world.in_order()
 
 
+def test_an_old_version_is_never_rounded(world):
+    exact, short = (SQL.replace("s.limit_amount", f"CAST({v} AS DECIMAL(18,{n})) AS limit_amount") for v, n in (("5.1234", 4), ("5", 2)))
+    world.put((1, "IN"))
+    world.run(card(exact))
+    world.put((1, "US"))
+    world.run()
+    assert "does not fit" in world.run(card(short), ok=False)["message"]
+    assert {str(v[1]) for v in world.versions("limit_amount")} == {"5.1234"}
+
+
 # A table that exists already --------------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("load", [None, {"pattern": "merge", "delete_missing": True}])
@@ -347,6 +381,15 @@ def test_history_is_turned_on_for_a_table_with_rows(world, load):
     starts = {(r["card_id"], r["country"]): r[FROM] for r in world.all()}
     assert starts[1, "IN"] == was[1] and starts[2, "IN"] == was[2]
     world.in_order()
+
+
+def test_a_left_out_column_keeps_the_start_when_history_is_turned_on(world):
+    world.put((1, "IN", 5))
+    world.run({**card(), "history": "scd1"})
+    was = world.latest()[0]["updated_ts"]
+    world.put((1, "IN", 6))
+    world.run(card(versions={"not_for": ["limit_amount"]}))
+    assert world.versions("limit_amount") == [(1, 6, "Y")] and world.all()[0][FROM] == was
 
 
 def test_a_run_that_changes_no_row_still_turns_history_on(world):
@@ -475,6 +518,13 @@ def test_the_query_page_starts_with_the_latest_rows(local):
     assert f"WHERE {LATEST} = 'Y'" in text
 
 
+def test_the_query_page_says_which_tables_have_old_versions(local):
+    """The page shows a table as it is, as a tool outside PRISM does."""
+    two_versions(local)
+    found = {t["name"]: t.get("latest_only") for t in query.list_tables(local.settings, D)["tables"]}
+    assert found[f"master.{CARD}"] == f"{LATEST} = 'Y'" and found[f"base.{SRC}"] is None
+
+
 def test_the_lineage_shows_the_history_columns(local):
     local.put((1, "IN"))
     local.run(card())
@@ -563,6 +613,24 @@ def test_prism_proposes_the_columns_that_start_no_version(settings):
     assert model_history.proposed(settings, D, card())["not_for"] == []
 
 
+def test_prism_proposes_a_daily_column_that_comes_through_another_model(settings):
+    World(settings)
+    daily = source_model("daily") | {"build": {"mode": "sql", "sql": "SELECT p.pan_id AS card_id, p.issuer_country AS country, "
+                                               "CAST(:business_date AS DATE) AS etl_business_date FROM p"}}
+    modelling.save_model(settings, D, daily)
+    data = card("SELECT s.card_id, s.country, s.etl_business_date AS loaded_for FROM s", inputs=[{"ref": "daily", "alias": "s", "kind": "model"}])
+    assert model_history.proposed(settings, D, data)["not_for"] == ["loaded_for"]
+    itself = {**data, "model": "daily", "layer": "base", "master_type": None}
+    assert model_history.proposed(settings, D, itself)["not_for"] == ["loaded_for"]  # a circle ends
+
+
+@pytest.mark.parametrize("clock", ["CURRENT_DATE", "now()", "CURRENT_TIMESTAMP", "today()"])
+def test_prism_proposes_a_column_made_from_the_clock(settings, clock):
+    World(settings)
+    data = card(f"SELECT s.card_id, s.country, CAST({clock} AS DATE) AS seen_on FROM s")
+    assert model_history.proposed(settings, D, data)["not_for"] == ["seen_on"]
+
+
 def test_publish_to_aws_waits_for_lumen(settings):
     spec = ModelSpec.model_validate(card())
     why = job_bundle.model_reasons(settings, spec, "0.13.0", DomainRepo(repo="a/b"), "glue_spark")
@@ -575,10 +643,12 @@ def test_publish_to_aws_waits_for_lumen(settings):
 
 def test_a_request_asks_what_the_layer_allows():
     def asked(layer):
-        found = {"inputs": [1], "catalog": [], "answered": set(), "layer": layer}
+        found = {"inputs": [1], "catalog": [], "answered": set(), "answers": {}, "layer": layer}
         return next((q["options"] for q in request_agent._questions(found, [{"topic": "grain"}]) if q["topic"] == "history"), None)  # noqa: SLF001
 
     assert asked("mart") is None
+    words = {"inputs": [1], "catalog": [], "answered": {"history"}, "answers": {}, "layer": "master"}  # "keep the full history"
+    assert "history" in {q["topic"] for q in request_agent._questions(words, [])}  # noqa: SLF001 - words do not give the type
     assert asked("base") == ["Keep every old version", "Only the latest row"]
     assert [o.split(":")[0] for o in asked("master")] == ["Gold master", "Transaction master", "Component master", "Component master"]
 
@@ -616,3 +686,27 @@ def test_a_new_base_table_keeps_history_as_standard(settings):
 def test_the_words_of_a_request_can_give_the_answer(words, latest):
     assert (model_history.said("base", words) is not None) == latest
     assert model_history.said("master", words) is None
+
+
+def test_two_latest_rows_of_a_key_stop_the_run(world):
+    """Only a change from outside PRISM can make them."""
+    world.put((1, "IN"))
+    world.run(card())
+    with catalog.engine_session(world.settings, world.engine) as eng:
+        if world.engine == "local":
+            table = eng.catalog.load_table(f"master.{CARD}")
+            table.append(table.scan().to_arrow())
+        else:
+            ident = f"{eng.cat}.master.{CARD}"
+            eng.spark.table(ident).writeTo(ident).append()
+    world.put((1, "US"))
+    assert "two latest versions" in world.run(ok=False)["message"]
+
+
+def test_a_table_that_was_being_replaced_is_found_again(local, monkeypatch):
+    """The computer stops after the old table is gone and before the new one has its name."""
+    two_versions(local)
+    before = sorted(map(str, local.all()))
+    with catalog.engine_session(local.settings) as eng:
+        eng.catalog.rename_table(f"master.{CARD}", f"master.{CARD}__new")
+    assert sorted(map(str, local.all())) == before

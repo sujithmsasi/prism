@@ -115,10 +115,11 @@ describe("what starts a version", () => {
 
   it("leaves these columns out by itself in a new base table, and a person can put one back", async () => {
     server({ "/keep-history": ABOUT });
+    const leftOut = { current: new Set<string>() };
     function New() {
       const [spec, setSpec] = useState(setLayer(base(), "base", true));
       now = spec;
-      return <KeepHistory domain="fin" spec={spec} setSpec={setSpec} columns={COLUMNS} isNew />;
+      return <KeepHistory domain="fin" spec={spec} setSpec={setSpec} columns={COLUMNS} leftOut={leftOut} />;
     }
     wrap(<New />);
     expect(keep()!.checked).toBe(true);
@@ -129,6 +130,25 @@ describe("what starts a version", () => {
     expect(now.versions).toBeNull();
     fireEvent.click(keep()!);
     expect(now).toMatchObject({ history: "scd1", versions: null });
+  });
+
+  it("does not leave out again what a person put back, after another step of the designer", async () => {
+    server({ "/keep-history": ABOUT });
+    const leftOut = { current: new Set<string>() };
+    function New({ open }: { open: boolean }) {
+      const [spec, setSpec] = useState(setLayer(base(), "base", true));
+      now = spec;
+      return open ? <KeepHistory domain="fin" spec={spec} setSpec={setSpec} columns={COLUMNS} leftOut={leftOut} /> : null;
+    }
+    const client = new QueryClient();
+    const page = (open: boolean) => <QueryClientProvider client={client}><New open={open} /></QueryClientProvider>;
+    const { rerender } = render(page(true));
+    await waitFor(() => expect(now.versions).toEqual({ not_for: ["etl_business_date"] }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "etl_business_date" }));
+    rerender(page(false));
+    rerender(page(true));
+    expect(await screen.findByRole("button", { name: "Leave it out" })).toBeTruthy();
+    expect(now.versions).toBeNull();
   });
 
   it("writes only what differs from the defaults", () => {
