@@ -256,6 +256,17 @@ describe("models pages", () => {
     expect(screen.getByText(/Save the draft first\. Then press/)).toBeTruthy();
   });
 
+  it("starts from the model as it is now, not from an older copy the page remembers (D206)", async () => {
+    const routes = inRequest("build", "Build");
+    const old = mapped();
+    const now = { ...mapped(), description: "changed by the agent build" };
+    mockFetch({ ...routes, "GET /api/domains/d/models/m1": { ...routes["GET /api/domains/d/models/m1"], spec: now } });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 60_000 } } });
+    client.setQueryData(["models", "d", "detail", "m1"], { ...routes["GET /api/domains/d/models/m1"], spec: old });
+    render(<QueryClientProvider client={client}><ModelDesigner domain="d" model="m1" /></QueryClientProvider>);
+    expect(await screen.findByText("changed by the agent build")).toBeTruthy();
+  });
+
   it("offers Use this model only at Build and Verify (D206)", async () => {
     mockFetch(inRequest("review", "Review and evidence"));
     wrap(<ModelDesigner domain="d" model="m1" />);
