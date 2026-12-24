@@ -125,12 +125,21 @@ it("changes how a mart reads a model, and sets the load that a live mart needs",
   expect(spec.load?.run_after_load).toBeFalsy();
 });
 
-it("offers no choice for an object, or for a base or a master", () => {
-  const object: ModelSpec = { ...emptySpec("d"), layer: "mart", inputs: [{ ref: "paninfo", alias: "p", kind: "object" }] };
-  const { container, rerender } = render(<ReadChoice spec={object} index={0} setSpec={() => {}} />);
+it("offers no choice in a base or a master, or for an input that reads every version", () => {
+  const master: ModelSpec = { ...emptySpec("d"), layer: "master", inputs: [{ ref: "x", alias: "x", kind: "model" }] };
+  const { container, rerender } = render(<ReadChoice spec={master} index={0} setSpec={() => {}} />);
   expect(container.textContent).toBe("");
-  rerender(<ReadChoice spec={{ ...object, layer: "master", inputs: [{ ref: "x", alias: "x", kind: "model" }] }} index={0} setSpec={() => {}} />);
+  rerender(<ReadChoice spec={{ ...master, inputs: [{ ref: "paninfo", alias: "p", kind: "object" }] }} index={0} setSpec={() => {}} />);
   expect(container.textContent).toBe("");
+  rerender(<ReadChoice spec={{ ...master, layer: "mart", inputs: [{ ref: "paninfo", alias: "p", kind: "object", read: "history" }] }} index={0} setSpec={() => {}} />);
+  expect(container.textContent).toBe("");
+});
+
+it("lets a mart read an object with the rows that wait in staging", () => {
+  render(<Form start={{ ...emptySpec("d"), model: "m", layer: "mart", key: ["id"], inputs: [{ ref: "paninfo", alias: "p", kind: "object" }] }} />);
+  fireEvent.change(screen.getByLabelText("How to read paninfo"), { target: { value: "live" } });
+  expect(spec.inputs[0].read).toBe("live");
+  expect(spec.load).toMatchObject({ delete_missing: true, run_after_load: true });
 });
 
 it("names the live marts that ran after a load", () => {

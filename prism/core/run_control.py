@@ -10,6 +10,7 @@ library only). In AWS the same tables go to the metadata database; the columns a
 - control_result: one row per check or control per run, with its severity and status.
 - day_check: the last end of day check of each table and business date (D204), its lines as JSON.
 - staging_rejected: staging snapshots of batches that stopped at staging, so the datalake never reads them.
+- staging_waiting: batches that passed their staging tests and wait for the datalake load (D212).
 """
 
 from __future__ import annotations
@@ -95,6 +96,20 @@ CREATE TABLE IF NOT EXISTS staging_rejected (
     snapshot_id INTEGER NOT NULL,
     batch_id TEXT,
     PRIMARY KEY (object_id, engine, snapshot_id)
+);
+CREATE TABLE IF NOT EXISTS staging_waiting (
+    place INTEGER PRIMARY KEY AUTOINCREMENT,
+    object_id TEXT NOT NULL,
+    engine TEXT NOT NULL,
+    batch_id TEXT NOT NULL UNIQUE,
+    file TEXT,
+    file_hash TEXT,
+    rows INTEGER,
+    etl_business_date TEXT,
+    staged_at TEXT,
+    snapshot_id INTEGER,
+    watermark TEXT,
+    tries INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS day_check (
     domain TEXT NOT NULL,
@@ -204,6 +219,7 @@ class RunControl:
             if row:
                 db.execute("DELETE FROM load_state WHERE object_id = ?", (row["object_id"],))
                 db.execute("DELETE FROM staging_rejected WHERE object_id = ?", (row["object_id"],))
+                db.execute("DELETE FROM staging_waiting WHERE object_id = ?", (row["object_id"],))
 
     def rejected_snapshots(self, object_id: str, engine: str) -> set[int]:
         with self._db() as db:
@@ -211,15 +227,51 @@ class RunControl:
                               (object_id, engine)).fetchall()
             return {r["snapshot_id"] for r in rows}
 
-    # Runs ----------------------------------------------------------------------------------------
-    def run_type(self, object_id: str, business_date: date, *, reprocess: bool) -> tuple[str, int]:
-        """manual, reprocess or backfill (an earlier business date than the last one loaded), and the attempt
-        number for this business date."""
+    # Rows that wait in staging (D212) ------------------------------------------------------------
+    def add_waiting(self, object_id: str, engine: str, **batch: Any) -> None:
+        cols = ["batch_id", "file", "file_hash", "rows", "etl_business_date", "staged_at", "snapshot_id"]
         with self._db() as db:
+            db.execute(f"INSERT INTO staging_waiting (object_id, engine, {', '.join(cols)}) "
+                       f"VALUES (?, ?, {', '.join('?' for _ in cols)})", [object_id, engine, *(batch.get(c) for c in cols)])
+
+    def waiting(self, key: str, engine: str | None = None) -> list[dict[str, Any]]:
+        """The waiting batches of an object (its object_key), in the order in which they came."""
+        with self._db() as db:
+            rows = db.execute("SELECT w.* FROM staging_waiting w JOIN object_registry o ON o.object_id = w.object_id "
+                              "WHERE o.object_key = ? ORDER BY w.place", (key,)).fetchall()
+            return [dict(r) for r in rows if engine is None or r["engine"] == engine]
+
+    def try_waiting(self, batch_id: str) -> None:
+        """A load of this batch starts."""
+        with self._db() as db:
+            db.execute("UPDATE staging_waiting SET tries = tries + 1 WHERE batch_id = ?", (batch_id,))
+
+    def not_waiting(self, batch_id: str) -> None:
+        with self._db() as db:
+            db.execute("DELETE FROM staging_waiting WHERE batch_id = ?", (batch_id,))
+
+    def set_waiting_watermark(self, batch_id: str, watermark: str) -> None:
+        """Where the next extract of a database starts once this batch, the last of its extract, is loaded."""
+        with self._db() as db:
+            db.execute("UPDATE staging_waiting SET watermark = ? WHERE batch_id = ?", (watermark, batch_id))
+
+    def forget_waiting_watermarks(self, batch_id: str) -> None:
+        """This batch did not load well, so no extract may start after it: the next one reads its rows again."""
+        with self._db() as db:
+            db.execute("UPDATE staging_waiting SET watermark = NULL WHERE (object_id, engine) IN "
+                       "(SELECT object_id, engine FROM staging_waiting WHERE batch_id = ?)", (batch_id,))
+
+    # Runs ----------------------------------------------------------------------------------------
+    def run_type(self, object_id: str, business_date: date, *, reprocess: bool, run_id: str | None = None) -> tuple[str, int]:
+        """manual, reprocess or backfill (an earlier business date than the last one loaded), and the attempt
+        number for this business date. `run_id`: a run that can be recorded already, and then keeps its number."""
+        with self._db() as db:
+            known = db.execute("SELECT attempt FROM run_control WHERE run_id = ?", (run_id or "",)).fetchone()
             last = db.execute("SELECT MAX(etl_business_date) AS d FROM run_control WHERE object_id = ? AND "
                               "status = 'succeeded'", (object_id,)).fetchone()["d"]
-            attempt = db.execute("SELECT COUNT(*) AS n FROM run_control WHERE object_id = ? AND etl_business_date = ?",
-                                 (object_id, business_date.isoformat())).fetchone()["n"] + 1
+            attempt = known["attempt"] if known else db.execute(
+                "SELECT COUNT(*) AS n FROM run_control WHERE object_id = ? AND etl_business_date = ?",
+                (object_id, business_date.isoformat())).fetchone()["n"] + 1
         if reprocess:
             return "reprocess", attempt
         if last and business_date.isoformat() < last:
@@ -234,6 +286,8 @@ class RunControl:
         control_cols = ["run_id", "object_id", "layer", "name", "severity", "status", "detail"]
         run = {**run, "batch_ids": json.dumps(run.get("batch_ids") or [])}
         with self._db() as db:
+            for table in ("table_audit", "control_result"):  # a batch that waited is recorded again when it loads (D212)
+                db.execute(f"DELETE FROM {table} WHERE run_id = ?", (run["run_id"],))
             db.execute(f"INSERT OR REPLACE INTO run_control VALUES ({', '.join('?' for _ in cols)})",
                        [run.get(c) for c in cols])
             db.executemany(f"INSERT INTO table_audit VALUES ({', '.join('?' for _ in audit_cols)})",
@@ -273,7 +327,8 @@ class RunControl:
             db.execute("DELETE FROM day_check WHERE domain = ? AND layer = ? AND name = ?", (domain, layer, name))
 
     def table(self, name: str, run_id: str | None = None) -> list[dict[str, Any]]:
-        if name not in ("table_audit", "control_result", "load_state", "object_registry", "staging_rejected", "day_check"):
+        if name not in ("table_audit", "control_result", "load_state", "object_registry", "staging_rejected", "day_check",
+                        "staging_waiting"):
             raise ValueError(f"unknown run control table {name!r}")
         with self._db() as db:
             if run_id:

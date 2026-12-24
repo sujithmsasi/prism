@@ -5,7 +5,7 @@ import { cn } from "@/lib/utils";
 // Landing file -> staging -> datalake (-> base, when the object keeps a 1:1 base table) for the latest run.
 export function PipelineStrip({ run, withBase = true }: { run: RunBrief | null; withBase?: boolean }) {
   const rows = run?.rows ?? {};
-  const stopped = run && !["succeeded", "skipped_already_loaded"].includes(run.status);
+  const stopped = run && !["succeeded", "skipped_already_loaded", "waiting_in_staging"].includes(run.status);
   const steps = [
     {
       name: "Landing file",
@@ -63,9 +63,9 @@ export function PipelineStrip({ run, withBase = true }: { run: RunBrief | null; 
               </span>
             </div>
             <div className={cn("mt-1 text-xl font-semibold tabular-nums", state === "stopped" && "text-base text-danger")}>
-              {s.value != null ? `${s.value.toLocaleString()} rows` : state === "stopped" ? "Stopped before" : "—"}
+              {s.value != null ? `${s.value.toLocaleString()} ${s.value === 1 ? "row" : "rows"}` : state === "stopped" ? "Stopped before" : "—"}
             </div>
-            <div className="mt-0.5 h-4 text-xs text-muted-foreground">{s.detail}</div>
+            <div className="mt-0.5 min-h-4 text-xs text-muted-foreground">{s.detail}</div>
             {i < steps.length - 1 && (
               <ArrowRight className="absolute -right-3 top-1/2 z-10 hidden size-4 -translate-y-1/2 rounded-full bg-background text-muted-foreground md:block" />
             )}

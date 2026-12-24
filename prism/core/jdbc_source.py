@@ -22,9 +22,10 @@ from typing import Any
 
 from prism.connectors.jdbc import DRIVERS, DbConnectionError, Details, build_url, connect, db_types, extract_table, \
     parse_url, safe_label, spec_type, split_url, to_text
-from prism.core import catalog, lifecycle, local_systems, onboard
+from prism.core import catalog, lifecycle, local_systems, onboard, waiting
 from prism.core.config import Settings
 from prism.core.ledger import Ledger
+from prism.core.run_control import RunControl
 from prism.core.run_log import log
 from prism.core.spec import ENV_VAR, ObjectSpec, SourceSystem, SystemMethod, method_only_name
 
@@ -458,6 +459,18 @@ def _save_watermark(settings: Settings, spec: ObjectSpec, value: Any, batch_id: 
     path.write_text(json.dumps(state, indent=2, default=str), encoding="utf-8")
 
 
+def start_after(settings: Settings, spec: ObjectSpec, engine: str) -> Any:
+    """Where the next incremental extract starts: after the rows that wait in staging, else after the last loaded one (D212)."""
+    waits = [b["watermark"] for b in waiting.batches(settings, spec, engine) if b["watermark"]]
+    return _decode(json.loads(waits[-1])) if waits else watermark(settings, spec)
+
+
+def keep_watermark(settings: Settings, spec: ObjectSpec, batch: dict[str, Any]) -> None:
+    """A batch that waited in staging is loaded, so the next extract starts after it."""
+    if batch["watermark"]:
+        _save_watermark(settings, spec, _decode(json.loads(batch["watermark"])), batch["batch_id"])
+
+
 def forget_watermark(settings: Settings, table_name: str) -> None:
     state = _read_state(settings)
     if state.pop(table_name, None) is not None:
@@ -494,14 +507,14 @@ def profile_rows(settings: Settings) -> int:
 
 
 def run_extract(settings: Settings, spec: ObjectSpec, engine, *, full: bool = False,
-                force: bool = False, business_date: date | None = None) -> list[dict[str, Any]]:
+                force: bool = False, business_date: date | None = None, staging_only: bool = False) -> list[dict[str, Any]]:
     """Extract the table to landing and run it through the pipeline. Returns one run result per landing file.
 
     The extract streams to disk in parts of chunk_rows rows (D69), and the parts load one after another, so a
     table of millions of rows never sits in memory at once. A full snapshot (load_mode full_file) split into parts
     loads each part without closing keys, then closes, once, the current datalake versions of keys that were in
     none of the parts, exactly as one big file would."""
-    from prism.core.pipeline import SKIPPED, SUCCEEDED, RunResult, run_file
+    from prism.core.pipeline import SKIPPED, SUCCEEDED, WAITING, RunResult, run_file
 
     src = spec.source
     sys = jdbc_system(settings, spec.domain, src.system)
@@ -509,7 +522,7 @@ def run_extract(settings: Settings, spec: ObjectSpec, engine, *, full: bool = Fa
     wm_source = spec.column(src.watermark_column).source if src.watermark_column else None
     incremental = src.extract == "incremental" and wm_source is not None
     # Reprocess (force) reads the whole table again, like Full re-extract; base MERGE skips unchanged rows.
-    since = None if (full or force or not incremental) else watermark(settings, spec)
+    since = None if (full or force or not incremental) else start_after(settings, spec, engine.name)
     now = datetime.now(timezone.utc)
     target = (settings.landing / spec.domain / src.system / (src.source_schema or "default") / src.source_table
               / f"load_date={now.date().isoformat()}" / f"{src.source_table}_{now.strftime('%Y%m%dT%H%M%S%fZ')}.csv")
@@ -548,7 +561,7 @@ def run_extract(settings: Settings, spec: ObjectSpec, engine, *, full: bool = Fa
         if total > 1:
             log(f"Extract: loading part {i} of {total} ({path.name})")
         result = run_file(settings, part_spec, path, engine, force=force, now=now, business_date=business_date,
-                          part=(i, total), keys_seen=keys)
+                          part=(i, total), keys_seen=keys, staging_only=staging_only)
         if result.status == SKIPPED:
             if keys is not None:  # unchanged part: its keys are still in the snapshot, never closed
                 keys.update(part_keys(settings, part_spec, path, now, business_date))
@@ -558,7 +571,7 @@ def run_extract(settings: Settings, spec: ObjectSpec, engine, *, full: bool = Fa
         d = result.to_dict()
         d["extract"] = {**info, "part": i}
         out.append(d)
-        if result.status not in (SUCCEEDED, SKIPPED):
+        if not result.ok:
             ok = False
             if i < total:
                 log(f"Extract: part {i} stopped ({result.status}); parts {i + 1} to {total} are left in landing "
@@ -569,8 +582,11 @@ def run_extract(settings: Settings, spec: ObjectSpec, engine, *, full: bool = Fa
         out[-1]["rows"]["datalake_deleted"] = out[-1]["rows"].get("datalake_deleted", 0) + closed
         Ledger(settings.warehouse).add_run_rows(out[-1]["batch_id"], datalake_deleted=closed)
         log(f"Datalake: {closed} current version(s) closed for keys missing from the full snapshot")
-    if ok and incremental and ex.watermark is not None and out and out[-1]["status"] == SUCCEEDED:
-        _save_watermark(settings, spec, ex.watermark, out[-1]["batch_id"])
+    if ok and incremental and ex.watermark is not None and out:
+        if out[-1]["status"] == SUCCEEDED:
+            _save_watermark(settings, spec, ex.watermark, out[-1]["batch_id"])
+        elif out[-1]["status"] == WAITING:  # it moves when these rows are loaded
+            RunControl(settings.warehouse).set_waiting_watermark(out[-1]["batch_id"], json.dumps(_encode(ex.watermark)))
     return out
 
 

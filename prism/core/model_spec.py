@@ -43,7 +43,8 @@ class ModelInput(_Quiet):
     kind: Literal["object", "model"] = "object"
     read: Literal["current", "history", "changes", "live"] = Field(
         "current", description="current: latest row per key; history: every version; live: a mart works this model out "
-                               "again from the newest rows (D211); changes: of older specs, read as current, and not "
+                               "again from the newest rows (D211), or reads an object with the rows that wait in staging "
+                               "over it (D212); changes: of older specs, read as current, and not "
                                "published any more. Use rebuild: changed (D192)")
     filter: str | None = Field(None, description="Optional SQL condition applied when the input is read")
     touches: dict[str, str] | str | None = Field(
@@ -394,7 +395,7 @@ class Load(_Quiet):
                                                      f"Blank: {FULL_EVERY}")
     table_format: Literal[2, 3] = Field(2, description="Iceberg format of the model's table. A table never goes back from "
                                                        "3 to 2 (D198)")
-    run_after_load: bool = Field(False, description="A mart that reads a model live runs after each load of an object "
+    run_after_load: bool = Field(False, description="A mart that reads an input live runs after each load of an object "
                                                     "behind it (D211)")
 
     @classmethod
@@ -679,23 +680,20 @@ def _why_not_live(spec: ModelSpec) -> str | None:
     """Why this model cannot be a live mart as it is written (D211)."""
     load = spec.load
     if not reads_live(spec):
-        return ("Only a mart that reads a model live can run after each load. Read a model live, or turn this off"
+        return ("Only a mart that reads an input live can run after each load. Read an input live, or turn this off"
                 if load is not None and load.run_after_load else None)
-    objects = [i.alias for i in spec.inputs if i.read == "live" and i.kind == "object"]
-    if objects:
-        return (f"input {', '.join(objects)}: an object is always read from the datalake. Only a model can have read: live")
     if spec.layer != "mart":
-        return f"only a mart can read a model live, and this is a {spec.layer} table. Read the saved table, or make a mart"
+        return f"only a mart can read an input live, and this is a {spec.layer} table. Read the saved table, or make a mart"
     if spec.build.mode == "steps":
-        return "a mart that reads a model live cannot be built in steps. Write it as one SQL, or put the steps in the model"
+        return "a mart that reads an input live cannot be built in steps. Write it as one SQL, or put the steps in the model"
     if load is None or load.pattern == "full":
         return None
     if load.pattern == "append":
-        return "a mart that reads a model live builds all its rows in each run, and pattern: append adds rows. Choose merge"
+        return "a mart that reads an input live builds all its rows in each run, and pattern: append adds rows. Choose merge"
     if load.rebuild == "changed":
-        return "a mart that reads a model live builds all its rows in each run. Set rebuild to all"
+        return "a mart that reads an input live builds all its rows in each run. Set rebuild to all"
     if not load.delete_missing:
-        return "a mart that reads a model live removes the rows that its SQL no longer gives. Turn on delete_missing"
+        return "a mart that reads an input live removes the rows that its SQL no longer gives. Turn on delete_missing"
     return None
 
 

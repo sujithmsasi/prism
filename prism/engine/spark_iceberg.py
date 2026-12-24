@@ -37,7 +37,7 @@ from typing import Any
 import pyarrow as pa
 from pyiceberg.io.pyarrow import PyArrowFileIO
 
-from prism.core import change_list, row_hash, standard_columns, table_format
+from prism.core import change_list, row_hash, standard_columns, table_format, waiting
 from prism.core.checks import CheckResult
 from prism.core.config import Settings
 from prism.core.run_control import HOP_STAGING_TO_DATALAKE, RunControl
@@ -945,6 +945,45 @@ class SparkIcebergEngine(TableSchemas):
         log(f"Staging: appended {len(rows)} rows to {ident} as snapshot {self._snapshots['staging']}")
         return len(rows)
 
+    @property
+    def staging_snapshot(self) -> int | None:
+        return self._snapshots.get("staging")
+
+    def _staged(self, spec: ObjectSpec, batch: dict[str, Any]):
+        """The rows of a waiting batch (D212). None when its snapshot is gone, for example after the tables were deleted."""
+        ident = self.ident(spec, "staging")
+        snap = self._iceberg_table(ident).snapshot(batch["snapshot_id"]) if self._exists(ident) else None
+        return self._read_snapshot(spec, {"snapshot_id": snap.snapshotId(), "parent_id": snap.parentId()}) if snap is not None else None
+
+    def staged_rows(self, spec: ObjectSpec, batch: dict[str, Any]) -> list[dict[str, Any]]:
+        if self._exists(self.ident(spec, "staging")):
+            self.table(spec, "staging")  # today's column names, also when no file came since they changed (D182)
+        df = self._staged(spec, batch)
+        self._snapshots["staging"] = batch["snapshot_id"]
+        return self._rows_of(df.orderBy(ROW_NUMBER).drop(ROW_NUMBER)) if df is not None else []
+
+    def live_parts(self, spec: ObjectSpec, batches: list[dict[str, Any]]) -> tuple[Any, Any, bool]:
+        """For a live mart: the datalake table as of its save of now, the rows of these waiting batches with their key and their
+        place, and if some datalake rows have no current flag (D212). Spark reads the rows later, and then a newer save must not count."""
+        from pyspark.sql import functions as F
+
+        lake = None
+        if self._exists(ident := self.ident(spec, "datalake")):
+            lake = self.table_frame("datalake", spec.table_name, self._current_snapshot(ident))
+        if lake is None:
+            lake = self.frame_from_arrow(self.schema(spec, "datalake").empty_table())
+        staged = None
+        for n, batch in enumerate(batches, 1):
+            rows = self._staged(spec, batch)
+            if rows is None:
+                raise waiting.RowsGone(batch, self.ident(spec, "staging"))
+            rows = rows.withColumn("key_hash", self._key_hash(spec)).withColumn(waiting.BATCH_NO, F.lit(n)) \
+                .withColumnRenamed(ROW_NUMBER, waiting.ROW_NO)
+            staged = rows if staged is None else staged.unionByName(rows, allowMissingColumns=True)
+        # Quick, because Iceberg knows for each file if a column has blanks
+        blanks = self._cur in lake.columns and lake.where(F.col(self._cur).isNull()).limit(1).count() > 0
+        return lake, staged, blanks
+
     def _ancestors(self, ident: str, after: int | None = None) -> tuple[list[dict[str, Any]], bool]:
         """Snapshots of the table's current lineage that came after snapshot `after`, oldest first: id, parent id,
         operation. Without `after`, or when the lineage does not have it, that is every one. Also says whether
@@ -956,8 +995,9 @@ class SparkIcebergEngine(TableSchemas):
             snap = table.snapshot(snap.parentId()) if snap.parentId() is not None else None
         return list(reversed(out)), snap is not None
 
-    def _pending(self, spec: ObjectSpec, object_id: str) -> list[dict[str, Any]]:
-        """Staging append snapshots after load_state.last_snapshot_id, minus batches that stopped at staging."""
+    def _pending(self, spec: ObjectSpec, object_id: str, batch_id: str | None) -> list[dict[str, Any]]:
+        """Staging append snapshots after load_state.last_snapshot_id, minus batches that stopped at staging, and minus the
+        waiting ones other than the batch that loads now (D212)."""
         ident = self.ident(spec, "staging")
         state = self.control.load_state(object_id, HOP_STAGING_TO_DATALAKE, self.name) or {}
         last = state.get("last_snapshot_id")
@@ -968,8 +1008,9 @@ class SparkIcebergEngine(TableSchemas):
             # reading a batch twice adds nothing (D72).
             log(f"Staging: snapshot {last} that the datalake read last is no longer in {ident} (the table was made "
                 "again); reading staging from its first snapshot", "warn")
-        rejected = self.control.rejected_snapshots(object_id, self.name)
-        return [s for s in after if s["operation"] == "append" and s["snapshot_id"] not in rejected]
+        left_out = self.control.rejected_snapshots(object_id, self.name)
+        left_out |= {b["snapshot_id"] for b in waiting.batches(self.settings, spec, self.name) if b["batch_id"] != batch_id}
+        return [s for s in after if s["operation"] == "append" and s["snapshot_id"] not in left_out]
 
     def _read_snapshot(self, spec: ObjectSpec, snap: dict[str, Any]):
         """Only the rows that snapshot appended (Iceberg incremental read)."""
@@ -977,14 +1018,14 @@ class SparkIcebergEngine(TableSchemas):
         if snap["parent_id"] is None:  # the table's first snapshot: everything in it
             first = self.spark.sql(f"SELECT * FROM {ident} VERSION AS OF {int(snap['snapshot_id'])}")
             return self._today(spec, first)
-        return (self.spark.read.format("iceberg")
-                .option("start-snapshot-id", snap["parent_id"])
-                .option("end-snapshot-id", snap["snapshot_id"])
-                .load(ident))
+        return self._today(spec, self.spark.read.format("iceberg")
+                           .option("start-snapshot-id", snap["parent_id"])
+                           .option("end-snapshot-id", snap["snapshot_id"])
+                           .load(ident))
 
     def _today(self, spec: ObjectSpec, df):
-        """A snapshot read as of its own time has the column names of that time: give them today's names, and add the
-        columns the table got since, blank (D182)."""
+        """A snapshot read as of its own time, or a table that got no file since, has the column names of that time: give them
+        today's names, and add the columns the table got since, blank (D182)."""
         from pyspark.sql import functions as F
 
         old = standard_columns.earlier_names(self.settings, df.columns, [c.name for c in spec.columns])
@@ -1014,15 +1055,18 @@ class SparkIcebergEngine(TableSchemas):
         batch_id = rows[0][self.settings.col("batch_id")] if rows else None
         object_id = self.control.object_id(spec)
         ident = self.table(spec, "datalake")
-        result = MergeResult(0, 0, 0)
-        pending = self._pending(spec, object_id)
+        result = MergeResult(0, 0, len(rows))  # when an earlier try took the batch, and the load stopped after that (D212)
+        pending = self._pending(spec, object_id, batch_id)
+        there = waiting.in_datalake(self.settings, self, spec, batch_id)
         log(f"Datalake: {len(pending)} new staging snapshot(s) after snapshot "
             f"{(self.control.load_state(object_id, HOP_STAGING_TO_DATALAKE, self.name) or {}).get('last_snapshot_id')}")
         for snap in pending:
             log(f"Datalake: incremental read of staging snapshot {snap['snapshot_id']} "
                 f"(parent {snap['parent_id']}) and MERGE INTO {ident}")
             src = self._read_snapshot(spec, snap)
-            if spec.datalake.history == "append":
+            if there and snap["snapshot_id"] == self._snapshots.get("staging"):
+                got = MergeResult(0, 0, len(rows))
+            elif spec.datalake.history == "append":
                 got = self._append(spec, src, now)
             else:
                 got = self._merge_scd2(spec, src, now)
@@ -1675,12 +1719,18 @@ class SparkIcebergEngine(TableSchemas):
 
     def filter_frame(self, df, sql: str):
         """A model input's filter (D128): `sql` selects from `__flt`, which is the input, with its values already
-        written in. Returns a DataFrame (lazy, like the input): Spark has looked up the view by then, so it can go."""
-        df.createOrReplaceTempView("__flt")
+        written in. Returns a DataFrame (lazy, like the input)."""
+        return self.frame_of(sql, {"__flt": df})
+
+    def frame_of(self, sql: str, views: dict[str, Any]):
+        """A SELECT over these DataFrames as a DataFrame. Spark has looked up the names by then, so they can go."""
+        for name, df in views.items():
+            df.createOrReplaceTempView(name)
         try:
             return self.spark.sql(sql)
         finally:
-            self.spark.catalog.dropTempView("__flt")
+            for name in views:
+                self.spark.catalog.dropTempView(name)
 
     def to_arrow(self, df) -> pa.Table:
         return df.toArrow()
@@ -2143,6 +2193,10 @@ class SparkIcebergEngine(TableSchemas):
             df = df.drop(ROW_NUMBER)
         if limit is not None:
             df = df.limit(limit)
+        return self._rows_of(df)
+
+    @staticmethod
+    def _rows_of(df) -> list[dict[str, Any]]:
         if hasattr(df, "toArrow"):  # Spark 4: through Arrow, timestamps come back in the session zone (UTC)
             return [{k: _aware(v) for k, v in r.items()} for r in df.toArrow().to_pylist()]
         return [{k: _local_to_utc(v) for k, v in r.asDict().items()} for r in df.collect()]  # Spark 3.5 (Glue)

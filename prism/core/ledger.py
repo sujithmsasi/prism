@@ -84,6 +84,14 @@ class Ledger:
     def record_run(self, record: dict[str, Any]) -> None:
         self._append("runs.jsonl", record)
 
+    def update_run(self, record: dict[str, Any]) -> None:
+        """Write the record of a run again: its batch waited in staging and is loaded now (D212)."""
+        before = self.runs()
+        if not any(r.get("batch_id") == record["batch_id"] for r in before):
+            return self.record_run(record)
+        runs = [record if r.get("batch_id") == record["batch_id"] else r for r in before]
+        (self.dir / "runs.jsonl").write_text("".join(json.dumps(r, default=str) + "\n" for r in runs), encoding="utf-8")
+
     def add_run_rows(self, batch_id: str, **rows: int) -> None:
         """Add counts found after a run was recorded, such as records closed once every part had loaded."""
         runs = self.runs()

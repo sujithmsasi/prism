@@ -57,7 +57,7 @@ import { changeKind, changeLines, formatTime, humanize, runStatus, speedLabel } 
 import { cn } from "@/lib/utils";
 import { pushRecent } from "@/lib/recent";
 import { Input, NativeSelect } from "@/components/ui/input";
-import { afterObjectDeleted, queryClient, useData, useEngines, useObject, useReset, useRowCounts, useRunNow, useRunOptions, useRuns, useSchemaEvents, useStandardNames } from "@/queries";
+import { afterObjectDeleted, queryClient, useData, useEngines, useObject, useReset, useRowCounts, useRunNow, useRunOptions, useRuns, useSchemaEvents, useStandardNames, useWaiting } from "@/queries";
 import { stagingOnlyNote } from "@/editor/Datalake";
 import { AssetLock } from "@/components/AssetLock";
 import { href } from "@/router";
@@ -89,6 +89,9 @@ export function ObjectPage({ domain, object, tab }: { domain: string; object: st
   const [liveLog, setLiveLog] = useState<{ id: string; engine: string; open: boolean } | null>(null);
   const [savedLog, setSavedLog] = useState<string | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
+  const [toStaging, setToStaging] = useState(false); // the last run stopped at staging (D212)
+  const chosenEngine = engine ?? engines.data?.find((e) => e.default)?.value ?? "local";
+  const waiting = useWaiting(domain, object, chosenEngine).data;
   const system = detail.data?.summary.system;
 
   useEffect(() => {
@@ -109,20 +112,23 @@ export function ObjectPage({ domain, object, tab }: { domain: string; object: st
   const asksDates = !!optionList.find((o) => o.value === sample)?.range;
   const datesOk = !asksDates || (!!range.from && !!range.to && range.from <= range.to);
   const engineList = engines.data ?? [];
-  const chosenEngine = engine ?? engineList.find((e) => e.default)?.value ?? "local";
 
-  const runWith = (value: string, force = false) => {
-    setLastRun(value);
+  const start = (what: Omit<Parameters<typeof runNow.mutate>[0], "engine" | "logId">) => {
     const logId = `run-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     setLiveLog({ id: logId, engine: chosenEngine, open: chosenEngine === "spark" });
+    setToStaging(what.to === "staging");
     runNow.mutate(
-      { sample: value === "landed" ? null : value, force, businessDate: businessDate || null, engine: chosenEngine, logId },
+      { ...what, engine: chosenEngine, logId },
       {
         onSuccess: (res) => {
           if (res.results.length) setSelectedRun(res.results[res.results.length - 1].batch_id);
         },
       },
     );
+  };
+  const runWith = (value: string, force = false, to: "staging" | null = null) => {
+    setLastRun(value);
+    start({ sample: value === "landed" ? null : value, force, businessDate: businessDate || null, to });
   };
   const run = () => runWith(asksDates ? `${sample}:${range.from}..${range.to}` : sample);
   // Run again even when the file is already loaded, for example after editing the spec or its tests (D44).
@@ -287,6 +293,11 @@ export function ObjectPage({ domain, object, tab }: { domain: string; object: st
           <Button onClick={run} disabled={runNow.isPending || !datesOk} title={datesOk ? undefined : "Pick a from date and a to date first"}>
             <Play className={runNow.isPending ? "animate-pulse" : ""} /> {runNow.isPending ? (chosenEngine === "spark" ? "Running on Spark…" : "Running…") : "Run now"}
           </Button>
+          {waiting?.can_wait && sample !== "extract_full" && (
+            <Button variant="outline" onClick={() => runWith(sample, false, "staging")} disabled={runNow.isPending} title="Test the new rows and keep them in staging. A live mart can read them, and the next load takes them to the datalake.">
+              <Layers /> Load to staging only
+            </Button>
+          )}
           <input
             ref={fileInput}
             type="file"
@@ -304,6 +315,20 @@ export function ObjectPage({ domain, object, tab }: { domain: string; object: st
         )}
       </div>
       <AssetLock domain={domain} kind="object" name={object} />
+      {waiting && waiting.rows > 0 && (
+        <Callout
+          tone="info"
+          icon={<Layers />}
+          title={`${waiting.rows.toLocaleString()} ${waiting.rows === 1 ? "row waits" : "rows wait"} in staging`}
+          action={
+            <Button size="sm" onClick={() => start({ waiting: true })} disabled={runNow.isPending}>
+              <Play /> Load the waiting rows
+            </Button>
+          }
+        >
+          {waiting.batches.length === 1 ? "One batch waits. It came" : `${waiting.batches.length} batches wait. The first one came`} {formatTime(waiting.since!)}. A live mart can read {waiting.rows === 1 ? "this row" : "these rows"} now. The next load takes {waiting.rows === 1 ? "it" : "them"} to the datalake first.
+        </Callout>
+      )}
 
       {confirmReset && (
         <Callout
@@ -406,7 +431,7 @@ export function ObjectPage({ domain, object, tab }: { domain: string; object: st
         <LiveRunLog logId={liveLog.id} engine={liveLog.engine} onClose={() => setLiveLog({ ...liveLog, open: false })} />
       )}
       {savedLog && <SavedRunLog domain={domain} object={object} batchId={savedLog} onClose={() => setSavedLog(null)} />}
-      {results && <RunResults domain={domain} results={results} onReprocess={summary.connector === "rest_api" ? undefined : reprocess} busy={runNow.isPending} />}
+      {results && <RunResults domain={domain} results={results} onReprocess={summary.connector === "rest_api" || toStaging ? undefined : reprocess} busy={runNow.isPending} />}
 
       {openDraft && (
         <Callout
@@ -842,9 +867,10 @@ function RunsTab({
             return (
               <TableRow key={r.batch_id} className="cursor-pointer" onClick={() => onPick(r.batch_id)} title="Show this run's tests">
                 <TableCell className="whitespace-nowrap text-muted-foreground">{formatTime(r.started)}</TableCell>
-                <TableCell className="font-mono text-xs">{r.file}</TableCell>
+                <TableCell className="min-w-32 font-mono text-xs break-all">{r.file}</TableCell>
                 <TableCell>
                   <RunStatusBadge status={r.status} />
+                  {r.staged && r.rows.datalake != null && <div className="mt-1 text-[11px] text-muted-foreground">Reached the datalake {formatTime(r.finished)}</div>}
                   {r.run_group && (
                     <a
                       href={href.runGroup(domain, r.run_group.group, "runs", r.run_group.group_run_id)}

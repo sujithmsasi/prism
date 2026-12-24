@@ -21,7 +21,8 @@ import pyarrow as pa
 import sqlglot
 from sqlglot import exp
 
-from prism.core import catalog, day_check, lineage, live_model, model_steps, modelling, pipeline, sensitive_data, standard_columns
+from prism.core import (catalog, day_check, lineage, live_model, model_steps, modelling, pipeline, sensitive_data, standard_columns,
+                        waiting)
 from prism.core.config import Settings
 from prism.core.day_check import BEHIND, BLANK, DIFFERENT, NOT_CHECKED, SAME, CannotCheck
 from prism.core.model_spec import CheckLine, ModelInput, ModelSpec, model_sql, reads_live
@@ -106,7 +107,10 @@ def _live_behind(settings: Settings, spec: ModelSpec, engine: str, run: dict[str
              if _object_changed(settings, spec.domain, ref, engine, datetime.fromisoformat(run["started"]))]
     out = [_newer_data(newer)] if newer else []
     seen: set[str] = set()
-    unlike: list[str] = []
+    unlike = [f"{ref} has rows that wait in staging, and only the live mart has them. Load the waiting rows, then check."
+              for ref in live_model.sources(settings, spec, own=False) if waiting.batches(
+                  settings, catalog.load_object(settings, spec.domain, catalog.table_owner(settings, spec.domain, ref)),
+                  catalog.ENGINE_NAMES[engine])]
     day = (run.get("params") or {}).get("business_date")
 
     def look(ref: str) -> None:
@@ -145,7 +149,7 @@ def _live_behind(settings: Settings, spec: ModelSpec, engine: str, run: dict[str
             out.append(f"{ref} has not run since {' and '.join(dict.fromkeys(late))}. Run {ref}, then check.")
 
     for i in spec.inputs:
-        if i.read == "live":
+        if i.read == "live" and i.kind == "model":
             look(i.ref)
     return out, unlike
 
@@ -241,8 +245,11 @@ def _loaded_for(settings: Settings, spec: ModelSpec, seen: tuple[str, ...] = (),
             owner = catalog.load_object(settings, spec.domain, catalog.table_owner(settings, spec.domain, inp.ref))
         except catalog.NotFound:
             continue
+        if published or inp.read == "live":  # also of a batch that did not load and waits on
+            days += [b["etl_business_date"] for b in waiting.batches(settings, owner)]
+        done = [pipeline.SKIPPED, pipeline.EMPTY]
         days += [r["etl_business_date"] for r in catalog.runs_for(settings, owner) if r.get("etl_business_date")
-                 and (day_check._loaded(r) or r.get("status") in (pipeline.SKIPPED, pipeline.EMPTY))]  # noqa: SLF001
+                 and (day_check._loaded(r) or r.get("status") in done)]  # noqa: SLF001
     return max(days, default="") or None
 
 

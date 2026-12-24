@@ -42,6 +42,8 @@ export const useStandardNames = (): string[] => useStandards().data?.columns.map
 const NO_NAMES: string[] = [];
 export const useRunOptions = (d: string, o: string) =>
   useQuery({ queryKey: ["object", d, o, "run-options"], queryFn: () => api.runOptions(d, o) });
+export const useWaiting = (d: string, o: string, engine: string) =>
+  useQuery({ queryKey: ["object", d, o, "waiting", engine], queryFn: () => api.waiting(d, o, engine) });
 export const useData = (d: string, o: string, layer: string, engine = "local") =>
   useQuery({ queryKey: k.data(d, o, layer, engine), queryFn: () => api.data(d, o, layer, engine) });
 export const useRowCounts = (d: string, o: string, layer: string, engine: string, enabled: boolean) =>
@@ -148,13 +150,19 @@ export function useRunNow(d: string, o: string) {
       businessDate = null,
       engine = null,
       logId = null,
+      to = null,
+      waiting = false,
     }: {
-      sample: string | null;
+      sample?: string | null;
       force?: boolean;
       businessDate?: string | null;
       engine?: string | null;
       logId?: string | null;
-    }) => api.runNow(d, o, sample, force, businessDate, engine, logId),
+      /** Stop at staging (D212). */
+      to?: "staging" | null;
+      /** Load only the rows that wait in staging (D212). */
+      waiting?: boolean;
+    }) => (waiting ? api.loadWaiting(d, o, engine, logId) : api.runNow(d, o, sample ?? null, force, businessDate, engine, logId, to)),
     onSettled: invalidate,
   });
 }

@@ -140,6 +140,9 @@ Core (`prism/core/`):
   Models (D209): `day_check_models` (a line over an input against a line over the table, the word Behind, and the proposal
   from the formulas of `sql_lineage`). Tests: `tests/test_day_check_models.py`. Web: `ModelDayCheck.tsx`.
   AWS (D210): `day_check_job` writes the SQL of both sides into the job configs. Tests: `tests/test_day_check_job.py`.
+- Rows that wait in staging (D212): `waiting` (which loads can wait, the SQL that puts waiting rows over the datalake, reading both at
+  one moment), `pipeline.load_waiting`, table `staging_waiting` in run control. Risky: the second half of a load, `pipeline._to_datalake`,
+  runs for a new file and for a waiting batch.
 - Live marts (D211): `live_model` (the SQL of the followed models inside the SQL of the mart, runs after a load, the draft of
   Make a live mart). `modelling` builds from `live_model.expanded`; the spec on disk stays short. Web: `LiveMart.tsx`. Risky: a
   model whose table is not equal to the rows of its SQL must be refused in `_why_not`. Tests: `tests/test_live_mart.py`.

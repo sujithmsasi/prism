@@ -29,7 +29,8 @@ from pydantic import ValidationError
 
 from prism.core import activity, asset_locks, catalog, lifecycle, local_overrides
 from prism.core.config import Settings
-from prism.core import change_list, changed_rows, grounding, live_model, model_steps, sql_reach, sql_view, table_format
+from prism.core import (change_list, changed_rows, grounding, live_model, model_steps, sql_reach, sql_view, table_format,
+                        waiting)
 from prism.core.ledger import Ledger
 from prism.core.model_spec import (
     FULL_EVERY,
@@ -730,10 +731,32 @@ def sample_inputs(info: list[dict[str, Any]]) -> list[str]:
     return out
 
 
+LIVE_SOURCE = "datalake and the rows that wait in staging"
+
+
+def _with_waiting(settings: Settings, engine, spec: ObjectSpec) -> tuple[Any, Any, str] | None:
+    """What a live mart reads of an object when rows wait in staging (D212): the datalake table, the waiting rows, and the SQL
+    over both. None when no row waits."""
+    try:
+        found = waiting.read(settings, engine, spec)
+    except (waiting.KeepsChanging, waiting.RowsGone) as exc:
+        raise ModelError(str(exc)) from exc
+    if found is None:
+        return None
+    lake, rows, blanks = found
+    names = [getattr(t, "column_names", None) or t.columns for t in (lake, rows)]
+    return lake, rows, waiting.current_rows_sql(settings, spec, *names, blanks)
+
+
 def _raw_input(settings: Settings, engine, con, domain: str, inp: ModelInput,
                depth: int, save: int | None = None) -> tuple[pa.Table, str, list[str]]:
     if inp.kind == "object":
         spec = catalog.load_table_spec(settings, domain, inp.ref)
+        if inp.read == "live" and (parts := _with_waiting(settings, engine, spec)):
+            con.register("__lake", parts[0]), con.register("__waiting", parts[1])
+            rows = _utc(_as_table(con.sql(parts[2]).to_arrow_table()))
+            con.unregister("__lake"), con.unregister("__waiting")
+            return _with_spec_columns(rows, spec.in_datalake())[0], LIVE_SOURCE, not_loaded_columns(spec.in_datalake(), rows.schema.names)
         rows, missing = _object_rows(con, spec, engine.load_arrow("datalake", spec.table_name), inp.read, settings)
         if rows is not None:
             return rows, "datalake history" if inp.read == "history" else "datalake", missing
@@ -1327,10 +1350,13 @@ def _spark_inputs(settings: Settings, engine, spec: ModelSpec, depth: int, param
             whole = catalog.load_table_spec(settings, spec.domain, inp.ref)
             ospec = whole.in_datalake()
             history = inp.read == "history"
-            df = engine.history_frame(ospec) if history else engine.current_state(ospec)
+            source = "spark datalake history" if history else "spark datalake"
+            if inp.read == "live" and (parts := _with_waiting(settings, engine, whole)):
+                df, source = engine.frame_of(spark_sql(parts[2]), {"__lake": parts[0], "__waiting": parts[1]}), f"spark {LIVE_SOURCE}"
+            else:
+                df = engine.history_frame(ospec) if history else engine.current_state(ospec)
             if df is not None:
                 df = df.drop(*left_out(whole))
-            source = "spark datalake history" if history else "spark datalake"
             if df is not None:
                 missing = not_loaded_columns(ospec, df.columns)
                 if missing:  # a newer file was loaded only locally, or not yet (D158)
@@ -2108,7 +2134,7 @@ def changed_rows_options(settings: Settings, domain: str, data: dict[str, Any]) 
         raise ModelError("; ".join(e["message"] for e in validation_errors(exc))) from exc
     inputs = input_specs(settings, spec)
     if reads_live(spec):
-        return {"possible": False, "reason": "A mart that reads a model live builds all its rows in each run.",
+        return {"possible": False, "reason": "A mart that reads an input live builds all its rows in each run.",
                 "full_every": FULL_EVERY, "limit": changed_rows.limit(settings), "inputs": []}
     with _planning(settings, spec, inputs) as (_, reach, _):
         uses = {i.alias: reach.uses.get(i.alias) or sql_reach.Use() for i in spec.inputs}  # none when it is refused
@@ -2424,7 +2450,7 @@ def _written(spec: ModelSpec, load: Any, counts: dict[str, int], rows: int,
              rebuild: changed_rows.Rebuild | None = None, built: int = 0) -> dict[str, Any]:
     msg = (f"{load.pattern.capitalize()} into {spec.layer}.{spec.model}: {counts['inserted']} inserted, "
            f"{counts['updated']} updated, {counts['unchanged']} unchanged, {counts['deleted']} removed; "
-           f"{rows} rows in the table.")
+           f"{rows} {'row' if rows == 1 else 'rows'} in the table.")
     if rebuild is None:
         return {"status": "passed", "message": msg, "counts": counts}
     record = rebuild.record(built, rows)

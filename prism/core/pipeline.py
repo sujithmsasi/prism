@@ -2,17 +2,18 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from prism.connectors.file_csv import FileRead, file_sha256, read_file
+from prism.core import waiting
 from prism.core.checks import (CheckResult, Reconciliation, base_checks, business_checks, current_key_unique,
                                rule_checks, staging_checks)
 from prism.core.config import Settings
 from prism.core.ledger import Ledger
-from prism.core.run_log import lines_since, log, mark, save
+from prism.core.run_log import lines_since, log, mark, save, saved
 from prism.core.spec import ObjectSpec
 from prism.core.staging import key_hash, type_rows
 from prism.engine.base import MergeResult
@@ -24,6 +25,7 @@ SCHEMA_CHANGE = "stopped_schema_change"
 TESTS_FAILED = "stopped_tests_failed"
 EMPTY = "stopped_empty_file"
 FAILED = "failed"
+WAITING = "waiting_in_staging"  # loaded to staging only: the next load takes the rows to the datalake (D212)
 
 
 @dataclass
@@ -44,15 +46,63 @@ class RunResult:
     run_type: str = ""  # manual, reprocess or backfill (run control, D64)
     layout_version: int | None = None  # the earlier published spec version whose columns the file has (D106)
     blank_columns: list[str] = field(default_factory=list)  # spec columns the file lacked, loaded blank (D106)
+    staged: str | None = None  # when the rows came to staging, for a batch that waited there (D212)
 
     @property
     def ok(self) -> bool:
-        return self.status in (SUCCEEDED, SKIPPED)
+        return self.status in (SUCCEEDED, SKIPPED, WAITING)
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
         d["checks"] = [{**asdict(c), "status": c.status} for c in self.checks]
         return d
+
+    @classmethod
+    def of(cls, record: dict[str, Any]) -> "RunResult":
+        """The result behind a record of the ledger."""
+        known = {f.name for f in fields(cls)}
+        checks = [CheckResult(**{k: v for k, v in c.items() if k != "status"}) for c in record.get("checks") or []]
+        return cls(**{**{k: v for k, v in record.items() if k in known}, "checks": checks})
+
+
+@dataclass
+class _Run:
+    """One batch on its way, with the places that keep its record."""
+
+    settings: Settings
+    spec: ObjectSpec
+    engine: Any
+    result: RunResult
+    ledger: Ledger
+    control: Any
+    log_start: int
+    kept_by_caller: bool = False  # the caller keeps the records of the run (D178)
+    recorded: bool = False  # the batch waited in staging, so its run has a record already (D212)
+
+    def finish(self, status: str, message: str) -> RunResult:
+        result, warehouse = self.result, self.settings.warehouse
+        result.status, result.message = status, message
+        result.finished = datetime.now(timezone.utc).isoformat()
+        if self.kept_by_caller:
+            return result
+        level = "info" if result.ok else "error" if status == FAILED else "warn"
+        log(f"{result.file}: {status.replace('_', ' ')}: {message}", level)
+        before = saved(warehouse, result.batch_id) or [] if self.recorded else []
+        save(warehouse, result.batch_id, [*before, *lines_since(self.log_start)])
+        if self.control is not None:
+            try:
+                record_run_control(self.control, self.spec, result, self.engine)
+            except Exception as exc:  # noqa: BLE001 - the run itself stands; say the record failed
+                result.message += f" (run control not recorded: {exc})"
+        record = {"object": self.spec.object, "table": self.spec.table_name, **result.to_dict()}
+        self.ledger.update_run(record) if self.recorded else self.ledger.record_run(record)
+        return result
+
+    def stopped(self, exc: Exception) -> RunResult:
+        """An engine error becomes a failed run with its message, not a crash of the caller."""
+        kind = "not supported yet" if isinstance(exc, NotImplementedError) else "failed"
+        log(f"{type(exc).__name__}: {exc}", "error")
+        return self.finish(FAILED, f"load {kind}: {exc}")
 
 
 def skip_message(spec: ObjectSpec, previous: dict[str, Any]) -> str:
@@ -102,7 +152,7 @@ def run_file(settings: Settings, spec: ObjectSpec, path: str | Path, engine, *, 
              now: datetime | None = None, business_date: date | None = None,
              part: tuple[int, int] | None = None, keys_seen: set[str] | None = None,
              accept_missing: bool = False, given: FileRead | None = None,
-             batch_id: str | None = None) -> RunResult:
+             batch_id: str | None = None, staging_only: bool = False) -> RunResult:
     """Load one landed file. business_date is the run's etl_business_date (default: today in UTC); it is
     written on every row and can drive record_effective_date (datalake.effective_date business_date).
 
@@ -115,7 +165,12 @@ def run_file(settings: Settings, spec: ObjectSpec, path: str | Path, engine, *, 
 
     given and batch_id load rows the caller has already read, as one step of a bigger run: a JSON file loads part by
     part into several tables (D178). The caller then keeps the records of the run, so nothing is written to the
-    ledger, the run control or the saved logs here."""
+    ledger, the run control or the saved logs here.
+
+    staging_only stops after the staging tests, and the rows wait there (D212). Any other load first takes the rows that
+    wait, in the order in which they came."""
+    if staging_only:
+        waiting.check(spec, force=force)
     last_part = part is None or part[0] >= part[1]
     path = Path(path)
     now = now or datetime.now(timezone.utc)
@@ -129,31 +184,28 @@ def run_file(settings: Settings, spec: ObjectSpec, path: str | Path, engine, *, 
     # Each engine keeps its own tables, so it keeps its own record of loaded files too (D64).
     ledger_table = getattr(engine, "ledger_scope", "") + spec.table_name
     control = None if given else _run_control(settings)
-    log_start = mark()
+    run = _Run(settings, spec, engine, result, ledger, control, mark(), kept_by_caller=given is not None)
+    finish = run.finish
     if not given:
         log(f"{path.name}: run on the {result.engine or 'local'} engine, business date {business_date}, "
             f"batch {batch_id}")
-
-    def finish(status: str, message: str) -> RunResult:
-        result.status, result.message = status, message
-        result.finished = datetime.now(timezone.utc).isoformat()
-        if given:
-            return result
-        level = "info" if status in (SUCCEEDED, SKIPPED) else "error" if status == FAILED else "warn"
-        log(f"{path.name}: {status.replace('_', ' ')}: {message}", level)
-        save(settings.warehouse, batch_id, lines_since(log_start))
-        if control is not None:
-            try:
-                record_run_control(control, spec, result, engine)
-            except Exception as exc:  # noqa: BLE001 - the run itself stands; say the record failed
-                result.message += f" (run control not recorded: {exc})"
-        ledger.record_run({"object": spec.object, "table": spec.table_name, **result.to_dict()})
-        return result
 
     # Landing checks: arrived, not loaded before (unless reprocessing), not empty
     previous = None if given else ledger.loaded_before(ledger_table, file_hash)
     if previous and not force:
         return finish(SKIPPED, skip_message(spec, previous))
+    waits = [] if given else waiting.batches(settings, spec, result.engine)
+    here = next((b for b in waits if b["file_hash"] == file_hash), None)
+    if staging_only and here:
+        return finish(SKIPPED, f"This file waits in staging already, in batch {here['batch_id']}. Load the waiting rows to take it "
+                               "to the datalake")
+    if waits and not staging_only:
+        done = load_waiting(settings, spec, engine, upto=here["batch_id"] if here else None)
+        if here and done[-1].batch_id == here["batch_id"]:
+            return done[-1]
+        if any(b["batch_id"] == done[-1].batch_id for b in waiting.batches(settings, spec, result.engine)):
+            return finish(FAILED, "Older rows still wait in staging, and they must load before this file. One of them did not "
+                                  f"load: {done[-1].message}")
     if previous:
         result.reprocessed_from = previous["batch_id"]
     if control is not None:
@@ -191,7 +243,6 @@ def run_file(settings: Settings, spec: ObjectSpec, path: str | Path, engine, *, 
         if spec.schema_change == "stop_and_flag" or change.missing:
             return finish(SCHEMA_CHANGE, f"schema change: {change.summary()}; load stopped before staging")
 
-    # An engine error becomes a failed run with its message, not a crash of the caller.
     try:
         # Staging: type with the spec, run generated tests
         typed = type_rows(spec, read.rows)
@@ -207,89 +258,166 @@ def run_file(settings: Settings, spec: ObjectSpec, path: str | Path, engine, *, 
                 discard(spec, batch_id)
             return finish(TESTS_FAILED, "staging tests failed; nothing written to datalake or base")
 
-        # Datalake: SCD2 by standard (new versions for new and changed rows), or append-only
-        log(f"Datalake: {spec.datalake.history} into datalake.{spec.table_name}")
-        lake = engine.merge_datalake(spec, typed.rows, now)
-        log(f"Datalake: {lake.inserted} new, {lake.updated} changed, {lake.skipped} unchanged, {lake.deleted} closed")
-        scd2 = spec.datalake.history == "scd2"
-        result.rows["datalake"] = lake.inserted + lake.updated + lake.skipped  # rows of this batch the datalake took
-        if scd2:
-            result.rows.update(datalake_inserted=lake.inserted, datalake_updated=lake.updated,
-                               datalake_skipped=lake.skipped)
-            if lake.deleted:
-                result.rows["datalake_deleted"] = lake.deleted
+        if staging_only:
+            control.add_waiting(control.object_id(spec), engine.name, batch_id=batch_id, file=path.name, file_hash=file_hash,
+                                rows=len(typed.rows), etl_business_date=business_date.isoformat(), staged_at=now.isoformat(),
+                                snapshot_id=engine.staging_snapshot)
+            return finish(WAITING, f"{waiting.note(len(typed.rows))}. The next load takes {'it' if len(typed.rows) == 1 else 'them'} "
+                                   "to the datalake.")
 
-        # CDC key_unique after the changes apply (D109): one current row per key, else stop before base
-        if scd2 and spec.source.connector == "cdc" and "key_unique" in spec.tests.generated:
-            found = [current_key_unique(_duplicate_current_keys(engine, spec), "datalake",
-                                        settings.scd2("is_current"), getattr(engine, "duplicate_key_limit", None))]
-            result.checks += found
-            _log_checks("Datalake tests", found)
-            if not found[0].passed:
-                return finish(FAILED, "datalake tests failed (key_unique); base not loaded")
-
-        # Datalake controls (engines that have them, D64): a fail control stops the run before base
-        controls = getattr(engine, "layer_controls", None)
-        if controls:
-            found = controls(spec, "datalake", batch_id)
-            result.checks += found
-            _log_checks("Datalake controls", found)
-            failed = [c.name for c in found if not c.passed and c.blocking]
-            if failed:
-                return finish(FAILED, f"datalake controls failed ({', '.join(failed)}); base not loaded")
-
-        if keys_seen is not None:  # a part of a chunked full extract: the caller closes missing keys at the end
-            keys_seen.update(key_hash(spec, r) for r in typed.rows)
-
-        # Base: an optional 1:1 MERGE of the batch (D71); base and master tables are otherwise models (D50)
-        with_base = spec.base.enabled
-        if with_base:
-            log(f"Base: {spec.base.history} MERGE into base.{spec.table_name}")
-            merge = engine.merge_base(spec, typed.rows, now)
-            result.rows.update(base_inserted=merge.inserted, base_updated=merge.updated, base_skipped=merge.skipped)
-            log(f"Base: {merge.inserted} inserted, {merge.updated} updated, {merge.skipped} skipped")
-            if controls:
-                found = controls(spec, "base", batch_id)
-                result.checks += found
-                _log_checks("Base controls", found)
-        else:
-            merge = MergeResult(0, 0, 0)
-            log("Base: no 1:1 base table for this object; the load ends at the datalake")
-
-        recon = Reconciliation(
-            file_rows=result.rows["file"], staging_rows=result.rows["staging"],
-            datalake_rows=lake.inserted + lake.updated + lake.skipped,
-            base_inserted=merge.inserted, base_updated=merge.updated, base_skipped=merge.skipped,
-            datalake_split=(lake.inserted, lake.updated, lake.skipped) if scd2 else None, base=with_base,
-        )
-        result.checks += recon.checks()
-        _log_checks("Reconciliation", recon.checks())
-
-        batches = {r.get("batch_number") for r in typed.rows}
-        if with_base and last_part:  # whole-table checks read base once, after the last part of a chunked load
-            base_rows = engine.read_table(spec, "base")
-            base_rows = [r for r in base_rows if engine.is_current(r)]  # SCD2: current versions only
-            result.rows["base_total"] = len(base_rows)
-            result.checks += base_checks(spec, base_rows)
-            result.checks += business_checks(spec, [r for r in base_rows if r.get("batch_number") in batches])
-        elif not with_base:
-            result.checks += business_checks(spec, typed.rows)
-
-        if any(not c.passed and c.blocking for c in result.checks):
-            return finish(FAILED, "loaded, but base tests or reconciliation failed")
-        if given:
-            return finish(SUCCEEDED, "loaded and reconciled")
-        ledger.mark_loaded(ledger_table, file_hash, {"batch_id": batch_id, "file": path.name, "time": now.isoformat(),
-                                                        "spec_version": spec.spec_version})
-        blanks = _resolve_blank_load(ledger, spec, result)
-        if result.reprocessed_from:
-            return finish(SUCCEEDED, f"reprocessed with spec version {spec.spec_version} and reconciled "
-                                     f"(first loaded in batch {result.reprocessed_from}){blanks}")
-        return finish(SUCCEEDED, f"loaded and reconciled{blanks}")
+        # keys_seen: a part of a chunked full extract, where the caller closes missing keys at the end
+        stopped = _to_datalake(run, typed.rows, now, last_part=last_part, keys_seen=keys_seen)
+        if stopped:
+            return stopped
+        return finish(SUCCEEDED, "loaded and reconciled") if given else _loaded(run, file_hash)
     except Exception as exc:  # noqa: BLE001 - recorded in the ledger and shown in the UI
-        kind = "not supported yet" if isinstance(exc, NotImplementedError) else "failed"
-        log(f"{type(exc).__name__}: {exc}", "error")
-        return finish(FAILED, f"load {kind}: {exc}")
+        return run.stopped(exc)
+
+
+def _to_datalake(run: _Run, rows: list[dict[str, Any]], now: datetime, *, last_part: bool = True,
+                 keys_seen: set[str] | None = None) -> RunResult | None:
+    """The second half of a load: the rows of a tested batch to the datalake and base, with their checks. Returns the result when
+    the run stops here."""
+    settings, spec, engine, result = run.settings, run.spec, run.engine, run.result
+    batch_id = result.batch_id
+    # Datalake: SCD2 by standard (new versions for new and changed rows), or append-only
+    log(f"Datalake: {spec.datalake.history} into datalake.{spec.table_name}")
+    lake = engine.merge_datalake(spec, rows, now)
+    log(f"Datalake: {lake.inserted} new, {lake.updated} changed, {lake.skipped} unchanged, {lake.deleted} closed")
+    scd2 = spec.datalake.history == "scd2"
+    result.rows["datalake"] = lake.inserted + lake.updated + lake.skipped  # rows of this batch the datalake took
+    if scd2:
+        result.rows.update(datalake_inserted=lake.inserted, datalake_updated=lake.updated,
+                           datalake_skipped=lake.skipped)
+        if lake.deleted:
+            result.rows["datalake_deleted"] = lake.deleted
+
+    # CDC key_unique after the changes apply (D109): one current row per key, else stop before base
+    if scd2 and spec.source.connector == "cdc" and "key_unique" in spec.tests.generated:
+        found = [current_key_unique(_duplicate_current_keys(engine, spec), "datalake",
+                                    settings.scd2("is_current"), getattr(engine, "duplicate_key_limit", None))]
+        result.checks += found
+        _log_checks("Datalake tests", found)
+        if not found[0].passed:
+            return run.finish(FAILED, "datalake tests failed (key_unique); base not loaded")
+
+    # Datalake controls (engines that have them, D64): a fail control stops the run before base
+    controls = getattr(engine, "layer_controls", None)
+    if controls:
+        found = controls(spec, "datalake", batch_id)
+        result.checks += found
+        _log_checks("Datalake controls", found)
+        failed = [c.name for c in found if not c.passed and c.blocking]
+        if failed:
+            return run.finish(FAILED, f"datalake controls failed ({', '.join(failed)}); base not loaded")
+
+    if keys_seen is not None:  # a part of a chunked full extract: the caller closes missing keys at the end
+        keys_seen.update(key_hash(spec, r) for r in rows)
+
+    # Base: an optional 1:1 MERGE of the batch (D71); base and master tables are otherwise models (D50)
+    with_base = spec.base.enabled
+    if with_base:
+        log(f"Base: {spec.base.history} MERGE into base.{spec.table_name}")
+        merge = engine.merge_base(spec, rows, now)
+        result.rows.update(base_inserted=merge.inserted, base_updated=merge.updated, base_skipped=merge.skipped)
+        log(f"Base: {merge.inserted} inserted, {merge.updated} updated, {merge.skipped} skipped")
+        if controls:
+            found = controls(spec, "base", batch_id)
+            result.checks += found
+            _log_checks("Base controls", found)
+    else:
+        merge = MergeResult(0, 0, 0)
+        log("Base: no 1:1 base table for this object; the load ends at the datalake")
+
+    recon = Reconciliation(
+        file_rows=result.rows["file"], staging_rows=result.rows["staging"],
+        datalake_rows=lake.inserted + lake.updated + lake.skipped,
+        base_inserted=merge.inserted, base_updated=merge.updated, base_skipped=merge.skipped,
+        datalake_split=(lake.inserted, lake.updated, lake.skipped) if scd2 else None, base=with_base,
+    )
+    result.checks += recon.checks()
+    _log_checks("Reconciliation", recon.checks())
+
+    batches = {r.get("batch_number") for r in rows}
+    if with_base and last_part:  # whole-table checks read base once, after the last part of a chunked load
+        base_rows = engine.read_table(spec, "base")
+        base_rows = [r for r in base_rows if engine.is_current(r)]  # SCD2: current versions only
+        result.rows["base_total"] = len(base_rows)
+        result.checks += base_checks(spec, base_rows)
+        result.checks += business_checks(spec, [r for r in base_rows if r.get("batch_number") in batches])
+    elif not with_base:
+        result.checks += business_checks(spec, rows)
+
+    if any(not c.passed and c.blocking for c in result.checks):
+        return run.finish(FAILED, "loaded, but base tests or reconciliation failed")
+    return None
+
+
+def _loaded(run: _Run, file_hash: str) -> RunResult:
+    """The datalake has the file: remember that, and say how it loaded."""
+    spec, result = run.spec, run.result
+    # Each engine keeps its own tables, so it keeps its own record of loaded files too (D64).
+    run.ledger.mark_loaded(getattr(run.engine, "ledger_scope", "") + spec.table_name, file_hash, {
+        "batch_id": result.batch_id, "file": result.file, "time": result.staged or result.started, "spec_version": result.spec_version})
+    blanks = _resolve_blank_load(run.ledger, spec, result)
+    if result.reprocessed_from:
+        return run.finish(SUCCEEDED, f"reprocessed with spec version {spec.spec_version} and reconciled "
+                                     f"(first loaded in batch {result.reprocessed_from}){blanks}")
+    return run.finish(SUCCEEDED, f"loaded and reconciled{blanks}")
+
+
+def load_waiting(settings: Settings, spec: ObjectSpec, engine, upto: str | None = None) -> list[RunResult]:
+    """Take the batches that wait in staging to the datalake, oldest first, each as if it had loaded when it came (D212). When an
+    error stops one, it waits on, and so do the ones after it, because the order must stay. `upto`: the last batch to take."""
+    out: list[RunResult] = []
+    while found := waiting.batches(settings, spec, engine.name):
+        if out and out[-1].batch_id in (upto, found[0]["batch_id"]):
+            break
+        out.append(_load_batch(settings, spec, engine, found[0]))
+    return out
+
+
+def _load_batch(settings: Settings, spec: ObjectSpec, engine, batch: dict[str, Any]) -> RunResult:
+    """A batch leaves the list when it is loaded, or when a check stops it as it would stop any load. After an error, such as a
+    full disk, it stays, and the next try does all steps again: they add nothing twice."""
+    from prism.core import jdbc_source
+
+    if spec.load_mode == "full_file":  # the spec changed since: this file has only some keys, so no other key may close
+        spec = spec.model_copy(update={"load_mode": "incremental_file"})
+    ledger, control, batch_id = Ledger(settings.warehouse), _run_control(settings), batch["batch_id"]
+    result = _staged_run(spec, batch, ledger)
+    run = _Run(settings, spec, engine, result, ledger, control, mark(), recorded=True)
+    try:
+        log(f"Staging: load the {batch['rows']:,} waiting rows of {batch['file']}, batch {batch_id}")
+        control.try_waiting(batch_id)
+        rows = engine.staged_rows(spec, batch)
+        if len(rows) != batch["rows"]:
+            stopped = run.finish(FAILED, f"The staging table has {len(rows):,} of the {batch['rows']:,} rows of this batch, so nothing "
+                                         "was loaded. Run the object again")
+        else:
+            stopped = _to_datalake(run, rows, datetime.fromisoformat(batch["staged_at"]))
+        if stopped:
+            control.forget_waiting_watermarks(batch_id)
+        else:
+            jdbc_source.keep_watermark(settings, spec, batch)
+        done = stopped or _loaded(run, batch["file_hash"])
+        control.not_waiting(batch_id)
+        return done
+    except Exception as exc:  # noqa: BLE001 - recorded in the ledger and shown in the UI
+        return run.stopped(exc)
+
+
+def _staged_run(spec: ObjectSpec, batch: dict[str, Any], ledger: Ledger) -> RunResult:
+    """The run that brought a waiting batch to staging, without what an earlier try to load it left."""
+    record = next((r for r in ledger.runs() if r.get("batch_id") == batch["batch_id"]), None) or {
+        "batch_id": batch["batch_id"], "file": batch["file"], "status": WAITING, "started": batch["staged_at"],
+        "finished": batch["staged_at"], "spec_version": spec.spec_version, "etl_business_date": batch["etl_business_date"],
+        "engine": batch["engine"], "run_type": "manual", "rows": {"file": batch["rows"], "staging": batch["rows"]}}
+    result = RunResult.of(record)
+    result.staged = result.staged or record["finished"]
+    result.rows = {k: n for k, n in result.rows.items() if k in ("file", "staging")}
+    result.checks = [c for c in result.checks if c.layer == "staging"]
+    return result
 
 
 def _resolve_blank_load(ledger: Ledger, spec: ObjectSpec, result: RunResult) -> str:
@@ -343,7 +471,8 @@ def record_run_control(control, spec: ObjectSpec, result: RunResult, engine) -> 
     from prism.core.run_control import RUNNER_VERSION, audits_from_result, controls_from_result, object_key
 
     object_id = control.object_id(spec)
-    _, attempt = control.run_type(object_id, date.fromisoformat(result.etl_business_date), reprocess=False)
+    _, attempt = control.run_type(object_id, date.fromisoformat(result.etl_business_date), reprocess=False,
+                                  run_id=result.batch_id)
     audit = getattr(engine, "audit", None)
     extras = audit(spec) if audit and result.status not in (SKIPPED, EMPTY, SCHEMA_CHANGE) else {}
     control.record_run({
