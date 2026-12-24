@@ -1916,6 +1916,20 @@ export interface ModelTestResult {
   samples: Record<string, unknown>[];
   /** Columns the check uses and the table does not have (D201). */
   missing_columns?: string[];
+  /** A failed worked example: its wrong, missing and extra rows (D173, D203). */
+  compare?: ExampleCompare[];
+  /** The columns the worked example tests. */
+  tested_columns?: string[];
+}
+
+/** An expected row of a worked example beside the row the model gave. */
+export interface ExampleCompare {
+  /** Null: the example does not expect this row. */
+  expected: Record<string, unknown> | null;
+  /** Null: the model gave no row like it. */
+  closest: Record<string, unknown> | null;
+  differs: { column: string; expected: unknown; actual: unknown }[];
+  same: number;
 }
 
 export interface ModelFieldError {

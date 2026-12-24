@@ -1453,6 +1453,14 @@ Revisit if: each role needs its own path, or people want to practise the steps a
 Why: a request can replace the columns of a table, and the checks of the build before it then stop every run. PRISM cannot know if the check is old or if the column was lost by mistake, so it names both and does not remove anything by itself.
 Revisit if: the agent can rewrite an old check for the new columns.
 
+## D203. A failed worked example shows only the columns it tests, with the wrong value marked, on the model page too
+- The model page and a request show the same table (`web/src/components/ExampleDiff.tsx`): "Expected" and "Model gave" one below the other, and the wrong value marked. "Show all columns" opens the full rows. The raw text of the rows is gone from the model page for these examples. This replaces the small table of D173.
+- An output row stands beside one expected row only. A full match goes first, then the row with the most equal columns. An expected row that is like no output row is a **missing row**. With "exactly these rows", output rows that are left are **extra rows**.
+- The message counts wrong, missing and extra rows, and names the first three wrong values.
+- When an example tests more than 8 columns, the wrong ones come first and 8 show.
+Why: an expected row has a few columns and an output row has all of them, so the raw text could not be compared by eye. D173 put every expected row beside its nearest output row, so two expected rows could point to the same one, and a missing row looked like a row with wrong values.
+Revisit if: the rows under a failed rule need the same (only the columns the rule uses).
+
 ## Open
 - Business glossary (D195): who approves a change to a Tier 2 CDE, the allowed values of Master Layer, if a column that is not a CDE needs a term, loading approved terms from the catalogue, shared terms of many domains, labels that reach the AI guard through the lineage (a renamed sensitive column in a model is found only by its new name), the name of the data catalogue as a setting (the page says Collibra), a first live eval run of the glossary drafts
 - Where Spark runs: locally in-process (D64); Glue or EMR Serverless for AWS (D47). CLAUDE.md's engine line still names SDP; D63 and D64 chose our own runner on MERGE

@@ -673,7 +673,7 @@ def _from_test(c: dict[str, Any], t: dict[str, Any]) -> dict[str, Any]:
     via = f"example {t['name']}: " if t.get("kind") == "example" and t["name"] != c["check"] else ""
     out = {**c, "status": status, "message": via + t["message"], "samples": t.get("samples") or []}
     if t.get("compare"):
-        out["compare"] = t["compare"]
+        out.update(compare=t["compare"], tested_columns=t.get("tested_columns"))
     if t.get("missing_columns") and t.get("kind") == "example":
         out.update(missing_columns=t["missing_columns"], example=t["name"])
     if t.get("example_broken"):

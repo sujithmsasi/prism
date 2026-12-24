@@ -31,6 +31,7 @@ import {
 } from "lucide-react";
 import { ConfidenceBadge, ReviewChecklist, useTicks } from "@/components/AiReview";
 import { CheckableText, NameCheckProvider } from "@/components/CatalogNames";
+import { ExampleDiff } from "@/components/ExampleDiff";
 import { Markdown } from "@/components/Markdown";
 import { Callout, ErrorState, Meta, Mono, PageHeader, PageSkeleton } from "@/components/page";
 import { Badge } from "@/components/ui/badge";
@@ -47,7 +48,6 @@ import {
   type BuildTest,
   type ChangeRequest,
   type DeletePlan,
-  type ExampleCompare,
   type RollbackPlan,
   type CheckResult,
   type CheckRun,
@@ -851,7 +851,7 @@ function CheckRow({ req, r, run, busy }: { req: ChangeRequest; r: CheckResult; r
       {r.agent_examples && r.agent_examples.length > 0 && !r.by && (
         <AgentExamples req={req} r={r} run={run} busy={busy} />
       )}
-      {r.compare && r.compare.length > 0 && <ExampleDiff id={r.id} compare={r.compare} />}
+      {r.compare && r.compare.length > 0 && <ExampleDiff name={r.id} compare={r.compare} tested={r.tested_columns} />}
       {r.samples && r.samples.length > 0 && (
         <details className="text-xs">
           <summary className="cursor-pointer text-muted-foreground">
@@ -1353,42 +1353,6 @@ function AgentExamples({ req, r, run, busy }: { req: ChangeRequest; r: CheckResu
         </div>
       ))}
       <div className="text-muted-foreground">If the rows are wrong, press Fix with agent or Send back to Build and say what is wrong.</div>
-    </div>
-  );
-}
-
-/** A failing worked example in plain words: per expected row, only the columns where the closest output row differs (D173). */
-function ExampleDiff({ id, compare }: { id: string; compare: ExampleCompare[] }) {
-  const said = (v: unknown) => (v === null || v === undefined || v === "" ? "blank" : String(v));
-  return (
-    <div className="space-y-2 text-xs" aria-label={`What differs for ${id}`}>
-      {compare.map((c, i) => (
-        <div key={i} className="overflow-x-auto rounded-md border">
-          <div className="border-b bg-muted/40 px-2 py-1 text-muted-foreground">
-            {c.closest === null
-              ? "The example expects this row, and the model gave no rows."
-              : `${compare.length > 1 ? `Expected row ${i + 1}` : "The expected row"} beside the closest row the model gave: ${c.same === 1 ? "1 column matches" : `${c.same} columns match`}, ${c.differs.length === 1 ? "1 differs" : `${c.differs.length} differ`}.`}
-          </div>
-          <table className="w-full">
-            <thead className="text-left text-muted-foreground">
-              <tr>
-                <th className="px-2 py-1 font-medium">Column</th>
-                <th className="px-2 py-1 font-medium">Example expects</th>
-                <th className="px-2 py-1 font-medium">Model gave</th>
-              </tr>
-            </thead>
-            <tbody>
-              {(c.closest === null ? Object.entries(c.expected).map(([column, expected]) => ({ column, expected, actual: undefined })) : c.differs).map((d) => (
-                <tr key={d.column} className="border-t">
-                  <td className="px-2 py-1"><Mono>{d.column}</Mono></td>
-                  <td className="px-2 py-1">{said(d.expected)}</td>
-                  <td className="px-2 py-1 text-destructive">{c.closest === null ? "no row" : said(d.actual)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      ))}
     </div>
   );
 }
