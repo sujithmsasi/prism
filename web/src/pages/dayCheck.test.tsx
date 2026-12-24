@@ -95,6 +95,7 @@ describe("end of day check page", () => {
     done();
     await waitFor(() => expect(within(screen.getByRole("link", { name: "refund" }).closest("tr") as HTMLElement).getByText("Same")).toBeTruthy());
     expect(posted()).toEqual({ url: "/api/domains/fin/day-check", body: { business_date: "2026-12-23", tables: ["refund"] } });
+    await waitFor(() => expect(day().disabled).toBe(false));
     fireEvent.click(screen.getByRole("button", { name: "Check now" }));
     await waitFor(() => expect(posted()?.body).toEqual({ business_date: "2026-12-23", tables: null }));
   });
