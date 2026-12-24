@@ -143,17 +143,24 @@ class Target:
         return f"{self.spec.layer}.{self.spec.model}"
 
 
-def target(settings: Settings, domain: str, link: Link) -> Target:
-    """The model of a link: the published one when there is one. Raises LinkError when nothing can point to it."""
+def published_first(settings: Settings, domain: str, model: str) -> ModelSpec:
+    """The model that others see: the published one, or the draft of a model that was never published."""
     from prism.core import catalog, modelling  # they import this module
 
     try:
-        spec = modelling.load_model(settings, domain, link.model, prefer_draft=False)[0]
+        return modelling.load_model(settings, domain, model, prefer_draft=False)[0]
     except catalog.NotFound:
-        try:
-            spec = modelling.load_model(settings, domain, link.model)[0]
-        except catalog.NotFound:
-            raise LinkError(f"The link {link.column} points to {link.model}, and {domain} has no such model") from None
+        return modelling.load_model(settings, domain, model)[0]
+
+
+def target(settings: Settings, domain: str, link: Link) -> Target:
+    """The model of a link. Raises LinkError when nothing can point to it."""
+    from prism.core import catalog
+
+    try:
+        spec = published_first(settings, domain, link.model)
+    except catalog.NotFound:
+        raise LinkError(f"The link {link.column} points to {link.model}, and {domain} has no such model") from None
     if not spec.surrogate_key:
         raise LinkError(f"Give {link.model} a surrogate key first. Then {link.column} can point to it")
     if set(link.on) != set(spec.key):
@@ -269,6 +276,12 @@ def history_input(spec: ModelSpec, link: Link) -> str:
 _FITS = {"date": ("date", "timestamp", "string", "varchar"), "string": (*WHOLE, "decimal", "string", "varchar", "date")}
 
 
+def fits(here: str, there: str) -> bool:
+    """Whether a column of this type can hold a key of that type."""
+    wanted = "string" if there == "varchar" else there
+    return here.split("(")[0] in _FITS.get(wanted, (*WHOLE, "decimal", "string", "varchar"))
+
+
 def check_columns(settings: Settings, spec: ModelSpec, types: Mapping[str, str]) -> None:
     """`types`: the columns that the model gives before PRISM adds its own. Raises LinkError with what to correct."""
     ours = [spec.surrogate_key] if spec.surrogate_key else []
@@ -286,8 +299,7 @@ def check_columns(settings: Settings, spec: ModelSpec, types: Mapping[str, str])
         for k, c in link.on.items():
             if c not in types:
                 raise LinkError(f"The link {link.column} uses the column {c}, and this model has no such column")
-            wanted = "string" if there[k] == "varchar" else there[k]
-            if types[c].split("(")[0] not in _FITS.get(wanted, (*WHOLE, "decimal", "string", "varchar")):
+            if not fits(types[c], there[k]):
                 raise LinkError(f"The link {link.column} looks for {k} of {link.model}, which is {there[k]}, with the column {c}, "
                                 f"which is {types[c]}. These do not fit. Change the type of {c} in the SQL")
         if link.as_of and types.get(link.as_of) not in ("date", "timestamp"):

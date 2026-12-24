@@ -1,5 +1,5 @@
 // Pure helpers for the model designer. Core validates and runs everything; these only edit the draft.
-import type { CheckRewrite, ModelExample, ModelInput, ModelLoad, ModelMapping, ModelRule, ModelSpec, ModelStep, ModelTestResult, PickableInput, StepHints, StepKeep, StepType } from "@/api";
+import type { CheckRewrite, LinkOptions, ModelExample, ModelInput, ModelLink, ModelLoad, ModelMapping, ModelRule, ModelSpec, ModelStep, ModelTestResult, PickableInput, StepHints, StepKeep, StepType } from "@/api";
 
 const RESERVED = new Set(["as", "by", "do", "if", "in", "is", "of", "on", "or", "to", "all", "and", "end", "for", "not", "set", "from", "join", "left", "case", "when", "with", "select", "where", "order", "group"]);
 
@@ -31,7 +31,8 @@ export function emptySpec(domain: string): ModelSpec {
 /** What a person sets on a model and no suggestion or agent draft may change (D183). `inputs`: the ones of the new draft. */
 export function ownSettings(spec: ModelSpec, inputs: ModelInput[] = spec.inputs): Partial<ModelSpec> & Pick<ModelSpec, "owner"> {
   const history = keepsHistory(spec) ? { history: spec.history, versions: spec.versions, load: spec.load } : {}; // it needs its load
-  return { owner: spec.owner, freshness_tier: spec.freshness_tier, refresh: spec.refresh, day_check: checksOf(spec, inputs), master_type: spec.master_type, ...history };
+  return { owner: spec.owner, freshness_tier: spec.freshness_tier, refresh: spec.refresh, day_check: checksOf(spec, inputs), master_type: spec.master_type,
+    surrogate_key: spec.surrogate_key, surrogate_key_type: spec.surrogate_key_type, links: spec.links, ...history };
 }
 
 /** The lines of the end of day check whose input is still there (D209). */
@@ -328,6 +329,27 @@ export function setLayer(spec: ModelSpec, layer: ModelSpec["layer"], isNew = fal
   const next = { ...spec, layer, master_type: layer === "master" ? spec.master_type : null };
   if (isNew && layer === "base") return setHistory(next, true);
   return keepsHistory(spec) && layer !== spec.layer ? setHistory(next, false) : next;
+}
+
+// Surrogate keys and links (D216) -------------------------------------------------------------------
+
+/** A model without the inputs that PRISM adds by itself for a link to a version. The form does not show them, and a save adds
+ *  them again. An input that the SQL reads stays. */
+export function withoutLinkInputs(spec: ModelSpec): ModelSpec {
+  const own = (i: ModelInput) => i.read !== "history" || i.alias !== `${i.ref}_history` || !spec.links?.some((k) => k.model === i.ref)
+    || new RegExp(`\\b${i.alias}\\b`).test(JSON.stringify(spec.build));
+  return spec.inputs.every(own) ? spec : { ...spec, inputs: spec.inputs.filter(own) };
+}
+
+export const setLink = (spec: ModelSpec, index: number, change: Partial<ModelLink>): ModelSpec =>
+  ({ ...spec, links: (spec.links ?? []).map((k, i) => (i === index ? { ...k, ...change } : k)) });
+
+/** A new link with what PRISM proposes. A second link to the same model gets another name. */
+export function addLink(spec: ModelSpec, to: LinkOptions["models"][number]): ModelSpec {
+  const taken = [spec.surrogate_key, ...(spec.links ?? []).map((k) => k.column)];
+  let column = to.surrogate_key ?? "";
+  for (let n = 2; taken.includes(column); n++) column = `${to.surrogate_key}_${n}`;
+  return { ...spec, links: [...(spec.links ?? []), { model: to.model, column, on: to.on }] };
 }
 
 // Only the changed rows (D192) ---------------------------------------------------------------------

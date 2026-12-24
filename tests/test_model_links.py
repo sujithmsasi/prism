@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 
@@ -162,14 +163,15 @@ def test_the_key_as_text(world):
 ])
 def test_a_key_with_no_single_text_is_refused(local, expr, message):
     local.put((1, "IN"))
-    with pytest.raises(ModelError, match=message):
-        modelling.save_model(local.settings, D, keyed(sql=f"SELECT {expr} AS card_id, s.country FROM s", history="scd1"))
+    data = keyed(sql=f"SELECT {expr} AS card_id, s.country FROM s", history="scd1")
+    assert re.search(message, modelling.save_model(local.settings, D, data)["build_error"])
+    assert re.search(message, local.run(ok=False)["message"])
 
 
 def test_a_column_that_the_sql_already_gives_is_refused(local):
     local.put((1, "IN"))
-    with pytest.raises(ModelError, match=f"already gives the column {SK}"):
-        modelling.save_model(local.settings, D, keyed(sql=f"SELECT s.card_id, 5 AS {SK} FROM s", history="scd1"))
+    saved = modelling.save_model(local.settings, D, keyed(sql=f"SELECT s.card_id, 5 AS {SK} FROM s", history="scd1"))
+    assert f"already gives the column {SK}" in saved["build_error"]
 
 
 @pytest.mark.parametrize("mode", ["mapping", "steps"])
@@ -283,6 +285,13 @@ def test_a_link_does_not_need_the_other_table(world):
     assert "no table yet" in world.check(done, f"{SK}_match")["message"]
 
 
+def test_a_link_to_a_version_needs_the_other_table(world):
+    """Versions that are only worked out for this run would get other numbers later."""
+    modelling.save_model(world.settings, D, keyed())
+    world.payments((1, 1, DAY))
+    assert "Run payment_card first" in world.run(paid({"as_of": "paid_at"}), ok=False)["message"]
+
+
 def test_a_link_can_stop_the_run_when_a_row_has_no_match(world):
     world.put((1, "IN"))
     world.run(keyed())
@@ -294,7 +303,6 @@ def test_a_link_can_stop_the_run_when_a_row_has_no_match(world):
 @pytest.mark.parametrize("change, message", [
     ({"model": "not_there"}, "not_there"),
     ({"on": {"country": "card"}}, "card_id"),
-    ({"on": {"card_id": "nothing"}}, "nothing"),
 ])
 def test_a_link_that_cannot_work_says_why(local, change, message):
     local.put((1, "IN"))
@@ -302,6 +310,32 @@ def test_a_link_that_cannot_work_says_why(local, change, message):
     local.payments((1, 1, DAY))
     with pytest.raises(ModelError, match=message):
         modelling.save_model(local.settings, D, paid(change))
+
+
+@pytest.mark.parametrize("change, message", [
+    ({"on": {"card_id": "nothing"}}, "nothing, and this model has no such column"),
+    ({"on": {"card_id": "paid_at"}}, "These do not fit"),
+    ({"as_of": "card"}, "not a date or a time column"),
+])
+def test_a_link_from_a_column_that_does_not_fit(local, change, message):
+    """The draft is saved, as any draft that does not build yet."""
+    local.put((1, "IN"))
+    local.run(keyed())
+    local.payments((1, 1, DAY))
+    assert message in modelling.save_model(local.settings, D, paid(change))["build_error"]
+    assert message in local.run(paid(change), ok=False)["message"]
+
+
+def test_what_the_form_proposes(local):
+    local.put((1, "IN"))
+    local.run(keyed())
+    columns = [{"name": "payment_id", "type": "bigint"}, {"name": "payment_card", "type": "string"}, {"name": "paid_at", "type": "timestamp"}]
+    found = modelling.link_options(local.settings, D, {**paid(), "columns": columns})
+    assert found["surrogate_key"] == "card_payment_sk"
+    models = {m["model"]: m for m in found["models"]}
+    assert PAID not in models and models[SRC]["surrogate_key"] is None
+    assert models[CARD] == {"model": CARD, "layer": "master", "surrogate_key": SK, "keeps_history": True,
+                            "on": {"card_id": "payment_card"}, "fits": {"card_id": ["payment_id", "payment_card"]}}
 
 
 def test_the_other_model_needs_a_surrogate_key(local):

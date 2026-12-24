@@ -376,8 +376,7 @@ def save_model(settings: Settings, domain: str, data: dict[str, Any], keep_versi
                              "Keep history in that model")
     _check_change_list_names(settings, domain, spec)
     _check_history_change(settings, spec, keep_versions)
-    _check_keys(settings, spec)
-    live_model.expanded(settings, spec)  # a model that cannot be read live is refused here, with the reason
+    live_model.expanded(settings, spec)  # refused here, with the reason: an input it cannot read live, or a link to a model without a key
     _guard(settings, domain, spec.model, "save", spec.layer)  # after the checks: a refused save locks nothing
     try:
         spec = spec.model_copy(update={"columns": target_columns(settings, spec)})
@@ -440,6 +439,30 @@ def history_options(settings: Settings, domain: str, data: dict[str, Any]) -> di
     return {**about, **model_history.proposed(settings, domain, data)}
 
 
+def link_options(settings: Settings, domain: str, data: dict[str, Any]) -> dict[str, Any]:
+    """For the model form (D216): the name PRISM proposes for the surrogate key, and each base or master model that this one can
+    point to. `data` has the columns of the model as the form shows them. `on`: the key column there -> the column here that PRISM
+    proposes, or '' when it finds none."""
+    here = [(str(c.get("name")), str(c.get("type") or "")) for c in data.get("columns") or []]
+    models = []
+    for name in model_names(settings, domain):
+        if name == data.get("model"):
+            continue
+        try:
+            spec = surrogate_keys.published_first(settings, domain, name)
+        except (catalog.NotFound, ModelError, ValidationError):
+            continue
+        if spec.layer == "mart":
+            continue
+        types = {c.name: c.type for c in spec.columns}
+        fits = {k: [c for c, t in here if t and surrogate_keys.fits(t, types.get(k, "string"))] for k in spec.key}
+        found = {p["right"]: p["left"].partition(".")[2] for k in spec.key
+                 for p in suggest_join_keys([("m", {"name": c}) for c in fits[k]], [], [k])}
+        models.append({"model": name, "layer": spec.layer, "surrogate_key": spec.surrogate_key, "keeps_history": spec.keeps_history,
+                       "on": {k: found.get(k, "") for k in spec.key}, "fits": fits})
+    return {"surrogate_key": f"{data.get('model') or 'model'}_sk", "models": models}
+
+
 def versions_of_row(settings: Settings, domain: str, model: str, key_hash: str, engine: str | None = None) -> dict[str, Any]:
     """Every version of one row of a model's table, the latest first."""
     spec, _ = load_model(settings, domain, model)
@@ -453,7 +476,8 @@ def versions_of_row(settings: Settings, domain: str, model: str, key_hash: str, 
             table = eng.versions_of(spec.layer, spec.model, key_hash)
     if table is None:
         return {"columns": [], "history": [], "rows": []}
-    history = [c for c in model_history.names(settings) if c in table.column_names]
+    number = surrogate_keys.version_column(spec.surrogate_key) if spec.surrogate_key else ""
+    history = [c for c in (*model_history.names(settings), number) if c in table.column_names]
     return {"columns": table.column_names, "history": history, "rows": _rows(table)}
 
 
@@ -474,9 +498,14 @@ def _check_change_list_names(settings: Settings, domain: str, spec: ModelSpec) -
                              "no model can have that name. Give one of them another name")
 
 
-def _check_tables(engine, spec: ModelSpec) -> None:
-    """Before a run writes: its table is no change list, and its change list is no other table. A list stays when the
+def _check_tables(settings: Settings, engine, spec: ModelSpec) -> None:
+    """Before a run writes: a link to a version finds the versions that stay, its table is no change list, and its change list is no other table. A list stays when the
     setting is turned off, and a table when its model is deleted, so the names of today's models do not tell (D196)."""
+    for link in (k for k in spec.links if k.as_of):
+        layer = surrogate_keys.published_first(settings, spec.domain, link.model).layer
+        if engine.table_columns(layer, link.model) is None:
+            raise ModelError(f"The link {link.column} looks for the version at {link.as_of}, and {layer}.{link.model} has no table "
+                             f"yet. Run {link.model} first")
     own = engine.table_columns(spec.layer, spec.model)
     if own is not None and change_list.is_list(own):
         raise ModelError(f"The table {spec.layer}.{spec.model} is the change list of "
@@ -2454,7 +2483,7 @@ def _run_model(settings: Settings, domain: str, model: str, name: str,
         if reads_live(spec):
             record["live"] = live_model.read_up_to(settings, spec, name)
         with _model_session(settings, name) as engine, ExitStack() as run:
-            _check_tables(engine, spec)
+            _check_tables(settings, engine, spec)
             in_spark = is_spark(engine) and load is not None and load.pattern in ("merge", "append")
             rebuild = _rebuild(settings, engine, spec, params, started, all_rows) \
                 if load is not None and load.rebuild == "changed" else None
