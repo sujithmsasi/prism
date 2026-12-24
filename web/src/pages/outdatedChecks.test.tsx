@@ -52,7 +52,7 @@ async function openVerify() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(<QueryClientProvider client={client}><ModelDesigner domain="d" model="m1" /></QueryClientProvider>);
   fireEvent.click(await screen.findByRole("button", { name: /Verify/ }));
-  await screen.findByText("2 checks use columns that this table does not have");
+  await screen.findByText("2 checks use columns that do not exist");
   return saved;
 }
 
@@ -84,9 +84,9 @@ describe("checks that no longer fit the table", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Remove these 2 checks" }));
     expect(await screen.findByText("2 checks removed")).toBeTruthy();
-    await waitFor(() => expect(screen.queryByText(/that this table does not have/)).toBeNull());
+    await waitFor(() => expect(screen.queryByText(/that do not exist/)).toBeNull());
     fireEvent.click(screen.getByRole("button", { name: "Undo" }));
-    expect(await screen.findByText("2 checks use columns that this table does not have")).toBeTruthy();
+    expect(await screen.findByText("2 checks use columns that do not exist")).toBeTruthy();
     expect(screen.queryByText("2 checks removed")).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "Remove these 2 checks" }));
@@ -103,7 +103,7 @@ describe("checks that no longer fit the table", () => {
     expect(screen.getByLabelText("Remove check low_warn")).toBeTruthy();
     fireEvent.click(screen.getByLabelText("Remove check old_example"));
     expect(await screen.findByText("1 check removed")).toBeTruthy();
-    const box = (await screen.findByText("1 check uses columns that this table does not have")).parentElement!.parentElement!;
+    const box = (await screen.findByText("1 check uses columns that do not exist")).parentElement!.parentElement!;
     expect(within(box).getByRole("button", { name: "Remove this check" })).toBeTruthy();
     fireEvent.click(within(box).getByRole("button", { name: "Remove this check" }));
     expect(await screen.findByText("2 checks removed")).toBeTruthy(); // Undo brings back both

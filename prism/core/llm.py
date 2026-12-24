@@ -30,7 +30,8 @@ NO_LIGHT_MODEL = "none"
 # The AI steps, by the feature name they log under (ai_log.scope), with the words the Settings page shows.
 STEPS = {"intent": "Intent", "spec": "Spec", "plan": "Plan", "model_draft": "Build the model",
          "examples": "Worked examples", "suggest_check": "Suggested checks", "review": "Review",
-         "assistant": "Ask PRISM", "object_draft": "Object drafts", "glossary": "Glossary drafts"}
+         "assistant": "Ask PRISM", "object_draft": "Object drafts", "glossary": "Glossary drafts",
+         "rewrite_checks": "Old checks"}
 DEFAULT_LIGHT_STEPS = ("suggest_check", "review")
 
 
@@ -48,7 +49,8 @@ BEDROCK_APIS = ("mantle", "invoke")
 # config.yaml changes one. A reply cut at its limit is marked in the AI use log (stop reason max_tokens).
 OUTPUT_LIMITS: dict[str, int] = {
     "object_draft": 12000, "model_draft": 8000, "intent": 6000, "spec": 8000, "plan": 6000, "examples": 8000,
-    "suggest_check": 1500, "review": 4000, "glossary": 8000, "connection_test": 1024,
+    "suggest_check": 1500, "review": 4000, "glossary": 8000, "rewrite_checks": 8000,
+    "connection_test": 1024,
     # The assistant keeps the old 16,000: its thinking and its tool calls share the limit, and a cut turn can lose
     # a tool call. It answers one person at a time, so its hold does not stack up.
     "assistant": 16000,

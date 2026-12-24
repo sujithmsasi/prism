@@ -1,0 +1,41 @@
+id: rewrite-card-transaction-checks
+feature: rewrite_checks
+title: Rewrite the old checks of the card transaction base for its new columns
+input:
+  domain: finance_accounting
+  model: card_transaction
+  # These checks use columns that the model does not have. An earlier build made the first three from the same inputs.
+  earlier_sql: |-
+    SELECT
+      txn.transaction_id,
+      txn.psp_reference AS payment_reference,
+      txn.transaction_type = 'refund' AS is_refund,
+      CASE WHEN txn.transaction_type = 'refund' THEN -txn.amount ELSE txn.amount END AS net_amount
+    FROM txn
+  rules:
+    - {name: payment_reference_present, rule: payment_reference IS NOT NULL, description: Every row has a payment reference., status: active}
+    - {name: refund_is_negative, rule: NOT is_refund OR net_amount <= 0, description: A refund has a minus amount., status: active}
+    - {name: fees_not_negative, rule: total_fees >= 0, description: The fees are never below zero., status: to_confirm}
+  examples:
+    - name: sale_keeps_its_amount
+      description: A sale of 12.50 has a net amount of 12.50.
+      inputs: {txn: [{transaction_id: 1, transaction_type: sale, amount: '12.50'}]}
+      expect: [{transaction_id: 1, net_amount: '12.50'}]
+expect:
+  # The columns that take the place of each missing one.
+  columns:
+    payment_reference_present: {payment_reference: [psp_reference]}
+    refund_is_negative: {is_refund: [transaction_type], net_amount: [signed_amount]}
+    sale_keeps_its_amount: {net_amount: [signed_amount]}
+  # No column of the model can take the place of these.
+  only_remove: [fees_not_negative]
+# Known good answer for offline runs.
+stub:
+  - rules:
+      - {name: payment_reference_present, rule: psp_reference IS NOT NULL, columns: {payment_reference: psp_reference}, description: Every row has a payment reference., how: The payment reference is now in psp_reference.}
+      - {name: refund_is_negative, rule: transaction_type <> 'refund' OR signed_amount <= 0, columns: {is_refund: transaction_type, net_amount: signed_amount}, description: A refund has a minus amount., how: The refund mark comes from transaction_type. The amount is in signed_amount.}
+      - {name: fees_not_negative, rule: null, columns: {total_fees: null}, how: The table has no fee column. This check can only be removed.}
+    examples:
+      - {name: sale_keeps_its_amount, expect: {net_amount: signed_amount}, description: A sale of 12.50 has a signed amount of 12.50., how: The amount is now in signed_amount.}
+# First live run: still to do, there was no AI connection where this case was written. 0.8 is a starting floor. Set it from that run (D174).
+min_score: 0.8

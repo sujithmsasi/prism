@@ -1,5 +1,5 @@
 // Pure helpers for the model designer. Core validates and runs everything; these only edit the draft.
-import type { ModelInput, ModelLoad, ModelMapping, ModelSpec, ModelStep, ModelTestResult, PickableInput, StepHints, StepKeep, StepType } from "@/api";
+import type { CheckRewrite, ModelExample, ModelInput, ModelLoad, ModelMapping, ModelRule, ModelSpec, ModelStep, ModelTestResult, PickableInput, StepHints, StepKeep, StepType } from "@/api";
 
 const RESERVED = new Set(["as", "by", "do", "if", "in", "is", "of", "on", "or", "to", "all", "and", "end", "for", "not", "set", "from", "join", "left", "case", "when", "with", "select", "where", "order", "group"]);
 
@@ -318,10 +318,13 @@ export function setHints(step: ModelStep, patch: Partial<StepHints>): ModelStep 
 
 type CheckOf = Pick<ModelTestResult, "kind" | "name">;
 
-/** The checks that use columns the table does not have. */
-export const outOfDate = (tests: ModelTestResult[]) => tests.filter((t) => t.kind !== "generated" && !!t.missing_columns?.length);
+/** The columns a check uses that do not exist, in the table or in an input. */
+export const goneColumns = (t: ModelTestResult) => [...(t.missing_columns ?? []), ...(t.missing_inputs ?? [])];
 
-export type RemovedChecks = Pick<ModelSpec["tests"], "business"> & { examples: { name: string }[] };
+/** The checks that use columns that do not exist. */
+export const outOfDate = (tests: ModelTestResult[]) => tests.filter((t) => t.kind !== "generated" && goneColumns(t).length > 0);
+
+export type RemovedChecks = Pick<ModelSpec["tests"], "business"> & { examples: ModelExample[] };
 
 const isOneOf = (checks: CheckOf[], kind: CheckOf["kind"]) => (c: { name: string }) => checks.some((x) => x.kind === kind && x.name === c.name);
 
@@ -352,4 +355,44 @@ export function putBackChecks(spec: ModelSpec, removed: RemovedChecks): ModelSpe
     ...spec,
     tests: { ...spec.tests, business: addBack(business, removed.business), ...(removed.examples.length > 0 && { examples: addBack(examples ?? [], removed.examples) }) },
   };
+}
+
+/** One change of the checks, for Undo: the checks that were removed, and the ones the agent rewrote (D202). */
+export type CheckChange = { removed: RemovedChecks; rewritten: CheckRewrite[] };
+
+/** What a person can change in a check by hand. */
+const content = (c: ModelRule | ModelExample) =>
+  JSON.stringify("rule" in c ? [c.rule, c.status, c.description ?? ""] : [c.expect, c.inputs, c.description ?? ""]);
+const isCheck = (item: CheckRewrite, side: "before" | "after") => {
+  const check = item[side];
+  return (c: ModelRule | ModelExample) => !!check && c.name === check.name && content(c) === content(check);
+};
+
+/** The rewrites whose old check is still in the model as the agent read it. */
+export const stillOld = (spec: ModelSpec, items: CheckRewrite[]) =>
+  items.filter((i) => (i.kind === "business" ? spec.tests.business : (spec.tests.examples ?? [])).some(isCheck(i, "before")));
+
+function swap(spec: ModelSpec, items: CheckRewrite[], from: "before" | "after", to: "before" | "after"): ModelSpec {
+  const put = <T extends ModelRule | ModelExample>(kind: CheckRewrite["kind"], list: T[]): T[] =>
+    list.map((c) => (items.find((i) => i.kind === kind && isCheck(i, from)(c))?.[to] as T | undefined) ?? c);
+  const { business, examples } = spec.tests;
+  return { ...spec, tests: { ...spec.tests, business: put("business", business), ...(examples && { examples: put("example", examples) }) } };
+}
+
+/** Put the picked rewrites in the model. One without a new check is removed. */
+export function applyRewrites(spec: ModelSpec, picked: CheckRewrite[]): { spec: ModelSpec; undo: CheckChange } {
+  const rewritten = picked.filter((i) => i.after);
+  const less = removeChecks(swap(spec, rewritten, "before", "after"), picked.filter((i) => !i.after));
+  return { spec: less.spec, undo: { removed: less.removed, rewritten } };
+}
+
+/** Take the changes back, the last one first. A rewritten check that a person changed since then stays. */
+export const undoChecks = (spec: ModelSpec, changes: CheckChange[]) =>
+  changes.reduceRight((now, c) => swap(putBackChecks(now, c.removed), c.rewritten, "after", "before"), spec);
+
+/** "3 checks rewritten, 1 check removed", or null when there is nothing to undo. */
+export function undoTitle(changes: CheckChange[]): string | null {
+  const count = (of: (c: CheckChange) => number) => changes.reduce((n, c) => n + of(c), 0);
+  const said = (n: number, what: string) => (n ? [`${n} ${n === 1 ? "check" : "checks"} ${what}`] : []);
+  return [...said(count((c) => c.rewritten.length), "rewritten"), ...said(count((c) => c.removed.business.length + c.removed.examples.length), "removed")].join(", ") || null;
 }

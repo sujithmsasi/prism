@@ -1,6 +1,6 @@
 # PRISM repo map
 
-Checked against `feature/prism-demo` at `e3b290c` (2026-12-09); model stages added 2026-12-17 (D156); side menu 2026-12-17 (D157); sticky action bar 2026-12-18 (D159); JSON files 2026-12-22 (D178); standard columns 2026-12-22 (D182); table register 2026-12-22 (D183); change list 2026-12-22 (D187); changed rows 2026-12-23 (D192, D196); table format 2026-12-23 (D198); lineage 2026-12-23 (D193); glossary 2026-12-23 (D195); guided tour 2026-12-23 (D200). Refresh with the comprehend skill before each cycle.
+Checked against `feature/prism-demo` at `e3b290c` (2026-12-09); model stages added 2026-12-17 (D156); side menu 2026-12-17 (D157); sticky action bar 2026-12-18 (D159); JSON files 2026-12-22 (D178); standard columns 2026-12-22 (D182); table register 2026-12-22 (D183); change list 2026-12-22 (D187); changed rows 2026-12-23 (D192, D196); table format 2026-12-23 (D198); end of day check 2026-12-24 (D204); lineage 2026-12-23 (D193); glossary 2026-12-23 (D195); guided tour 2026-12-23 (D200). Refresh with the comprehend skill before each cycle.
 
 PRISM is a pipeline studio: people onboard source objects and design models from a React UI; one YAML spec per
 object drives landing -> staging -> datalake (SCD2), model specs build base and master, and PRISM publishes specs
@@ -134,6 +134,9 @@ Core (`prism/core/`):
   The Spark engine moves a table up in `_in_format`; nothing moves one down. Web: `TableFormat.tsx`.
 - Table register (D183): `freshness` (times such as "30 minutes", the standard of each speed), `register` (every published
   table with owner, speed, refresh, users and flags; CSV and JSON export). Web: `RegisterPage.tsx`, `SpeedFields.tsx`.
+- End of day check (D204): `day_check` (source numbers against datalake numbers, five words, CSV and JSON export). The
+  source side of a database is `Connection.numbers` and `keys` in `prism/connectors/jdbc/extract.py`. Results are in the
+  run control database. It must stay read only (`tests/test_day_check.py`). Web: `DayCheckPage.tsx`, `DayCheck.tsx`.
 - Lineage (D193): `sql_lineage` (follows the columns of one query to its inputs), `lineage` (the graph of a domain from
   the published specs: map, table, column, impact of a spec change, CSV and JSON export). Worked out on request, not
   stored. Web: `LineagePage.tsx`, `LineageMap.tsx`, `ImpactList.tsx` (in the spec editor).
@@ -159,6 +162,8 @@ Core (`prism/core/`):
   Web: `AiEvals.tsx` (AI test runs on the AI use page).
 - AI review (D153): `ai_review` (confidence level and reasons for AI drafts, assistant proposals and Fix with
   agent options; the check list a person ticks before accepting, enforced by the callers). Web: `AiReview.tsx`.
+- Old checks (D201, D202): `grounding.missing_columns` finds them, `check_rewrite` lets the agent rewrite them and judges each
+  answer. Web: `OutOfDateChecks.tsx`, and the Undo helpers in `modelEdit.ts`.
 - Sensitive data (D154): `sensitive_data` (labels from the scheme in config, masks or hides values before any AI
   call; `llm` runs its last line on every call and the AI action log records what it masked, never a value).
 - Access (D169): `access` (roles, what each may do on a request, the mock directory, the groups proposed to IS,

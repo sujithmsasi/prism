@@ -8,6 +8,7 @@ library only). In AWS the same tables go to the metadata database; the columns a
 - load_state: one row per object, hop and engine (last Iceberg snapshot id processed, last business date).
 - table_audit: rows in, inserted, updated, deleted, unchanged, totals and snapshot id per layer and run.
 - control_result: one row per check or control per run, with its severity and status.
+- day_check: the last end of day check of each table and business date (D204), its lines as JSON.
 - staging_rejected: staging snapshots of batches that stopped at staging, so the datalake never reads them.
 """
 
@@ -94,6 +95,18 @@ CREATE TABLE IF NOT EXISTS staging_rejected (
     snapshot_id INTEGER NOT NULL,
     batch_id TEXT,
     PRIMARY KEY (object_id, engine, snapshot_id)
+);
+CREATE TABLE IF NOT EXISTS day_check (
+    domain TEXT NOT NULL,
+    layer TEXT NOT NULL,
+    name TEXT NOT NULL,
+    business_date TEXT NOT NULL,
+    table_name TEXT,
+    word TEXT,
+    detail TEXT,
+    engine TEXT,
+    checked_at TEXT,
+    PRIMARY KEY (domain, layer, name, business_date)
 );
 """
 
@@ -233,8 +246,34 @@ class RunControl:
             q = "SELECT * FROM run_control" + (" WHERE object_id = ?" if object_id else "") + " ORDER BY started_at"
             return [dict(r) for r in db.execute(q, (object_id,) if object_id else ())]
 
+    # End of day check (D204) ---------------------------------------------------------------------
+    def save_day_check(self, domain: str, result: dict[str, Any]) -> None:
+        """Keep one table's result. A second check of the same business date replaces the first."""
+        detail = {k: result.get(k) for k in ("reason", "moved", "keys", "lines")}
+        with self._db() as db:
+            db.execute("INSERT OR REPLACE INTO day_check VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                       (domain, result["layer"], result["name"], result["business_date"], result["table"], result["word"],
+                        json.dumps(detail), result["engine"], result["checked_at"]))
+
+    def day_checks(self, domain: str, first: str = "", last: str = "9999") -> list[dict[str, Any]]:
+        """Kept results between two business dates, oldest first."""
+        with self._db() as db:
+            rows = [dict(r) for r in db.execute("SELECT * FROM day_check WHERE domain = ? AND business_date BETWEEN ? AND ? "
+                                                "ORDER BY business_date, name", (domain, first, last))]
+        return [{**r, **json.loads(r.pop("detail"))} for r in rows]
+
+    def rename_day_checks(self, domain: str, old: str, new: str, table_name: str) -> None:
+        with self._db() as db:
+            db.execute("DELETE FROM day_check WHERE domain = ? AND layer = 'datalake' AND name = ?", (domain, new))
+            db.execute("UPDATE day_check SET name = ?, table_name = ? WHERE domain = ? AND layer = 'datalake' AND name = ?",
+                       (new, table_name, domain, old))
+
+    def forget_day_checks(self, domain: str, name: str) -> None:
+        with self._db() as db:
+            db.execute("DELETE FROM day_check WHERE domain = ? AND layer = 'datalake' AND name = ?", (domain, name))
+
     def table(self, name: str, run_id: str | None = None) -> list[dict[str, Any]]:
-        if name not in ("table_audit", "control_result", "load_state", "object_registry", "staging_rejected"):
+        if name not in ("table_audit", "control_result", "load_state", "object_registry", "staging_rejected", "day_check"):
             raise ValueError(f"unknown run control table {name!r}")
         with self._db() as db:
             if run_id:
