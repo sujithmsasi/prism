@@ -1045,6 +1045,40 @@ describe("RequestPage", () => {
     expect(screen.getByText(/press Bring it back/)).toBeTruthy();
   });
 
+  it("gives each asked change its own row with number, problem, fix and result (D208)", async () => {
+    const build = {
+      ...later("build").build!,
+      report: REPORT,
+      changes: [
+        { id: null, problem: null, change: "Use short names", done: "yes" as const, how: "Done." },
+        { id: "F24", problem: "`time_zone` is lost.", change: "Keep each `time_zone`.", done: "no" as const, how: "No room for it." },
+      ],
+    };
+    mockFetch({ "GET /api/domains/fin/requests/REQ-1": later("build", { build }) });
+    wrap(<RequestPage domain="fin" id="REQ-1" />);
+    const row = await screen.findByLabelText("Change F24");
+    expect(row.textContent).toBe("F24time_zone is lost.Fix asked for: Keep each time_zone.Answer: No room for it.Not made");
+    expect(row.querySelectorAll("code")).toHaveLength(2);
+    expect(within(screen.getByLabelText("Changes in this build")).getAllByRole("listitem")).toHaveLength(2);
+  });
+
+  it("says a shared answer once, and does not blame the connection when the AI did answer (D208)", async () => {
+    const how = "This was not made.";
+    const build = {
+      ...later("build").build!,
+      report: REPORT,
+      ai_down: "The AI's answer for Build the model was longer than the 16,000 tokens allowed.",
+      ai_answered: true,
+      changes: ["F1", "F2"].map((id) => ({ id, problem: "p", change: "Do it.", done: "no" as const, how })),
+    };
+    mockFetch({ "GET /api/domains/fin/requests/REQ-1": later("build", { build }) });
+    wrap(<RequestPage domain="fin" id="REQ-1" />);
+    await screen.findByLabelText("Change F2");
+    expect(screen.getAllByText(how)).toHaveLength(1);
+    expect(screen.getByText("The AI gave no answer that PRISM could use, so simple rules made this build")).toBeTruthy();
+    expect(screen.queryByText(/Fix the AI connection/)).toBeNull();
+  });
+
   it("while the agent works, turns every request action off and shows progress under the actions", async () => {
     const review = later("review", { authors: ["engineer"], can_accept: true, accept_block: null });
     let release: () => void = () => {};
