@@ -235,7 +235,12 @@ def _own(spec: ModelSpec) -> dict[str, Any]:
 def model_print(spec: ModelSpec) -> str:
     """Of what decides the rows in the model alone. A run keeps it, so that the end of day check knows a table that another
     version of the model built (D208)."""
-    return hashlib.sha256(json.dumps(_own(spec), sort_keys=True, default=str).encode()).hexdigest()
+    def rows_only(part: Any) -> Any:  # a description, or which input starts a run, decides no rows
+        if isinstance(part, dict):
+            return {k: rows_only(v) for k, v in part.items() if k not in ("description", "on_change")}
+        return [rows_only(v) for v in part] if isinstance(part, list) else part
+
+    return hashlib.sha256(json.dumps(rows_only(_own(spec)), sort_keys=True, default=str).encode()).hexdigest()
 
 
 def fingerprint(spec: ModelSpec, inputs: Mapping[str, Any]) -> str:

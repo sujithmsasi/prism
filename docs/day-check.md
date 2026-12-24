@@ -61,8 +61,9 @@ day_check:
 - A model that adds rows on each run is compared by the rows of its last run.
 - A merge can keep the rows of earlier runs, while a parameter such as the business date decides which rows a run reads. Such
   a table is **Not checked**, because the input of one run cannot give all its rows. `delete_missing: true` makes it possible.
-- A line with a column that is set to `hide` is left out. A line with a labelled column is not split, and it can only have a
-  `SUM` or a `COUNT` over all rows. A label also reaches the models that are built on the column.
+- A line with a column that is set to `hide` is left out. A line with a column that is set to `mask` is not split. It can only
+  have a `SUM` or a `COUNT` over all rows, with no condition. A label also reaches the models that are built on the column.
+  When PRISM cannot follow the SQL of a model, each of its columns gets the strictest label of the inputs.
 
 **Behind** means that an input has rows that changed after the last run of the model. A load that found nothing new does not
 count. If the numbers already differed at the last run, the word is **Different**, because a new run does not correct that.

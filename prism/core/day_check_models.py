@@ -7,6 +7,7 @@ person accepts them. The same SQL runs for tables of both engines, over the few 
 
 from __future__ import annotations
 
+import functools
 import logging
 import math
 import re
@@ -103,7 +104,7 @@ def _as_built(settings: Settings, spec: ModelSpec, run: dict[str, Any]) -> Model
         published, _ = modelling.load_model(settings, spec.domain, spec.model, prefer_draft=False)
     except catalog.NotFound:
         published = None
-    if published is None or run["built_from"] != changed_rows.model_print(published):
+    if published is None or run["built_from"] != changed_rows.model_print(published) or spec.day_check and not published.day_check:
         raise CannotCheck("This model was changed after the run that built its table. Run it, then check.")
     return published
 
@@ -177,17 +178,18 @@ def _checked(settings: Settings, spec: ModelSpec, day: date, now: _Now) -> dict[
     if not lines:
         reasons.append("This model names no numbers to compare. Open it and add lines for the end of day check.")
         return _result(BEHIND if newer else NOT_CHECKED, [], reasons)
-    if _keeps_other_rows(settings, spec):
+    facts = _Facts(settings)
+    if _keeps_other_rows(facts, spec):
         reasons.append(OTHER_ROWS)
         return _result(BEHIND if newer else NOT_CHECKED, [], reasons)
 
-    found = _compare(settings, spec, now, lines)
+    found = _compare(settings, facts, spec, now, lines)
     word = _word(found)
     if newer and word == DIFFERENT:
         # The numbers of the last run can show a mistake that a new run does not correct.
         before = {a: _save_before(i.table, started, finished) for a, i in newer.items()}
         if None not in before.values():
-            then = _compare(settings, spec, now, lines, before)
+            then = _compare(settings, facts, spec, now, lines, before)
             if _word(then) == DIFFERENT:
                 reasons.insert(0, "The numbers already differed at the last run. The lines show the numbers of that time.")
                 return _result(DIFFERENT, then.lines, [*reasons, *then.notes])
@@ -202,18 +204,25 @@ OTHER_ROWS = ("A parameter decides which rows a run reads, and the table keeps t
               "compared with the input of one run.")
 
 
-def _relation(settings: Settings, spec: ModelSpec, formulas: bool = False) -> tuple[Any, str | None]:
-    names = tuple((i.alias, tuple(modelling._input_schema(settings, spec.domain, i).names)) for i in spec.inputs)  # noqa: SLF001
-    return lineage.model_relation(spec.model_dump_json(include=lineage.BUILD), names, formulas)
-
-
-def _keeps_other_rows(settings: Settings, spec: ModelSpec) -> bool:
+def _keeps_other_rows(facts: _Facts, spec: ModelSpec) -> bool:
     """A merge that removes nothing, where a parameter (the business date, for example) chooses the rows of each run."""
     if spec.load is None or spec.load.pattern != "merge" or spec.load.delete_missing:
         return False
-    relation, _ = _relation(settings, spec)
-    texts = [text for _, text in relation.conditions] if relation else [spec.build.model_dump_json()]
-    return any(model_steps.params_used(text) for text in [*texts, *(i.filter or "" for i in spec.inputs)])
+    if any(model_steps.params_used(i.filter or "") for i in spec.inputs):
+        return True
+    relation, _ = facts.relation(spec)
+    if relation is not None:
+        return bool(relation.params)
+    return any(model_steps.params_used(text) for text in _texts(spec.build.model_dump(exclude_none=True)))
+
+
+def _texts(part: Any) -> Iterator[str]:
+    """Every text of a build, without its descriptions."""
+    if isinstance(part, str):
+        yield part
+    for name, value in part.items() if isinstance(part, dict) else enumerate(part) if isinstance(part, (list, tuple)) else ():
+        if name != "description":
+            yield from _texts(value)
 
 
 def _result(word: str, lines: list[dict[str, Any]], reasons: list[str]) -> dict[str, Any]:
@@ -227,6 +236,66 @@ def _which(lines: list[dict[str, Any]]) -> str:
         by = Decimal(ln["difference"])
         out.append(f"{ln['line']}{' for ' + ln['group'] if ln['group'] else ''} is {abs(by):,f} too {'high' if by > 0 else 'low'}.")
     return " ".join(out)
+
+
+class _Facts:
+    """What the lineage and the labels say about the models of one check. Each model is looked at once, because an input
+    model without columns in its spec must be built to know them."""
+
+    def __init__(self, settings: Settings):
+        self.settings, self.scheme = settings, sensitive_data.load_scheme(settings)
+        self.names: dict[tuple[str, str], tuple[str, ...]] = {}
+        self.known: dict[tuple[str, str], tuple[dict[str, str | None], str | None]] = {}
+
+    def relation(self, spec: ModelSpec, formulas: bool = False) -> tuple[Any, str | None]:
+        given = []
+        for i in spec.inputs:
+            key = (i.ref, i.model_dump_json(include={"kind", "read"}))
+            if key not in self.names:
+                self.names[key] = tuple(modelling._input_schema(self.settings, spec.domain, i).names)  # noqa: SLF001
+            given.append((i.alias, self.names[key]))
+        return lineage.model_relation(spec.model_dump_json(include=lineage.BUILD), tuple(given), formulas)
+
+    def action(self, spec: ObjectSpec | ModelSpec, column: str) -> str:
+        """keep, mask or hide: what people may see of a column's values (D154)."""
+        label = self._label(spec, column)
+        return "keep" if label is None else self.scheme.action(label)
+
+    def _label(self, spec: ObjectSpec | ModelSpec, column: str) -> str | None:
+        labels, strictest = self._labels(spec)
+        own = self.scheme.label_from_name(column)
+        if column in labels:
+            return self.scheme.stricter(own, labels[column])
+        if isinstance(spec, ObjectSpec) or column in {standard_columns.name(self.settings, c) for c in standard_columns.COLUMNS}:
+            return own
+        return self.scheme.stricter(own, strictest)
+
+    def _labels(self, spec: ObjectSpec | ModelSpec) -> tuple[dict[str, str | None], str | None]:
+        """The label of each column, and the strictest one. A column of a model has the strictest label of all columns that
+        it is made from. When PRISM cannot follow it, that is every column of the inputs."""
+        stricter = self.scheme.stricter
+        if isinstance(spec, ObjectSpec):
+            labels = {c.name: stricter(self.scheme.label_from_name(c.name), c.classification) for c in spec.columns}
+            return labels, functools.reduce(stricter, labels.values(), None)
+        key = (spec.layer, spec.model)
+        if key in self.known:
+            return self.known[key]
+        self.known[key] = ({}, None)  # models that read each other in a circle are refused on save
+        inputs = {i.alias: self._spec_of(spec.domain, i) for i in spec.inputs}
+        worst = functools.reduce(stricter, (self._labels(i)[1] for i in inputs.values()), None)
+        relation, _ = self.relation(spec)
+        live = sensitive_data.domain_labels(self.settings, spec.domain)
+        labels = {}
+        for name, t in relation.columns.items() if relation else ():
+            made_from = worst if t.unknown else functools.reduce(
+                stricter, (self._label(inputs[alias], column) for alias, column in t.sources), None)
+            labels[name] = stricter(stricter(self.scheme.label_from_name(name), live.get(name)), made_from)
+        self.known[key] = labels, functools.reduce(stricter, labels.values(), worst)
+        return self.known[key]
+
+    def _spec_of(self, domain: str, inp: ModelInput) -> ObjectSpec | ModelSpec:
+        return catalog.load_table_spec(self.settings, domain, inp.ref) if inp.kind == "object" else \
+            modelling.load_model(self.settings, domain, inp.ref)[0]
 
 
 # Newer data -----------------------------------------------------------------------------------------------------------
@@ -277,7 +346,7 @@ Number = tuple[Decimal, bool]  # the bool: it was added as floating point number
 Values = dict[str | None, tuple[str | None, Number | None]]  # the group as it is matched -> as it is written, and its number
 
 
-def _compare(settings: Settings, spec: ModelSpec, now: _Now, lines: list[CheckLine],
+def _compare(settings: Settings, facts: _Facts, spec: ModelSpec, now: _Now, lines: list[CheckLine],
              saves: Mapping[str, int | None] | None = None) -> _Found:
     """Every line of the model. `saves`: read these inputs as of an earlier save."""
     out = _Found()
@@ -294,7 +363,7 @@ def _compare(settings: Settings, spec: ModelSpec, now: _Now, lines: list[CheckLi
                 raise CannotCheck(f"{i.inp.ref} has no load yet." if i.inp.kind == "object" else
                                   f"{i.inp.ref} has no table yet.")
             source = _Rows.of_input(settings, i, params, (saves or {}).get(line.input))
-            by, note = _split(settings, line, i, spec)
+            by, note = _split(facts, line, i, spec)
             a = source.values(line.input_value, line.input_where, by and by.input)
             b = mine.values(line.table_value, None, by and by.table)
             if by and max(len(a), len(b)) > day_check.MAX_GROUPS:
@@ -331,48 +400,29 @@ class _Hidden(Exception):
     """The line is left out, because people may not see its numbers."""
 
 
-def _split(settings: Settings, line: CheckLine, i: _Input, spec: ModelSpec) -> tuple[Any, str | None]:
+def _split(facts: _Facts, line: CheckLine, i: _Input, spec: ModelSpec) -> tuple[Any, str | None]:
     """The column pair that splits this line, without it when a value can be read back from a small group (D154)."""
-    seen = {_action(settings, i.spec, c) for c in _columns(line.input_value)}
-    seen |= {_action(settings, spec, c) for c in _columns(line.table_value)}
+    seen = {facts.action(i.spec, c) for text in (line.input_value, line.input_where) if text for c in _columns(text)}
+    seen |= {facts.action(spec, c) for c in _columns(line.table_value)}
     if "hide" in seen:
-        raise _Hidden("it uses a column with sensitive values, so its numbers are not shown.")
-    if "mask" in seen and (line.input_where or not all(_adds_up(v) for v in (line.input_value, line.table_value))):
-        raise _Hidden("it uses a column with sensitive values, and the number can be the value of one row. Such a column can "
-                      "only have a SUM or a COUNT over all rows.")
+        raise _Hidden("it uses a column that can have sensitive values, so its numbers are not shown.")
+    if "mask" in seen and (line.input_where or not all(_all_rows(v) for v in (line.input_value, line.table_value))):
+        raise _Hidden("it uses a column that can have sensitive values, and the number can be the value of one row. Such a "
+                      "column can only have a SUM or a COUNT over all rows, with no condition.")
     if line.by is None:
         return None, None
-    if "mask" in seen or {_action(settings, i.spec, line.by.input), _action(settings, spec, line.by.table)} != {"keep"}:
-        return None, f"Line {line.name} uses a column with sensitive values, so there is one total for all rows."
+    if "mask" in seen or {facts.action(i.spec, line.by.input), facts.action(spec, line.by.table)} != {"keep"}:
+        return None, f"Line {line.name} uses a column that can have sensitive values, so there is one total for all rows."
     return line.by, None
 
 
-def _adds_up(value: str) -> bool:
-    return all(isinstance(n, (exp.Sum, exp.Count)) for n in _parsed(value).find_all(exp.AggFunc))
+PLAIN = (exp.Sum, exp.Count, exp.Column, exp.Identifier, exp.Literal, exp.Star, exp.Paren, exp.Add, exp.Sub, exp.Mul, exp.Div,
+         exp.Neg, exp.Coalesce)
 
 
-def _action(settings: Settings, spec: ObjectSpec | ModelSpec, column: str) -> str:
-    """keep, mask or hide: what people may see of a column's values (D154)."""
-    label = _label(settings, spec, column)
-    return "keep" if label is None else sensitive_data.load_scheme(settings).action(label)
-
-
-def _label(settings: Settings, spec: ObjectSpec | ModelSpec, column: str, seen: tuple[str, ...] = ()) -> str | None:
-    """The strictest label of a column. A column of a model also has the labels of every column that it is made from."""
-    scheme = sensitive_data.load_scheme(settings)
-    label = scheme.label_from_name(column)
-    if isinstance(spec, ObjectSpec):
-        return scheme.stricter(label, next((c.classification for c in spec.columns if c.name == column), None))
-    label = scheme.stricter(label, sensitive_data.domain_labels(settings, spec.domain).get(column))
-    relation, _ = _relation(settings, spec)
-    traced = relation.columns.get(column) if relation else None
-    for alias, name in traced.sources if traced else ():
-        inp = next(i for i in spec.inputs if i.alias == alias)
-        if inp.ref not in seen:
-            inner = catalog.load_table_spec(settings, spec.domain, inp.ref) if inp.kind == "object" else \
-                modelling.load_model(settings, spec.domain, inp.ref)[0]
-            label = scheme.stricter(label, _label(settings, inner, name, (*seen, spec.model)))
-    return label
+def _all_rows(value: str) -> bool:
+    """A SUM or a COUNT with only plain arithmetic in it, so no part of it can choose one row."""
+    return all(isinstance(n, PLAIN) for n in _parsed(value).walk())
 
 
 def _same(a: Number, b: Number, tolerance: float) -> bool:
@@ -547,11 +597,12 @@ def propose(settings: Settings, data: dict[str, Any]) -> dict[str, Any]:
     except ValidationError as exc:
         raise modelling.ModelError("; ".join(e["message"] for e in modelling.validation_errors(exc))) from exc
     bare = spec.model_copy(update={"inputs": [i.model_copy(update={"filter": None}) for i in spec.inputs]})
-    relation, problem = _relation(settings, bare, True)
+    facts = _Facts(settings)
+    relation, problem = facts.relation(bare, True)
     if relation is None:
         raise modelling.ModelError(f"PRISM cannot propose lines. {problem}")
     engine = _engine(settings, spec)
-    ctx = _Proposal(settings, spec, relation, _inputs(settings, spec, engine))
+    ctx = _Proposal(settings, spec, relation, _inputs(settings, spec, engine), facts, _keeps_other_rows(facts, spec))
     lines, left_out = ctx.rows_line(), []
     for column in modelling.target_columns(settings, spec):
         if not column.type.startswith(("decimal", "double")) or column.name not in relation.columns:
@@ -575,6 +626,8 @@ class _Proposal:
     spec: ModelSpec
     relation: Any
     inputs: dict[str, _Input]
+    facts: _Facts
+    other_rows: bool  # the table has rows of earlier runs
 
     def rows_line(self) -> list[dict[str, Any]]:
         """One row of the model for each row of an input: its key is the key of that input, copied."""
@@ -630,6 +683,7 @@ class _Proposal:
                 con.register(i.alias, modelling._input_schema(self.settings, self.spec.domain, i).empty_table())  # noqa: SLF001
             sql, bound = model_steps.bind(f"SELECT {sql_text(node)} FROM {', '.join(i.alias for i in self.spec.inputs)}",
                                           model_steps.resolve_params(self.spec))
+            modelling._lock(con)  # noqa: SLF001
             kind = con.execute(sql, bound or None).description[0][1]
         finally:
             con.close()
@@ -645,7 +699,7 @@ class _Proposal:
         """What in the SQL can leave rows of this input out: the person says whether that is on purpose."""
         texts = [text for (kind, text), leaves in self.relation.conditions.items()
                  if kind == "filter" or kind == "order" and not self._keeps_each_key(text, leaves)]
-        notes = [OTHER_ROWS] if _keeps_other_rows(self.settings, self.spec) else []
+        notes = [OTHER_ROWS] if self.other_rows else []
         if len(texts) == 1:
             notes.append(f"The model does not use all rows as they are: {texts[0]}. If that is on purpose, name the rows that "
                          "stay.")
@@ -658,10 +712,12 @@ class _Proposal:
         return notes
 
     def _keeps_each_key(self, text: str, leaves: tuple[tuple[str, str], ...]) -> bool:
-        """The latest row of each key of the input: a table with one row for each key loses nothing."""
+        """The first row of each key of the input: a table with one row for each key loses nothing."""
         window = _parsed(text).find(exp.Window)
-        by = {c.name for e in (window.args.get("partition_by") or []) for c in e.find_all(exp.Column)} if window else set()
-        return bool(by) and all(self.inputs[a].inp.read != "history" and by <= set(self.inputs[a].spec.key) for a, _ in leaves)
+        if window is None or not isinstance(window.this, (exp.RowNumber, exp.Rank, exp.DenseRank)):
+            return False
+        by = {e.name for e in window.args.get("partition_by") or [] if isinstance(e, exp.Column)}
+        return all(self.inputs[a].inp.read != "history" and set(self.inputs[a].spec.key) <= by for a, _ in leaves)
 
     def _codes(self, node: exp.Expression, i: _Input) -> tuple[list[dict[str, Any]], list[str]]:
         """Each text value that the SQL looks for and the data does not have. When only one value can be meant, the line
@@ -676,7 +732,7 @@ class _Proposal:
         for subject, literal in wanted:
             text = sql_text(subject)
             columns = _columns(text)
-            if any(_action(self.settings, i.spec, c) != "keep" for c in columns):
+            if any(self.facts.action(i.spec, c) != "keep" for c in columns):
                 notes.append(f"{', '.join(columns)} holds sensitive values, so PRISM did not look at them. Check the "
                              "values in this line.")
                 continue

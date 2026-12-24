@@ -1513,7 +1513,7 @@ Revisit if: people often undo a point that PRISM closed, or one earlier copy is 
 - Behind: an input has a save with changed rows after the start of the last run. Then the numbers are also compared as of that run. If they differed already, the word is Different.
 - Each run record keeps a digest of what the run built (`built_from`). The check uses the draft or the published model with that digest. With no match, the word is Not checked.
 - A merge without `delete_missing`, where a parameter decides which rows are read, is Not checked: its table has the rows of many runs.
-- The label of a model column is the strictest label of all columns that it is made from, through every model in between.
+- The label of a model column is the strictest label of all columns that it is made from, through every model in between. A column that cannot be followed gets the strictest label of the inputs. A masked column can only be in a plain SUM or COUNT, because a condition can choose one row.
 - The business date of a model table is the last one that any object behind it was loaded for, not the day it ran.
 - `merchant_activity` counted refunds as sales: its SQL looked for `R`, and the source writes `refund`. The check showed 418,204.02 against 290,911.84. The model is corrected.
 - Models in the repo have no lines, because an older LUMEN release can refuse a field it does not know. Publish shows the note of D204 for models too.

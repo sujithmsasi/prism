@@ -44,6 +44,7 @@ class Traced:
     ranked: bool = False  # a rank such as ROW_NUMBER: a filter on it keeps, for example, the latest row
     formula: str | None = None  # the whole value as one expression over input columns; None when it cannot be one (D208)
     joined: bool = False  # beside a formula: it came in through a join, so one value can be on many rows
+    params: frozenset[str] = frozenset()  # the parameters that are part of the value
 
 
 @dataclass
@@ -55,6 +56,7 @@ class Relation:
     other: Traced | None = None  # what any other column is, when the columns are not all known
     # Every condition that decides the rows, as (row kind, text), with the input columns in it. `rows` keeps one for each column.
     conditions: dict[tuple[str, str], tuple[Leaf, ...]] = field(default_factory=dict)
+    params: frozenset[str] = frozenset()  # the parameters that decide the rows
 
 
 def table(alias: str, columns: Iterable[str], formulas: bool = False) -> Relation:
@@ -125,7 +127,8 @@ def _named(rel: Relation, node: exp.Expression) -> Relation:
     if not names:
         return rel
     old = list(rel.columns)
-    return Relation(dict(zip([*names, *old[len(names):]], rel.columns.values())), rel.rows, rel.other, rel.conditions)
+    return Relation(dict(zip([*names, *old[len(names):]], rel.columns.values())), rel.rows, rel.other, rel.conditions,
+                    rel.params)
 
 
 def _both(node: exp.SetOperation, known: dict[str, Relation], outer: dict[str, Relation], name: str) -> Relation:
@@ -134,13 +137,17 @@ def _both(node: exp.SetOperation, known: dict[str, Relation], outer: dict[str, R
     if node.args.get("by_name") or len(left.columns) != len(right.columns):
         raise CannotFollow("PRISM cannot follow a UNION of queries with different columns")
     rows, conditions = {**right.rows, **left.rows}, {**right.conditions, **left.conditions}
+    params = left.params | right.params
     if not isinstance(node, exp.Union):
         text = f"{node.key.upper()} with the second query"
         for t in right.columns.values():
             rows.update({(leaf, "filter"): text for leaf in t.sources})
-        return Relation(left.columns, rows, conditions={**conditions, ("filter", text): ()})
+        params = params.union(*(t.params for t in right.columns.values()))
+        return Relation(left.columns, rows, conditions={**conditions, ("filter", text): ()}, params=params)
+    if node.args.get("distinct"):
+        conditions["filter", "UNION"] = ()  # without ALL, rows that repeat are left out
     return Relation({c: _together([a, b]) for (c, a), b in zip(left.columns.items(), right.columns.values())}, rows,
-                    conditions=conditions)
+                    conditions=conditions, params=params)
 
 
 def _together(parts: Iterable[Traced], kind: str = "copy") -> Traced:
@@ -153,7 +160,7 @@ def _together(parts: Iterable[Traced], kind: str = "copy") -> Traced:
             sources[leaf] = max(k, kind, sources.get(leaf, "copy"), key=VALUE_KINDS.index)
         made.update(dict.fromkeys(t.made_by))
         unknown = unknown or t.unknown
-    return Traced(sources, tuple(made), unknown)
+    return Traced(sources, tuple(made), unknown, params=frozenset[str]().union(*(t.params for t in parts)))
 
 
 def _parts(node: exp.Expression) -> Iterator[exp.Expression]:
@@ -183,6 +190,10 @@ def _value_kind(node: exp.Expression) -> str:
     return "aggregate" if _has(node, exp.AggFunc, exp.Window) else "transform"
 
 
+def _params(node: exp.Expression) -> frozenset[str]:
+    return frozenset(p.name for p in node.find_all(exp.Placeholder, exp.Parameter))
+
+
 def _text(node: exp.Expression) -> str:
     """The SQL as people write it in PRISM: a parameter is `:name`, not DuckDB's `$name`."""
     node = node.copy()
@@ -210,6 +221,7 @@ class _Select:
         self.sources: dict[str, Relation] = {}
         self.rows: dict[tuple[Leaf, str], str] = {}
         self.conditions: dict[tuple[str, str], tuple[Leaf, ...]] = {}
+        self.params: frozenset[str] = frozenset()
         first = node.args.get("from_")
         self.joins = node.args.get("joins") or []
         for part in [*([first.this] if first else []), *(j.this for j in self.joins), *(node.args.get("laterals") or [])]:
@@ -229,7 +241,8 @@ class _Select:
             if isinstance(inside, exp.Subquery):
                 rel = _query(inside.this, self.known, {**self.outer, **self.sources}, self.name)
             else:
-                rel = Relation({}, other=self._value(inside, "transform"))
+                value = self._value(inside, "transform")
+                rel = Relation({}, other=value, params=value.params)  # as in range(:n)
         if self.sources and rel.columns:
             rel = self._through_join(rel)
         self.sources[part.alias_or_name] = _named(rel, part) if rel.columns else rel
@@ -239,6 +252,7 @@ class _Select:
         for key, text in rel.rows.items():
             self.rows.setdefault(key, text)
         self.conditions.update(rel.conditions)
+        self.params |= rel.params
 
     def _through_join(self, rel: Relation) -> Relation:
         """The columns of a joined table. Rows of an input that this SELECT reads already are other rows of it, so a formula
@@ -287,7 +301,7 @@ class _Select:
                 rel = self._inner(part)
                 found += rel.columns.values()
                 if value:
-                    found.append(Traced({leaf: "transform" for leaf, _ in rel.rows}))
+                    found.append(Traced({leaf: "transform" for leaf, _ in rel.rows}, params=rel.params))
                 else:
                     self._take_rows(rel)
         return found
@@ -307,7 +321,7 @@ class _Select:
             return used[0]
         got = _together(used, kind)
         return Traced(got.sources, tuple(dict.fromkeys([*got.made_by, (self.name, _text(node))])), got.unknown,
-                      _ranks(node), self._formula(node), any(t.joined for t in used))
+                      _ranks(node), self._formula(node), any(t.joined for t in used), got.params | _params(node))
 
     def _formula(self, node: exp.Expression) -> str | None:
         """The expression with each column written as its own formula. None when a query, a window or a second total
@@ -339,7 +353,13 @@ class _Select:
         if node is None:
             return
         ranks = _ranks(node)
-        for t in self._used(node):
+        used = self._used(node)
+        first = (ranks or any(t.ranked for t in used)) and isinstance(node, exp.EQ) and "1" in (  # one row of each group stays
+            node.this.sql(), node.expression.sql())
+        self.params |= _params(node).union(*(t.params for t in used))
+        if kind == "filter" and not first:
+            self.conditions.setdefault((kind, _text(node)), ())
+        for t in used:
             for leaf in t.sources:
                 by_rank = kind == "filter" and (ranks or t.ranked)
                 rank = t.made_by[-1][1] if t.ranked and by_rank else None  # the rank says more than "rn = 1"
@@ -384,7 +404,7 @@ class _Select:
                 n += 1
             columns[f"{name}_{n}"] = Traced(
                 unknown=f"The SQL gives two columns the name {name}. Give one of them another name")
-        return Relation(columns, self.rows, conditions=self.conditions)
+        return Relation(columns, self.rows, conditions=self.conditions, params=self.params)
 
     def _other_conditions(self) -> Iterator[str]:
         """What changes the number of rows and names no column."""
@@ -393,12 +413,8 @@ class _Select:
             yield "SELECT DISTINCT"
         for name in ("limit", "offset"):
             if node.args.get(name):
+                self.params |= _params(node.args[name])
                 yield _text(node.args[name]).strip()
         for kind, name in ((exp.Rollup, "ROLLUP"), (exp.Cube, "CUBE"), (exp.GroupingSets, "GROUPING SETS")):
             if any(isinstance(e, kind) for e in group.expressions):
                 yield f"GROUP BY {name}"
-        # A condition with no input column in it, such as WHERE :run_all
-        for clause in ("where", "having", "qualify"):
-            part = node.args.get(clause)
-            if part is not None and not any(True for _ in _parts(part.this)):
-                yield _text(part.this)
