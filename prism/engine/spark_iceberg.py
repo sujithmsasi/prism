@@ -1162,10 +1162,11 @@ class SparkIcebergEngine(TableSchemas):
         """One snapshot into the SCD2 datalake with a single MERGE INTO.
 
         Per key, changes are ordered (CDC: by sequence; files: by row). Before-images and CDC changes at or below
-        the current version's sequence are skipped. A change equal to the state before it (same record hash, or
-        a delete when there is nothing to delete) is skipped. Every remaining change is a version, valid until
-        the next one's effective date (lead); the last is current unless it is a delete (tombstone, effective =
-        expiration). The current version of every touched key is closed at the first change's effective date.
+        the sequence of the current version, or of the delete when the key has none, are skipped. A change equal to
+        the state before it (same record hash, or a delete when there is nothing to delete) is skipped. Every
+        remaining change is a version, valid until the next one's effective date (lead); the last is current unless
+        it is a delete (tombstone, effective = expiration). The current version of every touched key is closed at the
+        first change's effective date.
         A full snapshot also closes keys it no longer has."""
         from pyspark.sql import Window
         from pyspark.sql import functions as F
@@ -1176,7 +1177,8 @@ class SparkIcebergEngine(TableSchemas):
         flag_cur, flag_exp = F.lit(self._flag["current"]), F.lit(self._flag["expired"])
         cdc = spec.source.connector == "cdc"
         seq = spec.source.sequence_column if cdc else None
-        order = F.col(seq) if seq else F.col(ROW_NUMBER)
+        # Rows with no sequence come last, in the order of the file, as on the local engine
+        by = [F.col(seq).asc_nulls_last(), F.col(ROW_NUMBER)] if seq else [F.col(ROW_NUMBER)]
         ident = self.ident(spec, "datalake")
         is_delete = F.coalesce(F.col(op), F.lit("")) == OP_DELETE
 
@@ -1190,12 +1192,12 @@ class SparkIcebergEngine(TableSchemas):
         if cdc:
             src = src.where(F.coalesce(F.col(op), F.lit("")) != OP_BEFORE_IMAGE)
         elif size["rows"] > size["keys"]:  # files, extracts: exact repeats of a key skipped, the last row for a key wins
-            w = Window.partitionBy("key_hash").orderBy(order)
+            w = Window.partitionBy("key_hash").orderBy(*by)
             if spec.base.dedupe == "exact_duplicates":
                 src = src.withColumn("_dup", F.lag(rh).over(w) == F.col(rh))
                 repeats = src.where(F.col("_dup")).count()
                 src = src.where(~F.coalesce(F.col("_dup"), F.lit(False))).drop("_dup")
-            last = Window.partitionBy("key_hash").orderBy(order.desc())
+            last = Window.partitionBy("key_hash").orderBy(F.col(ROW_NUMBER).desc())
             src = src.withColumn("_rn", F.row_number().over(last)).where(F.col("_rn") == 1).drop("_rn")
 
         current = self.spark.table(ident).where(self._is_current_col())
@@ -1205,9 +1207,9 @@ class SparkIcebergEngine(TableSchemas):
         state = current.select(*state_cols)
         j = src.join(state, "key_hash", "left").withColumn("_has_cur", F.coalesce(F.col("_has_cur"), F.lit(False)))
         if seq:
-            stale = F.col("_has_cur") & F.col("_cur_seq").isNotNull() & F.col(seq).isNotNull() & \
-                (F.col(seq) <= F.col("_cur_seq"))
-            j = j.where(~F.coalesce(stale, F.lit(False)))
+            j = j.join(self._last_deletes(spec, all_keys), "key_hash", "left")
+            known = F.when(F.col("_has_cur"), F.col("_cur_seq")).otherwise(F.col("_last_seq"))
+            j = j.where(~F.coalesce(F.col(seq) <= known, F.lit(False))).drop("_last_seq")
 
         eff = self._effective(spec, now)
         j = j.withColumn("_eff", eff)
@@ -1218,7 +1220,7 @@ class SparkIcebergEngine(TableSchemas):
                                  f"{spec.datalake.effective_date_pattern!r}")
 
         # Redundant changes: equal to the state before them (the raw previous change stands in for the state).
-        w = Window.partitionBy("key_hash").orderBy(order)
+        w = Window.partitionBy("key_hash").orderBy(*by)
         first = F.row_number().over(w) == 1
         prev_is_state = F.when(first, F.col("_has_cur")).otherwise(
             F.coalesce(F.lag(op).over(w), F.lit("")) != OP_DELETE)
@@ -1227,7 +1229,7 @@ class SparkIcebergEngine(TableSchemas):
                          .otherwise(prev_is_state & (F.coalesce(prev_hash, F.lit("")) == F.col(rh))))
         kept = j.where(~F.col("_redundant")).drop("_redundant")
 
-        w2 = Window.partitionBy("key_hash").orderBy(order)
+        w2 = Window.partitionBy("key_hash").orderBy(*by)
         k_first = F.row_number().over(w2) == 1
         kept = (kept
                 .withColumn("_next_eff", F.lead("_eff").over(w2))
@@ -1316,17 +1318,48 @@ class SparkIcebergEngine(TableSchemas):
         return self.spark.table(self.ident(spec, "staging")).where(F.col(bid) == batch_id) \
             .withColumn("key_hash", self._key_hash(spec))
 
-    def _incoming(self, spec: ObjectSpec, src):
-        """Last change per key (CDC: by sequence, before-images out; files: by row), and the rows skipped as
-        exact repeats of a key in the batch."""
+    def _last_deletes(self, spec: ObjectSpec, keys):
+        """key_hash and _last_seq: for each of these keys that the datalake has a delete of, the sequence of the delete
+        loaded last (D205)."""
+        from pyspark.sql import functions as F
+
+        c, seq = self.settings.col, spec.source.sequence_column
+        last = F.max(F.struct(F.col(c("load_timestamp")).alias("at"), F.col(seq).alias("seq")))
+        return (self.spark.table(self.ident(spec, "datalake")).where(F.col(c("op_type")) == OP_DELETE)
+                .select("key_hash", c("load_timestamp"), seq).join(keys, "key_hash", "left_semi")
+                .groupBy("key_hash").agg(last.getField("seq").alias("_last_seq")))
+
+    def _base_incoming(self, spec: ObjectSpec, batch):
+        """The row of each key that base takes, and the rows already counted as skipped. For change files base is a copy
+        of the datalake, which has this batch already (D205): for each key of the batch, the row that is current there,
+        or a delete when there is none. The result is cached, so that the counts and the MERGE read the datalake once."""
         from pyspark.sql import Window
         from pyspark.sql import functions as F
 
-        rh, op = self.settings.col("record_hash"), self.settings.col("op_type")
-        cdc = spec.source.connector == "cdc"
-        if cdc:
-            src = src.where(F.coalesce(F.col(op), F.lit("")) != OP_BEFORE_IMAGE)
-        order = F.col(spec.source.sequence_column) if cdc else F.col(ROW_NUMBER)
+        if spec.source.connector != "cdc":
+            return self._incoming(spec, batch)
+        op = self.settings.col("op_type")
+        if spec.datalake.history == "append":  # it has no current row: the last change of the file counts
+            last = Window.partitionBy("key_hash").orderBy(F.col(spec.source.sequence_column).desc_nulls_first(),
+                                                          F.col(ROW_NUMBER).desc())
+            rows = (batch.where(F.coalesce(F.col(op), F.lit("")) != OP_BEFORE_IMAGE)
+                    .withColumn("_rn", F.row_number().over(last)).where(F.col("_rn") == 1).drop("_rn"))
+        else:
+            keys = batch.select("key_hash").distinct()
+            current = (self.spark.table(self.table(spec, "datalake")).where(self._is_current_col())
+                       .join(keys, "key_hash", "left_semi").withColumn("_has_cur", F.lit(True)))
+            rows = keys.join(current, "key_hash", "left").withColumn(
+                op, F.when(F.col("_has_cur"), F.col(op)).otherwise(OP_DELETE)).drop("_has_cur")
+        if spec.base.history == "scd2":  # closing a deleted key is not built: it stays as it is
+            rows = rows.where(F.coalesce(F.col(op), F.lit("")) != OP_DELETE)
+        return rows.cache(), 0
+
+    def _incoming(self, spec: ObjectSpec, src):
+        """The last row per key of a file or an extract, and the rows skipped as exact repeats of a key in the batch."""
+        from pyspark.sql import Window
+        from pyspark.sql import functions as F
+
+        rh, order = self.settings.col("record_hash"), F.col(ROW_NUMBER)
         w = Window.partitionBy("key_hash").orderBy(order)
         dups = 0
         if spec.base.dedupe == "exact_duplicates":
@@ -1422,7 +1455,7 @@ class SparkIcebergEngine(TableSchemas):
         ident = self.table(spec, "base")
         batch = self._batch_from_staging(spec, rows).cache()
         rows_in = batch.count()
-        incoming, skipped = self._incoming(spec, batch)
+        incoming, skipped = self._base_incoming(spec, batch)
         existing = self.spark.table(ident).select("key_hash", F.col(rh).alias("_old_hash"),
                                                   F.lit(True).alias("_exists"))
         j = incoming.join(existing, "key_hash", "left").withColumn("_exists", F.coalesce(F.col("_exists"),
@@ -1444,6 +1477,7 @@ class SparkIcebergEngine(TableSchemas):
         if spec.source.connector == "cdc":  # superseded changes and before-images count as skipped (recon)
             skipped = max(rows_in - inserted - updated - removed, 0)
         if not (inserted or updated or removed):  # nothing to change: no empty commit
+            incoming.unpersist()
             batch.unpersist()
             return MergeResult(inserted=0, updated=0, skipped=skipped, deleted=0)
         source = incoming.select(*payload, F.col(op).alias("_op"))
@@ -1463,6 +1497,7 @@ class SparkIcebergEngine(TableSchemas):
                 VALUES ({', '.join('s.' + _q(x) for x in payload)}, {now_sql}, {now_sql})
         """)
         self.spark.catalog.dropTempView(view)
+        incoming.unpersist()
         batch.unpersist()
         self._snapshots["base"] = self._current_snapshot(ident)
         return MergeResult(inserted=inserted, updated=updated + removed, skipped=skipped, deleted=removed)
@@ -1477,7 +1512,7 @@ class SparkIcebergEngine(TableSchemas):
         ident = self.table(spec, "base")
         batch = self._batch_from_staging(spec, rows).cache()
         rows_in = batch.count()
-        incoming, skipped = self._incoming(spec, batch)
+        incoming, skipped = self._base_incoming(spec, batch)
         current = self.spark.table(ident).where(self._is_current_col()).select(
             "key_hash", F.col(rh).alias("_old_hash"), F.lit(True).alias("_exists"))
         j = incoming.join(current, "key_hash", "left").withColumn("_exists", F.coalesce(F.col("_exists"),
@@ -1513,6 +1548,7 @@ class SparkIcebergEngine(TableSchemas):
         if spec.source.connector == "cdc":
             skipped = max(rows_in - inserted - updated, 0)
         j.unpersist()
+        incoming.unpersist()
         batch.unpersist()
         self._snapshots["base"] = self._current_snapshot(ident)
         return MergeResult(inserted=inserted, updated=updated, skipped=skipped)
