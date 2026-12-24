@@ -15,6 +15,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { ChangeListField } from "@/components/ChangeList";
+import { TableFormatField } from "@/components/TableFormat";
 import { DatalakeCheckbox, FoundToDatalake, neededInDatalake, stagingOnlyNote } from "./Datalake";
 import { ChildTablesCard, JsonSourceFields, PickSelect } from "./ChildTables";
 import { Checkbox, Input, NativeSelect, Textarea } from "@/components/ui/input";
@@ -809,7 +810,7 @@ export function SpecEditor({ domain, object, event }: Props) {
                   <NativeSelect
                     aria-label="Datalake history"
                     value={draft.datalake?.history ?? "scd2"}
-                    onChange={(e) => set({ ...draft, datalake: { description: null, ...draft.datalake, history: e.target.value } })}
+                    onChange={(e) => set({ ...draft, datalake: { description: null, ...draft.datalake, history: e.target.value, table_format: e.target.value === "append" ? 2 : draft.datalake?.table_format } })}
                   >
                     <option value="scd2">SCD2 (standard: keep every version)</option>
                     <option value="append">Append only (every landed row)</option>
@@ -867,6 +868,12 @@ export function SpecEditor({ domain, object, event }: Props) {
                 )}
               </div>
               <ChangeListField spec={draft} onChange={set} />
+              {draft.datalake?.history !== "append" && (
+                <div className="mt-4">
+                  <TableFormatField domain={draft.domain} kind="object" name={draft.object} value={draft.datalake?.table_format ?? 2}
+                    onChange={(table_format) => set({ ...draft, datalake: { history: "scd2", description: null, ...draft.datalake, table_format } })} />
+                </div>
+              )}
             </Section>
 
             <Section

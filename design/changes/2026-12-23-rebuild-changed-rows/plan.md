@@ -17,6 +17,8 @@ Parts 1 to 3 are this spec. Part 1 is useful alone, also for models that build a
 decision in `docs/decisions.md`.
 
 ## Part 4 in short
+The full intent, spec and plan are in `../2026-12-23-table-format/`.
+
 - Format 2 stays the default. The merge is as quick on both formats, and the normal Athena engine cannot read format 3.
 - The choice is on each object and model. The page warns that a table cannot go back from 3 to 2, and that people who
   use the normal Athena engine lose the table.

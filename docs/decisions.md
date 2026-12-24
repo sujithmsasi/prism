@@ -1416,6 +1416,35 @@ Revisit if: old saves of model tables must be cleaned up more often than their r
 Why: two copies of the same logic, one as SQL and one as a mapping, would drift. Most agent SQL has parts and inner queries that the simple mapping cannot hold, so turning it into a mapping would lose logic.
 Revisit if: people need to add tables and joins from Visual, or a SQL model must become typed steps.
 
+## D198. Iceberg table format 3 is a choice for one object or one model, and format 2 stays the default
+- `datalake.table_format` on an object and `load.table_format` on a model, 2 or 3. Only tables that a load merges into can have 3. Staging tables and change lists stay in 2.
+- **A table only goes up.** Iceberg cannot take a table from 3 to 2, and refuses to replace a format 3 table with a format 2 one. So every write uses the higher of the table's own format and the one in the spec, with a warning when they differ.
+- **The warning comes before the setting.** The page sets format 3 only after the person ticks that the readers of the table were asked. The approver of an object confirms it as a breaking change. The pull request repeats it.
+- **The local engine writes format 2**, because PyIceberg cannot write 3. The rows are the same, so the spec does not change between engines.
+- **Publish is refused** on a LUMEN release without `table_format:3`, for a load on Lambda only, on Glue older than 5.1, and when a model reads the table in an Athena step. With staging on Lambda, the datalake step always runs on Glue.
+- **A version that was published with format 3 counts for good** for these rules, because its table may have moved. A later version with format 2 does not send its loads to a Lambda again.
+- The format is not part of the text that a model's check and saved place belong to (D192), because it changes no row.
+Details in `docs/table-format.md`.
+Why: format 3 keeps reads quick between clean-ups on a table that merges many times a day (0.7 and not 1.1 seconds after 48 merges on 1 crore rows). But the normal Athena engine cannot read it, and there is no way back.
+Revisit if: the Athena engine that reads format 3 is ready for production (then 3 can be the default for new tables), or PyIceberg can write format 3 (then the local engine and Lambda loads can use it).
+
+## D199. The object page keeps run controls in a bar of their own, and page buttons that wrap start at the left
+- The bar under the title holds everything a run needs: the file or table, the business date, the engine, Run now and Upload file and run. The links (Edit spec, Query data, Lineage, Glossary, More actions) stay beside the title.
+- In every page header, buttons beside the title sit at the right edge. When they do not fit there, they go under the title and start at its left edge.
+- The lock card draws no empty row when there is nothing to press, and the closed assistant panel casts no shadow on the page.
+Why: with nine controls in one row, a laptop-width window (1536 px) pushed Glossary and More actions to a second line at the right edge, away from the title and from the other buttons.
+Revisit if: the links beside the title grow past five; then move the least used ones into More actions.
+
+## D200. A guided tour walks the real pages and changes nothing
+- `#/tour` starts it. The Tour link in the top bar, the account menu and search open this address, so it is also a link to share. It waits through sign-in.
+- The tour opens the real pages and lights one part at a time. It shows what the domain has today: a table that loaded, the request that went furthest and its model.
+- When the domain has no load, request or model yet, the stop says so or is left out. The tour needs no AI connection.
+- A layer over the page takes all clicks, so a viewer cannot run or change something by mistake.
+- It starts only when a person asks for it, and stores nothing.
+- The stops are one list in `web/src/tour/steps.ts`. A page marks its part with `data-tour`. If the mark is missing, the card still shows.
+Why: PRISM has many pages, and the path from a source file to a published table is not visible from the menu. A video or a page of screenshots becomes old with each change; real pages do not.
+Revisit if: each role needs its own path, or people want to practise the steps and not only see them.
+
 ## D201. Checks that use missing columns are listed together, and a person removes them
 - When a rule cannot run because the table lost a column, its result names the columns (`missing_columns`), as worked examples do. The engine error is shown only for other reasons.
 - The Verify step of a model lists these rules and examples in one box, with one button to remove them. Undo works until the draft is saved. A rule or example that does not pass also has its own remove button.
@@ -1461,6 +1490,7 @@ Revisit if: the same is needed inside a request (Fix with agent), or people use 
 - Import sources (D118): Glue jobs whose script is a zip or wheel of several modules, scripts on another branch than the base branch, and whether Glue Studio visual jobs (no script) are imported from their graph
 - Workflows (D117): retries and timeouts applied by the orchestrator only, notification channels and how they map to the domain's alerting (an alert topic or a chat channel), `publish: at_end` with audit branches once model publish lands, workflow publish to Control-M (step 5)
 - Multi-step models (D115): when checkpoints run locally, whether `table.partition_by` is checked against LUMEN's table options; model publish is built (D129), and LUMEN 0.3.0 is the planned model runner release (D155)
+- Table format (D198): which LUMEN release writes format 3, and who outside PRISM reads each table
 - Changed rows (D192): how LUMEN reports the rows built and the rows that were wrong, and whether 10% and 7 days are right on S3
 - Master workflows (D94): the launcher's parameter file format and whether it waits for the AWS job, how domains deploy Control-M folders, retention of failed audit branches, where other-catalog inputs are mapped
 - Control-M launcher (D95): job name template and prefixes, S3 access from scheduler hosts, the kill signal Control-M sends, when folders move to `exit_codes = v1`, upgrading `lumen-launch` on shared hosts

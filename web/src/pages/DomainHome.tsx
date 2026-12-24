@@ -236,7 +236,7 @@ export function DomainHome({ domain }: { domain: string }) {
       </div>
 
       <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_360px] 3xl:grid-cols-[minmax(0,1fr)_440px]">
-        <Card className="min-w-0">
+        <Card className="min-w-0" data-tour="sources">
           <CardHeader className="flex flex-col gap-3 2xl:flex-row 2xl:items-center 2xl:justify-between">
             <div>
               <CardTitle>Source systems</CardTitle>

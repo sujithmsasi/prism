@@ -58,6 +58,18 @@ const reply: AssistantReply = {
   links: [{ label: "Open runs", href: "#/objects/fin/settlement/runs" }],
 };
 
+describe("closed panel", () => {
+  it("casts no shadow on the page edge while it is closed (D199)", () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(() => json({}, 404));
+    const panel = (open: boolean) => <AssistantPanel context={{ page: "home" }} open={open} onClose={() => {}} />;
+    wrap(panel(false));
+    expect(screen.getByLabelText("PRISM assistant").className).not.toContain("shadow-2xl");
+    cleanup();
+    wrap(panel(true));
+    expect(screen.getByLabelText("PRISM assistant").className).toContain("shadow-2xl");
+  });
+});
+
 describe("page context", () => {
   it("sends only the route's names", () => {
     expect(routeContext(parseRoute("#/objects/fin/settlement/runs"))).toEqual({ page: "object", domain: "fin", object: "settlement", tab: "runs" });

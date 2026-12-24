@@ -173,15 +173,18 @@ export function AssetLock({ domain, kind, name, onEditable }: {
       : v.published
         ? "Published, so it is read-only."
         : "You cannot change it.";
+  const askForChange = kind === "model" && !v.can_edit && !lock?.request;
+  const canHandOver = v.can_hand_over && others.length > 0;
+  const hasActions = v.can_correct || v.can_open || canHandOver || v.can_release; // an empty row leaves a gap (D199)
   return (
     <section aria-label="Asset lock" className="space-y-2">
       <Callout
         tone={v.can_edit ? "info" : "warn"}
         icon={v.can_edit ? <LockKeyholeOpen /> : <LockKeyhole />}
         title={title}
-        action={
+        action={(askForChange || lock?.request) && (
           <div className="flex flex-wrap gap-2">
-            {kind === "model" && !v.can_edit && !lock?.request && (
+            {askForChange && (
               <Button size="sm" variant="outline" asChild>
                 <a href={href.requests(domain, { model: name })} className="hover:no-underline">
                   Ask for a change
@@ -196,40 +199,42 @@ export function AssetLock({ domain, kind, name, onEditable }: {
               </Button>
             )}
           </div>
-        }
+        )}
       >
         {lock?.note && <div>Why: {lock.note}</div>}
         {!v.can_edit && v.why && <div>{v.why}</div>}
-        <div className="mt-2 flex flex-wrap items-center gap-2">
-          {v.can_correct && (
-            <PickAndSay
-              label="Correct it"
-              main
-              reasonLabel="What must be corrected?"
-              onSubmit={(_p, r) => run(() => locksApi.correct(domain, kind, name, r))}
-            />
-          )}
-          {v.can_open && (
-            <PickAndSay
-              label="Open for a change"
-              main={!v.can_correct}
-              people={v.builders}
-              self={v.open_self}
-              reasonLabel="Why must it change?"
-              onSubmit={(p, r, n) => run(() => locksApi.open(domain, kind, name, p, r, n))}
-            />
-          )}
-          {v.can_hand_over && others.length > 0 && (
-            <PickAndSay label="Hand over" people={others} onSubmit={(p) => run(() => locksApi.handOver(domain, kind, name, p))} />
-          )}
-          {v.can_release && (
-            <PickAndSay
-              label="Release the lock"
-              reasonLabel={v.can_edit ? undefined : "Why does the lock go? (kept on the history)"}
-              onSubmit={(_p, r) => run(() => locksApi.release(domain, kind, name, r))}
-            />
-          )}
-        </div>
+        {hasActions && (
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            {v.can_correct && (
+              <PickAndSay
+                label="Correct it"
+                main
+                reasonLabel="What must be corrected?"
+                onSubmit={(_p, r) => run(() => locksApi.correct(domain, kind, name, r))}
+              />
+            )}
+            {v.can_open && (
+              <PickAndSay
+                label="Open for a change"
+                main={!v.can_correct}
+                people={v.builders}
+                self={v.open_self}
+                reasonLabel="Why must it change?"
+                onSubmit={(p, r, n) => run(() => locksApi.open(domain, kind, name, p, r, n))}
+              />
+            )}
+            {canHandOver && (
+              <PickAndSay label="Hand over" people={others} onSubmit={(p) => run(() => locksApi.handOver(domain, kind, name, p))} />
+            )}
+            {v.can_release && (
+              <PickAndSay
+                label="Release the lock"
+                reasonLabel={v.can_edit ? undefined : "Why does the lock go? (kept on the history)"}
+                onSubmit={(_p, r) => run(() => locksApi.release(domain, kind, name, r))}
+              />
+            )}
+          </div>
+        )}
       </Callout>
       <ErrorState error={error} stripStatus />
       {v.history.length > 0 && (

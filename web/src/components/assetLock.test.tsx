@@ -74,6 +74,14 @@ describe("AssetLock", () => {
     expect(screen.getByRole("link", { name: "Ask for a change" }).getAttribute("href")).toContain("model=card_daily");
   });
 
+  it("leaves no empty row for buttons when there is nothing to press (D199)", async () => {
+    mock(BASE);
+    wrap("object");
+    await screen.findByText("Published, so it is read-only.");
+    const card = screen.getByRole("region", { name: "Asset lock" });
+    expect([...card.querySelectorAll("div")].filter((d) => !d.childNodes.length)).toEqual([]);
+  });
+
   it("a locked model names the owner and links the request", async () => {
     mock({
       ...BASE, why: "Data engineer is changing it in REQ-7 since 2026-12-20.",

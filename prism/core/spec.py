@@ -687,7 +687,16 @@ class DatalakeLayer(_Model):
     effective_date_format: str | None = Field(default=None, description="strptime format of the file name date (%Y%m%d)")
     change_list: bool = Field(default=False, description="Also keep a table that lists the keys and columns each load "
                                                          "changed (D187)")
+    table_format: Literal[2, 3] = Field(default=2, description="Iceberg format of the tables that a load merges into. A "
+                                                               "table never goes back from 3 to 2 (D198)")
     description: str | None = None
+
+    @model_validator(mode="after")
+    def _merged_only(self) -> "DatalakeLayer":
+        if self.table_format == 3 and self.history == "append":
+            raise ValueError("table format 3 helps only a table that a load merges into. This datalake table only gets new "
+                             "rows (history: append), so keep format 2")
+        return self
 
     @model_validator(mode="after")
     def _effective(self) -> "DatalakeLayer":

@@ -182,7 +182,7 @@ function WholeMap({ domain, map }: { domain: string; map: LineageOverview }) {
         </label>
       )}
       {tables.length ? (
-        <Card className="p-0"><LineageMap tables={tables} lines={map.links} hrefFor={(t, c) => href.lineage(domain, t, c)} /></Card>
+        <Card className="p-0" data-tour="lineage"><LineageMap tables={tables} lines={map.links} hrefFor={(t, c) => href.lineage(domain, t, c)} /></Card>
       ) : (
         <EmptyState title="No model reads a table yet" icon={<GitBranch />}>Build a model from your datalake tables, and the lines appear here.</EmptyState>
       )}

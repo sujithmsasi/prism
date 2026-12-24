@@ -29,7 +29,7 @@ from pydantic import ValidationError
 
 from prism.core import activity, asset_locks, catalog, lifecycle, local_overrides
 from prism.core.config import Settings
-from prism.core import change_list, changed_rows, grounding, model_steps, sql_reach, sql_view
+from prism.core import change_list, changed_rows, grounding, model_steps, sql_reach, sql_view, table_format
 from prism.core.ledger import Ledger
 from prism.core.model_spec import (
     FULL_EVERY,
@@ -451,6 +451,11 @@ def model_version_spec(settings: Settings, domain: str, model: str, version: int
     """The spec as it was published at this version, if PRISM kept it (D147)."""
     path = _paths(settings, domain, model)["specs"] / f"{int(version)}.yaml"
     return _read(path) if path.exists() else None
+
+
+def version_paths(settings: Settings, domain: str, model: str) -> list[Path]:
+    """The files of the versions that PRISM kept."""
+    return sorted(_paths(settings, domain, model)["specs"].glob("*.yaml"))
 
 
 def discard_draft(settings: Settings, domain: str, model: str) -> dict[str, Any] | None:
@@ -2209,6 +2214,8 @@ def _write_declared(engine, spec: ModelSpec, load: Any, output: pa.Table, starte
     `_write_in_spark` gives the same rows with a MERGE. When `rebuild` built only the touched rows, a missing key is
     removed only when it was touched (D192)."""
     now = _ms(started)
+    if load.table_format != table_format.DEFAULT and engine.name == "local_iceberg":
+        log(table_format.local_only(f"{spec.layer}.{spec.model}"))
     business = [c for c in output.schema.names]
     ts = pa.timestamp("us", tz="UTC")
     old = engine.load_arrow(spec.layer, spec.model)
@@ -2297,7 +2304,8 @@ def _write_in_spark(engine, spec: ModelSpec, load: Any, built: dict[str, Any], s
         try:
             counts, total = engine.write_model(spec.layer, spec.model, rows, spec.key, _ms(started),
                                                pattern=load.pattern, detect=load.change_detection == "record_hash",
-                                               delete_missing=load.delete_missing, rebuild=rebuild, ops=built["ops"])
+                                               delete_missing=load.delete_missing, rebuild=rebuild, ops=built["ops"],
+                                               wanted=load.table_format)
         except RowsDoNotFit as exc:
             raise ModelError(str(exc)) from exc
     return _written(spec, load, counts, total, rebuild, built["rows"])

@@ -126,6 +126,8 @@ def dump_object_spec(spec: ObjectSpec) -> str:
                             for c in table["columns"]]
     if not data.get("datalake", {}).get("change_list", True):  # off is not written, as before D187
         del data["datalake"]["change_list"]
+    if data.get("datalake", {}).get("table_format") == 2:  # the default, as before D198
+        del data["datalake"]["table_format"]
     for child in data.get("child_tables", []):
         child["key"] = _flow_list(child["key"])
     if "key" in data:

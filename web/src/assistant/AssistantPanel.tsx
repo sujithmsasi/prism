@@ -403,8 +403,8 @@ export function AssistantPanel({
       aria-label="PRISM assistant"
       aria-hidden={!open}
       className={cn(
-        "fixed inset-y-0 right-0 z-40 flex w-full flex-col border-l bg-background shadow-2xl transition-transform duration-200 sm:w-[420px]",
-        open ? "translate-x-0" : "pointer-events-none translate-x-full",
+        "fixed inset-y-0 right-0 z-40 flex w-full flex-col border-l bg-background transition-transform duration-200 sm:w-[420px]",
+        open ? "translate-x-0 shadow-2xl" : "pointer-events-none translate-x-full",
       )}
     >
       <header className="flex h-14 shrink-0 items-center gap-2.5 border-b px-3.5">

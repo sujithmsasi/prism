@@ -21,6 +21,7 @@ server the next day's rows. It writes only synthetic data, and only to the schem
 from __future__ import annotations
 
 import argparse
+import itertools
 import random
 import sqlite3
 import sys
@@ -259,13 +260,17 @@ def apply_changes(out_dir: str | Path = DEFAULT_DIR, seed: int | None = None,
                     where = " AND ".join(f"{k} = ?" for k in key)
                     conn.execute(f'UPDATE "{schema}"."{table}" SET {", ".join(sets)} WHERE {where}', (*params, *kv))
                 changed = set(keys)
+                taken = set(conn.execute(f'SELECT {", ".join(key)} FROM "{schema}"."{table}"'))  # with the row that goes
                 gone = conn.execute(f'SELECT {", ".join(key)} FROM "{schema}"."{table}" ORDER BY RANDOM() LIMIT 3'
                                     ).fetchall()
                 gone = [g for g in gone if g not in changed][:1]
                 where = " AND ".join(f"{k} = ?" for k in key)
                 for kv in gone:
                     conn.execute(f'DELETE FROM "{schema}"."{table}" WHERE {where}', kv)
-                new = [_row(table, key, cols, count + i, rng, now) for i in range(2)]
+                # Rows were removed before, so the number of rows can be the number of a row that is still there
+                free = (j for j in itertools.count(count)
+                        if tuple(map(_key_values(key, types, j).get, key)) not in taken)
+                new = [_row(table, key, cols, j, rng, now) for j in itertools.islice(free, 2)]
                 _insert(conn, schema, table, new)
                 summary[f"{schema}.{table}"] = {"updated": len(keys), "inserted": len(new), "deleted": len(gone)}
         conn.commit()

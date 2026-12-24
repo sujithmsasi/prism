@@ -274,6 +274,12 @@ export const buildAllRows = (spec: ModelSpec): ModelSpec => ({
   inputs: spec.inputs.map((i) => ({ ...i, touches: null, on_change: "build" })),
 });
 
+/** The model for a load that does not merge: neither only the changed rows nor table format 3 goes with it (D192, D198). */
+export const withoutMerge = (spec: ModelSpec): ModelSpec => {
+  const next = spec.load?.rebuild === "changed" ? buildAllRows(spec) : spec;
+  return next.load?.table_format === 3 ? { ...next, load: { ...next.load, table_format: 2 } } : next;
+};
+
 /** What a run does when this input changes. An empty text still counts as "touched": the person is writing it. */
 export const changeWhen = (i: ModelInput): ChangeWhen =>
   i.on_change === "ignore" ? "ignore" : i.touches != null ? "touched" : "all";
