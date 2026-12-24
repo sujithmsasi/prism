@@ -614,28 +614,23 @@ class LocalIcebergEngine(TableSchemas):
         return {r["key_hash"]: r[seq] for r in found}
 
     def _base_incoming(self, spec: ObjectSpec, rows: list[dict[str, Any]]) -> tuple[dict[str, dict[str, Any]], int]:
-        """The row of each key that base takes, and the rows already counted as skipped. For change files base follows
-        the datalake, which has this batch already (D205): the row that is current there, or the delete when the key
-        has no current version. A key with neither in this batch stays as it is."""
+        """The row of each key that base takes, and the rows already counted as skipped. For change files base is a copy
+        of the datalake, which has this batch already (D205): for each key of the batch, the row that is current there,
+        or a delete when there is none."""
         if spec.source.connector != "cdc":
             return self._incoming(spec, rows)
-        rh, op = self.settings.col("record_hash"), self.settings.col("op_type")
+        op = self.settings.col("op_type")
         changes = {k: [r for r in items if r.get(op) != OP_BEFORE_IMAGE]
                    for k, items in self._changes(spec, rows)[0].items()}
-        if spec.datalake.history == "append":  # it has no current version: the last change of the file counts
-            return {k: items[-1] for k, items in changes.items() if items}, 0
-        current: dict[str, Any] = {}
-        if changes:
-            found = self.table(spec, "datalake").scan(row_filter=And(In("key_hash", list(changes)), self._current_filter()),
-                                                      selected_fields=("key_hash", rh)).to_arrow()
-            current = dict(zip(found["key_hash"].to_pylist(), found[rh].to_pylist()))
-
-        def follows(k: str, r: dict[str, Any]) -> bool:
-            gone = r.get(op) == OP_DELETE
-            return not gone and r[rh] == current[k] if k in current else gone
-
-        taken = {k: [r for r in items if follows(k, r)] for k, items in changes.items()}
-        return {k: items[-1] for k, items in taken.items() if items}, 0
+        if spec.datalake.history == "append":  # it has no current row: the last change of the file counts
+            incoming = {k: items[-1] for k, items in changes.items() if items}
+        else:
+            touched = And(In("key_hash", list(changes)), self._current_filter())
+            found = self.table(spec, "datalake").scan(row_filter=touched).to_arrow().to_pylist() if changes else []
+            incoming = {k: {"key_hash": k, op: OP_DELETE} for k in changes} | {r["key_hash"]: r for r in found}
+        if spec.base.history == "scd2":  # closing a deleted key is not built: it stays as it is
+            incoming = {k: r for k, r in incoming.items() if r.get(op) != OP_DELETE}
+        return incoming, 0
 
     @staticmethod
     def _superseded(spec: ObjectSpec, rows: list[dict[str, Any]], accounted: int) -> int:

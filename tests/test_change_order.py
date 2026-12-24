@@ -159,9 +159,9 @@ class Loads:
         assert got.status == ("failed" if base_fails else "succeeded"), got.message
 
     def rows(self, spec, layer):
-        """The current rows, without the columns that only one of the two tables has."""
-        own = {"created_ts", "updated_ts", "record_effective_date", "record_expiration_date", "latest_row_indicator", "load_date"}
-        return {r["payment_id"]: {k: v for k, v in r.items() if k not in own} for r in self.engine.read_table(spec, layer)
+        """The current rows: the columns of the spec, and the load they came from."""
+        names = [*(c.name for c in spec.columns if not c.staging_only), "batch_id", "source_file", "record_hash"]
+        return {r["payment_id"]: {n: r[n] for n in names} for r in self.engine.read_table(spec, layer)
                 if r.get("latest_row_indicator", "Y") == "Y"}
 
     def same(self, spec=None):
@@ -231,4 +231,4 @@ def test_a_base_with_history_keeps_a_deleted_key_and_no_older_values(loads):
         loads.load(f, spec)
     lake, base = loads.rows(spec, "datalake"), loads.rows(spec, "base")
     assert {k: r["transit_status"] for k, r in base.items()} == {1: "settled", 2: "initiated", 3: "in_transit"}
-    assert base[2]["op_type"] == "I" and {k: base[k] for k in lake} == lake
+    assert base[2]["header__change_oper"] == "I" and {k: base[k] for k in lake} == lake

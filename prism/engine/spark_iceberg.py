@@ -1330,27 +1330,29 @@ class SparkIcebergEngine(TableSchemas):
                 .groupBy("key_hash").agg(last.getField("seq").alias("_last_seq")))
 
     def _base_incoming(self, spec: ObjectSpec, batch):
-        """The row of each key that base takes, and the rows already counted as skipped. For change files base follows
-        the datalake, which has this batch already (D205): the row that is current there, or the delete when the key
-        has no current version. A key with neither in this batch stays as it is. The result is cached, so that the
-        counts and the MERGE read the datalake once."""
+        """The row of each key that base takes, and the rows already counted as skipped. For change files base is a copy
+        of the datalake, which has this batch already (D205): for each key of the batch, the row that is current there,
+        or a delete when there is none. The result is cached, so that the counts and the MERGE read the datalake once."""
         from pyspark.sql import Window
         from pyspark.sql import functions as F
 
         if spec.source.connector != "cdc":
             return self._incoming(spec, batch)
-        rh, op = self.settings.col("record_hash"), F.coalesce(F.col(self.settings.col("op_type")), F.lit(""))
-        src = batch.where(op != OP_BEFORE_IMAGE)
-        if spec.datalake.history == "scd2":  # an append table has no current version: the last change of the file counts
-            current = (self.spark.table(self.ident(spec, "datalake")).where(self._is_current_col())
-                       .select("key_hash", F.col(rh).alias("_cur_hash"), F.lit(True).alias("_has_cur"))
-                       .join(batch.select("key_hash").distinct(), "key_hash", "left_semi"))
-            same = (op != OP_DELETE) & (F.col(rh) == F.col("_cur_hash"))
-            src = (src.join(current, "key_hash", "left").where(F.when(F.col("_has_cur"), same).otherwise(op == OP_DELETE))
-                   .drop("_cur_hash", "_has_cur"))
-        last = Window.partitionBy("key_hash").orderBy(F.col(spec.source.sequence_column).desc_nulls_first(),
-                                                      F.col(ROW_NUMBER).desc())
-        return src.withColumn("_rn", F.row_number().over(last)).where(F.col("_rn") == 1).drop("_rn").cache(), 0
+        op = self.settings.col("op_type")
+        if spec.datalake.history == "append":  # it has no current row: the last change of the file counts
+            last = Window.partitionBy("key_hash").orderBy(F.col(spec.source.sequence_column).desc_nulls_first(),
+                                                          F.col(ROW_NUMBER).desc())
+            rows = (batch.where(F.coalesce(F.col(op), F.lit("")) != OP_BEFORE_IMAGE)
+                    .withColumn("_rn", F.row_number().over(last)).where(F.col("_rn") == 1).drop("_rn"))
+        else:
+            keys = batch.select("key_hash").distinct()
+            current = (self.spark.table(self.table(spec, "datalake")).where(self._is_current_col())
+                       .join(keys, "key_hash", "left_semi").withColumn("_has_cur", F.lit(True)))
+            rows = keys.join(current, "key_hash", "left").withColumn(
+                op, F.when(F.col("_has_cur"), F.col(op)).otherwise(OP_DELETE)).drop("_has_cur")
+        if spec.base.history == "scd2":  # closing a deleted key is not built: it stays as it is
+            rows = rows.where(F.coalesce(F.col(op), F.lit("")) != OP_DELETE)
+        return rows.cache(), 0
 
     def _incoming(self, spec: ObjectSpec, src):
         """The last row per key of a file or an extract, and the rows skipped as exact repeats of a key in the batch."""

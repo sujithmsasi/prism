@@ -1464,8 +1464,8 @@ Revisit if: the rows under a failed rule need the same (only the columns the rul
 
 ## D205. A change file from before a delete does not bring the key back
 - A deleted key has no current version, so an older insert or update looked like a new key. Now the sequence of the last delete loaded is used, as the sequence of the current version is (D61): a change at or below it is skipped. Both engines do this.
-- The 1:1 base table (SCD1) follows the datalake, which is loaded first. It takes the row that the datalake made current, or the delete when the key has no current version there. So it does not compare sequences a second time, and an older file loaded again no longer puts old values back in base.
-- With `history: append` the datalake has no current version, so base takes the last change of each file, as before. A base with `history: scd2` still does not close a deleted key.
+- For change files the 1:1 base table is a copy of the current rows of the datalake, which is loaded first. For each key in the file, base gets the row that is current there, or loses the key when there is none. It does not look at the file's own values, sequences or hashes. So an older file puts no old values back, and a file that failed at base is complete after it is loaded again, also with another layout.
+- With `history: append` the datalake has no current row, so base takes the last change of each file, as before. A base with `history: scd2` keeps a deleted key as it was: closing it is not built.
 - In one file, a row with no sequence comes after the rows that have one, on both engines.
 - A key that is made again after its delete has a higher sequence, so it loads as before.
 - Rows with no sequence (an AWS DMS full load) still load like a file, as before (D98).
