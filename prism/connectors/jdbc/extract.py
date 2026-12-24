@@ -105,7 +105,7 @@ def numbers_sql(quote: Callable[[str], str], table: str, totals: dict[str, int],
     """One row for each value of `by` (or one row): the value, the row count and the total of each column, still without
     the GROUP BY. `totals` gives the decimals of each column: every value is made such a decimal before it is added,
     because floating point columns add up to 250.0000003 and whole numbers can overflow. Each column has a name, because
-    a runtime reads the result by name (D209)."""
+    a runtime reads the result by name (D210)."""
     values = [(quote(by) if by else "NULL", "group_value"), ("COUNT(*)", "row_count"),
               *((f"SUM(CAST({quote(c)} AS DECIMAL(38, {scale})))", f"total_{n}") for n, (c, scale) in enumerate(totals.items(), 1))]
     return f"SELECT {', '.join(f'{value} AS {quote(name)}' for value, name in values)} FROM {table}"

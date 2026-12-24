@@ -1718,7 +1718,7 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
 
     @app.post("/api/domains/{domain}/models/day-check-lines")
     def model_day_check_lines(domain: str, req: ModelBody) -> dict[str, Any]:
-        """The lines PRISM proposes for the end of day check of this model (D208). Saves nothing."""
+        """The lines PRISM proposes for the end of day check of this model (D209). Saves nothing."""
         return model_call(day_check_models.propose, settings, {**req.spec, "domain": domain})
 
     @app.post("/api/domains/{domain}/models/{model}/check-changed")

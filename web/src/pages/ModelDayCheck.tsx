@@ -1,4 +1,4 @@
-// What the end of day check compares for a model (D208). Core proposes the lines from the model's SQL, and says which
+// What the end of day check compares for a model (D209). Core proposes the lines from the model's SQL, and says which
 // values in it the data does not have; this form shows them, and keeps the lines that the person accepts.
 import { useMutation } from "@tanstack/react-query";
 import { AlertTriangle, Check, Pencil, Plus, Wand2, X } from "lucide-react";

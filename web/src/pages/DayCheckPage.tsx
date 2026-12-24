@@ -1,4 +1,4 @@
-// End of day check (D204, D208): for each table, its numbers and the numbers of what it is made from, and whether they agree.
+// End of day check (D204, D209): for each table, its numbers and the numbers of what it is made from, and whether they agree.
 // Core compares and keeps the results; this page runs the check, filters and shows them.
 import { Fragment, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";

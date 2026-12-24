@@ -1,4 +1,4 @@
-"""The end of day check in the job configs (D209): what LUMEN needs to check a table in AWS, as SQL for both sides.
+"""The end of day check in the job configs (D210): what LUMEN needs to check a table in AWS, as SQL for both sides.
 
 PRISM writes the SQL, and LUMEN runs it after the last load of the day. The SQL reads views with fixed names, which LUMEN
 makes: `table_rows` is the table that is checked, `landed_rows` the rows of the landed files, and an input of a model has

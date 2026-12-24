@@ -1,4 +1,4 @@
-"""The end of day check of base, master and mart tables (D208): the numbers of a model's table against its inputs.
+"""The end of day check of base, master and mart tables (D209): the numbers of a model's table against its inputs.
 
 A model names lines under `day_check`. Each line has two pieces of SQL that must give the same number: one over an input,
 as the model reads it, and one over the model's own table. PRISM proposes the lines from the SQL of the model, and a
@@ -97,7 +97,7 @@ def _now(settings: Settings, spec: ModelSpec, engine: str | None) -> _Now:
 
 def _as_built(settings: Settings, spec: ModelSpec, run: dict[str, Any]) -> ModelSpec:
     """The model that the run built: the saved one, or the published one when a draft was changed after the run. A run from
-    before D208 does not say what it built."""
+    before D209 does not say what it built."""
     if run.get("built_from") in (None, changed_rows.model_print(spec)):
         return spec
     try:

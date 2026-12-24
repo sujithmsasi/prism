@@ -108,7 +108,7 @@ RESULT: PASS (3 not observed)
 
 A first run, on b3b0fc5, ended with RESULT: FAIL: 2 failed in `tests/test_sqlglot_pin.py`, 2678 passed. Commit 7a3dbe7
 corrected the SQL of `merchant_activity`. The two saved copies of that SQL in `tests/golden/sqlglot/` were still old. They
-were made again in 4635546: only `'R'` to `'refund'`, the digest and four text positions changed. D208 explains it.
+were made again in 4635546: only `'R'` to `'refund'`, the digest and four text positions changed. D209 explains it.
 
 ## Acceptance lines, part 2
 The tests of `tests/test_day_check_models.py` and `tests/test_day_check.py` ran by name, with Spark: 146 passed, none
@@ -237,7 +237,7 @@ kept outside the repo.
 - **The page.** End of day check says "Tables in AWS are not checked here."
 
 ## Mistake found, and corrected in e6fed23: a run group with the setting could not be published
-D209 says that publish does not wait for a LUMEN release. For a run group, it does.
+D210 says that publish does not wait for a LUMEN release. For a run group, it does.
 - To see it: set `day_check` on `onetimetransaction` and publish it. Make a run group with it as a member, and publish the
   group. Then open **Publish to domain repo**. The LUMEN release is older than 0.12.0.
 - Seen: the note has the title "This cannot be published", and **Open pull request** is off. Core refuses the pull request too.

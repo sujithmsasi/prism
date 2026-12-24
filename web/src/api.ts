@@ -342,7 +342,7 @@ export interface DayCheckLine {
   target: string;
   difference: string;
   word: DayWord;
-  // Of a model only (D208): the input that is compared, and the SQL of both sides
+  // Of a model only (D209): the input that is compared, and the SQL of both sides
   input?: string;
   source_sql?: string;
   target_sql?: string;
@@ -1623,7 +1623,7 @@ export interface OutputColumn {
   description?: string | null;
 }
 
-/** Two numbers of a model that must be the same at the end of the day (D208). */
+/** Two numbers of a model that must be the same at the end of the day (D209). */
 export interface CheckLine {
   name: string;
   input: string; // alias

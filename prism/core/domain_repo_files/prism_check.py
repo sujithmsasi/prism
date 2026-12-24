@@ -343,7 +343,7 @@ def check_compiled(ev: Evidence, subject: dict, job: dict) -> None:
 
 
 def check_day_check(ev: Evidence, subject: dict, job: dict) -> None:
-    """The SQL of the end of day check (D209) matches its digest. Most job configs have none, and get no line."""
+    """The SQL of the end of day check (D210) matches its digest. Most job configs have none, and get no line."""
     blocks = [b for b in [job.get("day_check"), *((m or {}).get("day_check") for m in job.get("members") or [])] if b]
     if not blocks:
         return

@@ -1,4 +1,4 @@
-"""The end of day check in the job configs (D209): the SQL that LUMEN runs in AWS for both sides of each number."""
+"""The end of day check in the job configs (D210): the SQL that LUMEN runs in AWS for both sides of each number."""
 
 from __future__ import annotations
 

@@ -234,7 +234,7 @@ def _own(spec: ModelSpec) -> dict[str, Any]:
 
 def model_print(spec: ModelSpec) -> str:
     """Of what decides the rows in the model alone. A run keeps it, so that the end of day check knows a table that another
-    version of the model built (D208)."""
+    version of the model built (D209)."""
     def rows_only(part: Any) -> Any:  # a description, or which input starts a run, decides no rows
         if isinstance(part, dict):
             return {k: rows_only(v) for k, v in part.items() if k not in ("description", "on_change")}

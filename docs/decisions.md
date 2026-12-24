@@ -1505,7 +1505,7 @@ Why: open points from an older build kept "Mark build ready" off, even when the 
 Extends: D168 (the review of the changed lines), D172 (what the page says while it works), D197 (the earlier copy).
 Revisit if: people often undo a point that PRISM closed, or one earlier copy is not enough.
 
-## D208. The end of day check covers models: a person names the numbers, and PRISM proposes them
+## D209. The end of day check covers models: a person names the numbers, and PRISM proposes them
 - A model spec has `day_check: {lines: [...]}`. One line has SQL over one input and SQL over the model's own table, and both must give the same number. `input_where`, `by` and `tolerance` are optional. Nothing is written in the YAML when it is not set, so older specs and digests stay the same.
 - PRISM proposes the lines from the lineage (D193), where each traced column can now also give its whole formula over the input columns. It proposes a row count when the key of the model is the key of an input, and a total for each amount that is a plain SUM over one input. What gets no line is named, with the reason.
 - The proposal never copies the logic without a look. Each text value in the formula is searched in the data. One that is not there is named, with the values that are. When exactly one value can be meant, the line gets that one, and the page says so.
@@ -1521,7 +1521,7 @@ Why: every rule on a model looks at one row of its result, so a wrong value in t
 Extends: D204 (the check), D193 (lineage), D154 (sensitive values).
 Revisit if: people accept proposed lines without reading them, or a line needs two inputs.
 
-## D209. The end of day check goes to AWS as SQL in the job config, and LUMEN runs it
+## D210. The end of day check goes to AWS as SQL in the job config, and LUMEN runs it
 - The job config of an object, a run group member or a model with `day_check` has a block of the same name, contract `prism-day-check-job/v1`. It has the SQL for both sides, which rows are compared, and its own digest. Without the setting nothing is written, so other job configs stay the same.
 - PRISM writes the SQL with the same rules as its own check. A sensitive total, or a line that PRISM would not compare, is left out of the block, and `notes` says why. A mistake in a line never stops a publish.
 - The block uses the published inputs of a model, so a draft of an input does not change it.
@@ -1530,7 +1530,7 @@ Revisit if: people accept proposed lines without reading them, or a line needs t
 - Publish shows a note with the LUMEN release that can run the check: 0.12.0, a proposal. A release file that names `day_check:1` wins (D186), and `runtime.day_check_since` wins over both. Publish does not wait, because the loads are right without the check.
 - Pull request check `day_check_sql` (PRISM-CHECK-01) fails when a block was changed by hand.
 Why: LUMEN has no DuckDB and no copy of PRISM's rules. With the SQL ready, both check the same numbers.
-Extends: D155 (compiled SQL with a digest), D204, D208.
+Extends: D155 (compiled SQL with a digest), D204, D209.
 Revisit if: LUMEN has to give the word Source moved, or needs one job for all tables of a domain, or a check of tables without the setting.
 
 ## Open
