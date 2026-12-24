@@ -5,16 +5,34 @@
 - Where: Linux, Python 3.13, Node v22. Local engine only in this walk
 - Recorded by: verifier agent, 2026-12-24
 
-A17 passed in the browser. A16 is a test, and its result comes from the full check. The walk also found faults. See "Faults" below.
+A17 passed in the browser. A16 is a test, and it passed in the full check. The walk also found faults. See "Faults" below.
 
 Status per line: PASS (seen, with evidence), FAIL (seen failing, with evidence) or NOT OBSERVED (not run, with
 the reason). A line nobody saw run is NOT OBSERVED, never PASS.
 
 ## make verify
-The verifier did not run it. The main session runs it.
+The verifier did not run it. The main session ran it on ed14749, with Spark. The commit after it, 1fa9dde, has seven small
+corrections from this walk. On 1fa9dde these tests ran again, and all passed: 113 tests of the fill on the local engine, 17 on Spark,
+439 tests of the modules that use the changed run log, and all 612 web tests.
 
 ```
->>> TO FILL IN: the block from "PRISM verify summary" to "RESULT:" <<<
+PRISM verify summary: commit ed14749, Linux 6.18.44-fc-v5705, Python 3.13.18, Node v22.24.0
+========================================================================
+PASS          python tests                        3322 passed, 15 skipped, 9 warning [1812s]
+NOT OBSERVED  skipped python tests                15 skipped: 6 x could not import 'anthropic'; 5 x cfn-lint is not installed; 3 x could not import 'boto3'; 1 x could not import 'grpc'
+PASS          AI evals (stand-in AI)              14 golden cases, score 1.00 [4s]
+PASS          web dependencies (missing: npm ci)   [4s]
+PASS          web build (type check + bundle)      [21s]
+PASS          web tests                           612 passed [39s]
+PASS          line endings
+NOT OBSERVED  scrub: secrets                      gitleaks is not installed: https://github.com/gitleaks/gitleaks
+NOT OBSERVED  scrub: personal patterns            no .scrub-patterns file (or only blank lines): add your personal details, one per line
+PASS          scrub: home-folder paths
+PASS          scrub: files that must not travel
+PASS          scrub: notebooks with outputs
+PASS          scrub: licence and copyright
+------------------------------------------------------------------------
+RESULT: PASS (3 not observed)
 ```
 
 ## Acceptance lines
@@ -23,7 +41,7 @@ The browser was Chromium, signed in as the engineer. The screenshots are not in 
 
 | # | Local engine | Spark | Evidence |
 |---|---|---|---|
-| A16 | NOT OBSERVED in this walk | NOT OBSERVED in this walk | Test `test_the_same_versions_as_a_run_on_each_day` (40 cases) and `test_the_same_versions_on_spark` in `tests/test_fill_history.py`: see the full check |
+| A16 | PASS | PASS | Test `test_the_same_versions_as_a_run_on_each_day` (40 cases) and `test_the_same_versions_on_spark` in `tests/test_fill_history.py`: passed in the full check and again on 1fa9dde |
 | A17 | PASS | not asked | Seen in the browser. See A17 below |
 
 **The data**
