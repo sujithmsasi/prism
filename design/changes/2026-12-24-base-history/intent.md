@@ -44,7 +44,7 @@ date.
 - As an engineer, I can match customers from two source systems and give them one key.
 
 ## Open questions
-- OQ0 May a base table keep history? -> settled 2026-12-24: yes, a choice for each base table, and it is off at first
+- OQ0 May a base table keep history? -> settled 2026-12-24: yes. It is the standard for every new base table
 - OQ1 Which tables need history first, and does a report need it by day or by each change? -> data platform lead. Without an
   answer, by run
 - OQ2 Does the organisation have a standard for surrogate keys: a number or a text, and a column name? -> data

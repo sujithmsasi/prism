@@ -579,7 +579,7 @@ def test_a_request_asks_what_the_layer_allows():
         return next((q["options"] for q in request_agent._questions(found, [{"topic": "grain"}]) if q["topic"] == "history"), None)  # noqa: SLF001
 
     assert asked("mart") is None
-    assert asked("base") == ["Keep every old version", "Only the latest row, for transactional data"]
+    assert asked("base") == ["Keep every old version", "Only the latest row"]
     assert [o.split(":")[0] for o in asked("master")] == ["Gold master", "Transaction master", "Component master", "Component master"]
 
 
@@ -605,7 +605,7 @@ def test_a_new_base_table_keeps_history_as_standard(settings):
 
     for spec in (made(None), made("Keep every old version")):
         assert (spec.keeps_history, spec.load.pattern, spec.versions.not_for) == (True, "merge", ["etl_business_date"])
-    assert not made("Only the latest row, for transactional data").keeps_history
+    assert not made("Only the latest row").keeps_history
     assert not ModelSpec.model_validate({**draft, "domain": D}).keeps_history  # a table that is there already does not change
     assert model_history.answered(settings, D, {**draft, "layer": "mart"}, None) == {**draft, "layer": "mart"}
 

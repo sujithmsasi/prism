@@ -1615,7 +1615,7 @@ Revisit if: LUMEN gives the clock or the views other names, or can start a mart 
 
 ## D214. The type of a master decides about history, and old versions stay in the same table
 - A master has `master_type`: gold, transaction or component. A gold master never keeps old versions. A transaction master always does. A component master has a choice, which is off at first. A mart never keeps history.
-- **A new base table keeps history as standard.** A person can turn it off for transactional data, such as payments. This holds for the model designer, for a request and for the 1:1 base table of a new object. A base table that is there already keeps the setting it has, because the spec default stays `scd1`.
+- **A new base table keeps history as standard.** This also holds for transactional data, such as payments. A person can turn it off for one table. It is the same for the model designer, for a request and for the 1:1 base table of a new object. A base table that is there already keeps the setting it has, because the spec default stays `scd1`.
 - A master without a type works as before. History cannot be turned on before the type is chosen, and PRISM does not guess the type.
 - `history: scd2` keeps every version of a row in the same table, with the three history columns of D58. It needs `load.pattern: merge`.
 - **A plain read gives only the latest rows,** with the columns that the table had without history. So models, live marts, the end of day check, lineage and the query page give the same numbers as before. `read: history` gives every version.

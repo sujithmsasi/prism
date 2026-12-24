@@ -127,7 +127,7 @@ describe("what starts a version", () => {
     expect(now.versions).toBeNull();
     expect(await screen.findByRole("button", { name: "Leave it out" })).toBeTruthy();
     expect(now.versions).toBeNull();
-    fireEvent.click(keep()!); // transactional data
+    fireEvent.click(keep()!);
     expect(now).toMatchObject({ history: "scd1", versions: null });
   });
 

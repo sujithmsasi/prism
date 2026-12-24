@@ -12,7 +12,7 @@ A table can keep the old versions of a row. Then you can see how a row looked on
 | Gold master | never |
 | Transaction master | always |
 | Component master | you choose, off at first |
-| Base | on at first. Turn it off for transactional data, such as payments |
+| Base | on at first, also for transactional data. You can turn it off |
 | Mart | never |
 
 No table that you have today changes by itself. A master without a type keeps only the latest rows, as before.

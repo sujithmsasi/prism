@@ -368,15 +368,14 @@ NOT_IN_ORDER = ("The versions of a key would overlap, or a key would have two la
 
 # What a request says -------------------------------------------------------------------------------------------------
 
-# A new base table keeps history unless a person turns it off, as for transactional data. A table that is there already keeps
-# the setting it has.
+# A new base table keeps history unless a person turns it off. A table that is there already keeps the setting it has.
 STANDARD = {"base": "Keep every old version"}
 ONLY_LATEST = re.compile(r"\b(?:only|just) the (?:latest|newest|current)\b|\b(?:latest|newest|current) (?:row|version|value)s? only\b|"
                          r"\b(?:no|without) history\b", re.I)
 
 # The answers a person can pick on a request, by layer -> the type of a master, and whether history is kept.
 ANSWERS: dict[str, dict[str, tuple[str | None, bool]]] = {
-    "base": {"Keep every old version": (None, True), "Only the latest row, for transactional data": (None, False)},
+    "base": {"Keep every old version": (None, True), "Only the latest row": (None, False)},
     "master": {"Gold master: only the latest row": ("gold", False), "Transaction master: every old version": ("transaction", True),
                "Component master: only the latest row": ("component", False),
                "Component master: every old version": ("component", True)},

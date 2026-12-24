@@ -27,7 +27,7 @@ surrogate_key: payment_card_sk           # new
 | Gold master | never. PRISM refuses it | off, and the tick box is not shown |
 | Transaction master | yes, always | on |
 | Component master | a choice for each table | off |
-| Base | a choice for each table. The standard is yes, but not for transactional data | on |
+| Base | the standard, also for transactional data. A person can turn it off | on |
 | Mart | never | off |
 
 For a table with history, after each run PRISM compares the rows it built with the latest version of each key:
@@ -87,7 +87,7 @@ What this says:
 - **The type of a master.** The model designer asks for it: gold, transaction or component. PRISM does not guess it from the
   name. A master without a type works as today, and history cannot be turned on before the type is chosen.
 - **A new base table** starts with history, in the model designer, from a request and as the 1:1 base table of an object. A person
-  turns it off for transactional data. A base table that exists today keeps the setting it has.
+  can turn it off. A base table that exists today keeps the setting it has.
 - **Which models.** The table above, with `load.pattern: merge`. `append` and `full` are refused with the reason.
 - **A change of type.** A master that is marked as transaction gets history at that time, and its present rows are kept. A
   master that has old versions cannot become a gold master, because the versions would be lost.

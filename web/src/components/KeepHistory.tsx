@@ -73,7 +73,7 @@ export function KeepHistory({ domain, spec, setSpec, columns, isNew = false }: {
         </label>
         <p className="text-xs text-muted-foreground">
           {always ? "A transaction master always keeps history. " : ""}
-          {spec.layer === "base" ? "This is the standard for a base table. Turn it off for transactional data, such as payments. " : ""}
+          {spec.layer === "base" ? "This is the standard for a base table. " : ""}
           When a row changes, its old version stays in the table with its start and end time. Models that read this table still get only the latest rows.
         </p>
       </div>
