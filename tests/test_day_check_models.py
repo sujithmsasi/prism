@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 
 import pytest
@@ -15,7 +15,6 @@ from prism.api.app import create_app
 from prism.cli import main
 from prism.core import catalog, day_check, day_check_models, job_bundle, modelling, register
 from prism.core.model_spec import ModelSpec
-from prism.core.query import _Reader
 from prism.core.run_control import RunControl
 from tests.test_day_check import sample, sql  # noqa: F401 (sample is a fixture)
 from tests.test_spark_engine import spark_ok  # noqa: F401 (a fixture)
@@ -278,6 +277,141 @@ def test_a_sensitive_amount_is_not_shown(ready, monkeypatch):
     assert [ln["line"] for ln in result["lines"]] == ["rows"] and "sensitive" in result["reason"]
 
 
+# What an input is, and when a run can be compared ------------------------------------------------------------------------
+
+def label(monkeypatch, name, action):
+    from prism.core import sensitive_data
+
+    monkeypatch.setattr(sensitive_data.Scheme, "label_from_name", lambda self, n: "restricted" if n == name else None)
+    monkeypatch.setattr(sensitive_data.Scheme, "action", lambda self, label: action)
+
+
+def test_rows_with_a_blank_flag_are_read_as_a_run_reads_them(ready):
+    """A table that was SCD2 and is append-only now has rows with no flag. A run takes the latest row of each key."""
+    spec = catalog.load_object(ready, D, TXN)
+    own = {ready.scd2(n) for n in ("is_current", "effective_from", "effective_to")}
+    with catalog.engine_session(ready, "local") as engine:
+        rows = engine.load_arrow("datalake", spec.table_name).to_pylist()[:5]
+        again = [{**{k: v for k, v in r.items() if k not in own}, ready.col("load_timestamp"): datetime.now(timezone.utc)}
+                 for r in rows]
+        engine.append_datalake(spec.model_copy(update={"datalake": spec.datalake.model_copy(update={"history": "append"})}), again)
+    run(ready, small(day_check={"lines": [ROWS, AMOUNT]}))
+    result = checked(ready, "daily")
+    assert result["word"] == "same" and lines(result)["rows", None]["source"] == "40", result
+
+
+def by_kind(**over):
+    return small(inputs=[{"ref": TXN, "alias": "txn", "filter": "transaction_type = :kind"}],
+                 params=[{"name": "kind", "type": "string", "default": "sale"}], day_check={"lines": [ROWS, AMOUNT]}, **over)
+
+
+def test_a_merge_that_keeps_the_rows_of_earlier_runs_is_not_compared_with_one_run(ready):
+    modelling.save_model(ready, D, by_kind(load={"pattern": "merge"}))
+    for kind in ("sale", "refund"):
+        assert modelling.run_model(ready, D, "daily", params={"kind": kind})["status"] == "passed"
+    result = checked(ready, "daily")
+    assert result["word"] == "not_checked" and "earlier runs" in result["reason"], result
+    notes = [n for p in proposed(ready, by_kind(load={"pattern": "merge"}))[0].values() for n in p["notes"]]
+    assert notes and all("earlier runs" in n for n in notes)
+    run(ready, by_kind(load={"pattern": "merge", "delete_missing": True}))
+    assert checked(ready, "daily")["word"] == "same"
+
+
+def test_a_model_that_was_changed_after_its_run_is_not_different(ready):
+    run(ready, small(day_check={"lines": [ROWS]}))
+    changed = small(inputs=[{"ref": TXN, "alias": "txn", "filter": "transaction_type = 'sale'"}], day_check={"lines": [ROWS]})
+    modelling.save_model(ready, D, changed)
+    result = checked(ready, "daily")
+    assert result["word"] == "not_checked" and "changed after its last run" in result["reason"], result
+    modelling.save_model(ready, D, small(day_check={"lines": [ROWS, AMOUNT]}))  # only the lines changed
+    assert checked(ready, "daily")["word"] == "same"
+
+
+def test_a_draft_does_not_stop_the_check_of_the_published_model(ready):
+    run(ready, model(ready, "card_transaction"))
+    sent = model(ready, "card_transaction", {**ROWS, "input": "txn"})
+    modelling.save_model(ready, D, sent)
+    modelling.publish_model(ready, D, "card_transaction")
+    modelling.save_model(ready, D, {**sent, "build": {"mode": "sql", "sql": sent["build"]["sql"] + " WHERE txn.amount > 5"}})
+    assert checked(ready, "card_transaction")["word"] == "same"
+
+
+def test_a_run_that_wrote_nothing_is_not_the_last_run(ready, sample):  # noqa: F811
+    modelling.save_model(ready, D, by_kind(load={"pattern": "full"}))
+    assert modelling.run_model(ready, D, "daily")["status"] == "passed"
+    assert modelling.run_model(ready, D, "daily", params={"kind": "other"})["status"] == "skipped"
+    result = checked(ready, "daily")
+    assert result["word"] == "same" and "wrote nothing" in result["reason"], result
+    sql(sample, "UPDATE onetimetransaction SET amount = amount + 5 WHERE transaction_id = (SELECT MIN(transaction_id) FROM onetimetransaction)")
+    load_inputs(ready)
+    assert modelling.run_model(ready, D, "daily", params={"kind": "other"})["status"] == "skipped"
+    assert checked(ready, "daily")["word"] == "behind"
+
+
+def test_a_table_that_a_run_is_writing_waits(ready):
+    run(ready, small(day_check={"lines": [ROWS]}))
+    path = modelling._paths(ready, D, "daily")["runs"]
+    record = json.loads(path.read_text())
+    record["finished"] = record["started"]  # the table is then newer than the run that PRISM knows
+    path.write_text(json.dumps(record) + "\n")
+    result = checked(ready, "daily")
+    assert result["word"] == "not_checked" and "still writing" in result["reason"]
+
+
+def test_sample_rows_in_a_run_are_named(settings, sample):  # noqa: F811
+    catalog.run_object(settings, catalog.load_object(settings, D, TXN), business_date=DAY)
+    run(settings, model(settings, "card_transaction", ROWS))
+    result = checked(settings, "card_transaction")
+    assert result["word"] == "same" and CARD in result["reason"] and "sample rows" in result["reason"]
+
+
+def test_a_division_is_the_same_with_a_small_difference(ready):
+    data = small(sql_text="SELECT txn.transaction_id, txn.amount / 3 AS part FROM txn")
+    found = proposed(ready, data)[0]["part"]
+    assert found["line"]["tolerance"] == 0.01 and any("rounds" in n for n in found["notes"])
+    run(ready, {**data, "day_check": {"lines": [found["line"]]}})
+    assert checked(ready, "daily")["word"] == "same"
+    near = [(Decimal("17000000000.0026"), True), (Decimal("17000000000.0000"), False)]
+    assert day_check_models._same(*near, 0) and not day_check_models._same((near[0][0], False), near[1], 0)
+
+
+def test_numbers_that_are_written_differently_are_one_group(ready):
+    text = "SELECT txn.transaction_id, txn.amount, CAST(txn.transaction_id AS DECIMAL(20,2)) AS tid FROM txn"
+    line = {**AMOUNT, "by": {"input": "transaction_id", "table": "tid"}}
+    run(ready, small(sql_text=text, day_check={"lines": [line]}))
+    result = checked(ready, "daily")
+    assert result["word"] == "same" and len(result["lines"]) == 40 and "." not in result["lines"][0]["group"]
+
+
+def test_a_total_of_only_blank_values_is_said(ready):
+    text = "SELECT txn.transaction_id, CAST(NULL AS DECIMAL(18,2)) AS amount FROM txn"
+    run(ready, small(sql_text=text, day_check={"lines": [{**AMOUNT, "input_value": "SUM(amount * 0)"}]}))
+    assert "only blank values" in checked(ready, "daily")["reason"]
+
+
+@pytest.mark.parametrize("over", [{"input_value": "MAX(amount)", "table_value": "MAX(amount)"},
+                                  {"input_where": "transaction_id = 9000000001"}])
+def test_one_masked_value_is_never_shown(ready, monkeypatch, over):
+    label(monkeypatch, "amount", "mask")
+    run(ready, small(day_check={"lines": [ROWS, {**AMOUNT, **over}]}))
+    result = checked(ready, "daily")
+    assert [ln["line"] for ln in result["lines"]] == ["rows"] and "sensitive" in result["reason"]
+
+
+def test_a_label_reaches_a_model_over_a_model(ready, monkeypatch):
+    """The column has another name in the first model, so only the lineage knows where it comes from."""
+    label(monkeypatch, "currency_code", "hide")
+    run(ready, small("coins", "SELECT txn.transaction_id, txn.currency_code AS coin, txn.amount FROM txn"))
+    split = {**AMOUNT, "input": "c", "by": {"input": "coin", "table": "coin"}}
+    text = "SELECT c.transaction_id, c.coin, CASE WHEN c.coin = 'X' THEN 0 ELSE c.amount END AS amount FROM c"
+    top = small("tops", text, inputs=[{"ref": "coins", "alias": "c", "kind": "model"}], layer="master")
+    found = proposed(ready, top)[0]["amount"]
+    assert found["codes"] == [] and "EUR" not in json.dumps(found)
+    run(ready, {**top, "day_check": {"lines": [split]}})
+    result = checked(ready, "tops")
+    assert "EUR" not in json.dumps(result) and "sensitive" in result["reason"]
+
+
 # The page, the export and the register -------------------------------------------------------------------------------
 
 def test_models_come_after_objects_and_are_kept(ready):
@@ -315,14 +449,12 @@ def test_the_results_go_with_a_deleted_model(ready):
 def test_the_check_changes_no_table(ready):
     run(ready, model(ready, "merchant_activity", LINE))
 
-    def saves():
-        with _Reader(ready, "local") as reader:
-            return [len(reader.table(layer, name).snapshots()) for layer, name in
-                    (("datalake", catalog.load_object(ready, D, TXN).table_name), ("master", "merchant_activity"))]
+    def files():
+        return {str(p): p.stat().st_mtime_ns for p in ready.warehouse.rglob("*") if p.suffix in (".parquet", ".avro") or "metadata" in p.parts}
 
-    before = saves()
+    before = files()
     day_check.check(ready, D, DAY)
-    assert saves() == before
+    assert before and files() == before
 
 
 def test_export_and_cli(ready, monkeypatch, capsys):
@@ -371,6 +503,62 @@ def test_every_proposed_line_runs_and_is_the_same_on_the_seeded_models(ready, na
     run(ready, {**data, "day_check": {"lines": lines_}})
     result = checked(ready, data["model"])
     assert result["word"] == "same" and len(result["lines"]) == len(lines_), result
+
+
+FLAG = """WITH s AS (SELECT transaction_id, amount, currency_code AS c, transaction_type = 'refund' OR currency_code = 'EUR' AS flag
+          FROM txn) SELECT transaction_id, CASE WHEN {0} THEN amount ELSE 0 END AS part FROM s"""
+
+
+@pytest.mark.parametrize("text", [FLAG.format("flag AND c = 'USD'"), FLAG.format("NOT flag")])
+def test_a_condition_of_an_earlier_step_keeps_its_brackets(ready, text):
+    data = small(sql_text=text)
+    run(ready, {**data, "day_check": {"lines": [proposed(ready, data)[0]["part"]["line"]]}})
+    assert checked(ready, "daily")["word"] == "same"
+
+
+@pytest.mark.parametrize("value, proposes", [
+    ("SUM(DISTINCT txn.amount)", False), ("CAST(SUM(txn.amount) AS DECIMAL(18,0))", False),
+    ("CAST(SUM(txn.amount) AS DECIMAL(18,4))", True), ("SUM(txn.amount)", True), ("SUM(txn.amount) / 2", False),
+])
+def test_only_a_total_that_can_be_added_up_is_proposed(ready, value, proposes):
+    data = small(sql_text=f"SELECT txn.currency_code, {value} AS total FROM txn GROUP BY 1", key=["currency_code"])
+    found, whole = proposed(ready, data)
+    assert ("total" in found) == proposes and len(whole["left_out"]) == (not proposes)
+
+
+def test_one_input_read_twice_gives_no_formula(ready):
+    text = """WITH j AS (SELECT a.transaction_id, a.amount AS now, b.amount AS old FROM txn a LEFT JOIN txn b
+              ON b.transaction_id = a.transaction_id AND b.transaction_type = 'refund')
+              SELECT transaction_id, now - COALESCE(old, 0) AS delta, now FROM j"""
+    found, whole = proposed(ready, small(sql_text=text))
+    assert "delta" not in found and "now" in found and [x["column"] for x in whole["left_out"]] == ["delta"]
+
+
+def test_every_condition_is_named_and_none_is_given_to_one_amount(ready):
+    text = """WITH r AS (SELECT currency_code, SUM(amount) t FROM txn WHERE transaction_type = 'refund' GROUP BY 1),
+              s AS (SELECT currency_code, SUM(amount) t FROM txn WHERE transaction_type = 'sale' GROUP BY 1)
+              SELECT s.currency_code, s.t AS sales, r.t AS refunds FROM s LEFT JOIN r ON r.currency_code = s.currency_code"""
+    found, _ = proposed(ready, small(sql_text=text, key=["currency_code"]))
+    for name in ("sales", "refunds"):
+        note = " ".join(found[name]["notes"])
+        assert "'refund'" in note and "'sale'" in note and "Check which" in note
+    assert any("more than once" in n for n in found["refunds"]["notes"])
+    assert not any("more than once" in n for n in found["sales"]["notes"])
+
+
+@pytest.mark.parametrize("text, said", [
+    ("SELECT DISTINCT txn.transaction_id, txn.amount FROM txn", "DISTINCT"),
+    ("SELECT txn.transaction_id, txn.amount FROM txn LIMIT 5", "LIMIT 5"),
+    ("SELECT txn.transaction_id, SUM(txn.amount) AS amount FROM txn GROUP BY ROLLUP (1)", "ROLLUP"),
+])
+def test_other_ways_to_change_the_rows_are_named(ready, text, said):
+    assert any(said in n for n in proposed(ready, small(sql_text=text))[0]["amount"]["notes"])
+
+
+def test_a_longer_value_in_the_sql_is_not_a_mistake_for_a_shorter_one(ready):
+    text = "SELECT txn.transaction_id, CASE WHEN txn.transaction_type = 'refund_reversal' THEN 0 ELSE txn.amount END AS amount FROM txn"
+    code = proposed(ready, small(sql_text=text))[0]["amount"]["codes"][0]
+    assert code["value"] == "refund_reversal" and code["used"] is None
 
 
 def test_no_guess_when_two_values_can_be_meant(ready):
