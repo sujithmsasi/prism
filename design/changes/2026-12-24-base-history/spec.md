@@ -1,4 +1,4 @@
-# Spec: a base or master table can show how a row looked on any past day, and other tables can point to it with one key
+# Spec: a table that needs history can show how a row looked on any past day, and other tables can point to it with one key
 
 - Intent: `./intent.md`
 - Status: draft
@@ -9,9 +9,10 @@
 
 ```yaml
 model: payment_card
-layer: base
+layer: master
+master_type: component                   # new: gold | transaction | component, only for a master
 key: [pan_id]
-history: scd2                            # today only scd1 is allowed
+history: scd2                            # scd1: only the latest row. Today only scd1 is allowed
 versions:                                # new, only with scd2, and left out when nothing is changed
   starts: run                            # run | <a date or time column of the model>
   not_for: [etl_business_date]           # a change in only these columns starts no new version
@@ -19,7 +20,17 @@ versions:                                # new, only with scd2, and left out whe
 surrogate_key: payment_card_sk           # new
 ```
 
-After each run PRISM compares the rows it built with the latest version of each key:
+**Which tables keep history.** Each table has its own setting. No table that exists today changes by itself.
+
+| Table | History | When the table is new |
+|---|---|---|
+| Gold master | never. PRISM refuses it | off, and the tick box is not shown |
+| Transaction master | yes, always | on |
+| Component master | a choice for each table | off |
+| Base | a choice for each table (OQ0, not confirmed) | off |
+| Mart | never | off |
+
+For a table with history, after each run PRISM compares the rows it built with the latest version of each key:
 
 | The key | What is written |
 |---|---|
@@ -63,7 +74,8 @@ machine with 4 cores and a local disk. Read small differences in time as equal.
 | 300 codes over 1 crore rows in Spark, as a `CASE` or as a join | `CASE` 73 to 80 s, join 2.0 to 2.3 s |
 
 What this says:
-- **Split a table with history into latest and old rows.** PRISM does this itself. The cost of a run then stays close to today's.
+- **Split a table with history into latest and old rows.** PRISM does this itself. The cost of a run then stays close to
+  today's.
 - **Use a number as the surrogate key,** and make it from the hash. Then no table of numbers is needed, two jobs cannot give
   one key two numbers, and a full build gives the same numbers again.
 - **PRISM must propose the columns that start no version.** Otherwise a table grows by all its rows each day.
@@ -71,17 +83,21 @@ What this says:
 
 ## Design
 
-### Part 1: history in base and master models
-- **Which models.** Base and master with `load.pattern: merge`. A mart, `append` and `full` are refused with the reason.
-- **Columns.** The three history columns of D58, with their names from config, after `updated_ts`. `created_ts` stays the time
-  at which the key was first written.
-- **When a version starts.** At the time of the run, or at a date or time column of the model. When that date is not after the
-  start of the present version, the time of the run is used, so versions never overlap and no value is lost.
+### Part 1: history for the tables that need it
+- **The type of a master.** The model designer asks for it: gold, transaction or component. PRISM does not guess it from the
+  name. A master without a type works as today, and history cannot be turned on before the type is chosen.
+- **Which models.** The table above, with `load.pattern: merge`. `append` and `full` are refused with the reason.
+- **A change of type.** A master that is marked as transaction gets history at that time, and its present rows are kept. A
+  master that has old versions cannot become a gold master, because the versions would be lost.
+- **Columns.** The three history columns of D58, with their names from config, after `updated_ts`. `created_ts` stays the
+  time at which the key was first written.
+- **When a version starts.** At the time of the run, or at a date or time column of the model. When that date is not after
+  the start of the present version, the time of the run is used, so versions never overlap and no value is lost.
 - **Columns that start no version.** `not_for` takes the new values into the latest version. PRISM proposes the
   business date and each column that uses a run parameter.
-- **When the logic of the model changes,** all rows can differ without a change in the source. `correct` (the standard) writes the
-  new values into the latest versions and leaves the old ones as they are. `new_version` starts a version for each row that
-  differs. In a run with `correct`, a real change of that same run also gets no version. The run log says so.
+- **When the logic of the model changes,** all rows can differ without a change in the source. `correct` (the standard)
+  writes the new values into the latest versions and leaves the old ones as they are. `new_version` starts a version for
+  each row that differs. In a run with `correct`, a real change of that same run also gets no version. The run log says so.
 - **Who reads it.** `read: current` gives the latest rows and `read: history` gives all versions, as for the datalake. The
   live mart, the end of day check, "only the changed rows" and the change list use the latest rows. The model page
   shows the number of latest rows and of old versions, and **Show all versions** for one key.
@@ -89,12 +105,12 @@ What this says:
   `updated_ts`. PRISM first shows who reads the table. Readers outside PRISM will also see old versions, so
   the person has to confirm this. Turning history off again would drop versions, so it is refused.
 - **A check after each run:** one latest version for each key, and no overlap. A failed check stops the publish.
-- **The 1:1 base table of an object** with `history: scd2` does not close a deleted key today. This is corrected, with a failing
-  test first.
+- **The 1:1 base table of an object** with `history: scd2` does not close a deleted key today. This is corrected, with a
+  failing test first.
 
 ### Part 2: surrogate keys and links
-- **`surrogate_key`** adds one number column, made from the key columns. It is the same for all versions of a row. A table with
-  history also gets `<name>_version`, one number for each version.
+- **`surrogate_key`** adds one number column, made from the key columns. It is the same for all versions of a row. A table
+  with history also gets `<name>_version`, one number for each version.
 - **A clash is found, not hidden.** The number has 63 bits. The chance that any two keys get the same number is about
   1 in 1,800 for 10 crore keys, and 1 in 20 for 100 crore. Each run checks this, and does not publish a table with a clash. A
   very large table can use the 64-character text instead (`surrogate_key_type: text`).
@@ -109,39 +125,42 @@ links:
 ```
 
 - **Without `as_of`** PRISM works out the number from the columns of this model. It does not read the other table, so it does
-  not matter which of the two runs first. PRISM changes the column to the type of the key first, so `1001.00` finds `1001`, and
-  `1001.50` finds nothing.
-- **With `as_of`** the column `payment_card_sk_version` names the version of that time. A date before the first version gets the
-  first version, and the run says how many rows did.
+  not matter which of the two runs first. PRISM changes the column to the type of the key first, so `1001.00` finds `1001`,
+  and `1001.50` finds nothing.
+- **With `as_of`** the other table must keep history, so a link to a gold master has no `as_of`. The column
+  `payment_card_sk_version` names the version of that time. A date before the first version gets the first version, and the
+  run says how many rows did.
 - **A check on each link** counts the rows without a match. It warns, or fails when the person chooses so.
 - **With "only the changed rows"** a new version there does not build old rows here again. The next full build does.
 - **UI.** The model designer gets **Add a link**: choose the model, and PRISM proposes the columns.
 
 ### Part 3: fill the past from the datalake
-- **Fill history** on the model page: a first day, and each day or each month. PRISM builds the model once for each step, with
-  the inputs as they were at the end of that day, and writes the versions. The page shows the number of builds and a
-  time estimate from the last run before it starts. At 60 seconds a build, one year is
-  about 6 hours by day and 12 minutes by month.
+- **Fill history** on the model page: a first day, and each day or each month. PRISM builds the model once for each step,
+  with the inputs as they were at the end of that day, and writes the versions. The page shows the number of builds and a
+  time estimate from the last run before it starts. At 60 seconds a build, one year is about 6 hours by day and 12 minutes
+  by month.
 - **Only for a table with no old versions yet,** so that nothing is written twice. A day without a change is left out.
 - **What it needs:** each object behind the model keeps history in the datalake. A model as input is worked out from its own
   inputs, as in D211, with the same reasons to refuse.
 
 ### Part 4: code lists
-- **A list of codes** for a domain, for example `transaction_type`: the standard value, its meaning, and the source codes for each
-  source system. It is a file in `specs/<domain>/codes/`, made on a page or read from an Excel file, and approved as a spec.
+- **A list of codes** for a domain, for example `transaction_type`: the standard value, its meaning, and the source codes
+  for each source system. It is a file in `specs/<domain>/codes/`, made on a page or read from an Excel file, and approved
+  as a spec.
 - **In a model** a column uses the list: `code: {list: transaction_type, system: aps, from: txn.type}`. PRISM adds a join to
   the values of the list, never a `CASE`.
 - **A code that is not in the list** gives a blank value and a warning with the codes and their counts.
-- **A change in a list** is a change in the logic of each model that uses it. PRISM shows these models before it is published.
-  A list can have at most 2,000 codes. A larger one is a table, and is loaded as one.
+- **A change in a list** is a change in the logic of each model that uses it. PRISM shows these models before it is
+  published. A list can have at most 2,000 codes. A larger one is a table, and is loaded as one.
 
 ### Part 5: AWS
 - **The job config** carries the history settings, the split, and the SQL for links and code lists. Links without `as_of`,
   code lists and the filter for latest rows are plain SQL, so the model runner should need no change for them. This
   was not tried in LUMEN.
 - **The merge with versions is new work for LUMEN.** Publish is refused until a release names `spec_field:model_history`.
-- **All readers move together.** A published model that reads the table must get the filter for latest rows first, or it counts
-  old versions too. PRISM puts the new job configs of all readers in the domain into the same pull request (as in D92).
+- **All readers move together.** A published model that reads the table must get the filter for latest rows first, or it
+  counts old versions too. PRISM puts the new job configs of all readers in the domain into the same pull request (as in
+  D92).
 - **Ask to LUMEN:** the merge, the checks and the split. 0.14.0 is proposed. Filling the past in AWS is a second ask. Until
   then, history in AWS starts with the first run.
 
@@ -150,6 +169,8 @@ links:
 | # | Kind | Given | When | Then |
 |---|---|---|---|---|
 | A1 | test | the seeded specs | they are loaded and saved | YAML and digests are the same as before |
+| A21 | test | a gold, a transaction and a component master, a base table and a mart | history is turned on, and then off | on: refused for gold and mart, with the reason. Off: refused for the transaction master |
+| A22 | ui | a new master | the engineer chooses each type | Keep history is hidden for gold, on and fixed for transaction, and not ticked for component |
 | A2 | test | a model with history, on the local engine and on Spark | a new, a changed, a same, a gone and a returned key are run | the table in "The idea", and the same rows on both engines |
 | A3 | test | the same data | the model runs again | no row is written |
 | A4 | test | a change in the business date only | the model runs | no new version |
@@ -171,7 +192,7 @@ links:
 | A20 | test | a published table that gets history, with two readers | the pull request is made | it has the job configs of both readers, and is refused when the release cannot keep history |
 
 ## Tests to write first
-- A1 to A8 and A10: `tests/test_model_history.py`. A9: `web/src/pages/modelHistory.test.tsx`
+- A1 to A8, A10 and A21: `tests/test_model_history.py`. A9 and A22: `web/src/pages/modelHistory.test.tsx`
 - A12 to A14: `tests/test_model_links.py`. A15: `web/src/pages/modelLinks.test.tsx`
 - A16: `tests/test_fill_history.py`. A17: `web/src/pages/modelHistory.test.tsx`
 - A18 and A19: `tests/test_code_lists.py`, `web/src/pages/codeLists.test.tsx`
@@ -180,7 +201,7 @@ links:
 
 ## Standards check
 - datalake-scd2: the same three columns, the same names from config, the same meaning
-- onboarding-and-models: history belongs to base and master models. Onboarding still ends at the datalake
+- onboarding-and-models: history is a setting of a base or master model. Onboarding still ends at the datalake
 - specs-from-the-ui: each setting, link and code list is made on a page, and a person publishes it
 - engines-and-providers: the same rows on both engines, and one spec
 - data-standards: times in UTC, snake_case names
@@ -188,7 +209,8 @@ links:
 
 ## Risks and rollback
 - **Readers outside PRISM** see old versions when a table gets history, and can count a key more than once. PRISM knows only
-  the readers in the domain. So for a table that many read, a new table with history beside it is safer, and the page says so.
+  the readers in the domain. So for a table that many read, a new table with history beside it is safer, and the page says
+  so.
 - **Old personal data stays longer.** A changed address stays in the old version. OQ3 asks for how long.
 - **History starts late.** Without part 3, the first version of each row starts with the first run.
 - **The table grows** with each change. The rows are counted on the model page.
@@ -197,5 +219,5 @@ links:
 ## Not in this spec
 - Everything in "Not in this intent"
 - Each change between two runs. A model sees the rows at the time of its run, and the datalake has the rest
-- An object whose datalake changes from `append` to `scd2` gets its deleted keys back on the local engine. This is an old fault
-  with a change of its own
+- An object whose datalake changes from `append` to `scd2` gets its deleted keys back on the local engine. This is an old
+  fault with a change of its own
