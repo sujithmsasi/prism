@@ -252,6 +252,15 @@ def test_a_wrong_column_or_a_sum_of_text_says_what_to_correct(ready):
     assert result["word"] == "not_checked" and "number" in result["reason"]
 
 
+@pytest.mark.parametrize("over", [{"table_value": "SUM(nope)"}, {"by": {"input": "currency_code", "table": "nope"}}])
+def test_a_wrong_column_of_the_table_is_never_same(ready, monkeypatch, over):
+    """With a hidden column in the input, a name that the model does not have must not pass as a hidden one."""
+    label(monkeypatch, "currency_code", "hide")
+    run(ready, small(day_check={"lines": [ROWS, {**AMOUNT, **over}]}))
+    result = checked(ready, "daily")
+    assert result["word"] == "not_checked" and "has no column nope" in result["reason"]
+
+
 def test_one_line_that_cannot_run_does_not_hide_the_others(ready):
     run(ready, wrong(ready, {**LINE, "name": "broken", "input_value": "SUM(nope)"}, LINE))
     result = checked(ready)
