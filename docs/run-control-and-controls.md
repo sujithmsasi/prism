@@ -203,6 +203,16 @@ All live in the metadata database (`docs/plan.md`: Postgres on RDS, or DynamoDB 
 
 A JDBC full extract has no watermark; an incremental one stores `last_watermark_value` (today the local engine keeps it in `warehouse/_prism/jdbc_state.json`). CDC stores the last `header__change_seq` too, so a gap or an out-of-order file is visible.
 
+**staging_waiting**: one row per batch that passed its staging tests and waits for the datalake load (D212). The row goes when the batch is loaded.
+
+| Column | Notes |
+| --- | --- |
+| place | the order in which the batches came |
+| object_id, engine, batch_id | whose rows they are, and on which engine |
+| file, file_hash, rows, etl_business_date, staged_at | what the load needs later |
+| snapshot_id | the staging save with its rows (Spark) |
+| watermark | where the next extract starts once the batch is loaded (databases) |
+
 **table_audit**: one row per table, layer and business date (the daily counts).
 
 | Column | Notes |

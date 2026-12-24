@@ -164,7 +164,7 @@ export function DayCheckPage({ domain }: { domain: string }) {
       <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,13rem),1fr))] gap-3">
         <StatCard label="Same" icon={<Scale />} value={summary.same} hint="Rows and totals agree" tone={summary.same ? "good" : undefined} />
         <StatCard label="Different" icon={<TriangleAlert />} value={summary.different} hint="The numbers do not agree" tone={summary.different ? "bad" : undefined} />
-        <StatCard label="Behind" icon={<Clock />} value={summary.behind} hint="Run the model, then check" tone={summary.behind ? "warn" : undefined} />
+        <StatCard label="Behind" icon={<Clock />} value={summary.behind} hint="Load or run it, then check" tone={summary.behind ? "warn" : undefined} />
         <StatCard label="Source moved" icon={<CalendarCheck2 />} value={summary.source_moved} hint="Load again, then check" tone={summary.source_moved ? "warn" : undefined} />
         <StatCard label="Not checked" icon={<CircleSlash />} value={summary.not_checked + summary.no_check} hint={summary.no_check ? `${summary.no_check} of them had no check for this day` : "The reason is next to each table"} />
       </div>

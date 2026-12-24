@@ -1578,15 +1578,18 @@ Revisit if: a run takes longer than the time between two loads, or a person need
 
 ## D212. Rows can wait in staging, and a live mart reads them over the datalake
 - **Load to staging only** stops a run after the staging tests. The run then has the status `waiting_in_staging`, and run control notes the batch in `staging_waiting`: its file, rows, business date and staging save.
-- The next normal load takes the waiting batches first, oldest first. Each one loads with its own load time, so the datalake is the same as without the wait. A batch that the datalake does not take stops the ones after it.
-- One batch has one run record. It is written again when the datalake has the rows.
+- The next normal load takes the waiting batches first, oldest first. Each one loads with its own load time, so the datalake is the same as without the wait. After an error the batch stays on the list, and so do the ones after it. The next try does all steps again and adds nothing twice. A failed check takes only its own batch off the list, as in any load.
+- One batch has one run record. It is written again when the datalake has the rows, with the same attempt number.
+- A waiting batch keeps the place where the next extract of its database starts. That place counts only when the batch is loaded. After a failed check it is forgotten, so the next extract reads the rows again.
+- A waiting batch always loads as a file with only some keys, also when the spec now says full file. So it closes no other key.
 - A batch is noted only after its tests pass, so a live mart never reads a failed batch.
 - The local engine keeps a waiting batch in staging until the datalake has it. Before, each load replaced the one before. The Spark engine keeps every batch already, and a load now leaves the other waiting saves alone.
 - `read: live` works on an object input of a mart too, and on every object behind a followed model. PRISM gives it the datalake rows with the waiting rows over them, in one SQL for both engines (`waiting.current_rows_sql`).
-- Change files: the changes after the sequence that the datalake knows, in the order of the source. Others: the last row that arrived. An equal row keeps the datalake row, so batch id and load time are also the same as after the load.
-- No row counts twice when a load runs at the same moment. A load takes a batch off the list after the datalake has it, and before the next batch. A live run reads the list, then both tables as of one save, then the list again. When the list changed, it reads again.
+- Change files: batch after batch, and in each batch by sequence, with the rows that have none at the end. A change at or below the highest sequence before it is left out. A row without a sequence always counts, and the sequences start again after it. That is what a load does. Others: the last row that arrived. An equal row keeps the datalake row, so batch id and load time are also the same as after the load.
+- No row counts twice when a load runs at the same moment. A load takes a batch off the list when it is done, and before the next batch. Until then its rows can be in both places, and they change nothing when they come over the datalake again. A live run reads the list, then both tables as of one save, then the list again. When the list changed, it reads again.
 - Full files, JSON files and objects with child tables cannot wait. Only the datalake load finds what is gone from them, or keeps their tables together.
-- The end of day check says Behind while rows of that day wait.
+- The end of day check says Behind while rows of that day or an earlier one wait.
+- One case can differ until the load: a source that gives the same sequence to two changes of one key, when the first of them changes nothing.
 Details in `docs/live-mart.md`.
 Why: a datalake load of a large table starts a big job, and staging is quick. The datalake can then load every 30 minutes, and live numbers are still minutes old.
 Differs from the plan: no place is written in the datalake save. The list in run control is enough, and older datalake saves need no change.

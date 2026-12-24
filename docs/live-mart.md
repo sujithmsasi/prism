@@ -59,8 +59,11 @@ A datalake load of a large table takes minutes. So a load can stop earlier, and 
 3. The object page says how many rows wait, and since when.
 4. The next **Run now** takes the waiting rows to the datalake first. **Load the waiting rows** does only that.
 
-Each batch goes to the datalake as if it had loaded when it came: in the same order, with the same load time. If one batch does not
-load, the next ones wait too, so an older row never comes over a newer one.
+Each batch goes to the datalake as if it had loaded when it came: in the same order, with the same load time.
+
+- An error, such as a full disk, stops the load. That batch and the ones after it wait on, and the next load tries again.
+- A check that fails stops only its own batch, as in any load. The next ones still load. **Run now** then loads that file again, or
+  reads those rows from the database again.
 
 | Kind of object | Can its rows wait? |
 |---|---|
@@ -73,6 +76,8 @@ load, the next ones wait too, so an older row never comes over a newer one.
 
 - A batch that fails its staging tests is never read.
 - A deleted key goes away at once. A change older than the datalake row is left out, as in a load.
+- A row without a sequence, such as one of an AWS DMS full load, counts in the order in which it came.
+- Rows can wait while the spec or the standard column names change. They then load under the new ones.
 - A load can run at the same moment as a live mart. No row then counts twice, and none is missing.
 - Columns that stay in staging only are never read.
 - Reprocess and the full re-extract always go to the datalake.

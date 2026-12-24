@@ -60,7 +60,7 @@ it("says what waits, and loads it", async () => {
   const load = vi.spyOn(api, "loadWaiting").mockResolvedValue({ results: [], summary } as unknown as Awaited<ReturnType<typeof api.loadWaiting>>);
   open(two);
   expect(await screen.findByText("14 rows wait in staging")).toBeTruthy();
-  expect(screen.getByText(/2 batches wait since/)).toBeTruthy();
+  expect(screen.getByText(/2 batches wait\. The first one came/)).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Load the waiting rows" }));
   await waitFor(() => expect(load).toHaveBeenCalledWith("fin", "transit", "local", expect.stringMatching(/^run-/)));
 });
@@ -75,7 +75,7 @@ it("does not offer it for an object that cannot wait", async () => {
 
 it("shows when a batch that waited came to the datalake", async () => {
   open(nothing, [run({ status: "succeeded", staged: "2026-12-24T10:00:02Z", finished: "2026-12-24T12:30:00Z", rows: { file: 7, staging: 7, datalake: 7 } })]);
-  expect(await screen.findByText(/In the datalake since/)).toBeTruthy();
+  expect(await screen.findByText(/Reached the datalake/)).toBeTruthy();
 });
 
 it("does not call a waiting load stopped", () => {

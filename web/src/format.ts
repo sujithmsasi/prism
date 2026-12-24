@@ -6,7 +6,7 @@ export type Tone = "good" | "bad" | "warn" | "muted";
 
 const STATUS: Record<string, { label: string; tone: Tone }> = {
   succeeded: { label: "Loaded", tone: "good" },
-  skipped_already_loaded: { label: "Skipped: already loaded", tone: "muted" },
+  skipped_already_loaded: { label: "Skipped: nothing new", tone: "muted" },
   waiting_in_staging: { label: "Waiting in staging", tone: "muted" },
   stopped_schema_change: { label: "Stopped: schema change", tone: "warn" },
   stopped_tests_failed: { label: "Stopped: tests failed", tone: "bad" },

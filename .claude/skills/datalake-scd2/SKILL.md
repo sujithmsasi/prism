@@ -4,7 +4,7 @@ description: Use when changing loads, engines, specs or tests that touch the dat
 ---
 # The datalake is SCD2-managed by standard
 
-Decisions: D56, D58, D59, D60, D61, D182, D205. Code: `prism/engine/local_iceberg.py`, `prism/engine/spark_iceberg.py`,
+Decisions: D56, D58, D59, D60, D61, D182, D205, D212. Code: `prism/engine/local_iceberg.py`, `prism/engine/spark_iceberg.py`,
 `prism/core/standard_columns.py`, `prism/core/config.py`.
 
 ## Rule
@@ -19,6 +19,8 @@ Decisions: D56, D58, D59, D60, D61, D182, D205. Code: `prism/engine/local_iceber
   - full extract (`load_mode: full_file`) -> keys missing from the file are closed.
 - Change files: a change at or below the sequence of the current version, or of the last delete, is skipped. The 1:1
   base table copies the current rows of the datalake (D205).
+- Rows can wait in staging (D212). `waiting.current_rows_sql` gives a live mart the rows that the load will give. So a change
+  to the merge rules changes that SQL too, and `tests/test_live_staging.py` compares the two.
 - Closing a version changes its end date and flag only. Values of columns the spec no longer has stay (D182).
 - The effective date comes from arrival time, the business date, a column or the file name (`datalake.effective_date`).
 

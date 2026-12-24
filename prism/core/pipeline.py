@@ -262,8 +262,7 @@ def run_file(settings: Settings, spec: ObjectSpec, path: str | Path, engine, *, 
             control.add_waiting(control.object_id(spec), engine.name, batch_id=batch_id, file=path.name, file_hash=file_hash,
                                 rows=len(typed.rows), etl_business_date=business_date.isoformat(), staged_at=now.isoformat(),
                                 snapshot_id=engine.staging_snapshot)
-            return finish(WAITING, f"{waiting.note(len(typed.rows))}. A live mart can read them now, and the next load takes them "
-                                   "to the datalake")
+            return finish(WAITING, f"{waiting.note(len(typed.rows))}. The next load takes them to the datalake.")
 
         # keys_seen: a part of a chunked full extract, where the caller closes missing keys at the end
         stopped = _to_datalake(run, typed.rows, now, last_part=last_part, keys_seen=keys_seen)
