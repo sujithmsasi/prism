@@ -1,13 +1,16 @@
 """Model specs, the DuckDB model engine, the rule-based suggestion and the modelling agent (D50 to D52)."""
 
+import contextlib
 import json
+from types import SimpleNamespace
 
+import duckdb
 import pytest
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 from prism.api.app import create_app
-from prism.core import catalog, llm, model_agent, modelling
+from prism.core import catalog, grounding, llm, model_agent, modelling
 from prism.core.model_spec import ModelSpec, compile_mapping
 from prism.core.sample_data import sample_rows
 
@@ -416,6 +419,58 @@ def test_examples_run_on_their_own_rows_and_compare_expected_output(settings):
     modelling.save_model(settings, D, data)  # examples survive save and run with every build
     out = modelling.preview(settings, D, modelling.load_model(settings, D, "card_transaction")[0].model_dump(exclude_none=True))
     assert {t["name"] for t in out["tests"] if t.get("kind") == "example"} == {"refund_is_negative", "wrong_expectation", "bad_column"}
+
+
+def test_a_check_names_the_columns_the_table_no_longer_has(settings):
+    """D201: a rule or example written for an earlier build says which columns it misses, not an engine error."""
+    data = modelling.load_model(settings, D, "card_transaction")[0].model_dump(exclude_none=True)
+    data["tests"]["business"] = [
+        {"name": "old_rule", "rule": "NOT is_settled OR (Net_Amount IS NOT NULL AND transaction_id > 0)", "status": "active"},
+        {"name": "old_warning", "rule": "total_fees >= 0", "status": "to_confirm"},
+        {"name": "bad_type", "rule": "transaction_id + 'x'", "status": "active"},
+        {"name": "good", "rule": "transaction_id IS NOT NULL", "status": "active"},
+    ]
+    data["tests"]["examples"] = [
+        {"name": "old_example", "inputs": {"txn": [{"transaction_id": 1, "transaction_type": "sale", "amount": 5}]},
+         "expect": [{"transaction_id": 1, "net_amount": 5}]}]
+    tests = {t["name"]: t for t in modelling.preview(settings, D, data)["tests"]}
+    assert tests["old_rule"]["status"] == "error"
+    assert tests["old_rule"]["missing_columns"] == ["is_settled", "Net_Amount"]
+    assert tests["old_rule"]["message"] == "the table has no column is_settled, Net_Amount"
+    assert tests["old_warning"]["missing_columns"] == ["total_fees"]
+    assert "missing_columns" not in tests["bad_type"] and "does not run" in tests["bad_type"]["message"]
+    assert tests["good"]["status"] == "passed"
+    assert tests["old_example"]["missing_columns"] == ["net_amount"]
+
+
+def test_missing_columns_leaves_alone_what_it_cannot_judge():
+    columns = ["id", "amount"]
+    assert grounding.missing_columns("ID > 0 AND amount IS NOT NULL", columns) == []
+    assert grounding.missing_columns("list_sum(list_transform([amount], x -> x + 1)) > gone", columns) == ["gone"]
+    assert grounding.missing_columns("id IN (SELECT other_id FROM other)", columns) == []
+    assert grounding.missing_columns("id >", columns) == []
+    assert grounding.missing_columns("len([x for x in [amount] if x > 0]) = 1", columns) == []
+    assert grounding.missing_columns("rowid >= 0 AND user <> ''", columns) == []
+    assert grounding.missing_columns("status = \"SETTLED\"", columns) == []
+
+
+def test_a_rule_that_cannot_run_on_spark_is_a_result_and_not_a_crash(settings, monkeypatch):
+    """Spark answers the tests through its own small class, which has fewer calls than DuckDB (D201)."""
+    con = duckdb.connect()
+    con.execute("CREATE VIEW __out AS SELECT 1 AS transaction_id")
+
+    def answer(sql):
+        try:
+            return con.sql(sql).to_arrow_table()
+        except duckdb.Error as exc:
+            raise modelling.ModelError(str(exc)) from exc
+
+    monkeypatch.setattr(modelling, "_spark_errors", contextlib.nullcontext)  # it needs PySpark; `answer` stands in
+    engine = SimpleNamespace(spark=SimpleNamespace(sql=answer), to_arrow=lambda table: table)
+    data = modelling.load_model(settings, D, "card_transaction")[0].model_dump(exclude_none=True)
+    data["tests"] = {"generated": [], "business": [{"name": "old", "rule": "net_amount > 0", "status": "active"}]}
+    [result] = modelling._tests(modelling._SparkQueries(engine), ModelSpec.model_validate(data), 1, [])
+    assert result["status"] == "error" and result["missing_columns"] == ["net_amount"]
 
 
 def test_a_model_can_read_a_child_table_of_a_json_object(settings):

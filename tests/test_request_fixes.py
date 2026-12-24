@@ -401,6 +401,40 @@ def test_a_rebuild_keeps_the_checks_already_decided_instead_of_renaming_them(set
     assert "amount_is_set" in rules
 
 
+def test_a_rebuild_says_which_older_checks_use_columns_it_no_longer_has(settings, monkeypatch):
+    """D201: the checks stay for a person to decide, and the build names them."""
+    from prism.core import llm, modelling
+    req = _new_model_in_build(settings)
+    name = req["built_model"]
+    data = modelling.load_model(settings, D, name)[0].model_dump(exclude_none=True)
+    alias, key = data["inputs"][0]["alias"], data["key"][0]
+    data["tests"]["business"] = [{"name": "old_net", "rule": "net_total >= 0", "status": "active"},
+                                 {"name": "key_is_set", "rule": f"{key} IS NOT NULL", "status": "active"}]
+    data["tests"]["examples"] = [{"name": "old_example", "inputs": {alias: []}, "expect": [{"net_total": 1}]}]
+    modelling.save_model(settings, D, data)
+    reply = {"requirements": [], "sql": modelling.model_sql(modelling.load_model(settings, D, name)[0]), "key": [key],
+             "description": "Redrafted", "rationale": [], "changes": [], "business_rules": []}
+    monkeypatch.setattr(llm, "status", lambda _l: {"available": True, "reason": None})
+    monkeypatch.setattr(llm, "complete", lambda *_a, **_k: json.dumps(reply))
+    req = cr.send_back(settings, D, req["id"], "say it better", "steward")
+    assert ("These older checks use columns that this build does not have: old_net, old_example."
+            in req["build"]["notice"])
+    after = modelling.load_model(settings, D, name)[0].tests
+    assert "old_net" in [r.name for r in after.business] and [e.name for e in after.examples] == ["old_example"]
+    # With no AI the earlier SQL is kept, and the agent's preview is not of that SQL, so nothing is said.
+    monkeypatch.setattr(llm, "status", lambda _l: {"available": False, "reason": "No API key."})
+    req = cr.send_back(settings, D, req["id"], "once more", "steward")
+    assert "older checks" not in (req["build"]["notice"] or "")
+
+
+def test_a_rule_with_a_missing_column_is_not_offered_the_fixes_of_a_worked_example():
+    line = {"id": "A1", "check": "old_net", "how": "sql", "expected": "x", "line": "x"}
+    result = {"name": "old_net", "status": "error", "message": "the table has no column net_total",
+              "missing_columns": ["net_total"], "samples": []}
+    assert "missing_columns" not in request_delivery._from_test(line, {**result, "kind": "business"})
+    assert request_delivery._from_test(line, {**result, "kind": "example"})["missing_columns"] == ["net_total"]
+
+
 def test_a_rebuild_of_a_new_model_keeps_the_owner_and_speed_set_on_the_draft(settings, monkeypatch):
     from prism.core import llm, modelling
     from prism.core.model_spec import model_sql

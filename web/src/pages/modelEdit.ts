@@ -1,5 +1,5 @@
 // Pure helpers for the model designer. Core validates and runs everything; these only edit the draft.
-import type { ModelInput, ModelLoad, ModelMapping, ModelSpec, ModelStep, PickableInput, StepHints, StepKeep, StepType } from "@/api";
+import type { ModelInput, ModelLoad, ModelMapping, ModelSpec, ModelStep, ModelTestResult, PickableInput, StepHints, StepKeep, StepType } from "@/api";
 
 const RESERVED = new Set(["as", "by", "do", "if", "in", "is", "of", "on", "or", "to", "all", "and", "end", "for", "not", "set", "from", "join", "left", "case", "when", "with", "select", "where", "order", "group"]);
 
@@ -312,4 +312,44 @@ export function setHints(step: ModelStep, patch: Partial<StepHints>): ModelStep 
   const hints: StepHints = { ...(step.hints ?? {}), ...patch };
   const empty = !(hints.broadcast?.length) && !hints.repartition && hints.coalesce == null;
   return { ...step, hints: empty ? null : hints };
+}
+
+// Checks that no longer fit (D201) -----------------------------------------------------------------
+
+type CheckOf = Pick<ModelTestResult, "kind" | "name">;
+
+/** The checks that use columns the table does not have. */
+export const outOfDate = (tests: ModelTestResult[]) => tests.filter((t) => t.kind !== "generated" && !!t.missing_columns?.length);
+
+export type RemovedChecks = Pick<ModelSpec["tests"], "business"> & { examples: { name: string }[] };
+
+const isOneOf = (checks: CheckOf[], kind: CheckOf["kind"]) => (c: { name: string }) => checks.some((x) => x.kind === kind && x.name === c.name);
+
+/** Take rules and worked examples off the model. `removed` holds them, so that Undo can put them back. */
+export function removeChecks(spec: ModelSpec, checks: CheckOf[]): { spec: ModelSpec; removed: RemovedChecks } {
+  const { business, examples } = spec.tests;
+  const [oldRule, oldExample] = [isOneOf(checks, "business"), isOneOf(checks, "example")];
+  return {
+    spec: { ...spec, tests: { ...spec.tests, business: business.filter((r) => !oldRule(r)), ...(examples && { examples: examples.filter((e) => !oldExample(e)) }) } },
+    removed: { business: business.filter(oldRule), examples: (examples ?? []).filter(oldExample) },
+  };
+}
+
+/** Add checks at the end of a list. Names must stay unique, so one whose name is taken by now gets a new name. */
+function addBack<T extends { name: string }>(now: T[], old: T[]): T[] {
+  return old.reduce((list, check) => {
+    if (list.some((c) => JSON.stringify(c) === JSON.stringify(check))) return list;
+    let name = check.name;
+    for (let n = 2; list.some((c) => c.name === name); n++) name = `${check.name}_${n}`;
+    return [...list, { ...check, name }];
+  }, now);
+}
+
+/** Put removed checks back. What was changed in between stays. */
+export function putBackChecks(spec: ModelSpec, removed: RemovedChecks): ModelSpec {
+  const { business, examples } = spec.tests;
+  return {
+    ...spec,
+    tests: { ...spec.tests, business: addBack(business, removed.business), ...(removed.examples.length > 0 && { examples: addBack(examples ?? [], removed.examples) }) },
+  };
 }

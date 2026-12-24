@@ -1445,6 +1445,14 @@ Revisit if: the links beside the title grow past five; then move the least used 
 Why: PRISM has many pages, and the path from a source file to a published table is not visible from the menu. A video or a page of screenshots becomes old with each change; real pages do not.
 Revisit if: each role needs its own path, or people want to practise the steps and not only see them.
 
+## D201. Checks that use missing columns are listed together, and a person removes them
+- When a rule cannot run because the table lost a column, its result names the columns (`missing_columns`), as worked examples do. The engine error is shown only for other reasons.
+- The Verify step of a model lists these rules and examples in one box, with one button to remove them. Undo works until the draft is saved. A rule or example that does not pass also has its own remove button.
+- A rebuild by a request still keeps the older checks. The build's note names those that use columns the new build does not have.
+- A rule with a query inside is not judged, because its columns can come from another table. A name in double quotes is not judged, because it is often meant as a text value.
+Why: a request can replace the columns of a table, and the checks of the build before it then stop every run. PRISM cannot know if the check is old or if the column was lost by mistake, so it names both and does not remove anything by itself.
+Revisit if: the agent can rewrite an old check for the new columns.
+
 ## Open
 - Business glossary (D195): who approves a change to a Tier 2 CDE, the allowed values of Master Layer, if a column that is not a CDE needs a term, loading approved terms from the catalogue, shared terms of many domains, labels that reach the AI guard through the lineage (a renamed sensitive column in a model is found only by its new name), the name of the data catalogue as a setting (the page says Collibra), a first live eval run of the glossary drafts
 - Where Spark runs: locally in-process (D64); Glue or EMR Serverless for AWS (D47). CLAUDE.md's engine line still names SDP; D63 and D64 chose our own runner on MERGE
