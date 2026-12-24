@@ -1161,6 +1161,7 @@ export function KeyAndBaseBadges({ spec }: { spec: ObjectSpec }) {
     <div className="flex flex-wrap gap-1.5" data-testid="key-base-badges">
       <Badge tone="outline">Datalake {(spec.datalake?.history ?? "scd2") === "scd2" ? "SCD2" : "append only"}</Badge>
       {spec.datalake?.change_list && <Badge tone="outline">Change list</Badge>}
+      {spec.datalake?.table_format === 3 && <Badge tone="outline">Table format 3</Badge>}
       {spec.base.enabled === true ? (
         <>
           <Badge tone="outline">Base {spec.base.history.toUpperCase()}</Badge>

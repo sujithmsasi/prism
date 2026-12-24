@@ -25,8 +25,9 @@ from pyiceberg.table.snapshots import Operation
 from pyiceberg.types import BooleanType
 
 from prism.connectors.file_csv.connector import OP_BEFORE_IMAGE
-from prism.core import change_list, standard_columns
+from prism.core import change_list, standard_columns, table_format
 from prism.core.config import Settings
+from prism.core.run_log import log
 from prism.core.spec import ObjectSpec
 from prism.core.staging import effective_time, key_hash
 from prism.core.types import arrow_type
@@ -34,7 +35,7 @@ from prism.engine.base import MergeResult
 
 LAYERS = ("staging", "datalake", "base")
 TABLE_PROPERTIES = {
-    "format-version": "2",
+    "format-version": str(table_format.DEFAULT),  # PyIceberg cannot write format 3 (D198)
     # Merge-on-read per the platform standard. Spark honours these; PyIceberg writes copy-on-write.
     "write.delete.mode": "merge-on-read",
     "write.update.mode": "merge-on-read",
@@ -214,6 +215,7 @@ class LocalIcebergEngine(TableSchemas):
             uri=f"sqlite:///{db}",
             warehouse=warehouse_location(settings.warehouse),
         )
+        self._said: set[str] = set()  # tables this run said stay in format 2 (D198)
         for ns in LAYERS:
             try:
                 self.catalog.create_namespace(ns)
@@ -230,6 +232,9 @@ class LocalIcebergEngine(TableSchemas):
 
     def table(self, spec: ObjectSpec, layer: str):
         ident = f"{layer}.{spec.table_name}"
+        if layer != "staging" and table_format.wants(spec) and ident not in self._said:
+            log(table_format.local_only(ident))
+            self._said.add(ident)
         try:
             tbl = self.catalog.load_table(ident)
         except NoSuchTableError:

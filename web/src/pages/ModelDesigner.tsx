@@ -19,6 +19,7 @@ import { requestsApi } from "@/requestsApi";
 import { DataTable } from "@/components/DataTable";
 import { LiveRunLog, LogLines } from "@/components/RunLog";
 import { ConnectorIcon } from "@/components/health";
+import { TableFormatField } from "@/components/TableFormat";
 import { ModelDomainRepoPanel } from "@/components/DomainRepoPublish";
 import { Callout, ErrorState, Mono, PageHeader, PageSkeleton } from "@/components/page";
 import { Badge } from "@/components/ui/badge";
@@ -1051,6 +1052,12 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
           </div>
           <LoadForm spec={spec} setSpec={setSpec} />
           <ChangedRows domain={domain} spec={spec} setSpec={setSpec} saved={!isNew && !dirty} check={detail.data?.changed_check} onChecked={refresh} />
+          {spec.load?.pattern === "merge" && (
+            <div className="rounded-lg border p-4">
+              <TableFormatField domain={domain} kind="model" name={spec.model} value={spec.load.table_format ?? 2}
+                onChange={(table_format) => setSpec({ ...spec, load: { ...spec.load!, table_format } })} />
+            </div>
+          )}
           <div className="space-y-2">
             <div className="flex items-center justify-between">
               <div className="text-sm font-medium">Target columns ({targets.length})</div>

@@ -31,7 +31,7 @@ import {
   DEFAULT_LOAD,
   STEP_TYPES,
   addStep,
-  buildAllRows,
+  withoutMerge,
   moveStep,
   newStep,
   removeStep,
@@ -582,7 +582,7 @@ const LOAD_TEXT = {
 export function LoadForm({ spec, setSpec }: { spec: ModelSpec; setSpec: (s: ModelSpec) => void }) {
   const load = spec.load;
   const set = (patch: Partial<ModelLoad>) => {
-    const from = patch.pattern && patch.pattern !== "merge" && load?.rebuild === "changed" ? buildAllRows(spec) : spec;
+    const from = patch.pattern && patch.pattern !== "merge" ? withoutMerge(spec) : spec;
     setSpec({ ...from, load: { ...(from.load ?? DEFAULT_LOAD), ...patch } });
   };
   return (
@@ -595,7 +595,7 @@ export function LoadForm({ spec, setSpec }: { spec: ModelSpec; setSpec: (s: Mode
               : "Rebuilt in full on every run (keeping created_ts per key). Declare a load to merge on the key, detect changes and audit before publishing."}
           </p>
         </div>
-        <Button size="sm" variant="outline" className="ml-auto" onClick={() => setSpec({ ...(load?.rebuild === "changed" ? buildAllRows(spec) : spec), load: load ? null : DEFAULT_LOAD })}>
+        <Button size="sm" variant="outline" className="ml-auto" onClick={() => setSpec({ ...withoutMerge(spec), load: load ? null : DEFAULT_LOAD })}>
           {load ? "Use full rebuild" : "Declare the load"}
         </Button>
       </div>
