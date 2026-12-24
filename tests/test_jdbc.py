@@ -406,6 +406,21 @@ def test_chunked_full_extract_loads_parts_and_closes_missing_keys_once(settings,
     assert len(closed) == 3 and {r["record_expiration_date"].date() for r in closed} == {date(2026, 11, 30)}
 
 
+def test_a_base_turned_on_later_gets_the_parts_that_did_not_change(settings, sample, monkeypatch):
+    """D215: a part with the same rows as in the extract before is not loaded again, so base takes them from the datalake."""
+    monkeypatch.setenv("PRISM_JDBC_CHUNK_ROWS", "5")
+    spec = catalog.load_object(settings, DOMAIN, "paninfo")
+    off = spec.model_copy(update={"base": spec.base.model_copy(update={"enabled": False})})
+    catalog.run_object(settings, off, business_date=date(2026, 11, 29))
+    sample_db.apply_changes(sample, seed=7)
+    day2 = catalog.run_object(settings, spec, business_date=date(2026, 11, 30))
+    assert "skipped_already_loaded" in {r["status"] for r in day2}
+    with catalog.engine_session(settings) as engine:
+        lake = {r["pan_id"]: r["record_hash"] for r in engine.read_table(spec, "datalake") if r["latest_row_indicator"] == "Y"}
+        base = {r["pan_id"]: r["record_hash"] for r in engine.read_table(spec, "base")}
+    assert base == lake and len(base) == 41
+
+
 def test_chunk_rows_setting(settings, monkeypatch):
     monkeypatch.delenv("PRISM_JDBC_CHUNK_ROWS", raising=False)
     assert jdbc_source.chunk_rows(settings) == 100_000

@@ -1635,6 +1635,18 @@ Alternatives: a second table for the old versions. It needs two saves that can f
 Extends: D56 and D58 (SCD2 columns), D94 (master models), D187 (change list), D192 (changed rows).
 Revisit if: old versions have to be removed after some years, or a tool outside PRISM reads these tables and cannot filter the latest rows.
 
+## D215. The 1:1 base table takes the rows that it missed
+- When a load ends, PRISM compares the latest rows of the datalake with the 1:1 base table. A row that base does not have, or has with other values, is copied. So a base table that is turned on later gets all rows with the next load, and not only the rows of that file. It is the same after the base table was off for some time.
+- A key that was deleted while base was off also goes: with change files the row is removed, and in a base with history its latest version gets its end. With `scd1` a full file still removes nothing from base (D214).
+- The run says how many rows it copied. They do not count as rows of the file, so the row checks of the run stay the same.
+- In a base with history such a row starts at the time of this load. The versions before that are only in the datalake.
+- This needs a datalake with history, which is the standard. With `append` the datalake has no mark for the latest rows, so base gets only the rows of later files there, as before.
+- The comparison reads the key and the record hash of both tables, in each load of an object with a 1:1 base table.
+Why: a run said "loaded and reconciled" when base had one row and the datalake had forty.
+Alternatives: do it only when the base table is empty. It would not find rows that changed while base was off. A button on the page. A person would have to know that rows are missing.
+Extends: D71 (1:1 base table), D205 and D214.
+Revisit if: the comparison takes too long for a very large table on Spark.
+
 ## Open
 - History in base and master tables (D214): which tables keep it first, how long old versions are kept, and which LUMEN release writes them
 - Live marts (D211): which numbers need it, how old they may be, and whether a dashboard may show numbers that are not final

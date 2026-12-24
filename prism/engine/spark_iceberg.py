@@ -1449,7 +1449,7 @@ class SparkIcebergEngine(TableSchemas):
                 """)
             self.spark.catalog.dropTempView(view)
             log(f"Datalake: closed {n} current version(s) of keys missing from the chunked full snapshot")
-        self.close_base(spec, now)
+        self.match_base(spec, now)
         gone.unpersist()
         return n
 
@@ -1485,21 +1485,44 @@ class SparkIcebergEngine(TableSchemas):
                     WHEN MATCHED THEN UPDATE SET t.{_q(exp_col)} = s._close_at, t.{_q(cur_col)} = '{self._flag['expired']}'
                 """)
             self.spark.catalog.dropTempView(view)
-        self.close_base(spec, load.at)
+        self.match_base(spec, load.at)
         gone.unpersist()
         return n
 
-    def close_base(self, spec: ObjectSpec, now: datetime) -> int:
-        """A 1:1 base table with history: end the latest version of each key that the datalake has closed (D214). Same result as
-        the local engine."""
-        if not (spec.base.enabled and spec.base.history == spec.datalake.history == "scd2"):
+    def match_base(self, spec: ObjectSpec, now: datetime) -> int:
+        """The 1:1 base table follows the current rows of the datalake: it closes what is closed there (D214), and copies the
+        rows that it does not have, because it was off then (D215). Same result as the local engine. Returns the number of
+        rows that were copied."""
+        if not spec.base.enabled or spec.datalake.history != "scd2":
             return 0
         from pyspark.sql import functions as F
 
+        rh, scd2 = self.settings.col("record_hash"), spec.base.history == "scd2"
+        lake = self.spark.table(self.table(spec, "datalake")).where(self._is_current_col())
+        base = self.spark.table(self.table(spec, "base"))
+        base = (base.where(self._is_current_col()) if scd2 else base).select("key_hash", F.col(rh).alias("_old_hash"))
+        gone = base.join(lake.select("key_hash"), "key_hash", "left_anti").select("key_hash")
+        if scd2:
+            self._close_in_base(spec, gone, now)
+        same = [lake["key_hash"] == base["key_hash"], F.coalesce(lake[rh], F.lit("")) == F.coalesce(base["_old_hash"], F.lit(""))]
+        incoming = lake.join(base, same, "left_anti").cache()
+        n = incoming.count()
+        deletes = 0
+        if spec.source.connector == "cdc" and not scd2:  # deleted while base was off
+            gone = gone.withColumn(self.settings.col("op_type"), F.lit(OP_DELETE)).cache()
+            deletes = gone.count()
+        if n or deletes:
+            self._write_base(spec, incoming.unionByName(gone, allowMissingColumns=True) if deletes else incoming, now)
+            log(f"Base: {n} rows that the datalake had already are copied")
+        incoming.unpersist()
+        gone.unpersist()
+        return n
+
+    def _close_in_base(self, spec: ObjectSpec, gone, now: datetime) -> None:
+        from pyspark.sql import functions as F
+
         ident, view = self.table(spec, "base"), f"prism_base_gone_{spec.table_name}"
-        lake = self.spark.table(self.table(spec, "datalake")).where(self._is_current_col()).select("key_hash")
-        gone = (self.spark.table(ident).where(self._is_current_col()).select("key_hash").join(lake, "key_hash", "left_anti")
-                .select(F.col("key_hash").alias("_merge_key")).cache())
+        gone = gone.select(F.col("key_hash").alias("_merge_key")).cache()
         n = gone.count()
         if n:
             gone.createOrReplaceTempView(view)
@@ -1515,7 +1538,6 @@ class SparkIcebergEngine(TableSchemas):
             self.spark.catalog.dropTempView(view)
             log(f"Base: closed {n} rows that the datalake closed")
         gone.unpersist()
-        return n
 
     def current_keys(self, spec: ObjectSpec) -> list[str]:
         """key_hash of every current datalake row."""
@@ -1525,19 +1547,29 @@ class SparkIcebergEngine(TableSchemas):
     def merge_base(self, spec: ObjectSpec, rows: list[dict[str, Any]], now: datetime) -> MergeResult:
         """SCD1 MERGE on the null-safe key: insert new keys, update changed rows, skip exact duplicates, delete a
         key whose last change is a delete. SCD2 keeps history instead."""
-        from pyspark.sql import functions as F
-
         if not rows:
             return MergeResult(0, 0, 0)
+        batch = self._batch_from_staging(spec, rows).cache()
+        rows_in = batch.count()
+        incoming, skipped = self._base_incoming(spec, batch)
+        got = self._write_base(spec, incoming, now)
+        incoming.unpersist()
+        batch.unpersist()
+        skipped += got.skipped
+        if spec.source.connector == "cdc":  # superseded changes and before-images count as skipped (recon)
+            skipped = max(rows_in - got.inserted - got.updated, 0)
+        return MergeResult(inserted=got.inserted, updated=got.updated, skipped=skipped, deleted=got.deleted)
+
+    def _write_base(self, spec: ObjectSpec, incoming, now: datetime) -> MergeResult:
+        """Merge one row for each key into base."""
+        from pyspark.sql import functions as F
+
         if spec.base.history == "scd2":
-            return self._merge_base_scd2(spec, rows, now)
+            return self._write_base_scd2(spec, incoming, now)
         if spec.base.history != "scd1":
             raise NotImplementedError(f"base history {spec.base.history!r} is not supported")
         rh, op = self.settings.col("record_hash"), self.settings.col("op_type")
         ident = self.table(spec, "base")
-        batch = self._batch_from_staging(spec, rows).cache()
-        rows_in = batch.count()
-        incoming, skipped = self._base_incoming(spec, batch)
         existing = self.spark.table(ident).select("key_hash", F.col(rh).alias("_old_hash"),
                                                   F.lit(True).alias("_exists"))
         j = incoming.join(existing, "key_hash", "left").withColumn("_exists", F.coalesce(F.col("_exists"),
@@ -1552,15 +1584,11 @@ class SparkIcebergEngine(TableSchemas):
             F.sum(F.when(~is_delete & F.col("_exists") & ~same, 1).otherwise(0)).alias("updated"),
         ).collect()[0]
         removed, inserted, updated = n["removed"] or 0, n["inserted"] or 0, n["updated"] or 0
-        skipped += (n["delete_missing"] or 0) + (n["same"] or 0)
+        skipped = (n["delete_missing"] or 0) + (n["same"] or 0)
 
         cols = [f.name for f in self.schema(spec, "base")]
         payload = [x for x in cols if x not in ("created_ts", "updated_ts")]
-        if spec.source.connector == "cdc":  # superseded changes and before-images count as skipped (recon)
-            skipped = max(rows_in - inserted - updated - removed, 0)
         if not (inserted or updated or removed):  # nothing to change: no empty commit
-            incoming.unpersist()
-            batch.unpersist()
             return MergeResult(inserted=0, updated=0, skipped=skipped, deleted=0)
         source = incoming.select(*payload, F.col(op).alias("_op"))
         view = f"prism_base_{spec.table_name}"
@@ -1579,12 +1607,10 @@ class SparkIcebergEngine(TableSchemas):
                 VALUES ({', '.join('s.' + _q(x) for x in payload)}, {now_sql}, {now_sql})
         """)
         self.spark.catalog.dropTempView(view)
-        incoming.unpersist()
-        batch.unpersist()
         self._snapshots["base"] = self._current_snapshot(ident)
         return MergeResult(inserted=inserted, updated=updated + removed, skipped=skipped, deleted=removed)
 
-    def _merge_base_scd2(self, spec: ObjectSpec, rows: list[dict[str, Any]], now: datetime) -> MergeResult:
+    def _write_base_scd2(self, spec: ObjectSpec, incoming, now: datetime) -> MergeResult:
         """SCD2 base: a changed row closes the current version at load time and adds a new current one. A deleted key
         only closes it (D214)."""
         from pyspark.sql import functions as F
@@ -1593,9 +1619,6 @@ class SparkIcebergEngine(TableSchemas):
         s = self.settings.scd2
         eff_col, exp_col, cur_col = s("effective_from"), s("effective_to"), s("is_current")
         ident = self.table(spec, "base")
-        batch = self._batch_from_staging(spec, rows).cache()
-        rows_in = batch.count()
-        incoming, skipped = self._base_incoming(spec, batch)
         current = self.spark.table(ident).where(self._is_current_col()).select(
             "key_hash", F.col(rh).alias("_old_hash"), F.lit(True).alias("_exists"))
         j = incoming.join(current, "key_hash", "left").withColumn("_exists", F.coalesce(F.col("_exists"),
@@ -1608,7 +1631,7 @@ class SparkIcebergEngine(TableSchemas):
                   F.sum(F.when(F.col("_gone"), 1).otherwise(0)).alias("gone"),
                   F.sum(F.when(~F.col("_exists"), 1).otherwise(0)).alias("new")).collect()[0]
         inserted, updated = n["new"] or 0, n["changed"] or 0
-        skipped += incoming.count() - inserted - updated
+        skipped = incoming.count() - inserted - updated
 
         now_lit = F.lit(now).cast("timestamp")
         cols = [f.name for f in self.schema(spec, "base")]
@@ -1632,11 +1655,7 @@ class SparkIcebergEngine(TableSchemas):
                     VALUES ({', '.join('s.' + _q(x) for x in cols)})
             """)
         self.spark.catalog.dropTempView(view)
-        if spec.source.connector == "cdc":
-            skipped = max(rows_in - inserted - updated, 0)
         j.unpersist()
-        incoming.unpersist()
-        batch.unpersist()
         self._snapshots["base"] = self._current_snapshot(ident)
         return MergeResult(inserted=inserted, updated=updated, skipped=skipped, deleted=n["gone"] or 0)
 

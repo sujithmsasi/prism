@@ -561,7 +561,7 @@ class LocalIcebergEngine(TableSchemas):
         current = tbl.scan(row_filter=self._current_filter()).to_arrow().to_pylist()
         gone = [r for r in current if r["key_hash"] not in keys]
         if not gone:
-            self.close_base(spec, now)
+            self.match_base(spec, now)
             return 0
         at = datetime.combine(business_date, time(), timezone.utc) if (
             business_date and spec.datalake.effective_date == "business_date") else now
@@ -572,7 +572,7 @@ class LocalIcebergEngine(TableSchemas):
             tx.delete(And(In("key_hash", sorted({r["key_hash"] for r in gone})), self._current_filter()),
                       snapshot_properties=listed)
             tx.append(self._arrow_kept(spec, "datalake", tbl, closed, []), snapshot_properties=listed)
-        self.close_base(spec, now)
+        self.match_base(spec, now)
         return len(gone)
 
     def close_rows(self, spec: ObjectSpec, column: str, values: dict[str, datetime], keep: set[str],
@@ -588,7 +588,7 @@ class LocalIcebergEngine(TableSchemas):
                         selected_fields=("key_hash",)).to_arrow()["key_hash"].to_pylist()
         gone_keys = sorted(set(keys) - keep)
         if not gone_keys:
-            self.close_base(spec, load.at if load else datetime.now(timezone.utc))
+            self.match_base(spec, load.at if load else datetime.now(timezone.utc))
             return 0  # mostly so: whole rows are read only when some of them close
         gone = tbl.scan(row_filter=And(In("key_hash", gone_keys), self._current_filter())).to_arrow().to_pylist()
         closed = [{**r, s("effective_to"): values[r[column]], s("is_current"): self._flag["expired"]} for r in gone]
@@ -597,23 +597,49 @@ class LocalIcebergEngine(TableSchemas):
         with tbl.transaction() as tx:
             tx.delete(And(In("key_hash", gone_keys), self._current_filter()), snapshot_properties=listed)
             tx.append(self._arrow_kept(spec, "datalake", tbl, closed, []), snapshot_properties=listed)
-        self.close_base(spec, load.at)
+        self.match_base(spec, load.at)
         return len(gone)
 
-    def close_base(self, spec: ObjectSpec, now: datetime) -> int:
-        """A 1:1 base table with history: end the latest version of each key that the datalake has closed (D214). Change files
-        have a delete row, which merge_base_scd2 reads; a full file or extract has none."""
-        if not (spec.base.enabled and spec.base.history == spec.datalake.history == "scd2"):
+    def match_base(self, spec: ObjectSpec, now: datetime) -> int:
+        """The 1:1 base table follows the current rows of the datalake. A row that the datalake closed ends in a base with
+        history (D214): change files have a delete row, but a full file or extract has none. A row that base does not have,
+        because it was off then, is copied (D215). Returns the number of rows that were copied."""
+        if not spec.base.enabled or spec.datalake.history != "scd2":
             return 0
-        tbl, there = self.table(spec, "base"), pa.array(self.current_keys(spec), pa.string())
+        rh, scd2 = self.settings.col("record_hash"), spec.base.history == "scd2"
+
+        def hashes(layer: str, latest: bool) -> pa.Table:
+            found = self.table(spec, layer).scan(selected_fields=("key_hash", rh),
+                                                 **({"row_filter": self._current_filter()} if latest else {})).to_arrow()
+            return pa.table({"key_hash": found["key_hash"].cast(pa.string()),
+                             "hash": pc.fill_null(found[rh].cast(pa.string()), "")})
+
+        lake, base = hashes("datalake", True), hashes("base", scd2)
+        if scd2:
+            self._close_in_base(spec, base.filter(pc.invert(pc.is_in(base["key_hash"], lake["key_hash"])))["key_hash"], now)
+        behind = lake.join(base, ["key_hash", "hash"], join_type="left anti")["key_hash"]
+        incoming: dict[str, dict[str, Any]] = {}
+        if len(behind):
+            rows = self.table(spec, "datalake").scan(row_filter=self._current_filter()).to_arrow()
+            incoming = {r["key_hash"]: r for r in rows.filter(pc.is_in(rows["key_hash"], behind)).to_pylist()}
+        if spec.source.connector == "cdc" and not scd2:  # deleted while base was off
+            gone = base.filter(pc.invert(pc.is_in(base["key_hash"], lake["key_hash"])))["key_hash"].to_pylist()
+            incoming |= {k: {"key_hash": k, self.settings.col("op_type"): OP_DELETE} for k in gone}
+        if incoming:
+            self._write_base(spec, incoming, now)
+            log(f"Base: {len(behind)} rows that the datalake had already are copied")
+        return len(behind)
+
+    def _close_in_base(self, spec: ObjectSpec, keys: pa.ChunkedArray, now: datetime) -> None:
+        if not len(keys):
+            return
+        tbl = self.table(spec, "base")
         latest = tbl.scan(row_filter=self._current_filter()).to_arrow()
-        gone = latest.filter(pc.invert(pc.is_in(latest["key_hash"], there))).to_pylist()
-        if gone:
-            with tbl.transaction() as tx:
-                tx.delete(And(In("key_hash", sorted({r["key_hash"] for r in gone})), self._current_filter()))
-                tx.append(self._arrow_kept(spec, "base", tbl, [self._ended(r, now) for r in gone], []))
-            log(f"Base: closed {len(gone)} rows that the datalake closed")
-        return len(gone)
+        gone = latest.filter(pc.is_in(latest["key_hash"], keys)).to_pylist()
+        with tbl.transaction() as tx:
+            tx.delete(And(In("key_hash", sorted({r["key_hash"] for r in gone})), self._current_filter()))
+            tx.append(self._arrow_kept(spec, "base", tbl, [self._ended(r, now) for r in gone], []))
+        log(f"Base: closed {len(gone)} rows that the datalake closed")
 
     def _ended(self, row: dict[str, Any], now: datetime) -> dict[str, Any]:
         """A base row that is no longer the latest one."""
@@ -702,14 +728,21 @@ class LocalIcebergEngine(TableSchemas):
 
     def merge_base(self, spec: ObjectSpec, rows: list[dict[str, Any]], now: datetime) -> MergeResult:
         """SCD1 MERGE on the null-safe key: insert new keys, update changed rows, skip exact duplicates, remove
-        a key whose last change is a delete. SCD2 keeps history instead (merge_base_scd2)."""
+        a key whose last change is a delete. SCD2 keeps history instead (_write_base_scd2)."""
+        incoming, skipped = self._base_incoming(spec, rows)
+        got = self._write_base(spec, incoming, now)
+        skipped += got.skipped
+        skipped += self._superseded(spec, rows, got.inserted + got.updated + skipped)
+        return MergeResult(inserted=got.inserted, updated=got.updated, skipped=skipped, deleted=got.deleted)
+
+    def _write_base(self, spec: ObjectSpec, incoming: dict[str, dict[str, Any]], now: datetime) -> MergeResult:
+        """Merge one row for each key into base."""
         if spec.base.history == "scd2":
-            return self.merge_base_scd2(spec, rows, now)
+            return self._write_base_scd2(spec, incoming, now)
         if spec.base.history != "scd1":
             raise NotImplementedError(f"base history {spec.base.history!r} is not supported by the local engine")
         rh, op = self.settings.col("record_hash"), self.settings.col("op_type")
-        tbl = self.table(spec, "base")
-        incoming, skipped = self._base_incoming(spec, rows)
+        tbl, skipped = self.table(spec, "base"), 0
 
         existing: dict[str, dict[str, Any]] = {}
         if incoming:
@@ -738,11 +771,10 @@ class LocalIcebergEngine(TableSchemas):
                     tx.delete(In("key_hash", [u["key_hash"] for u in updates] + removed))
                 if updates or inserts:
                     tx.append(self._arrow(spec, "base", inserts + updates))
-        skipped += self._superseded(spec, rows, len(inserts) + len(updates) + len(removed) + skipped)
         return MergeResult(inserted=len(inserts), updated=len(updates) + len(removed), skipped=skipped,
                            deleted=len(removed))
 
-    def merge_base_scd2(self, spec: ObjectSpec, rows: list[dict[str, Any]], now: datetime) -> MergeResult:
+    def _write_base_scd2(self, spec: ObjectSpec, incoming: dict[str, dict[str, Any]], now: datetime) -> MergeResult:
         """SCD2 MERGE: one current version per key, older versions kept with their validity window.
 
         New key: insert a current version (record_effective_date = load time, record_expiration_date = the open
@@ -753,8 +785,7 @@ class LocalIcebergEngine(TableSchemas):
         switched to SCD2 have no indicator and count as current.
         """
         rh = self.settings.col("record_hash")
-        tbl = self.table(spec, "base")
-        incoming, skipped = self._base_incoming(spec, rows)
+        tbl, skipped = self.table(spec, "base"), 0
         current: dict[str, dict[str, Any]] = {}
         if incoming:
             found = tbl.scan(row_filter=In("key_hash", list(incoming))).to_arrow().to_pylist()
@@ -784,7 +815,6 @@ class LocalIcebergEngine(TableSchemas):
                 if closed:
                     tx.delete(And(In("key_hash", [c["key_hash"] for c in closed]), self._current_filter()))
                 tx.append(self._arrow_kept(spec, "base", tbl, closed, versions + inserts))
-        skipped += self._superseded(spec, rows, len(inserts) + len(closed) + skipped)
         return MergeResult(inserted=len(inserts), updated=len(closed), skipped=skipped, deleted=gone)
 
     def rename_tables(self, old_table: str, new_table: str) -> list[str]:

@@ -284,6 +284,14 @@ def test_an_incremental_file_leaves_other_records_open(engine, load):
     assert current(engine, spec, "order_no") == [("A",), ("B",)]
 
 
+def test_a_base_turned_on_later_gets_the_records_of_earlier_files(engine, load):
+    """D215. The second file has only one new record."""
+    load(order_spec(), [order("A", 1), order("B", 2)])
+    spec = order_spec(base={"enabled": True, "history": "scd1"})
+    load(spec, [order("C", 3)])
+    assert sorted(r["order_no"] for r in engine.read_table(spec, "base")) == ["A", "B", "C"]
+
+
 def test_a_record_twice_in_a_file_loads_the_last_one(engine, load):
     r = load(order_spec(), [order("A", 1), order("B", 5), order("A", 7)])
     assert r["status"] == "succeeded", r["message"]
