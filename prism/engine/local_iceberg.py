@@ -666,8 +666,6 @@ class LocalIcebergEngine(TableSchemas):
             touched = And(In("key_hash", list(changes)), self._current_filter())
             found = self.table(spec, "datalake").scan(row_filter=touched).to_arrow().to_pylist() if changes else []
             incoming = {k: {"key_hash": k, op: OP_DELETE} for k in changes} | {r["key_hash"]: r for r in found}
-        if spec.base.history == "scd2":  # closing a deleted key is not built: it stays as it is
-            incoming = {k: r for k, r in incoming.items() if r.get(op) != OP_DELETE}
         return incoming, 0
 
     @staticmethod
@@ -724,8 +722,9 @@ class LocalIcebergEngine(TableSchemas):
         New key: insert a current version (record_effective_date = load time, record_expiration_date = the open
         end date, latest_row_indicator Y). Changed row (different record hash than the current version): close
         the current version (record_expiration_date = load time, latest_row_indicator N) and insert the new one.
-        Same record hash as the current version: skipped, so reprocessing the same data adds nothing. Rows
-        written before the object switched to SCD2 have no indicator and count as current.
+        Same record hash as the current version: skipped, so reprocessing the same data adds nothing. Deleted key:
+        close the current version (D214); when the key comes back it gets a new one. Rows written before the object
+        switched to SCD2 have no indicator and count as current.
         """
         rh = self.settings.col("record_hash")
         s = self.settings.scd2
@@ -736,27 +735,38 @@ class LocalIcebergEngine(TableSchemas):
             found = tbl.scan(row_filter=In("key_hash", list(incoming))).to_arrow().to_pylist()
             current = {e["key_hash"]: e for e in found if self.is_current(e)}
 
-        inserts, closed, versions = [], [], []
+        inserts, closed, versions, gone = [], [], [], 0
+
+        def close(old: dict[str, Any]) -> None:
+            closed.append({**old, "updated_ts": now,
+                           s("effective_from"): old.get(s("effective_from")) or old.get("created_ts"),
+                           s("effective_to"): now, s("is_current"): self._flag["expired"]})
+
         for k, r in incoming.items():
             old = current.get(k)
+            if spec.source.connector == "cdc" and r.get(self.settings.col("op_type")) == OP_DELETE:
+                if old is None:
+                    skipped += 1
+                else:
+                    close(old)
+                    gone += 1
+                continue
             new = {**r, "created_ts": now, "updated_ts": now, **self._version(now, None, True)}
             if old is None:
                 inserts.append(new)
             elif old[rh] == r[rh]:
                 skipped += 1
             else:
-                closed.append({**old, "updated_ts": now,
-                               s("effective_from"): old.get(s("effective_from")) or old.get("created_ts"),
-                               s("effective_to"): now, s("is_current"): self._flag["expired"]})
+                close(old)
                 versions.append(new)
 
-        if inserts or versions:
+        if inserts or closed:
             with tbl.transaction() as tx:
                 if closed:
                     tx.delete(And(In("key_hash", [c["key_hash"] for c in closed]), self._current_filter()))
                 tx.append(self._arrow_kept(spec, "base", tbl, closed, versions + inserts))
-        skipped += self._superseded(spec, rows, len(inserts) + len(versions) + skipped)
-        return MergeResult(inserted=len(inserts), updated=len(versions), skipped=skipped)
+        skipped += self._superseded(spec, rows, len(inserts) + len(closed) + skipped)
+        return MergeResult(inserted=len(inserts), updated=len(closed), skipped=skipped, deleted=gone)
 
     def rename_tables(self, old_table: str, new_table: str) -> list[str]:
         """Rename the staging, datalake and base tables of an object, and its change list. Data files stay where they
@@ -901,10 +911,12 @@ class LocalIcebergEngine(TableSchemas):
         ident, tbl = f"{layer}.{name}", self._found(layer, name)
         if tbl is not None and [f.name for f in tbl.schema().fields] == data.schema.names:
             try:
-                with tbl.transaction() as tx:
-                    if versions:
+                if not versions or versions.items() <= tbl.properties.items():
+                    tbl.overwrite(data, snapshot_properties=carry)
+                else:
+                    with tbl.transaction() as tx:
                         tx.set_properties(versions)
-                    tx.overwrite(data, snapshot_properties=carry)
+                        tx.overwrite(data, snapshot_properties=carry)
                 return
             except (ValueError, TypeError):  # a column changed type
                 pass

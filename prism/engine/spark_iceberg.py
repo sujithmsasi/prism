@@ -1395,8 +1395,6 @@ class SparkIcebergEngine(TableSchemas):
                        .join(keys, "key_hash", "left_semi").withColumn("_has_cur", F.lit(True)))
             rows = keys.join(current, "key_hash", "left").withColumn(
                 op, F.when(F.col("_has_cur"), F.col(op)).otherwise(OP_DELETE)).drop("_has_cur")
-        if spec.base.history == "scd2":  # closing a deleted key is not built: it stays as it is
-            rows = rows.where(F.coalesce(F.col(op), F.lit("")) != OP_DELETE)
         return rows.cache(), 0
 
     def _incoming(self, spec: ObjectSpec, src):
@@ -1548,7 +1546,8 @@ class SparkIcebergEngine(TableSchemas):
         return MergeResult(inserted=inserted, updated=updated + removed, skipped=skipped, deleted=removed)
 
     def _merge_base_scd2(self, spec: ObjectSpec, rows: list[dict[str, Any]], now: datetime) -> MergeResult:
-        """SCD2 base: a changed row closes the current version at load time and adds a new current one."""
+        """SCD2 base: a changed row closes the current version at load time and adds a new current one. A deleted key
+        only closes it (D214)."""
         from pyspark.sql import functions as F
 
         rh = self.settings.col("record_hash")
@@ -1562,8 +1561,12 @@ class SparkIcebergEngine(TableSchemas):
             "key_hash", F.col(rh).alias("_old_hash"), F.lit(True).alias("_exists"))
         j = incoming.join(current, "key_hash", "left").withColumn("_exists", F.coalesce(F.col("_exists"),
                                                                                          F.lit(False)))
-        j = j.where(~(F.col("_exists") & (F.col("_old_hash") == F.col(rh)))).cache()
+        gone = F.coalesce(F.col(self.settings.col("op_type")) == OP_DELETE, F.lit(False)) if spec.source.connector == "cdc" \
+            else F.lit(False)
+        j = j.withColumn("_gone", gone).where(F.when(F.col("_gone"), F.col("_exists")).otherwise(
+            ~(F.col("_exists") & (F.col("_old_hash") == F.col(rh))))).cache()
         n = j.agg(F.sum(F.when(F.col("_exists"), 1).otherwise(0)).alias("changed"),
+                  F.sum(F.when(F.col("_gone"), 1).otherwise(0)).alias("gone"),
                   F.sum(F.when(~F.col("_exists"), 1).otherwise(0)).alias("new")).collect()[0]
         inserted, updated = n["new"] or 0, n["changed"] or 0
         skipped += incoming.count() - inserted - updated
@@ -1571,7 +1574,7 @@ class SparkIcebergEngine(TableSchemas):
         now_lit = F.lit(now).cast("timestamp")
         cols = [f.name for f in self.schema(spec, "base")]
         typed = {f.name: spark_sql_type(f.type) for f in self.schema(spec, "base")}
-        versions = (j.withColumn("created_ts", now_lit).withColumn("updated_ts", now_lit)
+        versions = (j.where(~F.col("_gone")).withColumn("created_ts", now_lit).withColumn("updated_ts", now_lit)
                     .withColumn(eff_col, now_lit).withColumn(exp_col, self._open_end())
                     .withColumn(cur_col, F.lit(self._flag["current"]))
                     .select(*cols, F.lit(None).cast("string").alias("_merge_key")))
@@ -1596,7 +1599,7 @@ class SparkIcebergEngine(TableSchemas):
         incoming.unpersist()
         batch.unpersist()
         self._snapshots["base"] = self._current_snapshot(ident)
-        return MergeResult(inserted=inserted, updated=updated, skipped=skipped)
+        return MergeResult(inserted=inserted, updated=updated, skipped=skipped, deleted=n["gone"] or 0)
 
     # Controls (D64) ----------------------------------------------------------------------------
     def layer_controls(self, spec: ObjectSpec, layer: str, batch_id: str) -> list[CheckResult]:

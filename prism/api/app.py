@@ -340,7 +340,7 @@ class ModelBody(BaseModel):
     log_id: str | None = None  # live log id, polled at /api/run-logs/{log_id}
     params: dict[str, Any] | None = None  # test values for a model's parameters (D115)
     earlier: dict[str, Any] | None = None  # saving: the model before its SQL or mapping was replaced (D197)
-    keep_versions: bool = False  # saving: the person confirmed that the table will hold old versions too (D214)
+    keep_versions: bool = False  # saving: confirmed on the page that old versions stay in the table too (D214)
 
 
 class SqlPartsBody(BaseModel):

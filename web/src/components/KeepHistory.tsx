@@ -82,7 +82,7 @@ export function KeepHistory({ domain, spec, setSpec, columns }: {
                 <option value="run">The time of the run</option>
                 {[...new Set([...times.map((c) => c.name), ...(versions.starts && versions.starts !== "run" ? [versions.starts] : [])])].map((c) => <option key={c} value={c}>{c}</option>)}
               </NativeSelect>
-              <p className="mt-1 text-xs text-muted-foreground">With a date column, a date that is blank, in the future or before the last version gives the time of the run.</p>
+              <p className="mt-1 text-xs text-muted-foreground">PRISM uses the time of the run when the date is blank, in the future or before the last version.</p>
             </div>
             <div>
               <Label>When the logic of the model changes</Label>

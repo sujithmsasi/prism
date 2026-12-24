@@ -12,7 +12,8 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 from prism.api.app import create_app
-from prism.core import catalog, changed_check, day_check_models, job_bundle, lineage, model_history, modelling, query
+from prism.core import (catalog, changed_check, day_check_models, job_bundle, lineage, model_history, modelling, query,
+                        request_agent)
 from prism.core.model_spec import ModelSpec
 from prism.core.modelling import ModelError
 from prism.core.repo_link import DomainRepo
@@ -568,3 +569,27 @@ def test_publish_to_aws_waits_for_lumen(settings):
     assert any("keeps history" in w and "0.14.0" in w for w in why)
     assert not any("keeps history" in w for w in job_bundle.model_reasons(settings, spec, "0.14.0", DomainRepo(repo="a/b"), "glue_spark"))
     assert "spec_field:model_history" in job_bundle.model_requires(spec, "glue_spark")
+
+
+# A request --------------------------------------------------------------------------------------------------------
+
+def test_a_request_asks_what_the_layer_allows():
+    def asked(layer):
+        found = {"inputs": [1], "catalog": [], "answered": set(), "layer": layer}
+        return next((q["options"] for q in request_agent._questions(found, [{"topic": "grain"}]) if q["topic"] == "history"), None)  # noqa: SLF001
+
+    assert asked("mart") is None
+    assert asked("base") == ["Only the latest row", "Keep every old version"]
+    assert [o.split(":")[0] for o in asked("master")] == ["Gold master", "Transaction master", "Component master", "Component master"]
+
+
+def test_the_answer_on_a_request_sets_the_model(settings):
+    World(settings)
+    sql = SQL.replace("s.changed_on", "CAST(:business_date AS DATE) AS etl_business_date")
+    draft = {k: v for k, v in card(sql).items() if k not in ("master_type", "history", "load")}
+    spec = ModelSpec.model_validate(model_history.answered(settings, D, draft, "Transaction master: every old version"))
+    assert (spec.master_type, spec.keeps_history, spec.load.delete_missing) == ("transaction", True, True)
+    assert spec.versions.not_for == ["etl_business_date"]
+    gold = ModelSpec.model_validate(model_history.answered(settings, D, draft, "Gold master: only the latest row"))
+    assert (gold.master_type, gold.keeps_history, gold.load) == ("gold", False, None)
+    assert model_history.answered(settings, D, draft, "As the finance team wants") == draft

@@ -365,6 +365,32 @@ NOT_IN_ORDER = ("The versions of a key would overlap, or a key would have two la
                 "changed outside PRISM?")
 
 
+# What a request says -------------------------------------------------------------------------------------------------
+
+# The answers a person can pick on a request, by layer -> the type of a master, and whether history is kept.
+ANSWERS: dict[str, dict[str, tuple[str | None, bool]]] = {
+    "base": {"Only the latest row": (None, False), "Keep every old version": (None, True)},
+    "master": {"Gold master: only the latest row": ("gold", False), "Transaction master: every old version": ("transaction", True),
+               "Component master: only the latest row": ("component", False),
+               "Component master: every old version": ("component", True)},
+}
+
+
+def answered(settings: Settings, domain: str, data: dict[str, Any], answer: str | None) -> dict[str, Any]:
+    """A new model with the history that the person picked on its request. An answer in other words changes nothing: the
+    engineer sets it on the model page."""
+    found = ANSWERS.get(str(data.get("layer")), {}).get(answer or "")
+    if found is None:
+        return data
+    kind, history = found
+    out = {**data, **({"master_type": kind} if kind else {})}
+    if not history:
+        return out
+    load = {"delete_missing": True, **(data.get("load") or {}), "pattern": "merge", "change_detection": "record_hash"}
+    out |= {"history": "scd2", "load": load}
+    return out | {"versions": proposed(settings, domain, out)}
+
+
 # What PRISM proposes ------------------------------------------------------------------------------------------------
 
 def proposed(settings: Settings, domain: str, data: dict[str, Any]) -> dict[str, Any]:

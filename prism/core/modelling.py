@@ -404,9 +404,9 @@ def _check_history_change(settings: Settings, spec: ModelSpec, confirmed: bool) 
     if spec.keeps_history and about["rows"] and not about["keeps"]:
         readers = f" In PRISM it is read by {', '.join(about['readers'])}: they get only the latest rows, as before." \
             if about["readers"] else ""
-        raise ModelError(f"{table} has {about['rows']} {'row' if about['rows'] == 1 else 'rows'} now, and will also hold old "
-                         f"versions.{readers} Reports and queries outside PRISM will see the old versions too, until they read "
-                         f"only the rows with {settings.scd2('is_current')} = '{settings.scd2_flags['current']}'. Confirm this to save")
+        raise ModelError(f"{table} has {about['rows']} {'row' if about['rows'] == 1 else 'rows'} now. It will also hold old "
+                         f"versions.{readers} Reports and queries outside PRISM will see the old versions too. They must read only "
+                         f"the rows with {settings.scd2('is_current')} = '{settings.scd2_flags['current']}'. Confirm this to save")
 
 
 def history_of(settings: Settings, spec: ModelSpec) -> dict[str, Any]:
