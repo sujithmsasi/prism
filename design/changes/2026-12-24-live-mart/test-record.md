@@ -1,4 +1,4 @@
-# Test record: part 1 (A1 to A10) and part 2 (A11 to A16) of the live mart
+# Test record: part 1 (A1 to A10), part 2 (A11 to A16) and part 3 (A17) of the live mart
 
 - Spec: `./spec.md`. Part 1 covers A1 to A10
 - Commit: a90d0b8 on `feature/prism-live-model` for the walk through the app. 95dc5b7 for `make verify`
@@ -54,7 +54,7 @@ was Chromium, signed in as the engineer. The screenshots are not in the repo.
 | A14 | NOT OBSERVED | Later part (part 2) |
 | A15 | NOT OBSERVED | Later part (part 2) |
 | A16 | NOT OBSERVED | Later part (part 2) |
-| A17 | NOT OBSERVED | Later part (part 3) |
+| A17 | PASS | Seen in part 3. See "Part 3: AWS. A17" below. Nothing ran on LUMEN or AWS |
 
 ## Also seen
 None of these fails an acceptance line. The first two and the fifth were corrected in 95dc5b7. The author then loaded again in the
@@ -80,7 +80,7 @@ The others are as they were.
 
 ## Not observed, and who checks it
 - A11 to A16 -> verifier agent, in the pull request of part 2
-- A17 -> verifier agent, in the pull request of part 3
+- A17 -> seen in part 3, below
 - A load of a run group, and a load with the Spark engine, in the browser -> only the tests ran. The author can look at them in the app
 
 # Part 2: rows that wait in staging. A11 to A16
@@ -209,4 +209,108 @@ No serious finding. Four rare cases were corrected after the walk, each with a t
 
 ## Not observed in part 2, and who checks it
 - Waiting rows with the Spark engine in the browser -> only the tests ran
-- A17 -> verifier agent, in the pull request of part 3
+- A17 -> seen in part 3, below
+
+# Part 3: AWS. A17
+
+- Spec: `./spec.md`. Part 3 covers A17. It passes
+- Commit: 7434cb3 on `feature/prism-live-aws`, with no uncommitted changes, for the tests and the walk
+- Where: Linux, Python 3.13.18, Node v22.24.0. Local engine in the app. Local engine and Spark in the tests
+- Recorded by: verifier agent, 2026-12-24
+
+**Nothing ran on LUMEN or AWS.** PRISM made the job configs, and this walk read them in the publish preview. No pull request was
+opened. The domain was linked to a made-up repository, `acme/finance-assets`, and PRISM had no GitHub token. So each preview said
+"Could not compare with the repository".
+
+## make verify (part 3)
+Run by the author at 2fa4919, with the texts that were corrected after the walk.
+
+```text
+PRISM verify summary: commit 2fa4919, Linux 6.18.44-fc-v5705, Python 3.13.18, Node v22.24.0
+========================================================================
+PASS          python tests                       2932 passed, 15 skipped, 10 warning [977s]
+NOT OBSERVED  skipped python tests               15 skipped: 6 x could not import 'anthropic'; 5 x cfn-lint is not installed; 3 x could not import 'boto3'; 1 x could not import 'grpc'
+PASS          AI evals (stand-in AI)             14 golden cases, score 1.00 [3s]
+PASS          web build (type check + bundle)     [18s]
+PASS          web tests                          587 passed [34s]
+PASS          line endings
+NOT OBSERVED  scrub: secrets                     gitleaks is not installed: https://github.com/gitleaks/gitleaks
+NOT OBSERVED  scrub: personal patterns           no .scrub-patterns file (or only blank lines): add your personal details, one per line
+PASS          scrub: home-folder paths
+PASS          scrub: files that must not travel
+PASS          scrub: notebooks with outputs
+PASS          scrub: licence and copyright
+------------------------------------------------------------------------
+RESULT: PASS (3 not observed)
+```
+
+## Acceptance line (part 3)
+The tests ran once, with 2 workers: `python -m pytest tests/test_live_job.py -n 2`. The result was `29 passed, 6 warnings in 40.37s`,
+with no test skipped. So the Spark test ran too.
+
+The app ran from a new folder outside the repo, with a new web build. All data was synthetic. The browser was Chromium,
+signed in as the engineer. The screenshots are not in the repo.
+
+| # | Status | Evidence |
+|---|---|---|
+| A17 | PASS | The 29 tests passed. Also seen in the app, in the steps below |
+
+Two live marts were used. `payments_by_status_live` reads the object `payment_in_transit` live. `merchant_activity_live` was made
+with **Make a live mart**, and follows the master `merchant_activity`.
+
+**1. Without waiting rows, LUMEN 0.3.1**
+- Both previews could be published. The inputs were only objects: `payment_in_transit` for the first mart, and
+  `onetimetransaction` and `paninfo` for the second.
+- Both had the note about `read: live` and `run_after_load`, and the note that the scheduler starts the job.
+- In both job configs, each input had `read: current`. There was no `compiled.live`, and no `input_read:live` in `requires`.
+- The digest was made again from `compiled`, and it was the same.
+- `day_check.inputs` of `merchant_activity_live` names `master.merchant_activity`.
+
+**2. The datalake step of `payment_in_transit` set to Every 30 minutes, LUMEN 0.3.1**
+- It was set with **Change start** in the browser. The page named `payments_by_status_live` as a live mart to publish again.
+- The preview of the object said "This cannot be published". The reason names release 0.13.0 and the release of the job, 0.3.1.
+- The preview of `payments_by_status_live` gave its reason too, with the same two releases. **Open pull request** was off in both.
+- The job config of this mart now had `read: live`, `compiled.live` with one entry, and `input_read:live` in `requires`.
+- The digest was a new one, and it was right. Without the entry in `live`, the digest is a different one. So `live` is inside it.
+- The preview of `merchant_activity_live` was exactly the same as in step 1.
+
+**3. The same, with the domain on LUMEN 0.13.0**
+- The release was changed in **Edit domain**. All three previews could be published.
+- The job config of the object had `split.datalake.every_minutes` 30.
+
+**4. Back to Right after staging, and LUMEN 0.3.1**
+- All three previews were exactly the same as in step 1.
+
+**5. Followed models**
+- The preview of `merchant_activity` said "These live marts have the SQL of this model in their jobs: merchant_activity_live.
+  Publish them again after this model, so that they use its new version."
+- A live mart that follows a model with only a draft was refused in the preview: "input model open_payments is not published in
+  finance_accounting: publish it first". **Open pull request** was off.
+
+**6. The page**
+- At 1440 px and at 390 px the object page had no sideways scroll: with each choice, and while the start was changed.
+- Browser console: only the 401 before the sign-in, and the 409 of the refused draft. No other errors.
+
+## Also seen (part 3)
+None of these fails A17. The first four and the refusal of a draft were corrected after the walk. The author then saw the title
+and the label again in the browser, at 1440 px and at 390 px. The others are as they were.
+- **Two titles for the same thing.** A refused object says "This cannot be published". A refused live mart says "Check before
+  publishing", as all its notes do. Only the text and the button show that it is refused.
+- **The label "Default"** is for how the job starts. But it stands just before "Datalake step", so it can look like the label of
+  that step. It still says "Default" when the step is set to every 30 minutes. At 390 px the two are alone on one line.
+- **The reason on the object** does not say where to change the datalake step. The reason on the live mart does.
+- **The note about older releases** also shows on LUMEN 0.13.0: "Older LUMEN releases do not know these". That release has to know
+  `read: live`.
+- **Two notes say almost the same thing**, one about `freshness_tier` and one about `read: live`. The marks around the field names
+  show as plain text.
+- **The preview of the refused object** has no CloudFormation file. The preview of the refused live mart has one.
+- **The refusal of a draft** starts with a small letter, and "input model" is not plain.
+- **At 390 px** the name of the new branch goes up to the edge of the preview, and its hyphen before "v1" is cut off. This part was
+  not changed here.
+
+## Not observed in part 3, and who checks it
+- Any run in LUMEN or AWS: the job of a live mart, the clock of the datalake step, and the SQL in `live` -> the LUMEN team, after
+  release 0.13.0 exists
+- A comparison with a real repository, and a real pull request -> the author, with a GitHub token
+- Publish itself, for the refused jobs. Only the preview and its button were seen in the app -> the author
+- `runtime.live_since` in `config.yaml`. The release on the domain was used -> only the tests ran

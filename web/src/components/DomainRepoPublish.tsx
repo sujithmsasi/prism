@@ -587,6 +587,13 @@ export function jobStartText(start: JobStartMode): string {
   return "Control-M starts the Lambda through lumen-launch. The Lambda loads any waiting files, or stops if there are none. If it fails, Control-M raises the incident.";
 }
 
+const EVERY = [15, 30, 60, 120, 240];
+
+/** When the datalake step of a Lambda job runs (D213), for example "Every 30 minutes". */
+export function datalakeStepText(every: number | null): string {
+  return every === null ? "Right after staging" : `Every ${every} minutes`;
+}
+
 /** How an object's Lambda staging job starts (D113): the orchestrator by default, or when a file lands. */
 export function JobStartRow({ domain, object }: { domain: string; object: string }) {
   const qc = useQueryClient();
@@ -594,6 +601,7 @@ export function JobStartRow({ domain, object }: { domain: string; object: string
   const q = useQuery({ queryKey: key, queryFn: () => api.objectJobStart(domain, object) });
   const [editing, setEditing] = useState(false);
   const [choice, setChoice] = useState<JobStartMode>("orchestrator");
+  const [every, setEvery] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const s: JobStart | undefined = q.data;
@@ -604,7 +612,8 @@ export function JobStartRow({ domain, object }: { domain: string; object: string
     setBusy(true);
     setError(null);
     try {
-      qc.setQueryData(key, await api.saveObjectJobStart(domain, object, choice));
+      const changes = s.datalake_waits ? { start: choice } : { start: choice, datalake_every: every };
+      qc.setQueryData(key, await api.saveObjectJobStart(domain, object, changes));
       await qc.invalidateQueries({ queryKey: ["domain-repo-preview", domain] });
       setEditing(false);
     } catch (e) {
@@ -622,6 +631,13 @@ export function JobStartRow({ domain, object }: { domain: string; object: string
           <span className="font-medium">Starts</span>
           <span>{label(s.start)}</span>
           <Badge tone={s.start === s.default ? "muted" : "info"}>{s.start === s.default ? "Default" : "Own setting"}</Badge>
+          {!s.datalake_waits && (
+            <div className="flex flex-wrap items-center gap-2 sm:border-l sm:pl-2">
+              <span className="font-medium">Datalake step</span>
+              <span>{datalakeStepText(s.datalake_every)}</span>
+              <Badge tone={s.datalake_every === null ? "muted" : "info"}>{s.datalake_every === null ? "Default" : "Own setting"}</Badge>
+            </div>
+          )}
         </div>
         {!editing && (
           <Button
@@ -629,6 +645,7 @@ export function JobStartRow({ domain, object }: { domain: string; object: string
             variant="outline"
             onClick={() => {
               setChoice(s.start);
+              setEvery(s.datalake_every);
               setError(null);
               setEditing(true);
             }}
@@ -638,6 +655,16 @@ export function JobStartRow({ domain, object }: { domain: string; object: string
         )}
       </div>
       <div className="text-xs text-muted-foreground">{jobStartText(editing ? choice : s.start)}</div>
+      {(editing ? every : s.datalake_every) !== null && (
+        <div className="text-xs text-muted-foreground">
+          New rows wait in staging until the datalake step runs. A live mart shows them before that.
+        </div>
+      )}
+      {s.live_marts.length > 0 && (
+        <div className="text-xs text-muted-foreground">
+          These live marts read this object: {s.live_marts.join(", ")}. After a change of the datalake step, publish them again too.
+        </div>
+      )}
       {editing && (
         <div className="flex flex-wrap items-end gap-2">
           <NativeSelect aria-label="How this job starts" className="w-80" value={choice} onChange={(e) => setChoice(e.target.value as JobStartMode)} disabled={busy}>
@@ -647,6 +674,21 @@ export function JobStartRow({ domain, object }: { domain: string; object: string
               </option>
             ))}
           </NativeSelect>
+          {!s.datalake_waits && (
+            <NativeSelect
+              aria-label="When the datalake step runs"
+              className="w-56"
+              value={every ?? ""}
+              onChange={(e) => setEvery(e.target.value ? Number(e.target.value) : null)}
+              disabled={busy}
+            >
+              {[null, ...EVERY, ...(s.datalake_every && !EVERY.includes(s.datalake_every) ? [s.datalake_every] : [])].map((m) => (
+                <option key={m ?? ""} value={m ?? ""}>
+                  {datalakeStepText(m)}
+                </option>
+              ))}
+            </NativeSelect>
+          )}
           <Button size="sm" onClick={save} disabled={busy}>
             {busy ? <Loader2 className="animate-spin" /> : null} Save
           </Button>

@@ -30,10 +30,9 @@ from typing import Any, Callable
 
 import yaml
 
-from prism.core import appflow, day_check_job, lifecycle, lumen_releases, table_format
+from prism.core import appflow, day_check_job, job_start, lifecycle, live_job, lumen_releases, table_format
 from prism.core.config import Settings
 from prism.core.domain_repos import _config
-from prism.core.model_spec import reads_live
 from prism.core.repo_link import GLUE_LUMEN_SINCE, GRAVITON_SINCE, JDBC_SINCE, DomainRepo, glue_release, lumen_release
 from prism.core.spec import ObjectSpec
 from prism.core.spec_io import dump_object_spec
@@ -569,7 +568,8 @@ def column_settings(settings: Settings) -> dict[str, Any]:
 
 def job_config(settings: Settings, spec: ObjectSpec, repo: DomainRepo, *, spec_path: str, infra_path: str,
                digest: str, adapter: str, reason: str, lumen_version: str | None = None,
-               refs: dict[str, str] | None = None, start: str = "orchestrator") -> dict[str, Any]:
+               refs: dict[str, str] | None = None, start: str = "orchestrator",
+               datalake_every: int | None = None) -> dict[str, Any]:
     system = spec.source.system
     stack = resource_name(spec.domain, system, spec.object)
     name = resource_name(spec.domain, system, spec.object,
@@ -578,7 +578,7 @@ def job_config(settings: Settings, spec: ObjectSpec, repo: DomainRepo, *, spec_p
     extra: dict[str, Any] = {}
     if adapter in SPLIT_LIKE:
         deploy["datalake_job_name"] = f"{stack}-datalake"
-        extra["split"] = split_block(settings, spec, start)
+        extra["split"] = split_block(settings, spec, start, datalake_every)
     if adapter == JSON_ADAPTER and spec.is_json:
         del extra["split"]["whole_run_on_glue_above_mb"]  # Glue loads staged rows; it never opens the JSON file
         extra["json"] = json_block(settings, spec)
@@ -630,12 +630,13 @@ def landing_key_filter(spec: ObjectSpec) -> dict[str, str]:
     return {"prefix": location}
 
 
-def split_block(settings: Settings, spec: ObjectSpec, start: str = "orchestrator") -> dict[str, Any]:
+def split_block(settings: Settings, spec: ObjectSpec, start: str = "orchestrator",
+                datalake_every: int | None = None) -> dict[str, Any]:
     """The `split` section of a lambda_glue_split job config (D97): which step runs where, when LUMEN keeps the
     datalake on the Lambda, and how the Lambda starts (D113): invoked by the orchestrator (the default), or by a new
     landing file, with a catch-up schedule and failure alerts. Only this adapter's job configs carry it, and only
     LUMEN releases that run the adapter read them, so job configs for the other adapters keep their LUMEN 0.1.0
-    shape."""
+    shape. `datalake_every` is the clock of the datalake step (D213): in between, the rows wait in staging."""
     limits = split_settings(settings)
     trigger: dict[str, Any] = {"start": start, "landing": {"bucket_parameter": "LandingBucket"}}
     if start == "file_arrival":
@@ -650,7 +651,8 @@ def split_block(settings: Settings, spec: ObjectSpec, start: str = "orchestrator
         "staging": {"adapter": "lambda_pyiceberg", "entry_point": ADAPTERS["lambda_pyiceberg"]["entry_point"],
                     "layers": ["staging"]},
         "datalake": {"adapter": "glue_spark", "entry_point": ADAPTERS["glue_spark"]["entry_point"],
-                     "layers": downstream, "on_lambda_when": on_lambda},
+                     "layers": downstream, "on_lambda_when": on_lambda,
+                     **({"every_minutes": datalake_every} if datalake_every else {})},
         "whole_run_on_glue_above_mb": limits["whole_run_on_glue_above_mb"],
         "trigger": trigger,
     }
@@ -1129,20 +1131,21 @@ def render(settings: Settings, spec: ObjectSpec, repo: DomainRepo, *, adapter: s
     infra_path = repo.path(repo.infra_path, spec.domain, system, spec.object)
     if len({spec_path, job_path, infra_path}) < 3:
         raise BundleError("the spec, job and infra paths must differ")
+    clock = job_start.datalake_every(settings, spec)
+    every = clock if chosen == SPLIT_ADAPTER else None
     if chosen == SPLIT_ADAPTER and start is None:
-        from prism.core import job_start
-
         start = job_start.mode(settings, spec.domain, spec.object)
     job = job_config(settings, spec, repo, spec_path=spec_path, infra_path=infra_path, digest=digest,
                      adapter=chosen, reason=reason, lumen_version=lumen_version, start=start or "orchestrator",
-                     refs=connection_refs(settings, spec.domain) if spec.source.connector == "jdbc" else {})
+                     datalake_every=every, refs=connection_refs(settings, spec.domain) if spec.source.connector == "jdbc" else {})
     bundle = Bundle(domain=spec.domain, system=system, object=spec.object, version=spec.spec_version, digest=digest,
                     adapter=chosen, reason=reason, lumen_version=job["lumen"]["version"], job=job,
                     lumen_source="job" if lumen_version else "domain")
     bundle.files.append(BundleFile(spec_path, spec_text, "spec"))
     bundle.files.append(BundleFile(job_path, json.dumps(job, indent=2) + "\n", "job"))
     held = [raise_split] if raise_split else [*spec_reasons(settings, [spec], bundle.lumen_version),
-                                              *format_3_reasons(settings, spec, repo, chosen)]
+                                              *format_3_reasons(settings, spec, repo, chosen),
+                                              *clock_reasons(settings, job)]
     if held:
         bundle.blocked = True
         bundle.warnings += held
@@ -1164,6 +1167,8 @@ def render(settings: Settings, spec: ObjectSpec, repo: DomainRepo, *, adapter: s
     else:
         bundle.warnings.append(f"{ADAPTERS[chosen]['label']} has no {repo.iac} template yet, so this object cannot be "
                                "published to the domain repository. Pick another engine or wait for that adapter.")
+    if clock and not every:
+        bundle.warnings.append(live_job.no_clock_note(spec.object, clock))
     bundle.warnings.extend(speed_notes(spec))
     bundle.warnings.extend(day_check_notes(settings, [spec], [job.get("day_check")], bundle.lumen_version))
     bundle.files.extend(repo_files(repo, {job_path: lumen_version}))
@@ -1207,12 +1212,15 @@ def split_notes(repo: DomainRepo, adapter: str, job: dict[str, Any] | None = Non
                 "this job's own Lambda. It also reads, writes and deletes files under _prism/json/ in the landing "
                 "bucket."]
     alerts = "the repository variable ALERT_TOPIC_ARN" if github else f"AlertTopicArn in {repo.parameters_path()}"
-    start = trigger_start(((job or {}).get("split") or {}).get("trigger"))
-    if start != "file_arrival":
-        return [f"The orchestrator (Control-M through lumen-launch) invokes this job's Lambda, which loads the files "
+    split = (job or {}).get("split") or {}
+    every = (split.get("datalake") or {}).get("every_minutes")
+    clock = [f"The datalake step runs at most every {every} minutes. In between, new rows wait in staging. The first start of the "
+             "Lambda after that time loads them, also when there is no new file."] if every else []
+    if trigger_start(split.get("trigger")) != "file_arrival":
+        return [*clock, f"The orchestrator (Control-M through lumen-launch) invokes this job's Lambda, which loads the files "
                 f"waiting in landing or exits; {landing} names the bucket it looks in. To start it when a file lands "
                 "instead, change Starts on the object page."]
-    return [f"A new landing file starts this job once {landing} names the landing bucket and that bucket sends "
+    return [*clock, f"A new landing file starts this job once {landing} names the landing bucket and that bucket sends "
             "events to Amazon EventBridge. No orchestrator watches it, so set "
             f"{alerts} to the operations team's SNS topic: a Lambda run that fails after its retries and a failed "
             "datalake Glue run are published there."]
@@ -1730,7 +1738,23 @@ def route_model(adapter: str | None, picked_by: str | None = None) -> tuple[str,
     return MODEL_ADAPTER, f"model: default runner {MODEL_ADAPTER} (Glue)"
 
 
-def model_requires(spec: Any, adapter: str) -> list[str]:
+def live_since(settings: Settings) -> str:
+    """The first LUMEN release that reads rows which wait in staging (D213). A release file that names the capability wins over
+    the proposed release, and runtime.live_since wins over both."""
+    return str((_config(settings).get("runtime") or {}).get("live_since")
+               or lumen_releases.since(settings, live_job.CAPABILITY, live_job.SINCE))
+
+
+def clock_reasons(settings: Settings, job: dict[str, Any]) -> list[str]:
+    """Why the LUMEN release of an object's job cannot give its datalake step a clock of its own."""
+    every = ((job.get("split") or {}).get("datalake") or {}).get("every_minutes")
+    version, since = (job.get("lumen") or {}).get("version") or "0", live_since(settings)
+    if not every or lumen_release(version) >= lumen_release(since):
+        return []
+    return [live_job.object_reason(job["object"], every, since, version)]
+
+
+def model_requires(spec: Any, adapter: str, live: bool = False) -> list[str]:
     """Capability ids the model needs from its LUMEN release (D90), so a catalogue gate can refuse one it lacks."""
     out = {f"runner:{adapter}", "model_runner"}
     if spec.build.mode == "steps":
@@ -1745,6 +1769,8 @@ def model_requires(spec: Any, adapter: str) -> list[str]:
             out.add(TABLE_FORMAT)
     if any(i.read == "changes" for i in spec.inputs):
         out.add("input_read:changes")
+    if live:  # it reads rows that wait in staging
+        out.add(live_job.CAPABILITY)
     return sorted(out)
 
 
@@ -1756,9 +1782,9 @@ def model_reasons(settings: Settings, spec: Any, lumen_version: str, repo: Domai
         out.append(f"Input {', '.join(changes)} reads only its changed rows (read: changes). A total over only those rows "
                    "would replace the right total. So the model cannot be published this way. Set the input to read its "
                    "current rows, and set Rebuild to \"Only the changed rows\" in the model's load settings.")
-    if reads_live(spec):
-        out.append("This mart reads an input live, and PRISM does not write its job for AWS yet. It runs in PRISM. To publish now, "
-                   "set the input to read the saved table.")
+    since = live_since(settings)
+    if reason := live_job.reason(settings, spec, since, lumen_release(lumen_version) < lumen_release(since), lumen_version):
+        out.append(reason)
     since = str((_config(settings).get("runtime") or {}).get("rebuild_changed_since")
                 or lumen_releases.since(settings, REBUILD_CHANGED, REBUILD_CHANGED_SINCE))
     if spec.load is not None and spec.load.rebuild == "changed" and lumen_release(lumen_version) < lumen_release(since):
@@ -1821,7 +1847,7 @@ def model_job_config(settings: Settings, spec: Any, repo: DomainRepo, *, spec_pa
         **day_check_block(day_check_job.model_block(settings, spec)),
         "load": spec.load.model_dump(mode="json") if spec.load is not None else {"pattern": "rebuild"},
         "params": [p.model_dump(mode="json", exclude_none=True) for p in spec.params],
-        "requires": model_requires(spec, adapter),
+        "requires": model_requires(spec, adapter, live=bool(compiled.get("live"))),
         # The same column names as an object job config, so LUMEN reads an object input's current rows (D181).
         "settings": {"audit_columns": dict(MODEL_AUDIT_COLUMNS), **column_settings(settings)},
         "resources": glue_resources(MODEL_RESOURCES[adapter], repo),
@@ -1932,5 +1958,6 @@ def render_model(settings: Settings, spec: Any, spec_text: str, repo: DomainRepo
     bundle.files.extend(repo_files(repo, {job_path: lumen_version}))
     bundle.warnings.extend(model_notes(settings, bundle, repo))
     bundle.warnings.extend(speed_notes(spec, MODEL_FIELDS))
+    bundle.warnings.extend(live_job.notes(spec, late=lumen_release(bundle.lumen_version) < lumen_release(live_since(settings))))
     bundle.warnings.extend(day_check_notes(settings, [spec], [job.get("day_check")], bundle.lumen_version))
     return bundle

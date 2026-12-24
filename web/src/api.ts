@@ -2299,6 +2299,12 @@ export interface JobStart {
   set_by: string | null;
   set_at: string | null;
   options: { value: JobStartMode; label: string }[];
+  /** Minutes between two runs of the datalake step in AWS (D213). Null: it runs right after staging. */
+  datalake_every: number | null;
+  /** Why the rows of this object cannot wait in staging. Null when they can. */
+  datalake_waits: string | null;
+  /** The published live marts that read this object. */
+  live_marts: string[];
 }
 
 export type AppLogLevel = "DEBUG" | "INFO" | "WARNING" | "ERROR";
@@ -3085,8 +3091,8 @@ export const api = {
   saveObjectLumenPin: (d: string, o: string, version: string | null) =>
     request<LumenPin>(`${obj(d, o)}/lumen-pin`, { method: "PUT", body: JSON.stringify({ version }) }),
   objectJobStart: (d: string, o: string) => request<JobStart>(`${obj(d, o)}/job-start`),
-  saveObjectJobStart: (d: string, o: string, start: JobStartMode) =>
-    request<JobStart>(`${obj(d, o)}/job-start`, { method: "PUT", body: JSON.stringify({ start }) }),
+  saveObjectJobStart: (d: string, o: string, changes: { start?: JobStartMode; datalake_every?: number | null }) =>
+    request<JobStart>(`${obj(d, o)}/job-start`, { method: "PUT", body: JSON.stringify(changes) }),
   groupLumenPin: (d: string, g: string) => request<LumenPin>(`${rg(d, g)}/lumen-pin`),
   saveGroupLumenPin: (d: string, g: string, version: string | null) =>
     request<LumenPin>(`${rg(d, g)}/lumen-pin`, { method: "PUT", body: JSON.stringify({ version }) }),

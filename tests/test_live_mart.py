@@ -12,11 +12,10 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 from prism.api.app import create_app
-from prism.core import (catalog, changed_rows, job_bundle, lineage, live_model, model_steps, modelling, register, run_groups,
+from prism.core import (catalog, changed_rows, lineage, live_model, model_steps, modelling, register, run_groups,
                         workflows)
 from prism.core.model_spec import ModelSpec
 from prism.core.modelling import ModelError
-from prism.core.repo_link import DomainRepo
 from prism.core.workflow_spec import WorkflowNode
 from tests.test_day_check import sample, sql  # noqa: F401 (sample is a fixture)
 from tests.test_day_check_models import CARD, DAY, TXN, D, checked, load_inputs, model, small
@@ -836,14 +835,6 @@ def test_the_lineage_names_the_model_that_is_followed(ready):
 def test_changed_rows_are_not_offered(ready):
     found = modelling.changed_rows_options(ready, D, live())
     assert not found["possible"] and "all its rows" in found["reason"]
-
-
-def test_a_live_mart_waits_with_its_pull_request(ready):
-    """The job config for AWS is a later part, so nothing half ready leaves PRISM."""
-    spec = ModelSpec.model_validate(live())
-    repo = DomainRepo(repo="a/b", root="data/prism")
-    said = job_bundle.model_reasons(ready, spec, "0.12.0", repo, job_bundle.MODEL_ADAPTER)
-    assert any("reads an input live" in r for r in said)
 
 
 # A9: both engines --------------------------------------------------------------------------------------------------

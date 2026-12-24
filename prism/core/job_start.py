@@ -9,7 +9,10 @@ is watching (D113).
 It is a runtime setting of the job, like its LUMEN pin (D96), so it lives here and in the job config, never in the
 spec, which stays engine-free (D90). Kept per domain in warehouse/_prism/job_start/<domain>.json:
 
-    {"objects": {"<object>": {"start": "file_arrival", "by": "...", "at": "..."}}}
+    {"objects": {"<object>": {"start": "file_arrival", "datalake_every": 30, "by": "...", "at": "..."}}}
+
+`datalake_every` (D213) gives the datalake step of the job its own clock, in minutes. Rows then wait in staging, and a live
+mart can already read them. Without it, the datalake step runs right after staging.
 """
 
 from __future__ import annotations
@@ -20,14 +23,16 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from prism.core import catalog, lifecycle
+from prism.core import catalog, lifecycle, waiting
 from prism.core.config import Settings
+from prism.core.spec import ObjectSpec
 
 ORCHESTRATOR = "orchestrator"
 FILE_ARRIVAL = "file_arrival"
 MODES = (ORCHESTRATOR, FILE_ARRIVAL)
 LABELS = {ORCHESTRATOR: "Orchestrator (Control-M) invokes it", FILE_ARRIVAL: "A new landing file starts it"}
 APPLIES_TO = ("cdc", "file_csv")  # sources whose Lambda job reads files from landing (D97)
+EVERY_LEAST, EVERY_MOST = 5, 1440  # minutes between two runs of the datalake step
 _lock = threading.Lock()
 
 
@@ -57,35 +62,73 @@ def mode(settings: Settings, domain: str, obj: str) -> str:
     return entry.get("start") if entry.get("start") in MODES else ORCHESTRATOR
 
 
+def datalake_every(settings: Settings, spec: ObjectSpec) -> int | None:
+    """Minutes between two runs of the datalake step in AWS. None: it runs right after staging."""
+    every = (_read(settings, spec.domain)["objects"].get(spec.object) or {}).get("datalake_every")
+    return every if every and _why_no_clock(spec) is None else None
+
+
+def _why_no_clock(spec: ObjectSpec) -> str | None:
+    if spec.source.connector not in APPLIES_TO:
+        return "In AWS, only jobs that read files from landing have a datalake step of their own."
+    return waiting.why_not(spec)
+
+
 def describe(settings: Settings, domain: str, obj: str) -> dict[str, Any]:
     spec = catalog.load_object(settings, domain, obj)  # NotFound for an unknown object
     entry = _read(settings, domain)["objects"].get(obj) or {}
-    current = mode(settings, domain, obj)
+    why = _why_no_clock(spec)
     return {
-        "start": current,
+        "start": mode(settings, domain, obj),
         "default": ORCHESTRATOR,
         "applies": spec.source.connector in APPLIES_TO,
+        "datalake_every": datalake_every(settings, spec),
+        "datalake_waits": why,  # why its rows cannot wait in staging; None when they can
+        "live_marts": _live_marts(settings, spec) if why is None else [],
         "set_by": entry.get("by"),
         "set_at": entry.get("at"),
         "options": [{"value": m, "label": LABELS[m]} for m in MODES],
     }
 
 
+def _live_marts(settings: Settings, spec: ObjectSpec) -> list[str]:
+    """The published live marts that read this object. Their job configs follow its clock, so they are published again."""
+    from prism.core import live_model
+
+    return live_model.readers(settings, spec.domain, obj=spec.object)
+
+
 def set_mode(settings: Settings, domain: str, obj: str, start: str | None) -> dict[str, Any]:
-    """Set how the object's Lambda job starts. Empty or "orchestrator" returns it to the default. The change
-    reaches the domain repository with the object's next publish."""
+    return save(settings, domain, obj, {"start": start})
+
+
+def save(settings: Settings, domain: str, obj: str, changes: dict[str, Any]) -> dict[str, Any]:
+    """Set how the object's Lambda job starts (`start`: empty or "orchestrator" is the default) and the clock of its datalake
+    step (`datalake_every`: None is right after staging). What `changes` does not have stays. The change reaches the domain
+    repository with the object's next publish."""
     spec = catalog.load_object(settings, domain, obj)
-    start = (start or "").strip() or ORCHESTRATOR
-    if start not in MODES:
-        raise StartError(f"start is one of {', '.join(MODES)}")
-    if start == FILE_ARRIVAL and spec.source.connector not in APPLIES_TO:
-        raise StartError(f"only file and CDC objects can start when a file lands, not {spec.source.connector}")
+    given: dict[str, Any] = {}
+    if "start" in changes:
+        start = (changes["start"] or "").strip() or ORCHESTRATOR
+        if start not in MODES:
+            raise StartError(f"start is one of {', '.join(MODES)}")
+        if start == FILE_ARRIVAL and spec.source.connector not in APPLIES_TO:
+            raise StartError(f"only file and CDC objects can start when a file lands, not {spec.source.connector}")
+        given["start"] = None if start == ORCHESTRATOR else start
+    if "datalake_every" in changes:
+        every = changes["datalake_every"]
+        if every is not None:
+            if type(every) is not int or not EVERY_LEAST <= every <= EVERY_MOST:
+                raise StartError(f"The datalake step can run every {EVERY_LEAST} to {EVERY_MOST} minutes. Give a whole number.")
+            if why := _why_no_clock(spec):
+                raise StartError(f"The datalake step of {obj} runs right after staging. {why}")
+        given["datalake_every"] = every
     with _lock:
         data = _read(settings, domain)
-        if start == ORCHESTRATOR:
-            data["objects"].pop(obj, None)
-        else:
-            data["objects"][obj] = {"start": start, "by": lifecycle.approver_name(),
+        entry = {**(data["objects"].pop(obj, None) or {}), **given}
+        kept = {k: entry[k] for k in ("start", "datalake_every") if entry.get(k)}
+        if kept:
+            data["objects"][obj] = {**kept, "by": lifecycle.approver_name(),
                                     "at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
         _write(settings, domain, data)
     return describe(settings, domain, obj)
