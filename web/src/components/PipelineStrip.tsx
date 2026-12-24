@@ -5,7 +5,7 @@ import { cn } from "@/lib/utils";
 // Landing file -> staging -> datalake (-> base, when the object keeps a 1:1 base table) for the latest run.
 export function PipelineStrip({ run, withBase = true }: { run: RunBrief | null; withBase?: boolean }) {
   const rows = run?.rows ?? {};
-  const stopped = run && !["succeeded", "skipped_already_loaded"].includes(run.status);
+  const stopped = run && !["succeeded", "skipped_already_loaded", "waiting_in_staging"].includes(run.status);
   const steps = [
     {
       name: "Landing file",

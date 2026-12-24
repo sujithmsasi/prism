@@ -1,6 +1,7 @@
 # Live marts
 
-Decision: D211. Code: `prism/core/live_model.py`, `prism/core/model_spec.py`, `web/src/components/LiveMart.tsx`.
+Decisions: D211 and D212. Code: `prism/core/live_model.py`, `prism/core/waiting.py`, `prism/core/model_spec.py`,
+`web/src/components/LiveMart.tsx`.
 
 A live mart shows a few important numbers minutes after a load. It follows a master or mart that exists already. It does not
 wait for that model to run, and it keeps no copy of its logic.
@@ -32,7 +33,8 @@ key: [merchant_account]
 load: {pattern: merge, delete_missing: true, run_after_load: true}
 ```
 
-In a mart that you write yourself, choose **Live, from the loaded rows** on an input that is a model.
+In a mart that you write yourself, choose **Live, from the newest rows** on an input that is a model.
+On an input that is an object, choose **Live, with the rows that wait in staging**.
 
 ## What a run does
 
@@ -47,6 +49,37 @@ In a mart that you write yourself, choose **Live, from the loaded rows** on an i
   gives other totals than its table. The run then fails with the name of that model, and the old rows stay.
 - **All rows are built again.** Nothing is added to an old total. So a late, changed or deleted row is right in the next run.
 - When no row changed, no save is made in the table.
+
+## Rows that wait in staging
+
+A datalake load of a large table takes minutes. So a load can stop earlier, and a live mart still has its rows.
+
+1. Open the object, and choose **Load to staging only**. The staging tests run as always.
+2. The rows wait in staging, and the live marts behind the object run. They have the new rows already.
+3. The object page says how many rows wait, and since when.
+4. The next **Run now** takes the waiting rows to the datalake first. **Load the waiting rows** does only that.
+
+Each batch goes to the datalake as if it had loaded when it came: in the same order, with the same load time. If one batch does not
+load, the next ones wait too, so an older row never comes over a newer one.
+
+| Kind of object | Can its rows wait? |
+|---|---|
+| Change files (CDC) | Yes. For each key, the last change by the sequence column counts |
+| Files with only new and changed rows | Yes. For each key, the row that came last counts |
+| Databases with an incremental extract | Yes. The next extract starts after the waiting rows |
+| Full files and full extracts | No. Only the datalake load finds the rows that are gone |
+| JSON files and objects with child tables | No. Their tables load together |
+| Salesforce, REST API, Kafka | Not yet |
+
+- A batch that fails its staging tests is never read.
+- A deleted key goes away at once. A change older than the datalake row is left out, as in a load.
+- A load can run at the same moment as a live mart. No row then counts twice, and none is missing.
+- Columns that stay in staging only are never read.
+- Reprocess and the full re-extract always go to the datalake.
+- An object with waiting rows, or its source system, cannot get a new name. Load the rows first.
+- Each engine has its own staging, so rows wait on the engine that loaded them.
+
+On the command line: `python -m prism run --spec <file> --to staging`, and later `python -m prism run --spec <file> --waiting`.
 
 ## After each load
 
@@ -74,7 +107,10 @@ The draft has one line for each value. It compares the live table with the saved
 | It ran for another business date, and a value differs | Behind: run it for the date that the check names |
 | Its last run failed or wrote nothing, and a value differs or newer rows came | Behind: see the runs of that model |
 | It ran from a draft | Behind: publish the draft or discard it, and run it again |
+| Rows wait in staging, and a value differs | Behind: load the waiting rows, then check |
 | Both have the newest rows, and a value differs | Different |
+
+An object with waiting rows of the checked day is Behind too, because its datalake table does not have them yet.
 
 ## What is refused, and why
 
@@ -96,9 +132,11 @@ rows. The end of day check then shows the difference.
 
 `POST /api/domains/{domain}/models/{model}/live` with `values`, and if needed `key`, `where` and `name`. It saves a draft.
 
+`POST /api/objects/{domain}/{object}/runs` with `"to": "staging"` stops at staging. `GET .../waiting` gives the waiting batches, and
+`POST .../waiting/load` takes them to the datalake.
+
 ## Limits
 
-- The numbers are as new as the datalake. Rows that wait in staging are not read yet.
 - The numbers can still change during the day. The followed model stays the final one.
 - A run checks its own tests, and that no model behind it repeats a key. It does not run the other tests and rules of those
   models.

@@ -172,7 +172,7 @@ function TableStatus({ domain, t }: { domain: string; t: DbTable }) {
 }
 
 function ImportResults({ domain, results }: { domain: string; results: TableImportResult[] }) {
-  const failed = results.filter((r) => r.status === "error" || (r.run && !["succeeded", "skipped_already_loaded"].includes(r.run.status)));
+  const failed = results.filter((r) => r.status === "error" || (r.run && !["succeeded", "skipped_already_loaded", "waiting_in_staging"].includes(r.run.status)));
   return (
     <Callout
       tone={failed.length ? "warn" : "good"}

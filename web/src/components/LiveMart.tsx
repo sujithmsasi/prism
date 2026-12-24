@@ -122,31 +122,41 @@ export function LiveBanner({ domain, live, failed, draft, now }: { domain: strin
         {failed && <p>The last run failed, so these are older numbers. {failed}</p>}
         {live.slow && <p>{live.slow}</p>}
         <p>
-          It follows {live.follows.map((f, n) => <span key={f.model}>{n > 0 && " and "}<a href={href.model(domain, f.model)}>{f.model}</a></span>)},
-          and works these numbers out again from the loaded rows. {live.after_load ? (draft ? "Once published, it runs after each load." : "It runs after each load.") : "It runs when a person or a workflow starts it."}
+          {live.follows.length > 0
+            ? <>It follows {live.follows.map((f, n) => <span key={f.model}>{n > 0 && " and "}<a href={href.model(domain, f.model)}>{f.model}</a></span>)}, and works these numbers out again from the newest rows.</>
+            : "It works these numbers out again from the newest rows of its objects."}{" "}
+          {live.after_load ? (draft ? "Once published, it runs after each load." : "It runs after each load.") : "It runs when a person or a workflow starts it."}
         </p>
         {live.sources.length > 0 && (
           <ul className="flex flex-wrap gap-x-4 text-xs text-muted-foreground">
-            {live.sources.map((s) => <li key={s.ref}><Mono className="text-xs">{s.ref}</Mono>: {s.loaded ? clockTime(s.loaded, now) : "no load yet"}</li>)}
+            {live.sources.map((s) => <li key={s.ref}><Mono className="text-xs">{s.ref}</Mono>: {s.loaded ? clockTime(s.loaded, now) : "no load yet"}{!!s.waiting && `, with ${s.waiting.toLocaleString()} ${s.waiting === 1 ? "row" : "rows"} from staging`}</li>)}
           </ul>
+        )}
+        {!!live.datalake_only?.length && (
+          <p className="text-xs text-muted-foreground">
+            The rows of {live.datalake_only.join(", ")} cannot wait in staging. This mart reads them from the datalake.
+          </p>
         )}
       </div>
     </Callout>
   );
 }
 
-/** How a mart reads another model: its saved table, or live. Nothing to choose for an object, or in a base or a master. */
+/** How a mart reads an input: a model from its saved table or live, an object from the datalake or with the rows that wait in
+ * staging too. Nothing to choose in a base or a master. */
 export function ReadChoice({ spec, index, setSpec }: { spec: ModelSpec; index: number; setSpec: (s: ModelSpec) => void }) {
   const input = spec.inputs[index];
-  if (input.kind !== "model" || (spec.layer !== "mart" && input.read !== "live")) return null;
+  if (spec.layer !== "mart" && input.read !== "live") return null;
+  const isModel = input.kind === "model";
+  if (!isModel && !["current", "live"].includes(input.read ?? "current")) return null; // it reads every version
   const inputs = (where: string) => spec.inputs.map((i, n) => (n === index ? { ...i, filter: where || null } : i));
   return (
     <>
     <label className="flex items-center gap-1.5">
       read
       <NativeSelect value={input.read ?? "current"} onChange={(e) => setSpec(setRead(spec, index, e.target.value as "current" | "live"))} className="h-7 text-xs" aria-label={`How to read ${input.ref}`}>
-        <option value="current">Its saved table</option>
-        <option value="live">Live, from the loaded rows</option>
+        <option value="current">{isModel ? "Its saved table" : "The datalake"}</option>
+        <option value="live">{isModel ? "Live, from the newest rows" : "Live, with the rows that wait in staging"}</option>
       </NativeSelect>
     </label>
     {input.read === "live" && (

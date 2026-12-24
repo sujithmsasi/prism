@@ -244,9 +244,18 @@ def about(settings: Settings, spec: ModelSpec, runs: list[dict[str, Any]]) -> di
                 follows.append({"model": i.ref, "layer": followed(settings, spec.domain, i.ref).layer})
             except catalog.NotFound:  # it was deleted, and the build error says so
                 follows.append({"model": i.ref, "layer": None})
-    return {"follows": follows, "after_load": spec.load is not None and spec.load.run_after_load,
+    return {"follows": follows, "datalake_only": _datalake_only(settings, spec), "after_load": spec.load is not None and spec.load.run_after_load,
             **((wrote or {}).get("live") or {"data_up_to": None, "sources": []}),
             "slow": _slow(settings, spec, wrote) if wrote else None}
+
+
+def _datalake_only(settings: Settings, spec: ModelSpec) -> list[str]:
+    """The objects behind the mart whose rows cannot wait in staging (D212)."""
+    try:
+        return [ref for ref in sources(settings, spec) if waiting.why_not(
+            catalog.load_object(settings, spec.domain, catalog.table_owner(settings, spec.domain, ref)))]
+    except catalog.NotFound:  # one was deleted, and the build error says so
+        return []
 
 
 def _slow(settings: Settings, spec: ModelSpec, run: dict[str, Any]) -> str | None:

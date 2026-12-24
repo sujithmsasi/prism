@@ -642,6 +642,17 @@ export interface Run extends RunBrief {
   rest_api?: { window: string; pages: number; records: number; tables?: JsonRun["tables"] };
   /** On the last result of Run now: the live marts that ran after it (D211). */
   live_marts?: LiveMartRun[];
+  /** When the rows came to staging, for a batch that waited there before the datalake took it (D212). */
+  staged?: string | null;
+}
+
+/** The rows of an object that wait in staging, and whether a load can stop there (D212). */
+export interface WaitingRows {
+  can_wait: boolean;
+  reason: string | null;
+  rows: number;
+  since: string | null;
+  batches: { batch_id: string; file: string; rows: number; etl_business_date: string; staged_at: string }[];
 }
 
 export interface Column {
@@ -1572,9 +1583,12 @@ export interface ModelLoad {
 /** How new the numbers of a live mart are, and what it follows (D211). `loaded`: the end of the last load that its run read. */
 export interface LiveAbout {
   follows: { model: string; layer: string | null }[];
+  /** Objects whose rows cannot wait in staging, so the mart has them after the datalake load (D212). */
+  datalake_only?: string[];
   after_load: boolean;
   data_up_to: string | null;
-  sources: { ref: string; loaded: string | null }[];
+  /** `waiting`: how many of its rows were still in staging (D212). */
+  sources: { ref: string; loaded: string | null; waiting?: number }[];
   slow: string | null;
 }
 
@@ -2750,6 +2764,12 @@ export const api = {
   domain: (domain: string) => request<DomainOverview>(`/api/domains/${domain}`),
   object: (domain: string, name: string) => request<ObjectDetail>(obj(domain, name)),
   runs: (domain: string, name: string) => request<Run[]>(`${obj(domain, name)}/runs`),
+  waiting: (domain: string, name: string, engine: string) => request<WaitingRows>(`${obj(domain, name)}/waiting?engine=${engine}`),
+  loadWaiting: (domain: string, name: string, engine: string | null, logId: string | null) =>
+    request<{ results: Run[]; summary: ObjectSummary }>(`${obj(domain, name)}/waiting/load`, {
+      method: "POST",
+      body: JSON.stringify({ engine, log_id: logId }),
+    }),
   runNow: (
     domain: string,
     name: string,
@@ -2758,6 +2778,7 @@ export const api = {
     businessDate: string | null = null,
     engine: string | null = null,
     logId: string | null = null,
+    to: "staging" | null = null,
   ) =>
     request<{ results: Run[]; summary: ObjectSummary }>(`${obj(domain, name)}/runs`, {
       method: "POST",
@@ -2769,6 +2790,7 @@ export const api = {
         ...(businessDate ? { business_date: businessDate } : {}),
         ...(engine ? { engine } : {}),
         ...(logId ? { log_id: logId } : {}),
+        ...(to ? { to } : {}),
       }),
     }),
   runLogLive: (logId: string, after: number) =>

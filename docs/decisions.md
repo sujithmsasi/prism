@@ -1576,6 +1576,23 @@ Why: a second copy of the logic for quick numbers sooner or later gives other nu
 Extends: D94 (marts), D183 (latency), D204 and D209 (the check). Differs from D192, which builds only changed rows.
 Revisit if: a run takes longer than the time between two loads, or a person needs live numbers with history.
 
+## D212. Rows can wait in staging, and a live mart reads them over the datalake
+- **Load to staging only** stops a run after the staging tests. The run then has the status `waiting_in_staging`, and run control notes the batch in `staging_waiting`: its file, rows, business date and staging save.
+- The next normal load takes the waiting batches first, oldest first. Each one loads with its own load time, so the datalake is the same as without the wait. A batch that the datalake does not take stops the ones after it.
+- One batch has one run record. It is written again when the datalake has the rows.
+- A batch is noted only after its tests pass, so a live mart never reads a failed batch.
+- The local engine keeps a waiting batch in staging until the datalake has it. Before, each load replaced the one before. The Spark engine keeps every batch already, and a load now leaves the other waiting saves alone.
+- `read: live` works on an object input of a mart too, and on every object behind a followed model. PRISM gives it the datalake rows with the waiting rows over them, in one SQL for both engines (`waiting.current_rows_sql`).
+- Change files: the changes after the sequence that the datalake knows, in the order of the source. Others: the last row that arrived. An equal row keeps the datalake row, so batch id and load time are also the same as after the load.
+- No row counts twice when a load runs at the same moment. A load takes a batch off the list after the datalake has it, and before the next batch. A live run reads the list, then both tables as of one save, then the list again. When the list changed, it reads again.
+- Full files, JSON files and objects with child tables cannot wait. Only the datalake load finds what is gone from them, or keeps their tables together.
+- The end of day check says Behind while rows of that day wait.
+Details in `docs/live-mart.md`.
+Why: a datalake load of a large table starts a big job, and staging is quick. The datalake can then load every 30 minutes, and live numbers are still minutes old.
+Differs from the plan: no place is written in the datalake save. The list in run control is enough, and older datalake saves need no change.
+Extends: D64 (staging of the Spark engine), D205 (old changes), D211 (live marts).
+Revisit if: two programs load the same object at the same moment, or change files often come in the wrong order.
+
 ## Open
 - Live marts (D211): which numbers need it, how old they may be, and whether a dashboard may show numbers that are not final
 - End of day check (D204): which hour it runs in AWS and who starts it, and whether JSON files, REST API and Salesforce objects need the source side too

@@ -278,6 +278,7 @@ def test_a_load_to_staging_runs_the_live_mart(feed):
     assert [(r["model"], r["status"]) for r in out[-1]["live_marts"]] == [("transit_live", "passed")]
     about = modelling.model_detail(feed.settings, D, "transit_live")["live"]
     assert about["data_up_to"] == out[-1]["finished"] and about["sources"][0]["waiting"] == 1
+    assert about["datalake_only"] == []
 
 
 def test_a_waiting_object_is_not_renamed_and_a_deleted_one_forgets(feed):
@@ -321,14 +322,16 @@ def test_the_api(feed):
     assert refused.status_code == 422 and "full" in refused.json()["detail"]
 
 
-def test_the_command_line(feed, capsys):
-    root = ["--config", str(feed.settings.root / "config.yaml")]
+def test_the_command_line(feed, capsys, monkeypatch):
+    monkeypatch.setattr("prism.cli.load_settings", lambda *a, **k: feed.settings)
     path = feed.file(("I", 1, "initiated", 10))
     spec = str(next(feed.settings.specs.rglob(f"{CDC}.yaml")))
-    assert main([*root, "run", str(path), "--spec", spec, "--to", "staging"]) == 0
+    assert main(["run", str(path), "--spec", spec, "--to", "staging"]) == 0
     assert catalog.waiting_batches(feed.settings, feed.spec)["rows"] == 1
-    assert main([*root, "run", "--spec", spec, "--waiting"]) == 0
+    assert main(["run", "--spec", spec, "--waiting"]) == 0
     assert "succeeded" in capsys.readouterr().out and feed.lake() == [("1", "initiated", "10.00")]
+    assert main(["run", "--spec", spec, "--to", "staging", "--force"]) == 1
+    assert "Reprocess" in capsys.readouterr().out
 
 
 # Both engines -----------------------------------------------------------------------------------------------------

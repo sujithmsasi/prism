@@ -1087,10 +1087,12 @@ def _run_with(settings: Settings, spec: ObjectSpec, eng, *, sample: str | None, 
     from prism.core.pipeline import load_waiting, run_file
 
     if spec.source.connector == "jdbc":
-        from prism.core import jdbc_source
+        from prism.core import jdbc_source, waiting
 
         # Before the extract: one that finds no changed rows writes no file, and the waiting rows must load then too (D212).
         first = [] if staging_only else [r.to_dict() for r in load_waiting(settings, spec, eng)]
+        if first and waiting.batches(settings, spec, eng.name):
+            return first  # one did not load, and newer rows must not go before it
         return first + jdbc_source.run_extract(settings, spec, eng, full=sample == "extract_full", force=force,
                                                business_date=business_date, staging_only=staging_only)
     if spec.source.connector == "salesforce":
