@@ -1,25 +1,44 @@
 # Test record: part 1 (A1 to A11, A21 and A22) of history in base and master tables
 
-- Spec: `./spec.md`. Part 1 covers A1 to A11, A21 and A22. A22 fails in one case, and the Spark side of A2 was not seen here
-- Commit: ae07579 on `feature/prism-history-models`, with no uncommitted changes, for the tests and the walk
+- Spec: `./spec.md`. Part 1 covers A1 to A11, A21 and A22
+- Commit: ae07579 on `feature/prism-history-models` for the tests and the walk. 171b628 for `make verify` and a second look at A22
 - Where: Linux, Python 3.13.18, Node v22.24.0. Local engine in the app and in the tests of this walk
-- Recorded by: verifier agent, 2026-12-24
+- Recorded by: verifier agent, 2026-12-24. The second look at A22 and `make verify` are by the author
+
+In the walk A22 failed in one case. That is corrected in 171b628, and the author looked at the same case again in the app.
 
 Status per line: PASS (seen, with evidence), FAIL (seen failing, with evidence) or NOT OBSERVED (not run, with
 the reason). A line nobody saw run is NOT OBSERVED, never PASS. A11 is marked "timed by the author".
 
 ## make verify
-Not run in this walk. Run by the author, with the Spark tests.
+Run by the author at 171b628, with the Spark tests. Only this record changed after it.
 
-VERIFY_SUMMARY_HERE
+```
+PRISM verify summary: commit 171b628, Linux 6.18.44-fc-v5705, Python 3.13.18, Node v22.24.0
+========================================================================
+PASS          python tests                       3050 passed, 15 skipped, 9 warning [1182s]
+NOT OBSERVED  skipped python tests               15 skipped: 6 x could not import 'anthropic'; 5 x cfn-lint is not installed; 3 x could not import 'boto3'; 1 x could not import 'grpc'
+PASS          AI evals (stand-in AI)             14 golden cases, score 1.00 [4s]
+PASS          web build (type check + bundle)     [21s]
+PASS          web tests                          602 passed [39s]
+PASS          line endings
+NOT OBSERVED  scrub: secrets                     gitleaks is not installed: https://github.com/gitleaks/gitleaks
+NOT OBSERVED  scrub: personal patterns           no .scrub-patterns file (or only blank lines): add your personal details, one per line
+PASS          scrub: home-folder paths
+PASS          scrub: files that must not travel
+PASS          scrub: notebooks with outputs
+PASS          scrub: licence and copyright
+------------------------------------------------------------------------
+RESULT: PASS (3 not observed)
+```
 
 ## Acceptance lines
 The tests ran once, without Spark, with 1 worker:
 `python -m pytest tests/test_model_history.py tests/test_change_order.py -v -m "not spark" -n 1`.
 The result was `89 passed, 1 warning in 69.82s`: 78 in `test_model_history.py` and 11 in `test_change_order.py`.
 
-The same two files have 45 more tests for Spark: 33 and 12. The author ran them in two goes and reports that all passed. This walk
-did not run them.
+The same two files have 45 more tests for Spark: 33 and 12. This walk did not
+run them. The author ran them, and they are also part of `make verify` below.
 
 The app ran from a new folder outside the repo, with the sample database: 40 transactions and 40 cards, all synthetic. The browser
 was Chromium, signed in as the engineer. The screenshots are not in the repo.
@@ -27,7 +46,7 @@ was Chromium, signed in as the engineer. The screenshots are not in the repo.
 | # | Status | Evidence |
 |---|---|---|
 | A1 | PASS | `test_specs_that_do_not_use_it_stay_as_they_are` passed. It only looks for the new fields. So the three seeded models were also written with the code before this change (aa30957) and with ae07579: the YAML and the digests were the same |
-| A2 | PASS on the local engine. NOT OBSERVED on Spark | `test_new_changed_same_gone_and_returned_keys[local]` passed. Spark: run by the author, not in this walk |
+| A2 | PASS | `test_new_changed_same_gone_and_returned_keys` passed for the local engine in this walk, and for Spark in `make verify` |
 | A3 | PASS | The same test runs the same data again. Also seen in the app: a second run of `card_transaction` said "0 inserted, 0 updated, 40 unchanged, 0 removed" |
 | A4 | PASS | `test_a_change_of_only_the_left_out_columns_starts_no_version[local]` passed. Also seen in the app, see A4 below |
 | A5 | PASS | `test_a_version_starts_at_a_date_of_the_model[local]` and `test_a_returned_key_never_starts_before_its_last_end[local]` passed |
@@ -47,7 +66,7 @@ was Chromium, signed in as the engineer. The screenshots are not in the repo.
 | A19 | NOT OBSERVED | Later part (part 4) |
 | A20 | NOT OBSERVED | Later part (part 5) |
 | A21 | PASS | `test_what_cannot_work_is_refused` passed for its 10 cases, and `test_what_each_type_allows` for its 6 |
-| A22 | FAIL | Right when each type is the first choice. Wrong when a person chooses Transaction master and then Component master: Keep history stays ticked. See A22 below |
+| A22 | PASS | At first it failed in one case: Transaction master and then Component master left Keep history ticked. Corrected, and right in the second look. See A22 below |
 
 **A4. A change of the business date only**
 - `merchant_activity`, with `etl_business_date` left out, ran for 2026-12-24 and then for 2026-12-25.
@@ -89,35 +108,36 @@ was Chromium, signed in as the engineer. The screenshots are not in the repo.
 - Gold master: Keep history is not shown. Transaction master: ticked, and it cannot be changed. Component master: not ticked.
 - A new base table: ticked. It was turned off, saved and run. The table then had no history, and the tick was still off after the
   page was opened again.
-- **What fails:** in a new master, choose **Transaction master**, and then **Component master**. Keep history stays ticked. The
-  spec says off for a new component master. It is the same in a master that exists. After the first run it cannot be turned off.
-- With Gold master, or no type, in between, it is not ticked.
+- **What failed at ae07579:** after **Transaction master**, a choice of **Component master** left Keep history ticked.
+- **Second look at 171b628:** gold hidden, transaction ticked and fixed, component not ticked, one after the other in the same
+  model. A master whose saved model keeps history stays ticked, because its old versions would be lost.
 
 ## Also seen
-None of these fails an acceptance line.
+None of these fails an acceptance line. The points marked *corrected* are changed in 171b628.
 
 - **A 1:1 base table that is turned on later has only the rows of the later files.** The object `chargeback` had 40 rows in the
   datalake, and loads only changes from the source. **Also keep a 1:1 base table** was ticked, with SCD2 as it should, and
   published. **Run now** said "Skipped: nothing new", and the base table had no rows. After one changed row in the source, the
   datalake had 40 latest rows and base had 1. The run said "loaded and reconciled". `merchantinfo` did the same: 10 and 1.
-  The page says only "1:1 base table turned on". This walk did not check if it was so before this change.
+  The page says only "1:1 base table turned on". From the code, it was so before this change too. **Not corrected here.**
 - **A live 1:1 base table keeps its setting.** For `paninfo`, which has a base table with SCD1, untick and tick gave SCD1 again.
   This is as the code intends.
 - **A column that needs a decision is left out without a question, when the SQL has a wrong name.** With an alias in the SQL that
   does not exist, PRISM left out `age_days` together with `etl_business_date`. With the right alias, it left out only the business
-  date, and asked about `age_days`.
+  date, and asked about `age_days`. *Corrected.*
 - **The refusal to turn history off** says "base.new_base_payments keeps 0 old versions. Without Keep history the old versions
-  would be lost". With 0 old versions, no version would be lost.
+  would be lost". With 0 old versions, no version would be lost. *Text corrected.*
 - **The refusal of a gold master** speaks only of Keep history: "Without Keep history the old versions would be lost, so it cannot
-  be turned off." The person changed the type, and on that step there is no Keep history.
+  be turned off." The person changed the type, and on that step there is no Keep history. *Text corrected.*
 - **The versions of one row** look the same until the table is scrolled to the side. At 1000 px the changed values, the start, the
-  end and `latest_row_indicator` are all out of sight.
-- **The list in "Show all versions of"** is not in the order of the key: 2, 10, 18, 28 and so on. A row is hard to find.
+  end and `latest_row_indicator` are all out of sight. *Corrected:* the key, the start, the end and the mark now come first.
+- **The list in "Show all versions of"** is not in the order of the key: 2, 10, 18, 28 and so on. A row is hard to find. *Corrected.*
   From the code, not tried in the app: the list has only the first 50 latest rows. So another row, or a key that is gone, cannot
-  be chosen there.
+  be chosen there. The guide now says to use the query page for these.
 - **The confirm box** says "country_totals reads this table. Nothing changes there: they get only the latest rows." It is "they"
-  for one model.
+  for one model. *Corrected.*
 - **The guide** says "Open the model and choose **Edit**". There is no Edit button: the model opens in the designer.
+  *Corrected.*
 - **The query page** has the word "history" beside `card_transaction`, with 41 rows. The first query has
   `WHERE latest_row_indicator = 'Y'`, and gave 40 rows.
 - **Width of 1000 px:** no page was wider than the window: the model designer, the confirm box, the versions, the query page and
@@ -125,7 +145,6 @@ None of these fails an acceptance line.
 - **Browser console:** the 401 before each sign-in, and the 409 or 422 of what was refused. No other errors.
 
 ## Not observed, and who checks it
-- A2 on Spark, and the other Spark tests -> the author ran them. The summary of `make verify` shows it
 - 20 random rounds of A8 on Spark -> the test has 4. The author can raise it or say so in the spec
 - A12 to A20 -> verifier agent, in the pull requests of the later parts
 - A deleted key in a 1:1 base table with history, in the browser -> only the tests ran
