@@ -94,9 +94,24 @@ This is the second walk. In the first walk A12 failed: with `bank_transfer`, a f
 live rows were not the same as the datalake after the load. That is corrected, and the same case was walked again here.
 
 ## make verify (part 2)
-Not run in this walk. The author runs it at the final commit and puts the summary here.
+Run by the author at 5a7c4d1, with the Spark tests. Only this record changed after it.
 ```
-(the author fills this in: from "PRISM verify summary" to "RESULT:")
+PRISM verify summary: commit 5a7c4d1, Linux 6.18.44-fc-v5705, Python 3.13.18, Node v22.24.0
+========================================================================
+PASS          python tests                       2904 passed, 15 skipped, 5 warning [764s]
+NOT OBSERVED  skipped python tests               15 skipped: 6 x could not import 'anthropic'; 5 x cfn-lint is not installed; 3 x could not import 'boto3'; 1 x could not import 'grpc'
+PASS          AI evals (stand-in AI)             14 golden cases, score 1.00 [3s]
+PASS          web build (type check + bundle)     [15s]
+PASS          web tests                          585 passed [30s]
+PASS          line endings
+NOT OBSERVED  scrub: secrets                     gitleaks is not installed: https://github.com/gitleaks/gitleaks
+NOT OBSERVED  scrub: personal patterns           no .scrub-patterns file (or only blank lines): add your personal details, one per line
+PASS          scrub: home-folder paths
+PASS          scrub: files that must not travel
+PASS          scrub: notebooks with outputs
+PASS          scrub: licence and copyright
+------------------------------------------------------------------------
+RESULT: PASS (3 not observed)
 ```
 
 ## Acceptance lines (part 2)
