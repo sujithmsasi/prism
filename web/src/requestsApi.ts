@@ -121,7 +121,7 @@ export interface RequestFlag {
   resolved_by: string | null;
   resolution: string | null;
   resolved_time: string | null;
-  /** PRISM closed it: a person fixed it in the saved model (D206). */
+  /** PRISM closed it: a person fixed it in the saved model (D207). */
   closed?: boolean;
   /** A change queued for the next rebuild; "Send queued changes to Build" sends every queued change at once. */
   change?: string | null;
@@ -335,13 +335,13 @@ export interface BuildRecord {
   notice: string | null;
   /** Why the AI could not be used for this build, so the rules made it instead. */
   ai_down?: string | null;
-  /** The AI gave no usable answer, and the SQL is as it was (D206). */
+  /** The AI gave no usable answer, and the SQL is as it was (D207). */
   sql_kept?: boolean;
-  /** The agent changed how the model is built; the model before it can be brought back on the model page (D206). */
+  /** The agent changed how the model is built; the model before it can be brought back on the model page (D207). */
   kept_earlier?: boolean;
-  /** The kept model is one a person saved; a second agent build does not replace it (D206). */
+  /** The kept model is one a person saved; a second agent build does not replace it (D207). */
   kept_person?: boolean;
-  /** A person changed the model on the model page after this agent build (D206). */
+  /** A person changed the model on the model page after this agent build (D207). */
   edited?: boolean;
   /** What the agent did with each change it was asked for in this build. */
   changes?: BuildChange[];
@@ -446,7 +446,7 @@ export interface ChangeRequest {
   waiting_for?: string | null;
   /** What PRISM is doing on this request right now, for example a build another page started (D172). */
   working?: RequestWork | null;
-  /** The model on the model page (D206). changed: it has edits this request has not taken in. edited: a person
+  /** The model on the model page (D207). changed: it has edits this request has not taken in. edited: a person
    *  changed it after the last agent build. */
   saved_model?: { changed: boolean; edited: boolean } | null;
   /** Sending the queued changes starts an agent build (PRISM does not make them all by itself). */

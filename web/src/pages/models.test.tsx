@@ -226,7 +226,7 @@ describe("models pages", () => {
     "GET /api/domains/d/requests?model=m1": [{ id: "REQ-3", title: "t", stage, stage_title, created: "x", created_by: "e", updated: null, model: "m1", model_name: "m1", layer: "base", open_questions: 0, open_flags: 0, jira: null }],
   });
 
-  it("takes the saved model into its request with no agent build, then opens the request (D206)", async () => {
+  it("takes the saved model into its request with no agent build, then opens the request (D207)", async () => {
     let release: () => void = () => {};
     const fetchMock = mockFetch(inRequest("build", "Build"));
     const others = fetchMock.getMockImplementation()!;
@@ -245,7 +245,7 @@ describe("models pages", () => {
     window.location.hash = "";
   });
 
-  it("keeps Use this model off while there are unsaved changes (D206)", async () => {
+  it("keeps Use this model off while there are unsaved changes (D207)", async () => {
     mockFetch(inRequest("verify", "Verify"));
     wrap(<ModelDesigner domain="d" model="m1" />);
     const use = (await screen.findByRole("button", { name: /Use this model in REQ-3/ })) as HTMLButtonElement;
@@ -256,7 +256,7 @@ describe("models pages", () => {
     expect(screen.getByText(/Save the draft first\. Then press/)).toBeTruthy();
   });
 
-  it("starts from the model as it is now, not from an older copy the page remembers (D206)", async () => {
+  it("starts from the model as it is now, not from an older copy the page remembers (D207)", async () => {
     const routes = inRequest("build", "Build");
     const old = mapped();
     const now = { ...mapped(), description: "changed by the agent build" };
@@ -267,7 +267,7 @@ describe("models pages", () => {
     expect(await screen.findByText("changed by the agent build")).toBeTruthy();
   });
 
-  it("offers Use this model only at Build and Verify (D206)", async () => {
+  it("offers Use this model only at Build and Verify (D207)", async () => {
     mockFetch(inRequest("review", "Review and evidence"));
     wrap(<ModelDesigner domain="d" model="m1" />);
     expect(await screen.findByRole("link", { name: /Back to REQ-3/ })).toBeTruthy();

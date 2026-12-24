@@ -8,7 +8,7 @@
 2. Failing tests (`tests/test_use_saved_model.py`)
 3. Core and API
 4. The model page and the request page, with their tests
-5. D206, `make verify`, test record, pull request
+5. D207, `make verify`, test record, pull request
 
 ## Dependencies
 None.

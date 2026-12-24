@@ -689,7 +689,7 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
   const [testValues, setTestValues] = useState<Record<string, string>>({});
 
   useEffect(() => {
-    // Only from a read made now: an agent build may have changed the model since this page last had it (D206).
+    // Only from a read made now: an agent build may have changed the model since this page last had it (D207).
     if (detail.data && detail.isFetchedAfterMount && !spec) {
       latest.current = detail.data.spec;
       setSpecState(detail.data.spec);
@@ -729,7 +729,7 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
     return fromCatalog.length ? fromCatalog : (preview?.inputs?.find((i) => i.ref === ref)?.columns ?? []);
   };
   const refresh = () => {
-    void qc.invalidateQueries({ queryKey: ["request", domain] }); // its request says that the saved model changed (D206)
+    void qc.invalidateQueries({ queryKey: ["request", domain] }); // its request says that the saved model changed (D207)
     return qc.invalidateQueries({ queryKey: ["models", domain] });
   };
 
@@ -1272,7 +1272,7 @@ function PreviewError({ preview }: { preview: ModelPreview }) {
 /** A model a request is building or changing points back to that request, where its change report and tests are. */
 function OpenRequestBanner({ domain, model, unsaved }: { domain: string; model: string; unsaved: boolean }) {
   const qc = useQueryClient();
-  // Takes the saved model into its request with no agent build, then opens the request (D206).
+  // Takes the saved model into its request with no agent build, then opens the request (D207).
   const use = useMutation({
     mutationFn: (id: string) => requestsApi.useModel(domain, id),
     onSuccess: (req) => {

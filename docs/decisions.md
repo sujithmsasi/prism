@@ -1462,7 +1462,7 @@ Why: an expected row has a few columns and an output row has all of them, so the
 Reverses: D173 (only how a failing example is shown).
 Revisit if: the rows under a failed rule need the same (only the columns the rule uses).
 
-## D206. A request goes on with the model a person saved, with no new agent build
+## D207. A request goes on with the model a person saved, with no new agent build
 - The model page has "Use this model in REQ-n" while the request is at Build or Verify. PRISM takes in the saved model, runs its tests and opens the request. No agent build runs, so the SQL stays as it was saved. Refresh on the request does the same.
 - When the model changed since the last look, PRISM looks at the open review points again. It works out its own points from the rules. For the agent's points, one AI call reads only the changed lines and says which points are fixed. PRISM closes a point only when a changed line has a name from that point. With no usable AI answer, the points stay open. The page says so, and the next Refresh tries again.
 - A closed point says that PRISM closed it, and why. Undo opens it again. The reviewer gets the list of closed points. A change that waits in the queue for a closed point is not sent any more. A point that a person decided is not touched.

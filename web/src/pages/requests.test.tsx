@@ -947,7 +947,7 @@ describe("RequestPage", () => {
     resolution: "turn the sign", resolved_by: "engineer", resolved_time: "2026-12-10T12:03:00Z",
   };
 
-  it("says what really runs: only an agent build says that the agent builds the model (D206)", async () => {
+  it("says what really runs: only an agent build says that the agent builds the model (D207)", async () => {
     const { posts, release } = holdPosts(later("build", { build: { ...later("build").build!, report: REPORT }, can_accept: true, accept_block: null }));
     wrap(<RequestPage domain="fin" id="REQ-1" />);
     for (const [button, says, agent] of [
@@ -969,7 +969,7 @@ describe("RequestPage", () => {
     release();
   });
 
-  it("offers the saved model when it changed after the last check, and points to Mark build ready after it (D206)", async () => {
+  it("offers the saved model when it changed after the last check, and points to Mark build ready after it (D207)", async () => {
     let taken = false;
     const fetchMock = mockFetch({
       "GET /api/domains/fin/requests/REQ-1": () => ({ status: 200, body: later("build", { saved_model: { changed: !taken, edited: true }, can_accept: taken, accept_block: null }) }),
@@ -985,7 +985,7 @@ describe("RequestPage", () => {
     expect(fetchMock.mock.calls.some(([u]) => String(u).includes("/send-back"))).toBe(false);
   });
 
-  it("asks before an agent build that can change the saved model, and Keep my model starts nothing (D206)", async () => {
+  it("asks before an agent build that can change the saved model, and Keep my model starts nothing (D207)", async () => {
     const queued = later("build", {
       saved_model: { changed: false, edited: true }, queued_build: true,
       flags: [{ ...signPoint, change: "turn the sign" }],
@@ -1008,7 +1008,7 @@ describe("RequestPage", () => {
     await waitFor(() => expect(sent()).toBe(1));
   });
 
-  it("asks before accepting a plan when a person's saved model waits, and says when the saved model does not build (D206)", async () => {
+  it("asks before accepting a plan when a person's saved model waits, and says when the saved model does not build (D207)", async () => {
     const plan = later("plan", { files: { ...later("plan").files, plan: later("plan").files.build }, saved_model: { changed: false, edited: true }, can_accept: true, accept_block: null });
     const fetchMock = mockFetch({ "GET /api/domains/fin/requests/REQ-1": plan });
     const view = wrap(<RequestPage domain="fin" id="REQ-1" />);
@@ -1027,7 +1027,7 @@ describe("RequestPage", () => {
     expect(screen.queryByLabelText("Saved model is in this request")).toBeNull();
   });
 
-  it("shows points PRISM closed as fixed, a kept model, and an AI answer that changed nothing (D206)", async () => {
+  it("shows points PRISM closed as fixed, a kept model, and an AI answer that changed nothing (D207)", async () => {
     const build = { ...later("build").build!, report: REPORT, kept_earlier: true, ai_down: "This was not made. The SQL was not changed.", sql_kept: true };
     mockFetch({
       "GET /api/domains/fin/requests/REQ-1": later("build", {

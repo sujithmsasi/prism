@@ -2,7 +2,7 @@
 
 - Intent: `./intent.md` (approved 2026-12-24)
 - Status: draft; reviewed with the pull request
-- Decisions: adds D206; builds on D168, D172 and D197
+- Decisions: adds D207; builds on D168, D172 and D197
 
 ## Design
 - Spec fields: none.
@@ -46,7 +46,7 @@
 ## Standards check
 - thin-front-ends: core decides what is edited, fixed and queued. The pages show it.
 - plain-language: "saved model", "agent build". No word like draft diff or rebase.
-- decisions-log: D206. D204 and D205 are on open branches.
+- decisions-log: D207. D204 to D206 are on open branches.
 
 ## Risks and rollback
 - The AI can say that a point is fixed when it is not. PRISM asks for a changed line about that point, Undo opens it

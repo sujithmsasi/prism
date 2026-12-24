@@ -425,7 +425,7 @@ def _build_review(settings: Settings, req: dict[str, Any], llm: llm_mod.LLMSetti
 
 
 def _close_point(f: dict[str, Any], why: str) -> None:
-    """PRISM closes a point the saved model does not have any more (D206). No person decided it, so it is not carried
+    """PRISM closes a point the saved model does not have any more (D207). No person decided it, so it is not carried
     as a decision, and the reviewer sees the list. Undo opens it again."""
     f.pop("change", None)
     f.update(closed=True, resolved_by="PRISM", resolution=f"Fixed in the saved model. {why}".strip(),
@@ -433,7 +433,7 @@ def _close_point(f: dict[str, Any], why: str) -> None:
 
 
 def _recheck_points(settings: Settings, req: dict[str, Any], llm: llm_mod.LLMSettings | None) -> str:
-    """Build: a person changed the model on the Models page, so the open review points are looked at again (D206).
+    """Build: a person changed the model on the Models page, so the open review points are looked at again (D207).
     Points from PRISM's rules are worked out again. The agent looks once at what changed, and says which of its open
     points are fixed. Points a person decided stay as they are. Returns what to say on the request."""
     built = req.get("build_review") or {}
@@ -497,7 +497,7 @@ def _changed_since(settings: Settings, req: dict[str, Any]) -> bool:
 
 def _mark_edited(settings: Settings, req: dict[str, Any]) -> bool:
     """Whether a person changed the model since the request last took it in. The build remembers it until the next
-    agent build, so the page can ask before that build changes a person's work (D206)."""
+    agent build, so the page can ask before that build changes a person's work (D207)."""
     if not _changed_since(settings, req):
         return False
     # What the page says about the last agent build's AI answer and kept copy is about a model that is not there now.
@@ -509,7 +509,7 @@ def _mark_edited(settings: Settings, req: dict[str, Any]) -> bool:
 def _take_in(settings: Settings, req: dict[str, Any], who: str) -> bool:
     """Before an action changes the model or runs the checks at Build, Verify or Review: a person's edit that the
     request has not seen goes into build.md first, under the engineer's name. So a later agent build still asks, and
-    the edit is not mixed up with what PRISM changes (D206)."""
+    the edit is not mixed up with what PRISM changes (D207)."""
     if not req.get("build") or not _changed_since(settings, req):
         return False
     if req["stage"] in ENGINEER_STAGES:
@@ -527,7 +527,7 @@ def _take_in(settings: Settings, req: dict[str, Any], who: str) -> bool:
 
 def _saved_model(settings: Settings, req: dict[str, Any]) -> dict[str, bool] | None:
     """changed: the saved model has edits this request has not taken in yet. edited: a person changed the model
-    after the last agent build, or that build left the person's SQL as it was (D206)."""
+    after the last agent build, or that build left the person's SQL as it was (D207)."""
     if req.get("stage") not in ("plan", "build", "verify", "review"):
         return None
     build = req.get("build")
@@ -548,7 +548,7 @@ def _queued(req: dict[str, Any], stage: str) -> tuple[list[dict[str, Any]], list
 def _keep_replaced(settings: Settings, req: dict[str, Any], before: Any, model: str, persons: bool,
                    last: dict[str, Any]) -> dict[str, Any]:
     """The agent's build changed how the model is built: keep the saved model it replaced, as the Models page does
-    (D197), so a person can bring it back (D206). There is one copy. A person's model stays in it until they bring it
+    (D197), so a person can bring it back (D207). There is one copy. A person's model stays in it until they bring it
     back or edit the model again: a second agent build does not put the first one's model over it."""
     try:
         after, _ = modelling.load_model(settings, req["domain"], model)
@@ -766,7 +766,7 @@ def _review_turn(settings: Settings, req: dict[str, Any], llm: llm_mod.LLMSettin
     else:
         review = _agent_review(settings, req, llm)
     closed = [f for f in _stage_flags(req, "build") if f.get("closed")]
-    if closed:  # no person decided these, so the reviewer is told (D206)
+    if closed:  # no person decided these, so the reviewer is told (D207)
         review = {**review, "findings": review["findings"] + [{
             "severity": "low", "text": "PRISM closed these points in Build, because a person fixed them in the model: "
             + " ".join(f"{f['id']}: {f['text']}" for f in closed)}]}
@@ -1762,7 +1762,7 @@ def refresh_report(settings: Settings, domain: str, req_id: str, actor: str | No
                    llm: llm_mod.LLMSettings | None = None) -> dict[str, Any]:
     """Build: compare the model draft as it stands with the published model and run every test again, without
     redrafting it (a person may have changed it on the Models page). When it changed, its open review points are
-    looked at again too (D206). Nothing here changes the model."""
+    looked at again too (D207). Nothing here changes the model."""
     who = _actor(actor)
     with _lock:
         req = _load(settings, domain, req_id)
@@ -1800,7 +1800,7 @@ def refresh_report(settings: Settings, domain: str, req_id: str, actor: str | No
 
 def use_saved_model(settings: Settings, domain: str, req_id: str, actor: str | None = None, *,
                     llm: llm_mod.LLMSettings | None = None) -> dict[str, Any]:
-    """Take the model a person saved on the Models page into its request, with no agent build (D206). At Build the
+    """Take the model a person saved on the Models page into its request, with no agent build (D207). At Build the
     change report, tests and review points are worked out again; at Verify the checks run again."""
     stage = _load(settings, domain, req_id)["stage"]
     if stage == "build":
@@ -2140,7 +2140,7 @@ def send_back(settings: Settings, domain: str, req_id: str, note: str, actor: st
             _event(req, who, "person", "redraft", note)
             _plan_turn(settings, req, llm, note)
         else:
-            _mark_edited(settings, req)  # before the stage changes: Build reads it, to keep the person's model (D206)
+            _mark_edited(settings, req)  # before the stage changes: Build reads it, to keep the person's model (D207)
             if stage == "verify":
                 failed = [f"{r['id']} ({r['message']})" for r in (req.get("verify") or {}).get("results", [])
                           if r["status"] == "failed"]
@@ -2271,7 +2271,7 @@ def reopen_spec(settings: Settings, domain: str, req_id: str, note: str, actor: 
                                 "text": note, "kind": "review_note"})
         _ai_outcome(settings, req, req["stage"], "sent back", who)
         _event(req, who, "person", "spec_change_asked", note)
-        _mark_edited(settings, req)  # accepting the new plan starts an agent build, which asks first (D206)
+        _mark_edited(settings, req)  # accepting the new plan starts an agent build, which asks first (D207)
         req.pop("queued_fixes", None)  # fixes were for the old spec
         _stage(req, "spec", who, "person")
         everyone, _error = _everyone(settings, req["domain"])

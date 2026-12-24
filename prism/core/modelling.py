@@ -346,7 +346,7 @@ def save_model_from_client(settings: Settings, domain: str, data: dict[str, Any]
 
 
 def keep_earlier(settings: Settings, domain: str, before: ModelSpec) -> dict[str, Any] | None:
-    """Keep the model that a new build replaces, so a person can bring it back (D197, D206)."""
+    """Keep the model that a new build replaces, so a person can bring it back (D197, D207)."""
     p = _paths(settings, domain, before.model)
     p["earlier"].parent.mkdir(parents=True, exist_ok=True)
     p["earlier"].write_text(dump_model(before), encoding="utf-8")

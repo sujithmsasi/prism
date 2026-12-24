@@ -673,7 +673,7 @@ def run_glossary(ws: Settings, llm: llm_mod.LLMSettings, case: Case,
 
 def run_review_points(ws: Settings, llm: llm_mod.LLMSettings, case: Case,
                       script: Script | None) -> tuple[list[Check], dict[str, Any]]:
-    """A person changed a model; the AI says which of its open points the change solved (D206). A point closed by
+    """A person changed a model; the AI says which of its open points the change solved (D207). A point closed by
     mistake hides a problem, so it costs more than a fixed point left open."""
     from prism.core import modelling, request_delivery
 

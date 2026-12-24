@@ -1511,7 +1511,7 @@ def review_findings(settings: Settings, llm: llm_mod.LLMSettings, req: dict[str,
     """The agent's review of the model draft: rule findings every time, and the AI's. With before (the model as it
     was last reviewed) the AI looks only at what changed, and drops points not about a changed line (D168);
     decided lists points people already decided, which it does not raise again. waiting lists its own open points:
-    fixed says which of them the change solved, by id with the reason (D206)."""
+    fixed says which of them the change solved, by id with the reason (D207)."""
     model = (req.get("build") or {}).get("model") or req.get("model") or req.get("model_name")
     findings: list[dict[str, str]] = []
     try:
@@ -1601,7 +1601,7 @@ def review_findings(settings: Settings, llm: llm_mod.LLMSettings, req: dict[str,
 
 def _fixed_points(answers: Any, waiting: list[dict[str, Any]], touched: set[str], inputs: list[Any]) -> dict[str, str]:
     """The open points the agent says are fixed, and why. PRISM takes its word only when a changed line has a name
-    the point is about: a change somewhere else cannot have fixed it (D206)."""
+    the point is about: a change somewhere else cannot have fixed it (D207)."""
     out: dict[str, str] = {}
     points = {f["id"]: f for f in waiting}
     for a in answers if isinstance(answers, list) else []:

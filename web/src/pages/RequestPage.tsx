@@ -1485,7 +1485,7 @@ const CHANGE_RESULT: Record<BuildChange["done"], { label: string; tone: "good" |
   unknown: { label: "Not sure", tone: "warn" },
 };
 
-/** Where the request stands with a model a person changed on the model page: what to press next (D206). */
+/** Where the request stands with a model a person changed on the model page: what to press next (D207). */
 function SavedModelNote({ req, run, busy }: { req: ChangeRequest; run: Run; busy: boolean }) {
   const saved = req.saved_model;
   const atBuild = req.stage === "build";
@@ -2129,7 +2129,7 @@ function StageActions({ req, run, runBuild, busy }: { req: ChangeRequest; run: R
   const queued = [...queuedFlags.map((f) => f.id), ...queuedFixes];
   const redraft = req.stage === "spec" || req.stage === "plan";
   const toWhom = redraft ? "to the agent" : "to Build";
-  // Accepting the plan starts an agent build, so it asks first when a person's saved model waits (D206).
+  // Accepting the plan starts an agent build, so it asks first when a person's saved model waits (D207).
   const accept = () => {
     const send = () => requestsApi.accept(d, req.id, assignee);
     return req.stage === "plan" ? runBuild(send) : run(send, lateReview ? DOING.publish : handsBack ? undefined : ACCEPT_DOING[req.stage]);
@@ -2242,7 +2242,7 @@ function StatusBar({ busy, doing, working, error, onDismiss }: { busy: boolean; 
 
 const WORK_POLL_MS = 2000;
 
-/** What runs while the page waits. Only an agent build says that the agent builds the model (D206). */
+/** What runs while the page waits. Only an agent build says that the agent builds the model (D207). */
 const DOING = {
   agentBuild: "The agent builds the model on this computer and runs its tests. This can take a minute. The page moves to the result.",
   useModel: "PRISM runs the tests on the saved model and looks at the open points again. No agent build runs. This can take a minute.",
@@ -2336,7 +2336,7 @@ export function RequestPage({ domain, id }: { domain: string; id: string }) {
   if (query.error) return <ErrorState error={query.error} />;
   if (!query.data) return <PageSkeleton />;
   const req = query.data;
-  /** An action that starts an agent build: ask first when the build can change a model a person edited (D206). */
+  /** An action that starts an agent build: ask first when the build can change a model a person edited (D207). */
   const runBuild: Run = (fn) => {
     if (!req.saved_model?.edited) return run(fn, DOING.agentBuild);
     return new Promise<boolean>((done) =>
