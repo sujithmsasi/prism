@@ -526,7 +526,7 @@ export const WIZARD_STEPS = [
 
 function Stepper({ current, reachable, onGo }: { current: number; reachable: (i: number) => boolean; onGo: (i: number) => void }) {
   return (
-    <ol className="grid grid-cols-2 gap-2 sm:grid-cols-5" aria-label="Wizard steps">
+    <ol data-tour="model" className="grid grid-cols-2 gap-2 sm:grid-cols-5" aria-label="Wizard steps">
       {WIZARD_STEPS.map((s, i) => {
         const done = i < current;
         const active = i === current;

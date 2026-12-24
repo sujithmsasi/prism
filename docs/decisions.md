@@ -1435,6 +1435,16 @@ Revisit if: the Athena engine that reads format 3 is ready for production (then 
 Why: with nine controls in one row, a laptop-width window (1536 px) pushed Glossary and More actions to a second line at the right edge, away from the title and from the other buttons.
 Revisit if: the links beside the title grow past five; then move the least used ones into More actions.
 
+## D200. A guided tour walks the real pages and changes nothing
+- `#/tour` starts it. The Tour link in the top bar, the account menu and search open this address, so it is also a link to share. It waits through sign-in.
+- The tour opens the real pages and lights one part at a time. It shows what the domain has today: a table that loaded, the request that went furthest and its model.
+- When the domain has no load, request or model yet, the stop says so or is left out. The tour needs no AI connection.
+- A layer over the page takes all clicks, so a viewer cannot run or change something by mistake.
+- It starts only when a person asks for it, and stores nothing.
+- The stops are one list in `web/src/tour/steps.ts`. A page marks its part with `data-tour`. If the mark is missing, the card still shows.
+Why: PRISM has many pages, and the path from a source file to a published table is not visible from the menu. A video or a page of screenshots becomes old with each change; real pages do not.
+Revisit if: each role needs its own path, or people want to practise the steps and not only see them.
+
 ## Open
 - Business glossary (D195): who approves a change to a Tier 2 CDE, the allowed values of Master Layer, if a column that is not a CDE needs a term, loading approved terms from the catalogue, shared terms of many domains, labels that reach the AI guard through the lineage (a renamed sensitive column in a model is found only by its new name), the name of the data catalogue as a setting (the page says Collibra), a first live eval run of the glossary drafts
 - Where Spark runs: locally in-process (D64); Glue or EMR Serverless for AWS (D47). CLAUDE.md's engine line still names SDP; D63 and D64 chose our own runner on MERGE

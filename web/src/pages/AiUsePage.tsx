@@ -163,7 +163,7 @@ export function AiUsePage({ feature, request }: { feature: string | null; reques
           </button>
         </Callout>
       )}
-      <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,13rem),1fr))] gap-3">
+      <div data-tour="ai-use" className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,13rem),1fr))] gap-3">
         <StatCard label="AI calls" icon={<Bot />} value={t.calls} hint={t.failed ? `${t.failed} failed` : "None failed"} tone={t.failed ? "warn" : undefined} />
         <StatCard
           label="Tokens sent and received"

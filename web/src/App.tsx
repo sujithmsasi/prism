@@ -1,5 +1,5 @@
 import { AppShell, type Crumb } from "@/components/layout/AppShell";
-import { ErrorState } from "@/components/page";
+import { ErrorState, PageSkeleton } from "@/components/page";
 import { SpecEditor } from "@/editor/SpecEditor";
 import { humanize } from "@/format";
 import { ActivityPage } from "@/pages/ActivityPage";
@@ -39,6 +39,7 @@ import { href, useRoute, type Route } from "@/router";
 /** Breadcrumbs follow the hierarchy: domain > source system > object > tab (D42). */
 export function crumbsFor(route: Route, objectSystem: string | null): Crumb[] {
   if (route.page === "home") return [{ label: "All domains" }];
+  if (route.page === "tour") return [{ label: "Tour" }];
   if (route.page === "new-domain") return [{ label: "All domains", href: href.home() }, { label: "New domain" }];
   if (route.page === "activity") return [{ label: "Activity log" }];
   if (route.page === "logs") return [{ label: "App logs" }];
@@ -103,6 +104,7 @@ export function App() {
         <ErrorState error={`Cannot reach the PRISM API (${(domains.error as Error).message}). Is "python -m prism serve" running?`} />
       ) : null}
       {route.page === "home" && <DomainsPage />}
+      {route.page === "tour" && !domains.error && <PageSkeleton />}
       {route.page === "new-domain" && <NewDomainPage />}
       {route.page === "activity" && <ActivityPage kind={route.kind} />}
       {route.page === "logs" && <LogsPage level={route.level} request={route.request} q={route.q} />}
