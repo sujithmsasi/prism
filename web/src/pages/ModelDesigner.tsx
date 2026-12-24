@@ -728,7 +728,10 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
     const fromCatalog = pickOf(ref)?.columns.map((c) => c.name) ?? [];
     return fromCatalog.length ? fromCatalog : (preview?.inputs?.find((i) => i.ref === ref)?.columns ?? []);
   };
-  const refresh = () => qc.invalidateQueries({ queryKey: ["models", domain] });
+  const refresh = () => {
+    void qc.invalidateQueries({ queryKey: ["request", domain] }); // its request says that the saved model changed (D206)
+    return qc.invalidateQueries({ queryKey: ["models", domain] });
+  };
 
   const engines = useEngines();
   const [engine, setEngine] = useState<string | null>(null);
