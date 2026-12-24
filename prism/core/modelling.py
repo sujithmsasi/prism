@@ -644,6 +644,7 @@ def input_catalog(settings: Settings, domain: str) -> dict[str, Any]:
             for c in (spec.build.mapping.columns if spec.build.mapping and spec.build.mode == "mapping" else [])]
         models.append({"ref": m["model"], "kind": "model", "system": f"{spec.layer} model", "connector": "model",
                        "group": spec.layer, "description": spec.description, "key": spec.key, "columns": cols,
+                       "keeps_history": spec.keeps_history,
                        "data": "base" if m["last_run"] and m["last_run"]["status"] == "passed" else "preview"})
     return {"objects": objects, "models": models}
 
@@ -2554,6 +2555,8 @@ def _write_in_spark(engine, spec: ModelSpec, load: Any, built: dict[str, Any], s
     from prism.engine.spark_iceberg import RowsDoNotFit
 
     rows = built["frame"]
+    types = {c: t for c, t in rows.dtypes if c not in MODEL_COLUMNS}
+    keep = model_history.Keep.of(engine.settings, spec, _ms(started), types)
     with _spark_errors():
         if load.pattern == "merge":
             texts = {f.name for f in rows.schema.fields if f.dataType.typeName() == "string"}
@@ -2561,13 +2564,13 @@ def _write_in_spark(engine, spec: ModelSpec, load: Any, built: dict[str, Any], s
             if not unique or texts & set(spec.key):  # the test does not see that '' and a blank make the same key
                 rows = engine.one_of_each_key(rows, built["rows"])
         try:
-            counts, total = engine.write_model(spec.layer, spec.model, rows, spec.key, _ms(started),
+            counts, total, versions = engine.write_model(spec.layer, spec.model, rows, spec.key, _ms(started),
                                                pattern=load.pattern, detect=load.change_detection == "record_hash",
                                                delete_missing=load.delete_missing, rebuild=rebuild, ops=built["ops"],
-                                               wanted=load.table_format)
-        except RowsDoNotFit as exc:
+                                               wanted=load.table_format, keep=keep)
+        except (RowsDoNotFit, model_history.HistoryError) as exc:
             raise ModelError(str(exc)) from exc
-    return _written(spec, load, counts, total, rebuild, built["rows"])
+    return _written(spec, load, counts, total, rebuild, built["rows"], versions)
 
 
 def _written(spec: ModelSpec, load: Any, counts: dict[str, int], rows: int,
