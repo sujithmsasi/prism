@@ -79,13 +79,13 @@ def note(rows: int) -> str:
 
 # What a live mart reads -----------------------------------------------------------------------------------------------
 
-def pinned(engine: Any, spec: ObjectSpec, found: list[dict[str, Any]]) -> tuple[Any, Any]:
-    """The datalake table of one moment, and the rows of these waiting batches."""
+def pinned(engine: Any, spec: ObjectSpec, found: list[dict[str, Any]]) -> tuple[Any, Any, bool]:
+    """The datalake table of one moment, the rows of these waiting batches, and if some datalake rows have no current flag."""
     return engine.live_parts(spec, found)
 
 
-def read(settings: Settings, engine: Any, spec: ObjectSpec) -> tuple[Any, Any] | None:
-    """The datalake table and the waiting rows, so that no row counts twice and none is missing. None when no row waits.
+def read(settings: Settings, engine: Any, spec: ObjectSpec) -> tuple[Any, Any, bool] | None:
+    """What `pinned` gives, so that no row counts twice and none is missing. None when no row waits.
 
     A load takes a batch off the list only when it is done, and before the next one starts. So when the list is the same after
     the read, the datalake has all other batches, and at most the first of these. That one changes nothing when it comes over the
@@ -105,9 +105,10 @@ def read(settings: Settings, engine: Any, spec: ObjectSpec) -> tuple[Any, Any] |
     raise KeepsChanging(f"Loads of {spec.object} ran all the time while PRISM read its waiting rows. Run this again.")
 
 
-def current_rows_sql(settings: Settings, spec: ObjectSpec, lake: list[str], staged: list[str]) -> str:
+def current_rows_sql(settings: Settings, spec: ObjectSpec, lake: list[str], staged: list[str], blanks: bool = False) -> str:
     """The rows that the datalake would show after the next load: one SQL over `__lake` and `__waiting` (DuckDB, which Spark
-    gets through sqlglot). `lake` and `staged` are the columns that each one has. It gives the columns that a model reads: those
+    gets through sqlglot). `lake` and `staged` are the columns that each one has. `blanks`: some datalake rows have no current flag, because
+    the table kept every row for a while. Then their keys can have an older current row too. It gives the columns that a model reads: those
     of the spec, the batch id and the load time."""
     c, s = settings.col, settings.scd2
     batch, loaded, rh, op = c("batch_id"), c("load_timestamp"), c("record_hash"), c("op_type")
@@ -130,7 +131,11 @@ SELECT {names} FROM (
 ) AS numbered WHERE prism_n = 1"""
 
     seq = spec.source.sequence_column if spec.source.connector == "cdc" else None
-    table = "__lake" if versions else f"""(SELECT *, '{flag}' AS "{s("is_current")}" FROM __lake)"""
+    table = "__lake" if versions else f"""(
+  SELECT *, '{flag}' AS "{s("is_current")}" FROM (
+    SELECT *, ROW_NUMBER() OVER (PARTITION BY key_hash ORDER BY "{loaded}" DESC) AS prism_new FROM __lake) AS every_row
+  WHERE prism_new = 1)"""
+    also = f' UNION SELECT key_hash FROM __lake WHERE "{s("is_current")}" IS NULL' if versions and blanks else ""
     none = "CAST(NULL AS BIGINT)"
     if seq:  # every change of the source
         arrived = f"SELECT *, 1 AS prism_n FROM __waiting WHERE \"{op}\" IS NULL OR \"{op}\" <> '{OP_BEFORE_IMAGE}'"
@@ -141,7 +146,7 @@ SELECT {names} FROM (
     place, back = (f"{BATCH_NO}{down}, prism_seq{down} NULLS {'LAST' if not down else 'FIRST'}, {ROW_NO}{down}" for down in ("", " DESC"))
     return f"""
 WITH arrived AS (SELECT * FROM ({arrived}) AS numbered WHERE prism_n = 1),
-touched AS (SELECT DISTINCT key_hash FROM arrived),
+touched AS (SELECT DISTINCT key_hash FROM arrived{also}),
 known AS (
   SELECT * FROM (
     SELECT {pick(lake, "l.")}, l.key_hash, l."{rh}" AS prism_hash, {lake_seq} AS prism_seq, NOT {now} AS prism_gone,
@@ -170,8 +175,7 @@ marked AS (  -- a change at or below the highest sequence before it is one that 
 versions AS (  -- a row equal to the one before it makes no new version
   SELECT *, ROW_NUMBER() OVER (PARTITION BY key_hash ORDER BY {back}) AS prism_last FROM marked
   WHERE prism_gone OR gone_before IS NULL OR gone_before OR hash_before IS DISTINCT FROM prism_hash)
-SELECT {names} FROM (
-  SELECT {pick(lake, "l.")}, ROW_NUMBER() OVER (PARTITION BY l.key_hash ORDER BY l."{loaded}" DESC) AS prism_n FROM {table} AS l
-  WHERE {now} AND NOT EXISTS (SELECT 1 FROM touched AS t WHERE t.key_hash = l.key_hash)) AS others WHERE prism_n = 1
+SELECT {pick(lake, "l.")} FROM {table} AS l
+WHERE {now} AND NOT EXISTS (SELECT 1 FROM touched AS t WHERE t.key_hash = l.key_hash)
 UNION ALL
 SELECT {names} FROM versions WHERE prism_last = 1 AND NOT prism_gone"""

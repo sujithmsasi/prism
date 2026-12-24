@@ -743,8 +743,9 @@ def _with_waiting(settings: Settings, engine, spec: ObjectSpec) -> tuple[Any, An
         raise ModelError(str(exc)) from exc
     if found is None:
         return None
-    names = [getattr(t, "column_names", None) or t.columns for t in found]
-    return *found, waiting.current_rows_sql(settings, spec, *names)
+    lake, rows, blanks = found
+    names = [getattr(t, "column_names", None) or t.columns for t in (lake, rows)]
+    return lake, rows, waiting.current_rows_sql(settings, spec, *names, blanks)
 
 
 def _raw_input(settings: Settings, engine, con, domain: str, inp: ModelInput,

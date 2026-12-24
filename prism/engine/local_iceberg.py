@@ -353,8 +353,9 @@ class LocalIcebergEngine(TableSchemas):
     def staged_rows(self, spec: ObjectSpec, batch: dict[str, Any]) -> list[dict[str, Any]]:
         return self._staged(spec, batch).to_pylist()
 
-    def live_parts(self, spec: ObjectSpec, batches: list[dict[str, Any]]) -> tuple[pa.Table, pa.Table]:
-        """For a live mart: the datalake table, and the rows of these waiting batches with their key and their place (D212)."""
+    def live_parts(self, spec: ObjectSpec, batches: list[dict[str, Any]]) -> tuple[pa.Table, pa.Table, bool]:
+        """For a live mart: the datalake table, the rows of these waiting batches with their key and their place, and if some
+        datalake rows have no current flag (D212)."""
         lake = self.load_arrow("datalake", spec.table_name)
         parts = []
         for n, batch in enumerate(batches, 1):
@@ -366,7 +367,9 @@ class LocalIcebergEngine(TableSchemas):
                                  (waiting.ROW_NO, pa.array(range(1, len(rows) + 1), pa.int32()))):
                 rows = rows.append_column(name, values)
             parts.append(rows)
-        return self.schema(spec, "datalake").empty_table() if lake is None else lake, pa.concat_tables(parts)
+        lake = self.schema(spec, "datalake").empty_table() if lake is None else lake
+        flag = self.settings.scd2("is_current")
+        return lake, pa.concat_tables(parts), flag in lake.column_names and lake[flag].null_count > 0
 
     def append_datalake(self, spec: ObjectSpec, rows: list[dict[str, Any]]) -> None:
         if not rows:

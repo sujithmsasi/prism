@@ -962,9 +962,9 @@ class SparkIcebergEngine(TableSchemas):
         self._snapshots["staging"] = batch["snapshot_id"]
         return self._rows_of(df.orderBy(ROW_NUMBER).drop(ROW_NUMBER)) if df is not None else []
 
-    def live_parts(self, spec: ObjectSpec, batches: list[dict[str, Any]]) -> tuple[Any, Any]:
-        """For a live mart: the datalake table as of its save of now, and the rows of these waiting batches with their key and
-        their place (D212). Spark reads the rows later, and then a newer save must not count."""
+    def live_parts(self, spec: ObjectSpec, batches: list[dict[str, Any]]) -> tuple[Any, Any, bool]:
+        """For a live mart: the datalake table as of its save of now, the rows of these waiting batches with their key and their
+        place, and if some datalake rows have no current flag (D212). Spark reads the rows later, and then a newer save must not count."""
         from pyspark.sql import functions as F
 
         lake = None
@@ -980,7 +980,9 @@ class SparkIcebergEngine(TableSchemas):
             rows = rows.withColumn("key_hash", self._key_hash(spec)).withColumn(waiting.BATCH_NO, F.lit(n)) \
                 .withColumnRenamed(ROW_NUMBER, waiting.ROW_NO)
             staged = rows if staged is None else staged.unionByName(rows, allowMissingColumns=True)
-        return lake, staged
+        # Quick, because Iceberg knows for each file if a column has blanks
+        blanks = self._cur in lake.columns and lake.where(F.col(self._cur).isNull()).limit(1).count() > 0
+        return lake, staged, blanks
 
     def _ancestors(self, ident: str, after: int | None = None) -> tuple[list[dict[str, Any]], bool]:
         """Snapshots of the table's current lineage that came after snapshot `after`, oldest first: id, parent id,
