@@ -121,6 +121,8 @@ export interface RequestFlag {
   resolved_by: string | null;
   resolution: string | null;
   resolved_time: string | null;
+  /** PRISM closed it: a person fixed it in the saved model (D206). */
+  closed?: boolean;
   /** A change queued for the next rebuild; "Send queued changes to Build" sends every queued change at once. */
   change?: string | null;
   /** A model check that only warns: its name and the model it is on, so the page can link to it. */
@@ -333,6 +335,10 @@ export interface BuildRecord {
   notice: string | null;
   /** Why the AI could not be used for this build, so the rules made it instead. */
   ai_down?: string | null;
+  /** The AI gave no usable answer, and the SQL is as it was (D206). */
+  sql_kept?: boolean;
+  /** The agent changed how the model is built; the model before it can be brought back on the model page (D206). */
+  kept_earlier?: boolean;
   /** What the agent did with each change it was asked for in this build. */
   changes?: BuildChange[];
   error: string | null;
@@ -436,6 +442,11 @@ export interface ChangeRequest {
   waiting_for?: string | null;
   /** What PRISM is doing on this request right now, for example a build another page started (D172). */
   working?: RequestWork | null;
+  /** The model on the model page (D206). changed: it has edits this request has not taken in. edited: a person
+   *  changed it after the last agent build. */
+  saved_model?: { changed: boolean; edited: boolean } | null;
+  /** Sending the queued changes starts an agent build (PRISM does not make them all by itself). */
+  queued_build?: boolean;
   assign?: AssignView;
   /** The viewer may change who the current stage is with (the person named, who named them, or an admin). */
   can_reassign?: boolean;
@@ -553,6 +564,7 @@ export const requestsApi = {
   readExample: (d: string, id: string, example: string) =>
     request<ChangeRequest>(`${one(d, id)}/examples/${encodeURIComponent(example)}/read`, { method: "POST" }),
   refreshReport: (d: string, id: string) => request<ChangeRequest>(`${one(d, id)}/report`, { method: "POST" }),
+  useModel: (d: string, id: string) => request<ChangeRequest>(`${one(d, id)}/use-model`, { method: "POST" }),
   rerunVerify: (d: string, id: string) => request<ChangeRequest>(`${one(d, id)}/verify`, { method: "POST" }),
   openPullRequest: (d: string, id: string) => request<ChangeRequest>(`${one(d, id)}/pull-request`, post({})),
   stories: (q: string) => request<StoryHit[]>(`/api/work-items/stories?q=${encodeURIComponent(q)}`),

@@ -883,7 +883,7 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
         }
       />
       {!isNew && <AssetLock domain={domain} kind="model" name={model} />}
-      {!isNew && <OpenRequestBanner domain={domain} model={spec.model} />}
+      {!isNew && <OpenRequestBanner domain={domain} model={spec.model} unsaved={dirty || save.isPending} />}
       <Stepper current={step} reachable={reachable} onGo={setStep} />
       {isNew && startPrompt && step < 2 && (
         <Callout tone="info" icon={<Sparkles />} title="The agent will draft this model from your words">
@@ -1266,7 +1266,17 @@ function PreviewError({ preview }: { preview: ModelPreview }) {
 
 
 /** A model a request is building or changing points back to that request, where its change report and tests are. */
-function OpenRequestBanner({ domain, model }: { domain: string; model: string }) {
+function OpenRequestBanner({ domain, model, unsaved }: { domain: string; model: string; unsaved: boolean }) {
+  const qc = useQueryClient();
+  // Takes the saved model into its request with no agent build, then opens the request (D206).
+  const use = useMutation({
+    mutationFn: (id: string) => requestsApi.useModel(domain, id),
+    onSuccess: (req) => {
+      qc.setQueryData(["request", domain, req.id], req);
+      void qc.invalidateQueries({ queryKey: ["requests", domain] });
+      window.location.hash = href.request(domain, req.id);
+    },
+  });
   const list = useQuery({ queryKey: ["requests", domain, "model", model], queryFn: () => requestsApi.list(domain, model), retry: false });
   const all = Array.isArray(list.data) ? list.data : [];
   const open = all.filter((r) => r.stage !== "live" && ["build", "verify", "review"].includes(r.stage));
@@ -1292,20 +1302,46 @@ function OpenRequestBanner({ domain, model }: { domain: string; model: string })
     );
   }
   const r = open[0];
+  const takes = r.stage === "build" || r.stage === "verify";
   return (
+    <>
+    {use.isPending && (
+      // The page stays closed for changes until the request has taken in the saved model.
+      <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" role="dialog" aria-modal="true" aria-label={`Using this model in ${r.id}`}>
+        <div className="w-full max-w-lg space-y-2 rounded-xl border bg-background p-5 text-sm shadow-2xl" role="status">
+          <div className="text-base font-semibold">Using this model in {r.id}…</div>
+          <p>PRISM runs the request's tests on the saved model. No agent build runs, so the SQL stays as it is. This can take a minute. Then {r.id} opens.</p>
+        </div>
+      </div>
+    )}
     <Callout
       tone="info"
       icon={<ClipboardList />}
       title={`${r.id} is ${r.model ? "changing" : "building"} this model (stage: ${r.stage_title}).`}
       action={
-        <Button size="sm" variant="outline" asChild>
-          <a href={href.request(domain, r.id)} className="hover:no-underline">
-            Back to {r.id} <ArrowRight />
-          </a>
-        </Button>
+        <div className="flex flex-wrap justify-end gap-2">
+          {takes && (
+            <Button size="sm" onClick={() => use.mutate(r.id)} disabled={unsaved || use.isPending} title={unsaved ? "Save the draft first" : undefined}>
+              <Check /> Use this model in {r.id}
+            </Button>
+          )}
+          <Button size="sm" variant="outline" asChild>
+            <a href={href.request(domain, r.id)} className="hover:no-underline">
+              Back to {r.id} <ArrowRight />
+            </a>
+          </Button>
+        </div>
       }
     >
-      What changed, who reads this model and every test with its acceptance line are on the request. Edits saved here show there after Refresh.
+      {takes ? (
+        <>
+          Did you change the model here? {unsaved ? "Save the draft first. Then press" : "Press"} <strong>Use this model in {r.id}</strong> to go on there. No agent build runs, and the SQL stays as you saved it.
+        </>
+      ) : (
+        "What changed, who reads this model and every test with its acceptance line are on the request."
+      )}
+      {use.error && <div className="mt-2"><ErrorState error={use.error} stripStatus /></div>}
     </Callout>
+    </>
   );
 }

@@ -1462,6 +1462,17 @@ Why: an expected row has a few columns and an output row has all of them, so the
 Reverses: D173 (only how a failing example is shown).
 Revisit if: the rows under a failed rule need the same (only the columns the rule uses).
 
+## D206. A request goes on with the model a person saved, with no new agent build
+- The model page has "Use this model in REQ-n" while the request is at Build or Verify. PRISM takes in the saved model, runs its tests and opens the request. No agent build runs, so the SQL stays as it was saved. Refresh on the request does the same.
+- When the model changed since the last look, PRISM looks at the open review points again. It works out its own points from the rules. For the agent's points, one AI call reads only the changed lines and says which points are fixed. PRISM closes a point only when a changed line has a name from that point. With no usable AI answer, the points stay open. The page says so, and the next Refresh tries again.
+- A closed point says that PRISM closed it, and why. Undo opens it again. The reviewer gets the list of closed points. A change that waits in the queue for a closed point is not sent any more. A point that a person decided is not touched.
+- Before an agent build that can change a saved edit, the page asks first. The agent starts from the saved model. When it changes how the model is built, the model before the build is kept as the "earlier" copy, and "Bring it back" on the model page returns it.
+- While the page waits, it says what really runs. Only an agent build says that the agent builds the model. When the AI gives no answer that PRISM can use, the page says that the SQL was not changed.
+- The Verify checks, and approval by a person who did not build the model, stay as they are.
+Why: open points from an older build kept "Mark build ready" off, even when the edit had fixed them. The only way on was "Send queued changes", which started an agent build. That build replaced the saved SQL and kept no copy.
+Extends: D168 (the review of the changed lines), D172 (what the page says while it works), D197 (the earlier copy).
+Revisit if: people often undo a point that PRISM closed, or one earlier copy is not enough.
+
 ## Open
 - Business glossary (D195): who approves a change to a Tier 2 CDE, the allowed values of Master Layer, if a column that is not a CDE needs a term, loading approved terms from the catalogue, shared terms of many domains, labels that reach the AI guard through the lineage (a renamed sensitive column in a model is found only by its new name), the name of the data catalogue as a setting (the page says Collibra), a first live eval run of the glossary drafts
 - Where Spark runs: locally in-process (D64); Glue or EMR Serverless for AWS (D47). CLAUDE.md's engine line still names SDP; D63 and D64 chose our own runner on MERGE
