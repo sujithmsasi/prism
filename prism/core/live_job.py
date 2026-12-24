@@ -19,7 +19,8 @@ CAPABILITY = "input_read:live"
 
 def waits(settings: Settings, domain: str, ref: str) -> bool:
     """The rows of this object can wait in staging in AWS, because its datalake step has its own clock."""
-    return job_start.datalake_every(settings, catalog.load_object(settings, domain, catalog.table_owner(settings, domain, ref))) is not None
+    spec = catalog.load_object(settings, domain, catalog.table_owner(settings, domain, ref))
+    return job_start.datalake_every(settings, spec) is not None
 
 
 def read_in_aws(settings: Settings, domain: str, inp: ModelInput) -> str:
@@ -39,7 +40,8 @@ def input_block(settings: Settings, alias: str, spec: ObjectSpec) -> dict[str, A
     from prism.core import modelling  # it imports this module
 
     def standard(layer: str) -> dict[str, str]:
-        return {standard_columns.name(settings, c): c.type for c in standard_columns.in_layer(layer) if c.only in (None, "history")}
+        found = [c for c in standard_columns.in_layer(layer) if c.only in (None, "history")]
+        return {standard_columns.name(settings, c): c.type for c in found}
 
     source = {c.name: c.type for c in spec.in_datalake().columns}
     lake = {**source, **standard("datalake")}
@@ -70,10 +72,15 @@ def reason(settings: Settings, spec: ModelSpec, since: str, late: bool, lumen_ve
             "the object, under Domain repository.")
 
 
-def object_reason(every: int, since: str, lumen_version: str) -> str:
-    return (f"The datalake step of this object runs every {every} minutes, with its own clock. LUMEN can do this from release "
-            f"{since}, and this job uses {lumen_version}. So it cannot be published yet. To publish now, let the datalake step run "
-            "right after staging.")
+def object_reason(name: str, every: int, since: str, lumen_version: str) -> str:
+    return (f"The datalake step of {name} runs every {every} minutes, with its own clock. LUMEN can do this from release "
+            f"{since}, and this job uses {lumen_version}. So it cannot be published yet. To publish now, let the datalake "
+            "step run right after staging.")
+
+
+def no_clock_note(name: str, every: int) -> str:
+    return (f"The datalake step of {name} is set to every {every} minutes. This engine loads staging and the datalake in one "
+            "run, so the setting does nothing. Live marts still ask for a newer LUMEN because of it. Set it to Right after staging.")
 
 
 def notes(spec: ModelSpec) -> list[str]:

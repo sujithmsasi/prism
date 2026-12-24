@@ -612,7 +612,8 @@ export function JobStartRow({ domain, object }: { domain: string; object: string
     setBusy(true);
     setError(null);
     try {
-      qc.setQueryData(key, await api.saveObjectJobStart(domain, object, s.datalake_waits ? { start: choice } : { start: choice, datalake_every: every }));
+      const changes = s.datalake_waits ? { start: choice } : { start: choice, datalake_every: every };
+      qc.setQueryData(key, await api.saveObjectJobStart(domain, object, changes));
       await qc.invalidateQueries({ queryKey: ["domain-repo-preview", domain] });
       setEditing(false);
     } catch (e) {
@@ -653,10 +654,14 @@ export function JobStartRow({ domain, object }: { domain: string; object: string
         )}
       </div>
       <div className="text-xs text-muted-foreground">{jobStartText(editing ? choice : s.start)}</div>
-      {!s.datalake_waits && ((editing && every) || s.datalake_every) && (
+      {(editing ? every : s.datalake_every) !== null && (
         <div className="text-xs text-muted-foreground">
           New rows wait in staging until the datalake step runs. A live mart shows them before that.
-          {s.live_marts.length > 0 && ` After a change here, publish these live marts again too: ${s.live_marts.join(", ")}.`}
+        </div>
+      )}
+      {s.live_marts.length > 0 && (
+        <div className="text-xs text-muted-foreground">
+          These live marts read this object: {s.live_marts.join(", ")}. After a change of the datalake step, publish them again too.
         </div>
       )}
       {editing && (

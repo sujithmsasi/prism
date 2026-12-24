@@ -150,7 +150,9 @@ def _saved_inputs(settings: Settings, spec: ModelSpec) -> list[dict[str, Any]]:
     for inp in spec.inputs:
         if inp.read == "live" and inp.kind == "model" and any(ln.input == inp.alias for ln in spec.day_check.lines):
             of = live_model.followed(settings, spec.domain, inp.ref)
-            where = modelling._spark_condition(spec, inp.filter, f"input {inp.alias}: filter") if inp.filter else None  # noqa: SLF001
+            where = None
+            if inp.filter:
+                where = modelling._spark_condition(spec, inp.filter, f"input {inp.alias}: filter")  # noqa: SLF001
             out.append({"alias": inp.alias, "table": f"{of.layer}.{of.table_name}", "filter": where,
                         "filter_params": modelling._places(where or "", inp.filter or "")})  # noqa: SLF001
     return out

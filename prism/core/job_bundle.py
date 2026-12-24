@@ -1131,21 +1131,21 @@ def render(settings: Settings, spec: ObjectSpec, repo: DomainRepo, *, adapter: s
     infra_path = repo.path(repo.infra_path, spec.domain, system, spec.object)
     if len({spec_path, job_path, infra_path}) < 3:
         raise BundleError("the spec, job and infra paths must differ")
-    every = job_start.datalake_every(settings, spec) if chosen == SPLIT_ADAPTER else None
+    clock = job_start.datalake_every(settings, spec)
+    every = clock if chosen == SPLIT_ADAPTER else None
     if chosen == SPLIT_ADAPTER and start is None:
         start = job_start.mode(settings, spec.domain, spec.object)
     job = job_config(settings, spec, repo, spec_path=spec_path, infra_path=infra_path, digest=digest,
-                     adapter=chosen, reason=reason, lumen_version=lumen_version, start=start or "orchestrator", datalake_every=every,
-                     refs=connection_refs(settings, spec.domain) if spec.source.connector == "jdbc" else {})
+                     adapter=chosen, reason=reason, lumen_version=lumen_version, start=start or "orchestrator",
+                     datalake_every=every, refs=connection_refs(settings, spec.domain) if spec.source.connector == "jdbc" else {})
     bundle = Bundle(domain=spec.domain, system=system, object=spec.object, version=spec.spec_version, digest=digest,
                     adapter=chosen, reason=reason, lumen_version=job["lumen"]["version"], job=job,
                     lumen_source="job" if lumen_version else "domain")
     bundle.files.append(BundleFile(spec_path, spec_text, "spec"))
     bundle.files.append(BundleFile(job_path, json.dumps(job, indent=2) + "\n", "job"))
     held = [raise_split] if raise_split else [*spec_reasons(settings, [spec], bundle.lumen_version),
-                                              *format_3_reasons(settings, spec, repo, chosen)]
-    if every and lumen_release(bundle.lumen_version) < lumen_release(since := live_since(settings)):
-        held.append(live_job.object_reason(every, since, bundle.lumen_version))
+                                              *format_3_reasons(settings, spec, repo, chosen),
+                                              *clock_reasons(settings, job)]
     if held:
         bundle.blocked = True
         bundle.warnings += held
@@ -1167,6 +1167,8 @@ def render(settings: Settings, spec: ObjectSpec, repo: DomainRepo, *, adapter: s
     else:
         bundle.warnings.append(f"{ADAPTERS[chosen]['label']} has no {repo.iac} template yet, so this object cannot be "
                                "published to the domain repository. Pick another engine or wait for that adapter.")
+    if clock and not every:
+        bundle.warnings.append(live_job.no_clock_note(spec.object, clock))
     bundle.warnings.extend(speed_notes(spec))
     bundle.warnings.extend(day_check_notes(settings, [spec], [job.get("day_check")], bundle.lumen_version))
     bundle.files.extend(repo_files(repo, {job_path: lumen_version}))
@@ -1741,6 +1743,15 @@ def live_since(settings: Settings) -> str:
     the proposed release, and runtime.live_since wins over both."""
     return str((_config(settings).get("runtime") or {}).get("live_since")
                or lumen_releases.since(settings, live_job.CAPABILITY, live_job.SINCE))
+
+
+def clock_reasons(settings: Settings, job: dict[str, Any]) -> list[str]:
+    """Why the LUMEN release of an object's job cannot give its datalake step a clock of its own."""
+    every = ((job.get("split") or {}).get("datalake") or {}).get("every_minutes")
+    version, since = (job.get("lumen") or {}).get("version") or "0", live_since(settings)
+    if not every or lumen_release(version) >= lumen_release(since):
+        return []
+    return [live_job.object_reason(job["object"], every, since, version)]
 
 
 def model_requires(spec: Any, adapter: str, live: bool = False) -> list[str]:

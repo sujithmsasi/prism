@@ -157,7 +157,11 @@ Publish writes a normal model job for a live mart. Its SQL already has the follo
 The scheduler starts the job, for example every 5 minutes. Only one run works at a time. The scheduler gives the business date
 of the newest load, as PRISM does by itself.
 
-Two notes are in the publish preview:
+A draft never goes to AWS: publish is refused while a followed model has no published version. The job has a copy of the
+followed model's SQL. So after you publish a new version of that model, publish the live mart again too. The preview of the
+model names its live marts.
+
+Two more notes are in the publish preview:
 
 - The spec has `read: live`, and maybe `run_after_load`. Check first that your LUMEN release knows these fields.
 - LUMEN does not start the mart after a load yet. So the scheduler starts it.
@@ -172,7 +176,8 @@ its own clock:
 2. Set when the datalake step runs, for example **Every 30 minutes**.
 3. Publish the object. Then publish the live marts that the page names.
 
-Only file and change file objects that run on Lambda have this choice, and only when their rows can wait in staging. An object
+Only file and change file objects have this choice, and only when their rows can wait in staging. The clock works when the
+object runs on Lambda staging. On another engine it does nothing, and the publish preview says so. An object
 with this clock, and a live mart that reads it, need a LUMEN release with `input_read:live`. Release 0.13.0 is proposed.
 Publish is refused before that. `runtime.live_since` in `config.yaml` changes the release.
 
@@ -183,6 +188,8 @@ The job config of the object has `split.datalake.every_minutes`. Without it, not
 - The datalake step runs when this time has passed since its last run and rows wait. A start of the Lambda without a new file
   counts too. The limits of `on_lambda_when` then decide where it runs.
 - It takes the batches one by one, oldest first, each with its own load time and business date.
+- **Any run that loads both layers takes the waiting batches first.** This is so for a file above `whole_run_on_glue_above_mb`,
+  and for the job of a run group. Without this, an old row could come over a newer one.
 
 The job config of the mart has these parts in `compiled`, inside its digest:
 
@@ -202,13 +209,14 @@ The job config of the mart has these parts in `compiled`, inside its digest:
 | `waiting_columns` | The columns of the view `__waiting`. It has the rows of the waiting batches, with the names of today |
 | `sequence_column` | The column that orders the changes of a key. Empty when the source has none |
 | `sql` | The current rows, with the waiting rows over them |
-| `sql_without_flags` | The same, for a datalake table where some rows have no current flag. It takes longer |
+| `sql_without_flags` | The same, for a table where some rows have no current flag, or that has no such column. It takes longer |
 
 - A column that a table does not have yet is a blank of its type.
 - `key_hash` in `__waiting` is made as a load makes it.
 - `prism_batch_no` is 1 for the oldest waiting batch, then 2, and so on. `prism_row_no` is the place of the row in its batch.
 - Read both tables as of one save. Read the list of waiting batches before and after. When it changed, read all again. Take a
   batch off the list only when the datalake has it, and before the next batch.
+- Two entries can be over the same object. Use the same list of batches for both.
 - When no batch waits, read the current rows as in any model.
 
 The end of day check compares the mart with the saved table of the followed model. The job does not read that table. So

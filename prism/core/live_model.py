@@ -196,18 +196,29 @@ def _with_values(spec: ModelSpec, text: str) -> str:
 def sources(settings: Settings, spec: ModelSpec, own: bool = True) -> list[str]:
     """The objects that a run of a live mart reads: behind its live inputs, through every model in between, and with `own`
     also the ones that it names itself."""
-    out: list[str] = []
+    return _behind(settings, spec, own)[0]
+
+
+def models(settings: Settings, spec: ModelSpec) -> list[str]:
+    """Every model whose SQL goes into a live mart, also the ones behind another."""
+    return _behind(settings, spec, own=False)[1]
+
+
+def _behind(settings: Settings, spec: ModelSpec, own: bool) -> tuple[list[str], list[str]]:
+    objects: list[str] = []
+    others: list[str] = []
 
     def read(model: ModelSpec, inputs: Iterable[ModelInput], on_way: tuple[str, ...]) -> None:
         for i in inputs:
             if i.kind == "object":
-                out.append(i.ref)
+                objects.append(i.ref)
             elif i.ref not in on_way:
+                others.append(i.ref)
                 inner = followed(settings, model.domain, i.ref)
                 read(inner, inner.inputs, (*on_way, i.ref))
 
     read(spec, [i for i in spec.inputs if i.read == "live" or own and i.kind == "object"], (spec.model,))
-    return list(dict.fromkeys(out))
+    return list(dict.fromkeys(objects)), list(dict.fromkeys(others))
 
 
 def business_date(settings: Settings, spec: ModelSpec) -> str | None:
@@ -296,18 +307,23 @@ def after_loads(settings: Settings, domain: str, loads: dict[str, list[dict[str,
     return out
 
 
-def readers(settings: Settings, domain: str, obj: str) -> list[str]:
-    """The published live marts that read an object live, also through other models."""
+def readers(settings: Settings, domain: str, *, obj: str | None = None, model: str | None = None) -> list[str]:
+    """The published live marts that read an object live or follow a model, also through other models."""
     from prism.core import modelling
 
     out = []
     for name in _names(settings, domain):
         try:
             spec, _ = modelling.load_model(settings, domain, name, prefer_draft=False)
-            if reads_live(spec) and obj in {catalog.table_owner(settings, domain, r) for r in sources(settings, spec, own=False)}:
+            if not reads_live(spec):
+                continue
+            objects, others = _behind(settings, spec, own=False)
+            if model in others or obj in {catalog.table_owner(settings, domain, r) for r in objects}:
                 out.append(name)
         except catalog.NotFound:  # only a draft, or a model behind it is gone
             continue
+        except Exception as exc:  # noqa: BLE001 - one model that cannot be read must not hide the others
+            _log.warning("model %s.%s cannot be read, so PRISM does not know if it is a live mart: %s", domain, name, exc)
     return out
 
 

@@ -95,7 +95,7 @@ def _live_marts(settings: Settings, spec: ObjectSpec) -> list[str]:
     """The published live marts that read this object. Their job configs follow its clock, so they are published again."""
     from prism.core import live_model
 
-    return live_model.readers(settings, spec.domain, spec.object)
+    return live_model.readers(settings, spec.domain, obj=spec.object)
 
 
 def set_mode(settings: Settings, domain: str, obj: str, start: str | None) -> dict[str, Any]:

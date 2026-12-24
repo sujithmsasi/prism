@@ -857,6 +857,7 @@ def standards_refusals(settings: Settings, gh, repo: DomainRepo, tree: dict[str,
         before = _read_json(gh, repo, tree, f.path)
         lumen = job.get("lumen") or {}
         out += [*job_bundle.spec_reasons(settings, found, lumen.get("version") or "0"),
+                *job_bundle.clock_reasons(settings, job),
                 *(r for s in found for r in job_bundle.format_3_reasons(settings, s, repo, lumen.get("adapter") or "")),
                 job_bundle.renamed_reason(settings, job, before) if before else None]
     return list(dict.fromkeys(r for r in out if r and r not in bundle.warnings))
@@ -1114,11 +1115,31 @@ def _model_repo(settings: Settings, domain: str, spec, name: str | None) -> Doma
     return next(iter(links.values()))
 
 
+def _published_model(settings: Settings, domain: str, ref: str):
+    from prism.core import modelling
+
+    try:
+        return modelling.load_model(settings, domain, ref, prefer_draft=False)[0]
+    except catalog.NotFound as exc:
+        raise PublishError(f"input model {ref} is not published in {domain}: publish it first") from exc
+
+
+def _live_mart_notes(settings: Settings, domain: str, model: str) -> list[str]:
+    """The live marts whose jobs have a copy of this model's SQL."""
+    from prism.core import live_model
+
+    found = live_model.readers(settings, domain, model=model)
+    return [f"These live marts have the SQL of this model in their jobs: {', '.join(found)}. Publish them again after this "
+            "model, so that they use its new version."] if found else []
+
+
 def _model_inputs(settings: Settings, domain: str, spec, repo: DomainRepo) -> list[dict[str, Any]]:
     """Each input as the job config names it: the table LUMEN reads, how, and where its spec sits. A live mart names the objects
     behind the model that it follows, because its job works that model out again (D213)."""
-    from prism.core import live_job, live_model, modelling
+    from prism.core import live_job, live_model
 
+    for ref in live_model.models(settings, spec):  # the job has a copy of their SQL, so a draft must not be in it
+        _published_model(settings, domain, ref)
     spec = live_model.expanded(settings, spec)
     domain_spec = catalog.load_domain(settings, domain)
     out = []
@@ -1136,10 +1157,7 @@ def _model_inputs(settings: Settings, domain: str, spec, repo: DomainRepo) -> li
                                             catalog.table_owner(settings, domain, inp.ref)),
                         repo=link.repo)
         else:
-            try:
-                mspec, _ = modelling.load_model(settings, domain, inp.ref, prefer_draft=False)
-            except catalog.NotFound as exc:
-                raise PublishError(f"input model {inp.ref} is not published in {domain}: publish it first") from exc
+            mspec = _published_model(settings, domain, inp.ref)
             item.update(table=f"{mspec.layer}.{mspec.table_name}", spec_path=repo.model_path("spec", inp.ref),
                         repo=repo.repo)
         if inp.filter and inp.filter.strip():
@@ -1251,6 +1269,7 @@ def model_preview(settings: Settings, domain: str, model: str, adapter: str | No
         "phases": bundle.job.get("phases"),
         "files": files,
         "warnings": (held + bundle.warnings + _model_warnings(files, tree, bundle, repo)
+                     + _live_mart_notes(settings, domain, model)
                      + job_bundle.glue_notes(repo, bundle.adapter, bundle.lumen_version)),
         "repo_error": repo_error, "repo_empty": repo_empty, "token_warning": token_warning,
         "publishable": not held and not repo_empty and (tree is None or bool(writes)), "up_to_date": tree is not None and not writes,

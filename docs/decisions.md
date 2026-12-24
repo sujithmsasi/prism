@@ -1603,6 +1603,9 @@ Revisit if: two programs load the same object at the same moment, or change file
 - The clock sits in the job, not in the scheduler. LUMEN looks at it on each start of the Lambda, so no new schedule or resource is needed, and both start modes work.
 - Only then does the job of the mart have a `live` block for the object, and the capability `input_read:live` in `requires`. PRISM writes the SQL of D212 in Spark SQL, with the columns of both views. There are two texts: one for a table where every row has a current flag, and one for the others.
 - Publish of such a mart, and of an object with its own clock, waits for LUMEN 0.13.0, a proposal. A release file that names the capability wins (D186), and `runtime.live_since` wins over both. Other live marts have only a note, because an older LUMEN can refuse a spec with `read: live`.
+- A run that loads both layers, such as one for a very large file, takes the waiting batches first. Without this, an old row could come over a newer one.
+- The clock counts for a live mart also when the object runs on another engine, because the engine can still be picked at publish. The preview of the object then says that the clock does nothing.
+- Publish is refused while a followed model has only a draft. The preview of a followed model names its live marts, because their jobs have a copy of its SQL.
 - `compiled.key_tests` has the check of D211 that no followed model repeats a key.
 - `day_check.inputs` names the saved table of a followed model, because the job does not have it as an input.
 Details in `docs/live-mart.md`, "In AWS".

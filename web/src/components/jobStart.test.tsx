@@ -14,7 +14,17 @@ const options: JobStart["options"] = [
   { value: "orchestrator", label: "Orchestrator (Control-M) invokes it" },
   { value: "file_arrival", label: "A new landing file starts it" },
 ];
-const byDefault: JobStart = { start: "orchestrator", default: "orchestrator", applies: true, set_by: null, set_at: null, options, datalake_every: null, datalake_waits: "One JSON file fills more than one table.", live_marts: [] };
+const byDefault: JobStart = {
+  start: "orchestrator",
+  default: "orchestrator",
+  applies: true,
+  set_by: null,
+  set_at: null,
+  options,
+  datalake_every: null,
+  datalake_waits: "One JSON file fills more than one table.",
+  live_marts: [],
+};
 
 function wrap(node: React.ReactNode) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -62,9 +72,10 @@ describe("Lambda start per object (D113)", () => {
     wrap(<JobStartRow domain="finance_accounting" object="payment_in_transit" />);
     expect(await screen.findByText("Right after staging")).toBeTruthy();
     expect(screen.queryByText(/wait in staging/)).toBeNull();
+    expect(screen.getByText(/These live marts read this object: transit_live/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Change start" }));
     fireEvent.change(screen.getByLabelText("When the datalake step runs"), { target: { value: "30" } });
-    expect(screen.getByText(/publish these live marts again too: transit_live/)).toBeTruthy();
+    expect(screen.getByText(/wait in staging/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /Save/ }));
     expect(await screen.findByRole("button", { name: "Change start" })).toBeTruthy();
     expect(screen.getByText("Every 30 minutes")).toBeTruthy();

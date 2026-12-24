@@ -96,7 +96,8 @@ def test_the_sql_gives_the_rows_of_the_run_in_prism(settings, sample):  # noqa: 
     found = con.execute(sqlglot.transpile(text, read="spark", write="duckdb")[0]).to_arrow_table().to_pylist()
     shown = modelling.preview(settings, D, live(), limit=10_000)["rows"]
     columns = ("merchant_account", *VALUES)
-    assert found and sorted(tuple(str(r[c]) for c in columns) for r in found) == sorted(tuple(str(r[c]) for c in columns) for r in shown)
+    want, got = (sorted(tuple(str(r[c]) for c in columns) for r in data) for data in (shown, found))
+    assert got and got == want
 
 
 def test_the_job_checks_that_no_model_behind_it_repeats_a_key(feed):
@@ -127,16 +128,17 @@ def test_the_notes_say_what_lumen_must_know(settings, sample):  # noqa: F811
 def test_the_end_of_day_check_names_the_saved_table(settings, sample):  # noqa: F811
     """The job reads the objects, so the check needs to know which table stands behind the name in its lines."""
     link(settings, REPO)
-    publish(settings, live_model.make(settings, D, MASTER, values=VALUES, where="transactions > 0 AND etl_business_date = :business_date"
-                                      )["spec"])
+    where = "transactions > 0 AND etl_business_date = :business_date"
+    publish(settings, live_model.make(settings, D, MASTER, values=VALUES, where=where)["spec"])
     block = job(settings, "merchant_activity_live")["day_check"]
     only, = block["inputs"]
     assert (only["alias"], only["table"]) == ("m", f"master.{MASTER}")
     assert "transactions > 0" in only["filter"] and [p["name"] for p in only["filter_params"]] == ["business_date"]
     assert block["params"] == {"business_date": "date"} and block["digest"] == job_bundle.compiled_digest(block)
+    line = {"name": "n", "input": "m", "input_value": "COUNT(*)", "table_value": "COUNT(*)"}
     publish(settings, {**small("plain", "SELECT m.merchant_account, m.transactions FROM m", ("merchant_account",), layer="mart",
                                inputs=[{"ref": MASTER, "alias": "m", "kind": "model"}]),
-                       "day_check": {"lines": [{"name": "n", "input": "m", "input_value": "SUM(transactions)", "table_value": "SUM(transactions)"}]}})
+                       "day_check": {"lines": [line]}})
     assert "inputs" not in job(settings, "plain")["day_check"]
 
 
@@ -160,7 +162,8 @@ def test_waiting_rows_are_in_the_job_only_when_an_object_can_have_them(feed):
     out = job(feed.settings, "transit_live")
     assert [i["read"] for i in out["inputs"]] == ["live"] and live_job.CAPABILITY in out["requires"]
     one, = out["compiled"]["live"]
-    assert (one["alias"], one["datalake"], one["staging"]) == ("m", f"datalake.{feed.spec.table_name}", f"staging.{feed.spec.table_name}")
+    table = feed.spec.table_name
+    assert (one["alias"], one["datalake"], one["staging"]) == ("m", f"datalake.{table}", f"staging.{table}")
     assert one["sequence_column"] == feed.spec.source.sequence_column
     assert out["compiled"]["digest"] == job_bundle.compiled_digest(out["compiled"])
     why, = held(feed.settings, "transit_live")
@@ -208,14 +211,16 @@ def test_the_live_sql_gives_the_rows_that_prism_reads(feed, over):
         lake, rows, _ = waiting.read(feed.settings, engine, feed.spec)
         con = duckdb.connect()
         con.register("__lake", lake), con.register("__waiting", rows)
-        shown = con.sql(waiting.current_rows_sql(feed.settings, feed.spec, lake.column_names, rows.column_names)).to_arrow_table().to_pylist()
+        text = waiting.current_rows_sql(feed.settings, feed.spec, lake.column_names, rows.column_names)
+        shown = con.sql(text).to_arrow_table().to_pylist()
 
     def values(data):
         return sorted(tuple(str(r[c]) for c in (*COLUMNS, feed.settings.col("batch_id"))) for r in data)
 
     assert values(found) == values(shown)
     if not over:
-        assert [v[:3] for v in values(found)] == [("1", "settled", "11.00"), ("3", "settled", "33.00"), ("4", "initiated", "40.00")]
+        assert [v[:3] for v in values(found)] == [("1", "settled", "11.00"), ("3", "settled", "33.00"),
+                                                  ("4", "initiated", "40.00")]
 
 
 def test_every_column_of_the_views_has_its_type(feed):
@@ -236,7 +241,8 @@ def test_the_live_sql_runs_on_spark(settings, tmp_path, spark_ok):  # noqa: F811
         lake, rows, _ = waiting.read(settings, engine, feed.spec)
         for text in (one["sql"], one["sql_without_flags"]):
             got = engine.frame_of(text, {"__lake": lake, "__waiting": rows}).collect()
-            assert sorted(tuple(str(r[c]) for c in COLUMNS) for r in got) == [("1", "settled", "11.00"), ("3", "initiated", "30.00")]
+            assert sorted(tuple(str(r[c]) for c in COLUMNS) for r in got) == [("1", "settled", "11.00"),
+                                                                              ("3", "initiated", "30.00")]
 
 
 # The clock of the datalake step ---------------------------------------------------------------------------------------
