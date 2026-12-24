@@ -670,6 +670,7 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
   const suggested = useRef<ModelSpec | null>(null); // a build that PRISM made and nobody changed yet
   const [dirty, setDirty] = useState(false);
   const [step, setStep] = useState(0);
+  const leftOut = useRef(new Set<string>()); // columns whose change starts no version, left out by PRISM (D214)
   const [tab, setTab] = useState(isNew ? "agent" : "visual");
   const [preview, setPreview] = useState<ModelPreview | null>(null);
   const [previewOf, setPreviewOf] = useState<string>("");
@@ -1120,7 +1121,7 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
             <Summary label="Key" value={<Mono className="text-sm">{spec.key.join(", ") || "none"}</Mono>} />
           </div>
           <LoadForm spec={spec} setSpec={setSpec} />
-          <KeepHistory domain={domain} spec={spec} setSpec={setSpec} columns={targets} isNew={!detail.data?.has_published} />
+          <KeepHistory domain={domain} spec={spec} setSpec={setSpec} columns={targets} leftOut={detail.data?.has_published ? undefined : leftOut} />
           {!spec.inputs.some((i) => i.read === "live") && <ChangedRows domain={domain} spec={spec} setSpec={setSpec} saved={!isNew && !dirty} check={detail.data?.changed_check} onChecked={refresh} />}
           {spec.load?.pattern === "merge" && (
             <div className="rounded-lg border p-4">

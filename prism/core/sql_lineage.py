@@ -190,8 +190,16 @@ def _value_kind(node: exp.Expression) -> str:
     return "aggregate" if _has(node, exp.AggFunc, exp.Window) else "transform"
 
 
+CLOCK = "now()"  # stands beside the parameters for a value that comes from the clock
+_CLOCK_NAMES = {"now", "get_current_timestamp", "transaction_timestamp", "get_current_time"}
+
+
 def _params(node: exp.Expression) -> frozenset[str]:
-    return frozenset(p.name for p in node.find_all(exp.Placeholder, exp.Parameter))
+    names = {p.name for p in node.find_all(exp.Placeholder, exp.Parameter)}
+    clocks = node.find_all(exp.CurrentDate, exp.CurrentTimestamp, exp.CurrentTime, exp.Localtimestamp, exp.Localtime, exp.Anonymous)
+    if any(not isinstance(f, exp.Anonymous) or f.name.lower() in _CLOCK_NAMES for f in clocks):
+        names.add(CLOCK)
+    return frozenset(names)
 
 
 def _text(node: exp.Expression) -> str:

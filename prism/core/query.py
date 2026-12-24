@@ -134,6 +134,8 @@ def _describe(settings: Settings, layer: str, tbl) -> dict[str, Any]:
     types = {f.name: str(f.field_type) for f in tbl.schema().fields}
     return {
         "rows": rows,
+        # A table that keeps old versions (D214): the condition that leaves them out
+        **({"latest_only": model_history.latest_only(settings, tbl)} if model_history.keeps(tbl.properties) else {}),
         "columns": [{"name": new, "type": types[old]}
                     for old, new in standard_columns.arranged(settings, layer, list(types))],
         "snapshot_id": snap.snapshot_id if snap is not None else None,
@@ -373,14 +375,18 @@ def check_requirement(settings: Settings, domain: str, sql: str, expect: str = "
 # Starter queries for "Open in query" ------------------------------------------------------------------------
 
 def starter(settings: Settings, domain: str, *, object: str | None = None,  # noqa: A002 - the link's field
-            model: str | None = None, batch_id: str | None = None, layer: str | None = None) -> dict[str, Any]:
+            model: str | None = None, batch_id: str | None = None, layer: str | None = None,
+            engine: str | None = None) -> dict[str, Any]:
     """The SQL the panel opens with from an object, run or model page."""
     if model:
         spec, _ = modelling.load_model(settings, domain, model)
         table = f"{spec.layer}.{spec.model}"
         key = ", ".join(spec.key)
-        with _Reader(settings, "local") as reader:
-            tbl = reader.table(spec.layer, spec.model)
+        tbl, chosen = None, engine or "local"
+        for name in (chosen, "spark" if chosen == "local" else "local"):  # the table can be on one engine only
+            if tbl is None:
+                with _Reader(settings, name) as reader:
+                    tbl = reader.table(spec.layer, spec.model)
         where = f"WHERE {model_history.latest_only(settings, tbl)}  -- latest rows only; without this line you also see old versions\n" \
             if tbl is not None and model_history.keeps(tbl.properties) else ""
         sql = f"SELECT *\nFROM {table}\n{where}" + (f"ORDER BY {key}\n" if key else "")

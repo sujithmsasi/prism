@@ -132,8 +132,11 @@ class Write:
                 has_list = change_list.same_place(self.engine._last_save(self.ident))
                 if rebuild is not None and (rebuild.moved(counts.latest) or not has_list):
                     self.engine.save_model_place(self.layer, self.name, carry(counts.latest))
-            if self.same_columns and self.before != self.keep.print:
-                self.engine._set_property(self.ident, PROPERTY, self.keep.print)
+            left = ",".join(self.extra)
+            for name, now, was in ((PROPERTY, self.keep.print, self.before),
+                                   (LEFT_COLUMNS, left, self.engine._property(self.ident, LEFT_COLUMNS) or "")):
+                if self.same_columns and now != was:
+                    self.engine._set_property(self.ident, name, now)
             return {"inserted": new, "updated": changed + corrected, "unchanged": total - new - changed - corrected,
                     "deleted": gone}, counts
         finally:
@@ -186,6 +189,7 @@ class Write:
             own = F.col(self.keep.starts).cast("timestamp")
             fits = (own <= now) & F.coalesce(own > before, F.lit(True)) & F.coalesce(own >= ended, F.lit(True))
             at = F.when(fits, own).otherwise(at)
+        at = F.when(F.col(OP) == "C", before).otherwise(at)  # a corrected row is still the same version
         return rows.select(*self.business, *[F.lit(None).cast(self.table.schema[c].dataType).alias(c) for c in self.extra],
                            "key_hash", "record_hash", F.coalesce(known(FIRST), "created_ts").alias("created_ts"), "updated_ts",
                            at.alias(self.start), _open_end(self.settings).alias(self.end),
@@ -281,7 +285,7 @@ class Write:
             shape = shape.drop(*self.extra)
             self.extra = []
         try:
-            rows = self.engine._fit_rows(rows, shape, "Give the column a new name")
+            rows = self.engine._fit_rows(rows, shape, "Give the column a new name", exact=True)
         except RowsDoNotFit as exc:
             raise HistoryError(str(exc)) from exc
         return _union([rows, *(p.select(*shape.columns) for p in parts)])

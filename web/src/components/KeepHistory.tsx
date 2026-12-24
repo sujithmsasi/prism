@@ -1,5 +1,5 @@
 // History in base and master tables (D214): the type of a master, what starts a version, and the versions of one row.
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { CalendarClock, History } from "lucide-react";
 import { api, type DataPreview, type ModelSpec, type OutputColumn } from "@/api";
@@ -32,13 +32,14 @@ export function MasterTypeField({ spec, setSpec }: { spec: ModelSpec; setSpec: (
   );
 }
 
-/** Keep history, in the review of a base or a master. A gold master and a mart have no such choice. `isNew`: never published. */
-export function KeepHistory({ domain, spec, setSpec, columns, isNew = false }: {
+/** Keep history, in the review of a base or a master. A gold master and a mart have no such choice. `leftOut`: for a model that was never published,
+ *  the columns PRISM left out by itself. A new base table starts with history before it has columns. */
+export function KeepHistory({ domain, spec, setSpec, columns, leftOut }: {
   domain: string;
   spec: ModelSpec;
   setSpec: (s: ModelSpec) => void;
   columns: OutputColumn[];
-  isNew?: boolean;
+  leftOut?: { current: Set<string> };
 }) {
   const hidden = spec.layer === "mart" || (spec.layer === "master" && (!spec.master_type || spec.master_type === "gold"));
   const on = keepsHistory(spec);
@@ -51,12 +52,10 @@ export function KeepHistory({ domain, spec, setSpec, columns, isNew = false }: {
   const versions = spec.versions ?? {};
   const left = versions.not_for ?? [];
   const daily = (about.data?.not_for ?? []).filter((c) => !left.includes(c));
-  // A new base table starts with history before it has columns. Each of these columns is left out once, so a person can put it back.
-  const leftOut = useRef(new Set<string>());
   useEffect(() => {
-    const now = daily.filter((c) => !leftOut.current.has(c));
-    if (hidden || !on || !isNew || !now.length) return;
-    now.forEach((c) => leftOut.current.add(c));
+    const now = leftOut ? daily.filter((c) => !leftOut.current.has(c)) : []; // once, so a person can put it back
+    if (hidden || !on || !now.length) return;
+    now.forEach((c) => leftOut?.current.add(c));
     setSpec(setVersions(spec, { not_for: [...left, ...now] }));
   });
   if (hidden) return null;
@@ -139,7 +138,7 @@ export function ConfirmHistory({ table, about, onSave, onClose }: {
           <p>{about.readers.join(", ")} {about.readers.length === 1 ? "reads" : "read"} this table. Nothing changes there: they get only the latest rows.</p>
         ) : <p>No model reads this table.</p>}
       </div>
-      <Callout tone="warn" icon={<History />} title="Reports and queries outside PRISM will see the old versions too">
+      <Callout tone="warn" icon={<History />} title="Saved queries, and reports outside PRISM, will see the old versions too">
         Ask their owners to read only the latest rows. History cannot be turned off later, because the old versions would be lost.
       </Callout>
       <div className="flex justify-end gap-2">

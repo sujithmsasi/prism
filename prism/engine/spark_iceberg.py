@@ -723,6 +723,10 @@ def _q(name: str) -> str:
     return f"`{name}`"
 
 
+def _is_number(sql_type: str) -> bool:
+    return sql_type.startswith("decimal") or sql_type in ("tinyint", "smallint", "int", "bigint", "float", "double")
+
+
 def _types(df) -> dict[str, str]:
     return {f.name: f.dataType.simpleString() for f in df.schema.fields}
 
@@ -1440,6 +1444,7 @@ class SparkIcebergEngine(TableSchemas):
                 """)
             self.spark.catalog.dropTempView(view)
             log(f"Datalake: closed {n} current version(s) of keys missing from the chunked full snapshot")
+            self.close_base(spec, now)
         gone.unpersist()
         return n
 
@@ -1475,6 +1480,33 @@ class SparkIcebergEngine(TableSchemas):
                     WHEN MATCHED THEN UPDATE SET t.{_q(exp_col)} = s._close_at, t.{_q(cur_col)} = '{self._flag['expired']}'
                 """)
             self.spark.catalog.dropTempView(view)
+            self.close_base(spec, load.at)
+        gone.unpersist()
+        return n
+
+    def close_base(self, spec: ObjectSpec, now: datetime) -> int:
+        """A 1:1 base table with history: end the latest version of each key that the datalake has closed (D214). Same result as
+        the local engine."""
+        if not (spec.base.enabled and spec.base.history == spec.datalake.history == "scd2"):
+            return 0
+        from pyspark.sql import functions as F
+
+        ident, view = self.table(spec, "base"), f"prism_base_gone_{spec.table_name}"
+        lake = self.spark.table(self.table(spec, "datalake")).where(self._is_current_col()).select("key_hash")
+        gone = (self.spark.table(ident).where(self._is_current_col()).select("key_hash").join(lake, "key_hash", "left_anti")
+                .select(F.col("key_hash").alias("_merge_key")).cache())
+        n = gone.count()
+        if n:
+            gone.createOrReplaceTempView(view)
+            at = f"TIMESTAMP '{now.astimezone(timezone.utc).strftime('%Y-%m-%d %H:%M:%S.%f')}'"
+            cur, end = _q(self._cur), _q(self.settings.scd2("effective_to"))
+            self.spark.sql(f"""
+                MERGE INTO {ident} t USING {view} s
+                ON t.key_hash = s._merge_key AND (t.{cur} = '{self._flag['current']}' OR t.{cur} IS NULL)
+                WHEN MATCHED THEN UPDATE SET t.{end} = {at}, t.{cur} = '{self._flag['expired']}', t.updated_ts = {at}
+            """)
+            self.spark.catalog.dropTempView(view)
+            log(f"Base: closed {n} rows that the datalake closed")
         gone.unpersist()
         return n
 
@@ -2162,9 +2194,10 @@ class SparkIcebergEngine(TableSchemas):
         return self.with_hashes(df, [k for k in key if k in df.columns], business) \
             .select(*[F.col("__prism_key").alias(c) if c == "key_hash" else c for c in old.columns], "record_hash")
 
-    def _fit_rows(self, old, new, remedy: str = "Give the column a new name, or turn on delete_missing to remove these rows"):
+    def _fit_rows(self, old, new, remedy: str = "Give the column a new name, or turn on delete_missing to remove these rows",
+                  exact: bool = False):
         """Old rows with the columns the model has now: a new column is blank, one that is gone is dropped. Refused
-        when a value does not fit the new type of its column."""
+        when a value does not fit the new type of its column. `exact`: also when a number would be rounded."""
         from pyspark.errors import AnalysisException
         from pyspark.sql import functions as F
 
@@ -2176,7 +2209,10 @@ class SparkIcebergEngine(TableSchemas):
             elif have[c] != t:
                 filled = old.where(value.isNotNull())
                 try:
-                    lost = filled.where(value.try_cast(t).isNull()).count()
+                    fits = value.try_cast(t).isNotNull()
+                    if exact and _is_number(have[c]) and _is_number(t):
+                        fits &= value.try_cast(t).try_cast(have[c]).eqNullSafe(value)
+                    lost = filled.where(~fits).count()
                     value = value.try_cast(t)
                 except AnalysisException:  # Spark has no such cast at all
                     lost, value = filled.count(), F.lit(None).cast(t)

@@ -2129,9 +2129,9 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
 
     @app.get("/api/domains/{domain}/query/starter")
     def query_starter(domain: str, object: str | None = None, model: str | None = None,  # noqa: A002
-                      batch_id: str | None = None, layer: str | None = None) -> dict[str, Any]:
+                      batch_id: str | None = None, layer: str | None = None, engine: str | None = None) -> dict[str, Any]:
         return query_call(query_ops.starter, settings, domain, object=object, model=model, batch_id=batch_id,
-                          layer=layer)
+                          layer=layer, engine=engine)
 
     @app.post("/api/domains/{domain}/query")
     def query_run(domain: str, req: QueryRun) -> dict[str, Any]:

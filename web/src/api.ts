@@ -3269,6 +3269,8 @@ export interface QueryTable {
   columns: { name: string; type: string }[];
   snapshot_id: number | null;
   updated: string | null;
+  /** Only for a table that keeps old versions: the condition that leaves them out (D214). */
+  latest_only?: string;
 }
 
 export interface QueryTables {

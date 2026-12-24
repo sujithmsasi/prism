@@ -279,6 +279,8 @@ class Local:
             if self.before is None:  # its rows become the latest versions, from when they were last written
                 r |= self.keep.version(r["updated_ts"])
             if r[flag] in (None, self.keep.settings.scd2_flags["current"]):
+                if self.before is not None and r["key_hash"] in self.place:
+                    raise HistoryError(NOT_IN_ORDER)
                 self.rows.append(r)
                 self.place[r["key_hash"]] = n
             else:
@@ -406,16 +408,26 @@ def answered(settings: Settings, domain: str, data: dict[str, Any], answer: str 
 # What PRISM proposes ------------------------------------------------------------------------------------------------
 
 def proposed(settings: Settings, domain: str, data: dict[str, Any]) -> dict[str, Any]:
-    """The columns that should start no version: those that a run parameter goes into, such as the business date. Their value
-    is another one on each day, so every row would get a new version on each day."""
-    from prism.core import catalog, lineage, modelling  # they import this module
-
+    """The columns that should start no version: those that get another value on each day without a change in the source, such as
+    the business date. Every row would get a new version on each day."""
     try:
         spec = ModelSpec.model_validate({**data, "domain": domain})
-        given = tuple((i.alias, tuple(modelling._input_schema(settings, domain, i).names)) for i in spec.inputs)  # noqa: SLF001
-    except (ValueError, catalog.NotFound):  # half typed: nothing to propose yet
+    except ValueError:  # half typed: nothing to propose yet
         return {"not_for": []}
+    return {"not_for": [c for c in _each_run(settings, spec, (spec.model,)) if c not in spec.key]}
+
+
+def _each_run(settings: Settings, spec: ModelSpec, behind: tuple[str, ...]) -> list[str]:
+    """The columns of a model that a parameter of the run or the clock goes into, here or in a model that it reads."""
+    from prism.core import catalog, lineage, modelling, sql_lineage  # they import this module
+
+    try:
+        given = tuple((i.alias, tuple(modelling._input_schema(settings, spec.domain, i).names)) for i in spec.inputs)  # noqa: SLF001
+        daily = {(i.alias, c) for i in spec.inputs if i.kind == "model" and i.ref not in behind
+                 for c in _each_run(settings, modelling.load_model(settings, spec.domain, i.ref)[0], (*behind, i.ref))}
+    except (ValueError, catalog.NotFound):
+        return []
     relation, _ = lineage.model_relation(spec.model_dump_json(include=lineage.BUILD), given)
-    each_run = BUILTIN_PARAMS.keys() - {p.name for p in spec.params}  # one that the model declares has the same value each day
-    return {"not_for": [c for c, made in relation.columns.items() if made.params & each_run and c not in spec.key]
-            if relation else []}
+    # A parameter that the model declares has the same value each day
+    moves = {*BUILTIN_PARAMS, sql_lineage.CLOCK} - {p.name for p in spec.params}
+    return [c for c, made in relation.columns.items() if made.params & moves or daily & made.sources.keys()] if relation else []

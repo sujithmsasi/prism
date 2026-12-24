@@ -621,7 +621,7 @@ def test_prism_proposes_a_daily_column_that_comes_through_another_model(settings
     data = card("SELECT s.card_id, s.country, s.etl_business_date AS loaded_for FROM s", inputs=[{"ref": "daily", "alias": "s", "kind": "model"}])
     assert model_history.proposed(settings, D, data)["not_for"] == ["loaded_for"]
     itself = {**data, "model": "daily", "layer": "base", "master_type": None}
-    assert model_history.proposed(settings, D, itself)["not_for"] == ["loaded_for"]  # a circle ends
+    assert model_history.proposed(settings, D, itself)["not_for"] == []  # a circle ends
 
 
 @pytest.mark.parametrize("clock", ["CURRENT_DATE", "now()", "CURRENT_TIMESTAMP", "today()"])
@@ -706,7 +706,14 @@ def test_two_latest_rows_of_a_key_stop_the_run(world):
 def test_a_table_that_was_being_replaced_is_found_again(local, monkeypatch):
     """The computer stops after the old table is gone and before the new one has its name."""
     two_versions(local)
-    before = sorted(map(str, local.all()))
-    with catalog.engine_session(local.settings) as eng:
-        eng.catalog.rename_table(f"master.{CARD}", f"master.{CARD}__new")
-    assert sorted(map(str, local.all())) == before
+    from pyiceberg.catalog.sql import SqlCatalog
+
+    def stop(*_):
+        raise RuntimeError("stopped")
+
+    with monkeypatch.context() as m:
+        m.setattr(SqlCatalog, "rename_table", stop)
+        with pytest.raises(RuntimeError):
+            local.run(card(SQL.replace(" FROM", ", 'x' AS note FROM")))
+    assert local.versions("country", "note") == [(1, "IN", None, "N"), (1, "US", "x", "Y"), (2, "IN", "x", "Y")]
+    local.run()

@@ -74,12 +74,15 @@ If a column changes its type and an old value does not fit, the run stops and no
 - A model gets every version with **Every version, old ones too** on its input (`read: history`).
 - On the model page, **Show all versions of** gives the versions of one row.
 - **Reports and tools outside PRISM see the old versions too.** They must read only the rows with `latest_row_indicator = 'Y'`.
+- The **Query** page and its saved queries also see the table as it is. A table with old versions has the word *history* beside
+  it. The first query for a model already leaves the old versions out.
 
 ## What cannot be undone
 Turning history off is refused, because the old versions would be lost. For the same reason, a master with old versions
 cannot become a gold master.
 
 ## Limits
+- An imported job keeps only the latest rows, as it did before. Turn on history in the model if you want it.
 - History starts with the first run after you turn it on. The days before it are not filled.
 - If a row changes twice between two runs, the table gets only the last values. The datalake still has both.
 - It needs the load pattern `merge`.

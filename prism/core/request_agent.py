@@ -400,7 +400,9 @@ def _questions(analysis: dict[str, Any], existing: list[dict[str, Any]]) -> list
                     "options": names + ["It is not loaded yet"],
                     "why": "The agent could not match your words to loaded data."})
     for topic, spec in TOPICS.items():
-        if topic in analysis["answered"] or topic in asked or (topic == "history" and analysis["layer"] == "mart"):
+        said = topic in analysis["answered"] and not (  # words such as "keep history" do not give the type of a master
+            topic == "history" and analysis["layer"] == "master" and topic not in analysis["answers"])
+        if said or topic in asked or (topic == "history" and analysis["layer"] == "mart"):
             continue  # a mart keeps no history (D214)
         if topic == "history" and analysis["layer"] == "master":
             spec = MASTER_HISTORY
