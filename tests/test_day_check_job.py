@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from dataclasses import replace
 from decimal import Decimal
 
 import duckdb
@@ -55,8 +56,9 @@ def test_a_database_object_has_sql_for_both_sides(settings, sample):  # noqa: F8
     assert block["digest"] == job_bundle.compiled_digest(block)
     assert (block["source"]["kind"], block["target"]["table"]) == ("database", f"datalake.{spec.table_name}")
     with sqlite3.connect(sample / "finance.aps.db") as con:
+        con.row_factory = sqlite3.Row
         text = block["source"]["sql"].replace('"aps".', "")
-        source = {r[0]: r[1:] for r in con.execute(text)}
+        source = {r["group_value"]: dict(r) for r in con.execute(text)}  # by the names in `lines`, as LUMEN reads them
     target = {r["group_value"]: r for r in ask(block["target"]["sql"], table_rows=lake(settings, "datalake", spec.table_name))}
     shown = {(ln["line"], ln["group"]): ln for ln in checked(settings, spec)["lines"]}
     assert [ln["name"] for ln in block["lines"]] == ["rows", *NAMED["totals"]]
@@ -64,7 +66,9 @@ def test_a_database_object_has_sql_for_both_sides(settings, sample):  # noqa: F8
     decimals = block["lines"][1]["decimals"]
     for group, row in target.items():
         want = Decimal(shown["amount", group]["target"])
-        assert row["total_1"] == want and round(Decimal(str(source[group][1])), decimals) == want
+        assert row["total_1"] == want and round(Decimal(str(source[group]["total_1"])), decimals) == want
+        assert source[group]["row_count"] == row["row_count"]
+    assert block["split"] == {"column": "currency_code", "type": spec.column("currency_code").type}
 
 
 def test_files_are_compared_by_the_keys_that_landed(settings):
@@ -86,7 +90,8 @@ def test_change_files_leave_out_deleted_keys(settings):
     assert block["source"]["rows"] == "last_change_of_each_key"
     table = lake(settings, "datalake", spec.table_name)
     landed = [{**r, "op_type": "I"} for r in table.to_pylist() if r["latest_row_indicator"] == "Y"]
-    landed.append({**landed[0], "key_hash": "gone", "op_type": "D"})
+    kept = len(landed)
+    landed += [{**landed[0], "key_hash": "gone", "op_type": "D"}, {**landed[1], "op_type": "B"}]
     con = duckdb.connect()
     con.register("table_rows", table)
     import pyarrow as pa
@@ -94,7 +99,7 @@ def test_change_files_leave_out_deleted_keys(settings):
     con.register("landed_rows", pa.Table.from_pylist(landed, schema=table.schema))
     rows = [sum(r[1] for r in con.execute(sqlglot.transpile(block[side]["sql"], read="spark", write="duckdb")[0]).fetchall())
             for side in ("source", "target")]
-    assert rows == [len(landed) - 1] * 2
+    assert rows == [kept] * 2
 
 
 def test_sensitive_totals_do_not_reach_the_job(settings, monkeypatch):
@@ -109,6 +114,12 @@ def test_a_source_that_prism_cannot_compare_has_no_block(settings):
     spec = ObjectSpec.model_validate({**data, "datalake": {**data["datalake"], "history": "append"}})
     bundle = object_job(settings, spec)
     assert "day_check" not in bundle.job and any("cannot be checked in AWS" in w for w in bundle.warnings)
+
+
+def test_a_source_that_is_left_out_has_no_block(settings):
+    settings = replace(settings, day_check={"skip_sources": ["aps"]})
+    bundle = object_job(settings, with_check(txn(settings)))
+    assert "day_check" not in bundle.job and any("skip_sources" in w for w in bundle.warnings)
 
 
 def test_the_note_names_the_release(settings):
@@ -200,6 +211,59 @@ def test_what_prism_does_not_compare_is_not_sent(settings, monkeypatch):
                                         inputs=[{"ref": TXN, "alias": "txn", "filter": "transaction_type = :kind"}]))
     assert merge["lines"] == [] and "earlier runs" in merge["notes"][0]
     assert model_block(settings, small(load={"pattern": "append"}, day_check={"lines": [ROWS]}))["table_rows"] == "last_run"
+
+
+@pytest.mark.parametrize("line, left_out", [
+    ({**AMOUNT, "input_value": "SUM(amount) -- all"}, True),
+    ({**ROWS, "input_where": "transaction_type = :nope"}, True),
+    ({**AMOUNT, "by": {"input": "currency_code", "table": "desc"}}, False),
+])
+def test_one_line_never_stops_the_publish(settings, line, left_out):
+    text = 'SELECT txn.transaction_id, txn.amount, txn.currency_code AS "desc" FROM txn'
+    modelling.save_model(settings, D, small(sql_text=text, day_check={"lines": [{**line, "name": "odd"}, ROWS]}))
+    modelling.publish_model(settings, D, "daily")
+    link(settings, REPO)
+    block = domain_publish._model_bundle(settings, D, "daily", None)[2].job["day_check"]
+    assert [ln["name"] for ln in block["lines"]] == ([] if left_out else ["odd"]) + ["rows"]
+    assert ("Line odd is left out" in " ".join(block["notes"])) == left_out
+
+
+def test_an_input_that_cannot_be_read_never_stops_the_publish(settings, monkeypatch):
+    def fails(*a, **k):
+        raise modelling.ModelError("no")
+
+    data = small(day_check={"lines": [ROWS]})
+    monkeypatch.setattr(modelling, "_input_schema", fails)
+    block = model_block(settings, data)
+    assert block["lines"] == [] and "App logs" in block["notes"][0]
+
+
+def test_an_alias_can_be_a_word_of_sql(settings):
+    data = small(sql_text='SELECT "values".transaction_id FROM "values"', inputs=[{"ref": TXN, "alias": "values"}],
+                 day_check={"lines": [{**ROWS, "input": "values"}]})
+    assert "FROM `values`" in " ".join(model_block(settings, data)["lines"][0]["source_sql"].split())
+
+
+def test_a_split_line_also_has_the_total_for_all_rows(settings):
+    """With too many values, the largest value of each cannot be added up, so the line is asked again without the split."""
+    line = {**AMOUNT, "input_value": "MAX(amount)", "table_value": "MAX(amount)",
+            "by": {"input": "transaction_id", "table": "transaction_id"}}
+    found = model_block(settings, small(day_check={"lines": [line, ROWS]}))["lines"]
+    assert "GROUP BY" in found[0]["source_sql"] and "GROUP BY" not in found[0]["all_rows"]["source_sql"]
+    assert "GROUP BY" not in found[0]["all_rows"]["table_sql"] and "all_rows" not in found[1]
+
+
+def test_a_draft_of_an_input_does_not_change_the_block(settings):
+    def coins(name):
+        return small("coins", f"SELECT txn.transaction_id, txn.amount AS {name} FROM txn")
+
+    modelling.save_model(settings, D, coins("total"))
+    modelling.publish_model(settings, D, "coins")
+    top = small("tops", "SELECT c.transaction_id, c.total FROM c", layer="master", inputs=[{"ref": "coins", "alias": "c", "kind": "model"}],
+                day_check={"lines": [{**AMOUNT, "input": "c", "input_value": "SUM(total)", "table_value": "SUM(total)"}]})
+    before = model_block(settings, top)
+    modelling.save_model(settings, D, coins("other_name"))
+    assert before["lines"] and model_block(settings, top) == before
 
 
 def test_the_pull_request_check_finds_a_changed_block(settings, sample, tmp_path):  # noqa: F811
