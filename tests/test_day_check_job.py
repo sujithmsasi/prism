@@ -139,7 +139,23 @@ def test_a_run_group_has_the_block_of_each_member(settings):
     found = {m["object"]: m.get("day_check") for m in bundle.job["members"]}
     alone = job_bundle.render(settings, members[0], repo_of(settings)).job["day_check"]
     assert found == {TXN: alone, "paninfo": None}
-    assert any("end of day check from release" in w for w in bundle.warnings)
+    assert bundle.publishable and bundle.refusal is None
+
+
+def test_the_note_does_not_stop_a_run_group(settings, monkeypatch):
+    from prism.core import domain_repos, run_groups
+    from tests.test_domain_publish import FakeGitHub
+    from tests.test_run_groups import _published_group
+
+    gh = FakeGitHub()
+    monkeypatch.setattr(domain_repos, "client", lambda s: gh)
+    data = with_check(txn(settings))
+    monkeypatch.setattr(catalog, "load_object", lambda s, d, o, real=catalog.load_object, **k: data if o == TXN else real(s, d, o, **k))
+    _published_group(settings)
+    assert run_groups.live_group(settings, D, "daily_small")
+    preview = domain_publish.group_preview(settings, D, "daily_small")
+    assert preview["publishable"] and any("end of day check from release 0.12.0" in w for w in preview["warnings"])
+    assert domain_publish.open_group_pull_request(settings, D, "daily_small")["publish"]["number"] == 1
 
 
 # Models ------------------------------------------------------------------------------------------------------------
