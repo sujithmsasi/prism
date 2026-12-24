@@ -47,7 +47,7 @@ from prism.core import (
     workflows,
 )
 from prism.core import access, asset_locks, change_requests, evals, object_card, people, request_agent, sensitive_data
-from prism.core import change_list, changed_check, freshness, glossary, glossary_agent, glossary_sheet, lineage, register, work_items
+from prism.core import change_list, changed_check, freshness, glossary, glossary_agent, glossary_sheet, lineage, register, table_format, work_items
 from prism.core import query as query_ops
 from prism.core import system_methods
 from prism.core import domains as domain_ops
@@ -1405,6 +1405,10 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
             raise _not_found(exc) from exc
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.get("/api/domains/{domain}/table-format/{kind}/{name}")
+    def about_table_format(domain: str, kind: Literal["object", "model"], name: str) -> dict[str, Any]:
+        return table_format.about(settings, domain, kind, name)
 
     @app.get("/api/objects/{domain}/{name}/changes")
     def changes(domain: str, name: str, engine: str | None = None) -> dict[str, Any]:

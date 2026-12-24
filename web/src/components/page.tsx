@@ -29,7 +29,8 @@ export function PageHeader({
         {description && <p className="max-w-3xl text-sm text-muted-foreground">{description}</p>}
         {meta && <div className="flex flex-wrap items-center gap-x-5 gap-y-1 pt-1 text-xs text-muted-foreground">{meta}</div>}
       </div>
-      {actions && <div className="flex min-w-0 flex-wrap items-center gap-2 lg:max-w-full lg:justify-end">{actions}</div>}
+      {/* Beside the title the buttons sit at the right edge; on their own line they start at the left, under it (D199). */}
+      {actions && <div className="flex min-w-0 flex-wrap items-center gap-2 lg:max-w-full">{actions}</div>}
     </div>
   );
 }

@@ -268,3 +268,20 @@ def model_problems(key: list[str], rules: list[dict[str, Any]], output: list[str
                              what=f"Rule {rule.get('name') or ''}".strip())
         problems += found
     return problems
+
+
+NOT_COLUMNS = {"rowid", "user"}  # the engine gives these; a table does not list them
+
+
+def missing_columns(rule: str, output: list[str]) -> list[str]:
+    """The columns a rule uses that the output does not have, in the order the rule names them. Empty when that is
+    not sure: a query inside can bring its own columns, and a name in double quotes is often meant as a text value."""
+    tree = _parse(f"SELECT * FROM output WHERE {rule}")
+    if tree is None or len(list(tree.find_all(exp.Select))) > 1:
+        return []
+    have = {c.lower() for c in output} | _shape(tree)[2] | NOT_COLUMNS
+    have |= {c.expression.name.lower() for c in tree.find_all(exp.Comprehension)}
+    found = [c for c in tree.find_all(exp.Column, bfs=False) if c.name and not c.table and c.name.lower() not in have]
+    if any(isinstance(c.this, exp.Identifier) and c.this.quoted for c in found):
+        return []
+    return list(dict.fromkeys(c.name for c in found))

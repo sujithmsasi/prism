@@ -159,7 +159,7 @@ function RepoPanelView({
   const state = prState(latest);
   return (
     <>
-      <Card>
+      <Card data-tour="publish">
         <CardHeader className="flex flex-row items-start justify-between gap-4">
           <div className="min-w-0">
             <CardTitle className="flex flex-wrap items-center gap-2">

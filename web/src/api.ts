@@ -685,6 +685,8 @@ export interface ObjectSpec {
     effective_date_format?: string | null;
     /** Also list the keys and columns each load changed (D187). */
     change_list?: boolean;
+    /** Iceberg format of the tables a load merges into; left out: 2 (D198). */
+    table_format?: 2 | 3;
     description: string | null;
   };
   // enabled: also keep a 1:1 base table of the datalake's current rows; onboarding leaves it off (D71).
@@ -1514,6 +1516,16 @@ export interface ModelLoad {
   publish: "wap" | "direct";
   rebuild?: "all" | "changed";
   full_every?: string | null;
+  /** Iceberg format of the model's table; left out: 2 (D198). */
+  table_format?: 2 | 3;
+}
+
+/** What a person needs before choosing Iceberg format 3 (D198). `now`: the newest format its tables have on Spark. */
+export interface TableFormatInfo {
+  warning: string[];
+  tables: Record<string, number>;
+  now: number | null;
+  athena_models: string[];
 }
 
 export interface StepPreview {
@@ -1589,7 +1601,7 @@ export interface ModelSpec {
   params?: ModelParam[];
   load?: ModelLoad | null;
   table?: { partition_by: string[]; options: Record<string, string> } | null;
-  tests: { generated: string[]; business: ModelRule[] };
+  tests: { generated: string[]; business: ModelRule[]; examples?: { name: string }[] };
   columns?: OutputColumn[];
   agent?: { skill?: string | null; prompt?: string | null; requirements: string[]; rationale: string[] } | null;
 }
@@ -1896,12 +1908,14 @@ export interface PickableInput {
 
 export interface ModelTestResult {
   name: string;
-  kind: "generated" | "business";
+  kind: "generated" | "business" | "example";
   status: "passed" | "failed" | "warned" | "error";
   failed_rows: number;
   message: string;
   rule?: string;
   samples: Record<string, unknown>[];
+  /** Columns the check uses and the table does not have (D201). */
+  missing_columns?: string[];
 }
 
 export interface ModelFieldError {
@@ -2655,6 +2669,8 @@ export const api = {
   rowCounts: (domain: string, name: string, layer: string, engine = "local") =>
     request<{ rows: Record<string, number> }>(`${obj(domain, name)}/row-counts?layer=${layer}&engine=${engine}`),
   changes: (domain: string, name: string, engine: string) => request<ChangeList>(`${obj(domain, name)}/changes?engine=${engine}`),
+  tableFormat: (domain: string, kind: "object" | "model", name: string) =>
+    request<TableFormatInfo>(`/api/domains/${encodeURIComponent(domain)}/table-format/${kind}/${encodeURIComponent(name)}`),
   samples: () => request<Sample[]>("/api/samples"),
   startDraft: (domain: string, name: string, sourceEvent?: string | null) =>
     request<Draft>(`${obj(domain, name)}/drafts`, {

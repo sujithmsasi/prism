@@ -37,7 +37,7 @@ export function PipelineStrip({ run, withBase = true }: { run: RunBrief | null; 
   ];
   const reached = steps.filter((s) => s.value != null).length;
   return (
-    <ol className={cn("grid grid-cols-2 gap-3", withBase ? "md:grid-cols-4" : "md:grid-cols-3")} aria-label="Latest run by layer">
+    <ol data-tour="pipeline" className={cn("grid grid-cols-2 gap-3", withBase ? "md:grid-cols-4" : "md:grid-cols-3")} aria-label="Latest run by layer">
       {steps.map((s, i) => {
         const state = s.value != null ? "done" : stopped && i === reached ? "stopped" : "idle";
         const Icon = s.icon;

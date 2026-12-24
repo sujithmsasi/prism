@@ -291,7 +291,7 @@ function Tables({ domain, data }: { domain: string; data: GlossaryOverview }) {
           {layers.map((l) => <option key={l} value={l}>{LAYER_LABEL[l]}</option>)}
         </NativeSelect>
       </div>
-      <Card className="overflow-x-auto p-0">
+      <Card className="overflow-x-auto p-0" data-tour="glossary">
         <Table>
           <TableHeader>
             <TableRow className="hover:bg-transparent"><TableHead>Table</TableHead><TableHead>Layer</TableHead><TableHead>Columns with a description</TableHead><TableHead>CDEs</TableHead><TableHead>Columns to check</TableHead></TableRow>

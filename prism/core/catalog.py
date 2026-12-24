@@ -1227,6 +1227,12 @@ def classify_change(old: ObjectSpec, new: ObjectSpec) -> dict[str, Any]:
         breaking.append(f"datalake history {old.datalake.history} -> {new.datalake.history}")
     if old.datalake.change_list != new.datalake.change_list:
         compatible.append("change list turned " + ("on" if new.datalake.change_list else "off"))
+    if (before := old.datalake.table_format) != (after := new.datalake.table_format):
+        if after > before:
+            breaking.append(f"Iceberg table format {before} -> {after}: the tables cannot go back, and the normal Athena "
+                            "engine cannot read them any more")
+        else:
+            compatible.append(f"Iceberg table format {before} -> {after} for new tables; a table that has {before} keeps it")
     if old.base.history != new.base.history and new.base.enabled:
         breaking.append(f"history {old.base.history} -> {new.base.history}")
     if old.base.enabled != new.base.enabled:

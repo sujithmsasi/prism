@@ -15,7 +15,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from prism.core import catalog, domain_repos, job_bundle, lifecycle, lumen_pins
+import yaml
+
+from prism.core import catalog, domain_repos, job_bundle, lifecycle, lumen_pins, table_format
 from prism.core.config import Settings
 from prism.core.github_client import GitHubError, blob_sha, workflow_refusal
 from prism.core.repo_link import DomainRepo, DomainRepository
@@ -257,7 +259,7 @@ def pr_body(bundle: job_bundle.Bundle, repo: DomainRepo, files: list[dict[str, A
 | File | Kind | Status |
 | --- | --- | --- |
 {rows}
-{_also_updated(files)}{_deploy_file_notes(files)}{_split_text(bundle, repo)}
+{_format_text(bundle)}{_also_updated(files)}{_deploy_file_notes(files)}{_split_text(bundle, repo)}
 {_deploy_text(bundle, repo)}
 
 LUMEN checks the spec digest before it runs, so the spec that runs is the one approved here.
@@ -272,6 +274,10 @@ def _json_text(bundle, repo: DomainRepo) -> str:
     section, on, deploy = job["json"], job["split"]["datalake"]["on_lambda_when"], job["deploy"]
     landing = ("the repository variable `LANDING_BUCKET`" if repo.deploy == "github_actions"
                else f"`LandingBucket` in `{repo.parameters_path()}`")
+    later = (f"""Their datalake step stays on the Lambda within {on['max_input_mb']} MB,
+{on['max_rows_in']:,} rows and a target of {on['max_target_rows']:,} rows. Bigger ones go to Glue job""" if on["max_input_mb"]
+             else """Their datalake step always runs in
+Glue, because a Lambda cannot write Iceberg format 3: Glue job""")
     return f"""
 How it runs (D180): Control-M, through lumen-launch, starts Lambda `<environment>-{deploy['resource_name']}`. It reads
 each JSON file waiting in {landing} once, from start to end, and splits the new and changed records into parts of at
@@ -279,8 +285,7 @@ most {section['split']['part_records']:,} records or {section['split']['part_mb'
 {section['more_exit_code']}: Control-M runs it again and it carries on.
 
 The first load, when every table is still empty, prepares up to {section['first_load']['parts_at_the_same_time']} parts at the same time and then saves each table
-once. Later loads take the changed records only. Their datalake step stays on the Lambda within {on['max_input_mb']} MB,
-{on['max_rows_in']:,} rows and a target of {on['max_target_rows']:,} rows. Bigger ones go to Glue job
+once. Later loads take the changed records only. {later}
 `<environment>-{deploy['datalake_job_name']}`.
 """
 
@@ -294,6 +299,12 @@ def _split_text(bundle, repo: DomainRepo) -> str:
         return ""
     deploy = bundle.job["deploy"]
     on = split["datalake"]["on_lambda_when"]
+    downstream = " and ".join(split["datalake"]["layers"])
+    where = (f"""For
+the {downstream} it stays on the Lambda when the batches waiting are within {on['max_input_mb']} MB,
+{on['max_rows_in']:,} rows and a target of {on['max_target_rows']:,} rows; bigger batches go to Glue job""" if on["max_input_mb"]
+             else f"""The
+{downstream} always runs in Glue, because a Lambda cannot write Iceberg format 3: Glue job""")
     trigger = split["trigger"]
     github = repo.deploy == "github_actions"
     landing = "the repository variable `LANDING_BUCKET`" if github else f"`LandingBucket` in `{repo.parameters_path()}`"
@@ -314,14 +325,26 @@ def _split_text(bundle, repo: DomainRepo) -> str:
                  "raises its incident on a failure. To start on file arrival instead, change Starts on the object "
                  "page in PRISM and publish again.")
     return f"""
-How it runs (D97): Lambda `<environment>-{deploy['resource_name']}` loads each waiting landing file into staging. For
-the {" and ".join(split['datalake']['layers'])} it stays on the Lambda when the batches waiting are within {on['max_input_mb']} MB,
-{on['max_rows_in']:,} rows and a target of {on['max_target_rows']:,} rows; bigger batches go to Glue job
+How it runs (D97): Lambda `<environment>-{deploy['resource_name']}` loads each waiting landing file into staging. {where}
 `<environment>-{deploy['datalake_job_name']}` (one run at a time, it applies every waiting batch in order). A file over
 {split['whole_run_on_glue_above_mb']} MB is not staged on the Lambda: the Glue job loads it end to end.
 
 {start}
 """
+
+
+def _format_text(bundle) -> str:
+    """The warning of Iceberg format 3 (D198), for the pull request description: a merge is the step that moves tables."""
+    names = []
+    for f in bundle.files:
+        if f.kind in ("spec", "model_spec"):
+            spec = yaml.safe_load(f.content)
+            part = spec.get("load" if f.kind == "model_spec" else "datalake") or {}
+            names += [spec.get("model") or spec.get("object")] if part.get("table_format") == table_format.NEWER else []
+    if not names:
+        return ""
+    return (f"\n**Iceberg table format 3**: {', '.join(f'`{n}`' for n in names)}. The next run moves the tables to format 3, if they are not in it yet. "
+            f"{' '.join(table_format.WARNING)}\n")
 
 
 def _also_updated(files: list[dict[str, Any]]) -> str:
@@ -832,7 +855,9 @@ def standards_refusals(settings: Settings, gh, repo: DomainRepo, tree: dict[str,
             except catalog.NotFound:
                 continue
         before = _read_json(gh, repo, tree, f.path)
-        out += [*job_bundle.spec_reasons(settings, found, (job.get("lumen") or {}).get("version") or "0"),
+        lumen = job.get("lumen") or {}
+        out += [*job_bundle.spec_reasons(settings, found, lumen.get("version") or "0"),
+                *(r for s in found for r in job_bundle.format_3_reasons(settings, s, repo, lumen.get("adapter") or "")),
                 job_bundle.renamed_reason(settings, job, before) if before else None]
     return list(dict.fromkeys(r for r in out if r and r not in bundle.warnings))
 
@@ -926,7 +951,7 @@ def group_pr_body(bundle: job_bundle.GroupBundle, repo: DomainRepo, files: list[
 | File | Kind | Status |
 | --- | --- | --- |
 {rows}
-{_also_updated(files)}{_deploy_file_notes(files)}
+{_format_text(bundle)}{_also_updated(files)}{_deploy_file_notes(files)}
 After merge the repository's deploy creates one Glue job, `<environment>-{stack}`, from \
 `{bundle.job['deploy']['template']}`. LUMEN checks the group's digest and every member's spec digest before it runs, \
 and every member keeps its own run, counts and log.
@@ -1163,11 +1188,11 @@ def model_branch_name(repo: DomainRepo, bundle: job_bundle.ModelBundle) -> str:
     return f"{repo.branch_prefix}{bundle.domain}/models/{bundle.model}-v{bundle.version}"
 
 
-def _model_held(settings: Settings, spec, bundle) -> list[str]:
+def _model_held(settings: Settings, spec, bundle, repo: DomainRepo) -> list[str]:
     """Why a model cannot be published now (D192)."""
     from prism.core import modelling
 
-    out = job_bundle.model_reasons(settings, spec, bundle.lumen_version)
+    out = job_bundle.model_reasons(settings, spec, bundle.lumen_version, repo, bundle.adapter)
     if spec.load is not None and spec.load.rebuild == "changed" and not modelling.may_build_changed(settings, spec):
         out.append("This model builds only its changed rows, and Check changed rows has not passed for this version of "
                    "the model and its inputs. Run the check on the model's page, then publish.")
@@ -1206,7 +1231,7 @@ def model_preview(settings: Settings, domain: str, model: str, adapter: str | No
                      exc_info=not repo_empty)
     files = _compare(bundle, tree)
     writes = [f for f in files if f["status"] in ("new", "changed", "unknown")]
-    held = _model_held(settings, spec, bundle)
+    held = _model_held(settings, spec, bundle, repo)
     token_warning = _workflow_warning(gh, repo.repo, [f["path"] for f in writes])
     latest = model_records(settings, domain, model)
     return {
@@ -1268,7 +1293,7 @@ def model_pr_body(bundle: job_bundle.ModelBundle, repo: DomainRepo, files: list[
 | File | Kind | Status |
 | --- | --- | --- |
 {rows}
-{_also_updated(files)}{_deploy_file_notes(files)}
+{_format_text(bundle)}{_also_updated(files)}{_deploy_file_notes(files)}
 {after} LUMEN checks the spec digest before it runs.
 
 Generated files: do not edit them in this repository. Change the model in PRISM and publish again.
@@ -1286,7 +1311,7 @@ def open_model_pull_request(settings: Settings, domain: str, model: str, adapter
     if refusal:
         raise PublishError(refusal)
     spec, repo, bundle, meta = _model_bundle(settings, domain, model, adapter, repo_name)
-    held = _model_held(settings, spec, bundle)
+    held = _model_held(settings, spec, bundle, repo)
     if held:
         raise PublishError(held[0])
     try:

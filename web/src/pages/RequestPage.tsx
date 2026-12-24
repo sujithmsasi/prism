@@ -75,7 +75,7 @@ function withArticle(name: string): string {
 function StageBar({ req }: { req: ChangeRequest }) {
   const at = req.stages.findIndex((s) => s.id === req.stage);
   return (
-    <ol className="flex flex-wrap gap-1" aria-label="Stages">
+    <ol data-tour="stages" className="flex flex-wrap gap-1" aria-label="Stages">
       {req.stages.map((s, i) => (
         <li
           key={s.id}

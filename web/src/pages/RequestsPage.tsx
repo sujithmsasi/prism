@@ -94,7 +94,7 @@ function StartBox({ domain, model, story: startStory }: { domain: string; model:
   };
 
   return (
-    <Card className="space-y-3 p-4">
+    <Card className="space-y-3 p-4" data-tour="ask">
       <div className="flex items-start gap-3">
         <Sparkles className="mt-2 size-5 shrink-0 text-primary" />
         <div className="min-w-0 flex-1 space-y-2">

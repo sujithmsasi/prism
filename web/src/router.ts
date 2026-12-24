@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 // The hierarchy is domain > source system > object (D42); list filters live in the query string.
 export type Route =
   | { page: "home" }
+  | { page: "tour" }
   | { page: "domain"; domain: string }
   | { page: "system"; domain: string; system: string; tab: string; query: URLSearchParams }
   | { page: "object"; domain: string; object: string; tab: string }
@@ -46,6 +47,7 @@ export function parseRoute(hash: string): Route {
   const [path, query = ""] = hash.replace(/^#/, "").split("?");
   const parts = path.split("/").filter(Boolean).map(decodeURIComponent);
   const params = new URLSearchParams(query);
+  if (parts[0] === "tour") return { page: "tour" };
   if (parts[0] === "new-domain") return { page: "new-domain" };
   if (parts[0] === "activity") return { page: "activity", kind: params.get("kind") };
   if (parts[0] === "logs") {
@@ -108,6 +110,8 @@ export function routeDomain(route: Route): string | null {
 
 export const href = {
   home: () => "#/",
+  /** Starts the guided tour (D200); works as a link to share. */
+  tour: () => "#/tour",
   newDomain: () => "#/new-domain",
   activity: (kind?: string) => `#/activity${kind ? `?kind=${kind}` : ""}`,
   logs: (params?: { level?: string | null; request?: string | null; q?: string | null }) => {
