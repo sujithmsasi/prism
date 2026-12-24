@@ -268,3 +268,15 @@ def model_problems(key: list[str], rules: list[dict[str, Any]], output: list[str
                              what=f"Rule {rule.get('name') or ''}".strip())
         problems += found
     return problems
+
+
+def missing_columns(rule: str, output: list[str]) -> list[str]:
+    """The columns a rule uses that the output does not have, in the order the rule names them. A rule with a
+    query inside is not judged: its columns can come from another table."""
+    tree = _parse(f"SELECT * FROM output WHERE {rule}")
+    if tree is None or len(list(tree.find_all(exp.Select))) > 1:
+        return []
+    have, (_, _, made) = {c.lower() for c in output}, _shape(tree)
+    found = [c.name for c in tree.find_all(exp.Column, bfs=False)
+             if c.name and not c.table and c.name.lower() not in have | made]
+    return list(dict.fromkeys(found))

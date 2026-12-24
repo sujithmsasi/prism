@@ -438,10 +438,12 @@ def build_model(settings: Settings, llm: llm_mod.LLMSettings, req: dict[str, Any
         return {"ok": False, "model": name, "drafter": out["drafter"], "notice": notice, "time": _now(),
                 "error": f"The draft could not be saved: {exc}"}
     preview = out["preview"]
+    drafted = spec.get("build") == out["spec"].get("build")  # else the earlier SQL was kept, and the preview is not of it
     if changes:
         sql, skip = change_scope(modelling.load_model(settings, domain, name)[0])
         changes = check_changes(changes, sql, [c["name"] for c in preview.get("columns") or []], skip)
-    notice = " ".join(x for x in (notice, _rule_names_notice(req, spec, preview)) if x) or None
+    notice = " ".join(x for x in (notice, _rule_names_notice(req, spec, preview),
+                                  _old_checks_notice(req, spec, preview) if drafted else None) if x) or None
     return {"ok": bool(preview.get("ok")), "model": name, "drafter": out["drafter"], "notice": notice, "ai_down": ai_down,
             "changes": changes,
             "time": _now(), "error": None if preview.get("ok") else (preview.get("error") or "the draft does not build"),
@@ -457,6 +459,23 @@ def _rule_names_notice(req: dict[str, Any], spec: dict[str, Any], preview: dict[
     rules = [r for r in (spec.get("tests") or {}).get("business") or [] if str(r.get("name", "")).startswith(prefix)]
     wrong = grounding.model_problems([], rules, [c["name"] for c in preview.get("columns") or []])
     return ("Some plan checks name columns the model does not give: " + " ".join(wrong)) if wrong else None
+
+
+def _old_checks_notice(req: dict[str, Any], spec: dict[str, Any], preview: dict[str, Any]) -> str | None:
+    """The checks of an earlier build that use columns this build does not have (D201). They stay until a person
+    removes them: a check can be right and the column missing by mistake."""
+    columns = [c["name"] for c in preview.get("columns") or []]
+    if not preview.get("ok") or not columns:
+        return None
+    tests, have = spec.get("tests") or {}, {c.lower() for c in columns}
+    old = [str(r["name"]) for r in tests.get("business") or [] if grounding.missing_columns(str(r.get("rule") or ""), columns)
+           and not str(r["name"]).startswith(rule_name(req, ""))]
+    old += [str(e["name"]) for e in tests.get("examples") or []
+            if {str(c).lower() for row in e.get("expect") or [] for c in row} - have]
+    if not old:
+        return None
+    return (f"These older checks use columns that this build does not have: {', '.join(old)}. A run stops on them. "
+            "Remove them in the Verify step of the model page, or ask for the columns back.")
 
 
 def ai_down_reason(out: dict[str, Any]) -> str | None:
@@ -655,7 +674,7 @@ def _from_test(c: dict[str, Any], t: dict[str, Any]) -> dict[str, Any]:
     out = {**c, "status": status, "message": via + t["message"], "samples": t.get("samples") or []}
     if t.get("compare"):
         out["compare"] = t["compare"]
-    if t.get("missing_columns"):
+    if t.get("missing_columns") and t.get("kind") == "example":
         out.update(missing_columns=t["missing_columns"], example=t["name"])
     if t.get("example_broken"):
         out.update(example_broken=True, example=t["name"])
