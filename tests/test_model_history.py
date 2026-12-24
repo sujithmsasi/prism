@@ -579,7 +579,7 @@ def test_a_request_asks_what_the_layer_allows():
         return next((q["options"] for q in request_agent._questions(found, [{"topic": "grain"}]) if q["topic"] == "history"), None)  # noqa: SLF001
 
     assert asked("mart") is None
-    assert asked("base") == ["Only the latest row", "Keep every old version"]
+    assert asked("base") == ["Keep every old version", "Only the latest row, for transactional data"]
     assert [o.split(":")[0] for o in asked("master")] == ["Gold master", "Transaction master", "Component master", "Component master"]
 
 
@@ -593,3 +593,26 @@ def test_the_answer_on_a_request_sets_the_model(settings):
     gold = ModelSpec.model_validate(model_history.answered(settings, D, draft, "Gold master: only the latest row"))
     assert (gold.master_type, gold.keeps_history, gold.load) == ("gold", False, None)
     assert model_history.answered(settings, D, draft, "As the finance team wants") == draft
+
+
+def test_a_new_base_table_keeps_history_as_standard(settings):
+    World(settings)
+    sql = SQL.replace("s.changed_on", "CAST(:business_date AS DATE) AS etl_business_date")
+    draft = {k: v for k, v in card(sql).items() if k not in ("master_type", "history", "load")} | {"layer": "base"}
+
+    def made(answer):
+        return ModelSpec.model_validate(model_history.answered(settings, D, draft, answer))
+
+    for spec in (made(None), made("Keep every old version")):
+        assert (spec.keeps_history, spec.load.pattern, spec.versions.not_for) == (True, "merge", ["etl_business_date"])
+    assert not made("Only the latest row, for transactional data").keeps_history
+    assert not ModelSpec.model_validate({**draft, "domain": D}).keeps_history  # a table that is there already does not change
+    assert model_history.answered(settings, D, {**draft, "layer": "mart"}, None) == {**draft, "layer": "mart"}
+
+
+@pytest.mark.parametrize("words, latest", [
+    ("Keep only the latest row of each payment", True), ("A payment list without history", True), ("The latest version only", True),
+    ("Show how a card looked over time", False), ("The current process is manual", False)])
+def test_the_words_of_a_request_can_give_the_answer(words, latest):
+    assert (model_history.said("base", words) is not None) == latest
+    assert model_history.said("master", words) is None

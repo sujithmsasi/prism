@@ -72,7 +72,14 @@ describe("the type of a master decides about history", () => {
     expect(keep()!.checked || keep()!.disabled).toBe(false);
   });
 
-  it("has a choice for a base table, off at first, and none for a mart", () => {
+  it("keeps history in a new base table as standard, and changes no table that is there already", () => {
+    expect(setLayer(base(), "base", true)).toMatchObject({ history: "scd2", master_type: null, load: { pattern: "merge", delete_missing: true } });
+    expect(setLayer(base(), "master", true).history).toBe("scd1");
+    expect(setLayer(setLayer(base(), "base", true), "mart", true)).toMatchObject({ history: "scd1", versions: null });
+    expect(setLayer(base({ layer: "base" }), "base").history).toBe("scd1");
+  });
+
+  it("has a choice for a base table, and none for a mart", () => {
     server({ "/keep-history": ABOUT });
     wrap(<Page start={base({ layer: "base" })} />);
     expect(screen.queryByLabelText("Type of master")).toBeNull();
@@ -104,6 +111,24 @@ describe("what starts a version", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Leave it out" }));
     expect(now.versions).toEqual({ not_for: ["etl_business_date"] });
     expect(screen.queryByRole("checkbox", { name: "card_id" })).toBeNull(); // another key is another row
+  });
+
+  it("leaves these columns out by itself in a new base table, and a person can put one back", async () => {
+    server({ "/keep-history": ABOUT });
+    function New() {
+      const [spec, setSpec] = useState(setLayer(base(), "base", true));
+      now = spec;
+      return <KeepHistory domain="fin" spec={spec} setSpec={setSpec} columns={COLUMNS} isNew />;
+    }
+    wrap(<New />);
+    expect(keep()!.checked).toBe(true);
+    await waitFor(() => expect(now.versions).toEqual({ not_for: ["etl_business_date"] }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "etl_business_date" }));
+    expect(now.versions).toBeNull();
+    expect(await screen.findByRole("button", { name: "Leave it out" })).toBeTruthy();
+    expect(now.versions).toBeNull();
+    fireEvent.click(keep()!); // transactional data
+    expect(now).toMatchObject({ history: "scd1", versions: null });
   });
 
   it("writes only what differs from the defaults", () => {

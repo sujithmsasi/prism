@@ -1,5 +1,5 @@
 // History in base and master tables (D214): the type of a master, what starts a version, and the versions of one row.
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { CalendarClock, History } from "lucide-react";
 import { api, type DataPreview, type ModelSpec, type OutputColumn } from "@/api";
@@ -32,12 +32,13 @@ export function MasterTypeField({ spec, setSpec }: { spec: ModelSpec; setSpec: (
   );
 }
 
-/** Keep history, in the review of a base or a master. A gold master and a mart have no such choice. */
-export function KeepHistory({ domain, spec, setSpec, columns }: {
+/** Keep history, in the review of a base or a master. A gold master and a mart have no such choice. `isNew`: never published. */
+export function KeepHistory({ domain, spec, setSpec, columns, isNew = false }: {
   domain: string;
   spec: ModelSpec;
   setSpec: (s: ModelSpec) => void;
   columns: OutputColumn[];
+  isNew?: boolean;
 }) {
   const hidden = spec.layer === "mart" || (spec.layer === "master" && (!spec.master_type || spec.master_type === "gold"));
   const on = keepsHistory(spec);
@@ -47,10 +48,18 @@ export function KeepHistory({ domain, spec, setSpec, columns }: {
     enabled: !hidden && spec.inputs.length > 0 && spec.key.length > 0,
     retry: false,
   });
-  if (hidden) return null;
   const versions = spec.versions ?? {};
   const left = versions.not_for ?? [];
   const daily = (about.data?.not_for ?? []).filter((c) => !left.includes(c));
+  // A new base table starts with history before it has columns. Each of these columns is left out once, so a person can put it back.
+  const leftOut = useRef(new Set<string>());
+  useEffect(() => {
+    const now = daily.filter((c) => !leftOut.current.has(c));
+    if (hidden || !on || !isNew || !now.length) return;
+    now.forEach((c) => leftOut.current.add(c));
+    setSpec(setVersions(spec, { not_for: [...left, ...now] }));
+  });
+  if (hidden) return null;
   const always = spec.master_type === "transaction";
   const choices = columns.filter((c) => !spec.key.includes(c.name));
   const times = choices.filter((c) => /^(date|timestamp)/.test(c.type));
@@ -64,6 +73,7 @@ export function KeepHistory({ domain, spec, setSpec, columns }: {
         </label>
         <p className="text-xs text-muted-foreground">
           {always ? "A transaction master always keeps history. " : ""}
+          {spec.layer === "base" ? "This is the standard for a base table. Turn it off for transactional data, such as payments. " : ""}
           When a row changes, its old version stays in the table with its start and end time. Models that read this table still get only the latest rows.
         </p>
       </div>

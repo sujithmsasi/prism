@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
@@ -367,19 +368,31 @@ NOT_IN_ORDER = ("The versions of a key would overlap, or a key would have two la
 
 # What a request says -------------------------------------------------------------------------------------------------
 
+# A new base table keeps history unless a person turns it off, as for transactional data. A table that is there already keeps
+# the setting it has.
+STANDARD = {"base": "Keep every old version"}
+ONLY_LATEST = re.compile(r"\b(?:only|just) the (?:latest|newest|current)\b|\b(?:latest|newest|current) (?:row|version|value)s? only\b|"
+                         r"\b(?:no|without) history\b", re.I)
+
 # The answers a person can pick on a request, by layer -> the type of a master, and whether history is kept.
 ANSWERS: dict[str, dict[str, tuple[str | None, bool]]] = {
-    "base": {"Only the latest row": (None, False), "Keep every old version": (None, True)},
+    "base": {"Keep every old version": (None, True), "Only the latest row, for transactional data": (None, False)},
     "master": {"Gold master: only the latest row": ("gold", False), "Transaction master: every old version": ("transaction", True),
                "Component master: only the latest row": ("component", False),
                "Component master: every old version": ("component", True)},
 }
 
 
+def said(layer: str, text: str) -> str | None:
+    """The answer that the words of a request give already."""
+    return next(a for a, (_, history) in ANSWERS[layer].items() if not history) if layer == "base" and ONLY_LATEST.search(text) else None
+
+
 def answered(settings: Settings, domain: str, data: dict[str, Any], answer: str | None) -> dict[str, Any]:
-    """A new model with the history that the person picked on its request. An answer in other words changes nothing: the
-    engineer sets it on the model page."""
-    found = ANSWERS.get(str(data.get("layer")), {}).get(answer or "")
+    """A new model with the history that the person picked on its request, or with the standard of its layer. An answer in other
+    words changes nothing: the engineer sets it on the model page."""
+    layer = str(data.get("layer"))
+    found = ANSWERS.get(layer, {}).get(answer or STANDARD.get(layer, ""))
     if found is None:
         return data
     kind, history = found

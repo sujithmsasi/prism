@@ -201,8 +201,11 @@ class Write:
         prev = latest.where(f"{OP} <> 'D'").select("key_hash", F.col(self.start).alias(START), F.col("created_ts").alias(FIRST))
         rows = self.new.join(touched.where(f"{OP} <> 'D'"), "key_hash").join(prev, "key_hash", "left")
         if look_back:
-            ended = self.table.where(~is_latest(self.settings)).join(touched.where(f"{OP} = 'I'"), "key_hash") \
-                .groupBy("key_hash").agg(F.max(self.end).alias(END))
+            old, first = self.table.where(~is_latest(self.settings)), touched.where(f"{OP} = 'I'")
+            if self.same_columns and self.engine._hashes_are_of(self.ident, self.key):  # new keys are often the highest ones
+                for within in self.engine._key_ranges(self.new.join(first, "key_hash"), self.key):
+                    old = old.alias("t").where(within)
+            ended = old.join(first, "key_hash").groupBy("key_hash").agg(F.max(self.end).alias(END))
             rows = rows.join(ended, "key_hash", "left")
         made = self._versions(rows)
         columns = [c for c in made.columns if c != OP]

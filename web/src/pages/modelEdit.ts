@@ -322,9 +322,10 @@ export function setMasterType(spec: ModelSpec, type: ModelSpec["master_type"]): 
   return type === "component" ? next : setHistory(next, false);
 }
 
-/** Another layer: only a master has a type, and a mart keeps no history. */
-export function setLayer(spec: ModelSpec, layer: ModelSpec["layer"]): ModelSpec {
+/** Another layer: only a master has a type, and a mart keeps no history. A new base table keeps it as standard. */
+export function setLayer(spec: ModelSpec, layer: ModelSpec["layer"], isNew = false): ModelSpec {
   const next = { ...spec, layer, master_type: layer === "master" ? spec.master_type : null };
+  if (isNew && layer === "base") return setHistory(next, true);
   return keepsHistory(spec) && layer !== spec.layer ? setHistory(next, false) : next;
 }
 

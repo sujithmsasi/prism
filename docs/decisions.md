@@ -1613,7 +1613,30 @@ Why: small batches reach the datalake in the same Lambda run, so most live marts
 Extends: D97 and D113 (Lambda staging), D155 (compiled SQL), D210 (end of day check in AWS), D211, D212.
 Revisit if: LUMEN gives the clock or the views other names, or can start a mart after a load.
 
+## D214. The type of a master decides about history, and old versions stay in the same table
+- A master has `master_type`: gold, transaction or component. A gold master never keeps old versions. A transaction master always does. A component master has a choice, which is off at first. A mart never keeps history.
+- **A new base table keeps history as standard.** A person can turn it off for transactional data, such as payments. This holds for the model designer, for a request and for the 1:1 base table of a new object. A base table that is there already keeps the setting it has, because the spec default stays `scd1`.
+- A master without a type works as before. History cannot be turned on before the type is chosen, and PRISM does not guess the type.
+- `history: scd2` keeps every version of a row in the same table, with the three history columns of D58. It needs `load.pattern: merge`.
+- **A plain read gives only the latest rows,** with the columns that the table had without history. So models, live marts, the end of day check, lineage and the query page give the same numbers as before. `read: history` gives every version.
+- The table itself says that it keeps versions, in its property `prism.versions`. The value is a print of the logic that built the latest versions. A reader does not need the spec, and a draft that was never run changes nothing.
+- A version starts at the time of the run, or at a date or time column of the model. When that date does not fit after the version before it, the time of the run is used.
+- `versions.not_for` names columns whose change starts no version. PRISM proposes each column that a run parameter goes into, such as the business date. Without this, each day would give a new version of every row.
+- **When the logic of the model changes,** `new_logic: correct` (the standard) writes the new values into the latest versions. `new_version` starts a version of each row that differs. In a run with `correct`, a real change of the same run also gets no version, and the run says so.
+- On Spark the table is split by the mark of the latest version, so a merge does not read the old versions.
+- Turning on history for a table with rows keeps them. PRISM shows who reads the table, and the person confirms it. Turning it off, or making such a master gold, is refused, because versions would be lost.
+- Each run checks that a key has one latest version and that no version ends before it starts. If not, nothing is written.
+- The 1:1 base table of an object with `history: scd2` now closes a key that the source deleted. Before, the row stayed as the latest one.
+- A request asks for the type of a master, or for history in a base table, and the new model gets that answer.
+- Publish waits for a LUMEN release that names `spec_field:model_history`. 0.14.0 is a proposal. `runtime.model_history_since` overrides it.
+Details in `docs/base-history.md`.
+Why: reports on events need the values of a past day, but a gold master must stay one agreed row. One table with a hidden history lets a table start to keep history without a change in its readers.
+Alternatives: a second table for the old versions. It needs two saves that can fail apart. A setting for the whole layer. It would give history to tables that must not have it.
+Extends: D56 and D58 (SCD2 columns), D94 (master models), D187 (change list), D192 (changed rows).
+Revisit if: old versions have to be removed after some years, or a tool outside PRISM reads these tables and cannot filter the latest rows.
+
 ## Open
+- History in base and master tables (D214): which tables keep it first, how long old versions are kept, and which LUMEN release writes them
 - Live marts (D211): which numbers need it, how old they may be, and whether a dashboard may show numbers that are not final
 - Live marts in AWS (D213): which LUMEN release reads waiting rows, whether LUMEN starts a mart after a load, and how old saves of a table that is saved every few minutes are cleaned up
 - End of day check (D204): which hour it runs in AWS and who starts it, and whether JSON files, REST API and Salesforce objects need the source side too

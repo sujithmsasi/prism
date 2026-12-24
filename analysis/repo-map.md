@@ -1,6 +1,6 @@
 # PRISM repo map
 
-Checked against `feature/prism-demo` at `e3b290c` (2026-12-09); model stages added 2026-12-17 (D156); side menu 2026-12-17 (D157); sticky action bar 2026-12-18 (D159); JSON files 2026-12-22 (D178); standard columns 2026-12-22 (D182); table register 2026-12-22 (D183); change list 2026-12-22 (D187); changed rows 2026-12-23 (D192, D196); table format 2026-12-23 (D198); end of day check 2026-12-24 (D204); lineage 2026-12-23 (D193); glossary 2026-12-23 (D195); guided tour 2026-12-23 (D200); live marts 2026-12-24 (D211). Refresh with the comprehend skill before each cycle.
+Checked against `feature/prism-demo` at `e3b290c` (2026-12-09); model stages added 2026-12-17 (D156); side menu 2026-12-17 (D157); sticky action bar 2026-12-18 (D159); JSON files 2026-12-22 (D178); standard columns 2026-12-22 (D182); table register 2026-12-22 (D183); change list 2026-12-22 (D187); changed rows 2026-12-23 (D192, D196); table format 2026-12-23 (D198); end of day check 2026-12-24 (D204); lineage 2026-12-23 (D193); glossary 2026-12-23 (D195); guided tour 2026-12-23 (D200); live marts 2026-12-24 (D211); history in models 2026-12-24 (D214). Refresh with the comprehend skill before each cycle.
 
 PRISM is a pipeline studio: people onboard source objects and design models from a React UI; one YAML spec per
 object drives landing -> staging -> datalake (SCD2), model specs build base and master, and PRISM publishes specs
@@ -148,6 +148,10 @@ Core (`prism/core/`):
 - Live marts (D211): `live_model` (the SQL of the followed models inside the SQL of the mart, runs after a load, the draft of
   Make a live mart). `modelling` builds from `live_model.expanded`; the spec on disk stays short. Web: `LiveMart.tsx`. Risky: a
   model whose table is not equal to the rows of its SQL must be refused in `_why_not`. Tests: `tests/test_live_mart.py`.
+- History in base and master models (D214): `model_history` (what a version is, the names, the check, the rows of the local engine),
+  `prism/engine/spark_versions.py` (the same rows with a MERGE). A table with versions has the property `prism.versions`, and both engines
+  give only the latest rows unless `versions=True` is asked. Web: `KeepHistory.tsx`. Risky: a new reader that opens an Iceberg table
+  itself counts old versions too. Read through the engine, or use `model_history.latest`. Tests: `tests/test_model_history.py`.
 - Lineage (D193): `sql_lineage` (follows the columns of one query to its inputs), `lineage` (the graph of a domain from
   the published specs: map, table, column, impact of a spec change, CSV and JSON export). Worked out on request, not
   stored. Web: `LineagePage.tsx`, `LineageMap.tsx`, `ImpactList.tsx` (in the spec editor).

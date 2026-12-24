@@ -235,6 +235,9 @@ def analyse(settings: Settings, req: dict[str, Any]) -> dict[str, Any]:
     layer = req.get("layer") or guess_layer(text, model_layer)
     answered = {t for t, spec in TOPICS.items() if spec["answered"].search(text)}
     answers = inferred(text)
+    if latest := model_history.said(layer, text):
+        answered.add("history")
+        answers["history"] = latest
     for q in req.get("questions", []):
         if q.get("answer") and q.get("topic"):
             answered.add(q["topic"])

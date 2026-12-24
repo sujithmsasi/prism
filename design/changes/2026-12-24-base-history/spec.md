@@ -27,7 +27,7 @@ surrogate_key: payment_card_sk           # new
 | Gold master | never. PRISM refuses it | off, and the tick box is not shown |
 | Transaction master | yes, always | on |
 | Component master | a choice for each table | off |
-| Base | a choice for each table | off |
+| Base | a choice for each table. The standard is yes, but not for transactional data | on |
 | Mart | never | off |
 
 For a table with history, after each run PRISM compares the rows it built with the latest version of each key:
@@ -86,6 +86,8 @@ What this says:
 ### Part 1: history for the tables that need it
 - **The type of a master.** The model designer asks for it: gold, transaction or component. PRISM does not guess it from the
   name. A master without a type works as today, and history cannot be turned on before the type is chosen.
+- **A new base table** starts with history, in the model designer, from a request and as the 1:1 base table of an object. A person
+  turns it off for transactional data. A base table that exists today keeps the setting it has.
 - **Which models.** The table above, with `load.pattern: merge`. `append` and `full` are refused with the reason.
 - **A change of type.** A master that is marked as transaction gets history at that time, and its present rows are kept. A
   master that has old versions cannot become a gold master, because the versions would be lost.
@@ -170,7 +172,7 @@ links:
 |---|---|---|---|---|
 | A1 | test | the seeded specs | they are loaded and saved | YAML and digests are the same as before |
 | A21 | test | a gold, a transaction and a component master, a base table and a mart | history is turned on, and then off | on: refused for gold and mart, with the reason. Off: refused for the transaction master |
-| A22 | ui | a new master | the engineer chooses each type | Keep history is hidden for gold, on and fixed for transaction, and not ticked for component |
+| A22 | ui | a new master, and a new base table | the engineer chooses each type | Keep history is hidden for gold, on and fixed for transaction, and not ticked for component. It is ticked for the base table, and can be turned off |
 | A2 | test | a model with history, on the local engine and on Spark | a new, a changed, a same, a gone and a returned key are run | the table in "The idea", and the same rows on both engines |
 | A3 | test | the same data | the model runs again | no row is written |
 | A4 | test | a change in the business date only | the model runs | no new version |

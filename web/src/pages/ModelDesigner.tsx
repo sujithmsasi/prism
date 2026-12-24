@@ -648,7 +648,7 @@ function newSpec(domain: string, layer?: string | null, prompt?: string | null):
   const spec = emptySpec(domain);
   const layers: ModelSpec["layer"][] = ["base", "master", "mart"];
   const chosen = layers.find((l) => l === layer) ?? spec.layer;
-  return { ...spec, layer: chosen, agent: prompt ? { prompt, requirements: [], rationale: [] } : spec.agent };
+  return { ...setLayer(spec, chosen, true), agent: prompt ? { prompt, requirements: [], rationale: [] } : spec.agent };
 }
 
 /** What a preview depends on: all of the model but the end of day check, which reads tables and not the preview (D209). */
@@ -926,7 +926,7 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <Label>Layer</Label>
-                <NativeSelect value={spec.layer} onChange={(e) => setSpec(setLayer(spec, e.target.value as ModelSpec["layer"]))} className="mt-1" aria-label="Layer">
+                <NativeSelect value={spec.layer} onChange={(e) => setSpec(setLayer(spec, e.target.value as ModelSpec["layer"], isNew))} className="mt-1" aria-label="Layer">
                   <option value="base">base</option>
                   <option value="master">master</option>
                   <option value="mart">mart</option>
@@ -1120,7 +1120,7 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
             <Summary label="Key" value={<Mono className="text-sm">{spec.key.join(", ") || "none"}</Mono>} />
           </div>
           <LoadForm spec={spec} setSpec={setSpec} />
-          <KeepHistory domain={domain} spec={spec} setSpec={setSpec} columns={targets} />
+          <KeepHistory domain={domain} spec={spec} setSpec={setSpec} columns={targets} isNew={!detail.data?.has_published} />
           {!spec.inputs.some((i) => i.read === "live") && <ChangedRows domain={domain} spec={spec} setSpec={setSpec} saved={!isNew && !dirty} check={detail.data?.changed_check} onChecked={refresh} />}
           {spec.load?.pattern === "merge" && (
             <div className="rounded-lg border p-4">

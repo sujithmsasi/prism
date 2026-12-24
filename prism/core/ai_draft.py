@@ -63,7 +63,7 @@ of row (for example fee or payout rows) can stay in the key: PRISM reads a blank
 that column not required and say so in key_description. The combination must be unique in the sample.
 - key_description, description: one or two sentences each.
 - datalake.history: always scd2 (the platform standard).
-- base.history: scd1 unless rows describe changing state that needs history; base.dedupe: exact_duplicates.
+- base.history: scd2, but scd1 when the rows are transactions or events; base.dedupe: exact_duplicates.
 - tests.generated: a subset of key_unique, key_not_null, required_not_null, types_parse, patterns, row_counts \
 (normally all of them).
 - tests.business: up to three rules, each a condition every row must meet, written over the spec's column \
