@@ -429,6 +429,22 @@ def test_the_same_sequence_in_a_later_batch_changes_nothing(feed, monkeypatch):
     assert feed.lake() == [("1", "in_transit", "11.00")]
 
 
+@pytest.mark.parametrize("before", [[], [("I", 1, "initiated", 10)], [("I", 1, "initiated", 10), ("D", 1, "initiated", 10)]])
+def test_a_delete_of_a_key_that_is_not_there_changes_nothing(feed, before):
+    """The datalake keeps no sequence of it, so a change with a lower one that comes later still counts."""
+    if before:
+        feed.load(*before)
+        if len(before) == 1:
+            feed.load(("D", 1, "initiated", 10))
+    feed.n += 2
+    feed.load(("D", 1, "initiated", 10), to="staging")
+    feed.n -= 2  # an older file comes later
+    feed.load(("I", 1, "settled", 11), to="staging")
+    seen = feed.live()
+    catalog.load_waiting(feed.settings, feed.spec)
+    assert feed.lake() == seen == [("1", "settled", "11.00")]
+
+
 # The settings change while rows wait ------------------------------------------------------------------------------
 
 def test_rows_that_wait_close_no_other_key_when_the_object_becomes_a_full_file(feed):
@@ -479,6 +495,20 @@ def test_the_history_of_the_datalake_can_change_while_rows_wait(feed, before, af
 
     assert live() == [("1", "settled", "11.00"), ("2", "initiated", "20.00"), ("3", "initiated", "30.00")]
     assert [r["status"] for r in load(feed)] == ["succeeded"]
+
+
+def test_a_key_shows_once_after_the_history_changed_twice(feed):
+    """Rows of an append load have no current flag, and the older current row still has one."""
+    def history(name):
+        feed.spec = feed.spec.model_copy(update={"datalake": feed.spec.datalake.model_copy(update={"history": name}),
+                                                 "base": feed.spec.base.model_copy(update={"enabled": False})})
+    history("scd2")
+    feed.load(("I", 1, "initiated", 10), ("I", 2, "initiated", 20))
+    history("append")
+    feed.load(("U", 2, "settled", 21))
+    history("scd2")
+    feed.load(("U", 1, "settled", 11), to="staging")
+    assert feed.live() == [("1", "settled", "11.00"), ("2", "settled", "21.00")]
 
 
 # A load that stops half way ---------------------------------------------------------------------------------------
@@ -569,6 +599,17 @@ def test_a_table_that_keeps_every_row_gets_a_batch_once(feed, monkeypatch):
         assert engine.count(feed.spec, "datalake") == 1
 
 
+def test_changes_without_a_sequence_make_their_versions_once(settings, tmp_path, monkeypatch):
+    feed = Dms(settings, tmp_path)
+    feed.load([("I", 1, "requested", 10), ("U", 1, "approved", 11)], full=True, to="staging")
+    broken_base(monkeypatch)
+    assert load(feed)[0]["status"] == "failed"
+    monkeypatch.undo()
+    assert load(feed)[0]["status"] == "succeeded"
+    with catalog.engine_session(settings) as engine:
+        assert sorted(r["transfer_status"] for r in engine.read_table(feed.spec, "datalake")) == ["approved", "requested"]
+
+
 def test_a_waiting_batch_without_its_run_record_still_loads(feed):
     batch = feed.load(("I", 1, "initiated", 10), to="staging")
     runs = feed.settings.warehouse / "_prism" / "runs.jsonl"
@@ -655,3 +696,17 @@ def test_spark_full_loads_new_names_and_a_second_try(spark_ok, settings, tmp_pat
     with catalog.engine_session(settings, "spark") as engine:
         assert sorted((r["transfer_id"], r["transfer_status"]) for r in engine.read_table(feed.spec, "base")) == [
             (1, "approved"), (3, "requested")]
+
+
+def test_spark_takes_a_batch_once_when_the_load_stops_after_the_save(spark_ok, settings, tmp_path, monkeypatch):  # noqa: F811
+    feed = Feed(settings, tmp_path, "spark")
+    feed.spec = feed.spec.model_copy(update={"datalake": feed.spec.datalake.model_copy(update={"history": "append"}),
+                                             "base": feed.spec.base.model_copy(update={"enabled": False})})
+    feed.load(("I", 1, "initiated", 10), to="staging")
+    feed.load(("I", 2, "initiated", 20), to="staging")
+    monkeypatch.setattr(RunControl, "set_load_state", lambda *a, **kw: 1 / 0)
+    assert [r["status"] for r in load(feed)] == ["failed"]
+    monkeypatch.undo()
+    assert [r["status"] for r in load(feed)] == ["succeeded"] * 2
+    with catalog.engine_session(settings, "spark") as engine:
+        assert sorted(r["payment_id"] for r in engine.read_table(feed.spec, "datalake")) == [1, 2]
