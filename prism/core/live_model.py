@@ -221,15 +221,16 @@ def business_date(settings: Settings, spec: ModelSpec) -> str | None:
 # What the page says ---------------------------------------------------------------------------------------------------
 
 def read_up_to(settings: Settings, spec: ModelSpec, engine: str) -> dict[str, Any]:
-    """For the record of a run that starts now: the end of the last load of each object behind the mart, and how many of its rows
-    wait in staging."""
+    """For the record of a run that starts now: the time of the newest rows of each object behind the mart, and how many of its
+    rows wait in staging. Rows that waited count from the time they came to staging."""
     found = []
     for ref in sources(settings, spec):
         owner = catalog.load_object(settings, spec.domain, catalog.table_owner(settings, spec.domain, ref))
-        loads = [r for r in catalog.runs_for(settings, owner) if "datalake" in (r.get("rows") or {}) or r.get("status") == WAITING]
+        loads = [r for r in catalog.runs_for(settings, owner)
+                 if "datalake" in (r.get("rows") or {}) or r.get("staged") or r.get("status") == WAITING]
         mine = [r for r in loads if str(r.get("engine") or "local").startswith(engine)]
         # An object that only the other engine loaded is read there.
-        found.append({"ref": ref, "loaded": max((r["finished"] for r in mine or loads), default=None),
+        found.append({"ref": ref, "loaded": max((r.get("staged") or r["finished"] for r in mine or loads), default=None),
                       "waiting": sum(b["rows"] for b in waiting.batches(settings, owner, catalog.ENGINE_NAMES[engine]))})
     return {"data_up_to": max((s["loaded"] for s in found if s["loaded"]), default=None), "sources": found}
 

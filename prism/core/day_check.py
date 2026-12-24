@@ -134,9 +134,9 @@ def _checked(settings: Settings, spec: ObjectSpec, day: date, now: _Now) -> dict
         raise CannotCheck("PRISM cannot compare this kind of source with the datalake yet.")
     if system in ((settings.day_check or {}).get("skip_sources") or []):
         raise CannotCheck(f"Checks on {system} are turned off in the config (day_check.skip_sources).")
-    left = [b for b in waiting.batches(settings, spec, catalog.ENGINE_NAMES[now.lake.engine]) if b["etl_business_date"] == day.isoformat()]
+    left = [b for b in waiting.batches(settings, spec, catalog.ENGINE_NAMES[now.lake.engine]) if b["etl_business_date"] <= day.isoformat()]
     if left:
-        return _result(BEHIND, [], [f"{waiting.note(sum(b['rows'] for b in left))} for {day}. Load the waiting rows, then check."])
+        return _result(BEHIND, [], [f"{waiting.note(sum(b['rows'] for b in left))}. Load the waiting rows, then check."])
     if now.lake.table is None:
         raise CannotCheck("This table has no load yet. Run it, then check.")
     side = _database if connector == "jdbc" else _files

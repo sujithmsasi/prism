@@ -739,7 +739,7 @@ def _with_waiting(settings: Settings, engine, spec: ObjectSpec) -> tuple[Any, An
     over both. None when no row waits."""
     try:
         found = waiting.read(settings, engine, spec)
-    except waiting.KeepsChanging as exc:
+    except (waiting.KeepsChanging, waiting.RowsGone) as exc:
         raise ModelError(str(exc)) from exc
     if found is None:
         return None

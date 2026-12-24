@@ -245,7 +245,9 @@ def _loaded_for(settings: Settings, spec: ModelSpec, seen: tuple[str, ...] = (),
             owner = catalog.load_object(settings, spec.domain, catalog.table_owner(settings, spec.domain, inp.ref))
         except catalog.NotFound:
             continue
-        done = [pipeline.SKIPPED, pipeline.EMPTY, *([pipeline.WAITING] if published or inp.read == "live" else [])]
+        if published or inp.read == "live":  # also of a batch that did not load and waits on
+            days += [b["etl_business_date"] for b in waiting.batches(settings, owner)]
+        done = [pipeline.SKIPPED, pipeline.EMPTY]
         days += [r["etl_business_date"] for r in catalog.runs_for(settings, owner) if r.get("etl_business_date")
                  and (day_check._loaded(r) or r.get("status") in done)]  # noqa: SLF001
     return max(days, default="") or None

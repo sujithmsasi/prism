@@ -344,7 +344,10 @@ class LocalIcebergEngine(TableSchemas):
         tbl = self._found("staging", spec.table_name)
         if tbl is None:
             return self.schema(spec, "staging").empty_table()
-        one = EqualTo(self.settings.col("batch_id"), batch["batch_id"])
+        names = [f.name for f in tbl.schema().fields]
+        old = standard_columns.earlier_names(self.settings, names, [c.name for c in spec.columns])  # no load since a new name (D182)
+        column = next((name for name, new in old.items() if new == self.settings.col("batch_id")), self.settings.col("batch_id"))
+        one = EqualTo(column, batch["batch_id"])
         return standard_columns.arrange(self.settings, "staging", tbl.scan(row_filter=one).to_arrow())
 
     def staged_rows(self, spec: ObjectSpec, batch: dict[str, Any]) -> list[dict[str, Any]]:
@@ -356,6 +359,8 @@ class LocalIcebergEngine(TableSchemas):
         parts = []
         for n, batch in enumerate(batches, 1):
             rows = self._staged(spec, batch)
+            if len(rows) != batch["rows"]:
+                raise waiting.RowsGone(batch, f"staging.{spec.table_name}")
             keys = pa.array([key_hash(spec, r) for r in rows.select(spec.key).to_pylist()], pa.string())
             for name, values in (("key_hash", keys), (waiting.BATCH_NO, pa.array([n] * len(rows), pa.int32())),
                                  (waiting.ROW_NO, pa.array(range(1, len(rows) + 1), pa.int32()))):

@@ -26,6 +26,13 @@ class KeepsChanging(Exception):
     """Loads of the object ran all the time while PRISM read its waiting rows."""
 
 
+class RowsGone(Exception):
+    """The staging table does not have the rows of a waiting batch any more."""
+
+    def __init__(self, batch: dict[str, Any], table: str):
+        super().__init__(f"The waiting rows of {batch['file']} are no longer in {table}. Run the object again.")
+
+
 # Which loads can wait -------------------------------------------------------------------------------------------------
 
 def why_not(spec: ObjectSpec) -> str | None:
@@ -74,14 +81,19 @@ def pinned(engine: Any, spec: ObjectSpec, found: list[dict[str, Any]]) -> tuple[
 def read(settings: Settings, engine: Any, spec: ObjectSpec) -> tuple[Any, Any] | None:
     """The datalake table and the waiting rows, so that no row counts twice and none is missing. None when no row waits.
 
-    A load takes a batch off the list only after the datalake has it, and before the next one starts. So when the list is the
-    same after the read, the datalake has all other batches, and at most the first of these. That one changes nothing when it
-    comes over the datalake again."""
+    A load takes a batch off the list only when it is done, and before the next one starts. So when the list is the same after
+    the read, the datalake has all other batches, and at most the first of these. That one changes nothing when it comes over the
+    datalake again."""
     for _ in range(TRIES):
         before = batches(settings, spec, engine.name)
         if not before:
             return None
-        found = pinned(engine, spec, before)
+        try:
+            found = pinned(engine, spec, before)
+        except RowsGone:
+            if batches(settings, spec, engine.name) == before:
+                raise
+            continue  # the load is done with them
         if batches(settings, spec, engine.name) == before:
             return found
     raise KeepsChanging(f"Loads of {spec.object} ran all the time while PRISM read its waiting rows. Run this again.")
@@ -99,27 +111,31 @@ def current_rows_sql(settings: Settings, spec: ObjectSpec, lake: list[str], stag
         return ", ".join(f'{alias}"{x}"' if x in have else f'NULL AS "{x}"' for x in cols)
 
     names = ", ".join(f'"{x}"' for x in cols)
+    flag = settings.scd2_flags["current"].replace("'", "''")
+    now = f'(l."{s("is_current")}" IS NULL OR l."{s("is_current")}" = \'{flag}\')'
+    versions = s("is_current") in lake  # the table as it is: the history in the spec can be newer than its last load
     if spec.datalake.history == "append":  # it keeps every row, and a model reads the newest one of each key
         key = ", ".join(f'"{k}"' for k in spec.key)
         return f"""
 SELECT {names} FROM (
   SELECT *, ROW_NUMBER() OVER (PARTITION BY {key} ORDER BY "{loaded}" DESC, {BATCH_NO} DESC, {ROW_NO} DESC) AS prism_n
-  FROM (SELECT {pick(lake)}, 0 AS {BATCH_NO}, 0 AS {ROW_NO} FROM __lake
+  FROM (SELECT {pick(lake, "l.")}, 0 AS {BATCH_NO}, 0 AS {ROW_NO} FROM __lake AS l{f" WHERE {now}" if versions else ""}
         UNION ALL SELECT {pick(staged)}, {BATCH_NO}, {ROW_NO} FROM __waiting) AS every_row
 ) AS numbered WHERE prism_n = 1"""
 
-    flag = settings.scd2_flags["current"].replace("'", "''")
     seq = spec.source.sequence_column if spec.source.connector == "cdc" else None
-    now = f'(l."{s("is_current")}" IS NULL OR l."{s("is_current")}" = \'{flag}\')'
-    if seq:  # every change in the order of the source, and only the ones after what the datalake knows (D205)
+    table = "__lake" if versions else f"""(
+  SELECT *, '{flag}' AS "{s("is_current")}" FROM (
+    SELECT *, ROW_NUMBER() OVER (PARTITION BY key_hash ORDER BY "{loaded}" DESC) AS prism_new FROM __lake) AS every_row
+  WHERE prism_new = 1)"""
+    none = "CAST(NULL AS BIGINT)"
+    if seq:  # every change of the source
         arrived = f"SELECT *, 1 AS prism_n FROM __waiting WHERE \"{op}\" IS NULL OR \"{op}\" <> '{OP_BEFORE_IMAGE}'"
-        newer = 'WHERE k.prism_seq IS NULL OR w."{0}" IS NULL OR w."{0}" > k.prism_seq'.format(seq)
         lake_seq, wait_seq, first = f'l."{seq}"', f'w."{seq}"', f'l."{seq}" DESC NULLS LAST'
     else:  # the last row of a key in each batch
         arrived = f"SELECT *, ROW_NUMBER() OVER (PARTITION BY key_hash, {BATCH_NO} ORDER BY {ROW_NO} DESC) AS prism_n FROM __waiting"
-        newer, lake_seq, wait_seq, first = "", "0", "0", f'l."{loaded}" DESC'
-    place, back = (f"{BATCH_NO} > 0{down}, prism_seq{down} NULLS {'LAST' if not down else 'FIRST'}, {BATCH_NO}{down}, {ROW_NO}{down}"
-                   for down in ("", " DESC"))
+        lake_seq, wait_seq, first = none, none, f'l."{loaded}" DESC'
+    place, back = (f"{BATCH_NO}{down}, prism_seq{down} NULLS {'LAST' if not down else 'FIRST'}, {ROW_NO}{down}" for down in ("", " DESC"))
     return f"""
 WITH arrived AS (SELECT * FROM ({arrived}) AS numbered WHERE prism_n = 1),
 touched AS (SELECT DISTINCT key_hash FROM arrived),
@@ -127,21 +143,28 @@ known AS (
   SELECT * FROM (
     SELECT {pick(lake, "l.")}, l.key_hash, l."{rh}" AS prism_hash, {lake_seq} AS prism_seq, NOT {now} AS prism_gone,
            ROW_NUMBER() OVER (PARTITION BY l.key_hash ORDER BY CASE WHEN {now} THEN 0 ELSE 1 END, l."{loaded}" DESC, {first}) AS prism_n
-    FROM __lake AS l JOIN touched AS t ON l.key_hash = t.key_hash
+    FROM {table} AS l JOIN touched AS t ON l.key_hash = t.key_hash
     WHERE {now} OR l."{op}" = '{OP_DELETE}') AS numbered
   WHERE prism_n = 1),
 steps AS (
   SELECT {names}, key_hash, prism_hash, prism_seq, prism_gone, 0 AS {BATCH_NO}, 0 AS {ROW_NO} FROM known
   UNION ALL
   SELECT {pick(staged, "w.")}, w.key_hash, w."{rh}", {wait_seq}, COALESCE(w."{op}" = '{OP_DELETE}', FALSE), w.{BATCH_NO}, w.{ROW_NO}
-  FROM arrived AS w LEFT JOIN known AS k ON w.key_hash = k.key_hash {newer}),
-marked AS (
+  FROM arrived AS w),
+parts AS (  -- a row without a sequence, such as one of a full load, counts as it comes, and the sequences start again after it
+  SELECT *, SUM(CASE WHEN {BATCH_NO} > 0 AND prism_seq IS NULL THEN 1 ELSE 0 END)
+              OVER (PARTITION BY key_hash ORDER BY {place} ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS prism_part FROM steps),
+ranked AS (
+  SELECT *, MAX(prism_seq) OVER (PARTITION BY key_hash, prism_part ORDER BY {place}
+                                 ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS prism_top FROM parts),
+marked AS (  -- a change at or below the highest sequence before it is one that the datalake leaves out (D205)
   SELECT *, LAG(prism_hash) OVER (PARTITION BY key_hash ORDER BY {place}) AS hash_before,
-         LAG(prism_gone) OVER (PARTITION BY key_hash ORDER BY {place}) AS gone_before FROM steps),
+         LAG(prism_gone) OVER (PARTITION BY key_hash ORDER BY {place}) AS gone_before
+  FROM ranked WHERE {BATCH_NO} = 0 OR prism_seq IS NULL OR prism_top IS NULL OR prism_seq > prism_top),
 versions AS (  -- a row equal to the one before it makes no new version
   SELECT *, ROW_NUMBER() OVER (PARTITION BY key_hash ORDER BY {back}) AS prism_last FROM marked
   WHERE prism_gone OR gone_before IS NULL OR gone_before OR hash_before IS DISTINCT FROM prism_hash)
-SELECT {pick(lake, "l.")} FROM __lake AS l
+SELECT {pick(lake, "l.")} FROM {table} AS l
 WHERE {now} AND NOT EXISTS (SELECT 1 FROM touched AS t WHERE t.key_hash = l.key_hash)
 UNION ALL
 SELECT {names} FROM versions WHERE prism_last = 1 AND NOT prism_gone"""

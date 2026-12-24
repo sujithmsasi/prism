@@ -956,6 +956,8 @@ class SparkIcebergEngine(TableSchemas):
         return self._read_snapshot(spec, {"snapshot_id": snap.snapshotId(), "parent_id": snap.parentId()}) if snap is not None else None
 
     def staged_rows(self, spec: ObjectSpec, batch: dict[str, Any]) -> list[dict[str, Any]]:
+        if self._exists(self.ident(spec, "staging")):
+            self.table(spec, "staging")  # today's column names, also when no file came since they changed (D182)
         df = self._staged(spec, batch)
         self._snapshots["staging"] = batch["snapshot_id"]
         return self._rows_of(df.orderBy(ROW_NUMBER).drop(ROW_NUMBER)) if df is not None else []
@@ -974,7 +976,7 @@ class SparkIcebergEngine(TableSchemas):
         for n, batch in enumerate(batches, 1):
             rows = self._staged(spec, batch)
             if rows is None:
-                raise RuntimeError(f"the waiting rows of {batch['file']} are no longer in {self.ident(spec, 'staging')}")
+                raise waiting.RowsGone(batch, self.ident(spec, "staging"))
             rows = rows.withColumn("key_hash", self._key_hash(spec)).withColumn(waiting.BATCH_NO, F.lit(n)) \
                 .withColumnRenamed(ROW_NUMBER, waiting.ROW_NO)
             staged = rows if staged is None else staged.unionByName(rows, allowMissingColumns=True)
@@ -1014,14 +1016,14 @@ class SparkIcebergEngine(TableSchemas):
         if snap["parent_id"] is None:  # the table's first snapshot: everything in it
             first = self.spark.sql(f"SELECT * FROM {ident} VERSION AS OF {int(snap['snapshot_id'])}")
             return self._today(spec, first)
-        return (self.spark.read.format("iceberg")
-                .option("start-snapshot-id", snap["parent_id"])
-                .option("end-snapshot-id", snap["snapshot_id"])
-                .load(ident))
+        return self._today(spec, self.spark.read.format("iceberg")
+                           .option("start-snapshot-id", snap["parent_id"])
+                           .option("end-snapshot-id", snap["snapshot_id"])
+                           .load(ident))
 
     def _today(self, spec: ObjectSpec, df):
-        """A snapshot read as of its own time has the column names of that time: give them today's names, and add the
-        columns the table got since, blank (D182)."""
+        """A snapshot read as of its own time, or a table that got no file since, has the column names of that time: give them
+        today's names, and add the columns the table got since, blank (D182)."""
         from pyspark.sql import functions as F
 
         old = standard_columns.earlier_names(self.settings, df.columns, [c.name for c in spec.columns])
@@ -1051,7 +1053,7 @@ class SparkIcebergEngine(TableSchemas):
         batch_id = rows[0][self.settings.col("batch_id")] if rows else None
         object_id = self.control.object_id(spec)
         ident = self.table(spec, "datalake")
-        result = MergeResult(0, 0, 0)
+        result = MergeResult(0, 0, len(rows))  # when an earlier try took the batch, and the load stopped after that (D212)
         pending = self._pending(spec, object_id, batch_id)
         log(f"Datalake: {len(pending)} new staging snapshot(s) after snapshot "
             f"{(self.control.load_state(object_id, HOP_STAGING_TO_DATALAKE, self.name) or {}).get('last_snapshot_id')}")

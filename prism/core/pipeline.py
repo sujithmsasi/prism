@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, field, fields
 from datetime import date, datetime, timezone
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from prism.connectors.file_csv import FileRead, file_sha256, read_file
 from prism.core import waiting
@@ -275,16 +275,14 @@ def run_file(settings: Settings, spec: ObjectSpec, path: str | Path, engine, *, 
 
 
 def _to_datalake(run: _Run, rows: list[dict[str, Any]], now: datetime, *, last_part: bool = True,
-                 keys_seen: set[str] | None = None, taken: Callable[[], None] | None = None) -> RunResult | None:
+                 keys_seen: set[str] | None = None, there: bool = False) -> RunResult | None:
     """The second half of a load: the rows of a tested batch to the datalake and base, with their checks. Returns the result when
-    the run stops here. `taken` is called as soon as the datalake has the rows."""
+    the run stops here. `there`: the datalake has the rows already."""
     settings, spec, engine, result = run.settings, run.spec, run.engine, run.result
     batch_id = result.batch_id
     # Datalake: SCD2 by standard (new versions for new and changed rows), or append-only
     log(f"Datalake: {spec.datalake.history} into datalake.{spec.table_name}")
-    lake = engine.merge_datalake(spec, rows, now)
-    if taken:
-        taken()
+    lake = MergeResult(len(rows), 0, 0) if there else engine.merge_datalake(spec, rows, now)
     log(f"Datalake: {lake.inserted} new, {lake.updated} changed, {lake.skipped} unchanged, {lake.deleted} closed")
     scd2 = spec.datalake.history == "scd2"
     result.rows["datalake"] = lake.inserted + lake.updated + lake.skipped  # rows of this batch the datalake took
@@ -369,37 +367,57 @@ def _loaded(run: _Run, file_hash: str) -> RunResult:
 
 
 def load_waiting(settings: Settings, spec: ObjectSpec, engine, upto: str | None = None) -> list[RunResult]:
-    """Take the batches that wait in staging to the datalake, oldest first, each as if it had loaded when it came (D212). A
-    batch that the datalake does not take stops the others, because the order must stay. `upto`: the last batch to take."""
+    """Take the batches that wait in staging to the datalake, oldest first, each as if it had loaded when it came (D212). When an
+    error stops one, it waits on, and so do the ones after it, because the order must stay. `upto`: the last batch to take."""
     out: list[RunResult] = []
-    for batch in waiting.batches(settings, spec, engine.name):
-        out.append(_load_batch(settings, spec, engine, batch))
-        left = {b["batch_id"] for b in waiting.batches(settings, spec, engine.name)}
-        if batch["batch_id"] in left or batch["batch_id"] == upto:
+    while found := waiting.batches(settings, spec, engine.name):
+        if out and out[-1].batch_id in (upto, found[0]["batch_id"]):
             break
+        out.append(_load_batch(settings, spec, engine, found[0]))
     return out
 
 
 def _load_batch(settings: Settings, spec: ObjectSpec, engine, batch: dict[str, Any]) -> RunResult:
-    ledger, control = Ledger(settings.warehouse), _run_control(settings)
-    record = next(r for r in ledger.runs() if r.get("batch_id") == batch["batch_id"])
-    result = RunResult.of(record)
-    result.staged = result.staged or record["finished"]
+    """A batch leaves the list when it is loaded, or when a check stops it as it would stop any load. After an error, such as a
+    full disk, it stays, and the next try does all steps again: they add nothing twice."""
+    from prism.core import jdbc_source
+
+    if spec.load_mode == "full_file":  # the spec changed since: this file has only some keys, so no other key may close
+        spec = spec.model_copy(update={"load_mode": "incremental_file"})
+    ledger, control, batch_id = Ledger(settings.warehouse), _run_control(settings), batch["batch_id"]
+    result = _staged_run(spec, batch, ledger)
     run = _Run(settings, spec, engine, result, ledger, control, mark(), recorded=True)
-
-    def taken() -> None:
-        control.not_waiting(batch["batch_id"])
-
     try:
-        log(f"Staging: load the {batch['rows']:,} waiting rows of {batch['file']}, batch {batch['batch_id']}")
+        log(f"Staging: load the {batch['rows']:,} waiting rows of {batch['file']}, batch {batch_id}")
         rows = engine.staged_rows(spec, batch)
         if len(rows) != batch["rows"]:
-            taken()  # nothing is left to wait for, and the file is not marked as loaded
-            return run.finish(FAILED, f"The staging table has {len(rows):,} of the {batch['rows']:,} rows of this batch, so nothing "
-                                      "was loaded. Run the object again. For a database, choose the full re-extract")
-        return _to_datalake(run, rows, datetime.fromisoformat(batch["staged_at"]), taken=taken) or _loaded(run, batch["file_hash"])
+            stopped = run.finish(FAILED, f"The staging table has {len(rows):,} of the {batch['rows']:,} rows of this batch, so nothing "
+                                         "was loaded. Run the object again")
+        else:
+            there = spec.datalake.history == "append" and engine.count_datalake_batch(spec, batch_id) > 0
+            stopped = _to_datalake(run, rows, datetime.fromisoformat(batch["staged_at"]), there=there)
+        if stopped:
+            control.forget_waiting_watermarks(batch_id)
+        else:
+            jdbc_source.keep_watermark(settings, spec, batch)
+        done = stopped or _loaded(run, batch["file_hash"])
+        control.not_waiting(batch_id)
+        return done
     except Exception as exc:  # noqa: BLE001 - recorded in the ledger and shown in the UI
         return run.stopped(exc)
+
+
+def _staged_run(spec: ObjectSpec, batch: dict[str, Any], ledger: Ledger) -> RunResult:
+    """The run that brought a waiting batch to staging, without what an earlier try to load it left."""
+    record = next((r for r in ledger.runs() if r.get("batch_id") == batch["batch_id"]), None) or {
+        "batch_id": batch["batch_id"], "file": batch["file"], "status": WAITING, "started": batch["staged_at"],
+        "finished": batch["staged_at"], "spec_version": spec.spec_version, "etl_business_date": batch["etl_business_date"],
+        "engine": batch["engine"], "run_type": "manual", "rows": {"file": batch["rows"], "staging": batch["rows"]}}
+    result = RunResult.of(record)
+    result.staged = result.staged or record["finished"]
+    result.rows = {k: n for k, n in result.rows.items() if k in ("file", "staging")}
+    result.checks = [c for c in result.checks if c.layer == "staging"]
+    return result
 
 
 def _resolve_blank_load(ledger: Ledger, spec: ObjectSpec, result: RunResult) -> str:

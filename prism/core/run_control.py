@@ -107,7 +107,8 @@ CREATE TABLE IF NOT EXISTS staging_waiting (
     rows INTEGER,
     etl_business_date TEXT,
     staged_at TEXT,
-    snapshot_id INTEGER
+    snapshot_id INTEGER,
+    watermark TEXT
 );
 CREATE TABLE IF NOT EXISTS day_check (
     domain TEXT NOT NULL,
@@ -243,15 +244,28 @@ class RunControl:
         with self._db() as db:
             db.execute("DELETE FROM staging_waiting WHERE batch_id = ?", (batch_id,))
 
+    def set_waiting_watermark(self, batch_id: str, watermark: str) -> None:
+        """Where the next extract of a database starts once this batch, the last of its extract, is loaded."""
+        with self._db() as db:
+            db.execute("UPDATE staging_waiting SET watermark = ? WHERE batch_id = ?", (watermark, batch_id))
+
+    def forget_waiting_watermarks(self, batch_id: str) -> None:
+        """This batch did not load well, so no extract may start after it: the next one reads its rows again."""
+        with self._db() as db:
+            db.execute("UPDATE staging_waiting SET watermark = NULL WHERE (object_id, engine) IN "
+                       "(SELECT object_id, engine FROM staging_waiting WHERE batch_id = ?)", (batch_id,))
+
     # Runs ----------------------------------------------------------------------------------------
     def run_type(self, object_id: str, business_date: date, *, reprocess: bool, run_id: str | None = None) -> tuple[str, int]:
         """manual, reprocess or backfill (an earlier business date than the last one loaded), and the attempt
-        number for this business date. `run_id`: a run that can be recorded already, which does not count."""
+        number for this business date. `run_id`: a run that can be recorded already, and then keeps its number."""
         with self._db() as db:
+            known = db.execute("SELECT attempt FROM run_control WHERE run_id = ?", (run_id or "",)).fetchone()
             last = db.execute("SELECT MAX(etl_business_date) AS d FROM run_control WHERE object_id = ? AND "
                               "status = 'succeeded'", (object_id,)).fetchone()["d"]
-            attempt = db.execute("SELECT COUNT(*) AS n FROM run_control WHERE object_id = ? AND etl_business_date = ? "
-                                 "AND run_id <> ?", (object_id, business_date.isoformat(), run_id or "")).fetchone()["n"] + 1
+            attempt = known["attempt"] if known else db.execute(
+                "SELECT COUNT(*) AS n FROM run_control WHERE object_id = ? AND etl_business_date = ?",
+                (object_id, business_date.isoformat())).fetchone()["n"] + 1
         if reprocess:
             return "reprocess", attempt
         if last and business_date.isoformat() < last:
