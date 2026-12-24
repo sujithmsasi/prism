@@ -1724,6 +1724,16 @@ def _plain_example_error(text: str) -> str:
     return text
 
 
+def _missing_inputs(settings: Settings, spec: ModelSpec, example: Any) -> list[str]:
+    """The columns an example gives that its inputs do not have, as alias.column (D202)."""
+    out = []
+    for inp in spec.inputs:
+        have = set(_input_schema(settings, spec.domain, inp).names)
+        out += [f"{inp.alias}.{c}" for c in dict.fromkeys(c for r in example.inputs.get(inp.alias) or [] for c in r)
+                if c not in have]
+    return out
+
+
 def run_example(settings: Settings, spec: ModelSpec, example: Any) -> dict[str, Any]:
     """Run the model SQL on DuckDB over the example's input rows only and compare the expected rows. Columns an
     input row leaves out are empty; a column the input does not have is an error that names it."""
@@ -1743,6 +1753,7 @@ def run_example(settings: Settings, spec: ModelSpec, example: Any) -> dict[str, 
             bad = sorted({c for r in rows for c in r} - set(schema.names))
             if bad:
                 return {**base, "status": "error", "samples": [], "example_broken": True,
+                        "missing_inputs": _missing_inputs(settings, spec, example),
                         "message": f"input {inp.alias} has no column {', '.join(bad)}"}
             table = f"__ex_{inp.alias}"
             con.register("__schema", schema.empty_table())
