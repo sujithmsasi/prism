@@ -137,7 +137,8 @@ links:
 
 ### Part 5: AWS
 - **The job config** carries the history settings, the split, and the SQL for links and code lists. Links without `as_of`,
-  code lists and the filter for latest rows are plain SQL, so the model runner should need no change for them. This was not tried in LUMEN.
+  code lists and the filter for latest rows are plain SQL, so the model runner should need no change for them. This
+  was not tried in LUMEN.
 - **The merge with versions is new work for LUMEN.** Publish is refused until a release names `spec_field:model_history`.
 - **All readers move together.** A published model that reads the table must get the filter for latest rows first, or it counts
   old versions too. PRISM puts the new job configs of all readers in the domain into the same pull request (as in D92).
