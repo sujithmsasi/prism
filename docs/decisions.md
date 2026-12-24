@@ -1463,12 +1463,13 @@ Reverses: D173 (only how a failing example is shown).
 Revisit if: the rows under a failed rule need the same (only the columns the rule uses).
 
 ## D205. A change file from before a delete does not bring the key back
-- A deleted key has no current version, so an older insert or update looked like a new key. Now the sequence of the delete is used, as the sequence of the current version is (D61): a change at or below it is skipped. Both engines do this.
-- The 1:1 base table keeps no deleted rows. So base leaves out every change that is older than the last one the datalake knows for that key. An older file loaded again also no longer puts old values back in base.
+- A deleted key has no current version, so an older insert or update looked like a new key. Now the sequence of the last delete loaded is used, as the sequence of the current version is (D61): a change at or below it is skipped. Both engines do this.
+- The 1:1 base table follows the datalake, which is loaded first. It leaves out a change older than the current version there. When the key has no current version, it takes only a delete. An older file loaded again also no longer puts old values back in base. With `history: append` the datalake has no current version, so the highest sequence of the key counts.
 - A key that is made again after its delete has a higher sequence, so it loads as before.
 - Rows with no sequence (an AWS DMS full load) still load like a file, as before (D98).
+- Limit: a delete of a key that the datalake never had is still not kept. If its older insert loads after it, the key is current. This can happen when the first file of a table is corrected and loaded after the second one.
 Why: loading one older change file again, or a late change, brought back rows that the source had deleted, and no check of the load could see it.
-Revisit if: a change tool starts its sequence again from a low number. Then every change after that is skipped, and the table needs a new full load.
+Revisit if: a change tool starts its sequence again from a low number. Then every change after that is skipped, and the table needs a new full load. Also if the limit above is seen on a real source: then a delete of an unknown key must be kept as a closed row, which changes the counts of a load.
 
 ## Open
 - Business glossary (D195): who approves a change to a Tier 2 CDE, the allowed values of Master Layer, if a column that is not a CDE needs a term, loading approved terms from the catalogue, shared terms of many domains, labels that reach the AI guard through the lineage (a renamed sensitive column in a model is found only by its new name), the name of the data catalogue as a setting (the page says Collibra), a first live eval run of the glossary drafts

@@ -447,7 +447,7 @@ class LocalIcebergEngine(TableSchemas):
             found = tbl.scan(row_filter=And(In("key_hash", list(changes)), self._current_filter())).to_arrow()
             current = {e["key_hash"]: e for e in found.to_pylist()}
 
-        gone = self._last_sequences(spec, [k for k in changes if k not in current], deletes=True) if seq else {}
+        gone = self._last_deletes(spec, [k for k in changes if k not in current]) if seq else {}
 
         inserted = updated = deleted = 0
         closed: list[dict[str, Any]] = []
@@ -602,30 +602,45 @@ class LocalIcebergEngine(TableSchemas):
             incoming[k] = {**r, "key_hash": k}
         return incoming, skipped
 
-    def _last_sequences(self, spec: ObjectSpec, keys: list[str], deletes: bool = False) -> dict[str, Any]:
-        """The highest change sequence the datalake has for each of these keys, or that of its deletes only (D205)."""
+    def _last_deletes(self, spec: ObjectSpec, keys: list[str]) -> dict[str, Any]:
+        """For each of these keys that the datalake has a delete of: the sequence of the delete loaded last (D205)."""
         if not keys:
             return {}
-        seq, wanted = spec.source.sequence_column, In("key_hash", keys)
-        if deletes:
-            wanted = And(wanted, EqualTo(self.settings.col("op_type"), OP_DELETE))
+        seq, ts = spec.source.sequence_column, self.settings.col("load_timestamp")
+        found = self.table(spec, "datalake").scan(
+            row_filter=And(In("key_hash", keys), EqualTo(self.settings.col("op_type"), OP_DELETE)),
+            selected_fields=("key_hash", ts, seq)).to_arrow().to_pylist()
+        found.sort(key=lambda r: (r[ts], r[seq] is not None, r[seq]))
+        return {r["key_hash"]: r[seq] for r in found}
+
+    def _drop_older(self, spec: ObjectSpec, incoming: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
+        """Base follows the datalake, which has this batch already (D205). It leaves out a change older than the
+        current version there, and takes only a delete when the key has no current version."""
+        if spec.source.connector != "cdc" or not incoming:
+            return incoming
+        seq, op = spec.source.sequence_column, self.settings.col("op_type")
+        wanted = In("key_hash", list(incoming))
+        if spec.datalake.history == "scd2":
+            wanted = And(wanted, self._current_filter())
         found = self.table(spec, "datalake").scan(row_filter=wanted, selected_fields=("key_hash", seq)).to_arrow()
         last: dict[str, Any] = {}
         for k, value in zip(found["key_hash"].to_pylist(), found[seq].to_pylist()):
-            if value is not None and (last.get(k) is None or value > last[k]):
+            if last.get(k) is None or (value is not None and value > last[k]):
                 last[k] = value
-        return last
+
+        def follows(k: str, r: dict[str, Any]) -> bool:
+            if k not in last:
+                return r.get(op) == OP_DELETE
+            return last[k] is None or r.get(seq) is None or r[seq] >= last[k]
+
+        return {k: r for k, r in incoming.items() if follows(k, r)}
 
     def _base_rows(self, spec: ObjectSpec, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """CDC rows in sequence order without before-images, so the last change per key wins in base. A change older
-        than the last one the datalake knows is left out: base keeps no trace of a deleted key (D205)."""
+        """CDC rows in sequence order without before-images, so the last change per key wins in base."""
         if spec.source.connector != "cdc":
             return rows
         seq, op = spec.source.sequence_column, self.settings.col("op_type")
         kept = [r for r in rows if r.get(op) != OP_BEFORE_IMAGE]
-        keys = [key_hash(spec, r) for r in kept]
-        last = self._last_sequences(spec, sorted(set(keys)))
-        kept = [r for k, r in zip(keys, kept) if r.get(seq) is None or last.get(k) is None or r[seq] >= last[k]]
         return sorted(kept, key=lambda r: (r.get(seq) is None, r.get(seq)))
 
     @staticmethod
@@ -644,6 +659,7 @@ class LocalIcebergEngine(TableSchemas):
         rh, op = self.settings.col("record_hash"), self.settings.col("op_type")
         tbl = self.table(spec, "base")
         incoming, skipped = self._incoming(spec, self._base_rows(spec, rows))
+        incoming = self._drop_older(spec, incoming)
 
         existing: dict[str, dict[str, Any]] = {}
         if incoming:
@@ -689,6 +705,7 @@ class LocalIcebergEngine(TableSchemas):
         s = self.settings.scd2
         tbl = self.table(spec, "base")
         incoming, skipped = self._incoming(spec, self._base_rows(spec, rows))
+        incoming = self._drop_older(spec, incoming)
         current: dict[str, dict[str, Any]] = {}
         if incoming:
             found = tbl.scan(row_filter=In("key_hash", list(incoming))).to_arrow().to_pylist()
