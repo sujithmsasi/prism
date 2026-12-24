@@ -927,6 +927,124 @@ describe("RequestPage", () => {
     expect(scroll).toHaveBeenCalled();
   });
 
+  /** A POST that stays open until the test lets it go, so the busy text can be read. */
+  const holdPosts = (body: ChangeRequest) => {
+    let release: () => void = () => {};
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, init) => {
+      if (init?.method === "POST") await new Promise<void>((r) => (release = r));
+      return new Response(JSON.stringify(body), { status: 200 });
+    });
+    const posts = () => fetchMock.mock.calls.filter(([, i]) => i?.method === "POST").map(([u]) => String(u));
+    return { posts, release: () => release() };
+  };
+
+  const REPORT: ChangeReport = {
+    model: "settled_totals", time: "2026-12-10T12:00:00Z", new: true, error: null, sql_diff: [], spec_diff: [], inputs: [],
+    before: null, after: { rows: 20, columns: [] }, rows: null, tests: [],
+  };
+  const signPoint = {
+    id: "F1", kind: "review_finding", stage: "build" as const, severity: "high" as const, text: "net_amount has the wrong sign.",
+    resolution: "turn the sign", resolved_by: "engineer", resolved_time: "2026-12-10T12:03:00Z",
+  };
+
+  it("says what really runs: only an agent build says that the agent builds the model (D207)", async () => {
+    const { posts, release } = holdPosts(later("build", { build: { ...later("build").build!, report: REPORT }, can_accept: true, accept_block: null }));
+    wrap(<RequestPage domain="fin" id="REQ-1" />);
+    for (const [button, says, agent] of [
+      [/^Refresh$/, /PRISM runs the tests on the saved model/, false],
+      [/Mark build ready/, /PRISM runs the checks on the saved model/, false],
+    ] as const) {
+      fireEvent.click(await screen.findByRole("button", { name: button }));
+      const status = await screen.findByRole("status", { name: "Agent working" });
+      expect(status.textContent).toMatch(says);
+      expect(/The agent builds the model/.test(status.textContent ?? "")).toBe(agent);
+      release();
+      await waitFor(() => expect(screen.queryByRole("status", { name: "Agent working" })).toBeNull());
+    }
+    fireEvent.click(screen.getByRole("button", { name: /Rebuild with a note/ }));
+    fireEvent.change(screen.getByRole("textbox", { name: /Rebuild with a note/ }), { target: { value: "use net amounts" } });
+    fireEvent.click(screen.getAllByRole("button", { name: /Rebuild|Send/ }).at(-1)!);
+    expect((await screen.findByRole("status", { name: "Agent working" })).textContent).toContain("The agent builds the model");
+    expect(posts().at(-1)).toContain("/send-back");
+    release();
+  });
+
+  it("offers the saved model when it changed after the last check, and points to Mark build ready after it (D207)", async () => {
+    let taken = false;
+    const fetchMock = mockFetch({
+      "GET /api/domains/fin/requests/REQ-1": () => ({ status: 200, body: later("build", { saved_model: { changed: !taken, edited: true }, can_accept: taken, accept_block: null }) }),
+      "POST /api/domains/fin/requests/REQ-1/use-model": () => {
+        taken = true;
+        return { status: 200, body: later("build", { saved_model: { changed: false, edited: true }, can_accept: true, accept_block: null }) };
+      },
+    });
+    wrap(<RequestPage domain="fin" id="REQ-1" />);
+    expect((await screen.findByLabelText("Saved model not in this request")).textContent).toContain("No agent build runs");
+    fireEvent.click(screen.getByRole("button", { name: "Use the saved model" }));
+    expect((await screen.findByLabelText("Saved model is in this request")).textContent).toContain("Press Mark build ready");
+    expect(fetchMock.mock.calls.some(([u]) => String(u).includes("/send-back"))).toBe(false);
+  });
+
+  it("asks before an agent build that can change the saved model, and Keep my model starts nothing (D207)", async () => {
+    const queued = later("build", {
+      saved_model: { changed: false, edited: true }, queued_build: true,
+      flags: [{ ...signPoint, change: "turn the sign" }],
+    });
+    const fetchMock = mockFetch({
+      "GET /api/domains/fin/requests/REQ-1": queued,
+      "POST /api/domains/fin/requests/REQ-1/send-back": later("build"),
+    });
+    const sent = () => fetchMock.mock.calls.filter(([u]) => String(u).includes("/send-back")).length;
+    wrap(<RequestPage domain="fin" id="REQ-1" />);
+    const send = await screen.findByRole("button", { name: /Send 1 queued change to Build/ });
+    fireEvent.click(send);
+    const dialog = await screen.findByRole("dialog", { name: /Let the agent change your saved model/ });
+    expect(dialog.textContent).toContain("PRISM keeps a copy");
+    fireEvent.click(screen.getByRole("button", { name: "Keep my model" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(sent()).toBe(0);
+    fireEvent.click(send);
+    fireEvent.click(await screen.findByRole("button", { name: /Start the agent build/ }));
+    await waitFor(() => expect(sent()).toBe(1));
+  });
+
+  it("asks before accepting a plan when a person's saved model waits, and says when the saved model does not build (D207)", async () => {
+    const plan = later("plan", { files: { ...later("plan").files, plan: later("plan").files.build }, saved_model: { changed: false, edited: true }, can_accept: true, accept_block: null });
+    const fetchMock = mockFetch({ "GET /api/domains/fin/requests/REQ-1": plan });
+    const view = wrap(<RequestPage domain="fin" id="REQ-1" />);
+    fireEvent.click(await screen.findByRole("button", { name: /Accept plan.md/ }));
+    expect(await screen.findByRole("dialog", { name: /Let the agent change your saved model/ })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Keep my model" }));
+    expect(fetchMock.mock.calls.some(([u]) => String(u).includes("/accept"))).toBe(false);
+    view.unmount();
+    mockFetch({
+      "GET /api/domains/fin/requests/REQ-1": later("build", {
+        build: { ...later("build").build!, ok: false, error: "no column x", report: REPORT }, saved_model: { changed: false, edited: true }, can_accept: true, accept_block: null,
+      }),
+    });
+    wrap(<RequestPage domain="fin" id="REQ-1" />);
+    expect((await screen.findByLabelText("Saved model does not build")).textContent).toContain("Fix it on the model page");
+    expect(screen.queryByLabelText("Saved model is in this request")).toBeNull();
+  });
+
+  it("shows points PRISM closed as fixed, a kept model, and an AI answer that changed nothing (D207)", async () => {
+    const build = { ...later("build").build!, report: REPORT, kept_earlier: true, ai_down: "This was not made. The SQL was not changed.", sql_kept: true };
+    mockFetch({
+      "GET /api/domains/fin/requests/REQ-1": later("build", {
+        build,
+        flags: [{ ...signPoint, resolution: "The saved SQL now turns the sign.", resolved_by: "agent", closed: true }],
+      }),
+    });
+    wrap(<RequestPage domain="fin" id="REQ-1" />);
+    const flag = await screen.findByLabelText("Flag F1");
+    expect(flag.textContent).toContain("fixed");
+    expect(flag.textContent).toContain("PRISM closed this: The saved SQL now turns the sign.");
+    expect(flag.textContent).not.toContain("agent decided");
+    expect(screen.getByText(/so the SQL was not changed$/)).toBeTruthy();
+    expect(screen.queryByText(/simple rules made this build/)).toBeNull();
+    expect(screen.getByText(/press Bring it back/)).toBeTruthy();
+  });
+
   it("while the agent works, turns every request action off and shows progress under the actions", async () => {
     const review = later("review", { authors: ["engineer"], can_accept: true, accept_block: null });
     let release: () => void = () => {};

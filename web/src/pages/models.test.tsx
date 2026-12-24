@@ -215,6 +215,65 @@ describe("models pages", () => {
     expect(screen.getByText(/Version 3 approved by steward/)).toBeTruthy();
   });
 
+  const inRequest = (stage: string, stage_title: string) => ({
+    "GET /api/domains/d/models/m1": {
+      spec: mapped(), status: "draft", yaml: "", sql: "SELECT 1", runs: [], has_published: false, target_columns: [], build_error: null,
+    },
+    "GET /api/engines": [{ value: "local", label: "Local", available: true, reason: "", default: true }],
+    "GET /api/domains/d/model-inputs": { objects: [LINE, ACCT], models: [] },
+    "GET /api/model-skills": [],
+    "GET /api/settings/llm/status": { state: "not_set_up" },
+    "GET /api/domains/d/requests?model=m1": [{ id: "REQ-3", title: "t", stage, stage_title, created: "x", created_by: "e", updated: null, model: "m1", model_name: "m1", layer: "base", open_questions: 0, open_flags: 0, jira: null }],
+  });
+
+  it("takes the saved model into its request with no agent build, then opens the request (D207)", async () => {
+    let release: () => void = () => {};
+    const fetchMock = mockFetch(inRequest("build", "Build"));
+    const others = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (input, init) => {
+      if (!String(input).includes("/use-model")) return others(input, init);
+      await new Promise<void>((r) => (release = r));
+      return new Response(JSON.stringify({ id: "REQ-3", domain: "d" }), { status: 200 });
+    });
+    wrap(<ModelDesigner domain="d" model="m1" />);
+    fireEvent.click(await screen.findByRole("button", { name: /Use this model in REQ-3/ }));
+    const dialog = await screen.findByRole("dialog", { name: "Using this model in REQ-3" }); // the page is locked meanwhile
+    expect(dialog.textContent).toContain("No agent build runs, so the SQL stays as it is");
+    release();
+    await waitFor(() => expect(window.location.hash).toBe("#/requests/d/REQ-3"));
+    expect(fetchMock.mock.calls.filter(([, i]) => i?.method === "POST").map(([u]) => String(u)).filter((u) => u.includes("/requests/"))).toEqual(["/api/domains/d/requests/REQ-3/use-model"]);
+    window.location.hash = "";
+  });
+
+  it("keeps Use this model off while there are unsaved changes (D207)", async () => {
+    mockFetch(inRequest("verify", "Verify"));
+    wrap(<ModelDesigner domain="d" model="m1" />);
+    const use = (await screen.findByRole("button", { name: /Use this model in REQ-3/ })) as HTMLButtonElement;
+    expect(use.disabled).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: /Target/ }));
+    fireEvent.change(await screen.findByLabelText(/Description/), { target: { value: "changed" } });
+    await waitFor(() => expect(use.disabled).toBe(true));
+    expect(screen.getByText(/Save the draft first\. Then press/)).toBeTruthy();
+  });
+
+  it("starts from the model as it is now, not from an older copy the page remembers (D207)", async () => {
+    const routes = inRequest("build", "Build");
+    const old = mapped();
+    const now = { ...mapped(), description: "changed by the agent build" };
+    mockFetch({ ...routes, "GET /api/domains/d/models/m1": { ...routes["GET /api/domains/d/models/m1"], spec: now } });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 60_000 } } });
+    client.setQueryData(["models", "d", "detail", "m1"], { ...routes["GET /api/domains/d/models/m1"], spec: old });
+    render(<QueryClientProvider client={client}><ModelDesigner domain="d" model="m1" /></QueryClientProvider>);
+    expect(await screen.findByText("changed by the agent build")).toBeTruthy();
+  });
+
+  it("offers Use this model only at Build and Verify (D207)", async () => {
+    mockFetch(inRequest("review", "Review and evidence"));
+    wrap(<ModelDesigner domain="d" model="m1" />);
+    expect(await screen.findByRole("link", { name: /Back to REQ-3/ })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Use this model/ })).toBeNull();
+  });
+
   it("runs a model on Spark from the review step and shows the live log and the run's log", async () => {
     const spec = mapped();
     const run = {
@@ -243,6 +302,7 @@ describe("models pages", () => {
     wrap(<ModelDesigner domain="d" model="m1" />);
     expect(await screen.findByText("Wrote 2 rows to base.m1")).toBeTruthy();
     expect((await screen.findByRole("link", { name: /Back to REQ-3/ })).getAttribute("href")).toBe("#/requests/d/REQ-3");
+    expect((screen.getByRole("button", { name: /Use this model in REQ-3/ }) as HTMLButtonElement).disabled).toBe(false);
     expect(screen.getByText("Spark")).toBeTruthy(); // the run's engine badge
     const select = (await screen.findByLabelText("Engine")) as HTMLSelectElement;
     fireEvent.change(select, { target: { value: "spark" } });
