@@ -11,8 +11,8 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 from prism.api.app import create_app
-from prism.core import (catalog, changed_rows, job_bundle, live_model, model_steps, modelling,
-                        register, run_groups, workflows)
+from prism.core import (catalog, changed_rows, job_bundle, lineage, live_model, modelling, register, run_groups,
+                        workflows)
 from prism.core.model_spec import ModelSpec
 from prism.core.modelling import ModelError
 from prism.core.repo_link import DomainRepo
@@ -27,7 +27,7 @@ MASTER, LIVE = "merchant_activity", "merchant_activity_live"
 MASTER_PRINT = "14903274e895adb5de3ba5f8586ad3668a70cd3de5db2c5d5cecf399d6732527"  # both as they were before D211
 MASTER_SQL = "f4b17312e8141b3f176278e56b4907e07321ddd4e055a8a2d6a8e45e89860b06"
 VALUES = ["total_signed_amount", "transactions"]
-LAST = "(SELECT MAX(transaction_id) FROM onetimetransaction)"
+LAST = "(SELECT MIN(transaction_id) FROM onetimetransaction)"
 
 
 @pytest.fixture
@@ -122,8 +122,8 @@ def test_new_rows_show_without_a_run_of_the_master(ready, sample):  # noqa: F811
     before = rows(ready, MASTER)
     publish(ready, live())
     run(ready, LIVE)
-    assert rows(ready, LIVE) == before and len(before) == 20
-    sql(sample, f"UPDATE onetimetransaction SET amount = amount + 1000, transaction_type = 'sale' WHERE transaction_id = {LAST}")
+    assert rows(ready, LIVE) == before and len(before) == 3
+    sql(sample, f"UPDATE onetimetransaction SET amount = ROUND(amount + 1000, 2), transaction_type = 'sale' WHERE transaction_id = {LAST}")
     load_inputs(ready)
     done = run(ready, LIVE)
     assert rows(ready, MASTER) == before != rows(ready, LIVE)
@@ -153,7 +153,7 @@ def test_a_row_that_the_sql_no_longer_gives_goes_away(ready):
     """A live mart of today only: the merchants of yesterday are removed, also when nothing is left."""
     publish(ready, live(inputs=[{"ref": MASTER, "alias": "m", "kind": "model", "read": "live", "filter": "transactions > 0"}]))
     run(ready, LIVE)
-    assert len(rows(ready, LIVE)) == 20
+    assert len(rows(ready, LIVE)) == 3
     publish(ready, live(inputs=[{"ref": MASTER, "alias": "m", "kind": "model", "read": "live", "filter": "transactions < 0"}]))
     run(ready, LIVE)
     assert rows(ready, LIVE) == []
@@ -164,7 +164,7 @@ def test_a_run_that_changes_nothing_makes_no_save(ready):
     run(ready, LIVE)
     with catalog.engine_session(ready) as engine:
         saves = len(engine.catalog.load_table(f"mart.{LIVE}").snapshots())
-    assert "20 unchanged" in run(ready, LIVE)["message"]
+    assert "3 unchanged" in run(ready, LIVE)["message"]
     with catalog.engine_session(ready) as engine:
         assert len(engine.catalog.load_table(f"mart.{LIVE}").snapshots()) == saves
 
@@ -249,7 +249,7 @@ def test_values_of_parameters_are_written_with_their_type(ready):
 def test_a_mart_with_a_mapping_and_a_saved_table_next_to_the_live_one(ready):
     """Only the live input is worked out again. Verify still says which rows a join does not find."""
     run(ready, MASTER)
-    publish(ready, small("few", "SELECT txn.merchant_account, COUNT(*) AS n FROM txn GROUP BY 1 LIMIT 5", ("merchant_account",)))
+    publish(ready, small("few", "SELECT txn.merchant_account, COUNT(*) AS n FROM txn GROUP BY 1 ORDER BY 1 LIMIT 2", ("merchant_account",)))
     data = live(inputs=[{"ref": MASTER, "alias": "m", "kind": "model", "read": "live"},
                         {"ref": MASTER, "alias": "saved", "kind": "model"}, {"ref": "few", "alias": "f", "kind": "model"}],
                 build={"mode": "mapping", "mapping": {
@@ -259,24 +259,28 @@ def test_a_mart_with_a_mapping_and_a_saved_table_next_to_the_live_one(ready):
                     "joins": [{"input": "saved", "on": [{"left": "m.merchant_account", "right": "merchant_account"}]},
                               {"input": "f", "on": [{"left": "m.merchant_account", "right": "merchant_account"}]}]}})
     found = built(ready, data)
-    assert len(found["rows"]) == 20 and all(float(r["gap"]) == 0 for r in found["rows"])
-    assert [w["message"] for w in found["warnings"]] == ["15 of 20 rows find no match in f (kept with empty columns)."]
+    assert len(found["rows"]) == 3 and all(float(r["gap"]) == 0 for r in found["rows"])
+    assert [w["message"] for w in found["warnings"]] == ["1 of 3 rows find no match in f (kept with empty columns)."]
     assert ("model", MASTER) in {(i["kind"], i["ref"]) for i in found["inputs"]}
 
 
 def test_the_columns_that_a_run_writes_are_not_there(ready):
     """created_ts and key_hash come with a save, and a live read has no save."""
-    assert "created_ts" in refused(ready, live(sql_text="SELECT m.merchant_account, m.created_ts AS at FROM m"))
+    found = modelling.preview(ready, D, live(sql_text="SELECT m.merchant_account, m.created_ts AS at FROM m"))
+    assert not found["ok"] and "created_ts" in found["error"]
 
 
 def test_the_published_model_is_followed_and_not_its_draft(ready):
     publish(ready, live())
-    before = built(ready, live())["rows"]
+    def now():
+        return sorted(built(ready, live())["rows"], key=str)
+
+    before = now()
     text = json.dumps(model(ready, MASTER)).replace("'refund'", "'R'")
     modelling.save_model(ready, D, json.loads(text))
-    assert built(ready, live())["rows"] == before
+    assert now() == before
     modelling.publish_model(ready, D, MASTER)
-    assert built(ready, live())["rows"] != before
+    assert now() != before
 
 
 def test_the_job_reads_only_objects(ready):
@@ -331,7 +335,7 @@ def test_a_load_runs_the_live_mart(ready, sample):  # noqa: F811
     publish(ready, live(load={"run_after_load": True}))
     publish(ready, live("not_asked"))
     modelling.save_model(ready, D, live("only_a_draft", load={"run_after_load": True}))
-    sql(sample, f"UPDATE onetimetransaction SET amount = amount + 1000 WHERE transaction_id = {LAST}")
+    sql(sample, f"UPDATE onetimetransaction SET amount = ROUND(amount + 1000, 2) WHERE transaction_id = {LAST}")
     out = load(ready)
     assert out[-1]["status"] == "succeeded"
     assert [(r["model"], r["status"]) for r in out[-1]["live_marts"]] == [(LIVE, "passed")]
@@ -347,7 +351,7 @@ def test_a_load_runs_the_live_mart(ready, sample):  # noqa: F811
 
 def test_a_load_of_another_object_does_not_run_it(ready):
     publish(ready, live(load={"run_after_load": True}))
-    assert "live_marts" not in load(ready, "gl_account", force=True)[-1]
+    assert "live_marts" not in load(ready, "adyen_settlement_detail", sample="clean")[-1]
 
 
 @pytest.mark.parametrize("break_it", ["the model behind it", "an error that PRISM does not expect"])
@@ -357,7 +361,7 @@ def test_a_live_mart_that_fails_never_fails_the_load(ready, sample, monkeypatch,
     publish(ready, live(sql_text="SELECT m.merchant_account, m.amount FROM m", ref="shop", load={"run_after_load": True}))
     run(ready, LIVE)
     before = rows(ready, LIVE, ("merchant_account", "amount"))
-    sql(sample, f"UPDATE onetimetransaction SET amount = amount + 1000 WHERE transaction_id = {LAST}")
+    sql(sample, f"UPDATE onetimetransaction SET amount = ROUND(amount + 1000, 2) WHERE transaction_id = {LAST}")
     if break_it.startswith("the model"):
         publish(ready, small("shop", "SELECT txn.merchant_account, SUM(txn.amount) AS total FROM txn GROUP BY 1", ("merchant_account",)))
     else:
@@ -373,7 +377,7 @@ def test_a_live_mart_that_fails_never_fails_the_load(ready, sample, monkeypatch,
 def test_a_run_group_runs_the_live_mart_once_at_the_end(ready, sample):  # noqa: F811
     publish(ready, live(load={"run_after_load": True}))
     run_groups.save_draft(ready, D, "cards", group(members=[TXN, CARD]))
-    sql(sample, f"UPDATE onetimetransaction SET amount = amount + 1000 WHERE transaction_id = {LAST}")
+    sql(sample, f"UPDATE onetimetransaction SET amount = ROUND(amount + 1000, 2) WHERE transaction_id = {LAST}")
     out = run_groups.run_group(ready, D, "cards", business_date=DAY, force=True)
     assert [r["model"] for r in out["live_marts"]] == [LIVE]
     assert len(modelling.model_detail(ready, D, LIVE)["runs"]) == 1
@@ -386,10 +390,10 @@ def test_the_end_of_day_check_compares_with_the_saved_master(ready, sample):  # 
     run(ready, MASTER)
     made = live_model.make(ready, D, MASTER, values=VALUES)
     assert made["spec"]["model"] == LIVE
-    modelling.publish_model(ready, D, LIVE)
+    publish(ready, {**made["spec"], "load": {**made["spec"]["load"], "run_after_load": False}})  # here the test runs it
     run(ready, LIVE)
     assert checked(ready, LIVE)["word"] == "same"
-    sql(sample, f"UPDATE onetimetransaction SET amount = amount + 1000, transaction_type = 'sale' WHERE transaction_id = {LAST}")
+    sql(sample, f"UPDATE onetimetransaction SET amount = ROUND(amount + 1000, 2), transaction_type = 'sale' WHERE transaction_id = {LAST}")
     load_inputs(ready)
     result = checked(ready, LIVE)  # both are from before the load
     assert result["word"] == "behind" and TXN in result["reason"] and "Run it, then check" in result["reason"]
@@ -410,7 +414,7 @@ def test_the_check_finds_a_live_mart_that_is_wrong(ready):
     publish(ready, json.loads(text))
     run(ready, LIVE)
     result = checked(ready, LIVE)
-    assert result["word"] == "different" and result["lines"][0]["difference"] == "20.00", result
+    assert result["word"] == "different" and result["lines"][0]["difference"] == "3.00", result
 
 
 def test_new_logic_in_the_master_is_behind_until_both_ran(ready):
@@ -441,7 +445,7 @@ def test_a_saved_base_between_the_objects_and_the_master_is_named(ready, sample)
     run(ready, "daily")
     run(ready, "shop")
     publish(ready, live_model.make(ready, D, "shop", values=["amount"])["spec"])
-    sql(sample, f"UPDATE onetimetransaction SET amount = amount + 1000 WHERE transaction_id = {LAST}")
+    sql(sample, f"UPDATE onetimetransaction SET amount = ROUND(amount + 1000, 2) WHERE transaction_id = {LAST}")
     load_inputs(ready)
     run(ready, "shop_live")
     result = checked(ready, "shop_live")
@@ -517,7 +521,7 @@ def test_the_api(ready):
     made = client.post(url, json={"values": VALUES})
     assert made.status_code == 200 and made.json()["spec"]["model"] == LIVE
     again = client.post(url, json={"values": VALUES})
-    assert again.status_code == 422 and "already" in again.json()["detail"]
+    assert again.status_code == 409 and "already" in again.json()["detail"]
 
 
 # A10: what the page says -------------------------------------------------------------------------------------------
@@ -554,7 +558,9 @@ def flags(settings, name):
 def test_the_register_looks_at_the_objects_behind(ready):
     publish(ready, {**model(ready, MASTER), "freshness_tier": "end_of_day"})
     publish(ready, live(freshness_tier="near_real_time"))
-    assert "slow_input" not in flags(ready, LIVE)  # the objects have no refresh yet, and the slow master is not read
+    for name in (TXN, CARD):
+        publish_object(ready, name, freshness_tier="near_real_time")
+    assert "slow_input" not in flags(ready, LIVE)  # the master is slow, and it is not read
     publish_object(ready, TXN, freshness_tier="end_of_day")
     assert TXN in flags(ready, LIVE)["slow_input"] and MASTER not in flags(ready, LIVE)["slow_input"]
 
@@ -575,6 +581,14 @@ def test_a_workflow_waits_for_the_objects_and_not_for_the_master(ready):
     publish(ready, live())
     node = WorkflowNode(name="now", model=LIVE)
     assert workflows._reads(ready, D, node) == {("object", TXN), ("object", CARD)}  # noqa: SLF001
+
+
+def test_the_lineage_names_the_model_that_is_followed(ready):
+    publish(ready, live())
+    graph = lineage.graph(ready, D)
+    assert not graph.tables[lineage.table_id(D, LIVE, "mart")]["problem"]
+    column = (lineage.table_id(D, LIVE, "mart"), "transactions")
+    assert [e.source for e in graph.edges if e.target == column] == [(lineage.table_id(D, MASTER, "master"), "transactions")]
 
 
 def test_changed_rows_are_not_offered(ready):
@@ -599,8 +613,8 @@ def test_both_engines_give_the_same_rows(spark_ok, ready, sample):  # noqa: F811
     run(ready, LIVE, engine="spark")
     columns = ("merchant_account", *VALUES, "last_transaction_ts", "etl_business_date")
     here, there = rows(ready, LIVE, columns), rows(ready, LIVE, columns, engine="spark")
-    assert here == there and len(here) == 20
-    sql(sample, f"UPDATE onetimetransaction SET amount = amount + 1000 WHERE transaction_id = {LAST}")
+    assert here == there and len(here) == 3
+    sql(sample, f"UPDATE onetimetransaction SET amount = ROUND(amount + 1000, 2) WHERE transaction_id = {LAST}")
     out = load(ready, engine="spark")
     assert out[-1]["live_marts"] == [{"model": LIVE, "status": "passed", "message": out[-1]["live_marts"][0]["message"]}]
     assert rows(ready, LIVE, columns) == here != rows(ready, LIVE, columns, engine="spark")

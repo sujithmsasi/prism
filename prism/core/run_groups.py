@@ -30,7 +30,7 @@ from typing import Any
 import yaml
 from pydantic import ValidationError
 
-from prism.core import asset_locks, catalog, lifecycle
+from prism.core import asset_locks, catalog, lifecycle, live_model
 from prism.core.config import Settings
 from prism.core.run_group_spec import RunGroupSpec, run_order, waits_on
 from prism.core.spec_io import safe_load
@@ -609,6 +609,10 @@ def run_group(settings: Settings, domain: str, name: str, *, engine: str | None 
         run_log.log(f"Run group {name}: {record['status']} ({record['counts']['ok']} of {len(order)} succeeded, "
                     f"{record['counts']['failed']} failed)", "info" if record["status"] in ("succeeded", "no_input")
                     else "warn")
+    # Once for the whole group, so a live mart does not run after each member (D211)
+    ran = live_model.after_loads(settings, domain, {n: m.get("results") or [] for n, m in by_member.items()}, engine)
+    if ran:
+        record["live_marts"] = ran
     path = _paths(settings, domain, name)["runs"]
     with _lock:
         path.parent.mkdir(parents=True, exist_ok=True)

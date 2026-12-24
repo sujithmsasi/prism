@@ -14,14 +14,14 @@ import logging
 from datetime import datetime, timezone
 from typing import Any
 
-from prism.core import catalog, day_check, freshness, modelling
+from prism.core import catalog, day_check, freshness, live_model, modelling
 from prism.core.config import Settings
-from prism.core.model_spec import ModelSpec
+from prism.core.model_spec import ModelSpec, reads_live
 from prism.core.spec import ObjectSpec
 
 CONTRACT = "prism-register/v1"
 END_LAYERS = ("master", "mart")  # the tables people read; a fast speed must serve one of them
-SPEED_FLAGS = ("fast_unused", "faster_than_users", "slow_input", "slower_than_speed")
+SPEED_FLAGS = ("fast_unused", "faster_than_users", "slow_input", "slower_than_speed", "many_live_values")
 PLACEHOLDER_OWNERS = {"", "owner", "domain owner", "data owner", "tbd", "to be decided", "unknown", "none", "n/a"}
 EXPORT_COLUMNS = ("domain", "layer", "table", "name", "kind", "system", "owner", "speed", "refresh_every",
                   "refresh_every_iso", "allowed_delay", "allowed_delay_iso", "used_by", "masters_and_marts", "flags",
@@ -65,8 +65,12 @@ def register(settings: Settings, domain: str) -> dict[str, Any]:
     for name, spec in models.items():
         r = row("model", name, spec.table_name, spec.layer, spec, **_users(models, readers, ("model", name)))
         r["flags"] = _speed_flags(r, r["feeds"], models, standards)
+        if reads_live(spec) and (n := len(live_model.value_columns(settings, spec))) > live_model.MANY_VALUES:
+            r["flags"].append(_flag("many_live_values", f"This live mart has {n} values, and works all of them out in each "
+                                                        f"run. Keep up to {live_model.MANY_VALUES}, so that a run stays "
+                                                        "short."))
         rows.append(r)
-    _slow_inputs(rows, models)
+    _slow_inputs(settings, rows, models)
     for r in rows:
         if r["kind"] in ("child_table", "base_copy"):
             continue  # speed and owner are set on the object, which carries the flags
@@ -155,18 +159,28 @@ def _speed_flags(row: dict[str, Any], feeds: list[dict[str, Any]], models: dict[
     return out
 
 
-def _slow_inputs(rows: list[dict[str, Any]], models: dict[str, ModelSpec]) -> None:
-    """Flag each fast model that reads a table refreshed less often than itself."""
+def _slow_inputs(settings: Settings, rows: list[dict[str, Any]], models: dict[str, ModelSpec]) -> None:
+    """Flag each fast model that reads a table refreshed less often than itself. A live input reads the objects behind it,
+    so those count, and not the model that it follows (D211)."""
     tables = {("model" if r["kind"] == "model" else "object", r["name"]): r for r in rows if r["kind"] != "base_copy"}
     for r in rows:
         if r["kind"] != "model" or r["speed"] in (None, "end_of_day"):
             continue
-        inputs = [tables.get(key) for key in dict.fromkeys((i.kind, i.ref) for i in models[r["name"]].inputs)]
+        inputs = [tables.get(key) for key in _read_from(settings, models[r["name"]])]
         slow = [i for i in inputs if i and i["every"] and freshness.minutes(i["every"]) > freshness.minutes(r["every"])]
         if slow:
             listed = ", ".join(f"{i['name']} (every {i['every']})" for i in slow)
             r["flags"].append(_flag("slow_input", f"This table is refreshed every {r['every']}, but it reads slower "
                                                   f"tables: {listed}. This is fine only for data that rarely changes."))
+
+
+def _read_from(settings: Settings, spec: ModelSpec) -> list[tuple[str, str]]:
+    out = [(i.kind, i.ref) for i in spec.inputs if i.read != "live"]
+    try:
+        out += [("object", ref) for ref in live_model.sources(settings, spec)]
+    except catalog.NotFound:  # a model behind it was deleted: its page says so
+        pass
+    return list(dict.fromkeys(out))
 
 
 def _summary(rows: list[dict[str, Any]]) -> dict[str, Any]:

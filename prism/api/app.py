@@ -48,7 +48,7 @@ from prism.core import (
     workflows,
 )
 from prism.core import access, asset_locks, change_requests, evals, object_card, people, request_agent, sensitive_data
-from prism.core import change_list, changed_check, day_check, day_check_models, freshness, glossary, glossary_agent, glossary_sheet, lineage, register, table_format, work_items
+from prism.core import change_list, changed_check, day_check, day_check_models, freshness, glossary, glossary_agent, glossary_sheet, lineage, live_model, register, table_format, work_items
 from prism.core import query as query_ops
 from prism.core import system_methods
 from prism.core import domains as domain_ops
@@ -439,6 +439,13 @@ class RequestCreate(BaseModel):
     story: str | None = None  # a Jira key to start from
     layer: str | None = None
     type: str | None = None  # the request type (D170); empty: Change for a model, else New asset
+
+
+class LiveMartBody(BaseModel):
+    values: list[str]
+    key: list[str] | None = None  # left out: the key of the model that is followed
+    where: str | None = None
+    name: str | None = None
 
 
 class RequestText(BaseModel):
@@ -1724,6 +1731,12 @@ def create_app(settings: Settings | None = None, web_dist: Path | None = None) -
     @app.post("/api/domains/{domain}/models/{model}/check-changed")
     def model_check_changed(domain: str, model: str) -> dict[str, Any]:
         return model_call(changed_check.check, settings, domain, model)
+
+    @app.post("/api/domains/{domain}/models/{model}/live")
+    def model_make_live(domain: str, model: str, req: LiveMartBody) -> dict[str, Any]:
+        """Save the draft of a live mart that follows this model (D211)."""
+        return model_call(live_model.make, settings, domain, model, values=req.values, key=req.key, where=req.where,
+                          name=req.name)
 
     @app.post("/api/domains/{domain}/models/{model}/publish")
     def model_publish(domain: str, model: str) -> dict[str, Any]:

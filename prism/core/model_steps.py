@@ -178,6 +178,28 @@ def bind_spark(sql: str, markers: list[dict[str, Any]], values: dict[str, Any], 
     return out
 
 
+def with_values(sql: str, values: dict[str, tuple[str, Any]]) -> str:
+    """DuckDB SQL with the named parameters written in as literals. `values`: name -> (type, value). Others stay."""
+    for start, end, name in reversed(_scan_params(sql)):
+        if name in values:
+            sql = sql[:start] + _duckdb_literal(*values[name]) + sql[end:]
+    return sql
+
+
+def _duckdb_literal(kind: str, value: Any) -> str:
+    value = _coerce("value", kind, value)
+    if value is None:
+        return "NULL"
+    if kind == "date":
+        return f"DATE '{value.isoformat()}'"
+    if kind == "boolean":
+        return "TRUE" if value else "FALSE"
+    if kind in ("integer", "decimal"):
+        text = format(value, "f") if kind == "decimal" else str(value)
+        return f"({text})" if value < 0 else text  # "- -1" and not a comment
+    return _sql_literal(value)
+
+
 def param_types(spec: ModelSpec) -> dict[str, str]:
     """The type of every parameter a model can use: the built-ins and the declared ones."""
     return {**BUILTIN_PARAMS, **{p.name: p.type for p in spec.params}}

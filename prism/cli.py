@@ -131,11 +131,20 @@ def cmd_run(args, settings: Settings) -> int:
         runs = json_source.run(settings, spec, engine, files, force=args.force, business_date=business_date)
         for r in runs:
             print_json_run(r)
+        _run_live_marts(settings, spec, runs, args.engine)
         return 0 if all(r["status"] in ("succeeded", "skipped_already_loaded") for r in runs) else 2
     results = [run_file(settings, spec, f, engine, force=args.force, business_date=business_date) for f in files]
     for r in results:
         print_result(r)
+    _run_live_marts(settings, spec, [r.to_dict() for r in results], args.engine)
     return 0 if all(r.ok for r in results) else 2
+
+
+def _run_live_marts(settings: Settings, spec, results: list[dict], engine: str | None) -> None:
+    from prism.core import live_model
+
+    for ran in live_model.after_loads(settings, spec.domain, {spec.object: results}, engine):
+        print(f"\nlive mart {ran['model']}: {ran['status']}. {ran['message']}")
 
 
 def print_json_run(run: dict) -> None:

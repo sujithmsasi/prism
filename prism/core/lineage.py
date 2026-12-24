@@ -37,7 +37,7 @@ WRITTEN = {"key_hash": "One value made from the key columns.",
            "created_ts": "When this key was first written, in UTC.",
            "updated_ts": "When this row was last written, in UTC."}
 
-BUILD = {"domain", "model", "inputs", "build", "key"}  # the parts of a model spec that decide its lineage
+BUILD = {"domain", "model", "layer", "inputs", "build", "key"}  # the parts of a model spec that decide its lineage
 
 Node = tuple[str, str]  # table id, column
 
