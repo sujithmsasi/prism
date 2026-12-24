@@ -66,7 +66,7 @@ day_check:
   When PRISM cannot follow the SQL of a model, each of its columns gets the strictest label of the inputs.
 
 **Behind** means that an input has rows that changed after the last run of the model. A load that found nothing new does not
-count. If the numbers already differed at the last run, the word is **Different**, because a new run does not correct that.
+count. A model with no lines can be Behind too. If the numbers already differed at the last run, the word is **Different**, because a new run does not correct that.
 
 A model table shows its numbers of now. So it is checked for the day its inputs were last loaded for. The check reads the
 model that the last good run built: the saved draft, or the published one. When both were changed after that run, the word is

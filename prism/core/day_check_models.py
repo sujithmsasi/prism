@@ -363,6 +363,8 @@ def _compare(settings: Settings, facts: _Facts, spec: ModelSpec, now: _Now, line
                 raise CannotCheck(f"{i.inp.ref} has no load yet." if i.inp.kind == "object" else
                                   f"{i.inp.ref} has no table yet.")
             source = _Rows.of_input(settings, i, params, (saves or {}).get(line.input))
+            source.need([*_columns(line.input_value), *_columns(line.input_where), *([line.by.input] if line.by else [])])
+            mine.need([*_columns(line.table_value), *([line.by.table] if line.by else [])])
             by, note = _split(facts, line, i, spec)
             a = source.values(line.input_value, line.input_where, by and by.input)
             b = mine.values(line.table_value, None, by and by.table)
@@ -524,15 +526,18 @@ class _Rows:
         kind = next((f.field_type for f in self.table.schema().fields if f.name == stored), None)
         return f"regexp_replace({text}, '\\.?0+$', '')" if getattr(kind, "scale", 0) else text
 
-    def _run(self, select: str, needed: list[str], tail: str = "") -> list[tuple]:
-        """A SELECT over the rows. `needed` names the columns its parts read."""
+    def need(self, columns: list[str]) -> list[str]:
+        """The names as the table has them. A wrong name is never taken for a column with sensitive values."""
         lower = {n.lower(): n for n in self.names}
-        needed = list(dict.fromkeys([*needed, *_columns(self.where)]))
-        missing = [c for c in needed if c not in lower]
+        missing = [c for c in dict.fromkeys(columns) if c.lower() not in lower]
         if missing:
             raise CannotCheck(f"{self.alias} has no column {', '.join(missing)}. Its columns are "
                               f"{', '.join(self.names[:40])}{' and more' if len(self.names) > 40 else ''}.")
-        columns = [lower[c] for c in needed]
+        return list(dict.fromkeys(lower[c.lower()] for c in columns))
+
+    def _run(self, select: str, needed: list[str], tail: str = "") -> list[tuple]:
+        """A SELECT over the rows. `needed` names the columns its parts read."""
+        columns = self.need([*needed, *_columns(self.where)])
         latest = ""
         if self.spec is not None and not self.history and self._unflagged():
             # A row that no flag marks as current or not: a model reads the latest row of each key.
@@ -562,7 +567,7 @@ class _Rows:
         # Capital letters and accents do not make a new value, as in the check of the datalake.
         select = f"SELECT strip_accents(lower({split})), min({split}), ({value})" if by else f"SELECT NULL, NULL, ({value})"
         tail = (f" WHERE ({where})" if where else "") + (f" GROUP BY 1 LIMIT {day_check.MAX_GROUPS + 1}" if by else "")
-        needed = [*_columns(value), *_columns(where), *([by.lower()] if by else [])]
+        needed = [*_columns(value), *_columns(where), *([by] if by else [])]
         return {(g if g is not None else BLANK) if by else None: ((name if name is not None else BLANK) if by else None,
                                                                  _number(v))
                 for g, name, v in self._run(select, needed, tail)}

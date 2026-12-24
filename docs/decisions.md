@@ -1515,7 +1515,7 @@ Revisit if: people often undo a point that PRISM closed, or one earlier copy is 
 - A merge without `delete_missing`, where a parameter decides which rows are read, is Not checked: its table has the rows of many runs.
 - The label of a model column is the strictest label of all columns that it is made from, through every model in between. A column that cannot be followed gets the strictest label of the inputs. A masked column can only be in a plain SUM or COUNT, because a condition can choose one row.
 - The business date of a model table is the last one that any object behind it was loaded for, not the day it ran.
-- `merchant_activity` counted refunds as sales: its SQL looked for `R`, and the source writes `refund`. The check showed 418,204.02 against 290,911.84. The model is corrected.
+- `merchant_activity` counted refunds as sales: its SQL looked for `R`, and the source writes `refund`. The check showed 418,204.02 against 290,911.84. The model is corrected, and so are the two saved copies of its SQL that D161 keeps.
 - Models in the repo have no lines, because an older LUMEN release can refuse a field it does not know. Publish shows the note of D204 for models too.
 Why: every rule on a model looks at one row of its result, so a wrong value in the SQL gives rows that pass all checks. Only a total against the input shows it. The person decides the lines, because a line made from the same SQL has the same mistake.
 Extends: D204 (the check), D193 (lineage), D154 (sensitive values).
