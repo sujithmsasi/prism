@@ -1734,7 +1734,6 @@ export interface LinkOptions {
   models: { model: string; layer: string; surrogate_key: string | null; keeps_history: boolean; on: Record<string, string>; fits: Record<string, string[]> }[];
 }
 
-/** A model's table now, and the columns that PRISM proposes to leave out of the versions (D214). */
 /** Fill history (D217): what it will do, or why it cannot, and how far it is. */
 export interface FillPlan {
   why: string | null;
@@ -1750,6 +1749,7 @@ export interface FillProgress {
   running: { done: number; builds: number; day: string | null; stopping: boolean } | null;
 }
 
+/** A model's table now, and the columns that PRISM proposes to leave out of the versions (D214). */
 export interface HistoryAbout {
   readers: string[];
   keeps: boolean;

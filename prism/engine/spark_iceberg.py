@@ -1936,18 +1936,40 @@ class SparkIcebergEngine(TableSchemas):
         self._replace(layer, name, self.frame_from_arrow(data), one_row_per_key=False, says=says)
         log(f"Wrote {data.num_rows} rows to {self.cat}.{layer}.{name}")
 
-    def keys_only_in(self, layer: str, name: str, other: str) -> int:
-        """How many keys of a table another one does not have."""
-        a, b = (self.spark.table(f"{self.cat}.{layer}.{n}") if self._exists(f"{self.cat}.{layer}.{n}") else None for n in (name, other))
-        if a is None or "key_hash" not in a.columns:
-            return 0
-        keys = a.select("key_hash").distinct()
-        return keys.count() if b is None else keys.join(b.select("key_hash"), "key_hash", "left_anti").count()
+    def bring_rows(self, layer: str, name: str, other: str, before: datetime | None = None, by: str = "", number: Any = None) -> None:
+        """The rows of another table without old versions, whose keys this table does not have. With `before` only the ones whose
+        time in the column `by` is earlier. `number` gives them their version numbers again (D217)."""
+        from pyspark.sql import functions as F
+
+        rows, ident, of = self.table_frame(layer, other, versions=True), f"{self.cat}.{layer}.{name}", f"{self.cat}.{layer}.{other}"
+        if rows is None or "key_hash" not in rows.columns:
+            return
+        start, end, flag = model_history.names(self.settings)
+        if before is not None:
+            rows = rows.where(F.col(by if by in rows.columns else "updated_ts") < F.lit(before).cast("timestamp"))
+        if not self._exists(ident):
+            says = {k: v for k in model_history.SAYS if (v := self._property(of, k)) is not None}
+            return self._replace(layer, name, rows, one_row_per_key=False, hashed_key=self._property(of, HASHED_KEY) or "",
+                                 split_by=flag if flag in rows.columns else None, says=says)
+        there = self.spark.table(ident)
+        if flag not in rows.columns:
+            rows = rows.withColumns({start: F.col("updated_ts"), end: F.lit(self.settings.scd2_open_end).cast("timestamp"),
+                                     flag: F.lit(self.settings.scd2_flags["current"])})
+        rows = number(rows.join(there.select("key_hash"), "key_hash", "left_anti"))
+        rows.select([(F.col(f"`{f.name}`") if f.name in rows.columns else F.lit(None)).cast(f.dataType).alias(f.name)
+                     for f in there.schema]).writeTo(ident).append()
 
     def take_place_of(self, layer: str, name: str, other: str, wanted: int = table_format.DEFAULT) -> None:
-        """The table gets all rows of another one that keeps history, and what it says about them, in one save (D217)."""
-        ident = f"{self.cat}.{layer}.{other}"
-        self._replace(layer, name, self.spark.table(ident), one_row_per_key=False, hashed_key=self._property(ident, HASHED_KEY) or "",
+        """The table gets all rows of another one that keeps history, and what it says about them, in one save (D217). The time
+        when a key was first written stays."""
+        from pyspark.sql import functions as F
+
+        ident, old = f"{self.cat}.{layer}.{other}", self.table_frame(layer, name, versions=True)
+        rows = self.spark.table(ident)
+        if old is not None and {"key_hash", "created_ts"} <= set(old.columns):
+            first = old.groupBy("key_hash").agg(F.min("created_ts").alias("__first"))
+            rows = rows.join(first, "key_hash", "left").withColumn("created_ts", F.least("created_ts", "__first")).select(rows.columns)
+        self._replace(layer, name, rows, one_row_per_key=False, hashed_key=self._property(ident, HASHED_KEY) or "",
                       wanted=wanted, split_by=model_history.names(self.settings)[2],
                       says={k: self._property(ident, k) or "" for k in model_history.SAYS})
 

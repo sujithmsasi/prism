@@ -370,7 +370,7 @@ class Local:
             old = pa.concat_tables([self.old.take(self.closed).select(stored.names).cast(stored), old])
         if self.keep.key in old.column_names:
             old = old.drop_columns([self.keep.key])  # it can have the other type
-        table = pa.concat_tables([_fit(old, schema), rows])
+        table = pa.concat_tables([fit(old, schema), rows])
         check_order(self.keep.settings, table)
         return self._numbered(table)
 
@@ -389,7 +389,7 @@ class Local:
         return self.keep.says(c for c in self.extra if c in table.column_names)
 
 
-def _fit(old: pa.Table, schema: pa.Schema) -> pa.Table:
+def fit(old: pa.Table, schema: pa.Schema) -> pa.Table:
     """Old versions with the columns and the types the table has now."""
     out = []
     for f in schema:

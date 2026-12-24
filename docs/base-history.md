@@ -155,25 +155,32 @@ the days before it.
 For each day PRISM reads the objects as they were at the end of that day, and writes the versions as a run on that day does. A day
 without a change in the datalake is left out. When the model uses `:business_date`, every day is built.
 
-You can leave the page, and other runs go on. The versions go into a second table first, `<model>__fill`. It takes the place of the
+You can leave the page, and the runs of other models go on. This model does not run during its fill, because the last build
+gives the rows of now too. The versions go into a second table first, `<model>__fill`. It takes the place of the
 real table at the end, in one step. So a fill that stops or fails changes nothing.
 
 Good to know:
 - **It works only once**, in a table without old versions.
+- Nothing that the table has now is lost. Rows from before the first day keep their start, and a key keeps its `created_ts`.
+- PRISM reads the datalake as it is now. A file that came late counts on its business date. So the past can be more right than
+  the table of a model that ran on each day.
 - PRISM uses the logic and the settings of today for all days.
-- A day that did not pass its checks is left out, and the run names it. If the rows of now do not pass, nothing is written.
+- A day that does not pass the checks is left out, and the run names it. The checks of the models behind count too. If the rows
+  of now do not pass, nothing is written.
 - A model behind this one is worked out from its own inputs for each day. Its own table is not read or changed. On Spark this
   is done in the memory of the computer, so a very large model behind needs much memory.
 - If the table of a model behind keeps keys that are gone in the source, the past does not have them. PRISM says so first.
 - The versions get new numbers. If other models link to a version of this table (`as_of`), build all rows there again. PRISM
   names them.
 
+If somebody publishes another version of the model, or of something behind it, the fill stops. Fill the past again then.
+
 PRISM refuses, and says why, when:
 - an object keeps no history in the datalake, or is not loaded on this engine
-- the SQL uses the clock, such as `now()`. Use `:business_date` there
+- the SQL gives another value in each run, such as `now()` or `random()`. Use `:business_date` for the date
+- a link looks for a version (`as_of`) in a table that is not there yet
 - the model reads every version of another model, or waiting rows
-- a model behind adds rows on each run, or keeps the rows of earlier runs
-- the table has a key that the datalake does not give, and the model removes no keys.
+- a model behind adds rows on each run, or keeps the rows of earlier runs.
 
 It works on your computer only. In AWS a table starts with its first run.
 

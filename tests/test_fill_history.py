@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import random
+import re
 import shutil
 import threading
 import time
 from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 
+import pyarrow as pa
 import pytest
 from fastapi.testclient import TestClient
 
@@ -24,6 +26,7 @@ UTC = timezone.utc
 FROM, TO, LATEST = "record_effective_date", "record_expiration_date", "latest_row_indicator"
 SQL = ("SELECT t.transaction_id, t.status, t.amount, p.card_scheme, p.is_active FROM t "
        "LEFT JOIN p ON p.pan_id = t.pan_id")
+TODAY = date(2026, 12, 24)
 NO_BAD = {"generated": ["key_unique"], "business": [{"name": "no_bad", "rule": "status <> 'bad'", "status": "active"}]}
 
 
@@ -79,6 +82,12 @@ class World(changed.World):
 
     def plan(self, model: str = "card_payment", **kw) -> dict:
         return fill_history.plan(self.settings, D, model, engine=self.engine, **kw)
+
+
+@pytest.fixture(autouse=True)
+def today(monkeypatch):
+    """The day of a fill: 24 December."""
+    monkeypatch.setattr(fill_history, "_today", lambda: TODAY)
 
 
 @pytest.fixture
@@ -232,10 +241,9 @@ def test_the_business_date_of_each_day_is_used(local):
     """A day without a change is built too, because the date goes into the rows."""
     local.put(paid(sql=SQL.replace("t.amount", "CAST(:business_date AS VARCHAR) AS on_day")))
     local.load(TXN, PAN)
-    asked = (datetime.now(UTC).date() - day(1)).days + 1
-    assert local.plan()["builds"] == asked
-    assert local.plan(every="month")["builds"] == 2 if datetime.now(UTC).month == 12 and datetime.now(UTC).year == 2026 else True
-    local.fill(first=datetime.now(UTC).date() - timedelta(days=2))
+    assert local.plan()["builds"] == (TODAY - day(1)).days + 1
+    assert local.plan(every="month")["builds"] == 2
+    local.fill(first=TODAY - timedelta(days=2))
     assert len(local.versions()) == 3 * len(local.rows[TXN])
 
 
@@ -271,7 +279,7 @@ def test_rows_that_fail_now_change_nothing(local):
 
 def refused(w: World, says: str, **kw) -> None:
     assert says in (w.plan(**kw)["why"] or ""), w.plan(**kw)["why"]
-    with pytest.raises(ModelError, match=says.replace("(", r"\(").replace(")", r"\)")):
+    with pytest.raises(ModelError, match=re.escape(says)):
         fill_history.fill(w.settings, D, "card_payment", engine=w.engine, **kw)
 
 
@@ -296,11 +304,17 @@ def test_a_draft_is_refused(local):
     refused(local, "Publish the draft first")
 
 
-@pytest.mark.parametrize("clock", ["current_date", "now()", "CURRENT_TIMESTAMP", "today()"])
+@pytest.mark.parametrize("clock", ["current_date", "now()", "CURRENT_TIMESTAMP", "today()", "age(t.transaction_ts)", "random()"])
 def test_the_clock_is_refused(local, clock):
     three_days(local)
     local.put(paid(sql=SQL.replace("t.amount", f"{clock} AS on_day")))
-    refused(local, "uses the clock")
+    refused(local, "gives another value")
+
+
+def test_the_word_for_the_clock_in_a_comment_or_a_text_is_no_clock(local):
+    three_days(local)
+    local.put(paid(sql=SQL.replace("t.amount", "'now()' AS note -- current_date\n")))
+    assert local.plan()["why"] is None
 
 
 def test_an_object_without_history_is_refused(local):
@@ -328,12 +342,48 @@ def test_a_model_behind_that_keeps_old_keys_is_named(local):
     assert local.plan()["notes"] == ["The table of card_now keeps keys that its inputs do not give any more. The past is built without them."]
 
 
-def test_a_draft_behind_is_refused(local):
+def test_a_draft_behind_changes_nothing(local):
+    """The past is built with the published models."""
     data = over_a_model(local)
     three_days(local)
+    local.put(paid("direct"))
     local.put(data)
-    modelling.save_model(local.settings, D, {**BEHIND, "description": "Other words"})
-    refused(local, "discard the draft of card_now")
+    modelling.save_model(local.settings, D, {**BEHIND, "build": {"mode": "sql", "sql": BEHIND["build"]["sql"] + " WHERE p.pan_id < 0"}})
+    local.fill()
+    local.fill("direct")
+    assert local.versions() == local.versions("direct")
+
+
+def test_a_day_that_a_model_behind_would_not_write_is_left_out(world):
+    data = over_a_model(world)
+    world.put({**BEHIND, "tests": {"generated": ["key_unique"], "business": [{"name": "no_bad", "rule": "card_scheme <> 'bad'", "status": "active"}]}})
+    world.put(data)
+    for scheme in ("visa", "bad", "mc"):
+        world.set(PAN, 0, card_scheme=scheme)
+        world.load(TXN, PAN)
+    assert world.fill()["filled"]["left_out"] == [str(day(2))]
+    assert not any("bad" in v for v in world.versions())
+
+
+def test_a_model_behind_that_gives_a_key_twice_is_named(local):
+    data = over_a_model(local)
+    local.put({**BEHIND, "tests": {"generated": []}, "build": {"mode": "sql", "sql": BEHIND["build"]["sql"] + " UNION ALL " + BEHIND["build"]["sql"]}})
+    local.put(data)
+    local.load(TXN, PAN)
+    assert "card_now gives a key more than once" in local.fill(ok=False)["message"]
+
+
+def test_an_old_table_of_a_model_behind_gives_no_false_change(local):
+    data = over_a_model(local)
+    local.put(data)
+    local.set(PAN, 0, card_scheme="old")
+    local.load(TXN, PAN)
+    local.run("card_now")
+    local.set(PAN, 0, card_scheme="new")
+    local.load(TXN, PAN)
+    local.fill()
+    cards = [v for v in local.versions() if "new" in v or "old" in v]
+    assert {v[-1] for v in cards if "new" in v} == {"9999-12-31"} and {v[-1] for v in cards if "old" in v} == {str(day(2))}
 
 
 def test_the_business_date_of_a_model_behind_is_the_day(local):
@@ -341,29 +391,90 @@ def test_the_business_date_of_a_model_behind_is_the_day(local):
     local.put({**BEHIND, "build": {"mode": "sql", "sql": "SELECT p.pan_id, CAST(:business_date AS VARCHAR) AS card_scheme, p.is_active FROM p"}})
     three_days(local)
     local.put(data)
-    local.fill(first=datetime.now(UTC).date() - timedelta(days=1))
-    assert any(str(datetime.now(UTC).date() - timedelta(days=1)) in v for v in local.versions())
+    local.fill(first=TODAY - timedelta(days=1))
+    assert any(str(TODAY - timedelta(days=1)) in v for v in local.versions())
 
 
-def test_a_key_that_the_datalake_does_not_give_is_not_lost(world):
-    world.put(paid(load={"pattern": "merge", "delete_missing": False}))
-    world.load(TXN, PAN)
-    world.drop(TXN)
+def test_a_fill_loses_no_row_and_no_start(world):
+    """The table ran on the first day. The past is filled from the third, when a key is gone."""
+    w = world
+    three_days(w)
+    w.put(paid("by_day"))
+    w.set(TXN, 3, status="new")
+    gone = w.rows[TXN][0]["transaction_id"]
+    w.drop(TXN)
+    # both tables hold the rows of day 3, written on that day
+    for name in ("card_payment", "by_day"):
+        assert w.run_at(name, day(3)) == "passed"
+    w.load(TXN, PAN)
+    w.run_at("by_day", day(4))
+    w.run_at("by_day", None)
+    w.fill(first=day(4))
+    assert w.versions() == w.versions("by_day")
+    assert any(str(gone) in v and v[-1] == str(day(4)) for v in w.versions())
+
+
+@pytest.mark.parametrize("missing", [True, False])
+def test_a_key_that_only_the_table_has_is_kept(world, missing):
+    world.put(paid(load={"pattern": "merge", "delete_missing": missing}))
     world.load(TXN, PAN)
     world.run("card_payment")
-    world.fill(first=day(1))  # the dropped key was there on the first day, so it is not lost
-    assert len(world.versions()) == 6
-
-
-def test_a_lost_key_stops_the_fill(world):
-    world.put(paid(load={"pattern": "merge", "delete_missing": False}))
-    world.load(TXN, PAN)
-    world.run("card_payment")
     world.drop(TXN)
     world.load(TXN, PAN)
-    before = world.versions()
-    assert "has 1 row that the datalake does not give any more" in world.fill(ok=False, first=day(2))["message"]
-    assert world.versions() == before
+    assert world.fill(first=day(2))["versions"] == {"latest": 5 + (not missing), "old": int(missing)}
+
+
+def test_the_time_when_a_key_was_first_written_stays(world):
+    """The table is older than the datalake, and history is turned on later."""
+    first = date(2026, 7, 24)
+    world.put(paid(history="scd1"))
+    world.load(TXN, PAN)
+    assert world.run_at("card_payment", first) == "passed"
+    modelling.save_model(world.settings, D, paid(), keep_versions=True)
+    modelling.publish_model(world.settings, D, "card_payment")
+    world.set(TXN, 0, status="later")
+    world.load(TXN, PAN)
+    world.fill()
+    with catalog.engine_session(world.settings, world.engine) as eng:
+        rows = eng.load_arrow("master", "card_payment", versions=True).to_pylist()
+    assert len(rows) == 7 and {r["created_ts"].date() for r in rows} == {first}
+    assert {r[FROM].date() for r in rows} == {first, day(2)}  # the values were there before the datalake began
+
+
+def test_a_changed_row_keeps_the_time_when_it_was_first_written(world):
+    world.put(paid())
+    world.load(TXN, PAN)
+    assert world.run_at("card_payment", day(0)) == "passed"
+    with catalog.engine_session(world.settings, world.engine) as eng:  # as when history is turned on after a change on day 9
+        rows = eng.load_arrow("master", "card_payment", versions=True)
+        later = [datetime(2026, 11, 10, tzinfo=UTC)] * rows.num_rows
+        for c in (FROM, "updated_ts"):
+            rows = rows.set_column(rows.column_names.index(c), rows.schema.field(c), pa.array(later, rows.schema.field(c).type))
+        eng.replace_table("master", "card_payment", rows)
+    world.fill()
+    with catalog.engine_session(world.settings, world.engine) as eng:
+        rows = eng.load_arrow("master", "card_payment", versions=True).to_pylist()
+    assert {(r["created_ts"].date(), r[FROM].date()) for r in rows} == {(day(0), day(1))}
+
+
+def test_a_link_to_a_table_that_is_not_there_is_refused(local):
+    local.put({**BEHIND, "layer": "master", "master_type": "component", "history": "scd2", "surrogate_key": "card_sk"})
+    three_days(local)
+    local.put(paid(sql=SQL.replace("t.amount", "t.amount, t.pan_id, t.transaction_ts"),
+                   links=[{"model": "card_now", "column": "card_sk", "on": {"pan_id": "pan_id"}, "as_of": "transaction_ts"}]))
+    refused(local, "master.card_now has no table yet. Run card_now first")
+
+
+def test_the_name_of_the_second_table_is_not_taken(local):
+    three_days(local)
+    local.put(paid("card_payment__fill"))
+    refused(local, "PRISM needs the name card_payment__fill")
+
+
+def test_an_object_that_keeps_no_history_any_more_is_refused(local):
+    three_days(local)
+    local.edit(PAN, datalake={"history": "append"})
+    refused(local, "keeps no history of")
 
 
 # While it runs ------------------------------------------------------------------------------------------------------
@@ -372,22 +483,30 @@ def test_it_can_be_stopped_and_only_one_runs(local, monkeypatch):
     three_days(local)
     local.run("card_payment")
     before, go, first = local.versions(), threading.Event(), threading.Event()
-    real = fill_history._one
+    real = modelling._model_session
 
     def slow(*a):
-        out = real(*a)
-        first.set()
-        go.wait(20)
-        return out
+        if threading.current_thread().name == "prism-fill-card_payment" and local_done():
+            first.set()
+            go.wait(20)
+        return real(*a)
 
-    monkeypatch.setattr(fill_history, "_one", slow)
+    def local_done() -> int:
+        return fill_history.progress(local.settings, D, "card_payment")["done"]
+
+    monkeypatch.setattr(modelling, "_model_session", slow)
     state = fill_history.start(local.settings, D, "card_payment", engine="local")
     assert state["builds"] == 4
     assert first.wait(20)
-    assert fill_history.progress(local.settings, D, "card_payment")["day"] == str(day(1))
+    assert fill_history.progress(local.settings, D, "card_payment")["day"] == str(day(2))
     with pytest.raises(ModelError, match="already"):
         fill_history.start(local.settings, D, "card_payment", engine="local")
-    assert local.run("card_payment")["status"] == "passed"  # other runs go on between two builds
+    with pytest.raises(ModelError, match="PRISM fills the past of card_payment now"):
+        local.run("card_payment")
+    with pytest.raises(ModelError, match="PRISM fills the past of card_payment now"):
+        modelling.delete_model(local.settings, D, "card_payment")
+    local.put(paid("other"))
+    local.run("other")  # other runs go on between two builds
     fill_history.stop(local.settings, D, "card_payment")
     go.set()
     for _ in range(200):
@@ -395,22 +514,60 @@ def test_it_can_be_stopped_and_only_one_runs(local, monkeypatch):
             break
         time.sleep(.05)
     last = next(r for r in modelling._runs(local.settings, D, "card_payment") if "filled" in r)
-    assert last["status"] == "skipped" and "Stopped after 1 of 4 builds" in last["message"]
+    assert last["status"] == "skipped" and "Stopped after 2 of 4 builds" in last["message"]
+    listed = next(m for m in modelling.list_models(local.settings, D) if m["model"] == "card_payment")
+    assert listed["last_run"]["status"] == "passed"  # a fill that changed nothing says nothing about the table
     assert local.versions() == before
 
 
-def test_a_model_that_changes_in_the_meantime_stops_it(local, monkeypatch):
+@pytest.mark.parametrize("change", [
+    lambda w: w.put(paid(sql=SQL.replace("t.amount", "t.amount * 2 AS amount"))),
+    lambda w: w.put(paid(versions={"not_for": ["amount"]})),
+    lambda w: w.edit(PAN, load_mode="incremental_file")])
+def test_a_change_in_the_meantime_stops_it(local, monkeypatch, change):
     three_days(local)
     real = fill_history._one
 
-    def change(*a):
-        if a[4] is None:
-            local.put(paid(sql=SQL.replace("t.amount", "t.amount * 2 AS amount")))
+    def one(*a):
+        out = real(*a)
+        if a[4] == day(2):
+            change(local)
+        return out
+
+    monkeypatch.setattr(fill_history, "_one", one)
+    out = local.fill(ok=False)
+    assert "was changed in the meantime" in out["message"]
+    assert local.versions() == []
+
+
+def test_a_fill_that_goes_past_midnight_builds_the_day_that_ended(local, monkeypatch):
+    local.put(paid(sql=SQL.replace("t.amount", "CAST(:business_date AS VARCHAR) AS on_day")))
+    local.load(TXN, PAN)
+    now, real = [TODAY], fill_history._one
+
+    def one(*a):
+        now[0] = TODAY + timedelta(days=2)
         return real(*a)
 
-    monkeypatch.setattr(fill_history, "_one", change)
-    assert "was changed in the meantime" in local.fill(ok=False)["message"]
-    assert local.versions() == []
+    monkeypatch.setattr(fill_history, "_today", lambda: now[0])
+    monkeypatch.setattr(fill_history, "_one", one)
+    out = local.fill(first=TODAY - timedelta(days=1))
+    assert out["filled"]["builds"] == 4
+    assert {v[-2] for v in local.versions()} >= {str(TODAY - timedelta(days=1)), str(TODAY), str(TODAY + timedelta(days=1))}
+
+
+def test_a_model_that_cannot_be_read_does_not_stop_the_end(local):
+    three_days(local)
+    broken = modelling._paths(local.settings, D, "broken")["draft"]
+    broken.parent.mkdir(parents=True, exist_ok=True)
+    broken.write_text("model: [")
+    local.fill()
+
+
+def test_nothing_of_the_second_table_stays(local):
+    three_days(local)
+    local.fill()
+    assert not list(local.settings.warehouse.rglob("*__fill*"))
 
 
 # The page ------------------------------------------------------------------------------------------------------------
@@ -421,6 +578,7 @@ def test_the_page_gets_the_plan_and_starts_it(local):
     url = f"/api/domains/{D}/models/card_payment/fill-history"
     told = client.get(url, params={"every": "day"}).json()
     assert (told["why"], told["builds"], told["earliest"]) == (None, 4, str(day(1)))
+    assert client.get(url, params={"first": "2027-01-01"}).json()["why"] == "Choose a first day before today"
     assert client.post(url, json={"first": "2026-01-01", "every": "day"}).status_code == 409
     assert client.post(url, json={"every": "day"}).status_code == 202
     for _ in range(200):

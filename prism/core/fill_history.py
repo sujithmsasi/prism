@@ -15,28 +15,32 @@ import re
 import threading
 import uuid
 from collections.abc import Iterable
-from contextlib import ExitStack
+from contextlib import ExitStack, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any, Literal
 
 import pyarrow.compute as pc
 
-from prism.core import catalog, day_check_models, live_model, model_history, model_steps, modelling, run_log, standard_columns
+from prism.core import (catalog, day_check_models, live_model, model_history, model_steps, modelling, run_log, sql_reach,
+                        standard_columns, surrogate_keys)
 from prism.core.config import Settings
 from prism.core.model_spec import BUILTIN_PARAMS, ModelSpec
 from prism.core.modelling import ModelError
 
 Every = Literal["day", "month"]
 SIDE = "__fill"  # the table that a fill writes, beside the real one
-_CLOCK = re.compile(r"\b(current_date|current_timestamp|current_time|localtimestamp|localtime|today\s*\(\s*\)|now\s*\(\s*\)|"
-                    r"get_current_timestamp\s*\(|transaction_timestamp\s*\()", re.IGNORECASE)
+_WORDS = {"description", "owner", "agent", "tags"}  # parts of a spec that change no row and no check
 _running: dict[tuple[str, str, str], dict[str, Any]] = {}  # by warehouse, domain and model
 _guard = threading.Lock()
 
 
 class _Stopped(Exception):
     """A person stopped the fill."""
+
+
+def _today() -> date:
+    return datetime.now(UTC).date()
 
 
 # What a fill needs ----------------------------------------------------------------------------------------------------
@@ -47,7 +51,7 @@ class _Behind:
 
     objects: set[str] = field(default_factory=set)
     of_run: bool = False  # a value of the run goes into the rows, such as the business date
-    models: dict[str, str] = field(default_factory=dict)  # each model, and the print of its rows
+    specs: dict[str, dict[str, Any]] = field(default_factory=dict)  # each model and object, as it is published now
     keep: list[str] = field(default_factory=list)  # models whose table keeps keys that their inputs do not give any more
 
 
@@ -57,8 +61,8 @@ def _behind(settings: Settings, spec: ModelSpec, found: _Behind | None = None, o
     if name in on_way or len(on_way) > modelling.MAX_DEPTH:
         raise ModelError(f"The models read each other in a circle, or too many stand behind each other: {' > '.join((*on_way, name))}")
     texts = [*day_check_models._texts(spec.build.model_dump(exclude_none=True)), *(i.filter or "" for i in spec.inputs)]  # noqa: SLF001
-    if clock := next((m for t in texts if (m := _CLOCK.search(t))), None):
-        raise ModelError(f"{name} uses the clock ({clock[0]}), so each past day would get the date of today. Use :business_date there")
+    if other := next((why for t in texts if (why := _other_value(t))), None):
+        raise ModelError(f"In {name}, {other}")
     if on_way and spec.load is not None and spec.load.pattern == "append":
         raise ModelError(f"{name} adds rows on each run, so PRISM cannot work out its rows of a past day")
     if on_way and day_check_models._keeps_other_rows(day_check_models._Facts(settings, published=True), spec):  # noqa: SLF001
@@ -66,27 +70,37 @@ def _behind(settings: Settings, spec: ModelSpec, found: _Behind | None = None, o
     if on_way and spec.load is not None and spec.load.pattern == "merge" and not spec.load.delete_missing and name not in found.keep:
         found.keep.append(name)
     found.of_run |= bool(live_model._params_used(spec) & BUILTIN_PARAMS.keys())  # noqa: SLF001
-    found.models[name] = modelling.rows_print(settings, spec)
+    found.specs[name] = spec.model_dump(mode="json", exclude=_WORDS)
     for_links = {spec.versions_for(k) for k in spec.links if k.as_of}
     for i in spec.inputs:
         if i.kind == "object" and i.read != "live":
             found.objects.add(i.ref)
+            found.specs[f"object {i.ref}"] = catalog.load_table_spec(settings, spec.domain, i.ref).model_dump(mode="json", exclude=_WORDS)
         elif i.kind == "model" and i.read == "history" and i.alias in for_links and not any(re.search(rf"\b{i.alias}\b", t) for t in texts):
             continue  # the link itself looks for the version of the time
         elif i.kind == "model" and i.read in ("current", "changes"):
-            behind, status = modelling.load_model(settings, spec.domain, i.ref)
-            if status == "draft":
-                raise ModelError(f"Publish or discard the draft of {i.ref} first. The past is built with it too")
-            _behind(settings, behind, found, (*on_way, name))
+            _behind(settings, surrogate_keys.published_first(settings, spec.domain, i.ref), found, (*on_way, name))
         else:
             raise ModelError(f"{name} reads {'every version' if i.read == 'history' else 'the waiting rows'} of {i.ref}. PRISM cannot fill "
                              "the past of such a model")
     return found
 
 
-def _days_of(settings: Settings, engine: str, table_name: str) -> set[date]:
-    """The days on which a datalake table got or lost a version. Only two columns are read, without a Spark session."""
+def _other_value(text: str) -> str | None:
+    """Why a text of the model gives another value in each run. Parts of SQL are read as a SELECT too."""
+    if not re.search(r"[a-z]", text, re.IGNORECASE):
+        return None
+    sql = model_steps.to_duckdb_params(text)
+    return next((why for t in (sql, f"SELECT {sql}", f"SELECT 1 WHERE {sql}") if (why := sql_reach.not_repeatable(t))), None)
+
+
+def _days_of(settings: Settings, engine: str, spec: Any) -> set[date]:
+    """The days on which the datalake table of an object got or lost a version. Only two columns are read, without a Spark session."""
     from prism.engine.spark_iceberg import static_table
+
+    table_name, no_history = spec.table_name, f"The datalake keeps no history of {spec.table_name}, so its rows of a past day are gone"
+    if spec.datalake.history != "scd2":
+        raise ModelError(no_history)
 
     def read(tbl: Any) -> set[date] | None:
         if tbl is None or tbl.current_snapshot() is None:
@@ -94,7 +108,7 @@ def _days_of(settings: Settings, engine: str, table_name: str) -> set[date]:
         old = {new: name for name, new in standard_columns.earlier_names(settings, tbl.schema().column_names).items()}
         start, end = (old.get(n, n) for n in model_history.names(settings)[:2])
         if start not in tbl.schema().column_names or end not in tbl.schema().column_names:
-            raise ModelError(f"The datalake keeps no history of {table_name}, so its rows of a past day are gone")
+            raise ModelError(no_history)
         days: set[date] = set()
         for part in tbl.scan(selected_fields=(start, end)).to_arrow_batch_reader():
             for c in (start, end):
@@ -135,6 +149,13 @@ def _refused(settings: Settings, spec: ModelSpec, status: str, engine: str) -> N
         raise ModelError(f"{table} keeps no history. Turn on Keep history first")
     if status == "draft":
         raise ModelError("Publish the draft first. The past is built with the published model")
+    if spec.model + SIDE in modelling.model_names(settings, spec.domain):
+        raise ModelError(f"PRISM needs the name {spec.model + SIDE} for the fill. Give that model another name first")
+    for link in (k for k in spec.links if k.as_of):
+        other = surrogate_keys.published_first(settings, spec.domain, link.model)
+        if _count(settings, engine, other) is None:
+            raise ModelError(f"The link {link.column} looks for the version at {link.as_of}, and {other.layer}.{other.model} has no table "
+                             f"yet. Run {other.model} first, or fill its past first")
     if old := (_count(settings, engine, spec) or (0, 0))[1]:
         raise ModelError(f"{table} has {old} old {'version' if old == 1 else 'versions'} already. The past can be filled only in a table "
                          "without old versions")
@@ -177,14 +198,16 @@ def _known(settings: Settings, spec: ModelSpec, engine: str) -> tuple[_Behind, s
     behind = _behind(settings, spec)
     if not behind.objects:
         raise ModelError(f"No object stands behind {spec.model}, so the datalake has no past of it")
-    by_object = [_days_of(settings, engine, catalog.load_table_spec(settings, spec.domain, o).table_name) for o in sorted(behind.objects)]
+    by_object = [_days_of(settings, engine, catalog.load_table_spec(settings, spec.domain, o)) for o in sorted(behind.objects)]
     return behind, set().union(*by_object), max(min(d) for d in by_object)
 
 
 def _chosen(days: set[date], earliest: date, of_run: bool, first: date, every: Every) -> list[date]:
     if first < earliest:
         raise ModelError(f"The datalake has all inputs of this model only since {earliest.isoformat()}. Choose that day or a later one")
-    steps = _steps(first, datetime.now(UTC).date(), every, days, of_run)
+    if first >= _today():
+        raise ModelError("Choose a first day before today")
+    steps = _steps(first, _today(), every, days, of_run)
     if not steps:
         raise ModelError("There is no past to fill: no step ends before today" if every == "month" else
                          "There is no past to fill: the datalake has only the rows of today")
@@ -193,7 +216,8 @@ def _chosen(days: set[date], earliest: date, of_run: bool, first: date, every: E
 
 def _guess(settings: Settings, domain: str, model: str, engine: str, builds: int) -> int | None:
     for r in modelling._runs(settings, domain, model):
-        if r.get("status") == "passed" and r.get("engine") == engine and not r.get("filled"):
+        all_rows = (r.get("built") or {}).get("mode", "all") == "all"  # each build of a fill builds all rows
+        if r.get("status") == "passed" and r.get("engine") == engine and not r.get("filled") and all_rows:
             took = datetime.fromisoformat(r["finished"]) - datetime.fromisoformat(r["started"])
             return max(1, round(took.total_seconds() * builds))
     return None
@@ -212,6 +236,13 @@ def stop(settings: Settings, domain: str, model: str) -> dict[str, Any] | None:
     if found := _running.get((str(settings.warehouse), domain, model)):
         found["stopping"] = True
     return progress(settings, domain, model)
+
+
+def wait_for_it(settings: Settings, domain: str, model: str) -> None:
+    """While a fill runs, the model is not run and not deleted: a run would write versions that the fill replaces."""
+    if found := progress(settings, domain, model):
+        raise ModelError(f"PRISM fills the past of {model} now ({found['done']} of {found['builds']} builds are done). Its last build gives the rows "
+                         "of now too. Wait for the end, or stop the fill on the page of the model")
 
 
 def start(settings: Settings, domain: str, model: str, engine: str | None = None, first: date | None = None,
@@ -269,67 +300,106 @@ def _fill(settings: Settings, domain: str, model: str, engine: str, spec: ModelS
 def _build_all(settings: Settings, engine: str, spec: ModelSpec, steps: list[date], run_id: str, now: dict[str, Any],
                said: dict[str, Any]) -> dict[str, Any]:
     """Every step into the table beside the real one, and then the swap."""
-    side, models = spec.model_copy(update={"model": spec.model + SIDE}), _behind(settings, spec).models
+    side, behind = spec.model_copy(update={"model": spec.model + SIDE}), _behind(settings, spec)
+    links = _links_to(settings, spec)
     left_out: list[str] = []
-    _drop(settings, engine, side)
+    waiting: list[date | None] = [*steps, None]
+    built_from, today = modelling.rows_print(settings, spec), _today()
+    with catalog.engine_session(settings, engine) as eng:
+        eng.drop_table(side.layer, side.model)  # of a fill that could not end
     try:
-        for n, day in enumerate([*steps, None]):
-            now |= {"done": n, "day": day.isoformat() if day else None}
+        while waiting:
+            day = waiting.pop(0)
+            if day is None and (more := _ends(today, _today(), said["every"])):  # days that ended since the start
+                today, steps, waiting, day = _today(), [*steps, *more], [*more[1:], None], more[0]
+                now["builds"] = said["builds"] = len(steps) + 1
+            now["day"] = day.isoformat() if day else None
             if now["stopping"]:
                 raise _Stopped
-            done = _one(settings, engine, spec, side, day, run_id)
-            if done["status"] != "passed" and day is None:
-                raise ModelError(done["message"])
+            with modelling._model_session(settings, engine) as eng:  # noqa: SLF001
+                _still_the_same(settings, spec, behind)
+                if now["done"] == 0:
+                    modelling._check_tables(settings, eng, spec)  # noqa: SLF001
+                    _bring_rows(eng, spec, side, _end_of(day))
+                if day is None:
+                    _bring_rows(eng, spec, side)
+                done = _one(settings, eng, spec, side, day, run_id)
+                if day is None:  # in the same session as the last build, so no other run writes in between
+                    if done["status"] != "passed":
+                        raise ModelError(done["message"])
+                    if (_count(settings, engine, spec) or (0, 0))[1]:
+                        raise ModelError("A run wrote old versions in the meantime")
+                    counts = eng.count_versions(side.layer, side.model) if engine != "spark" else _count(settings, engine, side)
+                    eng.take_place_of(spec.layer, spec.model, side.model, spec.load.table_format)
             if done["status"] != "passed":  # a run on that day would have written nothing either
                 left_out.append(day.isoformat())
-            run_log.log(f"{day or 'Now'} ({n + 1} of {now['builds']}): {done['message']}", "info" if done["status"] == "passed" else "warn")
-        if now["stopping"]:
-            raise _Stopped
-        with modelling._model_session(settings, engine) as eng:  # noqa: SLF001
-            now_there, status = modelling.load_model(settings, spec.domain, spec.model)
-            if status == "draft" or _behind(settings, now_there).models != models:
-                raise ModelError("The model, or a model behind it, was changed in the meantime. Fill the past again")
-            if (_count(settings, engine, spec) or (0, 0))[1]:
-                raise ModelError("A run wrote old versions in the meantime")
-            if not spec.load.delete_missing and (lost := eng.keys_only_in(spec.layer, spec.model, side.model)):
-                raise ModelError(f"The table has {lost} {'row' if lost == 1 else 'rows'} that the datalake does not give any more. "
-                                 "They would be lost")
-            eng.take_place_of(spec.layer, spec.model, side.model, spec.load.table_format)
+            now["done"] += 1
+            run_log.log(f"{day or 'Now'} ({now['done']} of {now['builds']}): {done['message']}", "info" if done["status"] == "passed" else "warn")
     finally:
         _drop(settings, engine, side)
-    rows, old = _count(settings, engine, spec) or (0, 0)
+    rows, old = counts[0], counts[1] or 0
     said["left_out"] = left_out
     words = f" {len(left_out)} {'day is' if len(left_out) == 1 else 'days are'} left out, because the run of that day would have stopped: " \
             f"{', '.join(left_out[:5])}{' and others' if len(left_out) > 5 else ''}." if left_out else ""
-    links = sorted(n for n in modelling.model_names(settings, spec.domain)
-                   if any(k.model == spec.model and k.as_of for k in modelling.load_model(settings, spec.domain, n)[0].links))
     after = f" {', '.join(links)} {'links' if len(links) == 1 else 'link'} to the versions of this table. Build all rows there again." \
         if links else ""
-    return {"status": "passed", "built_from": modelling.rows_print(settings, spec), **{k: done[k] for k in ("inputs", "tests", "rows_out", "params")},
-            "versions": {"latest": rows, "old": old or 0},
-            "message": f"Filled the past from {steps[0].isoformat()} with {len(steps) + 1} builds: {rows} latest {'row' if rows == 1 else 'rows'} and "
-                       f"{old or 0} old {'version' if old == 1 else 'versions'} in the table.{words}{after}"}
+    return {"status": "passed", "built_from": built_from, **{k: done[k] for k in ("inputs", "tests", "rows_out", "params")}, "versions": {"latest": rows, "old": old},
+            "message": f"Filled the past from {steps[0].isoformat()} with {now['builds']} builds: {rows} latest {'row' if rows == 1 else 'rows'} and "
+                       f"{old} old {'version' if old == 1 else 'versions'} in the table.{words}{after}"}
 
 
-def _one(settings: Settings, engine: str, spec: ModelSpec, side: ModelSpec, day: date | None, run_id: str) -> dict[str, Any]:
-    """One build, as a run at the end of this day, or now. The engine is free between two builds."""
-    at = datetime.combine(day, time(23, 59, 59, 999000), UTC) if day else datetime.now(UTC)
+def _links_to(settings: Settings, spec: ModelSpec) -> list[str]:
+    """The models that link to a version of this one."""
+    out = []
+    for n in modelling.model_names(settings, spec.domain):
+        with suppress(Exception):  # a model that cannot be read says so on its own page
+            if any(k.model == spec.model and k.as_of for k in surrogate_keys.published_first(settings, spec.domain, n).links):
+                out.append(n)
+    return sorted(out)
+
+
+def _still_the_same(settings: Settings, spec: ModelSpec, behind: _Behind) -> None:
+    if _behind(settings, surrogate_keys.published_first(settings, spec.domain, spec.model)).specs != behind.specs:
+        raise ModelError("The model, or something behind it, was changed in the meantime. Fill the past again")
+
+
+def _bring_rows(eng: Any, spec: ModelSpec, side: ModelSpec, before: datetime | None = None) -> None:
+    """The fill starts with the rows that the real table has from before its first day, and ends with the ones whose keys it did not
+    find. So no row and no start is lost, and the next build closes a row that is gone in the source, as a run does."""
+    from_run = spec.versions is None or (spec.versions.starts or "run") == "run"  # a date of the model says nothing about the other values
+    fill = surrogate_keys.filled_in_spark if eng.name == "spark_iceberg" else surrogate_keys.filled
+    eng.bring_rows(spec.layer, side.model, spec.model, before, model_history.names(eng.settings)[0] if from_run else "updated_ts",
+                   lambda rows: fill(eng.settings, spec, rows))
+
+
+def _end_of(day: date) -> datetime:
+    return datetime.combine(day, time(23, 59, 59, 999000), UTC)
+
+
+def _one(settings: Settings, eng: Any, spec: ModelSpec, side: ModelSpec, day: date | None, run_id: str) -> dict[str, Any]:
+    """One build, as a run at the end of this day, or now."""
+    at = _end_of(day) if day else datetime.now(UTC)
     params = model_steps.resolve_params(spec, {"business_date": at.date()}, run_id=run_id)
-    in_spark = engine == "spark"
-    with modelling._model_session(settings, engine) as eng, ExitStack() as run:  # noqa: SLF001
-        eng.as_of = at if day else None
-        try:
+    in_spark = eng.name == "spark_iceberg"
+    eng.as_of, eng.from_inputs = at if day else None, True
+    try:
+        with ExitStack() as run:
             built = run.enter_context(modelling._build_in_spark(settings, eng, spec, params, None)) if in_spark else \
                 modelling._build(settings, eng, spec, params=params)  # noqa: SLF001
-            about = {**modelling.about_build(built), "params": {k: catalog._json_value(v) for k, v in params.items()}}
+            about = {**modelling.about_build(built), "params": {k: catalog._json_value(v) for k, v in params.items()}}  # noqa: SLF001
             if why := modelling.why_not_written(spec, built):
                 return {**about, **why}
             return {**about, **(modelling._write_in_spark(eng, side, spec.load, built, at) if in_spark else  # noqa: SLF001
                                 modelling._write_declared(eng, side, spec.load, built["output"], at))}  # noqa: SLF001
-        finally:
-            eng.as_of = None
+    except modelling.BehindFailed as exc:
+        return {"status": "failed", "message": str(exc)}
+    finally:
+        eng.as_of, eng.from_inputs = None, False
 
 
 def _drop(settings: Settings, engine: str, side: ModelSpec) -> None:
-    with catalog.engine_session(settings, engine) as eng:
-        eng.drop_table(side.layer, side.model)
+    try:
+        with catalog.engine_session(settings, engine) as eng:
+            eng.drop_table(side.layer, side.model)
+    except Exception:  # noqa: BLE001 - it says nothing about the real table, and the next fill removes it
+        logging.getLogger("prism").exception("the table %s.%s stays", side.layer, side.model)
