@@ -66,7 +66,8 @@ day_check:
   When PRISM cannot follow the SQL of a model, each of its columns gets the strictest label of the inputs.
 
 **Behind** means that an input has rows that changed after the last run of the model. A load that found nothing new does not
-count. A model with no lines can be Behind too. If the numbers already differed at the last run, the word is **Different**, because a new run does not correct that.
+count. A model with no lines can be Behind too. If the numbers already differed at the last run, the word is **Different**,
+because a new run does not correct that.
 
 A model table shows its numbers of now. So it is checked for the day its inputs were last loaded for. The check reads the
 model that the last good run built: the saved draft, or the published one. When both were changed after that run, the word is
@@ -122,7 +123,7 @@ sensitive key column is masked or hidden, as set in `sensitive_data`.
 
 LUMEN does not run the check yet. Release 0.12.0 is proposed. The job config of an object or a model with `day_check` already
 has a `day_check` block (contract `prism-day-check-job/v1`). In a run group, each member has its own. A table without the
-setting has no block.
+setting has no block, and so has a source in `day_check.skip_sources`.
 
 An object has one SQL text for each side:
 
@@ -132,25 +133,32 @@ An object has one SQL text for each side:
 | `source.rows` | Which landed rows are in the view, see below |
 | `target` | `target.table` is the table, and `target.sql` reads it as the view `table_rows` |
 | `lines` | The name of each number, its column in the result (`value`), and its decimals. Round both sides to these |
-| `split`, `max_groups` | The column behind `group_value`. With more values than `max_groups` on a side, add them to one total |
+| `split`, `max_groups` | The column behind `group_value`, and its type. With more values than `max_groups` on a side, add them to one total |
 
 Rows of `landed_rows`, with the types and the `key_hash` that a load gives them:
-- `last_full_file`: the last full file of the business date.
+- `last_full_file`: the last full file of the business date. One row for each key, the last one.
 - `last_row_of_each_key`: the keys in the files of the business date. For each, the last row, also from a later file.
-- `last_change_of_each_key`: the same for change files. A delete stays in the view. A change that is older than the last one
-  in the table is left out.
-- `all_rows`: all rows of the files of the business date.
+- `last_change_of_each_key`: the same for change files, in the order of the sequence column. Rows with the old values
+  (`op_type` `B`) are not in the view. A delete stays in it. A change that is older than the last one in the table is left out.
+- `all_rows`: all rows of the files of the business date, also the ones with the old values.
+
+Values of `group_value` from a database are first read as the type of `split`. Spaces at the ends go, and an empty text is
+blank. Groups that become the same are added together.
 
 A model has two SQL texts for each line. `source_sql` reads the input by its alias, with the same view as `compiled` and the
 input's filter in it. `table_sql` reads the view `table_rows`, which is the table in `table`. With `table_rows: last_run`, only
-the rows that the last run wrote are in the view. A difference up to `tolerance` is still the same.
+the rows that the last run wrote are in the view. A line with `split` also has `all_rows`, the same texts for one total. Use
+them when a side has more than `max_groups` values. A difference up to `tolerance` is still the same.
 
 Both kinds:
 - Each result row has `group_value`. It is blank when there is one total for all rows. With `split`, blank is the group of
   the rows that have no value.
 - Before two values are matched, capital letters and accents are taken away.
-- A group that is only on one side counts as 0 on the other.
+- A group that is only on one side counts as 0 on the other. A blank number counts as 0 too.
+- Floating point totals are a little different each time. So the larger of 0.000001 and one part in 1,00,000 crore of the
+  total is allowed.
 - `params` has the type of each parameter. The `..._params` lists say where each one is in its text, as in `compiled`. A model
   gets the values of its last run.
 - `digest` is made like the one of `compiled`. `notes` says what is left out, and why.
-- The words are the same: Same, Different, Behind, Source moved and Not checked.
+- The words are Same, Different, Behind and Not checked. Source moved is only for PRISM now: the block does not say which rows
+  changed after the load. So a source that moved is Different, and a new load corrects it.

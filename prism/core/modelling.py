@@ -746,8 +746,9 @@ def _raw_input(settings: Settings, engine, con, domain: str, inp: ModelInput,
     return inner["output"], _computed_source(inner["inputs"]), []
 
 
-def _input_schema(settings: Settings, domain: str, inp: ModelInput) -> pa.Schema:
-    """The columns an input will have, without reading data: for planning a multi-step model's SQL."""
+def _input_schema(settings: Settings, domain: str, inp: ModelInput, spec: ModelSpec | None = None) -> pa.Schema:
+    """The columns an input will have, without reading data: for planning a multi-step model's SQL. `spec`: the model behind
+    the input, when it is not the saved one."""
     if inp.kind == "object":
         spec = catalog.load_table_spec(settings, domain, inp.ref).in_datalake()
         if inp.read == "history":  # every version, with the columns that say when it was current
@@ -757,7 +758,7 @@ def _input_schema(settings: Settings, domain: str, inp: ModelInput) -> pa.Schema
         return pa.schema([pa.field(c.name, arrow_type(c.type)) for c in spec.columns]
                          + [pa.field(settings.col("batch_id"), pa.string()),
                             pa.field(settings.col("load_timestamp"), ts)])
-    mspec, _ = load_model(settings, domain, inp.ref)
+    mspec = spec or load_model(settings, domain, inp.ref)[0]
     if mspec.columns:
         fields = []
         for c in mspec.columns:

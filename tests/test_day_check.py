@@ -425,7 +425,7 @@ def test_the_source_adds_exact_decimals():
 
     rows = Connection(Driver(), None).numbers("aps", "txn", {"amount": 2}, by="ccy", upto=("changed", 5), limit=9)
     assert rows == [("EUR", 2, Decimal("3.50"))]
-    assert seen == [('SELECT "ccy", COUNT(*), SUM(CAST("amount" AS DECIMAL(38, 2))) FROM "aps"."txn" '
+    assert seen == [('SELECT "ccy" AS "group_value", COUNT(*) AS "row_count", SUM(CAST("amount" AS DECIMAL(38, 2))) AS "total_1" FROM "aps"."txn" '
                      'WHERE ("changed" <= ? OR "changed" IS NULL) GROUP BY "ccy"', ((5,),))]
 
 

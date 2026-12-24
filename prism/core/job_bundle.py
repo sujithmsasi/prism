@@ -353,7 +353,7 @@ def day_check_notes(settings: Settings, specs: list[Any], blocks: list[dict[str,
     runtime.day_check_since wins over both."""
     since = str((_config(settings).get("runtime") or {}).get("day_check_since")
                 or lumen_releases.since(settings, day_check_job.CAPABILITY, day_check_job.SINCE))
-    return day_check_job.notes(specs, blocks, since, lumen_release(lumen_version) < lumen_release(since), lumen_version)
+    return day_check_job.notes(settings, specs, blocks, since, lumen_release(lumen_version) < lumen_release(since), lumen_version)
 
 
 def spec_reasons(settings: Settings, specs: list[ObjectSpec], lumen_version: str) -> list[str]:
