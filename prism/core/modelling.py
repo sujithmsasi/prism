@@ -2167,7 +2167,8 @@ def _run_model(settings: Settings, domain: str, model: str, name: str,
     started = datetime.now(timezone.utc)
     run_id = uuid.uuid4().hex[:12]
     record: dict[str, Any] = {"run_id": run_id, "started": started.isoformat(), "spec_status": status,
-                              "table": f"{spec.layer}.{spec.model}", "engine": name, "mode": spec.build.mode}
+                              "table": f"{spec.layer}.{spec.model}", "engine": name, "mode": spec.build.mode,
+                              "built_from": changed_rows.model_print(spec)}
     load = spec.load
     if load is not None:
         record["load"] = load.model_dump()

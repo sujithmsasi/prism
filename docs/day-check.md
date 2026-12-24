@@ -55,15 +55,21 @@ day_check:
 - A line that copies a mistake of the model hides it. So PRISM looks at the data for each text value in the SQL, such as `'R'`.
   When the column does not have it, the page says so and names the values that are there. When only one of them can be meant,
   such as `refund`, the proposed line has that one.
-- PRISM also says when the SQL leaves rows out, and why a column gets no line. An average, for example, cannot be added up.
+- PRISM also names each condition that can leave rows out, and says why a column gets no line. An average, for example, cannot
+  be added up. When there are many conditions, PRISM cannot tell which one is for which amount, so a person checks that.
+- An amount with a division gets `tolerance: 0.01`, because each row is rounded.
 - A model that adds rows on each run is compared by the rows of its last run.
-- A line with a column that is set to `hide` is left out. A line with a labelled column is not split.
+- A merge can keep the rows of earlier runs, while a parameter such as the business date decides which rows a run reads. Such
+  a table is **Not checked**, because the input of one run cannot give all its rows. `delete_missing: true` makes it possible.
+- A line with a column that is set to `hide` is left out. A line with a labelled column is not split, and it can only have a
+  `SUM` or a `COUNT` over all rows. A label also reaches the models that are built on the column.
 
 **Behind** means that an input has rows that changed after the last run of the model. A load that found nothing new does not
 count. If the numbers already differed at the last run, the word is **Different**, because a new run does not correct that.
 
 A model table shows its numbers of now. So it is checked for the day its inputs were last loaded for. The check reads the
-saved draft if there is one, because a run builds the draft too. A draft that never ran is not on the page.
+model that the last good run built: the saved draft, or the published one. When both were changed after that run, the word is
+**Not checked** until the next run. A change of only the lines needs no new run. A draft that never ran is not on the page.
 
 ## The words
 

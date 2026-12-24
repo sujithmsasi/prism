@@ -35,7 +35,7 @@ export function ModelDayCheck({ domain, spec, setSpec, columnsOf, tableColumns }
         <div className="min-w-64 flex-1">
           <div className="text-sm font-medium">End of day check</div>
           <p className="text-xs text-muted-foreground">
-            Each line has two numbers that must be the same: one from an input, and one from the table of this model.
+            Each line has two numbers that must be the same. One is from an input, and one is from the table of this model.
           </p>
         </div>
         <Button size="sm" variant="outline" onClick={() => ask.mutate()} disabled={ask.isPending || !spec.inputs.length}>

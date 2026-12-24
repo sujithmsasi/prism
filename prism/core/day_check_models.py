@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import math
+import re
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
@@ -19,7 +20,7 @@ import pyarrow as pa
 import sqlglot
 from sqlglot import exp
 
-from prism.core import catalog, day_check, lineage, model_steps, modelling, pipeline, sensitive_data, standard_columns
+from prism.core import catalog, changed_rows, day_check, lineage, model_steps, modelling, pipeline, sensitive_data, standard_columns
 from prism.core.config import Settings
 from prism.core.day_check import BEHIND, BLANK, DIFFERENT, NOT_CHECKED, SAME, CannotCheck
 from prism.core.model_spec import CheckLine, ModelInput, ModelSpec, model_sql
@@ -41,7 +42,7 @@ def check_model(settings: Settings, spec: ModelSpec, day: date, engine: str | No
            "lines": []}
     try:
         now = _now(settings, spec, engine)
-        out["engine"] = now.engine
+        spec, out["engine"] = now.spec, now.engine
         found = _checked(settings, spec, day, now)
     except CannotCheck as exc:
         found = {"reason": str(exc)}
@@ -64,11 +65,12 @@ class _Input:
 
 @dataclass
 class _Now:
-    """The last run that built the table, the table and its inputs, all of one moment."""
+    """The last run that wrote the table, the model it ran, the table and its inputs, all of one moment."""
 
+    spec: ModelSpec
     engine: str
     run: dict[str, Any]
-    failed_after: bool
+    later: str | None  # the status of the newest run after it, which wrote nothing
     table: Any
     inputs: dict[str, _Input]
     loaded_for: str | None  # the newest business date that any object behind the model was loaded for
@@ -77,16 +79,33 @@ class _Now:
 def _now(settings: Settings, spec: ModelSpec, engine: str | None) -> _Now:
     with catalog._run_lock:  # noqa: SLF001 - wait for a load that is running
         runs = modelling._runs(settings, spec.domain, spec.model)  # noqa: SLF001 - newest first
-        built = [r for r in runs if r.get("status") in ("passed", "skipped") and engine in (None, r.get("engine"))]
+        built = [r for r in runs if r.get("status") == "passed" and engine in (None, r.get("engine"))]
         if not built:
             raise CannotCheck("This model has not run yet. Run it, then check.")
         run = built[0]
         engine = run.get("engine") or "local"
-        later = [r for r in runs if r["started"] > run["started"] and r.get("engine") == engine]
+        later = next((r["status"] for r in runs if r["started"] > run["started"] and r.get("engine") == engine), None)
+        spec = _as_built(settings, spec, run)
         table = _table(settings, engine, spec.layer, spec.table_name)
         if table is None:
             raise CannotCheck("This model has no table yet. Run it, then check.")
-        return _Now(engine, run, bool(later), table, _inputs(settings, spec, engine), _loaded_for(settings, spec))
+        if _changed_after(table, datetime.fromisoformat(run["finished"])):  # a run does not take the lock of the loads
+            raise CannotCheck("A run is still writing this table, or it stopped before its end. Check after the next run.")
+        return _Now(spec, engine, run, later, table, _inputs(settings, spec, engine), _loaded_for(settings, spec))
+
+
+def _as_built(settings: Settings, spec: ModelSpec, run: dict[str, Any]) -> ModelSpec:
+    """The model that the run built: the saved one, or the published one when a draft was changed after the run. A run from
+    before D208 does not say what it built."""
+    if run.get("built_from") in (None, changed_rows.model_print(spec)):
+        return spec
+    try:
+        published, _ = modelling.load_model(settings, spec.domain, spec.model, prefer_draft=False)
+    except catalog.NotFound:
+        published = None
+    if published is None or run["built_from"] != changed_rows.model_print(published):
+        raise CannotCheck("This model was changed after the run that built its table. Run it, then check.")
+    return published
 
 
 def _table(settings: Settings, engine: str, layer: str, name: str) -> Any:
@@ -149,10 +168,17 @@ def _checked(settings: Settings, spec: ModelSpec, day: date, now: _Now) -> dict[
         names = " and ".join(dict.fromkeys(i.inp.ref for i in newer.values()))
         reasons.append(f"{names} {'has' if len(newer) == 1 else 'have'} newer data than the last run of this model. "
                        "Run it, then check.")
-    if now.failed_after:
-        reasons.append("The last run failed, so the table is from the run before it. See the runs of this model.")
+    if now.later:
+        reasons.append(f"The last run {'failed' if now.later == 'failed' else 'wrote nothing'}, so the table is from an "
+                       "earlier run. See the runs of this model.")
+    sample = modelling.sample_inputs(now.run.get("inputs") or [])
+    if sample:
+        reasons.append(f"The last run used sample rows for {', '.join(sample)}, because it had no load yet.")
     if not lines:
         reasons.append("This model names no numbers to compare. Open it and add lines for the end of day check.")
+        return _result(BEHIND if newer else NOT_CHECKED, [], reasons)
+    if _keeps_other_rows(settings, spec):
+        reasons.append(OTHER_ROWS)
         return _result(BEHIND if newer else NOT_CHECKED, [], reasons)
 
     found = _compare(settings, spec, now, lines)
@@ -170,6 +196,24 @@ def _checked(settings: Settings, spec: ModelSpec, day: date, now: _Now) -> dict[
     elif word == DIFFERENT:
         reasons.insert(0, _which(found.lines))
     return _result(word, found.lines, [*reasons, *found.notes])
+
+
+OTHER_ROWS = ("A parameter decides which rows a run reads, and the table keeps the rows of earlier runs. So the table cannot be "
+              "compared with the input of one run.")
+
+
+def _relation(settings: Settings, spec: ModelSpec, formulas: bool = False) -> tuple[Any, str | None]:
+    names = tuple((i.alias, tuple(modelling._input_schema(settings, spec.domain, i).names)) for i in spec.inputs)  # noqa: SLF001
+    return lineage.model_relation(spec.model_dump_json(include=lineage.BUILD), names, formulas)
+
+
+def _keeps_other_rows(settings: Settings, spec: ModelSpec) -> bool:
+    """A merge that removes nothing, where a parameter (the business date, for example) chooses the rows of each run."""
+    if spec.load is None or spec.load.pattern != "merge" or spec.load.delete_missing:
+        return False
+    relation, _ = _relation(settings, spec)
+    texts = [text for _, text in relation.conditions] if relation else [spec.build.model_dump_json()]
+    return any(model_steps.params_used(text) for text in [*texts, *(i.filter or "" for i in spec.inputs)])
 
 
 def _result(word: str, lines: list[dict[str, Any]], reasons: list[str]) -> dict[str, Any]:
@@ -229,7 +273,8 @@ def _word(found: _Found) -> str:
     return NOT_CHECKED if found.broken or not found.lines else SAME
 
 
-Values = dict[str | None, tuple[str | None, Decimal]]  # the group as it is matched -> as it is written, and its number
+Number = tuple[Decimal, bool]  # the bool: it was added as floating point numbers
+Values = dict[str | None, tuple[str | None, Number | None]]  # the group as it is matched -> as it is written, and its number
 
 
 def _compare(settings: Settings, spec: ModelSpec, now: _Now, lines: list[CheckLine],
@@ -249,7 +294,7 @@ def _compare(settings: Settings, spec: ModelSpec, now: _Now, lines: list[CheckLi
                 raise CannotCheck(f"{i.inp.ref} has no load yet." if i.inp.kind == "object" else
                                   f"{i.inp.ref} has no table yet.")
             source = _Rows.of_input(settings, i, params, (saves or {}).get(line.input))
-            by, note = _split(settings, line, i)
+            by, note = _split(settings, line, i, spec)
             a = source.values(line.input_value, line.input_where, by and by.input)
             b = mine.values(line.table_value, None, by and by.table)
             if by and max(len(a), len(b)) > day_check.MAX_GROUPS:
@@ -264,6 +309,9 @@ def _compare(settings: Settings, spec: ModelSpec, now: _Now, lines: list[CheckLi
             continue
         if note:
             out.notes.append(note)
+        blank = [side for side, values in ((i.inp.ref, a), ("this table", b)) if any(v is None for _, v in values.values())]
+        if len(blank) == 1:
+            out.notes.append(f"Line {line.name}: {blank[0]} has only blank values, which count as 0.")
         out.lines += _lines(line, i.inp.ref, a, b)
     return out
 
@@ -283,37 +331,66 @@ class _Hidden(Exception):
     """The line is left out, because people may not see its numbers."""
 
 
-def _split(settings: Settings, line: CheckLine, i: _Input) -> tuple[Any, str | None]:
+def _split(settings: Settings, line: CheckLine, i: _Input, spec: ModelSpec) -> tuple[Any, str | None]:
     """The column pair that splits this line, without it when a value can be read back from a small group (D154)."""
     seen = {_action(settings, i.spec, c) for c in _columns(line.input_value)}
-    seen |= {_action(settings, None, c) for c in _columns(line.table_value)}
+    seen |= {_action(settings, spec, c) for c in _columns(line.table_value)}
     if "hide" in seen:
         raise _Hidden("it uses a column with sensitive values, so its numbers are not shown.")
+    if "mask" in seen and (line.input_where or not all(_adds_up(v) for v in (line.input_value, line.table_value))):
+        raise _Hidden("it uses a column with sensitive values, and the number can be the value of one row. Such a column can "
+                      "only have a SUM or a COUNT over all rows.")
     if line.by is None:
         return None, None
-    if "mask" in seen or {_action(settings, i.spec, line.by.input), _action(settings, None, line.by.table)} != {"keep"}:
+    if "mask" in seen or {_action(settings, i.spec, line.by.input), _action(settings, spec, line.by.table)} != {"keep"}:
         return None, f"Line {line.name} uses a column with sensitive values, so there is one total for all rows."
     return line.by, None
 
 
-def _action(settings: Settings, spec: ObjectSpec | ModelSpec | None, column: str) -> str:
+def _adds_up(value: str) -> bool:
+    return all(isinstance(n, (exp.Sum, exp.Count)) for n in _parsed(value).find_all(exp.AggFunc))
+
+
+def _action(settings: Settings, spec: ObjectSpec | ModelSpec, column: str) -> str:
     """keep, mask or hide: what people may see of a column's values (D154)."""
-    if isinstance(spec, ObjectSpec) and any(c.name == column for c in spec.columns):
-        return day_check._action(settings, spec, column)  # noqa: SLF001 - one rule for both kinds of table
+    label = _label(settings, spec, column)
+    return "keep" if label is None else sensitive_data.load_scheme(settings).action(label)
+
+
+def _label(settings: Settings, spec: ObjectSpec | ModelSpec, column: str, seen: tuple[str, ...] = ()) -> str | None:
+    """The strictest label of a column. A column of a model also has the labels of every column that it is made from."""
     scheme = sensitive_data.load_scheme(settings)
     label = scheme.label_from_name(column)
-    return "keep" if label is None else scheme.action(label)
+    if isinstance(spec, ObjectSpec):
+        return scheme.stricter(label, next((c.classification for c in spec.columns if c.name == column), None))
+    label = scheme.stricter(label, sensitive_data.domain_labels(settings, spec.domain).get(column))
+    relation, _ = _relation(settings, spec)
+    traced = relation.columns.get(column) if relation else None
+    for alias, name in traced.sources if traced else ():
+        inp = next(i for i in spec.inputs if i.alias == alias)
+        if inp.ref not in seen:
+            inner = catalog.load_table_spec(settings, spec.domain, inp.ref) if inp.kind == "object" else \
+                modelling.load_model(settings, spec.domain, inp.ref)[0]
+            label = scheme.stricter(label, _label(settings, inner, name, (*seen, spec.model)))
+    return label
+
+
+def _same(a: Number, b: Number, tolerance: float) -> bool:
+    """Floating point numbers are added with small errors, which grow with the size of the total."""
+    noise = max(Decimal("0.000001"), max(abs(a[0]), abs(b[0])) * Decimal("1e-12")) if a[1] or b[1] else Decimal(0)
+    return abs(a[0] - b[0]) <= Decimal(str(tolerance)) + noise
 
 
 def _lines(line: CheckLine, ref: str, a: Values, b: Values) -> list[dict[str, Any]]:
     out = []
     for group in sorted({*a, *b}, key=lambda g: g or ""):
         name = (a.get(group) or b[group])[0]
-        x, y = (side.get(group, (None, Decimal(0)))[1] for side in (a, b))
+        left, right = (side.get(group, (None, None))[1] or (Decimal(0), False) for side in (a, b))
+        x, y = left[0], right[0]
         places = max(0, *(-int(v.as_tuple().exponent) for v in (x, y)))
         out.append({"line": line.name, "group": name, "source": f"{x:.{places}f}", "target": f"{y:.{places}f}",
                     "difference": f"{y - x:.{places}f}",
-                    "word": SAME if abs(y - x) <= Decimal(str(line.tolerance)) else DIFFERENT,
+                    "word": SAME if _same(left, right, line.tolerance) else DIFFERENT,
                     "input": ref, "source_sql": line.input_value + (f"\nWHERE {line.input_where}" if line.input_where else ""),
                     "target_sql": line.table_value, "tolerance": line.tolerance})
     return out
@@ -381,6 +458,22 @@ class _Rows:
 
         return pa.RecordBatchReader.from_batches(schema, rows())
 
+    def _unflagged(self) -> bool:
+        """Whether the datalake has rows without the flag of the current row: it keeps, or kept, every landed row."""
+        from pyiceberg.expressions import IsNull
+
+        flag = self.stored.get(self.settings.scd2("is_current"))
+        if flag is None:
+            return True
+        found = self.table.scan(row_filter=IsNull(flag), selected_fields=(flag,), snapshot_id=self.save, limit=1)
+        return found.to_arrow().num_rows > 0
+
+    def _text_of(self, column: str) -> str:
+        """The SQL for a value as text. A whole number is written the same way when its type has decimal places."""
+        text, stored = f"CAST({modelling._q(column)} AS VARCHAR)", self.stored.get(column, column)  # noqa: SLF001
+        kind = next((f.field_type for f in self.table.schema().fields if f.name == stored), None)
+        return f"regexp_replace({text}, '\\.?0+$', '')" if getattr(kind, "scale", 0) else text
+
     def _run(self, select: str, needed: list[str], tail: str = "") -> list[tuple]:
         """A SELECT over the rows. `needed` names the columns its parts read."""
         lower = {n.lower(): n for n in self.names}
@@ -391,8 +484,8 @@ class _Rows:
                               f"{', '.join(self.names[:40])}{' and more' if len(self.names) > 40 else ''}.")
         columns = [lower[c] for c in needed]
         latest = ""
-        if self.spec is not None and not self.history and self.settings.scd2("is_current") not in self.stored:
-            # A datalake that keeps every landed row: a model reads the latest row of each key.
+        if self.spec is not None and not self.history and self._unflagged():
+            # A row that no flag marks as current or not: a model reads the latest row of each key.
             when, keys = self.settings.col("load_timestamp"), list(self.spec.key)
             latest = (f" QUALIFY row_number() OVER (PARTITION BY {', '.join(map(modelling._q, keys))} "  # noqa: SLF001
                       f"ORDER BY {modelling._q(when)} DESC) = 1")  # noqa: SLF001
@@ -415,7 +508,7 @@ class _Rows:
 
     def values(self, value: str, where: str | None, by: str | None) -> Values:
         """The number of a line: one, or one for each value of `by`."""
-        split = f"CAST({modelling._q(by)} AS VARCHAR)" if by else "NULL"  # noqa: SLF001
+        split = self._text_of(by) if by else "NULL"
         # Capital letters and accents do not make a new value, as in the check of the datalake.
         select = f"SELECT strip_accents(lower({split})), min({split}), ({value})" if by else f"SELECT NULL, NULL, ({value})"
         tail = (f" WHERE ({where})" if where else "") + (f" GROUP BY 1 LIMIT {day_check.MAX_GROUPS + 1}" if by else "")
@@ -432,14 +525,14 @@ class _Rows:
         return [r[0] for r in rows] if len(rows) <= MAX_CODES else None
 
 
-def _number(value: Any) -> Decimal:
+def _number(value: Any) -> Number | None:
     if value is None:
-        return Decimal(0)
+        return None
     if isinstance(value, float) and math.isfinite(value):
-        return Decimal(str(round(value, 6)))  # added as floating point numbers, so the last places are noise
+        return Decimal(str(round(value, 6))), True
     if isinstance(value, bool) or not isinstance(value, (int, Decimal)):
         raise CannotCheck("Both sides must give a number, such as SUM(amount) or COUNT(*).")
-    return Decimal(value)
+    return Decimal(value), False
 
 
 # The proposal ---------------------------------------------------------------------------------------------------------
@@ -454,8 +547,7 @@ def propose(settings: Settings, data: dict[str, Any]) -> dict[str, Any]:
     except ValidationError as exc:
         raise modelling.ModelError("; ".join(e["message"] for e in modelling.validation_errors(exc))) from exc
     bare = spec.model_copy(update={"inputs": [i.model_copy(update={"filter": None}) for i in spec.inputs]})
-    names = tuple((i.alias, tuple(modelling._input_schema(settings, spec.domain, i).names)) for i in spec.inputs)  # noqa: SLF001
-    relation, problem = lineage.model_relation(bare.model_dump_json(include=lineage.BUILD), names, True)
+    relation, problem = _relation(settings, bare, True)
     if relation is None:
         raise modelling.ModelError(f"PRISM cannot propose lines. {problem}")
     engine = _engine(settings, spec)
@@ -509,16 +601,40 @@ class _Proposal:
             return "PRISM cannot write it as one amount of an input."
         node = _parsed(t.formula)
         if node.find(exp.AggFunc):
-            whole = node.this if isinstance(node, exp.Filter) else node
+            whole = node
             while isinstance(whole, (exp.Paren, exp.Cast)):
                 whole = whole.this
-            if not isinstance(whole, exp.Sum):
+            total = whole.this if isinstance(whole, exp.Filter) else whole
+            if not isinstance(total, exp.Sum) or isinstance(total.this, exp.Distinct):
                 return "It is not a plain total, so its values cannot be added up."
+            if whole is not node and self._places(node) < self._places(whole):
+                return "Each of its values is rounded, so their total is not the total of the input."
+            node = whole
         else:
             node = exp.Sum(this=node)
         alias = aliases.pop()
         codes, notes = self._codes(node, self.inputs[alias])
-        return self._line(name, alias, sql_text(node), f"SUM({exp.column(name).sql('duckdb')})", notes, codes)
+        if t.joined:
+            notes.insert(0, "This amount comes in through a join. A row that joins to many rows is counted more than once.")
+        found = self._line(name, alias, sql_text(node), f"SUM({exp.column(name).sql('duckdb')})", notes, codes)
+        if node.find(exp.Div):
+            found["line"]["tolerance"] = 0.01
+            found["notes"].append("A division rounds each row, so the totals can be a little apart. The line allows 0.01.")
+        return found
+
+    def _places(self, node: exp.Expression) -> float:
+        """The decimal places of a value, from the types of the input columns. A floating point number has no limit."""
+        con = modelling._connect()  # noqa: SLF001
+        try:
+            for i in self.spec.inputs:
+                con.register(i.alias, modelling._input_schema(self.settings, self.spec.domain, i).empty_table())  # noqa: SLF001
+            sql, bound = model_steps.bind(f"SELECT {sql_text(node)} FROM {', '.join(i.alias for i in self.spec.inputs)}",
+                                          model_steps.resolve_params(self.spec))
+            kind = con.execute(sql, bound or None).description[0][1]
+        finally:
+            con.close()
+        found = re.fullmatch(r"DECIMAL\(\d+,\s*(\d+)\)", str(kind))
+        return int(found[1]) if found else 0 if "INT" in str(kind) else math.inf
 
     def _line(self, name: str, alias: str, source: str, table: str, notes: list[str],
               codes: list[dict[str, Any]] | None = None) -> dict[str, Any]:
@@ -527,21 +643,25 @@ class _Proposal:
 
     def _left_out_rows(self, alias: str) -> list[str]:
         """What in the SQL can leave rows of this input out: the person says whether that is on purpose."""
-        texts = list(dict.fromkeys(
-            text for ((a, _), kind), text in self.relation.rows.items()
-            if kind == "filter" or (kind == "order" and a == alias and not self._keeps_each_key(text, alias))))
-        notes = [f"The model keeps only some rows: {text}. If that is on purpose, name the rows that stay." for text in texts]
+        texts = [text for (kind, text), leaves in self.relation.conditions.items()
+                 if kind == "filter" or kind == "order" and not self._keeps_each_key(text, leaves)]
+        notes = [OTHER_ROWS] if _keeps_other_rows(self.settings, self.spec) else []
+        if len(texts) == 1:
+            notes.append(f"The model does not use all rows as they are: {texts[0]}. If that is on purpose, name the rows that "
+                         "stay.")
+        elif texts:
+            notes.append(f"The model does not use all rows as they are: {'; '.join(texts)}. Check which of these are for this "
+                         "line, and name the rows that stay.")
         if _inner_join(self.spec):
             notes.append("The model has an inner join, and that can leave rows out. If that is on purpose, name the rows "
                          "that stay.")
         return notes
 
-    def _keeps_each_key(self, text: str, alias: str) -> bool:
+    def _keeps_each_key(self, text: str, leaves: tuple[tuple[str, str], ...]) -> bool:
         """The latest row of each key of the input: a table with one row for each key loses nothing."""
         window = _parsed(text).find(exp.Window)
         by = {c.name for e in (window.args.get("partition_by") or []) for c in e.find_all(exp.Column)} if window else set()
-        i = self.inputs[alias]
-        return bool(by) and i.inp.read != "history" and by <= set(i.spec.key)
+        return bool(by) and all(self.inputs[a].inp.read != "history" and by <= set(self.inputs[a].spec.key) for a, _ in leaves)
 
     def _codes(self, node: exp.Expression, i: _Input) -> tuple[list[dict[str, Any]], list[str]]:
         """Each text value that the SQL looks for and the data does not have. When only one value can be meant, the line
@@ -598,7 +718,7 @@ def _looked_for(node: exp.Expression) -> Iterator[tuple[exp.Expression, exp.Lite
 def _meant(value: str, found: list[str], in_sql: set[str]) -> str | None:
     """The one value of the data that this one can stand for: R for refund. None when it is not clear."""
     v = value.casefold()
-    close = [f for f in found if f not in in_sql and v and (f.casefold().startswith(v) or v.startswith(f.casefold()))]
+    close = [f for f in found if f not in in_sql and v and f.casefold().startswith(v)]
     return close[0] if len(close) == 1 and close[0] else None
 
 

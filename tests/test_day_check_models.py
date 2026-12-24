@@ -259,10 +259,10 @@ def test_one_line_that_cannot_run_does_not_hide_the_others(ready):
 
 
 def test_a_failed_run_is_named(ready):
-    run(ready, small(day_check={"lines": [ROWS]}))
-    bad = small(sql_text="SELECT txn.transaction_id, CAST('x' AS INT) AS amount FROM txn", day_check={"lines": [ROWS]})
-    modelling.save_model(ready, D, bad)
-    assert modelling.run_model(ready, D, "daily")["status"] == "failed"
+    data = small(sql_text="SELECT txn.transaction_id, CAST(:extra AS INT) AS extra FROM txn",
+                 params=[{"name": "extra", "type": "string", "default": "1"}], day_check={"lines": [ROWS]})
+    run(ready, data)
+    assert modelling.run_model(ready, D, "daily", params={"extra": "x"})["status"] == "failed"
     result = checked(ready, "daily")
     assert result["word"] == "same" and "last run failed" in result["reason"]
 
@@ -322,7 +322,7 @@ def test_a_model_that_was_changed_after_its_run_is_not_different(ready):
     changed = small(inputs=[{"ref": TXN, "alias": "txn", "filter": "transaction_type = 'sale'"}], day_check={"lines": [ROWS]})
     modelling.save_model(ready, D, changed)
     result = checked(ready, "daily")
-    assert result["word"] == "not_checked" and "changed after its last run" in result["reason"], result
+    assert result["word"] == "not_checked" and "changed after the run" in result["reason"], result
     modelling.save_model(ready, D, small(day_check={"lines": [ROWS, AMOUNT]}))  # only the lines changed
     assert checked(ready, "daily")["word"] == "same"
 

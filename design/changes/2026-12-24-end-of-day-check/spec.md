@@ -91,8 +91,8 @@ not load makes the table **Different**.
 | A16 | test | a published object and model with `day_check` | the job configs are made | they have the block with SQL for both sides, inside the digest |
 
 ## Tests to write first
-- A1 to A7, A9, A12 to A14: `tests/test_day_check.py`
-- A10, A11: the same file and `web/src/pages/dayCheck.test.tsx`
+- A1 to A7, A9, A13, A14: `tests/test_day_check.py`
+- A10 to A14 for models: `tests/test_day_check_models.py`, and `web/src/pages/dayCheck.test.tsx` for A11
 - A8: `web/src/pages/dayCheck.test.tsx`
 - A16: `tests/test_domain_publish.py` and `tests/test_model_publish.py`
 

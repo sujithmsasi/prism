@@ -145,7 +145,7 @@ export function DayCheckPage({ domain }: { domain: string }) {
       <PageHeader
         eyebrow="Run and check"
         title="End of day check"
-        description="PRISM compares each table with what it is made from: the datalake with the source, and each model with its inputs. It only reads, so a check never changes a table."
+        description="PRISM compares the datalake with the source, and each model with its inputs. It only reads, so a check never changes a table."
         actions={
           <>
             {(["csv", "json"] as const).map((format) => (
