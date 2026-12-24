@@ -212,7 +212,7 @@ def _agent(settings, monkeypatch, columns):
     """build_model stand-in: each call saves a model with the next column, as the agent's build does."""
     calls = []
 
-    def fake(_s, _l, _r, note=None, checks=None):
+    def fake(_s, _l, _r, note=None, checks=None, **_k):
         calls.append(note)
         column = columns[min(len(calls), len(columns)) - 1]
         data = modelling.load_model(settings, D, MODEL)[0].model_dump(exclude_none=True)

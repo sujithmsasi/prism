@@ -322,6 +322,11 @@ export interface ChangeReport {
 }
 
 export interface BuildChange {
+  /** The number of the review point (F24) or the Verify line (A3) it came from; none for a person's own words (D208). */
+  id?: string | null;
+  /** What the point is about. */
+  problem?: string | null;
+  /** The fix that was asked for. */
   change: string;
   /** yes: made; already: no edit needed; no: not made; unknown: the agent did not say. */
   done: "yes" | "already" | "no" | "unknown";
@@ -335,6 +340,8 @@ export interface BuildRecord {
   notice: string | null;
   /** Why the AI could not be used for this build, so the rules made it instead. */
   ai_down?: string | null;
+  /** The AI did answer, but PRISM could not use the answer (too long, or declined): the connection works (D208). */
+  ai_answered?: boolean;
   /** The AI gave no usable answer, and the SQL is as it was (D207). */
   sql_kept?: boolean;
   /** The agent changed how the model is built; the model before it can be brought back on the model page (D207). */

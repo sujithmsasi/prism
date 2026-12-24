@@ -170,6 +170,8 @@ Core (`prism/core/`):
   call; `llm` runs its last line on every call and the AI action log records what it masked, never a value).
 - Access (D169): `access` (roles, what each may do on a request, the mock directory, the groups proposed to IS,
   the people source), `people` (who can be named on a request stage).
+- Asked changes (D208): `asked_changes` (the changes sent to a build, one point each, the agent's answer on each point, and
+  the reading of builds saved before that).
 - Asset locks (D171): `asset_locks` (who may change an ingestion object, model, run group or workflow; every save,
   publish, discard, rename and delete calls `guard`; requests take and release their model's lock: the public
   request actions in `change_requests` are wrapped at the end of the module to run in the request's scope). Web:
