@@ -451,7 +451,7 @@ def _recheck_points(settings: Settings, req: dict[str, Any], llm: llm_mod.LLMSet
     now = {_flag_key(f) for f in found}
     closed = []
     for f in points:
-        if f.get("key") and _flag_key(f) in now:
+        if _flag_key(f) in now:
             if f.pop("closed", None):  # it was gone, and it is back
                 f.update(resolved_by=None, resolution=None, resolved_time=None)
         elif f in waiting and (f.get("key") or f["id"] in look["fixed"]):
@@ -483,32 +483,60 @@ def _recheck_points(settings: Settings, req: dict[str, Any], llm: llm_mod.LLMSet
     return " ".join(said)
 
 
-def _taken_yaml(req: dict[str, Any]) -> str | None:
-    """The model as this request last took it in: what Verify ran on, or the build before that."""
-    verify = (req.get("verify") or {}).get("yaml") if req.get("stage") in ("verify", "review") else None
-    return verify or (req.get("build") or {}).get("yaml")
+def _changed_since(settings: Settings, req: dict[str, Any]) -> bool:
+    """Whether the saved model is not the one this request last took in: what Verify ran on, or the build before that.
+    A build that saved no model has yaml None, so a model a person writes after it counts; a build from before PRISM
+    kept the yaml says nothing."""
+    build = req.get("build") or {}
+    taken = (req.get("verify") or {}).get("yaml") if req.get("stage") in ("verify", "review") else None
+    if not taken and "yaml" not in build:
+        return False
+    now = _draft_yaml(settings, req)
+    return now is not None and now != (taken or build["yaml"])
 
 
 def _mark_edited(settings: Settings, req: dict[str, Any]) -> bool:
     """Whether a person changed the model since the request last took it in. The build remembers it until the next
     agent build, so the page can ask before that build changes a person's work (D206)."""
-    taken, now = _taken_yaml(req), _draft_yaml(settings, req)
-    if not taken or not now or taken == now:
+    if not _changed_since(settings, req):
         return False
     # What the page says about the last agent build's AI answer and kept copy is about a model that is not there now.
-    old = {k: v for k, v in (req.get("build") or {}).items() if k not in ("ai_down", "sql_kept", "kept_earlier")}
+    old = {k: v for k, v in (req.get("build") or {}).items() if k not in ("ai_down", "sql_kept", "kept_earlier", "kept_person")}
     req["build"] = {**old, "edited": True}
+    return True
+
+
+def _take_in(settings: Settings, req: dict[str, Any], who: str) -> bool:
+    """Before an action changes the model or runs the checks at Build, Verify or Review: a person's edit that the
+    request has not seen goes into build.md first, under the engineer's name. So a later agent build still asks, and
+    the edit is not mixed up with what PRISM changes (D206)."""
+    if not req.get("build") or not _changed_since(settings, req):
+        return False
+    if req["stage"] in ENGINEER_STAGES:
+        _owner_only(req, who)
+    elif _assignee(req, "build"):
+        who = _assignee(req, "build")
+    else:
+        return _mark_edited(settings, req)  # Review with no engineer named: the reviewer did not make the edit
+    try:
+        _refresh_build(settings, req, who)
+    except RequestError:
+        _mark_edited(settings, req)  # the model does not build: the checks say so
     return True
 
 
 def _saved_model(settings: Settings, req: dict[str, Any]) -> dict[str, bool] | None:
     """changed: the saved model has edits this request has not taken in yet. edited: a person changed the model
     after the last agent build, or that build left the person's SQL as it was (D206)."""
-    if req.get("stage") not in ("build", "verify", "review") or not req.get("build"):
+    if req.get("stage") not in ("plan", "build", "verify", "review"):
         return None
-    taken, now = _taken_yaml(req), _draft_yaml(settings, req)
-    changed = bool(taken and now and taken != now)
-    return {"changed": changed, "edited": changed or bool(req["build"].get("edited") or req["build"].get("own_sql"))}
+    build = req.get("build")
+    if not build:  # the first build: a draft that waits on the model page is a person's until this request builds
+        waits = req["stage"] == "plan" and bool(req.get("model")) \
+            and request_delivery._earlier_draft(settings, req["domain"], req["model"]) is not None
+        return {"changed": False, "edited": True} if waits else None
+    changed = _changed_since(settings, req)
+    return {"changed": changed, "edited": changed or bool(build.get("edited") or build.get("own_sql"))}
 
 
 def _queued(req: dict[str, Any], stage: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
@@ -517,17 +545,24 @@ def _queued(req: dict[str, Any], stage: str) -> tuple[list[dict[str, Any]], list
     return queued, [f for f in queued if f.get("fix") and f["change"] == f.get("suggestion")]
 
 
-def _keep_replaced(settings: Settings, req: dict[str, Any], before: Any, model: str) -> bool:
+def _keep_replaced(settings: Settings, req: dict[str, Any], before: Any, model: str, persons: bool,
+                   last: dict[str, Any]) -> dict[str, Any]:
     """The agent's build changed how the model is built: keep the saved model it replaced, as the Models page does
-    (D197), so a person can bring it back (D206)."""
+    (D197), so a person can bring it back (D206). There is one copy. A person's model stays in it until they bring it
+    back or edit the model again: a second agent build does not put the first one's model over it."""
     try:
         after, _ = modelling.load_model(settings, req["domain"], model)
     except (catalog.NotFound, ValueError):
-        return False
-    if before is None or before.model != model or before.build == after.build:
-        return False
+        return {}
+    held = {"kept_earlier": True, "kept_person": True} if last.get("kept_person") and not persons else {}
+    if before is None or before.model != model:
+        return held
+    if (before.build, before.key) == (after.build, after.key):
+        return {"own_sql": True} if persons else held  # still the person's own: the next agent build asks first, too
+    if held:
+        return held
     modelling.keep_earlier(settings, req["domain"], before)
-    return True
+    return {"kept_earlier": True, **({"kept_person": True} if persons else {})}
 
 
 def _apply_fixes(settings: Settings, req: dict[str, Any], model: str, flags: list[dict[str, Any]], who: str
@@ -555,7 +590,8 @@ def _build_turn(settings: Settings, req: dict[str, Any], llm: llm_mod.LLMSetting
         req.pop("built_model")
     checks = _plan_checks(settings, req)
     before = request_delivery._earlier_draft(settings, req["domain"], _model_of(req) or "")
-    persons = bool((_saved_model(settings, req) or {}).get("edited"))
+    last = req.get("build") or {}
+    persons = bool((_saved_model(settings, req) or {}).get("edited")) or (not last and before is not None)
     with _ai_scope(req):
         build = request_delivery.build_model(settings, _llm(settings, llm), req, note, checks)
         missed = [c["change"] for c in build.get("changes") or [] if c.get("done") == "no"]
@@ -567,10 +603,7 @@ def _build_turn(settings: Settings, req: dict[str, Any], llm: llm_mod.LLMSetting
                 build = {**again, "retried": missed}
             else:  # the second try did not build: keep the first one, which build_model had already replaced
                 modelling.save_model(settings, req["domain"], yaml.safe_load(build["yaml"]))
-    if _keep_replaced(settings, req, before, build["model"]):
-        build["kept_earlier"] = True
-    elif persons and before is not None and before.model == build["model"]:
-        build["own_sql"] = True  # still the person's own SQL: the next agent build asks first, too
+    build.update(_keep_replaced(settings, req, before, build["model"], persons, last))
     if not req.get("model"):
         req["built_model"] = build["model"]
     made = _apply_fixes(settings, req, build["model"], fixes or [], who) if build["ok"] and fixes else []
@@ -580,6 +613,7 @@ def _build_turn(settings: Settings, req: dict[str, Any], llm: llm_mod.LLMSetting
         _examples_into_build(settings, req, build, checks, None, llm)
     _attach_report(settings, req, build, checks)
     req["build"] = build
+    build.setdefault("yaml", _draft_yaml(settings, req))  # a build that failed: what a person saves after it shows
     _write_file(settings, req, "build", request_delivery.build_markdown(settings, req, build), "agent", "agent",
                 "rebuilt with the note" if note else "built from the accepted plan", build.get("drafter"))
     if build["ok"]:
@@ -595,8 +629,8 @@ def _build_turn(settings: Settings, req: dict[str, Any], llm: llm_mod.LLMSetting
         if report.get("sample_inputs"):
             text += " " + request_delivery.sample_note(report["sample_inputs"])
         if build.get("kept_earlier"):
-            text += (" The model before this build is kept. To use it again, open the model page, go to its Build step "
-                     "and press Bring it back.")
+            text += (f" {'Your saved model' if build.get('kept_person') else 'The model before this build'} is kept. "
+                     "To use it again, open the model page, go to its Build step and press Bring it back.")
         if any(ok for ok, _ in made):
             text += " PRISM made these changes itself: " + " ".join(said for ok, said in made if ok)
         if not all(ok for ok, _ in made):
@@ -1696,6 +1730,7 @@ def write_examples(settings: Settings, domain: str, req_id: str, actor: str | No
         if req["stage"] not in ("build", "verify") or not req.get("build"):
             raise RequestError("example tests are written in Build or Verify")
         _with_current(settings, req)
+        _take_in(settings, req, who)
         checks = _plan_checks(settings, req)
         results = (req.get("verify") or {}).get("results") if req["stage"] == "verify" else None
         _event(req, who, "person", "examples", "asked the agent for example tests")
@@ -1741,7 +1776,9 @@ def refresh_report(settings: Settings, domain: str, req_id: str, actor: str | No
         except catalog.NotFound as exc:
             raise RequestError(f"model {model} is gone; rebuild with a note") from exc
         edited = _mark_edited(settings, req)
-        build = {**req["build"], "yaml": modelling.dump_model(spec)}
+        works = modelling.preview(settings, domain, spec.model_dump(exclude_none=True), limit=1)
+        why = None if works.get("ok") else str(works.get("error") or works.get("errors") or "it does not build")
+        build = {**req["build"], "yaml": modelling.dump_model(spec), "ok": why is None, "error": why}
         _attach_report(settings, req, build, _plan_checks(settings, req))
         req["build"] = build
         _event(req, who, "person", "report", "compared the draft with the published model and ran the tests")
@@ -1754,8 +1791,9 @@ def refresh_report(settings: Settings, domain: str, req_id: str, actor: str | No
             left = sum(1 for f in _stage_flags(req, "build") if not f.get("resolved_by"))
             _agent_says(req, " ".join(x for x in (
                 f"I took in the saved model {model}. No agent build ran, and the SQL is as it was saved.", said,
+                "The saved model does not build yet. Fix it on the model page and save it." if why else "",
                 f"{left} point{' waits' if left == 1 else 's wait'} for you to decide." if left else
-                "Press Mark build ready to go on to Verify." if _accept_block(req, settings) is None else "") if x))
+                "Press Mark build ready to go on to Verify." if not why and _accept_block(req, settings) is None else "") if x))
         _save(settings, req)
     return get_request(settings, domain, req_id)
 
@@ -1789,6 +1827,7 @@ def confirm_check(settings: Settings, domain: str, req_id: str, check_id: str, r
         if result == "passed" and line["how"] != "person" and line["status"] == "failed":
             raise RequestError(f"{check_id} fails on the built model ({line['message']}); a person cannot mark a "
                                "failing check as holding. Send it back to Build with what to fix.")
+        _take_in(settings, req, who)
         req.setdefault("confirmed", {})[check_id] = {"result": result, "note": note, "by": who, "time": _now()}
         _event(req, who, "person", "confirmed", f"{check_id} {'passes' if result == 'passed' else 'fails'}: {note}")
         _verify_turn(settings, req, who, "person")
@@ -1805,6 +1844,7 @@ def read_example(settings: Settings, domain: str, req_id: str, example: str, act
         req = _load(settings, domain, req_id)
         _need_stage(req, "verify")
         _owner_only(req, who)  # marking an example as read by a person is the engineer's act (D169)
+        _take_in(settings, req, who)
         model = (req.get("build") or {}).get("model") or req.get("model") or req.get("model_name")
         spec, _ = modelling.load_model(settings, domain, model)
         data = spec.model_dump(exclude_none=True)
@@ -1870,6 +1910,7 @@ def automate_check(settings: Settings, domain: str, req_id: str, line_id: str, s
         result = request_delivery.try_check(settings, req, sql)
         if result["status"] == "error":
             raise RequestError(f"The query for {line_id} does not run: {result['message']}")
+        _take_in(settings, req, who)
         req.setdefault("automated", {})[line_id] = {"check": sql, "by": who, "time": _now()}
         (req.get("confirmed") or {}).pop(line_id, None)
         (req.get("suggestions") or {}).pop(line_id, None)
@@ -1889,6 +1930,7 @@ def manual_check(settings: Settings, domain: str, req_id: str, line_id: str, act
         _need_stage(req, "verify")
         if line_id not in (req.get("automated") or {}):
             raise RequestError(f"{line_id} has no check query to remove")
+        _take_in(settings, req, who)
         was = req["automated"].pop(line_id)
         _event(req, who, "person", "check_manual", f"{line_id} goes back to a person (query was: {was['check']})")
         _verify_turn(settings, req, who, "person")
@@ -1923,6 +1965,7 @@ def fix_plan(settings: Settings, domain: str, req_id: str, line_id: str, actor: 
             raise RequestError(f"{line_id} has not failed, so there is nothing to fix")
         if not any(line.get(k) for k in DETAIL_KEYS) and (line.get("check") in request_delivery.REQUEST_TESTS
                                                          or "example" in str(line.get("message"))):
+            _take_in(settings, req, who)
             _event(req, who, "person", "verify", "ran Verify again to see what failed")
             _verify_turn(settings, req, who, "person")
             line = _verify_line(req, line_id)
@@ -1993,6 +2036,7 @@ def apply_fix(settings: Settings, domain: str, req_id: str, line_id: str, option
             _event(req, who, "person", "fix_queued", f"{line_id}: {option['title']}. {note}")
             _save(settings, req)
             return get_request(settings, domain, req_id)
+        _take_in(settings, req, who)
         if action["type"] == "not_card_columns":
             cc = req.setdefault("card_check", {})
             cc["not_card_columns"] = sorted(set(cc.get("not_card_columns") or []) | set(action["columns"]))
@@ -2038,11 +2082,7 @@ def rerun_verify(settings: Settings, domain: str, req_id: str, actor: str | None
     with _lock:
         req = _load(settings, domain, req_id)
         _need_stage(req, "verify")
-        if _mark_edited(settings, req):
-            try:
-                _refresh_build(settings, req, who)  # build.md and its author follow the person's edit (D206)
-            except RequestError:
-                pass  # the model does not build: Verify says so below
+        _take_in(settings, req, who)
         _event(req, who, "person", "verify", "ran Verify again")
         _verify_turn(settings, req)
         _save(settings, req)
@@ -2100,6 +2140,7 @@ def send_back(settings: Settings, domain: str, req_id: str, note: str, actor: st
             _event(req, who, "person", "redraft", note)
             _plan_turn(settings, req, llm, note)
         else:
+            _mark_edited(settings, req)  # before the stage changes: Build reads it, to keep the person's model (D206)
             if stage == "verify":
                 failed = [f"{r['id']} ({r['message']})" for r in (req.get("verify") or {}).get("results", [])
                           if r["status"] == "failed"]
@@ -2148,7 +2189,7 @@ def _use(settings: Settings, req: dict[str, Any], flags: list[dict[str, Any]], w
     if not direct:
         return
     model = _model_of(req)
-    unseen = _mark_edited(settings, req)  # a person's edit that no review has looked at yet
+    unseen = _take_in(settings, req, who)  # a person's edit that no review has looked at yet
     done = _apply_fixes(settings, req, model, direct, who)
     for f, (ok, said) in zip(direct, done, strict=True):
         f.pop("change", None)
@@ -2230,6 +2271,7 @@ def reopen_spec(settings: Settings, domain: str, req_id: str, note: str, actor: 
                                 "text": note, "kind": "review_note"})
         _ai_outcome(settings, req, req["stage"], "sent back", who)
         _event(req, who, "person", "spec_change_asked", note)
+        _mark_edited(settings, req)  # accepting the new plan starts an agent build, which asks first (D206)
         req.pop("queued_fixes", None)  # fixes were for the old spec
         _stage(req, "spec", who, "person")
         everyone, _error = _everyone(settings, req["domain"])

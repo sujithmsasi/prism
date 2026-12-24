@@ -1485,10 +1485,10 @@ const CHANGE_RESULT: Record<BuildChange["done"], { label: string; tone: "good" |
   unknown: { label: "Not sure", tone: "warn" },
 };
 
-/** The changes sent to this build, and what the agent says it did with each one. */
 /** Where the request stands with a model a person changed on the model page: what to press next (D206). */
 function SavedModelNote({ req, run, busy }: { req: ChangeRequest; run: Run; busy: boolean }) {
   const saved = req.saved_model;
+  const atBuild = req.stage === "build";
   if (!saved?.edited) return null;
   if (saved.changed)
     return (
@@ -1498,16 +1498,25 @@ function SavedModelNote({ req, run, busy }: { req: ChangeRequest; run: Run; busy
           icon={<GitCompare />}
           title="The model was changed on the model page. This request does not have that change yet."
           action={
-            <Button size="sm" onClick={() => run(() => requestsApi.useModel(req.domain, req.id), DOING.useModel)} disabled={busy}>
+            <Button size="sm" onClick={() => run(() => requestsApi.useModel(req.domain, req.id), atBuild ? DOING.useModel : DOING.checks)} disabled={busy}>
               Use the saved model
             </Button>
           }
         >
-          PRISM runs the tests on the saved model and looks at the open points again. No agent build runs, so the SQL stays as it was saved.
+          {atBuild ? "PRISM runs the tests on the saved model and looks at the open points again." : "PRISM runs the checks again on the saved model."} No agent build runs, so the SQL
+          stays as it was saved.
         </Callout>
       </div>
     );
-  if (req.stage !== "build") return null;
+  if (!atBuild) return null;
+  if (!req.build?.ok)
+    return (
+      <div aria-label="Saved model does not build">
+        <Callout tone="warn" icon={<Flag />} title="The saved model does not build yet">
+          Fix it on the model page and save it. Then press Refresh here. You can also ask the agent to fix it: press Rebuild with a note.
+        </Callout>
+      </div>
+    );
   return (
     <div aria-label="Saved model is in this request">
       <Callout tone="good" icon={<Check />} title="This request uses the model saved on the model page">
@@ -1533,7 +1542,8 @@ function AgentBuildDialog({ req, onBuild, onKeep }: { req: ChangeRequest; onBuil
       <div className="relative w-full max-w-lg space-y-4 rounded-xl border bg-background p-5 text-sm shadow-2xl">
         <div className="text-base font-semibold">{title}</div>
         <p>
-          <Mono className="text-xs">{req.build?.model}</Mono> was changed on the model page. An agent build starts from that model and can change its SQL.
+          <Mono className="text-xs">{req.build?.model ?? req.model}</Mono> {req.build ? "was changed on the model page" : "has a saved draft on the model page"}. An agent build starts from that model and
+          can change its SQL.
         </p>
         <p>PRISM keeps a copy of the saved model. You can bring it back on the model page, in the Build step.</p>
         {req.stage === "build" && <p>To go on with the saved model as it is, keep it and press Mark build ready.</p>}
@@ -1550,6 +1560,7 @@ function AgentBuildDialog({ req, onBuild, onKeep }: { req: ChangeRequest; onBuil
   );
 }
 
+/** The changes sent to this build, and what the agent says it did with each one. */
 function BuildChanges({ changes, edited }: { changes?: BuildChange[]; edited?: boolean }) {
   if (!changes?.length) return null;
   return (
@@ -1632,7 +1643,7 @@ function BuildCard({ req, run, busy }: { req: ChangeRequest; run: Run; busy: boo
           <Callout tone="warn" icon={<Flag />} title={<span aria-label="Sample rows">{sampleStep(r.sample_inputs ?? [], "Refresh")}</span>} />
         )}
         {b.kept_earlier && (
-          <Callout tone="info" icon={<Undo2 />} title="The agent changed the SQL. The model before this build is kept.">
+          <Callout tone="info" icon={<Undo2 />} title={`The agent changed the SQL. ${b.kept_person ? "Your saved model" : "The model before this build"} is kept.`}>
             To use it again, <a href={href.model(req.domain, b.model)}>open the model page</a>, go to its Build step and press Bring it back.
           </Callout>
         )}
@@ -2118,6 +2129,11 @@ function StageActions({ req, run, runBuild, busy }: { req: ChangeRequest; run: R
   const queued = [...queuedFlags.map((f) => f.id), ...queuedFixes];
   const redraft = req.stage === "spec" || req.stage === "plan";
   const toWhom = redraft ? "to the agent" : "to Build";
+  // Accepting the plan starts an agent build, so it asks first when a person's saved model waits (D206).
+  const accept = () => {
+    const send = () => requestsApi.accept(d, req.id, assignee);
+    return req.stage === "plan" ? runBuild(send) : run(send, lateReview ? DOING.publish : handsBack ? undefined : ACCEPT_DOING[req.stage]);
+  };
   const sendNote = (n: string) => {
     const send = () => requestsApi.sendBack(d, req.id, n);
     return req.stage === "intent_review" ? run(send) : redraft ? run(send, DOING.agent) : runBuild(send);
@@ -2126,7 +2142,7 @@ function StageActions({ req, run, runBuild, busy }: { req: ChangeRequest; run: R
     <Card>
       <CardContent className="flex flex-wrap items-center gap-2 pt-6">
         {picker}
-        <Button onClick={() => run(() => requestsApi.accept(d, req.id, assignee), lateReview ? DOING.publish : handsBack ? undefined : ACCEPT_DOING[req.stage])} disabled={busy || !req.can_accept}>
+        <Button onClick={() => accept()} disabled={busy || !req.can_accept}>
           <Check /> {handsBack ? "Approve" : a.accept}
         </Button>
         {queued.length > 0 && (

@@ -1008,6 +1008,25 @@ describe("RequestPage", () => {
     await waitFor(() => expect(sent()).toBe(1));
   });
 
+  it("asks before accepting a plan when a person's saved model waits, and says when the saved model does not build (D206)", async () => {
+    const plan = later("plan", { files: { ...later("plan").files, plan: later("plan").files.build }, saved_model: { changed: false, edited: true }, can_accept: true, accept_block: null });
+    const fetchMock = mockFetch({ "GET /api/domains/fin/requests/REQ-1": plan });
+    const view = wrap(<RequestPage domain="fin" id="REQ-1" />);
+    fireEvent.click(await screen.findByRole("button", { name: /Accept plan.md/ }));
+    expect(await screen.findByRole("dialog", { name: /Let the agent change your saved model/ })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Keep my model" }));
+    expect(fetchMock.mock.calls.some(([u]) => String(u).includes("/accept"))).toBe(false);
+    view.unmount();
+    mockFetch({
+      "GET /api/domains/fin/requests/REQ-1": later("build", {
+        build: { ...later("build").build!, ok: false, error: "no column x", report: REPORT }, saved_model: { changed: false, edited: true }, can_accept: true, accept_block: null,
+      }),
+    });
+    wrap(<RequestPage domain="fin" id="REQ-1" />);
+    expect((await screen.findByLabelText("Saved model does not build")).textContent).toContain("Fix it on the model page");
+    expect(screen.queryByLabelText("Saved model is in this request")).toBeNull();
+  });
+
   it("shows points PRISM closed as fixed, a kept model, and an AI answer that changed nothing (D206)", async () => {
     const build = { ...later("build").build!, report: REPORT, kept_earlier: true, ai_down: "This was not made. The SQL was not changed.", sql_kept: true };
     mockFetch({

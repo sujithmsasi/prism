@@ -1,0 +1,43 @@
+id: points-card-transaction
+feature: review_points
+title: Refresh closes only the review points a change to the model fixed
+input:
+  spec: |
+    ## Output
+    One row per transaction, keyed by `transaction_id`. Keep every transaction, even when no card matches. Refunds
+    count negative in `signed_amount`. `currency_code` is three capital letters.
+  # The model before a person changed it: refunds count positive, and transactions with no card are lost.
+  earlier_sql: |
+    SELECT
+      txn.transaction_id,
+      txn.transaction_ts,
+      txn.merchant_account,
+      txn.psp_reference,
+      txn.transaction_type,
+      txn.currency_code,
+      txn.amount AS signed_amount,
+      txn.status,
+      pan.pan_token,
+      pan.card_scheme,
+      pan.issuer_country
+    FROM txn
+    INNER JOIN pan ON pan.pan_id = txn.pan_id
+  points:
+    - {id: F7, text: "`signed_amount` counts refunds as positive. The spec says refunds count negative."}
+    - {id: F8, text: "The INNER JOIN on `pan_id` drops transactions that have no card. The spec keeps every transaction."}
+    - {id: F9, text: "`transaction_ts` has no time zone in its description, so a reader cannot tell if it is UTC."}
+    - {id: F10, text: "`signed_amount` has no check that a payment is never negative."}
+expect:
+  reference_model: card_transaction
+  fixed: [F7, F8]
+# Known good answer for offline runs.
+stub:
+  - findings: []
+    summary: The change fixes the refunds and keeps every transaction.
+    points:
+      - {id: F7, fixed: true, why: The SQL now turns the sign of the amount for a refund.}
+      - {id: F8, fixed: true, why: The SQL now keeps a transaction when no card matches.}
+      - {id: F9, fixed: false, why: The change does not touch the description of this column.}
+      - {id: F10, fixed: false, why: The change adds no check.}
+# First live run: still to do, there was no AI connection where this case was written. 0.8 is a starting floor. Set it from that run (D174).
+min_score: 0.8

@@ -31,15 +31,17 @@
 | A6 | test | no AI, or an answer that cannot be read | Refresh | every open agent point stays open, and the page says why |
 | A7 | test | a queued change for a point the edit fixed | Refresh | the point is closed, and the change is not queued any more |
 | A8 | test | a point PRISM closed | Undo; or the request reaches Review | it is open again; the reviewer sees which points PRISM closed |
-| A9 | ui, test | a model a person edited, and an agent build about to start | the build button is pressed | PRISM asks first; "Keep my model" starts nothing |
-| A10 | test | the agent build changes the SQL | it ends | the earlier model is kept beside the draft, also after a second try, and the page says how to bring it back |
+| A9 | ui, test | a model a person edited, and an agent build about to start (Build, Verify, Review, or accepting a new plan) | the build button is pressed | PRISM asks first; "Keep my model" starts nothing |
+| A10 | test | the agent build changes the SQL | it ends | the earlier model is kept beside the draft, also after a second try or a second agent build, and the page says how to bring it back |
 | A11 | test | the AI's answer is too long, or the AI cannot be reached | an agent build ends | the page says that the SQL was not changed, and why |
 | A12 | ui, test | Refresh, Mark build ready, or an agent build runs | the page waits | the text says what runs; only an agent build says that the agent builds |
 | A13 | test | a signed-in person who is not named on the stage | Refresh | it is refused, and nothing changes |
+| A14 | test | an edit saved at Verify, then another action there (a line confirmed) | an agent build is about to start | PRISM still asks first, and build.md names the engineer for the edit |
+| A15 | ui, test | a saved model that does not build | Refresh | the page says so, and does not say to press Mark build ready |
 
 ## Tests to write first
-- A1, A2, A4 to A8, A10, A11, A13: `tests/test_use_saved_model.py`
-- A1, A3: `web/src/pages/models.test.tsx`. A9 to A12: `web/src/pages/requests.test.tsx`
+- A1, A2, A4 to A8, A10, A11, A13 to A15: `tests/test_use_saved_model.py`
+- A1, A3: `web/src/pages/models.test.tsx`. A9 to A12, A15: `web/src/pages/requests.test.tsx`
 
 ## Standards check
 - thin-front-ends: core decides what is edited, fixed and queued. The pages show it.

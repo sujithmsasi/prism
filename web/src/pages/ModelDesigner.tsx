@@ -959,7 +959,7 @@ export function ModelDesigner({ domain, model, startLayer = null, startPrompt = 
               <ul className="list-disc pl-4">{notes.map((n) => <li key={n}>{n}</li>)}</ul>
             </Callout>
           )}
-          {earlier && !sameBuild(earlier, spec) && (
+          {earlier && (!sameBuild(earlier, spec) || earlier.key.join() !== spec.key.join()) && (
             <Callout tone="info" icon={<History />} title={`Your earlier ${BUILD_NAME[earlier.build.mode]} ${earlier.build.mode === "steps" ? "are" : "is"} kept`} action={
               <Button size="sm" variant="outline" onClick={() => {
                 const back = bringBack(spec, earlier);

@@ -63,7 +63,8 @@ GOLDEN_DIR = REPO_ROOT / "evals" / "golden"
 RESULTS_FILE = "ai-evals.jsonl"
 DEFAULT_DOMAIN = "finance_accounting"
 FEATURES = {"object_draft": "Object drafts", "model_build": "Build the model", "fix_with_agent": "Fix with agent",
-            "assistant": "Ask PRISM", "glossary": "Glossary drafts"}
+            "assistant": "Ask PRISM", "glossary": "Glossary drafts",
+            "review_points": "Closing review points"}
 STUB_PROVIDER = "stub"
 STUB_MODEL = "golden-answers"
 TOLERANCE = 0.1  # a case that drops by more than this against the last comparable run is marked worse
@@ -668,9 +669,40 @@ def run_glossary(ws: Settings, llm: llm_mod.LLMSettings, case: Case,
     return checks, info
 
 
+# Closing review points ----------------------------------------------------------------------------------------
+
+def run_review_points(ws: Settings, llm: llm_mod.LLMSettings, case: Case,
+                      script: Script | None) -> tuple[list[Check], dict[str, Any]]:
+    """A person changed a model; the AI says which of its open points the change solved (D206). A point closed by
+    mistake hides a problem, so it costs more than a fixed point left open."""
+    from prism.core import modelling, request_delivery
+
+    domain = case.input.get("domain", DEFAULT_DOMAIN)
+    after = _reference_model(ws, domain, case)
+    before = after.model_copy(update={"build": after.build.model_copy(update={"sql": case.input["earlier_sql"]})})
+    modelling.save_model(ws, domain, after.model_dump(exclude_none=True))
+    points = [{"id": p["id"], "text": p["text"]} for p in case.input["points"]]
+    fixed = set(case.expect["fixed"])
+    if script is not None:
+        script.replies = [json.dumps(r) for r in case.stub]
+    req = {"id": "REQ-1", "domain": domain, "title": case.title, "model": after.model, "layer": after.layer,
+           "current": {"spec": case.input["spec"]}}
+    out = request_delivery.review_findings(ws, llm, req, modelling.dump_model(before), [], points)
+    said = set(out["fixed"])
+    still = {p["id"] for p in points} - fixed
+    checks = [Check("AI answer used", 1.0 if out["drafter"] == "ai" else 0.0, 0,
+                    out["notice"] or "PRISM could use the answer", gate=True),
+              Check("open points stay open", _fraction(len(still - said), len(still)), 3,
+                    "closed by mistake: " + _names(sorted(still & said)) if still & said else "none closed by mistake"),
+              Check("fixed points are closed", _fraction(len(fixed & said), len(fixed)), 2,
+                    "left open: " + _names(sorted(fixed - said)) if fixed - said else f"all {len(fixed)} closed"),
+              _plain_check(list(out["fixed"].values()))]
+    return checks, {"tries": 1, "drafter": out["drafter"], "notice": out["notice"]}
+
+
 RUNNERS: dict[str, Callable[..., tuple[list[Check], dict[str, Any]]]] = {
     "object_draft": run_object_draft, "model_build": run_model_build, "fix_with_agent": run_model_build,
-    "assistant": run_assistant, "glossary": run_glossary,
+    "assistant": run_assistant, "glossary": run_glossary, "review_points": run_review_points,
 }
 
 
@@ -679,7 +711,7 @@ RUNNERS: dict[str, Callable[..., tuple[list[Check], dict[str, Any]]]] = {
 def prompt_fingerprints() -> dict[str, str]:
     """A short hash of each feature's fixed prompt (with the writing rules and skills), so a run says when a prompt
     changed since the run it is compared with."""
-    from prism.core import ai_draft, assistant, glossary_agent, model_agent
+    from prism.core import ai_draft, assistant, glossary_agent, model_agent, request_delivery
     from prism.core.plain_language import WRITING_RULES
 
     skills = "".join(p.read_text(encoding="utf-8") for p in sorted(model_agent.SKILLS_DIR.glob("*.md")))
@@ -687,7 +719,9 @@ def prompt_fingerprints() -> dict[str, str]:
              "model_build": model_agent.SYSTEM_PROMPT + skills,
              "fix_with_agent": model_agent.SYSTEM_PROMPT + skills,
              "assistant": assistant.SYSTEM_PROMPT + json.dumps(assistant.TOOLS, sort_keys=True),
-             "glossary": glossary_agent.SYSTEM_PROMPT}
+             "glossary": glossary_agent.SYSTEM_PROMPT,
+             "review_points": "\n".join((request_delivery.REVIEW_SYSTEM, request_delivery.CHANGE_REVIEW,
+                                         request_delivery.OPEN_POINTS))}
     return {k: hashlib.sha256((v + WRITING_RULES).encode()).hexdigest()[:10] for k, v in parts.items()}
 
 

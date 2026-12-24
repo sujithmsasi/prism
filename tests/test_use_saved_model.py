@@ -277,3 +277,115 @@ def test_only_the_named_engineer_refreshes(settings, monkeypatch):
     cr._save(settings, raw)
     with pytest.raises(cr.RequestError):
         cr.refresh_report(settings, D, req["id"], "someone else")
+
+
+def _to_verify(settings):
+    req = _to_build(settings)
+    decide_build_flags(settings, D, req["id"], "owner")
+    return cr.accept(settings, D, req["id"], "owner")
+
+
+def test_a_confirmed_line_does_not_hide_the_edit(settings):
+    req = _to_verify(settings)
+    line = next(r for r in req["verify"]["results"] if r["how"] == "person")
+    _edit(settings)
+    req = cr.confirm_check(settings, D, req["id"], line["id"], "passed", "looked at it", "owner")
+    assert req["saved_model"] == {"changed": False, "edited": True}  # an agent build still asks first
+    assert req["files"]["build"][-1]["author"] == "owner"
+
+
+def test_what_prism_changes_at_verify_is_not_a_persons_edit(settings, monkeypatch):
+    req = _to_verify(settings)
+    monkeypatch.setattr(cr.request_delivery, "draft_examples", lambda *_a, **_k: {
+        "examples": [], "skipped": [], "notice": None, "drafter": "rules"})
+    req = cr.write_examples(settings, D, req["id"], "owner")
+    assert req["saved_model"] == {"changed": False, "edited": False}
+
+
+def test_a_second_agent_build_does_not_replace_the_persons_copy(settings, monkeypatch):
+    req = _to_build(settings)
+    mine = _edit(settings)
+    _agent(settings, monkeypatch, ["one"])
+    cr.send_back(settings, D, req["id"], "Add one", "owner")
+    _agent(settings, monkeypatch, ["two"])
+    req = cr.send_back(settings, D, req["id"], "Add two", "owner")
+    kept = modelling.model_detail(settings, D, MODEL)["earlier"]
+    assert modelling.dump_model(modelling.ModelSpec.model_validate(kept)) == mine
+    assert req["build"]["kept_person"] is True and "Your saved model is kept" in req["messages"][-1]["text"]
+
+
+def test_a_key_the_agent_changed_is_kept_too(settings, monkeypatch):
+    req = _to_build(settings)
+    _edit(settings)
+
+    def fake(*_a, **_k):
+        data = modelling.load_model(settings, D, MODEL)[0].model_dump(exclude_none=True)
+        data["key"] = [*data["key"], "status"]
+        modelling.save_model(settings, D, data)
+        return {"ok": True, "model": MODEL, "drafter": "ai", "notice": None, "time": "t", "error": None,
+                "changes": [], "yaml": _text(settings)}
+    monkeypatch.setattr(request_delivery, "build_model", fake)
+    req = cr.send_back(settings, D, req["id"], "Change the key", "owner")
+    assert req["build"]["kept_person"] is True
+    assert modelling.model_detail(settings, D, MODEL)["earlier"]["key"] == ["transaction_id"]
+
+
+def test_only_the_named_engineer_takes_an_edit_in_at_verify(settings):
+    req = _to_verify(settings)
+    raw = cr._load(settings, D, req["id"])
+    raw["assignees"] = {"engineer": {"user": "owner", "by": "steward", "time": "t"}}
+    cr._save(settings, raw)
+    _edit(settings)
+    with pytest.raises(cr.RequestError):
+        cr.use_saved_model(settings, D, req["id"], "steward")
+    assert "steward" not in cr.builders(cr._load(settings, D, req["id"]))
+
+
+def test_a_new_plan_still_knows_about_the_edit(settings):
+    req = _to_build(settings)
+    _edit(settings)
+    cr.reopen_spec(settings, D, req["id"], "Refunds are positive", "owner")
+    raw = cr._load(settings, D, req["id"])
+    raw["stage"] = "plan"
+    cr._save(settings, raw)
+    assert cr.get_request(settings, D, req["id"])["saved_model"]["edited"] is True
+
+
+def test_a_first_build_on_a_saved_draft_asks_and_keeps_it(settings, monkeypatch):
+    mine = _edit(settings)
+    req = cr.create_request(settings, D, "Refunds show as negative amounts.", "originator", model=MODEL)
+    raw = cr._load(settings, D, req["id"])
+    raw["stage"] = "plan"
+    cr._save(settings, raw)
+    assert cr.get_request(settings, D, req["id"])["saved_model"] == {"changed": False, "edited": True}
+    assert _text(settings) == mine
+
+
+def test_a_model_fixed_by_hand_after_a_failed_build_is_seen(settings, monkeypatch):
+    req = _to_build(settings)
+    monkeypatch.setattr(request_delivery, "build_model", lambda *_a, **_k: {
+        "ok": False, "model": MODEL, "drafter": None, "notice": None, "time": "t", "error": "could not draft"})
+    req = cr.send_back(settings, D, req["id"], "Add x", "owner")
+    assert req["build"]["ok"] is False
+    _edit(settings)
+    assert cr.get_request(settings, D, req["id"])["saved_model"] == {"changed": True, "edited": True}
+    req = cr.refresh_report(settings, D, req["id"], "owner")
+    assert req["build"]["ok"] is True and not req["build"]["error"]  # the old error is not true any more
+    data = modelling.load_model(settings, D, MODEL)[0].model_dump(exclude_none=True)
+    data["build"]["sql"] = "SELECT nothing_here FROM txn"
+    modelling.save_model_from_client(settings, D, data)
+    req = cr.refresh_report(settings, D, req["id"], "owner")
+    assert req["build"]["ok"] is False and "does not build yet" in req["messages"][-1]["text"]
+
+
+def test_a_closed_point_the_agent_finds_again_is_open_again(settings, monkeypatch):
+    req = _to_build(settings)
+    text = "The output has no `settled_flag`."
+    _point(settings, req["id"], "F90", text)
+    _edit(settings)
+    _ai(monkeypatch, {"findings": [], "points": [{"id": "F90", "fixed": True, "why": "`settled_flag` is there."}]})
+    cr.refresh_report(settings, D, req["id"], "owner")
+    _edit(settings, "other_flag")
+    _ai(monkeypatch, {"findings": [{"severity": "medium", "text": text, "suggestion": "`other_flag`"}], "points": []})
+    req = cr.refresh_report(settings, D, req["id"], "owner")
+    assert not _flag(req, "F90")["resolved_by"] and not _flag(req, "F90").get("closed")
