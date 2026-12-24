@@ -42,7 +42,7 @@ class Traced:
     made_by: tuple[tuple[str, str], ...] = ()  # (step or WITH name, SQL), first to last
     unknown: str | None = None  # why it could not be followed all the way
     ranked: bool = False  # a rank such as ROW_NUMBER: a filter on it keeps, for example, the latest row
-    formula: str | None = None  # the whole value as one expression over input columns; None when it cannot be one (D208)
+    formula: str | None = None  # the whole value as one expression over input columns; None when it cannot be one (D209)
     joined: bool = False  # beside a formula: it came in through a join, so one value can be on many rows
     params: frozenset[str] = frozenset()  # the parameters that are part of the value
 

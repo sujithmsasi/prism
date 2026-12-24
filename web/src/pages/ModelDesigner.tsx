@@ -643,7 +643,7 @@ function newSpec(domain: string, layer?: string | null, prompt?: string | null):
   return { ...spec, layer: chosen, agent: prompt ? { prompt, requirements: [], rationale: [] } : spec.agent };
 }
 
-/** What a preview depends on: all of the model but the end of day check, which reads tables and not the preview (D208). */
+/** What a preview depends on: all of the model but the end of day check, which reads tables and not the preview (D209). */
 const previewed = (spec: ModelSpec) => JSON.stringify({ ...spec, day_check: null });
 
 export function ModelDesigner({ domain, model, startLayer = null, startPrompt = null }: {

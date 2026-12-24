@@ -33,7 +33,7 @@ export function ownSettings(spec: ModelSpec, inputs: ModelInput[] = spec.inputs)
   return { owner: spec.owner, freshness_tier: spec.freshness_tier, refresh: spec.refresh, day_check: checksOf(spec, inputs) };
 }
 
-/** The lines of the end of day check whose input is still there (D208). */
+/** The lines of the end of day check whose input is still there (D209). */
 function checksOf(spec: ModelSpec, inputs: ModelInput[]): ModelSpec["day_check"] {
   const lines = spec.day_check?.lines.filter((ln) => inputs.some((i) => i.alias === ln.input)) ?? [];
   return lines.length ? { lines } : null;

@@ -1,6 +1,6 @@
 # End of day check
 
-Decisions: D204, D208. Code: `prism/core/day_check.py`, `prism/core/day_check_models.py`,
+Decisions: D204, D209. Code: `prism/core/day_check.py`, `prism/core/day_check_models.py`,
 `prism/connectors/jdbc/extract.py`, `web/src/pages/DayCheckPage.tsx`, `web/src/components/DayCheck.tsx`,
 `web/src/pages/ModelDayCheck.tsx`.
 

@@ -1,5 +1,5 @@
 """The end of day check (D204): the numbers of the source against the numbers of the datalake, table by table. The tables
-of models are checked in day_check_models (D208), and kept and shown here with the others.
+of models are checked in day_check_models (D209), and kept and shown here with the others.
 
 Each datalake table gets a row count, and a total for every column its spec names under `day_check`. The answer is one of five
 words, and a table that cannot be checked says why. The check only reads: it never changes a table or stops a load.

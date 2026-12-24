@@ -108,7 +108,7 @@ RESULT: PASS (3 not observed)
 
 A first run, on b3b0fc5, ended with RESULT: FAIL: 2 failed in `tests/test_sqlglot_pin.py`, 2678 passed. Commit 7a3dbe7
 corrected the SQL of `merchant_activity`. The two saved copies of that SQL in `tests/golden/sqlglot/` were still old. They
-were made again in 4635546: only `'R'` to `'refund'`, the digest and four text positions changed. D208 explains it.
+were made again in 4635546: only `'R'` to `'refund'`, the digest and four text positions changed. D209 explains it.
 
 ## Acceptance lines, part 2
 The tests of `tests/test_day_check_models.py` and `tests/test_day_check.py` ran by name, with Spark: 146 passed, none

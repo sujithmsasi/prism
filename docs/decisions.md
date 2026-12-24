@@ -1505,7 +1505,7 @@ Why: open points from an older build kept "Mark build ready" off, even when the 
 Extends: D168 (the review of the changed lines), D172 (what the page says while it works), D197 (the earlier copy).
 Revisit if: people often undo a point that PRISM closed, or one earlier copy is not enough.
 
-## D208. The end of day check covers models: a person names the numbers, and PRISM proposes them
+## D209. The end of day check covers models: a person names the numbers, and PRISM proposes them
 - A model spec has `day_check: {lines: [...]}`. One line has SQL over one input and SQL over the model's own table, and both must give the same number. `input_where`, `by` and `tolerance` are optional. Nothing is written in the YAML when it is not set, so older specs and digests stay the same.
 - PRISM proposes the lines from the lineage (D193), where each traced column can now also give its whole formula over the input columns. It proposes a row count when the key of the model is the key of an input, and a total for each amount that is a plain SUM over one input. What gets no line is named, with the reason.
 - The proposal never copies the logic without a look. Each text value in the formula is searched in the data. One that is not there is named, with the values that are. When exactly one value can be meant, the line gets that one, and the page says so.

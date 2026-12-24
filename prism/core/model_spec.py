@@ -516,7 +516,7 @@ class CheckSplit(_Model):
 
 
 class CheckLine(_Quiet):
-    """Two numbers that must be the same: one of an input, one of this model's table (D208)."""
+    """Two numbers that must be the same: one of an input, one of this model's table (D209)."""
 
     name: str
     input: str = Field(description="alias of the input")
@@ -548,7 +548,7 @@ class CheckLine(_Quiet):
 
 
 class ModelDayCheck(_Model):
-    """What the end of day check compares for this model (D208)."""
+    """What the end of day check compares for this model (D209)."""
 
     lines: list[CheckLine] = Field(default_factory=list)
 
@@ -580,7 +580,7 @@ class ModelSpec(_Model):
     load: Load | None = None
     table: TableOptions | None = None
     tests: ModelTests = Field(default_factory=ModelTests)
-    day_check: ModelDayCheck | None = Field(None, description="Numbers the end of day check compares (D208)")
+    day_check: ModelDayCheck | None = Field(None, description="Numbers the end of day check compares (D209)")
     columns: list[OutputColumn] = Field(default_factory=list, description="Target columns, filled from the build")
     agent: AgentNote | None = None
 
