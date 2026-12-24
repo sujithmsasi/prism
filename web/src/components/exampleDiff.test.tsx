@@ -28,17 +28,29 @@ describe("a failed worked example", () => {
     expect(headers()).toEqual(["Row", "ref", "type"]);
     expect(screen.getByText("3 of the 12 rows with a problem are shown.")).toBeTruthy();
     expect(rows()).toEqual([
-      ["Expected", "P1", "payment"], ["Model gave", "P1", "Refunded (wrong)"],
+      ["Test expects", "P1", "payment"], ["SQL gave", "P1", "Refunded (wrong)"],
       ["Missing row", "R1", "refund"], ["Extra row", "P1", "Authorised"],
     ]);
+  });
+
+  it("explains itself: what the rows are, what each word means, and what to do", () => {
+    const { container, rerender } = render(<ExampleDiff name="x" compare={COMPARE} tested={["ref", "type"]} about="One row for each event." />);
+    expect(container.textContent).toContain("What it tests: One row for each event.");
+    expect(container.textContent).toContain("runs your SQL on a few input rows written for the test, not on your data");
+    expect(container.textContent).toContain("Missing row: the test expects it, and the SQL did not give it.");
+    expect(container.textContent).toContain("Extra row: the SQL gave it, and the test does not expect it.");
+    expect(container.textContent).toContain("If the SQL is right, the test is out of date.");
+    rerender(<ExampleDiff name="x" compare={COMPARE.slice(0, 1)} />); // only the words the table uses
+    expect(container.textContent).not.toContain("Missing row:");
+    expect(container.textContent).not.toContain("Extra row:");
   });
 
   it("shows all columns when asked, and hides them again", () => {
     render(<ExampleDiff name="x" compare={COMPARE} tested={["ref", "type"]} />);
     fireEvent.click(screen.getByRole("button", { name: "Show all 3 columns" }));
     expect(headers()).toEqual(["Row", "ref", "type", "batch"]);
-    expect(rows()[0]).toEqual(["Expected", "P1", "payment", "not tested"]);
-    expect(rows()[1]).toEqual(["Model gave", "P1", "Refunded (wrong)", "9"]);
+    expect(rows()[0]).toEqual(["Test expects", "P1", "payment", "not tested"]);
+    expect(rows()[1]).toEqual(["SQL gave", "P1", "Refunded (wrong)", "9"]);
     fireEvent.click(screen.getByRole("button", { name: "Show only the tested columns" }));
     expect(headers()).toEqual(["Row", "ref", "type"]);
   });
@@ -53,7 +65,7 @@ describe("a failed worked example", () => {
 
   it("is what the model page shows, in place of the raw rows", async () => {
     const spec: ModelSpec = { ...emptySpec("d"), model: "m1", key: ["ref"], build: { mode: "sql", sql: "SELECT a.ref FROM a", mapping: null }, inputs: [{ ref: "table_a", alias: "a", kind: "object" }] };
-    const failed = { kind: "example", name: "one_refund", status: "failed", failed_rows: 1, message: "1 expected row is missing", samples: [{ actual: { batch: 9 } }], compare: COMPARE, tested_columns: ["ref", "type"], compare_rows: 3 };
+    const failed = { kind: "example", name: "one_refund", status: "failed", failed_rows: 1, message: "1 expected row is missing", description: "One row for each event.", samples: [{ actual: { batch: 9 } }], compare: COMPARE, tested_columns: ["ref", "type"], compare_rows: 3 };
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const url = String(input);
       const answer = url.endsWith("/models/preview")
@@ -67,6 +79,7 @@ describe("a failed worked example", () => {
     fireEvent.click(await screen.findByRole("button", { name: /Verify/ }));
     const box = await screen.findByLabelText("What differs for one_refund");
     expect(box.textContent).toContain("Refunded (wrong)");
+    expect(box.textContent).toContain("What it tests: One row for each event.");
     expect(screen.queryByText(/"actual"/)).toBeNull();
   });
 });

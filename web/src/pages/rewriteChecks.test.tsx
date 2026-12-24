@@ -33,13 +33,13 @@ const results = (s: ModelSpec): ModelTestResult[] => [
   ...(s.tests.examples ?? []).map((e): ModelTestResult => ({ kind: "example", name: e.name, status: e.expect?.[0].net ? "error" : "passed", failed_rows: 0, samples: [], message: "m", ...(e.expect?.[0].net ? { missing_inputs: ["a.old_kind"] } : {}) })),
 ];
 
-async function openVerify(answer: CheckRewrites) {
+async function openVerify(answer: CheckRewrites | Promise<CheckRewrites>) {
   const saved: ModelSpec[] = [];
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const url = String(input);
     const body = init?.body ? JSON.parse(String(init.body)) : {};
     const reply = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status });
-    if (url.endsWith("/models/rewrite-checks")) return reply(answer);
+    if (url.endsWith("/models/rewrite-checks")) return answer instanceof Promise ? answer.then((a) => reply(a), (e: Error) => reply({ detail: e.message }, 500)) : reply(answer);
     if (url.endsWith("/models/preview")) return reply({ ok: true, errors: [], error: null, sql: "SELECT 1", row_count: 1, inputs: [], columns: [], rows: [], target_columns: [], warnings: [], tests: results(body.spec) });
     if (url.endsWith("/models/m1")) {
       if (init?.method === "PUT") saved.push(body.spec);
@@ -112,6 +112,31 @@ describe("old checks the agent rewrites", () => {
     fireEvent.click(screen.getByRole("button", { name: /Save draft/ }));
     await waitFor(() => expect(saved.length).toBe(1));
     expect(rules(saved[0])).toEqual(["good: id > 0", "net: amount > 0", "batch: batch = 9 AND net > 1"]);
+  });
+
+  it.each(["answers", "fails"])("locks what can change the model until the agent %s", async (end) => {
+    let answer!: (a: CheckRewrites) => void;
+    let fail!: (e: Error) => void;
+    await openVerify(new Promise((ok, no) => { answer = ok; fail = no; }));
+    const names = ["Remove these 4 checks", "Remove check net", "Save draft", "Run tests again", "Business rule", /^Back/, /^Next/, /^1Target|^.?Target/];
+    const off = () => names.map((name) => (screen.getByRole("button", { name }).closest("fieldset:disabled, button:disabled") !== null));
+    await screen.findByText("You cannot change this model until the agent is done.");
+    expect(off()).toEqual(names.map(() => true));
+    expect(screen.getByLabelText("Key columns").closest("fieldset")!.disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "View SQL" }) as HTMLButtonElement).disabled).toBe(false); // looking is fine
+    if (end === "answers") answer({ items: ITEMS, left: [], notice: null, model: "x" });
+    else fail(new Error("The AI gave no answer in time."));
+    await waitFor(() => expect(off()).toEqual(names.map(() => false)));
+    expect(screen.queryByText("You cannot change this model until the agent is done.")).toBeNull();
+  });
+
+  it("keeps the suggestions when another step is opened", async () => {
+    await openVerify({ items: ITEMS, left: [], notice: null, model: "x" });
+    fireEvent.click(await screen.findByLabelText("Remove fees"));
+    fireEvent.click(screen.getByRole("button", { name: /^Next/ }));
+    expect(screen.queryByLabelText("Remove fees")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /^Back/ }));
+    expect(((await screen.findByLabelText("Remove fees")) as HTMLInputElement).checked).toBe(true);
   });
 
   it("says why when the AI cannot help, and changes nothing", async () => {
