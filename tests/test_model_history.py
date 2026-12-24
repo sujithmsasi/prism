@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 from prism.api.app import create_app
-from prism.core import (catalog, changed_check, day_check_models, job_bundle, lineage, model_history, modelling, query,
+from prism.core import (assistant, catalog, changed_check, day_check_models, job_bundle, lineage, model_history, modelling, query,
                         request_agent)
 from prism.core.model_spec import ModelSpec
 from prism.core.modelling import ModelError
@@ -523,6 +523,8 @@ def test_the_query_page_says_which_tables_have_old_versions(local):
     two_versions(local)
     found = {t["name"]: t.get("latest_only") for t in query.list_tables(local.settings, D)["tables"]}
     assert found[f"master.{CARD}"] == f"{LATEST} = 'Y'" and found[f"base.{SRC}"] is None
+    told = {x["name"]: x.get("latest_only") for x in assistant._Session(local.settings).t_list_query_tables(D)["tables"]}
+    assert told[f"master.{CARD}"] == f"{LATEST} = 'Y'"
 
 
 def test_the_lineage_shows_the_history_columns(local):
